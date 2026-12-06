@@ -20,7 +20,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // personaChatEnv is a person with two personas and a way to call agent tools as
@@ -45,8 +44,7 @@ func newPersonaChatEnv(t *testing.T) *personaChatEnv {
 		t.Fatal(err)
 	}
 	me, _ := q.GetLocalUser(ctx)
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
 	po := personas.Owner{WorkspaceID: me.WorkspaceID, UserID: me.ID}
 	gwen, err := (&personas.Service{Pool: pool}).Create(ctx, po, personas.NewInput{Name: "Gwen"})
 	if err != nil {
@@ -57,7 +55,7 @@ func newPersonaChatEnv(t *testing.T) *personaChatEnv {
 		t.Fatal(err)
 	}
 	return &personaChatEnv{t: t, q: q, rs: rs, me: me, gwen: gwen.ID, coach: coach.ID,
-		handler: (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()}
+		handler: (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()}
 }
 
 // chat starts a chat with persona and a reply saying body, and returns it

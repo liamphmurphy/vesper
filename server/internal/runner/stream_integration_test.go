@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
-	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 )
@@ -55,7 +54,7 @@ func testChatLiveTokenStreamingForHarness(t *testing.T, harnessName string) {
 	reader := e.persona("Stream reader", false, false)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	e.setenv("FAKE_HARNESS_STREAM_DELTAS", "1")
-	if err := (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", agentdef.Override{
+	if err := e.setOverride(agentdef.Override{
 		Harness: harnessName,
 		Budget:  agentdef.Budget{MaxTurns: 1, MaxRuntime: "5s"},
 	}); err != nil {
@@ -78,7 +77,6 @@ func testChatLiveTokenStreamingForHarness(t *testing.T, harnessName string) {
 	}
 
 	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{
-		Project:   "PAY",
 		Title:     "Streaming test",
 		PersonaID: &reader.ID,
 		Message:   &runs.ChatMessageInput{Body: "Stream me tokens please"},

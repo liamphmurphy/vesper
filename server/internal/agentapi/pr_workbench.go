@@ -28,7 +28,7 @@ func prWorkbenchGitHubToken(ctx context.Context, d Deps, ws uuid.UUID) (string, 
 	if d.Runs == nil || d.Runs.Secrets == nil {
 		return "", apperr.Conflict("GitHub token is not configured in this workspace")
 	}
-	token, err := d.Runs.Secrets.Reveal(ctx, ws, nil, "git:pat")
+	token, err := d.Runs.Secrets.Reveal(ctx, ws, "git:pat")
 	if err != nil {
 		if errors.Is(err, apperr.ErrNotFound) || errors.Is(err, secrets.ErrNoKey) {
 			return "", apperr.Conflict("no GitHub token: ask the person to add git:pat in Settings → Connections & secrets")

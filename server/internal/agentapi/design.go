@@ -112,11 +112,9 @@ func requireDesigns(d Deps) error {
 	return nil
 }
 
-type DesignListIn struct {
-	Project string `json:"project,omitempty" jsonschema:"Only designs in the project with this key"`
-}
+type DesignListIn struct{}
 
-func designList(ctx context.Context, d Deps, c agents.Caller, in DesignListIn) (any, error) {
+func designList(ctx context.Context, d Deps, c agents.Caller, _ DesignListIn) (any, error) {
 	s, err := canvasScope(ctx, d, c, "design_list")
 	if err != nil {
 		return nil, err
@@ -145,16 +143,6 @@ func designList(ctx context.Context, d Deps, c agents.Caller, in DesignListIn) (
 	for _, r := range rows {
 		if r.Kind != canvas.KindDesign {
 			continue
-		}
-		set, err := d.Q.GetDesignSettings(ctx, r.ID)
-		if err != nil {
-			return nil, err
-		}
-		if in.Project != "" {
-			p, err := d.Q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: c.Agent.WorkspaceID, Key: in.Project})
-			if err != nil || set.ProjectID == nil || *set.ProjectID != p.ID {
-				continue
-			}
 		}
 		v, err := d.Q.LatestChatCanvasVersion(ctx, r.ID)
 		if err != nil {
@@ -394,7 +382,6 @@ func designReply(ctx context.Context, d Deps, c agents.Caller, in DesignReplyIn)
 
 type DesignCreateIn struct {
 	Title   string `json:"title" jsonschema:"What the design is, e.g. Onboarding flow (at most 200 characters)"`
-	Project string `json:"project,omitempty" jsonschema:"Key of the project the design belongs to; the chat's project when omitted"`
 	Starter string `json:"starter,omitempty" jsonschema:"blank (default), mobile-flow, web-flow, diagram or wireframe"`
 }
 
@@ -414,7 +401,7 @@ func designCreate(ctx context.Context, d Deps, c agents.Caller, in DesignCreateI
 		return nil, err
 	}
 	svc := designs.Service{Pool: d.Runs.Pool}
-	cv, v, err := svc.CreateInChat(ctx, c.Agent.WorkspaceID, chat, in.Title, in.Starter, in.Project, canvas.Actor{Type: "agent", ID: c.Agent.ID}, c.RunID, turn)
+	cv, v, err := svc.CreateInChat(ctx, c.Agent.WorkspaceID, chat, in.Title, in.Starter, "", canvas.Actor{Type: "agent", ID: c.Agent.ID}, c.RunID, turn)
 	if err != nil {
 		return nil, err
 	}

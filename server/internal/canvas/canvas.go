@@ -151,10 +151,7 @@ func (s *Service) Create(ctx context.Context, chat uuid.UUID, in New, by Actor) 
 			return err
 		}
 		v, err = q.CreateChatCanvasVersion(ctx, store.CreateChatCanvasVersionParams{CanvasID: c.ID, Seq: 1, Body: body, Note: in.Note, AuthorType: by.Type, AuthorID: by.ID})
-		if err != nil {
-			return err
-		}
-		return syncFrameLinks(ctx, q, c, body)
+		return err
 	})
 	return c, v, err
 }
@@ -180,26 +177,6 @@ func DesignOps(ops []Op) []design.Op {
 		out[i] = d
 	}
 	return out
-}
-
-// syncFrameLinks rewrites a design's design_frame_links from its body, in the
-// same transaction as the version, so runs find a ticket's frames without
-// reading bodies. Keys that name no ticket in the workspace are skipped.
-func syncFrameLinks(ctx context.Context, q *store.Queries, c store.ChatCanvas, body string) error {
-	if c.Kind != KindDesign {
-		return nil
-	}
-	links := design.FrameLinks(body)
-	nodes, keys := []string{}, []string{}
-	for node, tickets := range links {
-		for _, k := range tickets {
-			nodes, keys = append(nodes, node), append(keys, k)
-		}
-	}
-	if err := q.ClearDesignFrameLinks(ctx, c.ID); err != nil || len(nodes) == 0 {
-		return err
-	}
-	return q.AddDesignFrameLinks(ctx, store.AddDesignFrameLinksParams{CanvasID: c.ID, NodeIds: nodes, TicketKeys: keys})
 }
 
 // Patch applies ops on top of version base, which must still be current: an

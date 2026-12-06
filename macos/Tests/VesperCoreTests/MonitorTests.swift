@@ -2,7 +2,7 @@ import XCTest
 @testable import VesperCore
 
 private func mkRun(_ id: String, _ edit: (inout RunSummary) -> Void = { _ in }) -> RunSummary {
-    var r = RunSummary(id: id, state: "running", purpose: "ticket", ticketKey: "PAY-1", workTitle: "Work \(id)", agent: AgentRef(name: "Pike"))
+    var r = RunSummary(id: id, state: "running", purpose: "workflow", workTitle: "Work \(id)", agent: AgentRef(name: "Pike"))
     edit(&r)
     return r
 }
@@ -113,12 +113,12 @@ final class MonitorTests: XCTestCase {
     }
 
     func testRunMonitorPollsLiveThenAllOnlyWhenOneVanished() async throws {
-        final class State: @unchecked Sendable { var live: [[String: Any]] = [["id": "a", "state": "running", "purpose": "ticket", "work_title": "Work a"]] }
+        final class State: @unchecked Sendable { var live: [[String: Any]] = [["id": "a", "state": "running", "purpose": "workflow", "work_title": "Work a"]] }
         let state = State()
         let rec = Recorder()
         let c = client(transport(rec) { url in
             url.hasSuffix("state=all")
-                ? (200, ["runs": [["id": "a", "state": "completed", "purpose": "ticket", "work_title": "Work a"]], "has_more": false])
+                ? (200, ["runs": [["id": "a", "state": "completed", "purpose": "workflow", "work_title": "Work a"]], "has_more": false])
                 : (200, ["runs": state.live])
         }, base: "http://localhost:8080")
         let monitor = RunMonitor(pollInterval: .seconds(60))
@@ -162,7 +162,7 @@ final class MonitorTests: XCTestCase {
     }
 
     func testRunMonitorAlertsOnALaterPollWhenEndShowsUpLate() async throws {
-        final class State: @unchecked Sendable { var live: [[String: Any]] = [["id": "a", "state": "running", "purpose": "ticket", "work_title": "Work a"]]; var all: [[String: Any]] = [] }
+        final class State: @unchecked Sendable { var live: [[String: Any]] = [["id": "a", "state": "running", "purpose": "workflow", "work_title": "Work a"]]; var all: [[String: Any]] = [] }
         let state = State()
         let c = client(transport { url in url.hasSuffix("state=all") ? (200, ["runs": state.all]) : (200, ["runs": state.live]) })
         let monitor = RunMonitor(pollInterval: .seconds(60))
@@ -173,7 +173,7 @@ final class MonitorTests: XCTestCase {
         state.live = []
         await monitor.refreshNow()
         XCTAssertEqual(finished, [])
-        state.all = [["id": "a", "state": "failed", "purpose": "ticket", "work_title": "Work a"]]
+        state.all = [["id": "a", "state": "failed", "purpose": "workflow", "work_title": "Work a"]]
         await monitor.refreshNow()
         monitor.stop()
         XCTAssertEqual(finished, ["Run failed: Work a"])
@@ -231,12 +231,12 @@ final class MonitorTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(monitor.currentPollInterval, .seconds(60))
 
-        state.live = [["id": "r1", "state": "running", "purpose": "ticket", "work_title": "Work"]]
+        state.live = [["id": "r1", "state": "running", "purpose": "workflow", "work_title": "Work"]]
         await monitor.refreshNow()
         XCTAssertEqual(monitor.currentPollInterval, .seconds(20), "active while a run is live")
 
         state.live = []
-        state.all = [["id": "r1", "state": "completed", "purpose": "ticket", "work_title": "Work"]]
+        state.all = [["id": "r1", "state": "completed", "purpose": "workflow", "work_title": "Work"]]
         await monitor.refreshNow()
         XCTAssertEqual(monitor.currentPollInterval, .seconds(60), "backs off again once all runs finish")
         monitor.stop()

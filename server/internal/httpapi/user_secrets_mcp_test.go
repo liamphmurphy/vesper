@@ -26,7 +26,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/usersecrets"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
@@ -55,9 +54,8 @@ func TestSecretsToolEnforcesAccessAndNeverRevealsValue(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	srv := &Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts, Wiki: &wiki.Service{Pool: pool, Artifacts: arts, Tracker: tr}, PublicURL: "http://localhost",
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	srv := &Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts, Wiki: &wiki.Service{Pool: pool, Artifacts: arts}, PublicURL: "http://localhost",
 		Secrets: &secrets.Service{Q: q, Box: testBox(t)}}
 	vesper := httptest.NewServer(srv.Handler())
 	releaseOnCleanup(t, vesper.Close)
@@ -220,9 +218,8 @@ func TestProposeSecretGrantsTheProposer(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	srv := &Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts, Wiki: &wiki.Service{Pool: pool, Artifacts: arts, Tracker: tr}, PublicURL: "http://localhost",
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	srv := &Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts, Wiki: &wiki.Service{Pool: pool, Artifacts: arts}, PublicURL: "http://localhost",
 		Secrets: &secrets.Service{Q: q, Box: testBox(t)}}
 	vesper := httptest.NewServer(srv.Handler())
 	releaseOnCleanup(t, vesper.Close)

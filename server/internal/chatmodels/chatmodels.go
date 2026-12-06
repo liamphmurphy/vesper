@@ -280,7 +280,7 @@ func (c Catalog) harness(ctx context.Context, q *store.Queries, ws uuid.UUID, na
 	key := ""
 	if c.RequireKey && c.Secrets != nil {
 		var err error
-		key, err = c.Secrets.Reveal(ctx, ws, nil, KeySecret[name])
+		key, err = c.Secrets.Reveal(ctx, ws, KeySecret[name])
 		if err != nil {
 			h.Available = false
 			h.UnavailableReason = "model discovery requires a readable " + KeySecret[name] + " secret"

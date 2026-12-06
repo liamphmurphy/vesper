@@ -283,7 +283,7 @@ func (s *Server) ListCourses(ctx context.Context, _ api.ListCoursesRequestObject
 func (s *Server) CreateCourse(ctx context.Context, req api.CreateCourseRequestObject) (api.CreateCourseResponseObject, error) {
 	u, _, ws := me(ctx)
 	b := req.Body
-	in := runs.CourseInput{Project: b.Project, Topic: b.Topic, Goal: deref(b.Goal), Level: string(b.Level), MinutesBudget: b.MinutesBudget, PersonaID: b.PersonaId, Harness: deref(b.Harness), Model: deref(b.Model)}
+	in := runs.CourseInput{Topic: b.Topic, Goal: deref(b.Goal), Level: string(b.Level), MinutesBudget: b.MinutesBudget, PersonaID: b.PersonaId, Harness: deref(b.Harness), Model: deref(b.Model)}
 	if b.Effort != nil {
 		in.Effort = string(*b.Effort)
 	}

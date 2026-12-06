@@ -198,28 +198,7 @@ func TestCompanionLiveActivitiesLifecycleAndEndpoints(t *testing.T) {
 		t.Fatalf("expected 0 live activity pushes on baseline sync, got %d", len(got))
 	}
 
-	// Create a project, ticket, agent, and live run.
-	proj, err := q.CreateProject(ctx, store.CreateProjectParams{
-		WorkspaceID: user.WorkspaceID,
-		Key:         "PAY",
-		Name:        "Payments",
-	})
-	if err != nil {
-		t.Fatalf("create project: %v", err)
-	}
-	ticket, err := q.CreateTicket(ctx, store.CreateTicketParams{
-		WorkspaceID:   user.WorkspaceID,
-		ProjectID:     proj.ID,
-		Number:        7,
-		Key:           "PAY-7",
-		Title:         "Ship Live Activities",
-		DescriptionMd: "Add ActivityKit support",
-		Status:        "in_progress",
-		Priority:      "high",
-	})
-	if err != nil {
-		t.Fatalf("create ticket: %v", err)
-	}
+	// Create an agent, live chat run, and chat session.
 	agent, err := q.CreateAgent(ctx, store.CreateAgentParams{
 		WorkspaceID: user.WorkspaceID,
 		Handle:      "judy",
@@ -235,17 +214,23 @@ func TestCompanionLiveActivitiesLifecycleAndEndpoints(t *testing.T) {
 	}
 	runRow, err := q.CreateRun(ctx, store.CreateRunParams{
 		WorkspaceID:  user.WorkspaceID,
-		TicketID:     &ticket.ID,
 		AgentID:      agent.ID,
 		Mode:         "managed",
 		State:        "running",
 		ResolvedSpec: json.RawMessage(`{}`),
 		Harness:      "claude-code",
 		Model:        "claude-sonnet-4-6",
-		Purpose:      "ticket",
+		Purpose:      "chat",
 	})
 	if err != nil {
 		t.Fatalf("create run: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE runs SET tool_calls = 1 WHERE id = $1`, runRow.ID); err != nil {
+		t.Fatalf("bump tool_calls: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, current_run_id) VALUES ($1, 'Ship Live Activities', $2, $3, 'claude-code', 'claude-sonnet-4-6', $4)`,
+		user.WorkspaceID, user.ID, agent.ID, runRow.ID); err != nil {
+		t.Fatalf("create chat session: %v", err)
 	}
 
 	// 1. SyncAll detects new live run -> pushes "start" to push-to-start token.
@@ -259,7 +244,6 @@ func TestCompanionLiveActivitiesLifecycleAndEndpoints(t *testing.T) {
 	}
 	if las[0].push.Attributes == nil ||
 		las[0].push.Attributes.RunID != runRow.ID.String() ||
-		las[0].push.Attributes.TicketKey != "PAY-7" ||
 		las[0].push.Attributes.Title != "Ship Live Activities" ||
 		las[0].push.Attributes.AgentName != "Judy" {
 		t.Fatalf("unexpected start attributes: %+v", las[0].push.Attributes)
@@ -275,10 +259,7 @@ func TestCompanionLiveActivitiesLifecycleAndEndpoints(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	// Add plan steps and transition run to waiting for approval.
-	_ = q.InsertPlanStep(ctx, store.InsertPlanStepParams{RunID: runRow.ID, Position: 1, Text: "Inspect repo", State: "done"})
-	_ = q.InsertPlanStep(ctx, store.InsertPlanStepParams{RunID: runRow.ID, Position: 2, Text: "Run verification", State: "current"})
-	_ = q.InsertPlanStep(ctx, store.InsertPlanStepParams{RunID: runRow.ID, Position: 3, Text: "Open PR", State: "pending"})
+	// Transition run to waiting for approval.
 	waitReason := "approval"
 	if _, err := q.SetRunState(ctx, store.SetRunStateParams{ID: runRow.ID, State: "waiting", WaitReason: &waitReason}); err != nil {
 		t.Fatalf("set run waiting: %v", err)
@@ -295,9 +276,6 @@ func TestCompanionLiveActivitiesLifecycleAndEndpoints(t *testing.T) {
 	}
 	if !upd.push.ContentState.NeedsAttention ||
 		upd.push.ContentState.StatusLabel != "Waiting for approval" ||
-		upd.push.ContentState.StepsDone != 1 ||
-		upd.push.ContentState.StepsTotal != 3 ||
-		upd.push.ContentState.CurrentStep != "Run verification" ||
 		upd.push.Priority != 10 {
 		t.Fatalf("unexpected update content-state: %+v", upd.push)
 	}

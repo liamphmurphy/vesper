@@ -12,7 +12,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // A researcher's sources read are its page fetches, whatever its harness. Codex
@@ -27,7 +26,7 @@ func TestResearchSourcesReadAcrossHarnesses(t *testing.T) {
 		t.Fatal(err)
 	}
 	me, _ := q.GetLocalUser(ctx)
-	rs := &Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Artifacts: arts}
+	rs := &Service{Pool: pool, Artifacts: arts}
 	owner := personas.Owner{WorkspaceID: me.WorkspaceID, UserID: me.ID}
 	if _, err := (&personas.Service{Pool: pool}).Create(ctx, owner, personas.NewInput{Name: "Scout", IsDefault: true}); err != nil {
 		t.Fatal(err)

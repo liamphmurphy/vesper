@@ -282,7 +282,7 @@ func TestChatTurnsReachTheirRunningPlayground(t *testing.T) {
 	rig := setupPlaygrounds(t, 1)
 	rig.setenv("FAKE_HARNESS_MODE", "chat")
 	p := rig.persona("Pair", true, false)
-	chat, err := rig.runs.StartChat(rig.ctx, rig.ws, rig.me.ID, runs.ChatInput{Project: "PAY", Title: "App", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "hi"}})
+	chat, err := rig.runs.StartChat(rig.ctx, rig.ws, rig.me.ID, runs.ChatInput{Title: "App", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "hi"}})
 	if err != nil {
 		t.Fatal(err)
 	}

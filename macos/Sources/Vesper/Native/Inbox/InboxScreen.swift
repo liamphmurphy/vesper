@@ -12,16 +12,12 @@ struct InboxPaneActions {
     var done: (() -> Void)?
 }
 
-/// The Inbox's per-tab state: view, sort, project filter and selection.
+/// The Inbox's per-tab state: view, sort and selection.
 @MainActor
 @Observable
 final class InboxModel {
     var view: InboxLogic.View = .open
     var sort: InboxLogic.Sort = .oldest
-    /// "" is All projects. Remembered across launches; the web keeps its own in the page's storage.
-    var project: String = UserDefaults.standard.string(forKey: InboxModel.projectKey) ?? "" {
-        didSet { UserDefaults.standard.set(project, forKey: Self.projectKey) }
-    }
     /// The item the pane shows (the keyboard's focus), and its slot so focus keeps it when the item leaves.
     var focused: String?
     var focusedIndex = 0
@@ -32,8 +28,6 @@ final class InboxModel {
     var sent: Set<String> = []
     var pane = InboxPaneActions()
     var listFocused = false
-
-    static let projectKey = "VesperNativeInboxProject"
 
     func select(_ id: String, ids: [String], modifiers: NSEvent.ModifierFlags = []) {
         if modifiers.contains(.command) {
@@ -65,20 +59,18 @@ struct InboxScreen: View {
     @State private var triageCodesByItemId: [String: String] = [:]
     @FocusState private var listHasFocus: Bool
 
-    private var request: APIRequest<API.ListInboxResponse> { API.listInbox(project: model.project.isEmpty ? nil : model.project) }
-    private static let bootstrap = API.getBootstrap()
+    private var request: APIRequest<API.ListInboxResponse> { API.listInbox() }
 
     var body: some View {
         let entry = context.store.entry(request)
         let items = entry.data?.items ?? []
-        let projects = (context.store.entry(Self.bootstrap).data?.projects ?? []).filter { !$0.archived }
         let groups = InboxLogic.group(items, view: model.view, sort: model.sort)
         let ids = groups.flatMap { $0.items.map(\.id) }
         let current = InboxLogic.nextSelection(ids, selected: model.focused, lastIndex: model.focusedIndex)
         let item = items.first { $0.id == current }
         let openIds = items.filter(InboxLogic.isOpen).map(\.id)
         let openCount = openIds.count
-        let currentChrome = buildChrome(openCount: openCount, items: items, projects: projects, current: current)
+        let currentChrome = buildChrome(openCount: openCount, items: items, current: current)
 
         HStack(spacing: 0) {
             VStack(spacing: 0) {
@@ -120,9 +112,8 @@ struct InboxScreen: View {
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
         }
-        .task(id: model.project) {
+        .task {
             context.store.load(request)
-            context.store.load(Self.bootstrap)
         }
         .onAppear {
             context.store.observe(request)
@@ -140,13 +131,12 @@ struct InboxScreen: View {
     }
 
     private static func searchText(_ item: API.InboxItem) -> String {
-        [item.title, item.summary, item.ticketKey, item.project, item.agent?.name ?? ""].joined(separator: " ")
+        [item.title, item.summary, item.agent?.name ?? ""].joined(separator: " ")
     }
 
     private func buildChrome(
         openCount: Int,
         items: [API.InboxItem],
-        projects: [API.Project],
         current: String?
     ) -> NativeChrome {
         NativeChrome(
@@ -157,8 +147,6 @@ struct InboxScreen: View {
                 items: items,
                 view: model.view,
                 sort: model.sort,
-                projectFilter: model.project,
-                projects: projects,
                 selectedItemId: current
             )
         )
@@ -176,9 +164,6 @@ struct InboxScreen: View {
             model.resetSelection()
         case .selectSort(let sort):
             model.sort = sort
-        case .selectSpace(let key):
-            model.project = key
-            model.resetSelection()
         case .selectItem(let id):
             let items = context.store.entry(request).data?.items ?? []
             let ids = InboxLogic.group(items, view: model.view, sort: model.sort).flatMap { $0.items.map(\.id) }
@@ -189,8 +174,7 @@ struct InboxScreen: View {
     // MARK: Filter bar
 
     private func filterBar(openCount: Int, doneCount: Int, openIds: [String]) -> some View {
-        let projects = (context.store.entry(Self.bootstrap).data?.projects ?? []).filter { !$0.archived }
-        return HStack(spacing: 12) {
+        HStack(spacing: 12) {
             Picker("Show", selection: Binding(get: { model.view }, set: { model.view = $0; model.resetSelection() })) {
                 Text("Open \(openCount)").tag(InboxLogic.View.open)
                 Text("Done \(doneCount)").tag(InboxLogic.View.done)
@@ -215,18 +199,6 @@ struct InboxScreen: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
-            Text("Project").foregroundStyle(theme.palette.tertiaryText)
-            Menu {
-                Picker("Filter space", selection: Binding(get: { model.project }, set: { model.project = $0; model.resetSelection() })) {
-                    Text("All").tag("")
-                    ForEach(projects, id: \.key) { Text($0.name).tag($0.key) }
-                }
-                .pickerStyle(.inline)
-            } label: {
-                Text(projects.first { $0.key == model.project }?.name ?? "All")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
         }
         .vesperText(.small, theme)
         .padding(.horizontal, 20)
@@ -248,7 +220,7 @@ struct InboxScreen: View {
         } else if groups.isEmpty {
             ScrollView {
                 if model.view == .open {
-                    InboxAllClear(project: model.project, done: doneCount) { model.view = .done }
+                    InboxAllClear(done: doneCount) { model.view = .done }
                 } else {
                     VStack(spacing: 12) {
                         Text("Nothing done yet").vesperText(.heading, theme)
@@ -320,10 +292,6 @@ struct InboxScreen: View {
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(theme.palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
-                    }
-                    let scope = item.ticketKey.isEmpty ? item.project : item.ticketKey
-                    if !scope.isEmpty {
-                        Text(scope).font(.system(size: theme.pointSize(.small), design: .monospaced)).foregroundStyle(theme.palette.tertiaryText)
                     }
                     Text(item.title).font(.system(size: theme.pointSize(.body), weight: .semibold)).lineLimit(1)
                 }
@@ -545,7 +513,6 @@ struct InboxActions {
 struct InboxAllClear: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
-    let project: String
     let done: Int
     let showDone: () -> Void
 
@@ -559,7 +526,7 @@ struct InboxAllClear: View {
                 .background(doneColor.opacity(0.1), in: Circle())
                 .overlay(Circle().stroke(doneColor.opacity(0.5)))
             Text("All clear").vesperText(.title, theme)
-            Text("No approvals, mockups, PR feedback, or updates need you in \(project.isEmpty ? "All spaces" : project).")
+            Text("No approvals, mockups, PR feedback, or updates need you.")
                 .vesperText(.body, theme).foregroundStyle(theme.palette.secondaryText).multilineTextAlignment(.center)
             if done > 0 {
                 Button("\(done) done · Show done", action: showDone).buttonStyle(.link).font(.system(size: theme.pointSize(.body)))

@@ -18,7 +18,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // Chat memory tools: about picks the person's memory or the chat persona's
@@ -37,9 +36,8 @@ func TestPersonaMemoryTools(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()
 	po := personas.Owner{WorkspaceID: ws, UserID: me.ID}
 	gwen, err := (&personas.Service{Pool: pool}).Create(ctx, po, personas.NewInput{Name: "Gwen"})
 	if err != nil {
@@ -52,7 +50,7 @@ func TestPersonaMemoryTools(t *testing.T) {
 	// A chat run token, for a chat with this persona (nil: the built-in Assistant).
 	chatToken := func(persona *uuid.UUID) string {
 		t.Helper()
-		chat, err := rs.StartChat(ctx, ws, me.ID, runs.ChatInput{Project: "PAY", Title: "Memory", PersonaID: persona, Message: &runs.ChatMessageInput{Body: "hi"}})
+		chat, err := rs.StartChat(ctx, ws, me.ID, runs.ChatInput{Title: "Memory", PersonaID: persona, Message: &runs.ChatMessageInput{Body: "hi"}})
 		if err != nil {
 			t.Fatal(err)
 		}

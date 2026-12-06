@@ -185,8 +185,7 @@ func TestWorkflowImagesReachOutputs(t *testing.T) {
 		wfNode("ok", "gate", "Approve", map[string]any{}),
 		wfNode("lib", "library", "Save", map[string]any{"title": "Cave map"}),
 		wfNode("page", "wiki", "Page", map[string]any{"path": "Maps/Cave"}),
-		wfNode("tick", "ticket", "File", map[string]any{"title": "Review the map"}),
-	}, [][2]string{{"start", "gen"}, {"gen", "check"}, {"check", "ok"}, {"ok", "lib"}, {"ok", "page"}, {"ok", "tick"}})
+	}, [][2]string{{"start", "gen"}, {"gen", "check"}, {"check", "ok"}, {"ok", "lib"}, {"ok", "page"}})
 	chat := e.newChat(map[string]any{"persona_id": e.imagePersona(t, "Painter", true)})["id"].(string)
 	id, im := e.generatedStep(t, blobs, wf, chat)
 	run := e.finishWFStep(t, id, "check", "PASS ![map](.vesper-run/outbox/map.png)")
@@ -205,17 +204,12 @@ func TestWorkflowImagesReachOutputs(t *testing.T) {
 	if items != 1 {
 		t.Fatalf("library image items: %d", items)
 	}
-	var page, ticket string
+	var page string
 	if err := e.pool.QueryRow(t.Context(), `SELECT coalesce(v.body_md, '') FROM artifacts a JOIN artifact_versions v ON v.id = a.current_version_id WHERE a.path = 'Maps/Cave'`).Scan(&page); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.pool.QueryRow(t.Context(), `SELECT description_md FROM tickets WHERE title = 'Review the map'`).Scan(&ticket); err != nil {
-		t.Fatal(err)
-	}
-	for _, body := range []string{page, ticket} {
-		if strings.Contains(body, "outbox") || !strings.Contains(body, "PASS") {
-			t.Fatalf("%q", body)
-		}
+	if strings.Contains(page, "outbox") || !strings.Contains(page, "PASS") {
+		t.Fatalf("%q", page)
 	}
 }
 

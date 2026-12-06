@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
@@ -21,11 +22,17 @@ func TestIdleRunnerPollingDoesNotNotify(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := store.New(pool)
+	me, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var runID uuid.UUID
-	if err := pool.QueryRow(ctx, `INSERT INTO runs(workspace_id,ticket_id,agent_id,mode,state,resolved_spec,harness,model,purpose)
-		SELECT t.workspace_id,t.id,a.id,'managed','completed','{}','codex','test','ticket'
-		FROM tickets t JOIN agents a ON a.workspace_id=t.workspace_id
-		WHERE t.key='PAY-214' AND a.handle='atlas' RETURNING id`).Scan(&runID); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO runs(workspace_id,agent_id,mode,state,resolved_spec,harness,model,purpose)
+		VALUES($1,$2,'managed','completed','{}','codex','test','chat') RETURNING id`, me.WorkspaceID, ag.ID).Scan(&runID); err != nil {
 		t.Fatal(err)
 	}
 	// A quiet queue, including the recovery queries used at runner startup.
@@ -52,7 +59,6 @@ func TestIdleRunnerPollingDoesNotNotify(t *testing.T) {
 	for _, sql := range []string{
 		"UPDATE runs SET state=state WHERE false", "DELETE FROM runs WHERE false",
 		"UPDATE run_turns SET status=status WHERE false", "DELETE FROM run_turns WHERE false",
-		"UPDATE plan_steps SET state=state WHERE false", "DELETE FROM plan_steps WHERE false",
 	} {
 		if _, err = pool.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
@@ -93,11 +99,17 @@ func TestRunEventsNotificationScopesRunID(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := store.New(pool)
+	me, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var runID uuid.UUID
-	if err := pool.QueryRow(ctx, `INSERT INTO runs(workspace_id,ticket_id,agent_id,mode,state,resolved_spec,harness,model,purpose)
-		SELECT t.workspace_id,t.id,a.id,'managed','running','{}','codex','test','ticket'
-		FROM tickets t JOIN agents a ON a.workspace_id=t.workspace_id
-		WHERE t.key='PAY-214' AND a.handle='atlas' RETURNING id`).Scan(&runID); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO runs(workspace_id,agent_id,mode,state,resolved_spec,harness,model,purpose)
+		VALUES($1,$2,'managed','running','{}','codex','test','chat') RETURNING id`, me.WorkspaceID, ag.ID).Scan(&runID); err != nil {
 		t.Fatal(err)
 	}
 	listener, err := pool.Acquire(ctx)
@@ -169,10 +181,11 @@ func TestConnectorAndSecretApprovalsNotifyRealtime(t *testing.T) {
 	}
 	ws := me.WorkspaceID
 
-	var agentID uuid.UUID
-	if err := pool.QueryRow(ctx, `SELECT id FROM agents WHERE workspace_id = $1 LIMIT 1`, ws).Scan(&agentID); err != nil {
+	ag, err := agents.EnsureAssistant(ctx, q, ws)
+	if err != nil {
 		t.Fatal(err)
 	}
+	agentID := ag.ID
 	var chatID uuid.UUID
 	if err := pool.QueryRow(ctx, `INSERT INTO chat_sessions (workspace_id, agent_id, created_by, title, harness, model) VALUES ($1, $2, $3, 'Connector test', 'codex', 'test') RETURNING id`, ws, agentID, me.ID).Scan(&chatID); err != nil {
 		t.Fatal(err)

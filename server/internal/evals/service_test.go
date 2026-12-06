@@ -32,21 +32,16 @@ func seedChatTurn(t *testing.T, pool *pgxpool.Pool, wsID, userID uuid.UUID, user
 	t.Helper()
 	ctx := context.Background()
 
-	var projectID, agentID, chatID uuid.UUID
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO projects (workspace_id, key, name, color)
-		VALUES ($1, 'EVL', 'Eval Project', '#3b82f6') RETURNING id`, wsID).Scan(&projectID); err != nil {
-		t.Fatalf("insert project: %v", err)
-	}
+	var agentID, chatID uuid.UUID
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO agents (workspace_id, name, handle, role, model)
 		VALUES ($1, 'Eval Agent', 'eval-agent', 'builder', 'claude-sonnet-4') RETURNING id`, wsID).Scan(&agentID); err != nil {
 		t.Fatalf("insert agent: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `
-		INSERT INTO chat_sessions (workspace_id, project_id, title, created_by, agent_id, harness, model)
-		VALUES ($1, $2, 'Captured Chat', $3, $4, 'claude', 'claude-sonnet-4') RETURNING id`,
-		wsID, projectID, userID, agentID).Scan(&chatID); err != nil {
+		INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model)
+		VALUES ($1, 'Captured Chat', $2, $3, 'claude', 'claude-sonnet-4') RETURNING id`,
+		wsID, userID, agentID).Scan(&chatID); err != nil {
 		t.Fatalf("insert chat_session: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `

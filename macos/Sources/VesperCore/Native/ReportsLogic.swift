@@ -460,18 +460,12 @@ public enum ReportsLogic {
     public static let tabPickerId = "reports-tab"
     public static let rangeFilterId = "reports-range"
     public static let groupFilterId = "reports-group"
-    public static let spacePrefix = "space:"
-
-    public static func spaceItemId(_ key: String) -> String { "\(spacePrefix)\(key)" }
 
     public static func navModel(
         tab: Tab,
         preset: RangePreset,
-        groupBy: GroupBy,
-        projectFilter: String,
-        projects: [API.Project]
+        groupBy: GroupBy
     ) -> NavModel {
-        let activeProjects = projects.filter { !$0.archived }
         var filters: [NavFilterMenu] = [
             NavFilterMenu(
                 id: rangeFilterId,
@@ -493,13 +487,6 @@ public enum ReportsLogic {
             ))
         }
 
-        var spaceItems: [NavItem] = [
-            NavItem(id: spaceItemId(""), title: "All spaces", icon: "briefcase"),
-        ]
-        spaceItems += activeProjects.map { proj in
-            NavItem(id: spaceItemId(proj.key), title: proj.name, icon: "briefcase", trailing: proj.key)
-        }
-
         return NavModel(
             id: navId,
             title: "Reports",
@@ -509,10 +496,8 @@ public enum ReportsLogic {
                 options: Tab.allCases.map { NavPickerOption(value: $0.rawValue, label: $0.label) }
             ),
             filters: filters,
-            sections: [
-                NavSection(id: "spaces", title: "Spaces", items: spaceItems),
-            ],
-            selectedId: spaceItemId(projectFilter)
+            sections: [],
+            selectedId: nil
         )
     }
 
@@ -520,7 +505,6 @@ public enum ReportsLogic {
         case selectTab(Tab)
         case selectRange(RangePreset)
         case selectGroup(GroupBy)
-        case selectSpace(String)
     }
 
     public static func navAction(for command: NativeCommand) -> NavActionResult? {
@@ -531,9 +515,6 @@ public enum ReportsLogic {
             return RangePreset(rawValue: value).map(NavActionResult.selectRange)
         case .navFilter(navId, groupFilterId, let value, _):
             return GroupBy(rawValue: value).map(NavActionResult.selectGroup)
-        case .navActivate(navId, let itemId, _):
-            guard itemId.hasPrefix(spacePrefix) else { return nil }
-            return .selectSpace(String(itemId.dropFirst(spacePrefix.count)))
         default:
             return nil
         }

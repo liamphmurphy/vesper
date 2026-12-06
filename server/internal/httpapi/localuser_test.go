@@ -12,12 +12,11 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 func newServer(t *testing.T) (*Server, http.Handler) {
 	pool := testdb.New(t)
-	s := &Server{AnonymousAPI: true, Pool: pool, Q: store.New(pool), Tracker: &tracker.Service{Pool: pool}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	s := &Server{AnonymousAPI: true, Pool: pool, Q: store.New(pool), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	return s, s.Handler()
 }
 

@@ -17,18 +17,17 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // Ref names something links can point at.
 type Ref struct {
-	Kind string // artifact | ticket | epic | agent
+	Kind string // artifact | agent
 	ID   uuid.UUID
 }
 
 // Mention is one source that mentions a target, with where.
 type Mention struct {
-	SourceKind string       `json:"source_kind"` // artifact | ticket | comment
+	SourceKind string       `json:"source_kind"` // artifact
 	SourceID   uuid.UUID    `json:"source_id"`
 	Source     links.Target `json:"source"` // how to show and open the source
 	Snippets   []string     `json:"snippets"`
@@ -75,15 +74,8 @@ func contains(xs []string, s string) bool {
 }
 
 func sourceTarget(r store.BacklinksRow) links.Target {
-	switch r.SourceKind {
-	case links.SourceArtifact:
-		a := store.Artifact{ID: r.SourceID, Title: deref(r.SourceTitle), Type: deref(r.SourceType), Path: r.SourcePath, Number: r.SourceNumber}
-		return links.ArtifactTarget(a, "")
-	case links.SourceComment:
-		return links.Target{Kind: "comment", ID: &r.SourceID, Title: "Comment on " + deref(r.TicketKey), DisplayID: deref(r.TicketKey),
-			Href: "/tickets/" + deref(r.TicketKey)}
-	}
-	return links.Target{Kind: links.KindTicket, ID: &r.SourceID, Title: deref(r.TicketTitle), DisplayID: deref(r.TicketKey), Href: "/tickets/" + deref(r.TicketKey)}
+	a := store.Artifact{ID: r.SourceID, Title: deref(r.SourceTitle), Type: deref(r.SourceType), Path: r.SourcePath, Number: r.SourceNumber}
+	return links.ArtifactTarget(a, "")
 }
 
 func deref[T any](p *T) T {
@@ -116,18 +108,6 @@ func Phrases(ctx context.Context, q *store.Queries, ws uuid.UUID, ref Ref) (phra
 			}
 		}
 		return []string{a.Title}, a.Title, nil
-	case links.KindTicket:
-		t, err := q.GetTicketByID(ctx, ref.ID)
-		if err != nil || t.WorkspaceID != ws {
-			return nil, "", apperr.ErrNotFound
-		}
-		return []string{t.Key}, t.Key, nil
-	case links.KindEpic:
-		e, err := q.GetEpic(ctx, store.GetEpicParams{ID: ref.ID, WorkspaceID: ws})
-		if err != nil {
-			return nil, "", err
-		}
-		return []string{e.Name}, e.Name, nil
 	}
 	return nil, "", nil // agents: names are too common to match as text
 }
@@ -224,32 +204,16 @@ func UnlinkedMentions(ctx context.Context, q *store.Queries, ws uuid.UUID, ref R
 					Snippets: []string{lineAround(*a.BodyMd, i)}})
 			}
 		}
-		ts, err := q.MentionCandidatesTickets(ctx, store.MentionCandidatesTicketsParams{WorkspaceID: ws, ExcludeID: ref.ID, Phrase: p})
-		if err != nil {
-			return nil, err
-		}
-		for _, t := range ts {
-			if skip[t.ID] {
-				continue
-			}
-			if i := findMention(t.DescriptionMd, p); i >= 0 {
-				skip[t.ID] = true
-				out = append(out, Mention{SourceKind: links.SourceTicket, SourceID: t.ID,
-					Source:   links.Target{Kind: links.KindTicket, ID: &t.ID, Title: t.Title, DisplayID: t.Key, Href: "/tickets/" + t.Key},
-					Snippets: []string{lineAround(t.DescriptionMd, i)}})
-			}
-		}
 	}
 	return out, nil
 }
 
 // LinkMention turns the first unlinked mention of a target in a source into
-// a [[link]]: a new version of a markdown artifact, or a description edit.
+// a [[link]]: a new version of a markdown artifact.
 func (s *Service) LinkMention(ctx context.Context, ws, userID uuid.UUID, ref Ref, sourceKind string, sourceID uuid.UUID) error {
 	var (
-		body   string
-		ticket store.Ticket
-		art    store.Artifact
+		body string
+		art  store.Artifact
 	)
 	q := store.New(s.Pool)
 	phrases, link, err := Phrases(ctx, q, ws, ref)
@@ -264,13 +228,8 @@ func (s *Service) LinkMention(ctx context.Context, ws, userID uuid.UUID, ref Ref
 		if body, _, err = current(ctx, q, art); err != nil {
 			return err
 		}
-	case links.SourceTicket:
-		if ticket, err = q.GetTicketByID(ctx, sourceID); err != nil || ticket.WorkspaceID != ws {
-			return apperr.ErrNotFound
-		}
-		body = ticket.DescriptionMd
 	default:
-		return apperr.Invalid("source_kind", "only artifacts and ticket descriptions can be edited this way")
+		return apperr.Invalid("source_kind", "only artifacts can be edited this way")
 	}
 	next := ""
 	for _, p := range phrases {
@@ -288,10 +247,6 @@ func (s *Service) LinkMention(ctx context.Context, ws, userID uuid.UUID, ref Ref
 		return apperr.Invalid("source", "no unlinked mention left to link")
 	}
 	note := fmt.Sprintf("Linked %s", link)
-	if sourceKind == links.SourceTicket {
-		_, err := s.Tracker.Update(ctx, ws, tracker.UserActor(userID), ticket.Key, tracker.Patch{DescriptionMd: &next})
-		return err
-	}
 	if art.Type == "note" {
 		_, err := s.SaveAsUser(ctx, ws, userID, Save{PageID: &art.ID, Path: *art.Path, Body: next, Note: note, BaseID: art.CurrentVersionID})
 		return err

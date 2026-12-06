@@ -1,19 +1,15 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/liamphmurphy/vesper/server/internal/agents"
-	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
 func TestKnowledgeBaseHTTPAndMCPTools(t *testing.T) {
 	t.Parallel()
 	e := newChatEnv(t)
-	ctx := t.Context()
 
 	// Seed pages in a folder (one private, one shared).
 	p1 := e.want("POST", "/knowledge/pages", map[string]any{
@@ -146,32 +142,7 @@ func TestKnowledgeBaseHTTPAndMCPTools(t *testing.T) {
 	}
 
 	// 3. Non-chat run token must NOT leak private pages via query_base.
-	atlas, err := e.q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: e.me.WorkspaceID, Handle: "atlas"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ticket, err := e.q.GetTicketByKey(ctx, store.GetTicketByKeyParams{WorkspaceID: e.me.WorkspaceID, Key: e.payKey})
-	if err != nil {
-		t.Fatal(err)
-	}
-	run, err := e.q.CreateRun(ctx, store.CreateRunParams{
-		WorkspaceID:  e.me.WorkspaceID,
-		TicketID:     &ticket.ID,
-		AgentID:      atlas.ID,
-		Mode:         "managed",
-		State:        "running",
-		Purpose:      "ticket",
-		Harness:      "codex",
-		Model:        "test",
-		ResolvedSpec: json.RawMessage(`{}`),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runToken, _, err := agents.IssueToken(ctx, e.q, atlas.ID, "run", "bases-test", &run.ID, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runToken := e.ticketRunToken()
 	code, runQB := e.tool(runToken, "query_base", map[string]any{"spec": map[string]any{"folder": "Projects"}})
 	if code != 200 || strings.Contains(fmtJSON(runQB), p1ID) || !strings.Contains(fmtJSON(runQB), p2ID) {
 		t.Fatalf("run query_base visibility mismatch: %d %v", code, runQB)

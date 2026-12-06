@@ -372,7 +372,6 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 					ChunkIndex:    int32(ch.Index),
 					OwnerUserID:   p.OwnerUserID,
 					Audience:      p.Audience,
-					ProjectID:     p.ProjectID,
 					Title:         p.Title,
 					Path:          p.Path,
 					Snippet:       ch.Snippet,
@@ -499,7 +498,6 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 						ChunkIndex:    int32(ch.Index),
 						OwnerUserID:   &owner,
 						SpaceID:       c.SpaceID,
-						ProjectID:     c.ProjectID,
 						Title:         c.Title,
 						Snippet:       ch.Snippet,
 						ContentHash:   hash,
@@ -631,7 +629,6 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 				Audience:      p.Audience,
 				PersonaID:     p.PersonaID,
 				SpaceID:       p.SpaceID,
-				ProjectID:     p.ProjectID,
 				MemoryType:    p.MemoryType,
 				Title:         p.Title,
 				Path:          p.Path,
@@ -787,7 +784,7 @@ func (s *Service) SearchPages(
 	ws uuid.UUID,
 	viewer *uuid.UUID,
 	includeAgent bool,
-	projectID *uuid.UUID,
+	_ *uuid.UUID,
 	query string,
 	limit int,
 ) ([]Match, error) {
@@ -809,9 +806,6 @@ func (s *Service) SearchPages(
 			continue
 		}
 		if !pageVisible(e, viewer, includeAgent) {
-			continue
-		}
-		if projectID != nil && (e.ProjectID == nil || *e.ProjectID != *projectID) {
 			continue
 		}
 		score := float64(DotF16(qVec, e.VectorF16))
@@ -887,7 +881,7 @@ func (s *Service) SearchMemories(
 func (s *Service) SearchChats(
 	ctx context.Context,
 	ws, userID uuid.UUID,
-	projectID *uuid.UUID,
+	_ *uuid.UUID,
 	query string,
 	limit int,
 ) ([]Match, error) {
@@ -909,9 +903,6 @@ func (s *Service) SearchChats(
 			continue
 		}
 		if e.OwnerUserID == nil || *e.OwnerUserID != userID {
-			continue
-		}
-		if projectID != nil && (e.ProjectID == nil || *e.ProjectID != *projectID) {
 			continue
 		}
 		score := float64(DotF16(qVec, e.VectorF16))

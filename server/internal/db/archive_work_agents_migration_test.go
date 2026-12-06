@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 )
 
@@ -12,14 +11,8 @@ import (
 // tokens, and deletes legacy project overrides while leaving the built-in
 // assistant agent and its tokens untouched.
 func TestArchiveWorkAgentsMigration(t *testing.T) {
-	f := newConstraintFixture(t)
+	f, sqlDB := newFixtureAtVersion(t, 254)
 	ctx := t.Context()
-	sqlDB := stdlib.OpenDBFromPool(f.pool)
-	defer sqlDB.Close()
-
-	if err := goose.DownToContext(ctx, sqlDB, ".", 254); err != nil {
-		t.Fatal(err)
-	}
 
 	var mainID, assistantID string
 	if err := f.pool.QueryRow(ctx, `INSERT INTO agents(workspace_id,name,handle,kind) VALUES($1,'Tech Lead','tech-lead','main') RETURNING id`, f.ws).Scan(&mainID); err != nil {
@@ -32,7 +25,7 @@ func TestArchiveWorkAgentsMigration(t *testing.T) {
 	mustExec(t, f.pool, `INSERT INTO agent_tokens(agent_id,token_hash,prefix,kind,label) VALUES($1,'hash-asst','vsp_a','run','live')`, assistantID)
 	mustExec(t, f.pool, `INSERT INTO agent_project_overrides(agent_id,project_id,spec) VALUES($1,$2,'{}'::jsonb)`, mainID, f.project)
 
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", 255); err != nil {
 		t.Fatal(err)
 	}
 

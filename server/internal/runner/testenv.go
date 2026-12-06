@@ -68,10 +68,6 @@ func takeTestFiles(output string) (string, map[string][]byte) {
 // testenv.RepoKey, or "" when the run has none.
 func testEnvRepo(ctx context.Context, q *store.Queries, c runCtx) string {
 	switch c.run.Purpose {
-	case "ticket":
-		if c.project.RepoUrl != nil {
-			return testenv.RepoKey(*c.project.RepoUrl)
-		}
 	case "chat":
 		if c.chatRepoAtStart != nil {
 			return testenv.RepoKey(*c.chatRepoAtStart)

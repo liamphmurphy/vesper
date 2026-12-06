@@ -28,7 +28,7 @@ func (s *Server) revealGitHubToken(ctx context.Context, ws uuid.UUID) (string, e
 	if s.Secrets == nil {
 		return "", nil
 	}
-	token, err := s.Secrets.Reveal(ctx, ws, nil, "git:pat")
+	token, err := s.Secrets.Reveal(ctx, ws, "git:pat")
 	if err != nil && !errors.Is(err, apperr.ErrNotFound) && !errors.Is(err, secrets.ErrNoKey) {
 		return "", err
 	}

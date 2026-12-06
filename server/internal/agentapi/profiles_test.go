@@ -22,40 +22,6 @@ func TestProfileToolsExist(t *testing.T) {
 	}
 }
 
-// Board writes are lead-only (ADR Kanban board, Decision 6): chat, planning
-// and delegated runs are neither served nor allowed them.
-func TestBoardToolsLeadOnly(t *testing.T) {
-	for _, tool := range []string{"estimate_ticket", "check_epic_criterion", "recheck_review"} {
-		if _, ok := ByName[tool]; !ok {
-			t.Fatalf("%s isn't in Tools", tool)
-		}
-		for name, list := range map[string][]string{"chat": chatTools, "space_coordinator": coordinatorTools, "planning": planningTools, "subagent": subagentTools, "lead hidden": leadHidden} {
-			if slices.Contains(list, tool) {
-				t.Errorf("%s profile allows %s", name, tool)
-			}
-		}
-		for _, p := range []string{profileChat, profilePlanning, profileSubagent} {
-			if slices.ContainsFunc(profileTools(p), func(tl Tool) bool { return tl.Name == tool }) {
-				t.Errorf("%s profile serves %s", p, tool)
-			}
-		}
-		if !slices.ContainsFunc(profileTools(profileLead), func(tl Tool) bool { return tl.Name == tool }) {
-			t.Errorf("lead profile doesn't serve %s", tool)
-		}
-	}
-	// The sub agent profile names the role and points at the brief and AGENTS.md,
-	// which carries the lifecycle rules.
-	if s := profileInstructions[profileSubagent]; strings.Contains(s, "claim_ticket") || strings.Contains(s, "complete_run") || !strings.Contains(s, "AGENTS.md") {
-		t.Errorf("sub agent profile text restates rules: %q", s)
-	}
-	// get_ticket (with the estimate and epic payload) stays on planning and subagent profiles.
-	for name, list := range map[string][]string{"planning": planningTools, "subagent": subagentTools} {
-		if !slices.Contains(list, "get_ticket") {
-			t.Errorf("%s profile lost get_ticket", name)
-		}
-	}
-}
-
 // asideRefused are the chat tools that change something. Every chat tool is
 // either one of these or readable in an aside, so a new chat tool has to be
 // classified before an aside can be given it.
@@ -186,15 +152,7 @@ func TestChatInstructionsToolsAreInChatProfile(t *testing.T) {
 // tool must be placed in an explicit profile or listed here so a chat tool can
 // never silently fall through to profileLead by omission.
 var leadOnlyOrInternalTools = []string{
-	"report_usage",
-	"list_tickets", "next_ticket", "claim_ticket", "update_ticket", "comment_ticket",
-	"create_ticket", "update_ticket_blockers", "estimate_ticket",
-	"create_epic", "get_epic", "update_epic", "list_epics", "check_epic_criterion",
-	"list_runs", "get_run", "reply_to_run",
-	"post_plan", "update_step", "log_event", "set_branch", "set_pr",
-	"get_prior_attempts", "check_criterion", "await_signal",
-	"publish_pattern", "reject_pattern", "delegate", "recheck_review",
-	"design_link_ticket",
+	"publish_pattern", "reject_pattern",
 }
 
 func TestEveryRegisteredToolHasExplicitProfile(t *testing.T) {

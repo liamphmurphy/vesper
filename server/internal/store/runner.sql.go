@@ -49,87 +49,6 @@ func (q *Queries) AbandonedChatCancellations(ctx context.Context, runnerID *stri
 	return items, nil
 }
 
-const claimChecksRun = `-- name: ClaimChecksRun :one
-UPDATE runs SET runner_id = $1,
-  execution_token = $2, execution_expires_at = $3
-WHERE id = (
-  SELECT r.id FROM runs r
-  WHERE r.state = 'waiting' AND r.wait_reason = 'checks' AND r.parent_run_id IS NOT NULL
-    AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
-    AND (r.runner_id = $1 OR r.runner_id IS NULL
-      OR r.runner_id NOT IN (SELECT id FROM runners WHERE heartbeat_at > now() - interval '45 seconds'))
-    AND NOT EXISTS (SELECT 1 FROM run_turns b WHERE b.run_id = r.id AND (b.status = 'running' OR b.execution_expires_at > now()))
-  ORDER BY r.started_at
-  LIMIT 1
-  FOR UPDATE SKIP LOCKED
-)
-RETURNING id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names
-`
-
-type ClaimChecksRunParams struct {
-	RunnerID           *string
-	ExecutionToken     *uuid.UUID
-	ExecutionExpiresAt *time.Time
-}
-
-// A delegated run that called complete_run and waits on its checks, once its
-// harness process has exited: this runner leases it to check the result. Only
-// runs this runner or a dead runner last held.
-func (q *Queries) ClaimChecksRun(ctx context.Context, arg ClaimChecksRunParams) (Run, error) {
-	row := q.db.QueryRow(ctx, claimChecksRun, arg.RunnerID, arg.ExecutionToken, arg.ExecutionExpiresAt)
-	var i Run
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.TicketID,
-		&i.AgentID,
-		&i.Mode,
-		&i.State,
-		&i.WaitReason,
-		&i.ResolvedSpec,
-		&i.DefinitionVersionID,
-		&i.Harness,
-		&i.Model,
-		&i.HarnessSessionID,
-		&i.Outcome,
-		&i.ToolCalls,
-		&i.InputTokens,
-		&i.OutputTokens,
-		&i.CostUsdMicros,
-		&i.CostSource,
-		&i.StartedAt,
-		&i.EndedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DispatchedByUserID,
-		&i.RunnerID,
-		&i.WorkspaceVolume,
-		&i.IdleTurns,
-		&i.ParentRunID,
-		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
-		&i.SetupMs,
-		&i.HarnessMs,
-		&i.ChecksMs,
-		&i.HoldUntil,
-		&i.HoldStartedAt,
-		&i.HoldAttempts,
-		&i.HoldResetKnown,
-		&i.CheckpointBranch,
-		&i.CheckpointAt,
-		&i.CheckpointError,
-		&i.WorkspaceHostPath,
-		&i.ExecutionToken,
-		&i.ExecutionExpiresAt,
-		&i.ContextTokens,
-		&i.Report,
-		&i.RolloverRequested,
-		&i.ChatToolNames,
-	)
-	return i, err
-}
-
 const claimPendingTurn = `-- name: ClaimPendingTurn :one
 UPDATE run_turns SET status = 'running', process_started_at = now(),
   execution_token = $1, execution_expires_at = $2
@@ -138,11 +57,6 @@ WHERE status = 'pending' AND id = (
   WHERE t.status = 'pending' AND r.mode = 'managed' AND r.state = 'running'
     AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
     AND NOT EXISTS (SELECT 1 FROM run_turns b WHERE b.run_id = t.run_id AND (b.status = 'running' OR b.execution_expires_at > now()))
-    -- A delegated run shares its parent's checkout: wait for the parent's process to exit.
-    AND NOT EXISTS (SELECT 1 FROM run_turns b WHERE b.run_id = r.parent_run_id AND (b.status = 'running' OR b.execution_expires_at > now()))
-    AND NOT EXISTS (
-      SELECT 1 FROM run_turns b JOIN runs c ON c.id = b.run_id
-      WHERE c.parent_run_id = r.id AND (b.status = 'running' OR b.execution_expires_at > now()))
   ORDER BY t.seq
   FOR UPDATE OF t SKIP LOCKED
   LIMIT 1
@@ -191,18 +105,14 @@ UPDATE runs SET state = 'starting', runner_id = $1,
 WHERE id = (
   SELECT r.id FROM runs r
   WHERE r.state = 'queued'
-    AND NOT EXISTS (SELECT 1 FROM run_turns b WHERE b.run_id = r.parent_run_id AND (b.status = 'running' OR b.execution_expires_at > now()))
-    AND (r.parent_run_id IS NOT NULL OR NOT EXISTS (
-      SELECT 1 FROM ticket_dependencies d JOIN tickets bt ON bt.id = d.blocker_id
-      WHERE d.ticket_id = r.ticket_id AND bt.status <> 'done'))
-    AND (r.purpose IN ('chat', 'space_coordinator') OR r.parent_run_id IS NOT NULL OR (SELECT count(*) FROM runs o WHERE o.agent_id = r.agent_id AND o.purpose NOT IN ('chat', 'space_coordinator') AND o.parent_run_id IS NULL AND o.state IN ('starting', 'running'))
+    AND (r.purpose IN ('chat', 'space_coordinator') OR (SELECT count(*) FROM runs o WHERE o.agent_id = r.agent_id AND o.purpose NOT IN ('chat', 'space_coordinator') AND o.state IN ('starting', 'running'))
         < greatest(coalesce((r.resolved_spec->>'max_concurrency')::int, 1), 1))
   -- Research waits behind every other kind of run.
   ORDER BY r.purpose IN ('research', 'workflow', 'learning'), r.started_at
   FOR UPDATE SKIP LOCKED
   LIMIT 1
 )
-RETURNING id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names
+RETURNING id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names
 `
 
 type ClaimQueuedRunParams struct {
@@ -213,17 +123,13 @@ type ClaimQueuedRunParams struct {
 
 // The runner (docs/dev/plan.md §6.4–6.6): queue, turns, heartbeats, PR sync.
 // The oldest queued run whose agent has a free slot (max_concurrency from
-// the frozen definition; waiting runs don't hold a slot). A delegated run is
-// a copy of its parent's agent, bounded by the parent's own parallel limit
-// instead, so it neither needs nor holds a slot. A ticket run whose blocker
-// tickets aren't Done stays queued.
+// the frozen definition; waiting runs don't hold a slot).
 func (q *Queries) ClaimQueuedRun(ctx context.Context, arg ClaimQueuedRunParams) (Run, error) {
 	row := q.db.QueryRow(ctx, claimQueuedRun, arg.RunnerID, arg.ExecutionToken, arg.ExecutionExpiresAt)
 	var i Run
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Mode,
 		&i.State,
@@ -247,13 +153,9 @@ func (q *Queries) ClaimQueuedRun(ctx context.Context, arg ClaimQueuedRunParams) 
 		&i.RunnerID,
 		&i.WorkspaceVolume,
 		&i.IdleTurns,
-		&i.ParentRunID,
 		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
 		&i.SetupMs,
 		&i.HarnessMs,
-		&i.ChecksMs,
 		&i.HoldUntil,
 		&i.HoldStartedAt,
 		&i.HoldAttempts,
@@ -462,7 +364,7 @@ const holdRun = `-- name: HoldRun :one
 UPDATE runs SET state = 'waiting_for_quota', wait_reason = NULL, hold_until = $1,
   hold_reset_known = $2, hold_attempts = hold_attempts + 1,
   hold_started_at = coalesce(hold_started_at, now())
-WHERE id = $3 RETURNING id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names
+WHERE id = $3 RETURNING id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names
 `
 
 type HoldRunParams struct {
@@ -479,7 +381,6 @@ func (q *Queries) HoldRun(ctx context.Context, arg HoldRunParams) (Run, error) {
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Mode,
 		&i.State,
@@ -503,13 +404,9 @@ func (q *Queries) HoldRun(ctx context.Context, arg HoldRunParams) (Run, error) {
 		&i.RunnerID,
 		&i.WorkspaceVolume,
 		&i.IdleTurns,
-		&i.ParentRunID,
 		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
 		&i.SetupMs,
 		&i.HarnessMs,
-		&i.ChecksMs,
 		&i.HoldUntil,
 		&i.HoldStartedAt,
 		&i.HoldAttempts,
@@ -574,26 +471,6 @@ func (q *Queries) IdleChatRuns(ctx context.Context, cutoff time.Time) ([]IdleCha
 	return items, nil
 }
 
-const latestTicketCheckpoint = `-- name: LatestTicketCheckpoint :one
-SELECT coalesce(checkpoint_branch, '')::text FROM runs
-WHERE ticket_id = $1 AND id <> $2 AND parent_run_id IS NULL AND purpose = 'ticket'
-ORDER BY started_at DESC LIMIT 1
-`
-
-type LatestTicketCheckpointParams struct {
-	TicketID *uuid.UUID
-	ID       uuid.UUID
-}
-
-// The checkpoint a new run on the ticket recovers from: only the latest earlier
-// run's, since a later run that left no checkpoint has superseded older ones.
-func (q *Queries) LatestTicketCheckpoint(ctx context.Context, arg LatestTicketCheckpointParams) (string, error) {
-	row := q.db.QueryRow(ctx, latestTicketCheckpoint, arg.TicketID, arg.ID)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const liveRunners = `-- name: LiveRunners :many
 SELECT id, backend, max_concurrent, running, version, started_at, heartbeat_at, host_workspaces_dir, slot_limit, cache_stats FROM runners WHERE heartbeat_at > now() - interval '45 seconds' ORDER BY started_at
 `
@@ -642,7 +519,7 @@ func (q *Queries) LiveWorkRunsCount(ctx context.Context) (int32, error) {
 }
 
 const lockRunNoWait = `-- name: LockRunNoWait :one
-SELECT id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs WHERE id = $1
+SELECT id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs WHERE id = $1
 `
 
 // Plain read used by the runner (it locks inside its own transactions).
@@ -652,7 +529,6 @@ func (q *Queries) LockRunNoWait(ctx context.Context, id uuid.UUID) (Run, error) 
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Mode,
 		&i.State,
@@ -676,13 +552,9 @@ func (q *Queries) LockRunNoWait(ctx context.Context, id uuid.UUID) (Run, error) 
 		&i.RunnerID,
 		&i.WorkspaceVolume,
 		&i.IdleTurns,
-		&i.ParentRunID,
 		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
 		&i.SetupMs,
 		&i.HarnessMs,
-		&i.ChecksMs,
 		&i.HoldUntil,
 		&i.HoldStartedAt,
 		&i.HoldAttempts,
@@ -752,7 +624,7 @@ func (q *Queries) OwnsRunExecution(ctx context.Context, arg OwnsRunExecutionPara
 }
 
 const pushRequestsWithOpenPRs = `-- name: PushRequestsWithOpenPRs :many
-SELECT p.id, p.workspace_id, p.chat_id, p.repo_url, p.branch, p.run_id, p.pr_url, p.pr_number, p.pr_state, cs.project_id
+SELECT p.id, p.workspace_id, p.chat_id, p.repo_url, p.branch, p.run_id, p.pr_url, p.pr_number, p.pr_state
 FROM push_requests p
 JOIN chat_sessions cs ON cs.id = p.chat_id
 WHERE p.pr_url IS NOT NULL AND coalesce(p.pr_state, 'open') IN ('draft', 'open')
@@ -771,7 +643,6 @@ type PushRequestsWithOpenPRsRow struct {
 	PrUrl       *string
 	PrNumber    *int32
 	PrState     *string
-	ProjectID   *uuid.UUID
 }
 
 func (q *Queries) PushRequestsWithOpenPRs(ctx context.Context, minAgeS int32) ([]PushRequestsWithOpenPRsRow, error) {
@@ -793,7 +664,6 @@ func (q *Queries) PushRequestsWithOpenPRs(ctx context.Context, minAgeS int32) ([
 			&i.PrUrl,
 			&i.PrNumber,
 			&i.PrState,
-			&i.ProjectID,
 		); err != nil {
 			return nil, err
 		}
@@ -1027,19 +897,16 @@ func (q *Queries) RunWorkspaceHostPaths(ctx context.Context, ids []uuid.UUID) ([
 }
 
 const runnerEnvironments = `-- name: RunnerEnvironments :many
-SELECT run_id, runner_id, recorded_at, payload, ticket_key, project_key, project_name FROM (
-  SELECT DISTINCT ON (coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), t.project_id)
+SELECT run_id, runner_id, recorded_at, payload FROM (
+  SELECT DISTINCT ON (coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''))
     r.id AS run_id, coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, '')::text AS runner_id,
-    e.at AS recorded_at, e.payload,
-    t.key AS ticket_key, p.key AS project_key, p.name AS project_name
+    e.at AS recorded_at, e.payload
   FROM run_events e
   JOIN runs r ON r.id = e.run_id
-  JOIN tickets t ON t.id = r.ticket_id
-  JOIN projects p ON p.id = t.project_id
   WHERE r.workspace_id = $1
     AND e.type = 'lifecycle' AND e.payload->>'state' = 'environment_snapshot'
     AND ($2::uuid IS NULL OR r.id = $2)
-  ORDER BY coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), t.project_id, e.at DESC, e.seq DESC
+  ORDER BY coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), e.at DESC, e.seq DESC
 ) AS snapshots
 ORDER BY recorded_at DESC
 LIMIT 50
@@ -1051,16 +918,13 @@ type RunnerEnvironmentsParams struct {
 }
 
 type RunnerEnvironmentsRow struct {
-	RunID       uuid.UUID
-	RunnerID    string
-	RecordedAt  time.Time
-	Payload     json.RawMessage
-	TicketKey   string
-	ProjectKey  string
-	ProjectName string
+	RunID      uuid.UUID
+	RunnerID   string
+	RecordedAt time.Time
+	Payload    json.RawMessage
 }
 
-// Latest observed setup per runner and project, or the exact run requested.
+// Latest observed setup per runner, or the exact run requested.
 func (q *Queries) RunnerEnvironments(ctx context.Context, arg RunnerEnvironmentsParams) ([]RunnerEnvironmentsRow, error) {
 	rows, err := q.db.Query(ctx, runnerEnvironments, arg.WorkspaceID, arg.RunID)
 	if err != nil {
@@ -1075,9 +939,6 @@ func (q *Queries) RunnerEnvironments(ctx context.Context, arg RunnerEnvironments
 			&i.RunnerID,
 			&i.RecordedAt,
 			&i.Payload,
-			&i.TicketKey,
-			&i.ProjectKey,
-			&i.ProjectName,
 		); err != nil {
 			return nil, err
 		}
@@ -1101,61 +962,21 @@ func (q *Queries) RunnerSlotLimit(ctx context.Context, id string) (*int32, error
 	return slot_limit, err
 }
 
-const runsToCheckpoint = `-- name: RunsToCheckpoint :many
-SELECT id FROM runs
-WHERE ticket_id = $1 AND id <> $2 AND parent_run_id IS NULL AND purpose = 'ticket'
-  AND state IN ('completed', 'failed', 'cancelled') AND workspace_volume IS NOT NULL AND checkpoint_at IS NULL
-ORDER BY started_at
-`
-
-type RunsToCheckpointParams struct {
-	TicketID *uuid.UUID
-	ID       uuid.UUID
-}
-
-// Earlier ended runs of a ticket whose workspace has not been checkpointed; a new run on the ticket would otherwise start without them.
-func (q *Queries) RunsToCheckpoint(ctx context.Context, arg RunsToCheckpointParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, runsToCheckpoint, arg.TicketID, arg.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []uuid.UUID{}
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const secretsForRun = `-- name: SecretsForRun :many
-SELECT DISTINCT ON (name) id, name, grants_scope, project_id FROM secrets
-WHERE workspace_id = $1 AND (project_id IS NULL OR project_id = $2)
-ORDER BY name, project_id NULLS LAST
+SELECT DISTINCT ON (name) id, name, grants_scope FROM secrets
+WHERE workspace_id = $1
+ORDER BY name
 `
-
-type SecretsForRunParams struct {
-	WorkspaceID uuid.UUID
-	ProjectID   *uuid.UUID
-}
 
 type SecretsForRunRow struct {
 	ID          uuid.UUID
 	Name        string
 	GrantsScope *string
-	ProjectID   *uuid.UUID
 }
 
-// Workspace secrets plus the project's own; a project secret shadows the
-// workspace one with the same name.
-func (q *Queries) SecretsForRun(ctx context.Context, arg SecretsForRunParams) ([]SecretsForRunRow, error) {
-	rows, err := q.db.Query(ctx, secretsForRun, arg.WorkspaceID, arg.ProjectID)
+// Workspace secrets for a run.
+func (q *Queries) SecretsForRun(ctx context.Context, workspaceID uuid.UUID) ([]SecretsForRunRow, error) {
+	rows, err := q.db.Query(ctx, secretsForRun, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -1163,12 +984,7 @@ func (q *Queries) SecretsForRun(ctx context.Context, arg SecretsForRunParams) ([
 	items := []SecretsForRunRow{}
 	for rows.Next() {
 		var i SecretsForRunRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.GrantsScope,
-			&i.ProjectID,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.Name, &i.GrantsScope); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1393,9 +1209,8 @@ const setWorkspaceRunnerSettings = `-- name: SetWorkspaceRunnerSettings :exec
 UPDATE workspaces
 SET host_folder_workspaces = coalesce($2::boolean, host_folder_workspaces),
     max_concurrent_subagents = coalesce($3::int, max_concurrent_subagents),
-    max_parallel_delegations = coalesce($4::int, max_parallel_delegations),
-    subagent_tier_routing = coalesce($5::boolean, subagent_tier_routing),
-    subagent_tier_models = coalesce($6::jsonb, subagent_tier_models),
+    subagent_tier_routing = coalesce($4::boolean, subagent_tier_routing),
+    subagent_tier_models = coalesce($5::jsonb, subagent_tier_models),
     updated_at = now()
 WHERE id = $1
 `
@@ -1404,7 +1219,6 @@ type SetWorkspaceRunnerSettingsParams struct {
 	ID                     uuid.UUID
 	HostFolderWorkspaces   *bool
 	MaxConcurrentSubagents *int32
-	MaxParallelDelegations *int32
 	SubagentTierRouting    *bool
 	SubagentTierModels     []byte
 }
@@ -1414,7 +1228,6 @@ func (q *Queries) SetWorkspaceRunnerSettings(ctx context.Context, arg SetWorkspa
 		arg.ID,
 		arg.HostFolderWorkspaces,
 		arg.MaxConcurrentSubagents,
-		arg.MaxParallelDelegations,
 		arg.SubagentTierRouting,
 		arg.SubagentTierModels,
 	)
@@ -1422,7 +1235,7 @@ func (q *Queries) SetWorkspaceRunnerSettings(ctx context.Context, arg SetWorkspa
 }
 
 const spacePushRequestsWithOpenPRs = `-- name: SpacePushRequestsWithOpenPRs :many
-SELECT p.id, p.workspace_id, p.chat_id, p.repo_url, p.branch, p.run_id, p.pr_url, p.pr_number, p.pr_state, cs.project_id
+SELECT p.id, p.workspace_id, p.chat_id, p.repo_url, p.branch, p.run_id, p.pr_url, p.pr_number, p.pr_state
 FROM push_requests p
 JOIN chat_sessions cs ON cs.id = p.chat_id
 WHERE cs.space_id = $1 AND cs.workspace_id = $2 AND cs.created_by = $3
@@ -1448,7 +1261,6 @@ type SpacePushRequestsWithOpenPRsRow struct {
 	PrUrl       *string
 	PrNumber    *int32
 	PrState     *string
-	ProjectID   *uuid.UUID
 }
 
 // Open PRs in one space for on-demand refresh (bypasses min_age_s).
@@ -1471,7 +1283,6 @@ func (q *Queries) SpacePushRequestsWithOpenPRs(ctx context.Context, arg SpacePus
 			&i.PrUrl,
 			&i.PrNumber,
 			&i.PrState,
-			&i.ProjectID,
 		); err != nil {
 			return nil, err
 		}
@@ -1491,10 +1302,9 @@ WHERE r.mode = 'managed' AND r.state = 'running' AND r.purpose NOT IN ('chat', '
   AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status IN ('pending', 'running'))
   AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
   AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.execution_expires_at > now())
-  AND NOT EXISTS (SELECT 1 FROM runs c WHERE c.parent_run_id = r.id AND c.state NOT IN ('completed', 'failed', 'cancelled'))
 `
 
-// Managed runs left running with no turn to execute and no live delegated run:
+// Managed runs left running with no turn to execute:
 // a runner shut down mid-turn and finished the turn instead of leaving it for
 // RequeueInterrupted. Only this runner's and dead runners' runs, since a live
 // runner may be between a turn and its follow-up.
@@ -1518,97 +1328,12 @@ func (q *Queries) StrandedRuns(ctx context.Context, runnerID *string) ([]uuid.UU
 	return items, nil
 }
 
-const ticketsWithOpenPRs = `-- name: TicketsWithOpenPRs :many
-SELECT t.id, t.workspace_id, t.key, t.epic_id, t.pr_url, t.pr_number, t.pr_state, t.status, t.project_id
-FROM tickets t
-WHERE t.pr_url IS NOT NULL AND coalesce(t.pr_state, 'open') IN ('draft', 'open')
-  AND (t.pr_synced_at IS NULL OR t.pr_synced_at < now() - make_interval(secs => $1::int))
-ORDER BY t.pr_synced_at NULLS FIRST
-LIMIT 50
-`
-
-type TicketsWithOpenPRsRow struct {
-	ID          uuid.UUID
-	WorkspaceID uuid.UUID
-	Key         string
-	EpicID      *uuid.UUID
-	PrUrl       *string
-	PrNumber    *int32
-	PrState     *string
-	Status      string
-	ProjectID   uuid.UUID
-}
-
-func (q *Queries) TicketsWithOpenPRs(ctx context.Context, minAgeS int32) ([]TicketsWithOpenPRsRow, error) {
-	rows, err := q.db.Query(ctx, ticketsWithOpenPRs, minAgeS)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []TicketsWithOpenPRsRow{}
-	for rows.Next() {
-		var i TicketsWithOpenPRsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.Key,
-			&i.EpicID,
-			&i.PrUrl,
-			&i.PrNumber,
-			&i.PrState,
-			&i.Status,
-			&i.ProjectID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const touchPRSync = `-- name: TouchPRSync :exec
-UPDATE tickets SET pr_synced_at = now() WHERE id = $1
-`
-
-func (q *Queries) TouchPRSync(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, touchPRSync, id)
-	return err
-}
-
 const touchPushRequestPRSync = `-- name: TouchPushRequestPRSync :exec
 UPDATE push_requests SET pr_synced_at = now() WHERE id = $1
 `
 
 func (q *Queries) TouchPushRequestPRSync(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, touchPushRequestPRSync, id)
-	return err
-}
-
-const updatePRSync = `-- name: UpdatePRSync :exec
-UPDATE tickets SET pr_state = $2, pr_additions = $3, pr_deletions = $4, pr_synced_at = now(),
-  pr_closed_unmerged = $5
-WHERE id = $1
-`
-
-type UpdatePRSyncParams struct {
-	ID               uuid.UUID
-	PrState          *string
-	PrAdditions      *int32
-	PrDeletions      *int32
-	PrClosedUnmerged bool
-}
-
-func (q *Queries) UpdatePRSync(ctx context.Context, arg UpdatePRSyncParams) error {
-	_, err := q.db.Exec(ctx, updatePRSync,
-		arg.ID,
-		arg.PrState,
-		arg.PrAdditions,
-		arg.PrDeletions,
-		arg.PrClosedUnmerged,
-	)
 	return err
 }
 
@@ -1650,7 +1375,7 @@ func (q *Queries) WorkspaceImageEngine(ctx context.Context, id uuid.UUID) (strin
 }
 
 const workspaceRunnerSettings = `-- name: WorkspaceRunnerSettings :one
-SELECT host_folder_workspaces, max_concurrent_subagents, max_parallel_delegations, subagent_tier_routing, subagent_tier_models, default_auto_rollover_tokens
+SELECT host_folder_workspaces, max_concurrent_subagents, subagent_tier_routing, subagent_tier_models, default_auto_rollover_tokens
 FROM workspaces
 WHERE id = $1
 `
@@ -1658,7 +1383,6 @@ WHERE id = $1
 type WorkspaceRunnerSettingsRow struct {
 	HostFolderWorkspaces      bool
 	MaxConcurrentSubagents    int32
-	MaxParallelDelegations    int32
 	SubagentTierRouting       bool
 	SubagentTierModels        json.RawMessage
 	DefaultAutoRolloverTokens *int64
@@ -1670,7 +1394,6 @@ func (q *Queries) WorkspaceRunnerSettings(ctx context.Context, id uuid.UUID) (Wo
 	err := row.Scan(
 		&i.HostFolderWorkspaces,
 		&i.MaxConcurrentSubagents,
-		&i.MaxParallelDelegations,
 		&i.SubagentTierRouting,
 		&i.SubagentTierModels,
 		&i.DefaultAutoRolloverTokens,

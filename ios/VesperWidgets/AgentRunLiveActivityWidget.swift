@@ -29,17 +29,10 @@ struct AgentRunLiveActivityWidget: Widget {
                             Text(displayAgentName(context.attributes))
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
-                            if !context.attributes.ticketKey.isEmpty {
-                                Text(context.attributes.ticketKey)
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            } else {
-                                Text(CompanionActivityLogic.harnessLabel(context.attributes.harness))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
+                            Text(CompanionActivityLogic.harnessLabel(context.attributes.harness))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                 }
@@ -138,14 +131,6 @@ private struct LockScreenLiveActivityView: View {
                         Text(displayAgentName(attributes))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        if !attributes.ticketKey.isEmpty {
-                            Text(attributes.ticketKey)
-                                .font(.caption2.monospaced().weight(.medium))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(tint.opacity(0.14), in: Capsule())
-                                .foregroundStyle(tint)
-                        }
                     }
                     Text(attributes.title)
                         .font(.headline)

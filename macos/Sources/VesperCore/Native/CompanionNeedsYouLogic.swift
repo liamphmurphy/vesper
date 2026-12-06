@@ -154,7 +154,6 @@ public enum CompanionNeedsYouLogic {
             kind: item.kind,
             itemId: item.id,
             runId: item.runId.flatMap { $0.isEmpty ? nil : $0 },
-            ticketKey: item.ticketKey.flatMap { $0.isEmpty ? nil : $0 },
             agentHandle: item.agent?.handle.flatMap { $0.isEmpty ? nil : $0 }
         )
     }
@@ -165,10 +164,9 @@ public enum CompanionNeedsYouLogic {
         item.kind == "approval" && NotificationLogic.decisionRequest(alert(for: item), .approve) != nil
     }
 
-    /// A reply box: a run's question that can be answered with a ticket comment to its agent.
+    /// Inline ticket replies are no longer supported.
     public static func canReply(_ item: InboxItem) -> Bool {
-        InboxTray.action(kind: item.kind, hasRun: !(item.runId ?? "").isEmpty) == .reply
-            && NotificationLogic.replyRequest(alert(for: item), "x") != nil
+        false
     }
 
     /// Where an item's link leads on the phone.

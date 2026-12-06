@@ -39,10 +39,9 @@ func TestLiveChatSteerAndToolApprovalAPI(t *testing.T) {
 	}
 
 	srv := &Server{
-		Pool:    e.pool,
-		Q:       e.q,
-		Tracker: e.runs.Tracker,
-		Runs:    e.runs,
+		Pool: e.pool,
+		Q:    e.q,
+		Runs: e.runs,
 	}
 	meCtx := auth.WithUser(ctx, e.me)
 	otherCtx := auth.WithUser(ctx, other)
@@ -167,7 +166,7 @@ func TestLiveChatSteerAndToolApprovalAPI(t *testing.T) {
 	for _, item := range myInbox.(api.ListInbox200JSONResponse).Items {
 		if item.Id == wantInboxID {
 			foundMine = true
-			if item.Href != "/chat/"+chatIDStr || item.TicketKey != "" {
+			if item.Href != "/chat/"+chatIDStr {
 				t.Fatalf("unexpected chat approval inbox item: %+v", item)
 			}
 		}

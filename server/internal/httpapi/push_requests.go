@@ -78,14 +78,12 @@ func (s *Server) DecidePushRequest(ctx context.Context, req api.DecidePushReques
 	if cur.State != "pending" {
 		return nil, apperr.Conflict("this push is no longer waiting")
 	}
-	chat, err := s.Q.GetChatSession(ctx, store.GetChatSessionParams{ID: cur.ChatID, WorkspaceID: ws})
-	if err != nil {
+	if _, err := s.Q.GetChatSession(ctx, store.GetChatSessionParams{ID: cur.ChatID, WorkspaceID: ws}); err != nil {
 		return nil, err
 	}
 	gh := &pushreq.GitHub{BaseURL: s.GitHubAPIURL}
 	if s.Secrets != nil {
-		project := runs.ProjectIDOrNil(chat.ProjectID)
-		token, err := s.Secrets.Reveal(ctx, ws, &project, "git:pat")
+		token, err := s.Secrets.Reveal(ctx, ws, "git:pat")
 		if err != nil && !errors.Is(err, apperr.ErrNotFound) && !errors.Is(err, secrets.ErrNoKey) {
 			return nil, err
 		}

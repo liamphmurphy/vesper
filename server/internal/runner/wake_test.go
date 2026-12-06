@@ -29,7 +29,6 @@ func TestRunnerWakesOnNotify(t *testing.T) {
 
 	start := time.Now()
 	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{
-		Project: "PAY",
 		Title:   "Voice wake test",
 		Message: &runs.ChatMessageInput{Body: "quick ping", Voice: true},
 	})

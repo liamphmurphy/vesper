@@ -88,7 +88,7 @@ func TestVerifyHarnessStoresKeyAndDiscovers(t *testing.T) {
 	if out["ok"] != true || len(out["models"].([]any)) != 3 || out["error"] != nil || out["credential"] != nil {
 		t.Fatalf("verify: %v", out)
 	}
-	if got, err := box.Reveal(context.Background(), e.me.WorkspaceID, nil, "harness:anthropic"); err != nil || got != "sk-ant-api03-good" {
+	if got, err := box.Reveal(context.Background(), e.me.WorkspaceID, "harness:anthropic"); err != nil || got != "sk-ant-api03-good" {
 		t.Fatalf("stored %q, %v", got, err)
 	}
 	if seen[len(seen)-1] != "claude-code=sk-ant-api03-good" {
@@ -100,7 +100,7 @@ func TestVerifyHarnessStoresKeyAndDiscovers(t *testing.T) {
 
 	stored := func(name string) string {
 		t.Helper()
-		v, err := box.Reveal(context.Background(), e.me.WorkspaceID, nil, name)
+		v, err := box.Reveal(context.Background(), e.me.WorkspaceID, name)
 		if err != nil {
 			return ""
 		}

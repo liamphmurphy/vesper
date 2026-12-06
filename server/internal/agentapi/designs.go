@@ -12,7 +12,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/canvas"
 	"github.com/liamphmurphy/vesper/server/internal/design"
 	"github.com/liamphmurphy/vesper/server/internal/designs"
-	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
 type DesignFlowsIn struct {
@@ -132,36 +131,4 @@ func designInspect(ctx context.Context, d Deps, c agents.Caller, in DesignInspec
 	out["canvas_id"] = cv.ID
 	out["version"] = v.Seq
 	return out, nil
-}
-
-type DesignLinkTicketIn struct {
-	CanvasID uuid.UUID `json:"canvas_id"`
-	NodeID   string    `json:"node_id" jsonschema:"The frame or component (n_…) to link"`
-	Ticket   string    `json:"ticket" jsonschema:"The ticket key, e.g. PAY-214"`
-	Unlink   bool      `json:"unlink,omitempty" jsonschema:"Remove the link instead"`
-	Why      string    `json:"why,omitempty" jsonschema:"Why the frame belongs with the ticket, in a few words"`
-}
-
-// designLinkTicket is design_link_ticket: a link_ticket (or unlink_ticket) op
-// through the suggestion route, so it follows the person's review rules. Runs
-// on a linked ticket receive the frame's PNG and Inspect output.
-func designLinkTicket(ctx context.Context, d Deps, c agents.Caller, in DesignLinkTicketIn) (any, error) {
-	s, _, v, err := designTarget(ctx, d, c, "design_link_ticket", in.CanvasID)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := d.Q.GetTicketByKey(ctx, store.GetTicketByKeyParams{WorkspaceID: c.Agent.WorkspaceID, Key: in.Ticket}); errors.Is(err, pgx.ErrNoRows) {
-		return nil, apperr.Invalid("ticket", "no ticket %s in this workspace", in.Ticket)
-	} else if err != nil {
-		return nil, err
-	}
-	op, summary := "link_ticket", "Link a frame to "+in.Ticket
-	if in.Unlink {
-		op, summary = "unlink_ticket", "Unlink a frame from "+in.Ticket
-	}
-	why := in.Why
-	if why == "" {
-		why = summary
-	}
-	return propose(ctx, d, c, s, in.CanvasID, v.Seq, summary, []design.Op{{"op": op, "node": in.NodeID, "ticket": in.Ticket, "why": why}})
 }

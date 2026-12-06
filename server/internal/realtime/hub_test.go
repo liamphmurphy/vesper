@@ -11,10 +11,11 @@ import (
 
 func TestCommitNotifications(t *testing.T) {
 	pool := testdb.New(t)
-	// Ticket triggers send nothing for statements that touch no rows, so seed one.
+	// Row triggers send nothing for statements that touch no rows, so seed a chat session.
 	if _, err := pool.Exec(context.Background(), `WITH w AS (INSERT INTO workspaces(name,slug) VALUES('W','w') RETURNING id),
-		p AS (INSERT INTO projects(workspace_id,key,name,color) SELECT id,'PRJ','P','#000' FROM w RETURNING id, workspace_id)
-		INSERT INTO tickets(workspace_id,project_id,number,key,title) SELECT workspace_id,id,1,'PRJ-1','T' FROM p`); err != nil {
+		u AS (INSERT INTO users(workspace_id,name,email,initials,password_hash) SELECT id,'U','u@example.com','U','x' FROM w RETURNING id, workspace_id),
+		a AS (INSERT INTO agents(workspace_id,name,handle) SELECT id,'A','agent' FROM w RETURNING id, workspace_id)
+		INSERT INTO chat_sessions(workspace_id,title,created_by,agent_id,harness,model) SELECT u.workspace_id,'T',u.id,a.id,'codex','test' FROM u JOIN a ON a.workspace_id=u.workspace_id`); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -33,7 +34,7 @@ func TestCommitNotifications(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.Exec(ctx, "UPDATE tickets SET title=title"); err != nil {
+	if _, err = tx.Exec(ctx, "UPDATE chat_sessions SET title=title"); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -49,12 +50,12 @@ func TestCommitNotifications(t *testing.T) {
 		t.Fatalf("notification after rollback: %s", msg)
 	case <-time.After(80 * time.Millisecond):
 	}
-	if _, err = pool.Exec(ctx, "UPDATE tickets SET title=title"); err != nil {
+	if _, err = pool.Exec(ctx, "UPDATE chat_sessions SET title=title"); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case msg := <-ch:
-		if !strings.Contains(msg, "ticket.updated") {
+		if !strings.Contains(msg, "chat.updated") {
 			t.Fatal(msg)
 		}
 	case <-time.After(time.Second):

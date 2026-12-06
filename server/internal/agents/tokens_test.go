@@ -22,9 +22,12 @@ func TestTokens(t *testing.T) {
 	}
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: me.WorkspaceID, Handle: "atlas"})
+	ag, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
+	if err != nil {
+		t.Fatalf("ensure assistant: %v", err)
+	}
 
-	tok, row, err := agents.IssueToken(ctx, q, atlas.ID, "unmanaged", "Maya's laptop", nil, &me.ID, nil)
+	tok, row, err := agents.IssueToken(ctx, q, ag.ID, "unmanaged", "Maya's laptop", nil, &me.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +35,7 @@ func TestTokens(t *testing.T) {
 		t.Fatalf("token %q prefix %q", tok, row.Prefix)
 	}
 	c, err := agents.ResolveToken(ctx, q, tok)
-	if err != nil || c.Agent.Handle != "atlas" || c.Kind != "unmanaged" {
+	if err != nil || c.Agent.Handle != ag.Handle || c.Kind != "unmanaged" {
 		t.Fatalf("resolve: %+v %v", c, err)
 	}
 	for _, bad := range []string{"", "vsp_nope", "la_nope", tok + "x", strings.TrimPrefix(tok, agents.TokenPrefix), "la_" + strings.TrimPrefix(tok, agents.TokenPrefix)} {
@@ -41,17 +44,17 @@ func TestTokens(t *testing.T) {
 		}
 	}
 	past := time.Now().Add(-time.Minute)
-	expired, _, _ := agents.IssueToken(ctx, q, atlas.ID, "run", "", nil, nil, &past)
+	expired, _, _ := agents.IssueToken(ctx, q, ag.ID, "run", "", nil, nil, &past)
 	if _, err := agents.ResolveToken(ctx, q, expired); !errors.Is(err, agents.ErrBadToken) {
 		t.Fatalf("expired token accepted: %v", err)
 	}
-	if err := agents.RevokeToken(ctx, q, atlas.ID, row.ID); err != nil {
+	if err := agents.RevokeToken(ctx, q, ag.ID, row.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := agents.ResolveToken(ctx, q, tok); !errors.Is(err, agents.ErrBadToken) {
 		t.Fatal("revoked token still works")
 	}
-	if err := agents.RevokeToken(ctx, q, atlas.ID, row.ID); err == nil {
+	if err := agents.RevokeToken(ctx, q, ag.ID, row.ID); err == nil {
 		t.Fatal("double revoke should be not found")
 	}
 }
@@ -66,16 +69,19 @@ func TestLegacyTokenPrefix(t *testing.T) {
 	}
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: me.WorkspaceID, Handle: "atlas"})
+	ag, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
+	if err != nil {
+		t.Fatalf("ensure assistant: %v", err)
+	}
 
 	legacy := agents.LegacyTokenPrefix + "Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFy"
 	h := sha256.Sum256([]byte(legacy))
 	if _, err := q.CreateAgentToken(ctx, store.CreateAgentTokenParams{
-		AgentID: atlas.ID, TokenHash: h[:], Prefix: legacy[:7], Kind: "unmanaged", Label: "old laptop", CreatedByUserID: &me.ID,
+		AgentID: ag.ID, TokenHash: h[:], Prefix: legacy[:7], Kind: "unmanaged", Label: "old laptop", CreatedByUserID: &me.ID,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := agents.ResolveToken(ctx, q, legacy); err != nil || c.Agent.Handle != "atlas" {
+	if c, err := agents.ResolveToken(ctx, q, legacy); err != nil || c.Agent.Handle != ag.Handle {
 		t.Fatalf("legacy token: %+v %v", c, err)
 	}
 	if _, err := agents.ResolveToken(ctx, q, agents.TokenPrefix+legacy[len(agents.LegacyTokenPrefix):]); !errors.Is(err, agents.ErrBadToken) {
@@ -91,10 +97,13 @@ func TestPolicyTokenScope(t *testing.T) {
 	}
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: me.WorkspaceID, Handle: "atlas"})
+	ag, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
+	if err != nil {
+		t.Fatalf("ensure assistant: %v", err)
+	}
 
 	exp := time.Now().Add(time.Hour)
-	policyTok, row, err := agents.IssueToken(ctx, q, atlas.ID, agents.TokenKindPolicy, "subagent policy", nil, nil, &exp)
+	policyTok, row, err := agents.IssueToken(ctx, q, ag.ID, agents.TokenKindPolicy, "subagent policy", nil, nil, &exp)
 	if err != nil {
 		t.Fatalf("IssueToken(policy): %v", err)
 	}
@@ -102,10 +111,10 @@ func TestPolicyTokenScope(t *testing.T) {
 		t.Fatalf("ResolveToken accepted policy-only token: err=%v", err)
 	}
 	c, err := agents.ResolvePolicyToken(ctx, q, policyTok)
-	if err != nil || c.Kind != agents.TokenKindPolicy || c.Agent.Handle != "atlas" {
+	if err != nil || c.Kind != agents.TokenKindPolicy || c.Agent.Handle != ag.Handle {
 		t.Fatalf("ResolvePolicyToken = %+v, err=%v", c, err)
 	}
-	if err := agents.RevokeToken(ctx, q, atlas.ID, row.ID); err != nil {
+	if err := agents.RevokeToken(ctx, q, ag.ID, row.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := agents.ResolvePolicyToken(ctx, q, policyTok); !errors.Is(err, agents.ErrBadToken) {

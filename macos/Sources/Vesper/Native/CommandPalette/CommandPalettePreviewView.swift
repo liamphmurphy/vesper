@@ -109,13 +109,10 @@ struct CommandPalettePreviewView: View {
 
     private func inboxPreview(_ item: API.InboxItem) -> some View {
         let kindLabel = item.kind.rawValue.replacingOccurrences(of: "_", with: " ").uppercased()
-        let header = [kindLabel, item.needsYou ? "NEEDS YOU" : nil, item.ticketKey.isEmpty ? nil : item.ticketKey]
+        let header = [kindLabel, item.needsYou ? "NEEDS YOU" : nil]
             .compactMap { $0 }
             .joined(separator: " · ")
-        let meta = [
-            item.agent.map { "\($0.name) asked \(APIDate.timeline(item.createdAt))" } ?? "Waiting since \(APIDate.timeline(item.createdAt))",
-            item.project.isEmpty ? nil : item.project,
-        ].compactMap { $0 }.joined(separator: " · ")
+        let meta = item.agent.map { "\($0.name) asked \(APIDate.timeline(item.createdAt))" } ?? "Waiting since \(APIDate.timeline(item.createdAt))"
 
         return VStack(alignment: .leading, spacing: 10) {
             sectionKicker(header, color: item.needsYou ? amberColor : accentColor)

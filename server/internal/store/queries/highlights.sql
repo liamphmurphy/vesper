@@ -20,8 +20,6 @@ WITH replies AS (
   WHERE c.workspace_id = sqlc.arg(workspace_id) AND c.created_by = sqlc.arg(user_id)
     AND m.role = 'assistant'
     AND m.created_at < sqlc.arg(until_time)::timestamptz
-    AND (sqlc.narg(project_key)::text IS NULL OR c.project_id IN (
-      SELECT id FROM projects WHERE workspace_id = c.workspace_id AND key = sqlc.narg(project_key)))
   ORDER BY coalesce(m.run_turn_id, m.id), m.seq
 )
 SELECT persona_id, persona, harness, model, effort, effort_level, reasons,

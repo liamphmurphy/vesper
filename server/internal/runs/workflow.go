@@ -23,7 +23,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/chatmodels"
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -71,8 +70,8 @@ type WorkflowEngine struct {
 	WebhookLookupIP  func(ctx context.Context, host string) ([]net.IP, error)
 }
 
-func NewWorkflowEngine(pool *pgxpool.Pool, arts *artifacts.Service, tr *tracker.Service) *WorkflowEngine {
-	e := &WorkflowEngine{Pool: pool, Wiki: &wiki.Service{Pool: pool, Artifacts: arts, Tracker: tr}}
+func NewWorkflowEngine(pool *pgxpool.Pool, arts *artifacts.Service) *WorkflowEngine {
+	e := &WorkflowEngine{Pool: pool, Wiki: &wiki.Service{Pool: pool, Artifacts: arts}}
 	if arts != nil {
 		e.Blobs, e.Bucket = arts.Blobs, arts.Bucket
 	}
@@ -80,7 +79,7 @@ func NewWorkflowEngine(pool *pgxpool.Pool, arts *artifacts.Service, tr *tracker.
 }
 
 func (s *Service) workflows() *WorkflowEngine {
-	e := NewWorkflowEngine(s.Pool, s.Artifacts, s.Tracker)
+	e := NewWorkflowEngine(s.Pool, s.Artifacts)
 	e.CustomApps = s.CustomApps
 	e.Catalog = s.ChatCatalog()
 	e.GeminiImageStatus = s.GeminiImageStatus
@@ -382,14 +381,7 @@ func (s *Service) StartWorkflow(ctx context.Context, ws, user, chatID uuid.UUID,
 				return err
 			}
 		}
-		p, err := chatProject(ctx, q, chat)
-		if err != nil {
-			return err
-		}
-		if p.Archived {
-			return apperr.Conflict("restore the archived project before running a workflow")
-		}
-		run, err = q.CreateWorkflowRun(ctx, store.CreateWorkflowRunParams{WorkspaceID: ws, UserID: user, ChatID: chat.ID, ProjectID: chat.ProjectID, WorkflowID: &w.ID,
+		run, err = q.CreateWorkflowRun(ctx, store.CreateWorkflowRunParams{WorkspaceID: ws, UserID: user, ChatID: chat.ID, WorkflowID: &w.ID,
 			MessageID: in.MessageID, Name: w.Name, Version: w.PublishedVersion, Graph: w.Published, Input: input})
 		return err
 	})
@@ -958,15 +950,8 @@ func WorkflowSpec(base agentdef.Resolved, harness, model, effort string, web, im
 // startAgent queues the run for an enrich or agent step. A non-empty reason
 // is a problem the person can fix, which fails the step.
 func (e *WorkflowEngine) startAgent(ctx context.Context, q *store.Queries, chat store.ChatSession, run store.WorkflowRun, g WorkflowGraph, n WorkflowNode, attempt int32, vars map[string]string, rows []store.LatestWorkflowStepsRow) (uuid.UUID, string, error) {
-	p, err := OptionalProject(ctx, q, run.WorkspaceID, run.ProjectID)
-	if err != nil {
-		return uuid.Nil, "", err
-	}
-	if p.Archived {
-		return uuid.Nil, "The project is archived.", nil
-	}
 	web := n.Type == NodeAgent && n.Config.Web
-	agent, base, err := assistantSpec(ctx, q, run.WorkspaceID, p.Key)
+	agent, base, err := assistantSpec(ctx, q, run.WorkspaceID, "")
 	if err != nil {
 		return uuid.Nil, "", err
 	}
@@ -1182,10 +1167,6 @@ func (e *WorkflowEngine) output(ctx context.Context, q *store.Queries, chat stor
 		return "", "There was nothing to write.", nil
 	}
 	title := strings.TrimSpace(renderWorkflowTemplate(n.Config.Title, vars))
-	p, err := OptionalProject(ctx, q, run.WorkspaceID, run.ProjectID)
-	if err != nil {
-		return "", "", err
-	}
 	if title == "" && (n.Type == NodeLibrary || n.Type == NodeTicket) {
 		return "", "The title came out empty.", nil
 	}
@@ -1201,7 +1182,7 @@ func (e *WorkflowEngine) output(ctx context.Context, q *store.Queries, chat stor
 		}
 		// This is an owner-authorized terminal effect, not a model read. Only
 		// the destination path is returned; private body text never becomes step output.
-		res, err := e.Wiki.SaveAsUser(ctx, run.WorkspaceID, run.UserID, wiki.Save{Path: path, Body: body, Mode: mode, ProjectKey: p.Key, Note: "Workflow: " + run.Name})
+		res, err := e.Wiki.SaveAsUser(ctx, run.WorkspaceID, run.UserID, wiki.Save{Path: path, Body: body, Mode: mode, Note: "Workflow: " + run.Name})
 		if err != nil {
 			return "", workflowEffectError("the wiki page", err), workflowInternal(err)
 		}
@@ -1228,14 +1209,7 @@ func (e *WorkflowEngine) output(ctx context.Context, q *store.Queries, chat stor
 		}
 		return "Saved to the Library as " + title, "", nil
 	case NodeTicket:
-		if p.Key == "" {
-			return "", "Attach a project to this chat to create tickets.", nil
-		}
-		t, err := tracker.CreateInTx(ctx, q, run.WorkspaceID, tracker.UserActor(run.UserID), tracker.NewTicket{ProjectKey: p.Key, Title: title, DescriptionMd: body})
-		if err != nil {
-			return "", workflowEffectError("the ticket", err), workflowInternal(err)
-		}
-		return "Created ticket " + t.Key, "", nil
+		return "", "Ticket creation is no longer supported.", nil
 	case NodeChat:
 		if chat.Archived {
 			return "Skipped: the chat is archived.", "", nil

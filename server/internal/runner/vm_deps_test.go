@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/runner/microvm"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
@@ -154,9 +155,9 @@ func TestVMDepsTickInstallsApprovedPackagesAndCapability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ag, err := q.ListAgents(ctx, me.WorkspaceID)
-	if err != nil || len(ag) == 0 {
-		t.Fatalf("list agents: %v (len=%d)", err, len(ag))
+	assistant, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	rawVMDeps, _ := json.Marshal(vmdeps.PersonaConfig{
 		NixPolicy: vmdeps.NixPolicyAsk,
@@ -181,7 +182,7 @@ func TestVMDepsTickInstallsApprovedPackagesAndCapability(t *testing.T) {
 		WorkspaceID: me.WorkspaceID,
 		Title:       "VM Deps Runner Test",
 		CreatedBy:   me.ID,
-		AgentID:     ag[0].ID,
+		AgentID:     assistant.ID,
 		Harness:     "claude-code",
 		Model:       "test",
 		PersonaID:   &persona.ID,
@@ -191,7 +192,7 @@ func TestVMDepsTickInstallsApprovedPackagesAndCapability(t *testing.T) {
 	}
 	runRow, err := q.CreateRun(ctx, store.CreateRunParams{
 		WorkspaceID:  me.WorkspaceID,
-		AgentID:      ag[0].ID,
+		AgentID:      assistant.ID,
 		Mode:         "managed",
 		State:        "running",
 		ResolvedSpec: []byte(`{}`),

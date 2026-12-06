@@ -8,14 +8,18 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
+	"github.com/liamphmurphy/vesper/server/internal/db"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
 )
 
 // Rolling back 00082 drops chat videos and the Library's videos, keeps its
 // other items, and the migration applies again on top.
 func TestChatVideosMigrationRollsBack(t *testing.T) {
-	pool := testdb.New(t)
+	pool := testdb.NewUnmigrated(t)
 	ctx := context.Background()
+	if err := db.MigrateTo(ctx, pool, 82); err != nil {
+		t.Fatal(err)
+	}
 	var ws, user, image uuid.UUID
 	if err := pool.QueryRow(ctx, `INSERT INTO workspaces(name,slug) VALUES('W','w') RETURNING id`).Scan(&ws); err != nil {
 		t.Fatal(err)
@@ -42,7 +46,7 @@ func TestChatVideosMigrationRollsBack(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT array_agg(kind) FROM library_items`).Scan(&kinds); err != nil || len(kinds) != 1 || kinds[0] != "image" {
 		t.Fatalf("library after rollback %v %v", kinds, err)
 	}
-	if err := goose.UpContext(ctx, sqldb, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqldb, ".", 82); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO chat_video_jobs(workspace_id,user_id,title,width,height,fps,duration_ms) VALUES($1,$2,'Again',64,64,1,1000)`, ws, user); err != nil {

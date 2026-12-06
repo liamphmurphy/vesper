@@ -41,7 +41,7 @@ func (e env) imageChat(t *testing.T, step string, prompt string) (store.ChatSess
 		return []chatmodels.Model{{ID: h + "-small"}, {ID: h + "-main", Default: true}}, nil
 	}
 	p := e.persona("Artist", false, true)
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Art", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: prompt}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Art", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: prompt}})
 	if err != nil {
 		t.Fatal(err)
 	}

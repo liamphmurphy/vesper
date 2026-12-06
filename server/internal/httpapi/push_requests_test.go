@@ -22,7 +22,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // request_push only records what the persona asked for (the runner stages it
@@ -38,9 +37,8 @@ func TestChatRequestPushAndDecide(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()
 
 	code := true
 	p, err := (&personas.Service{Pool: pool}).Create(ctx, personas.Owner{WorkspaceID: ws, UserID: me.ID}, personas.NewInput{Name: "Coder", Code: &code})
@@ -215,9 +213,8 @@ func TestDecidePushRequestCleansUpCheckpointsAndSupersedeDiscardsStaging(t *test
 	}))
 	defer gh.Close()
 
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Secrets: sec, Tracker: tr, Artifacts: arts}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Secrets: sec, Tracker: tr, Runs: rs, Artifacts: arts, GitHubAPIURL: gh.URL}).Handler()
+	rs := &runs.Service{Pool: pool, Secrets: sec, Artifacts: arts}
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Secrets: sec, Runs: rs, Artifacts: arts, GitHubAPIURL: gh.URL}).Handler()
 
 	code := true
 	p, err := (&personas.Service{Pool: pool}).Create(ctx, personas.Owner{WorkspaceID: ws, UserID: me.ID}, personas.NewInput{Name: "Shipper", Code: &code})
@@ -347,9 +344,8 @@ func TestGetChatCodeReviewTreeIsolationAndAccess(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()
 
 	code := true
 	p, err := (&personas.Service{Pool: pool}).Create(ctx, personas.Owner{WorkspaceID: ws, UserID: me.ID}, personas.NewInput{Name: "Coder", Code: &code})
@@ -419,7 +415,7 @@ func TestGetChatCodeReviewTreeIsolationAndAccess(t *testing.T) {
 	if w404.Code != 404 {
 		t.Fatalf("missing chat status = %d", w404.Code)
 	}
-	strict := (&Server{AnonymousAPI: false, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()
+	strict := (&Server{AnonymousAPI: false, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()
 	w401 := httptest.NewRecorder()
 	strict.ServeHTTP(w401, httptest.NewRequest("GET", "/api/v1/chats/"+chat.ID.String()+"/code-review", nil))
 	if w401.Code != 401 {

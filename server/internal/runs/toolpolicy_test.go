@@ -15,8 +15,54 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
+
+func startToolPolicyChatRun(t *testing.T, ctx context.Context, svc *runs.Service, q *store.Queries, me store.User) (agents.Caller, store.Run) {
+	t.Helper()
+	chat, err := svc.StartChat(ctx, me.WorkspaceID, me.ID, runs.ChatInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PostChatMessage(ctx, me.WorkspaceID, me.ID, chat.ID, runs.ChatMessageInput{Body: "run tool check"}); err != nil {
+		t.Fatal(err)
+	}
+	chat, err = q.GetChatSession(ctx, store.GetChatSessionParams{ID: chat.ID, WorkspaceID: me.WorkspaceID})
+	if err != nil || chat.CurrentRunID == nil {
+		t.Fatalf("chat run: %+v %v", chat, err)
+	}
+	runID := *chat.CurrentRunID
+	if _, err := svc.Pool.Exec(ctx, "UPDATE runs SET state='running' WHERE id=$1", runID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := q.GetRun(ctx, store.GetRunParams{ID: runID, WorkspaceID: me.WorkspaceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := runs.Spec(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(spec.HarnessOptions, agentdef.OptionNoTools)
+	delete(spec.HarnessOptions, "readonly")
+	spec.Scopes = []agentdef.ResolvedScope{
+		{Scope: "repo:read", Mode: agentdef.Allowed},
+		{Scope: "repo:write", Mode: agentdef.Allowed},
+		{Scope: "tests:run", Mode: agentdef.Allowed},
+	}
+	raw, _ := json.Marshal(spec)
+	if _, err := svc.Pool.Exec(ctx, "UPDATE runs SET resolved_spec=$2 WHERE id=$1", run.ID, raw); err != nil {
+		t.Fatal(err)
+	}
+	run, err = q.GetRun(ctx, store.GetRunParams{ID: runID, WorkspaceID: me.WorkspaceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, err := q.GetAgent(ctx, store.GetAgentParams{ID: run.AgentID, WorkspaceID: me.WorkspaceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return agents.Caller{Agent: ag, Kind: "run", RunID: &run.ID}, run
+}
 
 func TestToolPolicyExactApproval(t *testing.T) {
 	ctx := context.Background()
@@ -26,14 +72,8 @@ func TestToolPolicyExactApproval(t *testing.T) {
 	}
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
-	a, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: me.WorkspaceID, Handle: "atlas"})
-	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}}
-	c := agents.Caller{Agent: a, Kind: "unmanaged"}
-	run, err := svc.Claim(ctx, c, "PAY-214")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.RunID = &run.ID
+	svc := &runs.Service{Pool: pool}
+	c, run := startToolPolicyChatRun(t, ctx, svc, q, me)
 	spec, _ := runs.Spec(run)
 	for i := range spec.Scopes {
 		if spec.Scopes[i].Scope == "tests:run" {
@@ -46,16 +86,29 @@ func TestToolPolicyExactApproval(t *testing.T) {
 	}
 	action := runs.ToolCheck{Tool: "Bash", Input: map[string]any{"command": "go test ./..."}}
 	d, err := svc.CheckTool(ctx, c, action)
-	if err != nil || d.Decision != "deny" {
-		t.Fatalf("unapproved action: %+v %v", d, err)
+	if err != nil || d.Decision != "deny" || !strings.Contains(d.Reason, "requires live approval") {
+		t.Fatalf("unapproved action without Wait: %+v %v", d, err)
 	}
-	aps, err := q.ListApprovalsForRun(ctx, run.ID)
-	if err != nil || len(aps) != 1 {
-		t.Fatalf("approvals=%d err=%v", len(aps), err)
-	}
-	if _, err := svc.Decide(ctx, me.WorkspaceID, me.ID, aps[0].ID, true, ""); err != nil {
+	chat, err := q.ChatSessionForRun(ctx, &run.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	seedApproval := func(scope string, chk runs.ToolCheck, approve bool) store.ApprovalRequest {
+		t.Helper()
+		detail, _ := json.Marshal(map[string]any{"tool_name": chk.Tool, "tool_input": chk.Input})
+		ap, err := q.CreateApproval(ctx, store.CreateApprovalParams{
+			WorkspaceID: me.WorkspaceID, RunID: run.ID, ChatID: &chat.ID, AgentID: c.Agent.ID,
+			Scope: scope, ActionSummary: "Allow " + chk.Tool + " for " + scope, ActionDetail: detail, RiskSummary: "test",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Decide(ctx, me.WorkspaceID, me.ID, ap.ID, approve, ""); err != nil {
+			t.Fatal(err)
+		}
+		return ap
+	}
+	ap1 := seedApproval("tests:run", action, true)
 	d, err = svc.CheckTool(ctx, c, runs.ToolCheck{Tool: "Read", Input: map[string]any{"file_path": "README.md"}})
 	if err != nil || d.Decision != "allow" {
 		t.Fatalf("read: %+v %v", d, err)
@@ -65,18 +118,11 @@ func TestToolPolicyExactApproval(t *testing.T) {
 	if changedErr != nil || changedDecision.Decision != "deny" {
 		t.Fatalf("approval widened to another input: %+v %v", changedDecision, changedErr)
 	}
-	changedApprovals, _ := q.ListApprovalsForRun(ctx, run.ID)
-	if len(changedApprovals) != 2 {
-		t.Fatal("changed action must request its own approval")
-	}
-	if _, err := svc.Decide(ctx, me.WorkspaceID, me.ID, changedApprovals[1].ID, false, ""); err != nil {
-		t.Fatal(err)
-	}
 	d, err = svc.CheckTool(ctx, c, action)
 	if err != nil || d.Decision != "allow" {
 		t.Fatalf("approved: %+v %v", d, err)
 	}
-	ap, _ := q.GetApproval(ctx, store.GetApprovalParams{ID: aps[0].ID, WorkspaceID: me.WorkspaceID})
+	ap, _ := q.GetApproval(ctx, store.GetApprovalParams{ID: ap1.ID, WorkspaceID: me.WorkspaceID})
 	if ap.ExecutedAt == nil {
 		t.Fatal("exact approval was not consumed")
 	}
@@ -85,15 +131,9 @@ func TestToolPolicyExactApproval(t *testing.T) {
 	if err != nil || d.Decision != "deny" {
 		t.Fatalf("approval reused: %+v %v", d, err)
 	}
-	aps, _ = q.ListApprovalsForRun(ctx, run.ID)
-	if len(aps) != 3 {
-		t.Fatalf("expected another request, got %d", len(aps))
-	}
-	if _, err := svc.Decide(ctx, me.WorkspaceID, me.ID, aps[len(aps)-1].ID, false, ""); err != nil {
-		t.Fatal(err)
-	}
+	seedApproval("tests:run", action, false)
 	d, err = svc.CheckTool(ctx, c, action)
-	if err != nil || d.Decision != "deny" {
+	if err != nil || d.Decision != "deny" || !strings.Contains(d.Reason, "denied this exact tool action") {
 		t.Fatalf("denial ignored: %+v %v", d, err)
 	}
 	// Multiple required scopes are consumed together, after all decisions exist.
@@ -107,45 +147,18 @@ func TestToolPolicyExactApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	multi := runs.ToolCheck{Tool: "Bash", Input: map[string]any{"command": "go test ./... && git push origin HEAD"}}
-	for i := 0; i < 2; i++ {
-		decision, err := svc.CheckTool(ctx, c, multi)
-		if err != nil || decision.Decision != "deny" {
-			t.Fatalf("multi-scope action was allowed early: %+v %v", decision, err)
-		}
-		all, _ := q.ListApprovalsForRun(ctx, run.ID)
-		latest := all[len(all)-1]
-		for _, a := range all {
-			if a.ActionSummary == "Allow Bash for tests:run: go test ./... && git push origin HEAD" && a.ExecutedAt != nil {
-				t.Fatal("first scope consumed before second approval")
-			}
-		}
-		if _, err := svc.Decide(ctx, me.WorkspaceID, me.ID, latest.ID, true, ""); err != nil {
-			t.Fatal(err)
-		}
+	apTest := seedApproval("tests:run", multi, true)
+	if decision, err := svc.CheckTool(ctx, c, multi); err != nil || decision.Decision != "deny" {
+		t.Fatalf("multi-scope action was allowed early: %+v %v", decision, err)
 	}
+	if got, _ := q.GetApproval(ctx, store.GetApprovalParams{ID: apTest.ID, WorkspaceID: me.WorkspaceID}); got.ExecutedAt != nil {
+		t.Fatal("first scope consumed before second approval")
+	}
+	seedApproval("repo:write", multi, true)
 	decision, err := svc.CheckTool(ctx, c, multi)
 	if err != nil || decision.Decision != "allow" {
 		t.Fatalf("approved scopes not applied: %+v %v", decision, err)
 	}
-	// Planning can inspect supplied files without inheriting execution access.
-	spec = runs.PlanningSpec(spec)
-	raw, _ = json.Marshal(spec)
-	if _, err := pool.Exec(ctx, "UPDATE runs SET resolved_spec=$2 WHERE id=$1", run.ID, raw); err != nil {
-		t.Fatal(err)
-	}
-	decision, err = svc.CheckTool(ctx, c, runs.ToolCheck{Tool: "Read", Input: map[string]any{"file_path": ".vesper-run/context/page.md"}})
-	if err != nil || decision.Decision != "allow" {
-		t.Fatalf("planning read blocked: %+v %v", decision, err)
-	}
-	decision, err = svc.CheckTool(ctx, c, action)
-	if err != nil || decision.Decision != "deny" {
-		t.Fatalf("planning execution allowed: %+v %v", decision, err)
-	}
-	decision, err = svc.CheckTool(ctx, c, runs.ToolCheck{Tool: "Edit", Input: map[string]any{"file_path": "app.go"}})
-	if err != nil || decision.Decision != "deny" {
-		t.Fatalf("planning edit allowed: %+v %v", decision, err)
-	}
-
 }
 
 // Sub agents: the types the run declared (agentdef.SubagentTypes), on any
@@ -158,14 +171,8 @@ func TestToolPolicySubagents(t *testing.T) {
 	}
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
-	a, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: me.WorkspaceID, Handle: "atlas"})
-	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}}
-	c := agents.Caller{Agent: a, Kind: "unmanaged"}
-	run, err := svc.Claim(ctx, c, "PAY-214")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.RunID = &run.ID
+	svc := &runs.Service{Pool: pool}
+	c, run := startToolPolicyChatRun(t, ctx, svc, q, me)
 	spec, _ := runs.Spec(run)
 	spec.Harness = agentdef.HarnessClaudeCode
 	if spec.HarnessOptions == nil {
@@ -324,14 +331,11 @@ func TestToolPolicySubagents(t *testing.T) {
 	}
 
 	// Built-in schedule timers/crons are always denied because headless turns exit on idle.
-	if d, err := svc.CheckTool(ctx, c, runs.ToolCheck{Tool: "schedule", Input: map[string]any{"DurationSeconds": 60, "Prompt": "check"}}); err != nil || d.Decision != "deny" || !strings.Contains(d.Reason, "Headless turns end") {
-		t.Fatalf("ticket schedule = %+v %v", d, err)
-	}
-	chatRun, err := q.CreateRun(ctx, store.CreateRunParams{
+	wfRun, err := q.CreateRun(ctx, store.CreateRunParams{
 		WorkspaceID:  me.WorkspaceID,
-		AgentID:      a.ID,
+		AgentID:      c.Agent.ID,
 		Mode:         "managed",
-		Purpose:      "chat",
+		Purpose:      "workflow",
 		State:        "running",
 		Harness:      spec.Harness,
 		Model:        spec.Model,
@@ -340,9 +344,12 @@ func TestToolPolicySubagents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chatCaller := c
-	chatCaller.RunID = &chatRun.ID
-	if d, err := svc.CheckTool(ctx, chatCaller, runs.ToolCheck{Tool: "schedule", Input: map[string]any{"CronExpression": "*/5 * * * *", "Prompt": "check"}}); err != nil || d.Decision != "deny" || !strings.Contains(d.Reason, "create_scheduled_task") {
+	wfCaller := c
+	wfCaller.RunID = &wfRun.ID
+	if d, err := svc.CheckTool(ctx, wfCaller, runs.ToolCheck{Tool: "schedule", Input: map[string]any{"DurationSeconds": 60, "Prompt": "check"}}); err != nil || d.Decision != "deny" || !strings.Contains(d.Reason, "Headless turns end") {
+		t.Fatalf("workflow schedule = %+v %v", d, err)
+	}
+	if d, err := svc.CheckTool(ctx, c, runs.ToolCheck{Tool: "schedule", Input: map[string]any{"CronExpression": "*/5 * * * *", "Prompt": "check"}}); err != nil || d.Decision != "deny" || !strings.Contains(d.Reason, "create_scheduled_task") {
 		t.Fatalf("chat schedule = %+v %v", d, err)
 	}
 }
@@ -357,14 +364,8 @@ func TestToolPolicyWebAccess(t *testing.T) {
 	}
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
-	a, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: me.WorkspaceID, Handle: "atlas"})
-	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}}
-	c := agents.Caller{Agent: a, Kind: "unmanaged"}
-	run, err := svc.Claim(ctx, c, "PAY-214")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.RunID = &run.ID
+	svc := &runs.Service{Pool: pool}
+	c, run := startToolPolicyChatRun(t, ctx, svc, q, me)
 	spec, _ := runs.Spec(run)
 	raw, _ := json.Marshal(runs.ChatSpec(spec, runs.ChatCaps{}))
 	if _, err := pool.Exec(ctx, "UPDATE runs SET resolved_spec=$2 WHERE id=$1", run.ID, raw); err != nil {
@@ -378,10 +379,13 @@ func TestToolPolicyWebAccess(t *testing.T) {
 		}
 	}
 	search := map[string]any{"query": "acme pricing"}
-	// A ticket run with the option (never set by definitions) still gets no web.
+	// A learning run with the option still gets no WebSearch.
+	if _, err := pool.Exec(ctx, "UPDATE runs SET purpose='learning' WHERE id=$1", run.ID); err != nil {
+		t.Fatal(err)
+	}
 	check("WebSearch", search, "deny")
 
-	if _, err := pool.Exec(ctx, "UPDATE runs SET purpose='chat', ticket_id=NULL WHERE id=$1", run.ID); err != nil {
+	if _, err := pool.Exec(ctx, "UPDATE runs SET purpose='chat' WHERE id=$1", run.ID); err != nil {
 		t.Fatal(err)
 	}
 	check("WebSearch", search, "allow")
@@ -430,65 +434,6 @@ func TestToolPolicyWebAccess(t *testing.T) {
 	check("Bash", map[string]any{"command": "curl https://evil.example"}, "deny")
 }
 
-// A delegated run with allowed_paths is refused a write tool aimed outside
-// them before the write happens; an undeterminable target is left to the
-// check after the run.
-func TestToolPolicyAllowedPathsBeforeWrite(t *testing.T) {
-	ctx := context.Background()
-	pool := testdb.New(t)
-	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
-		t.Fatal(err)
-	}
-	q := store.New(pool)
-	me, _ := q.GetLocalUser(ctx)
-	a, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: me.WorkspaceID, Handle: "atlas"})
-	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}}
-	c := agents.Caller{Agent: a, Kind: "unmanaged"}
-	run, err := svc.Claim(ctx, c, "PAY-214")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.RunID = &run.ID
-	wt := ".vesper-run/worktrees/" + run.ID.String()
-	contract, _ := json.Marshal(runs.Contract{AllowedPaths: []string{"*_test.go", "docs/"}, Worktree: wt})
-	check := func(tool string, input map[string]any, want string) {
-		t.Helper()
-		d, err := svc.CheckTool(ctx, c, runs.ToolCheck{Tool: tool, Input: input})
-		if err != nil || d.Decision != want {
-			t.Fatalf("%s %v: %+v %v, want %s", tool, input, d, err, want)
-		}
-		if want == "deny" && d.Reason != "This run may only change: *_test.go, docs/. Report anything else with complete_run." {
-			t.Fatalf("reason %q", d.Reason)
-		}
-	}
-	outside := map[string]any{"file_path": "/workspace/" + wt + "/internal/runs/service.go"}
-	// A lead run isn't bound by a contract.
-	check("Edit", outside, "allow")
-	if _, err := pool.Exec(ctx, "UPDATE runs SET parent_run_id=$1, contract=$2 WHERE id=$1", run.ID, contract); err != nil {
-		t.Fatal(err)
-	}
-	abs := func(p string) map[string]any { return map[string]any{"file_path": "/workspace/" + wt + "/" + p} }
-	check("Edit", outside, "deny")
-	check("Write", abs("internal/runs/x_test.go"), "allow")
-	check("Write", abs("docs/a.md"), "allow")
-	check("Write", map[string]any{"file_path": "internal/runs/x_test.go"}, "allow") // relative to the worktree
-	check("Write", map[string]any{"file_path": "docs/../main.go"}, "deny")
-	check("Write", map[string]any{"file_path": "/workspace/main.go"}, "deny") // the main agent's checkout
-	check("NotebookEdit", map[string]any{"notebook_path": "/workspace/" + wt + "/nb.ipynb"}, "deny")
-	check("Write", map[string]any{"content": "x"}, "allow") // no target: the check after the run applies
-	check("Read", abs("internal/runs/service.go"), "allow")
-	patch := func(files ...string) map[string]any {
-		s := "*** Begin Patch\n"
-		for _, f := range files {
-			s += f + "\n@@\n+x\n"
-		}
-		return map[string]any{"input": s + "*** End Patch\n"}
-	}
-	check("apply_patch", patch("*** Add File: internal/runs/x_test.go", "*** Update File: docs/a.md"), "allow")
-	check("apply_patch", patch("*** Update File: internal/runs/x_test.go", "*** Delete File: main.go"), "deny")
-	check("apply_patch", map[string]any{"input": "garbled"}, "allow")
-}
-
 func TestCheckToolWithSpec(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.New(t)
@@ -497,14 +442,8 @@ func TestCheckToolWithSpec(t *testing.T) {
 	}
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
-	a, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: me.WorkspaceID, Handle: "atlas"})
-	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}}
-	c := agents.Caller{Agent: a, Kind: "unmanaged"}
-	run, err := svc.Claim(ctx, c, "PAY-214")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.RunID = &run.ID
+	svc := &runs.Service{Pool: pool}
+	c, _ := startToolPolicyChatRun(t, ctx, svc, q, me)
 
 	// A restricted override spec (e.g. read-only explorer) denies Write/Bash
 	// even while the run's stored spec permits them.
@@ -539,8 +478,7 @@ func TestToolPolicyLiveWait(t *testing.T) {
 	}
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: me.WorkspaceID, Handle: "atlas"})
-	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Poll: 15 * time.Millisecond}
+	svc := &runs.Service{Pool: pool, Poll: 15 * time.Millisecond}
 
 	requireApprovalOnRun := func(t *testing.T, runID uuid.UUID) {
 		t.Helper()
@@ -586,77 +524,8 @@ func TestToolPolicyLiveWait(t *testing.T) {
 		return store.ApprovalRequest{}
 	}
 
-	t.Run("ticket_approve_deny_and_timeout", func(t *testing.T) {
-		c := agents.Caller{Agent: atlas, Kind: "unmanaged"}
-		run, err := svc.Claim(ctx, c, "PAY-214")
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.RunID = &run.ID
-		requireApprovalOnRun(t, run.ID)
-
-		type result struct {
-			d   runs.ToolDecision
-			err error
-		}
-		ch := make(chan result, 1)
-		go func() {
-			d, err := svc.CheckTool(ctx, c, runs.ToolCheck{
-				Tool:  "Bash",
-				Input: map[string]any{"command": "echo live-ticket"},
-				Wait:  2 * time.Second,
-			})
-			ch <- result{d, err}
-		}()
-
-		ap := waitForPending(t, run.ID)
-		if _, err := svc.Decide(ctx, me.WorkspaceID, me.ID, ap.ID, true, ""); err != nil {
-			t.Fatal(err)
-		}
-		res := <-ch
-		if res.err != nil || res.d.Decision != "allow" {
-			t.Fatalf("approved CheckTool = %+v, %v", res.d, res.err)
-		}
-		got, _ := q.GetApproval(ctx, store.GetApprovalParams{ID: ap.ID, WorkspaceID: me.WorkspaceID})
-		if got.ExecutedAt == nil || got.State != "approved" {
-			t.Fatalf("expected consumed approval, got state=%s executed=%v", got.State, got.ExecutedAt)
-		}
-
-		// Denied live approval returns deny reason with reviewer note.
-		go func() {
-			d, err := svc.CheckTool(ctx, c, runs.ToolCheck{
-				Tool:  "Bash",
-				Input: map[string]any{"command": "echo live-ticket-deny"},
-				Wait:  2 * time.Second,
-			})
-			ch <- result{d, err}
-		}()
-		ap = waitForPending(t, run.ID)
-		if _, err := svc.Decide(ctx, me.WorkspaceID, me.ID, ap.ID, false, "skip it"); err != nil {
-			t.Fatal(err)
-		}
-		res = <-ch
-		if res.err != nil || res.d.Decision != "deny" || !strings.Contains(res.d.Reason, "skip it") {
-			t.Fatalf("denied CheckTool = %+v, %v", res.d, res.err)
-		}
-
-		// Timeout falls back to waiting/approval on a live ticket run.
-		d, err := svc.CheckTool(ctx, c, runs.ToolCheck{
-			Tool:  "Bash",
-			Input: map[string]any{"command": "echo live-ticket-timeout"},
-			Wait:  60 * time.Millisecond,
-		})
-		if err != nil || d.Decision != "deny" {
-			t.Fatalf("timeout CheckTool = %+v, %v", d, err)
-		}
-		gotRun, _ := q.GetRun(ctx, store.GetRunParams{ID: run.ID, WorkspaceID: me.WorkspaceID})
-		if gotRun.State != "waiting" || gotRun.WaitReason == nil || *gotRun.WaitReason != "approval" {
-			t.Fatalf("expected run waiting/approval, got state=%s reason=%v", gotRun.State, gotRun.WaitReason)
-		}
-	})
-
-	t.Run("chat_approve_and_timeout_expires", func(t *testing.T) {
-		chat, err := svc.StartChat(ctx, me.WorkspaceID, me.ID, runs.ChatInput{Project: "PAY"})
+	t.Run("chat_approve_deny_and_timeout_expires", func(t *testing.T) {
+		chat, err := svc.StartChat(ctx, me.WorkspaceID, me.ID, runs.ChatInput{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -691,7 +560,7 @@ func TestToolPolicyLiveWait(t *testing.T) {
 		}()
 
 		ap := waitForPending(t, runID)
-		if ap.TicketID != nil || ap.ChatID == nil || *ap.ChatID != chat.ID {
+		if ap.ChatID == nil || *ap.ChatID != chat.ID {
 			t.Fatalf("expected chat-scoped approval, got %+v", ap)
 		}
 		if _, err := svc.Decide(ctx, me.WorkspaceID, me.ID, ap.ID, true, ""); err != nil {
@@ -700,6 +569,24 @@ func TestToolPolicyLiveWait(t *testing.T) {
 		res := <-ch
 		if res.err != nil || res.d.Decision != "allow" {
 			t.Fatalf("approved chat CheckTool = %+v, %v", res.d, res.err)
+		}
+
+		// Denied live approval returns deny reason with reviewer note.
+		go func() {
+			d, err := svc.CheckTool(ctx, c, runs.ToolCheck{
+				Tool:  "Bash",
+				Input: map[string]any{"command": "echo live-chat-deny"},
+				Wait:  2 * time.Second,
+			})
+			ch <- result{d, err}
+		}()
+		ap = waitForPending(t, runID)
+		if _, err := svc.Decide(ctx, me.WorkspaceID, me.ID, ap.ID, false, "skip it"); err != nil {
+			t.Fatal(err)
+		}
+		res = <-ch
+		if res.err != nil || res.d.Decision != "deny" || !strings.Contains(res.d.Reason, "skip it") {
+			t.Fatalf("denied chat CheckTool = %+v, %v", res.d, res.err)
 		}
 
 		// Timeout on a chat run expires the approval rather than pausing the run.

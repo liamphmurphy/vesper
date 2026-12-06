@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // A chat sets up spaces, scheduled tasks and learning modules for its person,
@@ -32,9 +30,8 @@ func TestChatCreatesSpacesTasksAndModules(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()
 	call := func(token, name string, args any) (int, map[string]any) {
 		t.Helper()
 		raw, _ := json.Marshal(args)
@@ -72,8 +69,6 @@ func TestChatCreatesSpacesTasksAndModules(t *testing.T) {
 		t.Fatalf("create_space = %d %v", code, out)
 	}
 	spaces, err := q.ListChatSpaces(ctx, store.ListChatSpacesParams{WorkspaceID: ws, UserID: me.ID})
-	// The seeded projects' spaces file under their own work; Health is the only other.
-	spaces = slices.DeleteFunc(spaces, func(sp store.ChatSpace) bool { return sp.ProjectID != nil })
 	if err != nil || len(spaces) != 1 || spaces[0].Name != "Health" || spaces[0].Color != "teal" || spaces[0].PersonaID == nil || *spaces[0].PersonaID != coach.ID {
 		t.Fatalf("spaces = %+v, %v", spaces, err)
 	}
@@ -165,9 +160,8 @@ func TestChatScheduledTaskSpace(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()
 	call := func(token, name string, args any) (int, map[string]any) {
 		t.Helper()
 		raw, _ := json.Marshal(args)
@@ -180,11 +174,11 @@ func TestChatScheduledTaskSpace(t *testing.T) {
 		return w.Code, out
 	}
 
-	pay, err := q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: "PAY"})
-	if err != nil || pay.SpaceID == nil {
-		t.Fatalf("seeded PAY project/space: %+v, %v", pay, err)
+	paymentsName := "Payments"
+	paySpace, err := rs.CreateSpace(ctx, ws, me.ID, runs.SpaceInput{Name: &paymentsName})
+	if err != nil {
+		t.Fatal(err)
 	}
-	// A chat-only space with no project.
 	personalSpaceName := "Personal Health"
 	if _, err := rs.CreateSpace(ctx, ws, me.ID, runs.SpaceInput{Name: &personalSpaceName}); err != nil {
 		t.Fatal(err)
@@ -223,40 +217,34 @@ func TestChatScheduledTaskSpace(t *testing.T) {
 	}
 
 	// 1. Set space by display name.
-	code, out := call(token, "create_scheduled_task", base("By name", map[string]any{"space": pay.Name}))
-	if code != 200 || out["project"] != pay.Key || out["space"] != pay.Name {
+	code, out := call(token, "create_scheduled_task", base("By name", map[string]any{"space": paySpace.Name}))
+	if code != 200 || out["space"] != paySpace.Name || out["space_id"] != paySpace.ID.String() {
 		t.Fatalf("create by name = %d %v", code, out)
 	}
 	byNameID := fmt.Sprint(out["task_id"])
 
-	// 2. Set space by lowercase project key.
-	code, out = call(token, "create_scheduled_task", base("By key", map[string]any{"space": strings.ToLower(pay.Key)}))
-	if code != 200 || out["project"] != pay.Key || out["space"] != pay.Name {
-		t.Fatalf("create by key = %d %v", code, out)
-	}
-
-	// 3. Set space by space UUID.
-	code, out = call(token, "create_scheduled_task", base("By uuid", map[string]any{"space": pay.SpaceID.String()}))
-	if code != 200 || out["project"] != pay.Key {
+	// 2. Set space by space UUID.
+	code, out = call(token, "create_scheduled_task", base("By uuid", map[string]any{"space": paySpace.ID.String()}))
+	if code != 200 || out["space_id"] != paySpace.ID.String() {
 		t.Fatalf("create by space uuid = %d %v", code, out)
 	}
 
-	// 4. Personal space without a project attaches directly via space_id; unknown space and space on custom_app still return 422.
+	// 3. Personal space attaches directly via space_id; unknown space and space on custom_app still return 422.
 	code, out = call(token, "create_scheduled_task", base("Personal space task", map[string]any{"space": personalSpaceName}))
-	if code != 200 || out["space"] != personalSpaceName || out["space_id"] == nil || out["project"] != nil {
-		t.Fatalf("personal space = %d %v, want 200 with space_id and no project", code, out)
+	if code != 200 || out["space"] != personalSpaceName || out["space_id"] == nil {
+		t.Fatalf("personal space = %d %v, want 200 with space_id", code, out)
 	}
 	if code, out := call(token, "create_scheduled_task", base("Unknown", map[string]any{"space": "DoesNotExist"})); code != 422 {
 		t.Fatalf("unknown space = %d %v, want 422", code, out)
 	}
 	if code, out := call(token, "create_scheduled_task", map[string]any{
 		"name": "App with space", "custom_app_slug": "feed", "custom_app_tool": "sync",
-		"space": pay.Name, "frequency": "daily", "at_time": "08:00", "timezone": "UTC",
+		"space": paySpace.Name, "frequency": "daily", "at_time": "08:00", "timezone": "UTC",
 	}); code != 422 {
 		t.Fatalf("custom_app with space = %d %v, want 422", code, out)
 	}
 
-	// 5. Update clears and re-attaches space.
+	// 4. Update clears and re-attaches space.
 	code, listed := call(token, "list_scheduled_tasks", map[string]any{})
 	if code != 200 {
 		t.Fatalf("list_scheduled_tasks = %d %v", code, listed)
@@ -265,8 +253,8 @@ func TestChatScheduledTaskSpace(t *testing.T) {
 	for _, raw := range listed["tasks"].([]any) {
 		item := raw.(map[string]any)
 		if item["task_id"] == byNameID {
-			if item["project"] != pay.Key || item["space"] != pay.Name {
-				t.Fatalf("listed task missing project/space: %v", item)
+			if item["space"] != paySpace.Name {
+				t.Fatalf("listed task missing space: %v", item)
 			}
 			rev = item["revision"].(float64)
 		}
@@ -276,30 +264,29 @@ func TestChatScheduledTaskSpace(t *testing.T) {
 		t.Fatalf("clear space = %d %v", code, out)
 	}
 	taskMap := out["task"].(map[string]any)
-	if taskMap["project"] != nil || taskMap["space"] != nil {
+	if taskMap["space"] != nil {
 		t.Fatalf("expected cleared space, got %v", taskMap)
 	}
 	rev = taskMap["revision"].(float64)
-	code, out = call(token, "update_scheduled_task", map[string]any{"task_id": byNameID, "revision": rev, "space": pay.Name})
+	code, out = call(token, "update_scheduled_task", map[string]any{"task_id": byNameID, "revision": rev, "space": paySpace.Name})
 	if code != 200 {
 		t.Fatalf("re-set space = %d %v", code, out)
 	}
 	taskMap = out["task"].(map[string]any)
-	if taskMap["project"] != pay.Key || taskMap["space"] != pay.Name {
+	if taskMap["space"] != paySpace.Name {
 		t.Fatalf("expected re-set space, got %v", taskMap)
 	}
 
-	// 6. A chat moved into a work-tracking space (space_id set, project_id nil)
-	// inherits that space's project when space is omitted, and respects space: "".
-	if _, err := q.SetChatSpace(ctx, store.SetChatSpaceParams{ID: chat.ID, SpaceID: pay.SpaceID}); err != nil {
+	// 5. A chat inside a space inherits that space when space is omitted, and respects space: "".
+	if _, err := q.SetChatSpace(ctx, store.SetChatSpaceParams{ID: chat.ID, SpaceID: &paySpace.ID}); err != nil {
 		t.Fatal(err)
 	}
 	code, out = call(token, "create_scheduled_task", base("Inherited", nil))
-	if code != 200 || out["project"] != pay.Key || out["space"] != pay.Name {
+	if code != 200 || out["space"] != paySpace.Name {
 		t.Fatalf("inherited from chat space = %d %v", code, out)
 	}
 	code, out = call(token, "create_scheduled_task", base("Explicit none", map[string]any{"space": ""}))
-	if code != 200 || out["project"] != nil || out["space"] != nil {
+	if code != 200 || out["space"] != nil {
 		t.Fatalf("explicit empty space = %d %v", code, out)
 	}
 }

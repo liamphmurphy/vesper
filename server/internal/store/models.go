@@ -25,19 +25,6 @@ type ActiveSkill struct {
 	UpdatedAt        time.Time
 }
 
-type ActivityEvent struct {
-	ID          uuid.UUID
-	WorkspaceID uuid.UUID
-	TicketID    *uuid.UUID
-	EpicID      *uuid.UUID
-	ActorType   string
-	ActorID     *uuid.UUID
-	Verb        string
-	Payload     json.RawMessage
-	CreatedAt   time.Time
-	Seq         int64
-}
-
 type Agent struct {
 	ID                         uuid.UUID
 	WorkspaceID                uuid.UUID
@@ -64,17 +51,6 @@ type AgentDefinitionVersion struct {
 	Note            string
 	CreatedByUserID *uuid.UUID
 	CreatedAt       time.Time
-}
-
-type AgentProjectOverride struct {
-	ID              uuid.UUID
-	AgentID         uuid.UUID
-	ProjectID       uuid.UUID
-	Spec            json.RawMessage
-	Version         int32
-	UpdatedByUserID *uuid.UUID
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
 }
 
 type AgentToken struct {
@@ -108,7 +84,6 @@ type ApprovalRequest struct {
 	ID              uuid.UUID
 	WorkspaceID     uuid.UUID
 	RunID           uuid.UUID
-	TicketID        *uuid.UUID
 	AgentID         uuid.UUID
 	Scope           string
 	ActionSummary   string
@@ -127,8 +102,6 @@ type ApprovalRequest struct {
 type Artifact struct {
 	ID               uuid.UUID
 	WorkspaceID      uuid.UUID
-	ProjectID        *uuid.UUID
-	EpicID           *uuid.UUID
 	Type             string
 	Title            string
 	Number           *int32
@@ -596,7 +569,6 @@ type ChatRepository struct {
 type ChatSession struct {
 	ID                        uuid.UUID
 	WorkspaceID               uuid.UUID
-	ProjectID                 *uuid.UUID
 	Title                     string
 	CreatedBy                 uuid.UUID
 	AgentID                   uuid.UUID
@@ -656,7 +628,6 @@ type ChatSpace struct {
 	Color                         string
 	Instructions                  string
 	PersonaID                     *uuid.UUID
-	ProjectID                     *uuid.UUID
 	ConnectorIds                  []uuid.UUID
 	SpaceMemory                   bool
 	CreatedAt                     time.Time
@@ -738,16 +709,6 @@ type ChatSuggestion struct {
 	Items       json.RawMessage
 	GeneratedAt *time.Time
 	AttemptedAt time.Time
-}
-
-type ChatTicketRun struct {
-	ChatID     uuid.UUID
-	RunID      uuid.UUID
-	MessageID  *uuid.UUID
-	CreatedAt  time.Time
-	Reported   string
-	ReportedAt *time.Time
-	TicketID   *uuid.UUID
 }
 
 type ChatVideoFrame struct {
@@ -833,18 +794,6 @@ type CodegraphWatchedRepo struct {
 	UpdatedAt     time.Time
 }
 
-type Comment struct {
-	ID              uuid.UUID
-	WorkspaceID     uuid.UUID
-	TicketID        uuid.UUID
-	ParentCommentID *uuid.UUID
-	AuthorType      string
-	AuthorID        uuid.UUID
-	BodyMd          string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-}
-
 type CompanionDevice struct {
 	ID                         uuid.UUID
 	UserID                     uuid.UUID
@@ -927,16 +876,6 @@ type ConnectorProposal struct {
 	ConnectorID *uuid.UUID
 	CreatedAt   time.Time
 	DecidedAt   *time.Time
-}
-
-type Criterion struct {
-	ID        uuid.UUID
-	TicketID  uuid.UUID
-	Position  int32
-	Text      string
-	Done      bool
-	CreatedAt time.Time
-	UpdatedAt time.Time
 }
 
 type CustomApp struct {
@@ -1112,12 +1051,6 @@ type DesignAsset struct {
 	CreatedAt   time.Time
 }
 
-type DesignFrameLink struct {
-	CanvasID uuid.UUID
-	NodeID   string
-	TicketID uuid.UUID
-}
-
 type DesignProposal struct {
 	ID         uuid.UUID
 	CanvasID   uuid.UUID
@@ -1139,7 +1072,6 @@ type DesignSetting struct {
 	CanvasID      uuid.UUID
 	DirectEdit    bool
 	PersonaPaused bool
-	ProjectID     *uuid.UUID
 	UpdatedAt     time.Time
 }
 
@@ -1187,36 +1119,6 @@ type DockChat struct {
 	Scope       string
 	ChatID      uuid.UUID
 	AttachedAt  time.Time
-}
-
-type Epic struct {
-	ID             uuid.UUID
-	WorkspaceID    uuid.UUID
-	ProjectID      uuid.UUID
-	Name           string
-	Objective      string
-	OwnerUserID    *uuid.UUID
-	StartDate      *time.Time
-	TargetDate     *time.Time
-	Health         string
-	Icon           *string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	RequiresMockup bool
-	Status         string
-}
-
-type EpicCriterion struct {
-	ID            uuid.UUID
-	EpicID        uuid.UUID
-	Position      int32
-	Text          string
-	Done          bool
-	CheckedByType *string
-	CheckedByID   *uuid.UUID
-	CheckedAt     *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
 }
 
 type EvalCaseResult struct {
@@ -1580,7 +1482,6 @@ type KnowledgeLink struct {
 	SourceKind      string
 	SourceID        uuid.UUID
 	SourceVersionID *uuid.UUID
-	SourceTicketID  *uuid.UUID
 	TargetKind      string
 	TargetID        *uuid.UUID
 	TargetAnchor    string
@@ -1589,15 +1490,6 @@ type KnowledgeLink struct {
 	Snippet         string
 	Position        int32
 	CreatedAt       time.Time
-}
-
-type Label struct {
-	ID          uuid.UUID
-	WorkspaceID uuid.UUID
-	Name        string
-	Color       string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
 }
 
 type LearningAttempt struct {
@@ -2071,13 +1963,6 @@ type MessagingBridgeTriageCode struct {
 	CreatedAt      time.Time
 }
 
-type MetricSnapshot struct {
-	WorkspaceID uuid.UUID
-	Range       string
-	Payload     json.RawMessage
-	GeneratedAt time.Time
-}
-
 type PageAssetRef struct {
 	VersionID uuid.UUID
 	AssetID   uuid.UUID
@@ -2128,7 +2013,6 @@ type Persona struct {
 	CanCreateWorkflows  bool
 	CanCreateConnectors bool
 	ImageEngine         string
-	TicketEdits         string
 	InChatList          bool
 	DefaultHarness      string
 	DefaultModel        string
@@ -2174,35 +2058,6 @@ type PersonaProposal struct {
 	AvatarJobID        *uuid.UUID
 	CharacterSvg       *string
 	SuggestFollowups   bool
-}
-
-type PlanStep struct {
-	ID       uuid.UUID
-	RunID    uuid.UUID
-	Position int32
-	Text     string
-	State    string
-	Note     *string
-}
-
-type PlanningSession struct {
-	ID              uuid.UUID
-	WorkspaceID     uuid.UUID
-	ProjectID       uuid.UUID
-	EpicID          *uuid.UUID
-	ArtifactID      *uuid.UUID
-	SourceVersionID *uuid.UUID
-	Goal            string
-	RunID           uuid.UUID
-	State           string
-	Proposals       json.RawMessage
-	TicketKeys      []string
-	Revision        int32
-	CreatedBy       uuid.UUID
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	ContextRefs     json.RawMessage
-	ProposalCount   int32
 }
 
 type Playground struct {
@@ -2352,22 +2207,6 @@ type PrReviewComment struct {
 	GithubCommentID *int64
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
-}
-
-type Project struct {
-	ID            uuid.UUID
-	WorkspaceID   uuid.UUID
-	Key           string
-	Name          string
-	Color         string
-	NextTicketSeq int32
-	RepoUrl       *string
-	DefaultBranch string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	Archived      bool
-	Revision      int32
-	SpaceID       *uuid.UUID
 }
 
 type PromptTemplate struct {
@@ -2576,7 +2415,6 @@ type RetentionReviewLog struct {
 type Run struct {
 	ID                  uuid.UUID
 	WorkspaceID         uuid.UUID
-	TicketID            *uuid.UUID
 	AgentID             uuid.UUID
 	Mode                string
 	State               string
@@ -2600,13 +2438,9 @@ type Run struct {
 	RunnerID            *string
 	WorkspaceVolume     *string
 	IdleTurns           int32
-	ParentRunID         *uuid.UUID
 	Purpose             string
-	Contract            []byte
-	Checks              []byte
 	SetupMs             *int64
 	HarnessMs           *int64
-	ChecksMs            *int64
 	HoldUntil           *time.Time
 	HoldStartedAt       *time.Time
 	HoldAttempts        int32
@@ -2628,7 +2462,6 @@ type RunCheckpoint struct {
 	WorkspaceID      uuid.UUID
 	RunID            *uuid.UUID
 	ChatID           *uuid.UUID
-	TicketID         *uuid.UUID
 	RepoUrl          string
 	Branch           string
 	CommitSha        *string
@@ -2714,16 +2547,6 @@ type SavedPlace struct {
 	UpdatedAt     time.Time
 }
 
-type SavedView struct {
-	ID          uuid.UUID
-	WorkspaceID uuid.UUID
-	UserID      uuid.UUID
-	Name        string
-	Query       string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
-
 type ScheduledTask struct {
 	ID                 uuid.UUID
 	WorkspaceID        uuid.UUID
@@ -2733,7 +2556,6 @@ type ScheduledTask struct {
 	Instructions       string
 	WorkflowID         *uuid.UUID
 	PersonaID          *uuid.UUID
-	ProjectID          *uuid.UUID
 	ConnectorIds       []uuid.UUID
 	Frequency          string
 	Weekdays           []int32
@@ -2776,7 +2598,6 @@ type ScheduledTaskRun struct {
 type Secret struct {
 	ID              uuid.UUID
 	WorkspaceID     uuid.UUID
-	ProjectID       *uuid.UUID
 	Name            string
 	GrantsScope     *string
 	Nonce           []byte
@@ -2796,7 +2617,6 @@ type SemanticEmbedding struct {
 	Audience      string
 	PersonaID     *uuid.UUID
 	SpaceID       *uuid.UUID
-	ProjectID     *uuid.UUID
 	MemoryType    string
 	Title         string
 	Path          string
@@ -2950,7 +2770,6 @@ type SkillProposal struct {
 	Kind               string
 	Scope              string
 	TargetID           string
-	ProjectKey         string
 	Name               string
 	Description        string
 	Body               string
@@ -3051,80 +2870,6 @@ type TestEnvironment struct {
 	EditedAt         *time.Time
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
-}
-
-type Ticket struct {
-	ID                 uuid.UUID
-	WorkspaceID        uuid.UUID
-	ProjectID          uuid.UUID
-	Number             int32
-	Key                string
-	Title              string
-	DescriptionMd      string
-	Status             string
-	Priority           string
-	EpicID             *uuid.UUID
-	AssigneeAgentID    *uuid.UUID
-	ReviewerUserID     *uuid.UUID
-	CreatedByUserID    *uuid.UUID
-	Estimate           *string
-	DueDate            *time.Time
-	Branch             *string
-	PrNumber           *int32
-	PrUrl              *string
-	PrState            *string
-	PrAdditions        *int32
-	PrDeletions        *int32
-	SortOrder          float64
-	Search             interface{}
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	PrSyncedAt         *time.Time
-	PrClosedUnmerged   bool
-	DependencyRevision int32
-	RequiresMockup     bool
-	Revision           int32
-	EstimatePoints     *int32
-	EstimateRationale  *string
-	EstimatedByType    *string
-	EstimatedByID      *uuid.UUID
-	EstimatedAt        *time.Time
-	EpicReview         bool
-}
-
-type TicketArtifact struct {
-	TicketID   uuid.UUID
-	ArtifactID uuid.UUID
-	Relation   string
-	CreatedAt  time.Time
-}
-
-type TicketChangeRequest struct {
-	ID          uuid.UUID
-	WorkspaceID uuid.UUID
-	UserID      uuid.UUID
-	ChatID      uuid.UUID
-	PersonaID   *uuid.UUID
-	AgentID     uuid.UUID
-	TicketID    uuid.UUID
-	Tool        string
-	Arguments   json.RawMessage
-	Changes     json.RawMessage
-	State       string
-	Error       *string
-	CreatedAt   time.Time
-	DecidedAt   *time.Time
-}
-
-type TicketDependency struct {
-	TicketID  uuid.UUID
-	BlockerID uuid.UUID
-	CreatedAt time.Time
-}
-
-type TicketLabel struct {
-	TicketID uuid.UUID
-	LabelID  uuid.UUID
 }
 
 type TurnCheckpoint struct {
@@ -3336,7 +3081,6 @@ type WorkflowRun struct {
 	WorkspaceID         uuid.UUID
 	UserID              uuid.UUID
 	ChatID              uuid.UUID
-	ProjectID           *uuid.UUID
 	WorkflowID          *uuid.UUID
 	MessageID           *uuid.UUID
 	Name                string
@@ -3411,7 +3155,6 @@ type Workspace struct {
 	HostFolderWorkspaces      bool
 	ImageEngine               string
 	MaxConcurrentSubagents    int32
-	MaxParallelDelegations    int32
 	SubagentTierRouting       bool
 	SubagentTierModels        json.RawMessage
 	DefaultAutoRolloverTokens *int64

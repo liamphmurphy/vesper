@@ -59,8 +59,7 @@ func TestChatAttachmentsAreBoundAndDelivered(t *testing.T) {
 	mine := upload(e.me.ID, "../notes.txt", "the secret plan")
 
 	// Someone else's upload is refused and nothing is created.
-	_, err = e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY",
-		Message: &runs.ChatMessageInput{Body: "read this", AttachmentIDs: []uuid.UUID{theirs.ID}}})
+	_, err = e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Message: &runs.ChatMessageInput{Body: "read this", AttachmentIDs: []uuid.UUID{theirs.ID}}})
 	var ve *apperr.ValidationError
 	if !errors.As(err, &ve) || ve.Field != "attachment_ids" {
 		t.Fatalf("another person's attachment: %v", err)
@@ -71,8 +70,7 @@ func TestChatAttachmentsAreBoundAndDelivered(t *testing.T) {
 		t.Fatalf("%d chats created by a rejected start", n)
 	}
 
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY",
-		Message: &runs.ChatMessageInput{Body: "Summarise the file", AttachmentIDs: []uuid.UUID{mine.ID, mine.ID}}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Message: &runs.ChatMessageInput{Body: "Summarise the file", AttachmentIDs: []uuid.UUID{mine.ID, mine.ID}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,8 +125,7 @@ func TestSweepDeletesStaleChatAttachments(t *testing.T) {
 	}
 	unsent, fresh, sent, deleted := upload("unsent.txt"), upload("fresh.txt"), upload("sent.txt"), upload("deleted.txt")
 	start := func(a store.ChatAttachment) store.ChatSession {
-		c, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY",
-			Message: &runs.ChatMessageInput{Body: "read this", AttachmentIDs: []uuid.UUID{a.ID}}})
+		c, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Message: &runs.ChatMessageInput{Body: "read this", AttachmentIDs: []uuid.UUID{a.ID}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,8 +182,7 @@ func TestChatZipAttachmentIsUnpacked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY",
-		Message: &runs.ChatMessageInput{Body: "Read the project", AttachmentIDs: []uuid.UUID{a.ID}}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Message: &runs.ChatMessageInput{Body: "Read the project", AttachmentIDs: []uuid.UUID{a.ID}}})
 	if err != nil {
 		t.Fatal(err)
 	}

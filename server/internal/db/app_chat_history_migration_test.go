@@ -3,18 +3,12 @@ package db_test
 import (
 	"testing"
 
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 )
 
 func TestKnowledgeChatVisibilityBackfill(t *testing.T) {
-	f := newConstraintFixture(t)
+	f, sqlDB := newFixtureAtVersion(t, 121)
 	ctx := t.Context()
-	sqlDB := stdlib.OpenDBFromPool(f.pool)
-	defer sqlDB.Close()
-	if err := goose.DownToContext(ctx, sqlDB, ".", 121); err != nil {
-		t.Fatal(err)
-	}
 	general := "I'm in Knowledge, my notes and documents. Help me find, connect and write pages: search_knowledge before answering."
 	page := "I'm working on the Knowledge page [[Notes/Reading list]]. Read it with read_page and help me with it."
 	type sample struct {
@@ -57,7 +51,7 @@ func TestKnowledgeChatVisibilityBackfill(t *testing.T) {
 		}
 	}
 	for range 2 {
-		if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+		if err := goose.UpToContext(ctx, sqlDB, ".", 122); err != nil {
 			t.Fatal(err)
 		}
 		check(true)

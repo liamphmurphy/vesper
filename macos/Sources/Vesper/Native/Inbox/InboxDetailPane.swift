@@ -15,7 +15,7 @@ struct InboxDetailPane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 8) {
-                    Text([kind.label, item.project.isEmpty ? "Workspace" : item.project].filter { !$0.isEmpty }.joined(separator: " · ").uppercased())
+                    Text(kind.label.uppercased())
                         .font(.system(size: theme.pointSize(.micro), weight: .semibold))
                         .tracking(0.6)
                         .foregroundStyle(theme.palette.tertiaryText)

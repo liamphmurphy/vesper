@@ -79,12 +79,10 @@ type Content struct {
 type NewArtifact struct {
 	Audience     string // trusted person-only creation override; never exposed to agent tools
 	Properties   json.RawMessage
-	ProjectKey   string // required for PRDs, specs and ADRs; optional for the rest (a chat has no project to file under)
 	Path         string // notes only: "Payments/Ledger/Rollback runbook"
 	Type         string
 	Title        string
 	Summary      string
-	EpicID       *uuid.UUID
 	VersionLabel string
 	Content      Content
 	// Number keeps an existing ADR's number on import; nil takes the next one.
@@ -476,8 +474,8 @@ type NoteMetadata struct {
 }
 
 // CreateNoteTx creates a markdown note inside the caller's transaction.
-func (s *Service) CreateNoteTx(ctx context.Context, q *store.Queries, ws uuid.UUID, by Actor, path, projectKey, body, state string, metadata ...NoteMetadata) (store.Artifact, error) {
-	in := NewArtifact{Type: "note", Path: path, ProjectKey: projectKey, Content: Content{BodyMD: &body}, State: state}
+func (s *Service) CreateNoteTx(ctx context.Context, q *store.Queries, ws uuid.UUID, by Actor, path, body, state string, metadata ...NoteMetadata) (store.Artifact, error) {
+	in := NewArtifact{Type: "note", Path: path, Content: Content{BodyMD: &body}, State: state}
 	if len(metadata) > 0 {
 		in.Title = metadata[0].Title
 		in.Properties = metadata[0].Properties
@@ -491,8 +489,8 @@ func (s *Service) CreateNoteTx(ctx context.Context, q *store.Queries, ws uuid.UU
 }
 
 // CreateMockupTx creates a mockup from SVG source inside the caller's transaction.
-func (s *Service) CreateMockupTx(ctx context.Context, q *store.Queries, ws uuid.UUID, by Actor, projectKey, title string, epicID *uuid.UUID, svg string) (store.Artifact, error) {
-	in := NewArtifact{Type: "mockup", ProjectKey: projectKey, Title: title, EpicID: epicID, Content: Content{BodyMD: &svg}}
+func (s *Service) CreateMockupTx(ctx context.Context, q *store.Queries, ws uuid.UUID, by Actor, title, svg string) (store.Artifact, error) {
+	in := NewArtifact{Type: "mockup", Title: title, Content: Content{BodyMD: &svg}}
 	r, _, err := s.resolve(ctx, ws, "mockup", in.Content) // text: nothing to clean up
 	if err != nil {
 		return store.Artifact{}, err
@@ -538,25 +536,6 @@ func (s *Service) create(ctx context.Context, q *store.Queries, ws uuid.UUID, by
 	label := strings.TrimSpace(in.VersionLabel)
 	if label == "" {
 		label = "v1"
-	}
-	var projectID *uuid.UUID
-	if in.ProjectKey != "" || !projectOptional[in.Type] {
-		p, err := q.LockProjectByKey(ctx, store.LockProjectByKeyParams{WorkspaceID: ws, Key: in.ProjectKey})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return a, apperr.Invalid("project_key", "unknown project")
-		} else if err != nil {
-			return a, err
-		}
-		if p.Archived {
-			return a, apperr.Conflict("restore the archived project before creating artifacts")
-		}
-		projectID = &p.ID
-	}
-	if in.EpicID != nil {
-		e, err := q.GetEpic(ctx, store.GetEpicParams{ID: *in.EpicID, WorkspaceID: ws})
-		if err != nil || projectID == nil || e.ProjectID != *projectID {
-			return a, apperr.Invalid("epic_id", "unknown epic in this project")
-		}
 	}
 	if notePath != nil {
 		audience, _ := NoteAudience(ctx, *notePath, in.Audience)
@@ -611,7 +590,7 @@ func (s *Service) create(ctx context.Context, q *store.Queries, ws uuid.UUID, by
 	}
 
 	a, err := q.CreateArtifact(ctx, store.CreateArtifactParams{Audience: audience, OwnerUserID: owner,
-		WorkspaceID: ws, ProjectID: projectID, EpicID: in.EpicID, Type: in.Type, Title: title, Number: number,
+		WorkspaceID: ws, Type: in.Type, Title: title, Number: number,
 		Summary: strings.TrimSpace(in.Summary), AuthorType: by.Type, AuthorID: by.ID, Path: notePath,
 	})
 	if err != nil {
@@ -735,8 +714,6 @@ func ValidNotePath(p string) (string, error) {
 type MetaPatch struct {
 	Title   *string
 	Summary *string
-	EpicSet bool
-	EpicID  *uuid.UUID
 }
 
 func (s *Service) UpdateMeta(ctx context.Context, ws uuid.UUID, id uuid.UUID, p MetaPatch) (store.Artifact, error) {
@@ -752,7 +729,7 @@ func (s *Service) UpdateMeta(ctx context.Context, ws uuid.UUID, id uuid.UUID, p 
 		} else if err != nil {
 			return err
 		}
-		next := store.UpdateArtifactMetaParams{ID: cur.ID, Title: cur.Title, Summary: cur.Summary, EpicID: cur.EpicID}
+		next := store.UpdateArtifactMetaParams{ID: cur.ID, Title: cur.Title, Summary: cur.Summary}
 		if p.Title != nil {
 			if cur.Type == "note" {
 				cur, err = RenameNoteTitleTx(ctx, q, cur, *p.Title)
@@ -766,15 +743,6 @@ func (s *Service) UpdateMeta(ctx context.Context, ws uuid.UUID, id uuid.UUID, p 
 		}
 		if p.Summary != nil {
 			next.Summary = strings.TrimSpace(*p.Summary)
-		}
-		if p.EpicSet {
-			if p.EpicID != nil {
-				e, err := q.GetEpic(ctx, store.GetEpicParams{ID: *p.EpicID, WorkspaceID: ws})
-				if err != nil || cur.ProjectID == nil || e.ProjectID != *cur.ProjectID {
-					return apperr.Invalid("epic_id", "unknown epic in this project")
-				}
-			}
-			next.EpicID = p.EpicID
 		}
 		a, err = q.UpdateArtifactMeta(ctx, next)
 		return err
@@ -802,11 +770,6 @@ func RecordRead(ctx context.Context, q *store.Queries, a store.Artifact, agentID
 		VersionID: *a.CurrentVersionID, SectionID: section, AgentID: agentID, RunID: runID, ReadAt: at,
 	})
 }
-
-// projectOptional are the types that can live outside any project: what a
-// chat saves, since a chat is above projects. The project documents (PRD,
-// spec, ADR) stay required.
-var projectOptional = map[string]bool{"note": true, "report": true, "mockup": true, "design": true}
 
 // DisplayID is the human ID for numbered types: ADR-012.
 func DisplayID(typ string, number *int32) *string {

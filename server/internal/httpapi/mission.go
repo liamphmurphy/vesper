@@ -213,15 +213,11 @@ func (s *Server) clearMissionQueue(ctx context.Context, ws, userID uuid.UUID, in
 					return out, err
 				}
 				if s.Secrets != nil {
-					chat, chatErr := s.Q.GetChatSession(ctx, store.GetChatSessionParams{ID: declined.ChatID, WorkspaceID: ws})
-					if chatErr == nil {
-						project := runs.ProjectIDOrNil(chat.ProjectID)
-						if token, tokErr := s.Secrets.Reveal(ctx, ws, &project, "git:pat"); tokErr == nil && token != "" {
-							gh := &pushreq.GitHub{BaseURL: s.GitHubAPIURL, Token: token}
-							pushreq.Discard(context.WithoutCancel(ctx), gh, declined)
-						} else if tokErr != nil && !errors.Is(tokErr, apperr.ErrNotFound) && !errors.Is(tokErr, secrets.ErrNoKey) {
-							return out, tokErr
-						}
+					if token, tokErr := s.Secrets.Reveal(ctx, ws, "git:pat"); tokErr == nil && token != "" {
+						gh := &pushreq.GitHub{BaseURL: s.GitHubAPIURL, Token: token}
+						pushreq.Discard(context.WithoutCancel(ctx), gh, declined)
+					} else if tokErr != nil && !errors.Is(tokErr, apperr.ErrNotFound) && !errors.Is(tokErr, secrets.ErrNoKey) {
+						return out, tokErr
 					}
 				}
 				if err := runs.SyncCoordinatorChildState(ctx, s.Q, declined.ChatID); err != nil && s.Log != nil {

@@ -63,7 +63,7 @@ func TestGenerateMusicTool(t *testing.T) {
 	}
 
 	// Non-coding chat (Built-in Personal Assistant / default non-code chat).
-	chat, err := e.runs.StartChat(ctx, e.me.WorkspaceID, e.me.ID, runs.ChatInput{Project: "PAY"})
+	chat, err := e.runs.StartChat(ctx, e.me.WorkspaceID, e.me.ID, runs.ChatInput{})
 	if err != nil {
 		t.Fatal(err)
 	}

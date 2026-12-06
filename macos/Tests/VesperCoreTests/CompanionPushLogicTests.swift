@@ -58,24 +58,18 @@ final class CompanionPushLogicTests: XCTestCase {
         )
     }
 
-    func testQuestionInlineReplyPrependsMention() {
+    func testQuestionInlineReplyReturnsNil() {
         let payload = CompanionPushPayload(
             itemID: "question:11111111-1111-1111-1111-111111111111",
             kind: "question",
-            href: "/tickets/PAY-42",
-            ticketKey: "PAY-42",
+            href: "/runs/11111111-1111-1111-1111-111111111111",
             agentHandle: "judy"
         )
-        let call = CompanionPushLogic.actionRequest(
+        XCTAssertNil(CompanionPushLogic.actionRequest(
             for: payload,
             actionIdentifier: CompanionPushAction.reply,
             replyText: "Ship it!"
-        )
-        XCTAssertEqual(
-            call,
-            APICall(method: "POST", path: "/api/v1/tickets/PAY-42/comments", body: ["body_md": .string("@judy Ship it!")])
-        )
-        XCTAssertNil(CompanionPushLogic.actionRequest(for: payload, actionIdentifier: CompanionPushAction.reply, replyText: "   "))
+        ))
     }
 
     func testDeepLinkMapping() {

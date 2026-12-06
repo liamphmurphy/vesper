@@ -16,7 +16,7 @@ func TestChatQueries(t *testing.T) {
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
-	var ws, user, agent, project uuid.UUID
+	var ws, user, agent uuid.UUID
 	for sql, dst := range map[string]*uuid.UUID{
 		`INSERT INTO workspaces(name,slug) VALUES('W','w') RETURNING id`: &ws,
 	} {
@@ -29,7 +29,6 @@ func TestChatQueries(t *testing.T) {
 		dst *uuid.UUID
 	}{
 		{`INSERT INTO users(workspace_id,name,email,initials,password_hash) VALUES($1,'U','u@example.com','U','x') RETURNING id`, &user},
-		{`INSERT INTO projects(workspace_id,key,name,color) VALUES($1,'PRJ','P','#000') RETURNING id`, &project},
 		{`INSERT INTO agents(workspace_id,name,handle) VALUES($1,'A','atlas') RETURNING id`, &agent},
 	} {
 		if err := pool.QueryRow(ctx, s.sql, ws).Scan(s.dst); err != nil {
@@ -37,7 +36,7 @@ func TestChatQueries(t *testing.T) {
 		}
 	}
 	mk := func(title string) store.ChatSession {
-		c, err := q.CreateChatSession(ctx, store.CreateChatSessionParams{WorkspaceID: ws, ProjectID: &project, Title: title, CreatedBy: user, AgentID: agent, Harness: "codex", Model: "m"})
+		c, err := q.CreateChatSession(ctx, store.CreateChatSessionParams{WorkspaceID: ws, Title: title, CreatedBy: user, AgentID: agent, Harness: "codex", Model: "m"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,7 +64,7 @@ func TestChatQueries(t *testing.T) {
 	}
 
 	// a has activity, so it lists before b even though b was created later.
-	list, err := q.ListChatSessions(ctx, store.ListChatSessionsParams{WorkspaceID: ws, ProjectID: &project, CreatedBy: user, Limit: 10})
+	list, err := q.ListChatSessions(ctx, store.ListChatSessionsParams{WorkspaceID: ws, CreatedBy: user, Limit: 10})
 	if err != nil || len(list) != 2 || list[0].ID != a.ID {
 		t.Fatalf("list = %+v %v", list, err)
 	}
@@ -92,7 +91,7 @@ func TestChatQueries(t *testing.T) {
 	if _, err = q.ArchiveChatSession(ctx, store.ArchiveChatSessionParams{ID: b.ID, WorkspaceID: ws, Revision: 2}); err != nil {
 		t.Fatal(err)
 	}
-	if list, _ = q.ListChatSessions(ctx, store.ListChatSessionsParams{WorkspaceID: ws, ProjectID: &project, CreatedBy: user, Limit: 10}); len(list) != 1 {
+	if list, _ = q.ListChatSessions(ctx, store.ListChatSessionsParams{WorkspaceID: ws, CreatedBy: user, Limit: 10}); len(list) != 1 {
 		t.Fatalf("archived session still listed: %d", len(list))
 	}
 }

@@ -45,7 +45,7 @@ func (q *Queries) UpsertGitHubPRApproval(ctx context.Context, arg UpsertGitHubPR
 }
 
 const workspacesWithGitHubToken = `-- name: WorkspacesWithGitHubToken :many
-SELECT DISTINCT workspace_id FROM secrets WHERE name = 'git:pat' AND project_id IS NULL
+SELECT DISTINCT workspace_id FROM secrets WHERE name = 'git:pat'
 `
 
 // Workspaces that stored a workspace-wide git:pat, the token the PR feeds use.

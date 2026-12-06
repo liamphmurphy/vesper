@@ -406,7 +406,6 @@ func sameCapabilities(a, b agentdef.Resolved) bool {
 // message creates the segment run. An empty Harness/Model keeps what the
 // assistant and project resolve to.
 type ChatInput struct {
-	Project string
 	Title   string
 	Harness string
 	Model   string
@@ -528,20 +527,11 @@ func (s *Service) startChatWithMessage(ctx context.Context, q *store.Queries, ws
 		if err != nil {
 			return err
 		}
-		// A chat needs no project; one named here is attached from the start.
-		var p store.Project
-		var projectID *uuid.UUID
-		if in.Project != "" {
-			if p, err = lockAttachableProject(ctx, q, ws, in.Project); err != nil {
-				return err
-			}
-			projectID = &p.ID
-		}
 		a, err := agents.EnsureAssistant(ctx, q, ws)
 		if err != nil {
 			return err
 		}
-		spec, err := agents.Resolve(ctx, q, ws, a, p.Key)
+		spec, err := agents.Resolve(ctx, q, ws, a, "")
 		if err != nil {
 			return err
 		}
@@ -648,7 +638,7 @@ func (s *Service) startChatWithMessage(ctx context.Context, q *store.Queries, ws
 		if title == "" && in.Message != nil {
 			title = firstLine(in.Message.Body, 80)
 		}
-		out, err = q.CreateChatSession(ctx, store.CreateChatSessionParams{WorkspaceID: ws, ProjectID: projectID, Title: title, CreatedBy: user, AgentID: a.ID, Harness: sel.Harness, Model: sel.Model, Effort: sel.Effort, AutoModel: sel.AutoModel, PersonaID: personaID, Hidden: in.Hidden, SpaceID: space, Temporary: in.Temporary})
+		out, err = q.CreateChatSession(ctx, store.CreateChatSessionParams{WorkspaceID: ws, Title: title, CreatedBy: user, AgentID: a.ID, Harness: sel.Harness, Model: sel.Model, Effort: sel.Effort, AutoModel: sel.AutoModel, PersonaID: personaID, Hidden: in.Hidden, SpaceID: space, Temporary: in.Temporary})
 		if err != nil {
 			return err
 		}
@@ -804,13 +794,6 @@ func postChatMessageWithRollover(ctx context.Context, q *store.Queries, cat chat
 	if interrupt && chat.InterruptMessageID != nil {
 		return chat, msg, apperr.Conflict("still stopping the reply for your last message; send this again in a moment")
 	}
-	p, err := chatProject(ctx, q, chat)
-	if err != nil {
-		return chat, msg, err
-	}
-	if p.Archived {
-		return chat, msg, apperr.Conflict("restore the archived project before chatting")
-	}
 	// Validate the selection and the refs before anything is written; a 422
 	// leaves the stored selection unchanged (the whole transaction rolls back).
 	cur := chatmodels.Selection{Harness: chat.Harness, Model: chat.Model, Effort: chat.Effort, AutoModel: chat.AutoModel}
@@ -907,9 +890,9 @@ func postChatMessageWithRollover(ctx context.Context, q *store.Queries, cat chat
 	var turn store.RunTurn
 	opts := chatTurnOptions{freshContext: in.freshContext, skipFirstTurnNote: in.skipFirstTurnNote}
 	if in.Research {
-		chat, run, turn, err = startChatTurnWithOptions(ctx, q, chat, p.Key, prompt, "xhigh", false, handoffChars, autoRolloverDefault, opts)
+		chat, run, turn, err = startChatTurnWithOptions(ctx, q, chat, "", prompt, "xhigh", false, handoffChars, autoRolloverDefault, opts)
 	} else {
-		chat, run, turn, err = startClassifiedChatTurnWithOptions(ctx, q, chat, p.Key, prompt, body, interrupt, false, in.Voice, handoffChars, autoRolloverDefault, opts)
+		chat, run, turn, err = startClassifiedChatTurnWithOptions(ctx, q, chat, "", prompt, body, interrupt, false, in.Voice, handoffChars, autoRolloverDefault, opts)
 	}
 	if err != nil {
 		return chat, msg, err
@@ -1394,17 +1377,14 @@ type ChatPatchInput struct {
 	Revision int32
 	Title    *string
 	Archived *bool
-	// Project attaches this project's key to the chat; "" detaches. nil leaves it.
-	Project *string
 	// Space moves the chat into one of the person's spaces; "" takes it out. nil leaves it.
-	// Unless Project is given too, the chat then files tickets where the space does.
 	Space *string
 	// AutoRolloverSet toggles updating auto_rollover_tokens (nil clears back to server default, 0 disables, >0 overrides).
 	AutoRolloverSet    bool
 	AutoRolloverTokens *int64
 }
 
-// UpdateChat renames, archives or restores a chat, or changes its project. Archiving ends the chat's
+// UpdateChat renames, archives or restores a chat, or moves its space. Archiving ends the chat's
 // current run (the runner sweeps its workspace); a restored chat starts a new
 // segment on its next message. 409 on a stale revision or while a turn runs.
 func (s *Service) UpdateChat(ctx context.Context, ws, user, id uuid.UUID, in ChatPatchInput) (store.ChatSession, error) {
@@ -1427,8 +1407,8 @@ func (s *Service) UpdateChat(ctx context.Context, ws, user, id uuid.UUID, in Cha
 		if in.Archived != nil {
 			archived = *in.Archived
 		}
-		if in.Title == nil && in.Archived == nil && in.Project == nil && in.Space == nil && !in.AutoRolloverSet {
-			return apperr.Invalid("title", "provide a title, archived, project, space_id or auto_rollover_tokens")
+		if in.Title == nil && in.Archived == nil && in.Space == nil && !in.AutoRolloverSet {
+			return apperr.Invalid("title", "provide a title, archived, space_id or auto_rollover_tokens")
 		}
 		if chat.Revision != in.Revision {
 			return apperr.Conflict("the chat changed; reload and try again")
@@ -1437,28 +1417,8 @@ func (s *Service) UpdateChat(ctx context.Context, ws, user, id uuid.UUID, in Cha
 			return apperr.Conflict("a turn is still running")
 		}
 		if in.Space != nil {
-			if chat, err = moveChatToSpace(ctx, q, ws, user, chat, *in.Space, &in); err != nil {
+			if chat, err = moveChatToSpace(ctx, q, ws, user, chat, *in.Space); err != nil {
 				return err
-			}
-		}
-		if in.Project != nil {
-			var projectID *uuid.UUID
-			if *in.Project != "" {
-				p, err := lockAttachableProject(ctx, q, ws, *in.Project)
-				if err != nil {
-					return err
-				}
-				projectID = &p.ID
-			}
-			if !sameProject(chat.ProjectID, projectID) {
-				// The segment's instructions name the project, so the next
-				// message starts a fresh one with the conversation handed off.
-				if chat, err = endChatSegment(ctx, q, chat, "The chat's project changed."); err != nil {
-					return err
-				}
-				if chat, err = q.SetChatProject(ctx, store.SetChatProjectParams{ID: chat.ID, WorkspaceID: ws, Revision: chat.Revision, ProjectID: projectID}); err != nil {
-					return err
-				}
 			}
 		}
 		if archived && !chat.Archived && chat.CurrentRunID != nil {
@@ -1490,7 +1450,7 @@ func (s *Service) UpdateChat(ctx context.Context, ws, user, id uuid.UUID, in Cha
 				return err
 			}
 		}
-		if in.Title == nil && in.Archived == nil && in.AutoRolloverSet && in.Project == nil && in.Space == nil {
+		if in.Title == nil && in.Archived == nil && in.AutoRolloverSet && in.Space == nil {
 			out = chat
 			return nil
 		}
@@ -1532,26 +1492,10 @@ func setChatCommitEmail(ctx context.Context, q *store.Queries, chat store.ChatSe
 	return q.SetChatCommitEmail(ctx, store.SetChatCommitEmailParams{ID: chat.ID, WorkspaceID: chat.WorkspaceID, CommitEmail: &own})
 }
 
-// lockAttachableProject is the active project a chat may attach.
-func lockAttachableProject(ctx context.Context, q *store.Queries, ws uuid.UUID, key string) (store.Project, error) {
-	p, err := q.LockProjectByKey(ctx, store.LockProjectByKeyParams{WorkspaceID: ws, Key: key})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return p, apperr.Invalid("project", "unknown project")
-	}
-	if err != nil {
-		return p, err
-	}
-	if p.Archived {
-		return p, apperr.Conflict("restore the archived project before attaching it to a chat")
-	}
-	return p, nil
-}
-
 // moveChatToSpace puts the chat in one of the person's spaces (raw "" for none). A space's
 // instructions, sources and memory are in the chat's segment, so a move starts a fresh one.
-// Without a project in the same patch, in.Project becomes the space's (an archived one is
-// skipped, as for a new chat). An app's chat stays in its app's space.
-func moveChatToSpace(ctx context.Context, q *store.Queries, ws, user uuid.UUID, chat store.ChatSession, raw string, in *ChatPatchInput) (store.ChatSession, error) {
+// An app's chat stays in its app's space.
+func moveChatToSpace(ctx context.Context, q *store.Queries, ws, user uuid.UUID, chat store.ChatSession, raw string) (store.ChatSession, error) {
 	if cur, err := ChatSpaceOf(ctx, q, chat); err != nil {
 		return chat, err
 	} else if cur != nil && cur.App != nil {
@@ -1574,17 +1518,8 @@ func moveChatToSpace(ctx context.Context, q *store.Queries, ws, user uuid.UUID, 
 			return chat, apperr.Invalid("space_id", "that space belongs to an app")
 		}
 		to = &sp.ID
-		if in.Project == nil && sp.ProjectID != nil {
-			p, err := q.GetProject(ctx, store.GetProjectParams{ID: *sp.ProjectID, WorkspaceID: ws})
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return chat, err
-			}
-			if err == nil && !p.Archived {
-				in.Project = &p.Key
-			}
-		}
 	}
-	if sameProject(chat.SpaceID, to) {
+	if sameUUIDPtr(chat.SpaceID, to) {
 		return chat, nil
 	}
 	chat, err := endChatSegment(ctx, q, chat, "The chat's space changed.")
@@ -1594,33 +1529,11 @@ func moveChatToSpace(ctx context.Context, q *store.Queries, ws, user uuid.UUID, 
 	return q.SetChatSpace(ctx, store.SetChatSpaceParams{ID: chat.ID, SpaceID: to})
 }
 
-func sameProject(a, b *uuid.UUID) bool {
+func sameUUIDPtr(a, b *uuid.UUID) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
 	return *a == *b
-}
-
-// ProjectIDOrNil is the id to scope lookups by: uuid.Nil matches no project, so
-// a chat without one sees only workspace-level content.
-func ProjectIDOrNil(id *uuid.UUID) uuid.UUID {
-	if id == nil {
-		return uuid.Nil
-	}
-	return *id
-}
-
-// OptionalProject is the project with this id, or the zero Project (empty key,
-// not archived) when id is nil.
-func OptionalProject(ctx context.Context, q *store.Queries, ws uuid.UUID, id *uuid.UUID) (store.Project, error) {
-	if id == nil {
-		return store.Project{}, nil
-	}
-	return q.GetProject(ctx, store.GetProjectParams{ID: *id, WorkspaceID: ws})
-}
-
-func chatProject(ctx context.Context, q *store.Queries, chat store.ChatSession) (store.Project, error) {
-	return OptionalProject(ctx, q, chat.WorkspaceID, chat.ProjectID)
 }
 
 // endChatSegment completes the chat's current run, if any is still live, and

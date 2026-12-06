@@ -13,195 +13,24 @@ import (
 	"github.com/google/uuid"
 )
 
-const activeChildRun = `-- name: ActiveChildRun :one
-SELECT id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs WHERE parent_run_id = $1 AND state NOT IN ('completed', 'failed', 'cancelled') ORDER BY started_at DESC LIMIT 1
-`
-
-func (q *Queries) ActiveChildRun(ctx context.Context, parentRunID *uuid.UUID) (Run, error) {
-	row := q.db.QueryRow(ctx, activeChildRun, parentRunID)
-	var i Run
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.TicketID,
-		&i.AgentID,
-		&i.Mode,
-		&i.State,
-		&i.WaitReason,
-		&i.ResolvedSpec,
-		&i.DefinitionVersionID,
-		&i.Harness,
-		&i.Model,
-		&i.HarnessSessionID,
-		&i.Outcome,
-		&i.ToolCalls,
-		&i.InputTokens,
-		&i.OutputTokens,
-		&i.CostUsdMicros,
-		&i.CostSource,
-		&i.StartedAt,
-		&i.EndedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DispatchedByUserID,
-		&i.RunnerID,
-		&i.WorkspaceVolume,
-		&i.IdleTurns,
-		&i.ParentRunID,
-		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
-		&i.SetupMs,
-		&i.HarnessMs,
-		&i.ChecksMs,
-		&i.HoldUntil,
-		&i.HoldStartedAt,
-		&i.HoldAttempts,
-		&i.HoldResetKnown,
-		&i.CheckpointBranch,
-		&i.CheckpointAt,
-		&i.CheckpointError,
-		&i.WorkspaceHostPath,
-		&i.ExecutionToken,
-		&i.ExecutionExpiresAt,
-		&i.ContextTokens,
-		&i.Report,
-		&i.RolloverRequested,
-		&i.ChatToolNames,
-	)
-	return i, err
-}
-
-const activeRunForTicket = `-- name: ActiveRunForTicket :one
-SELECT id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs WHERE ticket_id = $1 AND parent_run_id IS NULL AND state NOT IN ('completed', 'failed', 'cancelled')
-`
-
-// The ticket's top-level run; delegated runs belong to it.
-func (q *Queries) ActiveRunForTicket(ctx context.Context, ticketID *uuid.UUID) (Run, error) {
-	row := q.db.QueryRow(ctx, activeRunForTicket, ticketID)
-	var i Run
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.TicketID,
-		&i.AgentID,
-		&i.Mode,
-		&i.State,
-		&i.WaitReason,
-		&i.ResolvedSpec,
-		&i.DefinitionVersionID,
-		&i.Harness,
-		&i.Model,
-		&i.HarnessSessionID,
-		&i.Outcome,
-		&i.ToolCalls,
-		&i.InputTokens,
-		&i.OutputTokens,
-		&i.CostUsdMicros,
-		&i.CostSource,
-		&i.StartedAt,
-		&i.EndedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DispatchedByUserID,
-		&i.RunnerID,
-		&i.WorkspaceVolume,
-		&i.IdleTurns,
-		&i.ParentRunID,
-		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
-		&i.SetupMs,
-		&i.HarnessMs,
-		&i.ChecksMs,
-		&i.HoldUntil,
-		&i.HoldStartedAt,
-		&i.HoldAttempts,
-		&i.HoldResetKnown,
-		&i.CheckpointBranch,
-		&i.CheckpointAt,
-		&i.CheckpointError,
-		&i.WorkspaceHostPath,
-		&i.ExecutionToken,
-		&i.ExecutionExpiresAt,
-		&i.ContextTokens,
-		&i.Report,
-		&i.RolloverRequested,
-		&i.ChatToolNames,
-	)
-	return i, err
-}
-
 const activeRunsForAgent = `-- name: ActiveRunsForAgent :many
-SELECT r.id, r.workspace_id, r.ticket_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.parent_run_id, r.purpose, r.contract, r.checks, r.setup_ms, r.harness_ms, r.checks_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names, coalesce(t.key, 'Planning')::text AS ticket_key FROM runs r LEFT JOIN tickets t ON t.id = r.ticket_id
+SELECT r.id, r.workspace_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.purpose, r.setup_ms, r.harness_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names FROM runs r
 WHERE r.agent_id = $1 AND r.state NOT IN ('completed', 'failed', 'cancelled')
 ORDER BY r.started_at
 `
 
-type ActiveRunsForAgentRow struct {
-	ID                  uuid.UUID
-	WorkspaceID         uuid.UUID
-	TicketID            *uuid.UUID
-	AgentID             uuid.UUID
-	Mode                string
-	State               string
-	WaitReason          *string
-	ResolvedSpec        json.RawMessage
-	DefinitionVersionID *uuid.UUID
-	Harness             string
-	Model               string
-	HarnessSessionID    *string
-	Outcome             *string
-	ToolCalls           int32
-	InputTokens         int64
-	OutputTokens        int64
-	CostUsdMicros       int64
-	CostSource          *string
-	StartedAt           time.Time
-	EndedAt             *time.Time
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
-	DispatchedByUserID  *uuid.UUID
-	RunnerID            *string
-	WorkspaceVolume     *string
-	IdleTurns           int32
-	ParentRunID         *uuid.UUID
-	Purpose             string
-	Contract            []byte
-	Checks              []byte
-	SetupMs             *int64
-	HarnessMs           *int64
-	ChecksMs            *int64
-	HoldUntil           *time.Time
-	HoldStartedAt       *time.Time
-	HoldAttempts        int32
-	HoldResetKnown      bool
-	CheckpointBranch    *string
-	CheckpointAt        *time.Time
-	CheckpointError     *string
-	WorkspaceHostPath   *string
-	ExecutionToken      *uuid.UUID
-	ExecutionExpiresAt  *time.Time
-	ContextTokens       int64
-	Report              *string
-	RolloverRequested   bool
-	ChatToolNames       []string
-	TicketKey           string
-}
-
-func (q *Queries) ActiveRunsForAgent(ctx context.Context, agentID uuid.UUID) ([]ActiveRunsForAgentRow, error) {
+func (q *Queries) ActiveRunsForAgent(ctx context.Context, agentID uuid.UUID) ([]Run, error) {
 	rows, err := q.db.Query(ctx, activeRunsForAgent, agentID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ActiveRunsForAgentRow{}
+	items := []Run{}
 	for rows.Next() {
-		var i ActiveRunsForAgentRow
+		var i Run
 		if err := rows.Scan(
 			&i.ID,
 			&i.WorkspaceID,
-			&i.TicketID,
 			&i.AgentID,
 			&i.Mode,
 			&i.State,
@@ -225,13 +54,9 @@ func (q *Queries) ActiveRunsForAgent(ctx context.Context, agentID uuid.UUID) ([]
 			&i.RunnerID,
 			&i.WorkspaceVolume,
 			&i.IdleTurns,
-			&i.ParentRunID,
 			&i.Purpose,
-			&i.Contract,
-			&i.Checks,
 			&i.SetupMs,
 			&i.HarnessMs,
-			&i.ChecksMs,
 			&i.HoldUntil,
 			&i.HoldStartedAt,
 			&i.HoldAttempts,
@@ -246,7 +71,6 @@ func (q *Queries) ActiveRunsForAgent(ctx context.Context, agentID uuid.UUID) ([]
 			&i.Report,
 			&i.RolloverRequested,
 			&i.ChatToolNames,
-			&i.TicketKey,
 		); err != nil {
 			return nil, err
 		}
@@ -294,8 +118,7 @@ func (q *Queries) AddRunEvents(ctx context.Context, arg AddRunEventsParams) erro
 
 const addRunTiming = `-- name: AddRunTiming :exec
 UPDATE runs SET setup_ms = coalesce(setup_ms, 0) + $2::bigint,
-  harness_ms = coalesce(harness_ms, 0) + $3::bigint,
-  checks_ms = coalesce(checks_ms, 0) + $4::bigint
+  harness_ms = coalesce(harness_ms, 0) + $3::bigint
 WHERE id = $1
 `
 
@@ -303,17 +126,11 @@ type AddRunTimingParams struct {
 	ID        uuid.UUID
 	SetupMs   int64
 	HarnessMs int64
-	ChecksMs  int64
 }
 
 // Adds wall-clock milliseconds to a run's phase timings (NULL counts as 0).
 func (q *Queries) AddRunTiming(ctx context.Context, arg AddRunTimingParams) error {
-	_, err := q.db.Exec(ctx, addRunTiming,
-		arg.ID,
-		arg.SetupMs,
-		arg.HarnessMs,
-		arg.ChecksMs,
-	)
+	_, err := q.db.Exec(ctx, addRunTiming, arg.ID, arg.SetupMs, arg.HarnessMs)
 	return err
 }
 
@@ -323,7 +140,7 @@ UPDATE runs SET tool_calls = tool_calls + $2, input_tokens = input_tokens + $3, 
   cost_source = CASE WHEN cost_source IN ('unknown','partial') OR $6::text = 'unknown' THEN
     CASE WHEN cost_usd_micros + $5 > 0 THEN 'partial' ELSE 'unknown' END
     ELSE coalesce(cost_source, $6) END
-WHERE id = $1 RETURNING id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names
+WHERE id = $1 RETURNING id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names
 `
 
 type AddRunUsageParams struct {
@@ -348,7 +165,6 @@ func (q *Queries) AddRunUsage(ctx context.Context, arg AddRunUsageParams) (Run, 
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Mode,
 		&i.State,
@@ -372,13 +188,9 @@ func (q *Queries) AddRunUsage(ctx context.Context, arg AddRunUsageParams) (Run, 
 		&i.RunnerID,
 		&i.WorkspaceVolume,
 		&i.IdleTurns,
-		&i.ParentRunID,
 		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
 		&i.SetupMs,
 		&i.HarnessMs,
-		&i.ChecksMs,
 		&i.HoldUntil,
 		&i.HoldStartedAt,
 		&i.HoldAttempts,
@@ -445,10 +257,10 @@ func (q *Queries) CacheUsageForRuns(ctx context.Context, runIds []uuid.UUID) ([]
 }
 
 const chatSessionOfRun = `-- name: ChatSessionOfRun :one
-SELECT id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason FROM (
-  SELECT id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason FROM chat_sessions WHERE current_run_id = $1::uuid
+SELECT id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason FROM (
+  SELECT id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason FROM chat_sessions WHERE current_run_id = $1::uuid
   UNION ALL
-  SELECT s.id, s.workspace_id, s.project_id, s.title, s.created_by, s.agent_id, s.harness, s.model, s.current_run_id, s.state, s.archived, s.revision, s.created_at, s.updated_at, s.last_message_at, s.persona_id, s.repo_url, s.effort, s.speaker_persona_id, s.queued_persona_ids, s.relay_turns, s.relay_limit, s.interrupt_message_id, s.last_read_seq, s.hidden, s.connector_ids, s.space_id, s.work_branches, s.commit_email, s.secret_ids, s.temporary, s.pending_repo_url, s.parent_chat_id, s.auto_model, s.anchor_message_id, s.second_opinion, s.last_assistant_seq, s.compact_pending, s.compact_focus, s.auto_rollover_tokens, s.forked_from_chat_id, s.forked_from_message_id, s.local_only, s.parent_coordinator_chat_id, s.coordinator_state, s.coordinator_brief, s.coordinator_tier, s.coordinator_resolution_note, s.coordinator_digest, s.token_budget_cap, s.budget_paused_reason FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id WHERE m.run_id = $1::uuid
+  SELECT s.id, s.workspace_id, s.title, s.created_by, s.agent_id, s.harness, s.model, s.current_run_id, s.state, s.archived, s.revision, s.created_at, s.updated_at, s.last_message_at, s.persona_id, s.repo_url, s.effort, s.speaker_persona_id, s.queued_persona_ids, s.relay_turns, s.relay_limit, s.interrupt_message_id, s.last_read_seq, s.hidden, s.connector_ids, s.space_id, s.work_branches, s.commit_email, s.secret_ids, s.temporary, s.pending_repo_url, s.parent_chat_id, s.auto_model, s.anchor_message_id, s.second_opinion, s.last_assistant_seq, s.compact_pending, s.compact_focus, s.auto_rollover_tokens, s.forked_from_chat_id, s.forked_from_message_id, s.local_only, s.parent_coordinator_chat_id, s.coordinator_state, s.coordinator_brief, s.coordinator_tier, s.coordinator_resolution_note, s.coordinator_digest, s.token_budget_cap, s.budget_paused_reason FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id WHERE m.run_id = $1::uuid
 ) matched
 LIMIT 1
 `
@@ -460,7 +272,6 @@ func (q *Queries) ChatSessionOfRun(ctx context.Context, runID uuid.UUID) (ChatSe
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
 		&i.Title,
 		&i.CreatedBy,
 		&i.AgentID,
@@ -514,13 +325,13 @@ func (q *Queries) ChatSessionOfRun(ctx context.Context, runID uuid.UUID) (ChatSe
 }
 
 const chatSessionsOfRuns = `-- name: ChatSessionsOfRuns :many
-SELECT DISTINCT ON (matched.run_id) matched.run_id::uuid AS run_id, matched.chat_id, matched.title, matched.project_id
+SELECT DISTINCT ON (matched.run_id) matched.run_id::uuid AS run_id, matched.chat_id, matched.title
 FROM (
-  SELECT c.current_run_id AS run_id, c.id AS chat_id, c.title, c.project_id, 0 AS prio
+  SELECT c.current_run_id AS run_id, c.id AS chat_id, c.title, 0 AS prio
   FROM chat_sessions c
   WHERE c.current_run_id = ANY($1::uuid[])
   UNION ALL
-  SELECT m.run_id AS run_id, c.id AS chat_id, c.title, c.project_id, 1 AS prio
+  SELECT m.run_id AS run_id, c.id AS chat_id, c.title, 1 AS prio
   FROM chat_messages m
   JOIN chat_sessions c ON c.id = m.session_id
   WHERE m.run_id = ANY($1::uuid[])
@@ -529,10 +340,9 @@ ORDER BY matched.run_id, matched.prio
 `
 
 type ChatSessionsOfRunsRow struct {
-	RunID     uuid.UUID
-	ChatID    uuid.UUID
-	Title     string
-	ProjectID *uuid.UUID
+	RunID  uuid.UUID
+	ChatID uuid.UUID
+	Title  string
 }
 
 func (q *Queries) ChatSessionsOfRuns(ctx context.Context, runIds []uuid.UUID) ([]ChatSessionsOfRunsRow, error) {
@@ -544,116 +354,7 @@ func (q *Queries) ChatSessionsOfRuns(ctx context.Context, runIds []uuid.UUID) ([
 	items := []ChatSessionsOfRunsRow{}
 	for rows.Next() {
 		var i ChatSessionsOfRunsRow
-		if err := rows.Scan(
-			&i.RunID,
-			&i.ChatID,
-			&i.Title,
-			&i.ProjectID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const childRunCounts = `-- name: ChildRunCounts :many
-SELECT r.parent_run_id::uuid AS run_id, count(*)::bigint AS count
-FROM runs r
-WHERE r.parent_run_id = ANY($1::uuid[])
-GROUP BY r.parent_run_id
-`
-
-type ChildRunCountsRow struct {
-	RunID uuid.UUID
-	Count int64
-}
-
-func (q *Queries) ChildRunCounts(ctx context.Context, runIds []uuid.UUID) ([]ChildRunCountsRow, error) {
-	rows, err := q.db.Query(ctx, childRunCounts, runIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ChildRunCountsRow{}
-	for rows.Next() {
-		var i ChildRunCountsRow
-		if err := rows.Scan(&i.RunID, &i.Count); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const childRuns = `-- name: ChildRuns :many
-SELECT id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs WHERE parent_run_id = $1 ORDER BY started_at
-`
-
-func (q *Queries) ChildRuns(ctx context.Context, parentRunID *uuid.UUID) ([]Run, error) {
-	rows, err := q.db.Query(ctx, childRuns, parentRunID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Run{}
-	for rows.Next() {
-		var i Run
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.TicketID,
-			&i.AgentID,
-			&i.Mode,
-			&i.State,
-			&i.WaitReason,
-			&i.ResolvedSpec,
-			&i.DefinitionVersionID,
-			&i.Harness,
-			&i.Model,
-			&i.HarnessSessionID,
-			&i.Outcome,
-			&i.ToolCalls,
-			&i.InputTokens,
-			&i.OutputTokens,
-			&i.CostUsdMicros,
-			&i.CostSource,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DispatchedByUserID,
-			&i.RunnerID,
-			&i.WorkspaceVolume,
-			&i.IdleTurns,
-			&i.ParentRunID,
-			&i.Purpose,
-			&i.Contract,
-			&i.Checks,
-			&i.SetupMs,
-			&i.HarnessMs,
-			&i.ChecksMs,
-			&i.HoldUntil,
-			&i.HoldStartedAt,
-			&i.HoldAttempts,
-			&i.HoldResetKnown,
-			&i.CheckpointBranch,
-			&i.CheckpointAt,
-			&i.CheckpointError,
-			&i.WorkspaceHostPath,
-			&i.ExecutionToken,
-			&i.ExecutionExpiresAt,
-			&i.ContextTokens,
-			&i.Report,
-			&i.RolloverRequested,
-			&i.ChatToolNames,
-		); err != nil {
+		if err := rows.Scan(&i.RunID, &i.ChatID, &i.Title); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -667,7 +368,7 @@ func (q *Queries) ChildRuns(ctx context.Context, parentRunID *uuid.UUID) ([]Run,
 const claimApprovalExecution = `-- name: ClaimApprovalExecution :one
 UPDATE approval_requests SET executed_at = now()
 WHERE id = $1 AND run_id = $2 AND state = 'approved' AND executed_at IS NULL
-RETURNING id, workspace_id, run_id, ticket_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id
+RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id
 `
 
 type ClaimApprovalExecutionParams struct {
@@ -683,7 +384,6 @@ func (q *Queries) ClaimApprovalExecution(ctx context.Context, arg ClaimApprovalE
 		&i.ID,
 		&i.WorkspaceID,
 		&i.RunID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Scope,
 		&i.ActionSummary,
@@ -701,31 +401,6 @@ func (q *Queries) ClaimApprovalExecution(ctx context.Context, arg ClaimApprovalE
 	return i, err
 }
 
-const clearCurrentStep = `-- name: ClearCurrentStep :exec
-UPDATE plan_steps SET state = 'pending' WHERE run_id = $1 AND state = 'current' AND position <> $2
-`
-
-type ClearCurrentStepParams struct {
-	RunID    uuid.UUID
-	Position int32
-}
-
-func (q *Queries) ClearCurrentStep(ctx context.Context, arg ClearCurrentStepParams) error {
-	_, err := q.db.Exec(ctx, clearCurrentStep, arg.RunID, arg.Position)
-	return err
-}
-
-const countChildRuns = `-- name: CountChildRuns :one
-SELECT count(*) FROM runs WHERE parent_run_id = $1
-`
-
-func (q *Queries) CountChildRuns(ctx context.Context, parentRunID *uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countChildRuns, parentRunID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countPendingApprovals = `-- name: CountPendingApprovals :one
 SELECT count(*)::int FROM approval_requests WHERE workspace_id = $1 AND state = 'pending'
 `
@@ -738,8 +413,8 @@ func (q *Queries) CountPendingApprovals(ctx context.Context, workspaceID uuid.UU
 }
 
 const createApproval = `-- name: CreateApproval :one
-INSERT INTO approval_requests (workspace_id, run_id, ticket_id, chat_id, agent_id, scope, action_summary, action_detail, risk_summary)
-VALUES ($1, $2, $8, $9, $3, $4, $5, $6, $7) RETURNING id, workspace_id, run_id, ticket_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id
+INSERT INTO approval_requests (workspace_id, run_id, chat_id, agent_id, scope, action_summary, action_detail, risk_summary)
+VALUES ($1, $2, $8, $3, $4, $5, $6, $7) RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id
 `
 
 type CreateApprovalParams struct {
@@ -750,7 +425,6 @@ type CreateApprovalParams struct {
 	ActionSummary string
 	ActionDetail  json.RawMessage
 	RiskSummary   string
-	TicketID      *uuid.UUID
 	ChatID        *uuid.UUID
 }
 
@@ -763,7 +437,6 @@ func (q *Queries) CreateApproval(ctx context.Context, arg CreateApprovalParams) 
 		arg.ActionSummary,
 		arg.ActionDetail,
 		arg.RiskSummary,
-		arg.TicketID,
 		arg.ChatID,
 	)
 	var i ApprovalRequest
@@ -771,7 +444,6 @@ func (q *Queries) CreateApproval(ctx context.Context, arg CreateApprovalParams) 
 		&i.ID,
 		&i.WorkspaceID,
 		&i.RunID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Scope,
 		&i.ActionSummary,
@@ -790,13 +462,12 @@ func (q *Queries) CreateApproval(ctx context.Context, arg CreateApprovalParams) 
 }
 
 const createRun = `-- name: CreateRun :one
-INSERT INTO runs (workspace_id, ticket_id, agent_id, mode, state, resolved_spec, definition_version_id, harness, model, parent_run_id, purpose)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names
+INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, definition_version_id, harness, model, purpose)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names
 `
 
 type CreateRunParams struct {
 	WorkspaceID         uuid.UUID
-	TicketID            *uuid.UUID
 	AgentID             uuid.UUID
 	Mode                string
 	State               string
@@ -804,14 +475,12 @@ type CreateRunParams struct {
 	DefinitionVersionID *uuid.UUID
 	Harness             string
 	Model               string
-	ParentRunID         *uuid.UUID
 	Purpose             string
 }
 
 func (q *Queries) CreateRun(ctx context.Context, arg CreateRunParams) (Run, error) {
 	row := q.db.QueryRow(ctx, createRun,
 		arg.WorkspaceID,
-		arg.TicketID,
 		arg.AgentID,
 		arg.Mode,
 		arg.State,
@@ -819,14 +488,12 @@ func (q *Queries) CreateRun(ctx context.Context, arg CreateRunParams) (Run, erro
 		arg.DefinitionVersionID,
 		arg.Harness,
 		arg.Model,
-		arg.ParentRunID,
 		arg.Purpose,
 	)
 	var i Run
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Mode,
 		&i.State,
@@ -850,13 +517,9 @@ func (q *Queries) CreateRun(ctx context.Context, arg CreateRunParams) (Run, erro
 		&i.RunnerID,
 		&i.WorkspaceVolume,
 		&i.IdleTurns,
-		&i.ParentRunID,
 		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
 		&i.SetupMs,
 		&i.HarnessMs,
-		&i.ChecksMs,
 		&i.HoldUntil,
 		&i.HoldStartedAt,
 		&i.HoldAttempts,
@@ -877,7 +540,7 @@ func (q *Queries) CreateRun(ctx context.Context, arg CreateRunParams) (Run, erro
 
 const decideApproval = `-- name: DecideApproval :one
 UPDATE approval_requests SET state = $2, decided_by_user_id = $3, decided_at = now(), decision_note = $4
-WHERE id = $1 AND state = 'pending' RETURNING id, workspace_id, run_id, ticket_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id
+WHERE id = $1 AND state = 'pending' RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id
 `
 
 type DecideApprovalParams struct {
@@ -899,7 +562,6 @@ func (q *Queries) DecideApproval(ctx context.Context, arg DecideApprovalParams) 
 		&i.ID,
 		&i.WorkspaceID,
 		&i.RunID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Scope,
 		&i.ActionSummary,
@@ -918,7 +580,7 @@ func (q *Queries) DecideApproval(ctx context.Context, arg DecideApprovalParams) 
 }
 
 const decidedApprovalsSince = `-- name: DecidedApprovalsSince :many
-SELECT id, workspace_id, run_id, ticket_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE run_id = $1 AND decided_at > $2 ORDER BY decided_at
+SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE run_id = $1 AND decided_at > $2 ORDER BY decided_at
 `
 
 type DecidedApprovalsSinceParams struct {
@@ -939,7 +601,6 @@ func (q *Queries) DecidedApprovalsSince(ctx context.Context, arg DecidedApproval
 			&i.ID,
 			&i.WorkspaceID,
 			&i.RunID,
-			&i.TicketID,
 			&i.AgentID,
 			&i.Scope,
 			&i.ActionSummary,
@@ -962,95 +623,6 @@ func (q *Queries) DecidedApprovalsSince(ctx context.Context, arg DecidedApproval
 		return nil, err
 	}
 	return items, nil
-}
-
-const delegationEfficiency = `-- name: DelegationEfficiency :many
-WITH kids AS (
-  SELECT r.id, r.workspace_id, r.ticket_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.parent_run_id, r.purpose, r.contract, r.checks, r.setup_ms, r.harness_ms, r.checks_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names, lead(r.id) OVER (PARTITION BY r.parent_run_id, r.agent_id ORDER BY r.started_at) AS repaired_by,
-    (SELECT count(*) FROM runs c WHERE c.parent_run_id = r.parent_run_id) AS siblings
-  FROM runs r
-  WHERE r.workspace_id = $1 AND r.parent_run_id IS NOT NULL AND r.state IN ('completed', 'failed', 'cancelled')
-)
-SELECT k.agent_id,
-  count(*)::bigint AS delegations,
-  count(*) FILTER (WHERE k.checks IS NOT NULL)::bigint AS checked,
-  count(*) FILTER (WHERE k.checks->>'passed' = 'true' AND coalesce((k.checks->>'bounces')::int, 0) = 0 AND k.repaired_by IS NULL)::bigint AS first_pass,
-  count(*) FILTER (WHERE k.repaired_by IS NOT NULL)::bigint AS repair_loops,
-  coalesce(sum(coalesce((k.checks->>'bounces')::int, 0)), 0)::bigint AS bounces,
-  coalesce(sum(k.cost_usd_micros), 0)::bigint AS child_cost_usd_micros,
-  floor(coalesce(sum(p.cost_usd_micros::float8 / k.siblings), 0))::bigint AS parent_cost_usd_micros,
-  coalesce(sum(extract(epoch FROM (k.ended_at - k.started_at))), 0)::float8 AS child_seconds,
-  (coalesce(avg(k.setup_ms), 0) / 1000)::float8 AS avg_setup_seconds,
-  (coalesce(avg(k.harness_ms), 0) / 1000)::float8 AS avg_harness_seconds,
-  (coalesce(avg(k.checks_ms), 0) / 1000)::float8 AS avg_checks_seconds
-FROM kids k LEFT JOIN runs p ON p.id = k.parent_run_id GROUP BY k.agent_id
-`
-
-type DelegationEfficiencyRow struct {
-	AgentID             uuid.UUID
-	Delegations         int64
-	Checked             int64
-	FirstPass           int64
-	RepairLoops         int64
-	Bounces             int64
-	ChildCostUsdMicros  int64
-	ParentCostUsdMicros int64
-	ChildSeconds        float64
-	AvgSetupSeconds     float64
-	AvgHarnessSeconds   float64
-	AvgChecksSeconds    float64
-}
-
-// Per sub agent: what delegating to it costs and how often its first attempt
-// passes the runner's checks. A first pass also needs zero bounces (the server
-// never sent a check failure back to the sub agent). A repair loop is a later delegation to the same
-// agent under the same parent run.
-// checked counts delegations the runner checked (checks is not null; older runs
-// were never checked); first-pass rate is first_pass / checked.
-// parent_cost_usd_micros attributes each parent run's cost evenly across its
-// child runs (parent cost / number of child runs of that parent, finished or not), summed over this agent's children, so a parent that
-// delegated to several agents is not counted in full in each row.
-// avg_*_seconds average the phase timings over child runs that have them.
-func (q *Queries) DelegationEfficiency(ctx context.Context, workspaceID uuid.UUID) ([]DelegationEfficiencyRow, error) {
-	rows, err := q.db.Query(ctx, delegationEfficiency, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []DelegationEfficiencyRow{}
-	for rows.Next() {
-		var i DelegationEfficiencyRow
-		if err := rows.Scan(
-			&i.AgentID,
-			&i.Delegations,
-			&i.Checked,
-			&i.FirstPass,
-			&i.RepairLoops,
-			&i.Bounces,
-			&i.ChildCostUsdMicros,
-			&i.ParentCostUsdMicros,
-			&i.ChildSeconds,
-			&i.AvgSetupSeconds,
-			&i.AvgHarnessSeconds,
-			&i.AvgChecksSeconds,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const deletePlan = `-- name: DeletePlan :exec
-DELETE FROM plan_steps WHERE run_id = $1
-`
-
-func (q *Queries) DeletePlan(ctx context.Context, runID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deletePlan, runID)
-	return err
 }
 
 const endOpenTurn = `-- name: EndOpenTurn :exec
@@ -1086,7 +658,7 @@ func (q *Queries) ExpireRunApprovals(ctx context.Context, runID uuid.UUID) error
 }
 
 const getApproval = `-- name: GetApproval :one
-SELECT id, workspace_id, run_id, ticket_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE id = $1 AND workspace_id = $2
+SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE id = $1 AND workspace_id = $2
 `
 
 type GetApprovalParams struct {
@@ -1101,7 +673,6 @@ func (q *Queries) GetApproval(ctx context.Context, arg GetApprovalParams) (Appro
 		&i.ID,
 		&i.WorkspaceID,
 		&i.RunID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Scope,
 		&i.ActionSummary,
@@ -1119,32 +690,8 @@ func (q *Queries) GetApproval(ctx context.Context, arg GetApprovalParams) (Appro
 	return i, err
 }
 
-const getCriterionByPosition = `-- name: GetCriterionByPosition :one
-SELECT id, ticket_id, position, text, done, created_at, updated_at FROM acceptance_criteria WHERE ticket_id = $1 ORDER BY position, created_at OFFSET $2 LIMIT 1
-`
-
-type GetCriterionByPositionParams struct {
-	TicketID uuid.UUID
-	Offset   int32
-}
-
-func (q *Queries) GetCriterionByPosition(ctx context.Context, arg GetCriterionByPositionParams) (Criterion, error) {
-	row := q.db.QueryRow(ctx, getCriterionByPosition, arg.TicketID, arg.Offset)
-	var i Criterion
-	err := row.Scan(
-		&i.ID,
-		&i.TicketID,
-		&i.Position,
-		&i.Text,
-		&i.Done,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getRun = `-- name: GetRun :one
-SELECT id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs WHERE id = $1 AND workspace_id = $2
+SELECT id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs WHERE id = $1 AND workspace_id = $2
 `
 
 type GetRunParams struct {
@@ -1158,7 +705,6 @@ func (q *Queries) GetRun(ctx context.Context, arg GetRunParams) (Run, error) {
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Mode,
 		&i.State,
@@ -1182,104 +728,9 @@ func (q *Queries) GetRun(ctx context.Context, arg GetRunParams) (Run, error) {
 		&i.RunnerID,
 		&i.WorkspaceVolume,
 		&i.IdleTurns,
-		&i.ParentRunID,
 		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
 		&i.SetupMs,
 		&i.HarnessMs,
-		&i.ChecksMs,
-		&i.HoldUntil,
-		&i.HoldStartedAt,
-		&i.HoldAttempts,
-		&i.HoldResetKnown,
-		&i.CheckpointBranch,
-		&i.CheckpointAt,
-		&i.CheckpointError,
-		&i.WorkspaceHostPath,
-		&i.ExecutionToken,
-		&i.ExecutionExpiresAt,
-		&i.ContextTokens,
-		&i.Report,
-		&i.RolloverRequested,
-		&i.ChatToolNames,
-	)
-	return i, err
-}
-
-const hasLiveChild = `-- name: HasLiveChild :one
-SELECT EXISTS(SELECT 1 FROM runs WHERE parent_run_id = $1 AND state NOT IN ('completed', 'failed', 'cancelled'))
-`
-
-func (q *Queries) HasLiveChild(ctx context.Context, parentRunID *uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, hasLiveChild, parentRunID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const insertPlanStep = `-- name: InsertPlanStep :exec
-INSERT INTO plan_steps (run_id, position, text, state) VALUES ($1, $2, $3, $4)
-`
-
-type InsertPlanStepParams struct {
-	RunID    uuid.UUID
-	Position int32
-	Text     string
-	State    string
-}
-
-func (q *Queries) InsertPlanStep(ctx context.Context, arg InsertPlanStepParams) error {
-	_, err := q.db.Exec(ctx, insertPlanStep,
-		arg.RunID,
-		arg.Position,
-		arg.Text,
-		arg.State,
-	)
-	return err
-}
-
-const latestRunForTicket = `-- name: LatestRunForTicket :one
-SELECT id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs WHERE ticket_id = $1 AND parent_run_id IS NULL ORDER BY started_at DESC LIMIT 1
-`
-
-func (q *Queries) LatestRunForTicket(ctx context.Context, ticketID *uuid.UUID) (Run, error) {
-	row := q.db.QueryRow(ctx, latestRunForTicket, ticketID)
-	var i Run
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.TicketID,
-		&i.AgentID,
-		&i.Mode,
-		&i.State,
-		&i.WaitReason,
-		&i.ResolvedSpec,
-		&i.DefinitionVersionID,
-		&i.Harness,
-		&i.Model,
-		&i.HarnessSessionID,
-		&i.Outcome,
-		&i.ToolCalls,
-		&i.InputTokens,
-		&i.OutputTokens,
-		&i.CostUsdMicros,
-		&i.CostSource,
-		&i.StartedAt,
-		&i.EndedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DispatchedByUserID,
-		&i.RunnerID,
-		&i.WorkspaceVolume,
-		&i.IdleTurns,
-		&i.ParentRunID,
-		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
-		&i.SetupMs,
-		&i.HarnessMs,
-		&i.ChecksMs,
 		&i.HoldUntil,
 		&i.HoldStartedAt,
 		&i.HoldAttempts,
@@ -1299,7 +750,7 @@ func (q *Queries) LatestRunForTicket(ctx context.Context, ticketID *uuid.UUID) (
 }
 
 const learningRunsMeta = `-- name: LearningRunsMeta :many
-SELECT lr.run_id, l.topic AS title, c.project_id
+SELECT lr.run_id, l.topic AS title
 FROM learning_runs lr
 JOIN learning_courses l ON l.id = lr.course_id
 JOIN chat_sessions c ON c.id = l.chat_id AND c.workspace_id = l.workspace_id
@@ -1307,9 +758,8 @@ WHERE lr.run_id = ANY($1::uuid[])
 `
 
 type LearningRunsMetaRow struct {
-	RunID     uuid.UUID
-	Title     string
-	ProjectID *uuid.UUID
+	RunID uuid.UUID
+	Title string
 }
 
 func (q *Queries) LearningRunsMeta(ctx context.Context, runIds []uuid.UUID) ([]LearningRunsMetaRow, error) {
@@ -1321,7 +771,7 @@ func (q *Queries) LearningRunsMeta(ctx context.Context, runIds []uuid.UUID) ([]L
 	items := []LearningRunsMetaRow{}
 	for rows.Next() {
 		var i LearningRunsMetaRow
-		if err := rows.Scan(&i.RunID, &i.Title, &i.ProjectID); err != nil {
+		if err := rows.Scan(&i.RunID, &i.Title); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1333,7 +783,7 @@ func (q *Queries) LearningRunsMeta(ctx context.Context, runIds []uuid.UUID) ([]L
 }
 
 const listApprovalsForRun = `-- name: ListApprovalsForRun :many
-SELECT id, workspace_id, run_id, ticket_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE run_id = $1 ORDER BY created_at
+SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE run_id = $1 ORDER BY created_at
 `
 
 func (q *Queries) ListApprovalsForRun(ctx context.Context, runID uuid.UUID) ([]ApprovalRequest, error) {
@@ -1349,7 +799,6 @@ func (q *Queries) ListApprovalsForRun(ctx context.Context, runID uuid.UUID) ([]A
 			&i.ID,
 			&i.WorkspaceID,
 			&i.RunID,
-			&i.TicketID,
 			&i.AgentID,
 			&i.Scope,
 			&i.ActionSummary,
@@ -1409,11 +858,11 @@ func (q *Queries) ListLatestRunEvents(ctx context.Context, runID uuid.UUID) ([]R
 }
 
 const listMockupWaitingRuns = `-- name: ListMockupWaitingRuns :many
-SELECT r.id, r.workspace_id, r.ticket_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.parent_run_id, r.purpose, r.contract, r.checks, r.setup_ms, r.harness_ms, r.checks_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names FROM runs r
-WHERE r.workspace_id = $1 AND r.parent_run_id IS NULL AND r.state = 'waiting' AND r.wait_reason = 'mockup_review'
+SELECT r.id, r.workspace_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.purpose, r.setup_ms, r.harness_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names FROM runs r
+WHERE r.workspace_id = $1 AND r.state = 'waiting' AND r.wait_reason = 'mockup_review'
 `
 
-// Top-level runs parked on a mockup review, with their ticket.
+// Runs parked on a mockup review.
 func (q *Queries) ListMockupWaitingRuns(ctx context.Context, workspaceID uuid.UUID) ([]Run, error) {
 	rows, err := q.db.Query(ctx, listMockupWaitingRuns, workspaceID)
 	if err != nil {
@@ -1426,7 +875,6 @@ func (q *Queries) ListMockupWaitingRuns(ctx context.Context, workspaceID uuid.UU
 		if err := rows.Scan(
 			&i.ID,
 			&i.WorkspaceID,
-			&i.TicketID,
 			&i.AgentID,
 			&i.Mode,
 			&i.State,
@@ -1450,13 +898,9 @@ func (q *Queries) ListMockupWaitingRuns(ctx context.Context, workspaceID uuid.UU
 			&i.RunnerID,
 			&i.WorkspaceVolume,
 			&i.IdleTurns,
-			&i.ParentRunID,
 			&i.Purpose,
-			&i.Contract,
-			&i.Checks,
 			&i.SetupMs,
 			&i.HarnessMs,
-			&i.ChecksMs,
 			&i.HoldUntil,
 			&i.HoldStartedAt,
 			&i.HoldAttempts,
@@ -1483,7 +927,7 @@ func (q *Queries) ListMockupWaitingRuns(ctx context.Context, workspaceID uuid.UU
 }
 
 const listPendingApprovalsForChat = `-- name: ListPendingApprovalsForChat :many
-SELECT id, workspace_id, run_id, ticket_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE chat_id = $1::uuid AND state = 'pending' ORDER BY created_at, id
+SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE chat_id = $1::uuid AND state = 'pending' ORDER BY created_at, id
 `
 
 func (q *Queries) ListPendingApprovalsForChat(ctx context.Context, chatID uuid.UUID) ([]ApprovalRequest, error) {
@@ -1499,7 +943,6 @@ func (q *Queries) ListPendingApprovalsForChat(ctx context.Context, chatID uuid.U
 			&i.ID,
 			&i.WorkspaceID,
 			&i.RunID,
-			&i.TicketID,
 			&i.AgentID,
 			&i.Scope,
 			&i.ActionSummary,
@@ -1513,37 +956,6 @@ func (q *Queries) ListPendingApprovalsForChat(ctx context.Context, chatID uuid.U
 			&i.Result,
 			&i.CreatedAt,
 			&i.ChatID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPlan = `-- name: ListPlan :many
-SELECT id, run_id, position, text, state, note FROM plan_steps WHERE run_id = $1 ORDER BY position
-`
-
-func (q *Queries) ListPlan(ctx context.Context, runID uuid.UUID) ([]PlanStep, error) {
-	rows, err := q.db.Query(ctx, listPlan, runID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []PlanStep{}
-	for rows.Next() {
-		var i PlanStep
-		if err := rows.Scan(
-			&i.ID,
-			&i.RunID,
-			&i.Position,
-			&i.Text,
-			&i.State,
-			&i.Note,
 		); err != nil {
 			return nil, err
 		}
@@ -1631,50 +1043,34 @@ func (q *Queries) ListRunEventsSince(ctx context.Context, arg ListRunEventsSince
 }
 
 const listRuns = `-- name: ListRuns :many
-SELECT r.id, r.workspace_id, r.ticket_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.parent_run_id, r.purpose, r.contract, r.checks, r.setup_ms, r.harness_ms, r.checks_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names FROM runs r
-LEFT JOIN tickets t ON t.id = r.ticket_id
-LEFT JOIN planning_sessions ps ON ps.run_id = r.id
-LEFT JOIN LATERAL (
-  SELECT c.project_id FROM chat_sessions c
-  WHERE r.purpose IN ('chat', 'space_coordinator') AND (c.current_run_id = r.id OR c.id IN (SELECT m.session_id FROM chat_messages m WHERE m.run_id = r.id))
-  LIMIT 1
-) cs ON true
+SELECT r.id, r.workspace_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.purpose, r.setup_ms, r.harness_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names FROM runs r
 WHERE r.workspace_id = $1
-  AND (r.parent_run_id IS NULL OR $2::uuid IS NOT NULL)
-  AND ($2::uuid IS NULL OR r.ticket_id = $2)
-  AND r.state = ANY($3::text[])
-  AND ($4::uuid IS NULL OR r.agent_id = $4)
-  AND ($5::text IS NULL OR r.purpose = $5)
-  AND (NOT $6::bool OR r.purpose NOT IN ('chat', 'space_coordinator', 'research', 'workflow', 'learning'))
-  AND ($7::uuid IS NULL OR coalesce(t.project_id, ps.project_id, cs.project_id) = $7)
+  AND r.state = ANY($2::text[])
+  AND ($3::uuid IS NULL OR r.agent_id = $3)
+  AND ($4::text IS NULL OR r.purpose = $4)
+  AND (NOT $5::bool OR r.purpose NOT IN ('chat', 'space_coordinator'))
 ORDER BY r.started_at DESC, r.id DESC
-LIMIT 51 OFFSET $8::int
+LIMIT 51 OFFSET $6::int
 `
 
 type ListRunsParams struct {
 	WorkspaceID uuid.UUID
-	TicketID    *uuid.UUID
 	States      []string
 	AgentID     *uuid.UUID
 	Purpose     *string
 	HideChat    bool
-	ProjectID   *uuid.UUID
 	Skip        int32
 }
 
-// Top-level runs for the Runs index. A run's project comes from its ticket,
-// planning session or chat session; delegated runs are left to their parent
-// unless the list is filtered to one ticket, where every run is listed.
+// Runs for the Runs index.
 // hide_chat leaves out Personal Assistant chat runs (they live in Chat).
 func (q *Queries) ListRuns(ctx context.Context, arg ListRunsParams) ([]Run, error) {
 	rows, err := q.db.Query(ctx, listRuns,
 		arg.WorkspaceID,
-		arg.TicketID,
 		arg.States,
 		arg.AgentID,
 		arg.Purpose,
 		arg.HideChat,
-		arg.ProjectID,
 		arg.Skip,
 	)
 	if err != nil {
@@ -1687,7 +1083,6 @@ func (q *Queries) ListRuns(ctx context.Context, arg ListRunsParams) ([]Run, erro
 		if err := rows.Scan(
 			&i.ID,
 			&i.WorkspaceID,
-			&i.TicketID,
 			&i.AgentID,
 			&i.Mode,
 			&i.State,
@@ -1711,13 +1106,9 @@ func (q *Queries) ListRuns(ctx context.Context, arg ListRunsParams) ([]Run, erro
 			&i.RunnerID,
 			&i.WorkspaceVolume,
 			&i.IdleTurns,
-			&i.ParentRunID,
 			&i.Purpose,
-			&i.Contract,
-			&i.Checks,
 			&i.SetupMs,
 			&i.HarnessMs,
-			&i.ChecksMs,
 			&i.HoldUntil,
 			&i.HoldStartedAt,
 			&i.HoldAttempts,
@@ -1787,7 +1178,7 @@ func (q *Queries) ListTurns(ctx context.Context, runID uuid.UUID) ([]RunTurn, er
 }
 
 const lockApproval = `-- name: LockApproval :one
-SELECT id, workspace_id, run_id, ticket_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE id = $1 AND workspace_id = $2 FOR UPDATE
+SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE id = $1 AND workspace_id = $2 FOR UPDATE
 `
 
 type LockApprovalParams struct {
@@ -1802,7 +1193,6 @@ func (q *Queries) LockApproval(ctx context.Context, arg LockApprovalParams) (App
 		&i.ID,
 		&i.WorkspaceID,
 		&i.RunID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Scope,
 		&i.ActionSummary,
@@ -1821,7 +1211,7 @@ func (q *Queries) LockApproval(ctx context.Context, arg LockApprovalParams) (App
 }
 
 const lockRun = `-- name: LockRun :one
-SELECT id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs WHERE id = $1 FOR UPDATE
+SELECT id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockRun(ctx context.Context, id uuid.UUID) (Run, error) {
@@ -1830,7 +1220,6 @@ func (q *Queries) LockRun(ctx context.Context, id uuid.UUID) (Run, error) {
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Mode,
 		&i.State,
@@ -1854,13 +1243,9 @@ func (q *Queries) LockRun(ctx context.Context, id uuid.UUID) (Run, error) {
 		&i.RunnerID,
 		&i.WorkspaceVolume,
 		&i.IdleTurns,
-		&i.ParentRunID,
 		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
 		&i.SetupMs,
 		&i.HarnessMs,
-		&i.ChecksMs,
 		&i.HoldUntil,
 		&i.HoldStartedAt,
 		&i.HoldAttempts,
@@ -1881,7 +1266,7 @@ func (q *Queries) LockRun(ctx context.Context, id uuid.UUID) (Run, error) {
 
 const markApprovalExecuted = `-- name: MarkApprovalExecuted :one
 UPDATE approval_requests SET executed_at = now(), result = $2
-WHERE id = $1 AND state = 'approved' AND executed_at IS NULL RETURNING id, workspace_id, run_id, ticket_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id
+WHERE id = $1 AND state = 'approved' AND executed_at IS NULL RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id
 `
 
 type MarkApprovalExecutedParams struct {
@@ -1896,7 +1281,6 @@ func (q *Queries) MarkApprovalExecuted(ctx context.Context, arg MarkApprovalExec
 		&i.ID,
 		&i.WorkspaceID,
 		&i.RunID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Scope,
 		&i.ActionSummary,
@@ -1921,164 +1305,6 @@ UPDATE run_turns SET spoken = true WHERE id = $1
 func (q *Queries) MarkTurnSpoken(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, markTurnSpoken, id)
 	return err
-}
-
-const pendingApprovalsForTicket = `-- name: PendingApprovalsForTicket :many
-SELECT id, workspace_id, run_id, ticket_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id FROM approval_requests WHERE ticket_id = $1::uuid AND state = 'pending' ORDER BY created_at
-`
-
-func (q *Queries) PendingApprovalsForTicket(ctx context.Context, ticketID uuid.UUID) ([]ApprovalRequest, error) {
-	rows, err := q.db.Query(ctx, pendingApprovalsForTicket, ticketID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ApprovalRequest{}
-	for rows.Next() {
-		var i ApprovalRequest
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.RunID,
-			&i.TicketID,
-			&i.AgentID,
-			&i.Scope,
-			&i.ActionSummary,
-			&i.ActionDetail,
-			&i.RiskSummary,
-			&i.State,
-			&i.DecidedByUserID,
-			&i.DecidedAt,
-			&i.DecisionNote,
-			&i.ExecutedAt,
-			&i.Result,
-			&i.CreatedAt,
-			&i.ChatID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const planningSessionsForRuns = `-- name: PlanningSessionsForRuns :many
-SELECT id, workspace_id, project_id, epic_id, artifact_id, source_version_id, goal, run_id, state, proposals, ticket_keys, revision, created_by, created_at, updated_at, context_refs, proposal_count FROM planning_sessions WHERE run_id = ANY($1::uuid[])
-`
-
-func (q *Queries) PlanningSessionsForRuns(ctx context.Context, runIds []uuid.UUID) ([]PlanningSession, error) {
-	rows, err := q.db.Query(ctx, planningSessionsForRuns, runIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []PlanningSession{}
-	for rows.Next() {
-		var i PlanningSession
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.ProjectID,
-			&i.EpicID,
-			&i.ArtifactID,
-			&i.SourceVersionID,
-			&i.Goal,
-			&i.RunID,
-			&i.State,
-			&i.Proposals,
-			&i.TicketKeys,
-			&i.Revision,
-			&i.CreatedBy,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.ContextRefs,
-			&i.ProposalCount,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const plansForRuns = `-- name: PlansForRuns :many
-SELECT id, run_id, position, text, state, note FROM plan_steps WHERE run_id = ANY($1::uuid[]) ORDER BY run_id, position
-`
-
-func (q *Queries) PlansForRuns(ctx context.Context, runIds []uuid.UUID) ([]PlanStep, error) {
-	rows, err := q.db.Query(ctx, plansForRuns, runIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []PlanStep{}
-	for rows.Next() {
-		var i PlanStep
-		if err := rows.Scan(
-			&i.ID,
-			&i.RunID,
-			&i.Position,
-			&i.Text,
-			&i.State,
-			&i.Note,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const projectsByIDs = `-- name: ProjectsByIDs :many
-SELECT id, workspace_id, key, name, color, next_ticket_seq, repo_url, default_branch, created_at, updated_at, archived, revision, space_id FROM projects WHERE workspace_id = $1 AND id = ANY($2::uuid[])
-`
-
-type ProjectsByIDsParams struct {
-	WorkspaceID uuid.UUID
-	Ids         []uuid.UUID
-}
-
-func (q *Queries) ProjectsByIDs(ctx context.Context, arg ProjectsByIDsParams) ([]Project, error) {
-	rows, err := q.db.Query(ctx, projectsByIDs, arg.WorkspaceID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Project{}
-	for rows.Next() {
-		var i Project
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.Key,
-			&i.Name,
-			&i.Color,
-			&i.NextTicketSeq,
-			&i.RepoUrl,
-			&i.DefaultBranch,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Archived,
-			&i.Revision,
-			&i.SpaceID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const recentRunTurnTriggers = `-- name: RecentRunTurnTriggers :many
@@ -2124,7 +1350,7 @@ func (q *Queries) ReleaseApprovalExecution(ctx context.Context, id uuid.UUID) er
 }
 
 const researchRunsMeta = `-- name: ResearchRunsMeta :many
-SELECT t.run_id, c.id AS chat_id, j.title, c.project_id
+SELECT t.run_id, c.id AS chat_id, j.title
 FROM research_tasks t
 JOIN research_jobs j ON j.id = t.job_id
 JOIN chat_sessions c ON c.id = j.chat_id AND c.workspace_id = j.workspace_id
@@ -2132,10 +1358,9 @@ WHERE t.run_id = ANY($1::uuid[])
 `
 
 type ResearchRunsMetaRow struct {
-	RunID     uuid.UUID
-	ChatID    uuid.UUID
-	Title     string
-	ProjectID *uuid.UUID
+	RunID  uuid.UUID
+	ChatID uuid.UUID
+	Title  string
 }
 
 func (q *Queries) ResearchRunsMeta(ctx context.Context, runIds []uuid.UUID) ([]ResearchRunsMetaRow, error) {
@@ -2147,12 +1372,7 @@ func (q *Queries) ResearchRunsMeta(ctx context.Context, runIds []uuid.UUID) ([]R
 	items := []ResearchRunsMetaRow{}
 	for rows.Next() {
 		var i ResearchRunsMetaRow
-		if err := rows.Scan(
-			&i.RunID,
-			&i.ChatID,
-			&i.Title,
-			&i.ProjectID,
-		); err != nil {
+		if err := rows.Scan(&i.RunID, &i.ChatID, &i.Title); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2224,17 +1444,6 @@ func (q *Queries) RunEfficiencyEvents(ctx context.Context, runID uuid.UUID) ([]R
 	return items, nil
 }
 
-const runParentID = `-- name: RunParentID :one
-SELECT parent_run_id FROM runs WHERE id = $1
-`
-
-func (q *Queries) RunParentID(ctx context.Context, id uuid.UUID) (*uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, runParentID, id)
-	var parent_run_id *uuid.UUID
-	err := row.Scan(&parent_run_id)
-	return parent_run_id, err
-}
-
 const runVerdict = `-- name: RunVerdict :one
 SELECT coalesce(payload->>'verdict', '')::text AS verdict FROM run_events WHERE run_id = $1 AND type = 'lifecycle' AND payload->>'state' = 'completed' ORDER BY seq DESC LIMIT 1
 `
@@ -2245,72 +1454,6 @@ func (q *Queries) RunVerdict(ctx context.Context, runID uuid.UUID) (string, erro
 	var verdict string
 	err := row.Scan(&verdict)
 	return verdict, err
-}
-
-const runsTicketsByIDs = `-- name: RunsTicketsByIDs :many
-SELECT id, workspace_id, project_id, number, key, title, description_md, status, priority, epic_id, assignee_agent_id, reviewer_user_id, created_by_user_id, estimate, due_date, branch, pr_number, pr_url, pr_state, pr_additions, pr_deletions, sort_order, search, created_at, updated_at, pr_synced_at, pr_closed_unmerged, dependency_revision, requires_mockup, revision, estimate_points, estimate_rationale, estimated_by_type, estimated_by_id, estimated_at, epic_review FROM tickets WHERE workspace_id = $1 AND id = ANY($2::uuid[])
-`
-
-type RunsTicketsByIDsParams struct {
-	WorkspaceID uuid.UUID
-	Ids         []uuid.UUID
-}
-
-func (q *Queries) RunsTicketsByIDs(ctx context.Context, arg RunsTicketsByIDsParams) ([]Ticket, error) {
-	rows, err := q.db.Query(ctx, runsTicketsByIDs, arg.WorkspaceID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Ticket{}
-	for rows.Next() {
-		var i Ticket
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.ProjectID,
-			&i.Number,
-			&i.Key,
-			&i.Title,
-			&i.DescriptionMd,
-			&i.Status,
-			&i.Priority,
-			&i.EpicID,
-			&i.AssigneeAgentID,
-			&i.ReviewerUserID,
-			&i.CreatedByUserID,
-			&i.Estimate,
-			&i.DueDate,
-			&i.Branch,
-			&i.PrNumber,
-			&i.PrUrl,
-			&i.PrState,
-			&i.PrAdditions,
-			&i.PrDeletions,
-			&i.SortOrder,
-			&i.Search,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.PrSyncedAt,
-			&i.PrClosedUnmerged,
-			&i.DependencyRevision,
-			&i.RequiresMockup,
-			&i.Revision,
-			&i.EstimatePoints,
-			&i.EstimateRationale,
-			&i.EstimatedByType,
-			&i.EstimatedByID,
-			&i.EstimatedAt,
-			&i.EpicReview,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const setAgentStatus = `-- name: SetAgentStatus :exec
@@ -2353,84 +1496,6 @@ type SetRunChatToolsParams struct {
 func (q *Queries) SetRunChatTools(ctx context.Context, arg SetRunChatToolsParams) error {
 	_, err := q.db.Exec(ctx, setRunChatTools, arg.Names, arg.ID)
 	return err
-}
-
-const setRunChecks = `-- name: SetRunChecks :exec
-UPDATE runs SET checks = $2 WHERE id = $1
-`
-
-type SetRunChecksParams struct {
-	ID     uuid.UUID
-	Checks []byte
-}
-
-func (q *Queries) SetRunChecks(ctx context.Context, arg SetRunChecksParams) error {
-	_, err := q.db.Exec(ctx, setRunChecks, arg.ID, arg.Checks)
-	return err
-}
-
-const setRunContract = `-- name: SetRunContract :one
-UPDATE runs SET contract = $2 WHERE id = $1 RETURNING id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names
-`
-
-type SetRunContractParams struct {
-	ID       uuid.UUID
-	Contract []byte
-}
-
-func (q *Queries) SetRunContract(ctx context.Context, arg SetRunContractParams) (Run, error) {
-	row := q.db.QueryRow(ctx, setRunContract, arg.ID, arg.Contract)
-	var i Run
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.TicketID,
-		&i.AgentID,
-		&i.Mode,
-		&i.State,
-		&i.WaitReason,
-		&i.ResolvedSpec,
-		&i.DefinitionVersionID,
-		&i.Harness,
-		&i.Model,
-		&i.HarnessSessionID,
-		&i.Outcome,
-		&i.ToolCalls,
-		&i.InputTokens,
-		&i.OutputTokens,
-		&i.CostUsdMicros,
-		&i.CostSource,
-		&i.StartedAt,
-		&i.EndedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DispatchedByUserID,
-		&i.RunnerID,
-		&i.WorkspaceVolume,
-		&i.IdleTurns,
-		&i.ParentRunID,
-		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
-		&i.SetupMs,
-		&i.HarnessMs,
-		&i.ChecksMs,
-		&i.HoldUntil,
-		&i.HoldStartedAt,
-		&i.HoldAttempts,
-		&i.HoldResetKnown,
-		&i.CheckpointBranch,
-		&i.CheckpointAt,
-		&i.CheckpointError,
-		&i.WorkspaceHostPath,
-		&i.ExecutionToken,
-		&i.ExecutionExpiresAt,
-		&i.ContextTokens,
-		&i.Report,
-		&i.RolloverRequested,
-		&i.ChatToolNames,
-	)
-	return i, err
 }
 
 const setRunEffort = `-- name: SetRunEffort :exec
@@ -2490,7 +1555,7 @@ const setRunState = `-- name: SetRunState :one
 UPDATE runs SET state = $2, wait_reason = $3,
   ended_at = CASE WHEN $2 IN ('completed', 'failed', 'cancelled') THEN now() ELSE ended_at END,
   outcome = coalesce($4, outcome)
-WHERE id = $1 RETURNING id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names
+WHERE id = $1 RETURNING id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names
 `
 
 type SetRunStateParams struct {
@@ -2511,7 +1576,6 @@ func (q *Queries) SetRunState(ctx context.Context, arg SetRunStateParams) (Run, 
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.TicketID,
 		&i.AgentID,
 		&i.Mode,
 		&i.State,
@@ -2535,13 +1599,9 @@ func (q *Queries) SetRunState(ctx context.Context, arg SetRunStateParams) (Run, 
 		&i.RunnerID,
 		&i.WorkspaceVolume,
 		&i.IdleTurns,
-		&i.ParentRunID,
 		&i.Purpose,
-		&i.Contract,
-		&i.Checks,
 		&i.SetupMs,
 		&i.HarnessMs,
-		&i.ChecksMs,
 		&i.HoldUntil,
 		&i.HoldStartedAt,
 		&i.HoldAttempts,
@@ -2558,74 +1618,6 @@ func (q *Queries) SetRunState(ctx context.Context, arg SetRunStateParams) (Run, 
 		&i.ChatToolNames,
 	)
 	return i, err
-}
-
-const setStepNote = `-- name: SetStepNote :exec
-UPDATE plan_steps SET note = $3 WHERE run_id = $1 AND position = $2
-`
-
-type SetStepNoteParams struct {
-	RunID    uuid.UUID
-	Position int32
-	Note     *string
-}
-
-func (q *Queries) SetStepNote(ctx context.Context, arg SetStepNoteParams) error {
-	_, err := q.db.Exec(ctx, setStepNote, arg.RunID, arg.Position, arg.Note)
-	return err
-}
-
-const setStepState = `-- name: SetStepState :execrows
-UPDATE plan_steps SET state = $3 WHERE run_id = $1 AND position = $2
-`
-
-type SetStepStateParams struct {
-	RunID    uuid.UUID
-	Position int32
-	State    string
-}
-
-func (q *Queries) SetStepState(ctx context.Context, arg SetStepStateParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setStepState, arg.RunID, arg.Position, arg.State)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const setTicketBranch = `-- name: SetTicketBranch :exec
-UPDATE tickets SET branch = $2 WHERE id = $1
-`
-
-type SetTicketBranchParams struct {
-	ID     uuid.UUID
-	Branch *string
-}
-
-func (q *Queries) SetTicketBranch(ctx context.Context, arg SetTicketBranchParams) error {
-	_, err := q.db.Exec(ctx, setTicketBranch, arg.ID, arg.Branch)
-	return err
-}
-
-const setTicketPR = `-- name: SetTicketPR :exec
-UPDATE tickets SET pr_number = $2, pr_url = $3, pr_state = coalesce($4, pr_state, 'open') WHERE id = $1
-`
-
-type SetTicketPRParams struct {
-	ID       uuid.UUID
-	PrNumber *int32
-	PrUrl    *string
-	PrState  *string
-}
-
-func (q *Queries) SetTicketPR(ctx context.Context, arg SetTicketPRParams) error {
-	_, err := q.db.Exec(ctx, setTicketPR,
-		arg.ID,
-		arg.PrNumber,
-		arg.PrUrl,
-		arg.PrState,
-	)
-	return err
 }
 
 const setTurnEffortReasons = `-- name: SetTurnEffortReasons :exec
@@ -2695,17 +1687,16 @@ func (q *Queries) StartTurn(ctx context.Context, arg StartTurnParams) (RunTurn, 
 }
 
 const workflowRunsMeta = `-- name: WorkflowRunsMeta :many
-SELECT s.agent_run_id::uuid AS run_id, r.chat_id, r.name AS title, r.project_id
+SELECT s.agent_run_id::uuid AS run_id, r.chat_id, r.name AS title
 FROM workflow_steps s
 JOIN workflow_runs r ON r.id = s.run_id
 WHERE s.agent_run_id = ANY($1::uuid[])
 `
 
 type WorkflowRunsMetaRow struct {
-	RunID     uuid.UUID
-	ChatID    uuid.UUID
-	Title     string
-	ProjectID *uuid.UUID
+	RunID  uuid.UUID
+	ChatID uuid.UUID
+	Title  string
 }
 
 func (q *Queries) WorkflowRunsMeta(ctx context.Context, runIds []uuid.UUID) ([]WorkflowRunsMetaRow, error) {
@@ -2717,12 +1708,7 @@ func (q *Queries) WorkflowRunsMeta(ctx context.Context, runIds []uuid.UUID) ([]W
 	items := []WorkflowRunsMetaRow{}
 	for rows.Next() {
 		var i WorkflowRunsMetaRow
-		if err := rows.Scan(
-			&i.RunID,
-			&i.ChatID,
-			&i.Title,
-			&i.ProjectID,
-		); err != nil {
+		if err := rows.Scan(&i.RunID, &i.ChatID, &i.Title); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -2,7 +2,6 @@ package artifacts
 
 import (
 	"bytes"
-	"context"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -10,10 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
-
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
-	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
 // MockupContentType is how mockup versions are stored: SVG source in body_md.
@@ -184,54 +180,3 @@ func SVGText(body string) string {
 	}
 	return strings.TrimSpace(b.String())
 }
-
-// GateMockup is one candidate mockup (its current version) in a ticket's gate.
-type GateMockup struct {
-	ID           uuid.UUID
-	Title        string
-	VersionID    uuid.UUID
-	VersionLabel string
-	ReviewState  string
-	ReviewNote   string
-}
-
-// Gate says whether a ticket needs a person-approved mockup, and whether it has one.
-type Gate struct {
-	Required bool
-	FromEpic bool // required only because the ticket's epic says so
-	Approved bool
-	Mockups  []GateMockup
-}
-
-// MockupGate evaluates a ticket's mockup gate. Candidates are mockups attached
-// to the ticket or belonging to its epic; one approved current version is enough.
-func MockupGate(ctx context.Context, q *store.Queries, t store.Ticket) (Gate, error) {
-	g := Gate{Required: t.RequiresMockup, Mockups: []GateMockup{}}
-	if t.EpicID != nil {
-		e, err := q.GetEpic(ctx, store.GetEpicParams{ID: *t.EpicID, WorkspaceID: t.WorkspaceID})
-		if err != nil {
-			return g, err
-		}
-		if e.RequiresMockup && !t.RequiresMockup {
-			g.Required, g.FromEpic = true, true
-		}
-	}
-	rows, err := q.MockupGateCandidates(ctx, store.MockupGateCandidatesParams{WorkspaceID: t.WorkspaceID, TicketID: t.ID, EpicID: t.EpicID})
-	if err != nil {
-		return g, err
-	}
-	for _, r := range rows {
-		m := GateMockup{ID: r.ID, Title: r.Title, VersionID: r.VersionID, VersionLabel: r.VersionLabel, ReviewNote: r.ReviewNote}
-		if r.ReviewState != nil {
-			m.ReviewState = *r.ReviewState
-		}
-		if m.ReviewState == ReviewApproved {
-			g.Approved = true
-		}
-		g.Mockups = append(g.Mockups, m)
-	}
-	return g, nil
-}
-
-// Unblocked reports whether the ticket can finish: no mockup needed, or one is approved.
-func (g Gate) Unblocked() bool { return !g.Required || g.Approved }

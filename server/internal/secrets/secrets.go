@@ -51,25 +51,21 @@ func NewBox(b64 string) (*Box, error) {
 }
 
 // aad binds a ciphertext to the secret's identity, so a value can't be moved
-// to another name or project by editing rows in the database.
-func aad(ws uuid.UUID, project *uuid.UUID, name string) []byte {
-	p := "workspace"
-	if project != nil {
-		p = project.String()
-	}
-	return []byte(ws.String() + "|" + p + "|" + name)
+// to another name or workspace by editing rows in the database.
+func aad(ws uuid.UUID, name string) []byte {
+	return []byte(ws.String() + "|workspace|" + name)
 }
 
-func (b *Box) seal(ws uuid.UUID, project *uuid.UUID, name string, plaintext []byte) (nonce, ct []byte, err error) {
+func (b *Box) seal(ws uuid.UUID, name string, plaintext []byte) (nonce, ct []byte, err error) {
 	nonce = make([]byte, b.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, nil, err
 	}
-	return nonce, b.aead.Seal(nil, nonce, plaintext, aad(ws, project, name)), nil
+	return nonce, b.aead.Seal(nil, nonce, plaintext, aad(ws, name)), nil
 }
 
-func (b *Box) open(ws uuid.UUID, project *uuid.UUID, name string, nonce, ct []byte) ([]byte, error) {
-	pt, err := b.aead.Open(nil, nonce, ct, aad(ws, project, name))
+func (b *Box) open(ws uuid.UUID, name string, nonce, ct []byte) ([]byte, error) {
+	pt, err := b.aead.Open(nil, nonce, ct, aad(ws, name))
 	if err != nil {
 		return nil, fmt.Errorf("secrets: %s can't be decrypted (wrong SECRETS_KEY, or the row was tampered with)", name)
 	}
@@ -78,12 +74,12 @@ func (b *Box) open(ws uuid.UUID, project *uuid.UUID, name string, nonce, ct []by
 
 // Seal encrypts data bound to scope, for tables that hold their own ciphertext.
 func (b *Box) Seal(ws uuid.UUID, scope string, plaintext []byte) (nonce, ct []byte, err error) {
-	return b.seal(ws, nil, scope, plaintext)
+	return b.seal(ws, scope, plaintext)
 }
 
 // Open decrypts what Seal produced for the same workspace and scope.
 func (b *Box) Open(ws uuid.UUID, scope string, nonce, ct []byte) ([]byte, error) {
-	return b.open(ws, nil, scope, nonce, ct)
+	return b.open(ws, scope, nonce, ct)
 }
 
 var nameRe = regexp.MustCompile(`^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$`)
@@ -107,7 +103,6 @@ type SetInput struct {
 	Name        string
 	Value       string
 	GrantsScope string // "" = default for the name, if any
-	ProjectID   *uuid.UUID
 }
 
 // Set creates or replaces a secret's value.
@@ -137,12 +132,12 @@ func (s *Service) Set(ctx context.Context, ws uuid.UUID, by uuid.UUID, in SetInp
 	if grant != "" {
 		grants = &grant
 	}
-	nonce, ct, err := s.Box.seal(ws, in.ProjectID, name, []byte(in.Value))
+	nonce, ct, err := s.Box.seal(ws, name, []byte(in.Value))
 	if err != nil {
 		return store.Secret{}, err
 	}
 	return s.Q.UpsertSecret(ctx, store.UpsertSecretParams{
-		ID: uuid.Must(uuid.NewV7()), WorkspaceID: ws, ProjectID: in.ProjectID, Name: name, GrantsScope: grants,
+		ID: uuid.Must(uuid.NewV7()), WorkspaceID: ws, Name: name, GrantsScope: grants,
 		Nonce: nonce, Ciphertext: ct, CreatedByUserID: &by,
 	})
 }
@@ -164,17 +159,17 @@ func normalizeSSHKey(value string) (string, error) {
 
 // Replace rewrites the value of the secret Reveal would return, keeping its
 // scope. update gets the current value and reports whether to store a new one.
-func (s *Service) Replace(ctx context.Context, ws uuid.UUID, project *uuid.UUID, name string, update func(current string) (string, bool)) error {
+func (s *Service) Replace(ctx context.Context, ws uuid.UUID, name string, update func(current string) (string, bool)) error {
 	if s.Box == nil {
 		return ErrNoKey
 	}
-	row, err := s.Q.FindSecret(ctx, store.FindSecretParams{WorkspaceID: ws, Name: name, ProjectID: project})
+	row, err := s.Q.FindSecret(ctx, store.FindSecretParams{WorkspaceID: ws, Name: name})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return apperr.ErrNotFound
 	} else if err != nil {
 		return err
 	}
-	pt, err := s.Box.open(ws, row.ProjectID, row.Name, row.Nonce, row.Ciphertext)
+	pt, err := s.Box.open(ws, row.Name, row.Nonce, row.Ciphertext)
 	if err != nil {
 		return err
 	}
@@ -182,30 +177,30 @@ func (s *Service) Replace(ctx context.Context, ws uuid.UUID, project *uuid.UUID,
 	if !ok {
 		return nil
 	}
-	nonce, ct, err := s.Box.seal(ws, row.ProjectID, row.Name, []byte(next))
+	nonce, ct, err := s.Box.seal(ws, row.Name, []byte(next))
 	if err != nil {
 		return err
 	}
 	_, err = s.Q.UpsertSecret(ctx, store.UpsertSecretParams{
-		ID: row.ID, WorkspaceID: ws, ProjectID: row.ProjectID, Name: row.Name, GrantsScope: row.GrantsScope,
+		ID: row.ID, WorkspaceID: ws, Name: row.Name, GrantsScope: row.GrantsScope,
 		Nonce: nonce, Ciphertext: ct, CreatedByUserID: row.CreatedByUserID,
 	})
 	return err
 }
 
-// Reveal decrypts a secret for server-side use (broker, runner). A project's
-// own secret wins over the workspace one. Never expose the result via the API.
-func (s *Service) Reveal(ctx context.Context, ws uuid.UUID, project *uuid.UUID, name string) (string, error) {
+// Reveal decrypts a secret for server-side use (broker, runner). Never expose
+// the result via the API.
+func (s *Service) Reveal(ctx context.Context, ws uuid.UUID, name string) (string, error) {
 	if s.Box == nil {
 		return "", ErrNoKey
 	}
-	row, err := s.Q.FindSecret(ctx, store.FindSecretParams{WorkspaceID: ws, Name: name, ProjectID: project})
+	row, err := s.Q.FindSecret(ctx, store.FindSecretParams{WorkspaceID: ws, Name: name})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", apperr.ErrNotFound
 	} else if err != nil {
 		return "", err
 	}
-	pt, err := s.Box.open(ws, row.ProjectID, row.Name, row.Nonce, row.Ciphertext)
+	pt, err := s.Box.open(ws, row.Name, row.Nonce, row.Ciphertext)
 	if err != nil {
 		return "", err
 	}

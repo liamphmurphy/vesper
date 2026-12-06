@@ -119,7 +119,6 @@ struct ChatSaveWikiSheetView: View {
 
     let chatId: String
     let chatTitle: String
-    let projectKey: String?
     let bodyMd: String
     let onClose: () -> Void
 
@@ -127,10 +126,9 @@ struct ChatSaveWikiSheetView: View {
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
-    init(chatId: String, chatTitle: String, projectKey: String?, bodyMd: String, onClose: @escaping () -> Void) {
+    init(chatId: String, chatTitle: String, bodyMd: String, onClose: @escaping () -> Void) {
         self.chatId = chatId
         self.chatTitle = chatTitle
-        self.projectKey = projectKey
         self.bodyMd = bodyMd
         self.onClose = onClose
         let slug = chatTitle
@@ -190,8 +188,7 @@ struct ChatSaveWikiSheetView: View {
                 let saved = try await context.store.mutate(
                     API.createWikiPage(body: API.NewWikiPage(
                         bodyMd: fullMd,
-                        path: trimmed,
-                        projectKey: projectKey
+                        path: trimmed
                     )),
                     invalidating: QueryInvalidation(resources: ["wiki"])
                 )

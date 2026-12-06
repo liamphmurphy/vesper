@@ -39,14 +39,14 @@ UPDATE workflow_proposals SET state = $2 WHERE id = $1;
 UPDATE workflow_proposals SET state = 'discarded' WHERE workflow_id = $1 AND state = 'pending';
 
 -- name: CreateWorkflowRun :one
-INSERT INTO workflow_runs (workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *;
+INSERT INTO workflow_runs (workspace_id, user_id, chat_id, workflow_id, message_id, name, version, graph, input)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *;
 
 -- name: CreateTriggeredWorkflowRun :one
 INSERT INTO workflow_runs (
-  workspace_id, user_id, chat_id, project_id, workflow_id, message_id,
+  workspace_id, user_id, chat_id, workflow_id, message_id,
   name, version, graph, input, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *;
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *;
 
 -- name: GetWorkflowRun :one
 SELECT * FROM workflow_runs WHERE id = $1 AND workspace_id = $2 AND user_id = $3;

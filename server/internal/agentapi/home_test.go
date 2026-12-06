@@ -24,11 +24,10 @@ func TestHomeFeedMCPToolsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("local user: %v", err)
 	}
-	agentList, err := q.ListAgents(ctx, u.WorkspaceID)
-	if err != nil || len(agentList) == 0 {
-		t.Fatalf("list agents: %v (n=%d)", err, len(agentList))
+	agent, err := agents.EnsureAssistant(ctx, q, u.WorkspaceID)
+	if err != nil {
+		t.Fatalf("ensure assistant: %v", err)
 	}
-	agent := agentList[0]
 
 	runRow, err := q.CreateRun(ctx, store.CreateRunParams{
 		WorkspaceID:  u.WorkspaceID,

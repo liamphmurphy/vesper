@@ -19,7 +19,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -53,7 +52,6 @@ func setup(t *testing.T) testEnv {
 	wikiSvc := &wiki.Service{
 		Pool:      pool,
 		Artifacts: arts,
-		Tracker:   &tracker.Service{Pool: pool},
 	}
 	svc := &recordings.Service{
 		Pool:   pool,

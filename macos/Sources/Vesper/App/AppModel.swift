@@ -100,23 +100,6 @@ final class AppModel {
         switch dest {
         case .pane:
             aux.openSettings(destination: dest)
-        case .spaceRedirect(let projectKey):
-            Task { @MainActor [weak self, weak window] in
-                guard let self else { return }
-                let entry = self.system.store.load(API.getBootstrap())
-                while entry.isFetching && entry.data == nil {
-                    try? await Task.sleep(for: .milliseconds(30))
-                }
-                let spaceId = entry.data?.projects.first(where: { $0.key == projectKey })?.spaceId
-                let target = spaceId.map { "/spaces/\($0)" } ?? "/spaces/new?work=1"
-                if let controller = (window?.windowController as? MainWindowController) ?? self.keyController,
-                   controller.kind == .vesper {
-                    controller.content.navigate(path: target)
-                    controller.window?.makeKeyAndOrderFront(nil)
-                } else {
-                    self.openVesperTab(path: target, nextTo: window)
-                }
-            }
         }
         return true
     }

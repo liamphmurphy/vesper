@@ -145,7 +145,6 @@ func TestPersonaCharacterProposalFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{
-		Project:   "PAY",
 		PersonaID: &sparky.ID,
 		Message:   &runs.ChatMessageInput{Body: "design yourself a character"},
 	})
@@ -253,7 +252,7 @@ func TestProposePersonaWithCharacterSVG(t *testing.T) {
 		t.Fatal(err)
 	}
 	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{
-		Project: "PAY", PersonaID: &maker.ID, Message: &runs.ChatMessageInput{Body: "make Sprite with an SVG character"},
+		PersonaID: &maker.ID, Message: &runs.ChatMessageInput{Body: "make Sprite with an SVG character"},
 	})
 	if err != nil {
 		t.Fatal(err)

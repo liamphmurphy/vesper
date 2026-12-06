@@ -18,7 +18,7 @@ import (
 
 type tokenValue string
 
-func (t tokenValue) Reveal(context.Context, uuid.UUID, *uuid.UUID, string) (string, error) {
+func (t tokenValue) Reveal(context.Context, uuid.UUID, string) (string, error) {
 	return string(t), nil
 }
 

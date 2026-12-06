@@ -200,9 +200,6 @@ struct SettingsSecretsPane: View {
                     ForEach(others, id: \.id) { s in
                         HStack {
                             Text(s.name).font(.callout.monospaced())
-                            if let p = s.project {
-                                SettingsBadge(label: p.key, tone: .neutral)
-                            }
                             Spacer()
                             Text("Updated \(SettingsDateFormatter.relative(s.updatedAt))")
                                 .font(.caption)

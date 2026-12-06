@@ -15,7 +15,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -32,7 +31,7 @@ func TestWikiIndexes(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	w := &wiki.Service{Pool: pool, Artifacts: arts, Tracker: &tracker.Service{Pool: pool}}
+	w := &wiki.Service{Pool: pool, Artifacts: arts}
 	save := func(path, body string) wiki.Result {
 		t.Helper()
 		res, err := w.SaveAsUser(ctx, ws, me.ID, wiki.Save{Path: path, Body: body, Audience: "shared"})
@@ -107,15 +106,11 @@ func TestWikiIndexes(t *testing.T) {
 	}
 
 	// Citations: reads grouped by run, chats resolved, run-less reads apart.
-	atlas, err := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
+	atlas, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: "Atlas", Handle: "atlas", Role: "Engineer", Status: "idle", Kind: "main"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket, err := tracker.Get(ctx, q, ws, "PAY-214")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ticketRun, err := q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: ws, TicketID: &ticket.ID, AgentID: atlas.ID, Mode: "managed", State: "completed", ResolvedSpec: json.RawMessage(`{}`), Harness: "codex", Model: "fake", Purpose: "ticket"})
+	ticketRun, err := q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: ws, AgentID: atlas.ID, Mode: "managed", State: "completed", ResolvedSpec: json.RawMessage(`{}`), Harness: "codex", Model: "fake", Purpose: "workflow"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +118,7 @@ func TestWikiIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess, err := q.CreateChatSession(ctx, store.CreateChatSessionParams{WorkspaceID: ws, ProjectID: &ticket.ProjectID, Title: "Why read-only?", CreatedBy: me.ID, AgentID: atlas.ID, Harness: "codex", Model: "fake"})
+	sess, err := q.CreateChatSession(ctx, store.CreateChatSessionParams{WorkspaceID: ws, Title: "Why read-only?", CreatedBy: me.ID, AgentID: atlas.ID, Harness: "codex", Model: "fake"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +134,7 @@ func TestWikiIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherSess, err := q.CreateChatSession(ctx, store.CreateChatSessionParams{WorkspaceID: ws, ProjectID: &ticket.ProjectID, Title: "Sam's secret plans", CreatedBy: other.ID, AgentID: atlas.ID, Harness: "codex", Model: "fake"})
+	otherSess, err := q.CreateChatSession(ctx, store.CreateChatSessionParams{WorkspaceID: ws, Title: "Sam's secret plans", CreatedBy: other.ID, AgentID: atlas.ID, Harness: "codex", Model: "fake"})
 	if err != nil {
 		t.Fatal(err)
 	}

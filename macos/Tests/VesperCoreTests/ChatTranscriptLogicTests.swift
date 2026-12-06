@@ -936,8 +936,8 @@ final class ChatTranscriptLogicTests: XCTestCase {
         input.calendar = utc
         input.viewedChatId = "c-today"
         input.spaces = [
-            ChatNav.SpaceRow(id: "s1", name: "Vesper", color: "#5B4BD6", chatCount: 3, workKey: "VES"),
-            ChatNav.SpaceRow(id: "s2", name: "Old", workArchived: true),
+            ChatNav.SpaceRow(id: "s1", name: "Vesper", color: "#5B4BD6", chatCount: 3),
+            ChatNav.SpaceRow(id: "s2", name: "Old"),
         ]
         input.personas = [
             ChatNav.FilterOption(value: "p1", label: "Meow"),

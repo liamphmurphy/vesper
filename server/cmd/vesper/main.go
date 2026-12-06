@@ -47,10 +47,8 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/media/providers/gemini"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
-	"github.com/liamphmurphy/vesper/server/internal/metrics"
 	"github.com/liamphmurphy/vesper/server/internal/msgbridge"
 	"github.com/liamphmurphy/vesper/server/internal/pdfrender"
-	"github.com/liamphmurphy/vesper/server/internal/prsync"
 	"github.com/liamphmurphy/vesper/server/internal/push"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
 	"github.com/liamphmurphy/vesper/server/internal/runner"
@@ -60,7 +58,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/transcript"
 	"github.com/liamphmurphy/vesper/server/internal/usage"
 	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
@@ -167,18 +164,6 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		log.Info("seeded first workspace", "demo", cfg.Seed)
 	}
 
-	jobs, err := metrics.NewClient(pool, log)
-	if err != nil {
-		return err
-	}
-	if err = jobs.Start(ctx); err != nil {
-		return err
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = jobs.Stop(stopCtx)
-	}()
 	q := store.New(pool)
 	box, err := secrets.NewBox(cfg.SecretsKey)
 	if err != nil {
@@ -189,7 +174,6 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	}
 	secretsSvc := &secrets.Service{Q: q, Box: box}
 	mailSvc := &mail.Service{Pool: pool, Q: q, Box: box, Log: log}
-	trackerSvc := &tracker.Service{Pool: pool}
 	events := realtime.New()
 	go events.Run(ctx, pool)
 	if cfg.NoSignIn {
@@ -202,14 +186,13 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		Checks:       map[string]httpapi.Pinger{"postgres": pool, "s3": blobs},
 		Pool:         pool,
 		Q:            q,
-		Tracker:      trackerSvc,
 
 		Artifacts:       arts,
 		Agents:          &agents.Service{Pool: pool},
 		Secrets:         secretsSvc,
 		Mail:            mailSvc,
-		Runs:            &runs.Service{Pool: pool, Secrets: secretsSvc, Artifacts: arts, Tracker: trackerSvc, RequireHarnessKey: config.IsolatesBackend(cfg.Runner.Backend), PlanModels: planModels(cfg.Runner.Backend, pool), Transcripts: transcript.Shared, RolloverContextTokens: int64(cfg.RolloverContextTokens)},
-		Wiki:            &wiki.Service{Pool: pool, Artifacts: arts, Tracker: trackerSvc},
+		Runs:            &runs.Service{Pool: pool, Secrets: secretsSvc, Artifacts: arts, RequireHarnessKey: config.IsolatesBackend(cfg.Runner.Backend), PlanModels: planModels(cfg.Runner.Backend, pool), Transcripts: transcript.Shared, RolloverContextTokens: int64(cfg.RolloverContextTokens)},
+		Wiki:            &wiki.Service{Pool: pool, Artifacts: arts},
 		PublicURL:       cfg.PublicURL,
 		Blobs:           blobs,
 		ArtifactBucket:  cfg.Blob.ArtifactBucket,
@@ -240,29 +223,6 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		srv.Usage.Probe = usage.Probe
 	}
 	if cfg.PRSyncInterval > 0 {
-		sync := &prsync.Syncer{Pool: pool, Secrets: secretsSvc, Tracker: trackerSvc, Log: log,
-			MinAge: time.Duration(cfg.PRSyncInterval) * time.Second,
-			OnPREvent: func(pctx context.Context, ev prsync.PREvent) {
-				_, _ = srv.Runs.EmitEvent(pctx, runs.AutomationEventInput{
-					WorkspaceID: ev.WorkspaceID,
-					Kind:        runs.TriggerPREvent,
-					DedupKey:    fmt.Sprintf("pr:%s:%d:%s:%s", ev.Repo, ev.PRNumber, ev.EventType, ev.HeadSHA),
-					Summary:     fmt.Sprintf("PR #%d (%s) %s", ev.PRNumber, ev.Repo, ev.EventType),
-					Payload: map[string]any{
-						"event_type": ev.EventType,
-						"repo":       ev.Repo,
-						"pr_number":  ev.PRNumber,
-						"pr_url":     ev.PRURL,
-						"branch":     ev.Branch,
-						"head_sha":   ev.HeadSHA,
-					},
-				})
-			}}
-		srv.SyncSpacePRs = func(ctx context.Context, ws, user, space uuid.UUID) error {
-			_, err := sync.SyncSpace(ctx, ws, user, space)
-			return err
-		}
-		go sync.Run(ctx, time.Duration(cfg.PRSyncInterval)*time.Second)
 		approvals := &githubpr.ApprovalSyncer{Queries: q, Secrets: secretsSvc, GitHub: &githubpr.Service{BaseURL: srv.GitHubAPIURL}, Log: log}
 		go approvals.Run(ctx, time.Duration(cfg.PRSyncInterval)*time.Second)
 	}
@@ -488,7 +448,7 @@ func runRunner(ctx context.Context, log *slog.Logger) error {
 	geminiImageStatus := func(ctx context.Context, ws uuid.UUID) (string, bool, string) {
 		return mediaSvc.ImageProviderStatus(ctx, ws, gemini.ProviderID)
 	}
-	workflows := runs.NewWorkflowEngine(pool, &artifacts.Service{Pool: pool, Blobs: blobs, Bucket: cfg.Blob.ArtifactBucket}, &tracker.Service{Pool: pool})
+	workflows := runs.NewWorkflowEngine(pool, &artifacts.Service{Pool: pool, Blobs: blobs, Bucket: cfg.Blob.ArtifactBucket})
 	workflows.Catalog = chatmodels.Catalog{RequireKey: config.IsolatesBackend(rc.Backend), Secrets: secretStore, PlanModels: planModels(rc.Backend, pool), LocalModels: chatmodels.LocalModelsFromPool(pool)}
 	workflows.GeminiImageStatus = geminiImageStatus
 	runnerSemantic := semantic.New(store.New(pool), semantic.DefaultEmbedderForDataDir(""), log)
@@ -510,13 +470,13 @@ func runRunner(ctx context.Context, log *slog.Logger) error {
 			Playgrounds: runner.PlaygroundConfig{Ports: rc.PlaygroundPorts, IdleTTL: rc.PlaygroundIdleTTL, Origins: origins(cfg.WebURL, cfg.PublicURL)},
 		},
 		Pool: pool, Backend: backend, Secrets: secretStore,
-		Tracker: &tracker.Service{Pool: pool}, Blobs: blobs, Attachments: blobs, Log: log,
+		Blobs: blobs, Attachments: blobs, Log: log,
 		NixpkgsResolver: nixpkgsResolver,
 		Media:           mediaSvc,
 		Semantic:        runnerSemantic,
 		Workflows:       workflows,
 		Designs:         &designs.Service{Pool: pool, Worker: &designs.Worker{URL: cfg.DesignWorkerURL, Token: cfg.DesignWorkerToken}, Blobs: blobs, Bucket: cfg.Blob.ArtifactBucket},
-		Scheduled:       &runs.Service{Pool: pool, Secrets: secretStore, Tracker: &tracker.Service{Pool: pool}, Artifacts: &artifacts.Service{Pool: pool, Blobs: blobs, Bucket: cfg.Blob.ArtifactBucket}, RequireHarnessKey: config.IsolatesBackend(rc.Backend), PlanModels: planModels(rc.Backend, pool), RolloverContextTokens: int64(cfg.RolloverContextTokens), GeminiImageStatus: geminiImageStatus},
+		Scheduled:       &runs.Service{Pool: pool, Secrets: secretStore, Artifacts: &artifacts.Service{Pool: pool, Blobs: blobs, Bucket: cfg.Blob.ArtifactBucket}, RequireHarnessKey: config.IsolatesBackend(rc.Backend), PlanModels: planModels(rc.Backend, pool), RolloverContextTokens: int64(cfg.RolloverContextTokens), GeminiImageStatus: geminiImageStatus},
 		StoreSecret: func(ctx context.Context, ws, by uuid.UUID, name, value string) error {
 			_, err := secretStore.Set(ctx, ws, by, secrets.SetInput{Name: name, Value: value})
 			return err
@@ -553,11 +513,11 @@ func planModels(backend string, pool *pgxpool.Pool) func(context.Context, uuid.U
 func buildAuthSavers(secretStore *secrets.Service) (saveClaude, saveCodex func(context.Context, string, string) error) {
 	saveScoped := func(secret string, valid func(current, next string) bool) func(context.Context, string, string) error {
 		return func(ctx context.Context, scope, auth string) error {
-			ws, project, err := runner.ParseCodexAuthScope(scope)
+			ws, _, err := runner.ParseCodexAuthScope(scope)
 			if err != nil {
 				return err
 			}
-			return secretStore.Replace(ctx, ws, project, secret, func(current string) (string, bool) {
+			return secretStore.Replace(ctx, ws, secret, func(current string) (string, bool) {
 				return auth, valid(current, auth)
 			})
 		}

@@ -25,7 +25,6 @@ struct CompanionLiveActivityLogicTests {
         #expect(attrs.runID == "11111111-1111-1111-1111-111111111111")
         #expect(attrs.title == "Ship Live Activities")
         #expect(attrs.agentName == "Judy")
-        #expect(attrs.ticketKey == "")
         #expect(attrs.chatID == nil)
         #expect(attrs.startedAtEpoch == 1_760_000_000)
         #expect(attrs.startedAt == Date(timeIntervalSince1970: 1_760_000_000))

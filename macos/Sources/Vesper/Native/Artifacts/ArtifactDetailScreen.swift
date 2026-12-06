@@ -143,7 +143,7 @@ struct ArtifactDetailScreen: View {
         }
         context.chrome = NativeChrome(
             title: title,
-            subtitle: artifact.project?.name,
+            subtitle: nil,
             toolbarItems: items,
             navigator: nav
         )
@@ -200,7 +200,7 @@ struct ArtifactDetailScreen: View {
         startingChat = true
         defer { startingChat = false }
         do {
-            let chat = try await client.send(API.createChat(body: API.NewChat(project: artifact.project?.key)))
+            let chat = try await client.send(API.createChat(body: API.NewChat()))
             let kind = artifact.type == .note ? "page" : "artifact"
             let title = LibraryLogic.artifactTitle(title: artifact.title, displayId: artifact.displayId)
             let q = CommandPaletteLogic.attachQuery(project: nil, kind: kind, idOrKey: artifact.id, title: title)
@@ -450,37 +450,6 @@ struct ArtifactDetailScreen: View {
                                         }
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-
-                railSection("Tickets") {
-                    if artifact.tickets.isEmpty {
-                        Text("Not attached to any ticket. Attach it from a ticket\u{2019}s Context artifacts.")
-                            .font(.system(size: theme.pointSize(.small)))
-                            .foregroundStyle(theme.palette.tertiaryText)
-                    } else {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(artifact.tickets, id: \.key) { ticket in
-                                Button {
-                                    context.navigate("/tickets/\(ticket.key)")
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Text(ticket.key)
-                                            .font(.system(size: theme.pointSize(.small), design: .monospaced))
-                                            .foregroundStyle(theme.palette.tertiaryText)
-                                            .frame(width: 68, alignment: .leading)
-                                        Text(ticket.title)
-                                            .font(.system(size: theme.pointSize(.small)))
-                                            .foregroundStyle(theme.palette.text)
-                                            .lineLimit(1)
-                                        Spacer()
-                                    }
-                                    .padding(.vertical, 3)
-                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }

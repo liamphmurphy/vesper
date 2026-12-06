@@ -20,7 +20,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/blob"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // ---------------------------------------------------------------- forms ---
@@ -157,7 +156,7 @@ func (s *Server) artifactDetail(ctx context.Context, ws uuid.UUID, a store.Artif
 		Audience: &a.Audience, Id: a.ID, Type: api.ArtifactType(a.Type), Title: a.Title, DisplayId: artifacts.DisplayID(a.Type, a.Number),
 		Summary: a.Summary, Path: a.Path, Author: dir.actor(a.AuthorType, &a.AuthorID),
 		CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
-		Outline: []api.OutlineSection{}, ReadBy: []api.ArtifactReader{}, Versions: []api.ArtifactVersion{}, Tickets: []api.LinkedTicket{},
+		Outline: []api.OutlineSection{}, ReadBy: []api.ArtifactReader{}, Versions: []api.ArtifactVersion{},
 	}
 	if a.SheetWorkbookID != nil {
 		kind := api.PageKindSheet
@@ -172,19 +171,6 @@ func (s *Server) artifactDetail(ctx context.Context, ws uuid.UUID, a store.Artif
 	} else if a.Type == "note" {
 		kind := api.PageKindDocument
 		out.Kind = &kind
-	}
-	if a.ProjectID != nil {
-		proj, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: *a.ProjectID, WorkspaceID: ws})
-		if err != nil {
-			return api.Artifact{}, err
-		}
-		p := toProject(proj)
-		out.Project = &p
-	}
-	if a.EpicID != nil {
-		if e, err := s.Q.GetEpic(ctx, store.GetEpicParams{ID: *a.EpicID, WorkspaceID: ws}); err == nil {
-			out.Epic = &api.EpicRef{Id: e.ID, Name: e.Name}
-		}
 	}
 	if a.CurrentVersionID == nil {
 		// A page that so far exists only as an agent's suggestion.
@@ -267,33 +253,6 @@ func (s *Server) artifactDetail(ctx context.Context, ws uuid.UUID, a store.Artif
 			Reads: int(r.Reads), LastReadAt: r.LastReadAt,
 		})
 	}
-	tickets, err := s.Q.ListArtifactTickets(ctx, a.ID)
-	if err != nil {
-		return out, err
-	}
-	for _, t := range tickets {
-		out.Tickets = append(out.Tickets, api.LinkedTicket{Key: t.Key, Title: t.Title, Status: api.TicketStatus(t.Status), Relation: api.ArtifactRelation(t.Relation)})
-	}
-	return out, nil
-}
-
-func (s *Server) docCards(ctx context.Context, ws uuid.UUID, t store.Ticket) ([]api.DocCard, error) {
-	rows, err := s.Q.ListTicketArtifacts(ctx, store.ListTicketArtifactsParams{TicketID: t.ID, AssigneeAgentID: t.AssigneeAgentID, Viewer: pageview.From(ctx).UserID})
-	if err != nil {
-		return nil, err
-	}
-	dir, err := s.directory(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]api.DocCard, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, api.DocCard{
-			Id: r.ID, Type: api.ArtifactType(r.Type), Title: r.Title, DisplayId: artifacts.DisplayID(r.Type, r.Number),
-			VersionLabel: r.VersionLabel, Relation: api.ArtifactRelation(r.Relation), ReviewState: reviewState(r.ReviewState),
-			Author: dir.actor(r.AuthorType, &r.AuthorID), ReadByAssignee: r.ReadByAssignee,
-		})
-	}
 	return out, nil
 }
 
@@ -310,14 +269,6 @@ func (s *Server) ListArtifacts(ctx context.Context, req api.ListArtifactsRequest
 	viewer := pageview.From(ctx)
 	params := store.ListArtifactsParams{WorkspaceID: ws, Viewer: viewer.UserID, IncludeAgent: viewer.IncludeAgent}
 	counts := store.CountArtifactsByTypeParams{WorkspaceID: ws, Viewer: viewer.UserID, IncludeAgent: viewer.IncludeAgent}
-	empty := api.ListArtifacts200JSONResponse{Artifacts: []api.ArtifactSummary{}}
-	if p.Project != nil && *p.Project != "" {
-		proj, err := s.Q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: *p.Project})
-		if err != nil {
-			return empty, nil
-		}
-		params.ProjectID, counts.ProjectID = &proj.ID, &proj.ID
-	}
 	if p.Q != nil && strings.TrimSpace(*p.Q) != "" {
 		q := strings.TrimSpace(*p.Q)
 		params.Q, counts.Q = &q, &q
@@ -365,14 +316,8 @@ func (s *Server) ListArtifacts(ctx context.Context, req api.ListArtifactsRequest
 			Id: r.ID, Type: api.ArtifactType(r.Type), Title: r.Title, DisplayId: artifacts.DisplayID(r.Type, r.Number),
 			Summary: r.Summary, Path: r.Path,
 			Author: dir.actor(r.AuthorType, &r.AuthorID), VersionLabel: &r.VersionLabel,
-			Content:     contentOf(r.IsMarkdown, &r.ContentType, &r.SizeBytes, r.Filename, r.SectionCount),
-			TicketCount: int(r.TicketCount), UpdatedAt: r.UpdatedAt, ReviewState: reviewState(r.ReviewState),
-		}
-		if r.ProjectKey != nil {
-			a.Project = &api.Project{Key: *r.ProjectKey, Name: deref(r.ProjectName), Color: deref(r.ProjectColor)}
-		}
-		if r.EpicID != nil {
-			a.Epic = &api.EpicRef{Id: *r.EpicID, Name: deref(r.EpicName)}
+			Content:   contentOf(r.IsMarkdown, &r.ContentType, &r.SizeBytes, r.Filename, r.SectionCount),
+			UpdatedAt: r.UpdatedAt, ReviewState: reviewState(r.ReviewState),
 		}
 		out.Artifacts = append(out.Artifacts, a)
 	}
@@ -380,39 +325,17 @@ func (s *Server) ListArtifacts(ctx context.Context, req api.ListArtifactsRequest
 }
 
 func (s *Server) CreateArtifact(ctx context.Context, req api.CreateArtifactRequestObject) (api.CreateArtifactResponseObject, error) {
-	_, trackerActor, ws := me(ctx)
+	_, _, ws := me(ctx)
 	f, err := readForm(req.Body)
 	if err != nil {
 		return nil, err
 	}
 	defer f.close()
 	in := artifacts.NewArtifact{
-		ProjectKey: f.str("project_key"), Type: f.str("type"), Title: f.str("title"), Summary: f.str("summary"),
+		Type: f.str("type"), Title: f.str("title"), Summary: f.str("summary"),
 		VersionLabel: f.str("version_label"), Content: f.content(),
 	}
-	if e := f.str("epic_id"); e != "" {
-		id, err := uuid.Parse(e)
-		if err != nil {
-			return nil, apperr.Invalid("epic_id", "must be a UUID")
-		}
-		in.EpicID = &id
-	}
-	var then func(q *store.Queries, a store.Artifact) error
-	if key := f.str("ticket_key"); key != "" {
-		then = func(q *store.Queries, a store.Artifact) error {
-			t, err := tracker.Get(ctx, q, ws, key)
-			if errors.Is(err, apperr.ErrNotFound) {
-				return apperr.Invalid("ticket_key", "unknown ticket")
-			} else if err != nil {
-				return err
-			}
-			if a.ProjectID == nil || *a.ProjectID != t.ProjectID {
-				return apperr.Invalid("ticket_key", "ticket is in a different project")
-			}
-			return tracker.AttachArtifactInTx(ctx, q, ws, trackerActor, key, a.ID, "context")
-		}
-	}
-	a, err := s.Artifacts.CreateThen(ctx, ws, actorOf(ctx), in, then)
+	a, err := s.Artifacts.Create(ctx, ws, actorOf(ctx), in)
 	if err != nil {
 		return nil, err
 	}
@@ -446,13 +369,6 @@ func (s *Server) UpdateArtifact(ctx context.Context, req api.UpdateArtifactReque
 	_, _, ws := me(ctx)
 	b := req.Body
 	p := artifacts.MetaPatch{Title: b.Title, Summary: b.Summary}
-	if b.EpicId.IsSpecified() {
-		p.EpicSet = true
-		if !b.EpicId.IsNull() {
-			id := b.EpicId.MustGet()
-			p.EpicID = &id
-		}
-	}
 	if _, err := s.Artifacts.UpdateMeta(ctx, ws, req.Id, p); err != nil {
 		return nil, err
 	}
@@ -590,31 +506,4 @@ func (s *Server) GetArtifactContent(ctx context.Context, req api.GetArtifactCont
 	}
 	return contentResponse{body: o.Body, closer: o.Body, contentType: v.ContentType, length: v.SizeBytes,
 		filename: deref(v.Filename), inline: inline}, nil
-}
-
-func (s *Server) AttachArtifact(ctx context.Context, req api.AttachArtifactRequestObject) (api.AttachArtifactResponseObject, error) {
-	_, actor, ws := me(ctx)
-	rel := "context"
-	if req.Body.Relation != nil {
-		rel = string(*req.Body.Relation)
-	}
-	if err := s.Tracker.AttachArtifact(ctx, ws, actor, req.Key, req.Body.ArtifactId, rel); err != nil {
-		return nil, err
-	}
-	t, err := s.reloadTicket(ctx, ws, req.Key)
-	return api.AttachArtifact200JSONResponse(t), err
-}
-
-func (s *Server) DetachArtifact(ctx context.Context, req api.DetachArtifactRequestObject) (api.DetachArtifactResponseObject, error) {
-	_, actor, ws := me(ctx)
-	if err := s.Tracker.DetachArtifact(ctx, ws, actor, req.Key, req.ArtifactId); err != nil {
-		return nil, err
-	}
-	if a, err := s.Q.GetArtifact(ctx, store.GetArtifactParams{ID: req.ArtifactId, WorkspaceID: ws, Viewer: pageview.From(ctx).UserID}); err == nil && a.Type == "mockup" {
-		if err := s.Runs.ReleaseMockupWaiters(ctx, ws, []string{req.Key}, nil, a.Title); err != nil {
-			return nil, err
-		}
-	}
-	t, err := s.reloadTicket(ctx, ws, req.Key)
-	return api.DetachArtifact200JSONResponse(t), err
 }

@@ -32,7 +32,6 @@ tags:
     description: Guided Learning modules
   - name: system
   - name: workspace
-  - name: tickets
   - name: artifacts
   - name: secrets
   - name: runs
@@ -48,181 +47,11 @@ tags:
   - name: designs
     description: Flows, diagrams and wireframes in the Designs app
 paths:
-  /dashboard:
-    get:
-      operationId: getDashboard
-      summary: Live Dashboard data and recorded performance statistics
-      parameters:
-        - { name: range, in: query, schema: { type: string, enum: [24h, 7d, 30d], default: 7d } }
-      responses:
-        "200":
-          description: Overview
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Dashboard" }
-        default: { $ref: "#/components/responses/Error" }
-  /epics:
-    get:
-      operationId: listEpicOverviews
-      summary: Live EpicOverviewList data and recorded performance statistics
-      responses:
-        "200":
-          description: Overview
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/EpicOverviewList" }
-        default: { $ref: "#/components/responses/Error" }
-  /epics/{id}:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema: { type: string, format: uuid }
-    patch:
-      operationId: updateEpic
-      summary: Change an epic. Omitted fields are untouched.
-      description: |
-        Setting `status: done` is gated: every acceptance criterion must be
-        checked and every ticket in the epic must be `done` or `canceled`.
-        Otherwise 409, with a message naming the open tickets and the
-        unchecked criterion positions. Moving back to `open` is always allowed.
-      tags: [tickets]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                requires_mockup:
-                  type: boolean
-                  description: Every ticket in the epic needs a person-approved UI mockup before it can be finished
-                status: { $ref: "#/components/schemas/EpicStatus" }
-      responses:
-        "200":
-          description: The updated epic
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Epic" }
-        default: { $ref: "#/components/responses/Error" }
-  /epics/{id}/review:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema: { type: string, format: uuid }
-    post:
-      operationId: createEpicReview
-      summary: Add the epic's final review ticket now
-      description: |
-        The server creates an epic's final review ticket automatically once its
-        last regular ticket finishes (in review, done or canceled). This adds it
-        early so it can be dispatched at the end: until the epic's other tickets
-        finish, dispatching it is refused. Idempotent: returns the existing
-        review ticket if there is one. 409 when the epic is done or its project
-        is archived.
-      tags: [tickets]
-      responses:
-        "200":
-          description: The epic's final review ticket
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/WorkTicket" }
-        default: { $ref: "#/components/responses/Error" }
-  /epics/{id}/criteria:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema: { type: string, format: uuid }
-    get:
-      operationId: listEpicCriteria
-      summary: The epic's final acceptance criteria, in order
-      tags: [tickets]
-      responses:
-        "200":
-          description: Criteria
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [criteria]
-                properties:
-                  criteria: { type: array, items: { $ref: "#/components/schemas/EpicCriterion" } }
-        default: { $ref: "#/components/responses/Error" }
-    post:
-      operationId: createEpicCriterion
-      summary: Append an acceptance criterion to an epic (409 when the epic is done)
-      tags: [tickets]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [text]
-              properties:
-                text: { type: string, minLength: 1, maxLength: 1000 }
-      responses:
-        "201":
-          description: Created
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/EpicCriterion" }
-        default: { $ref: "#/components/responses/Error" }
-  /epic-criteria/{id}:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema: { type: string, format: uuid }
-    patch:
-      operationId: updateEpicCriterion
-      summary: Edit or tick an epic acceptance criterion
-      description: Unticking or editing a criterion of a done epic is 409 (reopen the epic first).
-      tags: [tickets]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                text: { type: string, minLength: 1, maxLength: 1000 }
-                done: { type: boolean }
-                position: { type: integer, minimum: 1, description: "Move to this 1-based position; other criteria shift to keep positions contiguous." }
-      responses:
-        "200":
-          description: Updated
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/EpicCriterion" }
-        default: { $ref: "#/components/responses/Error" }
-    delete:
-      operationId: deleteEpicCriterion
-      summary: Remove an epic acceptance criterion (later positions move up; 409 when the epic is done)
-      tags: [tickets]
-      responses:
-        "204":
-          description: Deleted
-        default: { $ref: "#/components/responses/Error" }
-  /delegation-efficiency:
-    get:
-      operationId: listDelegationEfficiency
-      summary: What delegating to each sub agent costs, and how often its first attempt passes the runner's checks
-      responses:
-        "200":
-          description: Per sub agent efficiency
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DelegationEfficiencyList" }
-        default: { $ref: "#/components/responses/Error" }
   /inbox:
     get:
       operationId: listInbox
       summary: Attention items for the local user, including resolved history
       parameters:
-        - { name: project, in: query, schema: { type: string } }
         - { name: space_id, in: query, schema: { type: string, format: uuid }, description: "Only attention items belonging to this Space" }
       responses:
         "200":
@@ -285,7 +114,6 @@ paths:
                   type: string
                   enum: [all, needs_you, updates]
                   description: Which open inbox items to clear when ids is omitted (default all)
-                project: { type: string }
                 space_id: { type: string, format: uuid }
       responses:
         "200":
@@ -333,7 +161,6 @@ paths:
       parameters:
         - $ref: "#/components/parameters/IncludeAgent"
         - { name: q, in: query, required: true, schema: { type: string, maxLength: 500 } }
-        - { name: project, in: query, schema: { type: string } }
         - { name: kind, in: query, schema: { $ref: "#/components/schemas/SearchType" }, description: "Only this type, with a higher cap" }
       responses:
         "200":
@@ -526,271 +353,6 @@ paths:
               schema: { $ref: "#/components/schemas/Bootstrap" }
         default: { $ref: "#/components/responses/Error" }
 
-  /tickets:
-    get:
-      operationId: listTickets
-      summary: List tickets for a view, with optional filters
-      tags: [tickets]
-      parameters:
-        - name: project
-          in: query
-          description: Project key, e.g. PAY
-          schema: { type: string }
-        - name: view
-          in: query
-          schema:
-            type: string
-            enum: [active, backlog, agent_owned, needs_human, all]
-            default: active
-        - name: status
-          in: query
-          description: Restrict to one status (applied within the view)
-          schema: { $ref: "#/components/schemas/TicketStatus" }
-        - { name: ready, in: query, description: Assigned tickets ready for manual dispatch, schema: { type: boolean } }
-        - name: assignee
-          in: query
-          description: Agent handle
-          schema: { type: string }
-        - name: label
-          in: query
-          description: Label id
-          schema: { type: string, format: uuid }
-        - name: q
-          in: query
-          description: Free-text search over key, title and description
-          schema: { type: string }
-        - { name: epic, in: query, description: Epic id, schema: { type: string, format: uuid } }
-      responses:
-        "200":
-          description: Matching tickets, ordered by status then priority
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/TicketList" }
-        default: { $ref: "#/components/responses/Error" }
-    post:
-      operationId: createTicket
-      summary: Create a ticket
-      tags: [tickets]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/NewTicket" }
-      responses:
-        "201":
-          description: Created
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Ticket" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /tickets/bulk:
-    post:
-      operationId: bulkUpdateTickets
-      summary: Apply one patch to many tickets
-      tags: [tickets]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/BulkUpdate" }
-      responses:
-        "200":
-          description: Updated
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [updated]
-                properties:
-                  updated: { type: integer }
-        default: { $ref: "#/components/responses/Error" }
-
-  /tickets/{key}:
-    parameters:
-      - $ref: "#/components/parameters/TicketKey"
-    get:
-      operationId: getTicket
-      summary: A ticket with its criteria
-      tags: [tickets]
-      responses:
-        "200":
-          description: The ticket
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Ticket" }
-        default: { $ref: "#/components/responses/Error" }
-    patch:
-      operationId: updateTicket
-      summary: Change ticket fields. Omitted fields are untouched; null clears.
-      description: |
-        Revision-checked: when `revision` is sent it must equal the ticket's
-        current `revision`, otherwise 409 (`conflict`) and nothing changes;
-        refetch and retry. The board and the edit modal always send it;
-        callers that omit it get last-write-wins. Every applied change bumps
-        `revision` by one (including runner, agent and PR-sync changes);
-        criteria edits through `/criteria` don't.
-        422 (`invalid`, with `field`) on an unknown status or priority, an
-        `estimate_points` value outside the scale, or an epic from another
-        project. Setting `canceled` while the ticket has a live run is 409.
-      tags: [tickets]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/TicketPatch" }
-      responses:
-        "200":
-          description: The updated ticket
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Ticket" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /tickets/{key}/activity:
-    parameters:
-      - $ref: "#/components/parameters/TicketKey"
-    get:
-      operationId: listTicketActivity
-      summary: The ticket timeline, oldest first
-      tags: [tickets]
-      responses:
-        "200":
-          description: Events
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [events]
-                properties:
-                  events:
-                    type: array
-                    items: { $ref: "#/components/schemas/ActivityEvent" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /tickets/{key}/comments:
-    parameters:
-      - $ref: "#/components/parameters/TicketKey"
-    post:
-      operationId: createComment
-      summary: Comment on a ticket (appears in the timeline)
-      tags: [tickets]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/NewComment" }
-      responses:
-        "201":
-          description: The timeline event for the comment
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ActivityEvent" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /tickets/{key}/criteria:
-    parameters:
-      - $ref: "#/components/parameters/TicketKey"
-    post:
-      operationId: createCriterion
-      summary: Add an acceptance criterion
-      tags: [tickets]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [text]
-              properties:
-                text: { type: string, minLength: 1, maxLength: 1000 }
-      responses:
-        "201":
-          description: Created
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Criterion" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /criteria/{id}:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema: { type: string, format: uuid }
-    patch:
-      operationId: updateCriterion
-      summary: Edit or tick an acceptance criterion
-      tags: [tickets]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                text: { type: string, minLength: 1, maxLength: 1000 }
-                done: { type: boolean }
-      responses:
-        "200":
-          description: Updated
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Criterion" }
-        default: { $ref: "#/components/responses/Error" }
-    delete:
-      operationId: deleteCriterion
-      summary: Remove an acceptance criterion
-      tags: [tickets]
-      responses:
-        "204":
-          description: Deleted
-        default: { $ref: "#/components/responses/Error" }
-
-  /tickets/{key}/artifacts:
-    parameters:
-      - $ref: "#/components/parameters/TicketKey"
-    post:
-      operationId: attachArtifact
-      summary: Attach an artifact to a ticket as context (or as generated output)
-      tags: [tickets, artifacts]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [artifact_id]
-              properties:
-                artifact_id: { type: string, format: uuid }
-                relation: { $ref: "#/components/schemas/ArtifactRelation" }
-      responses:
-        "200":
-          description: The ticket with its artifacts
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Ticket" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /tickets/{key}/artifacts/{artifactId}:
-    parameters:
-      - $ref: "#/components/parameters/TicketKey"
-      - name: artifactId
-        in: path
-        required: true
-        schema: { type: string, format: uuid }
-    delete:
-      operationId: detachArtifact
-      summary: Remove an artifact from a ticket
-      tags: [tickets, artifacts]
-      responses:
-        "200":
-          description: The ticket with its artifacts
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Ticket" }
-        default: { $ref: "#/components/responses/Error" }
-
   /artifacts:
     get:
       operationId: listArtifacts
@@ -800,10 +362,6 @@ paths:
         - name: type
           in: query
           schema: { $ref: "#/components/schemas/ArtifactType" }
-        - name: project
-          in: query
-          description: Project key
-          schema: { type: string }
         - name: q
           in: query
           description: Full-text search over titles, summaries and contents
@@ -1068,7 +626,6 @@ paths:
                 name: { type: string }
                 value: { type: string }
                 grants_scope: { type: string }
-                project_key: { type: string, description: Omit for a workspace-wide secret }
       responses:
         "200":
           description: Stored
@@ -1199,78 +756,6 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Approval" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /tickets/{key}/dispatch:
-    parameters:
-      - $ref: "#/components/parameters/TicketKey"
-    get:
-      operationId: getDispatchPreview
-      summary: Exactly what a run of this ticket would get, for the dispatch dialog
-      tags: [runs]
-      responses:
-        "200":
-          description: The preview
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DispatchPreview" }
-        default: { $ref: "#/components/responses/Error" }
-    post:
-      operationId: dispatchTicket
-      summary: "Approve & dispatch: queue a managed run for the assigned agent"
-      tags: [runs]
-      responses:
-        "200":
-          description: The ticket, with its queued run
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Ticket" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /tickets/{key}/address-pr-feedback:
-    parameters:
-      - $ref: "#/components/parameters/TicketKey"
-    post:
-      operationId: addressTicketPRFeedback
-      summary: Dispatch or resume a run on this ticket's branch to fix CI failures or address review comments
-      tags: [runs]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/AddressPRFeedbackRequest" }
-      responses:
-        "201":
-          description: Run queued or resumed
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Run" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /tickets/dispatch:
-    post:
-      operationId: dispatchTickets
-      summary: Bulk dispatch (all or nothing)
-      tags: [runs]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [keys]
-              properties:
-                keys: { type: array, items: { type: string }, minItems: 1, maxItems: 100 }
-      responses:
-        "200":
-          description: How many were queued
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [dispatched]
-                properties:
-                  dispatched: { type: integer }
         default: { $ref: "#/components/responses/Error" }
 
   /runner:
@@ -1651,7 +1136,6 @@ paths:
       parameters:
         - { name: from, in: query, required: true, schema: { type: string, format: date } }
         - { name: to, in: query, required: true, schema: { type: string, format: date } }
-        - { name: project, in: query, schema: { type: string } }
       responses:
         "200":
           description: Aggregated reply turns; never includes message content
@@ -1677,10 +1161,7 @@ paths:
       parameters:
         - { name: from, in: query, description: First UTC day (inclusive), schema: { type: string, format: date } }
         - { name: to, in: query, description: Last UTC day (inclusive), schema: { type: string, format: date } }
-        - { name: project, in: query, description: Project key, schema: { type: string } }
-        - { name: ticket, in: query, description: Ticket key (its runs and their sub agents), schema: { type: string } }
         - { name: chat, in: query, description: Chat session id (every run segment of the chat), schema: { type: string, format: uuid } }
-        - { name: epic, in: query, description: "Epic id (runs of its tickets, sub agents included)", schema: { type: string, format: uuid } }
       responses:
         "200":
           description: The cost report
@@ -1700,9 +1181,7 @@ paths:
           description: "live (queued to waiting, the default), all, or one run state"
           schema: { type: string, enum: [live, all, queued, starting, running, waiting, waiting_for_quota, paused, blocked, completed, failed, cancelled], default: live }
         - { name: agent, in: query, description: Agent handle, schema: { type: string } }
-        - { name: project, in: query, description: Project key, schema: { type: string } }
         - { name: purpose, in: query, schema: { type: string, enum: [ticket, planning, chat, space_coordinator, research, workflow, learning] } }
-        - { name: ticket, in: query, description: "Ticket key: every run on that ticket, delegated runs included", schema: { type: string } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 100000, default: 0 } }
       responses:
         "200":
@@ -2158,144 +1637,6 @@ paths:
                   hits: { type: array, items: { $ref: "#/components/schemas/SearchHit" } }
         default: { $ref: "#/components/responses/Error" }
 
-  /planning-sessions:
-    get:
-      operationId: listPlanningSessions
-      responses:
-        '200':
-          description: Recent planning sessions
-          content:
-            application/json:
-              schema:
-                type: array
-                items: { $ref: '#/components/schemas/PlanningSession' }
-    post:
-      operationId: startPlanning
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/PlanningInput' }
-      responses:
-        '201':
-          description: Approved planning run queued
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/PlanningSession' }
-  /planning-sessions/{id}:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema: { type: string, format: uuid }
-    get:
-      operationId: getPlanningSession
-      responses:
-        '200':
-          description: Planning session and draft proposals
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/PlanningSession' }
-    patch:
-      operationId: reviewPlanning
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [revision, action, proposals]
-              properties:
-                revision: { type: integer }
-                action: { type: string, enum: [save, accept, dismiss] }
-                proposals:
-                  type: array
-                  items: { $ref: '#/components/schemas/TicketProposal' }
-      responses:
-        '200':
-          description: Draft saved, accepted or dismissed
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/PlanningSession' }
-
-  /projects:
-    get:
-      operationId: listProjects
-      responses:
-        '200':
-          description: Active and archived workspace projects
-          content:
-            application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/Project' } }
-        default: { $ref: '#/components/responses/Error' }
-    post:
-      operationId: createProject
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/NewProject' }
-      responses:
-        '201':
-          description: Created project
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Project' }
-        default: { $ref: '#/components/responses/Error' }
-  /saved-views:
-    get:
-      operationId: listSavedViews
-      summary: The signed-in person's saved ticket-list views, by name
-      tags: [tickets]
-      responses:
-        "200":
-          description: Saved views, ordered by name
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/SavedViewList" }
-        default: { $ref: "#/components/responses/Error" }
-    post:
-      operationId: createSavedView
-      summary: Save a ticket-list view for the signed-in person
-      tags: [tickets]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/SavedViewInput" }
-      responses:
-        "201":
-          description: Created
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/SavedView" }
-        default: { $ref: "#/components/responses/Error" }
-  /saved-views/{id}:
-    parameters:
-      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
-    patch:
-      operationId: updateSavedView
-      summary: Rename a saved view or replace its query
-      tags: [tickets]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/SavedViewPatch" }
-      responses:
-        "200":
-          description: Updated
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/SavedView" }
-        default: { $ref: "#/components/responses/Error" }
-    delete:
-      operationId: deleteSavedView
-      summary: Delete a saved view (tickets are untouched)
-      tags: [tickets]
-      responses:
-        "204": { description: Deleted }
-        default: { $ref: "#/components/responses/Error" }
   /memories:
     get:
       operationId: listMemories
@@ -2436,79 +1777,12 @@ paths:
       responses:
         "204": { description: Deleted }
         default: { $ref: "#/components/responses/Error" }
-  /projects/{key}:
-    parameters:
-      - { name: key, in: path, required: true, schema: { type: string } }
-    put:
-      operationId: updateProject
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/ProjectUpdate' }
-      responses:
-        '200':
-          description: Updated project (key is immutable)
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Project' }
-        default: { $ref: '#/components/responses/Error' }
-  /projects/{key}/board:
-    parameters:
-      - { name: key, in: path, required: true, description: "Project key, e.g. PAY", schema: { type: string } }
-    get:
-      operationId: getProjectBoard
-      summary: Kanban board for a project, optionally one epic
-      description: |
-        One column per status in workflow order (backlog, todo, in_progress,
-        in_review, done; canceled only when `include_canceled`). Cards are
-        ordered by priority (urgent first), then `sort_order`, then ticket
-        number; there's no manual ranking in v1. The done and canceled
-        columns hold the 50 most recently updated cards (`truncated` says
-        when more exist). "Blocked" is not a column: cards with
-        `unmet_dependencies > 0` show a badge.
-      tags: [tickets]
-      parameters:
-        - { name: epic, in: query, description: Only tickets in this epic; also fills `epic`, schema: { type: string, format: uuid } }
-        - { name: assignee, in: query, description: Agent handle, schema: { type: string } }
-        - { name: include_canceled, in: query, schema: { type: boolean, default: false } }
-      responses:
-        "200":
-          description: The board
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Board" }
-        default: { $ref: "#/components/responses/Error" }
-  /tickets/{key}/dependencies:
-    parameters:
-      - { name: key, in: path, required: true, schema: { type: string } }
-    put:
-      operationId: setTicketDependencies
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [revision, blocked_by]
-              properties:
-                revision: { type: integer }
-                blocked_by: { type: array, maxItems: 50, items: { type: string } }
-      responses:
-        '200':
-          description: Updated ticket with dependency relationships
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Ticket' }
-        default: { $ref: '#/components/responses/Error' }
-
   /chats:
     get:
       operationId: listChats
       summary: The local user's chats, most recently active first
       tags: [chats]
       parameters:
-        - { name: project, in: query, description: Project key; omit for all projects, schema: { type: string } }
         - { name: archived, in: query, description: "true lists archived chats instead", schema: { type: boolean, default: false } }
         - name: persona_id
           in: query
@@ -2831,44 +2105,6 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/WorkflowRun" }
-
-  /chats/{id}/runs:
-    parameters:
-      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
-    get:
-      operationId: listChatTicketRuns
-      summary: The ticket runs this chat started, oldest first
-      tags: [chats]
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ChatTicketRuns" }
-        default: { $ref: "#/components/responses/Error" }
-    post:
-      operationId: startChatTicketRun
-      summary: Start a ticket's run from a chat, as the signed-in person
-      description: |
-        The persona offers a ```dispatch card; nothing runs until the person
-        presses Start here. Runs the same checks as dispatching from the
-        ticket (an assigned main agent, no live run, no hard blockers) and
-        records the person as the dispatcher. The chat then follows the run.
-        A card may offer several tickets; each starts at most once from it
-        (409 for a second start of the same ticket from the same reply).
-      tags: [chats]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/ChatTicketRunStart" }
-      responses:
-        "201":
-          description: Started
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ChatTicketRun" }
-        default: { $ref: "#/components/responses/Error" }
 
   /library:
     get:
@@ -4725,45 +3961,6 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/RunnerCacheJob" }
         default: { $ref: "#/components/responses/Error" }
-  /chats/{id}/ticket-changes:
-    parameters:
-      - { $ref: "#/components/parameters/ChatId" }
-    get:
-      operationId: listTicketChangeRequests
-      summary: Ticket edits a persona proposed in this chat, waiting for the person
-      tags: [tickets]
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/TicketChangeRequestList" }
-        default: { $ref: "#/components/responses/Error" }
-  /ticket-changes/{id}:
-    parameters:
-      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
-    post:
-      operationId: decideTicketChangeRequest
-      summary: Apply once, always allow (applies it and lets the persona edit tickets without asking) or decline
-      description: |
-        Applying runs the edit as the persona that proposed it, with the
-        person's approval recorded on the ticket's timeline. When the ticket
-        changed since the proposal (a stale revision, a run that has since
-        started), nothing is applied: the request is marked failed and the
-        response is a 409 or 422 naming why.
-      tags: [tickets]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/TicketChangeDecision" }
-      responses:
-        "200":
-          description: Decided
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/TicketChangeRequest" }
-        default: { $ref: "#/components/responses/Error" }
   /chats/{id}/code-review:
     parameters:
       - { $ref: "#/components/parameters/ChatId" }
@@ -5208,47 +4405,6 @@ paths:
       tags: [spaces]
       responses:
         "204": { description: Deleted }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /chat-spaces/{spaceId}/work:
-    parameters:
-      - { name: spaceId, in: path, required: true, schema: { type: string, format: uuid } }
-    put:
-      operationId: trackSpaceWork
-      summary: Make a space track work
-      description: |
-        Gives the space a key, tickets, epics, runs and a repository, named and colored as the
-        space is. New chats in the space file tickets there. 409 if it already tracks work or the
-        key is taken; 422 for an invalid key, repository or branch, or an app's space.
-      tags: [spaces]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/SpaceWorkInput" }
-      responses:
-        "200":
-          description: The space
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ChatSpace" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
-    delete:
-      operationId: stopSpaceWork
-      summary: Stop tracking work in a space
-      description: Only while the work has no tickets or live runs (409 otherwise). The work is archived and its key stays taken.
-      tags: [spaces]
-      responses:
-        "200":
-          description: The space
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ChatSpace" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
@@ -5897,8 +5053,6 @@ paths:
       operationId: listDesigns
       summary: The signed-in person's designs, most recently changed first
       tags: [designs]
-      parameters:
-        - { name: project, in: query, required: false, schema: { type: string }, description: "Only designs in this project (by key)" }
       responses:
         "200":
           description: Up to 200 designs
@@ -5928,7 +5082,6 @@ paths:
               properties:
                 title: { type: string, maxLength: 200, description: "Empty starts an untitled design" }
                 starter: { type: string, enum: [blank, mobile-flow, web-flow, diagram, wireframe] }
-                project: { type: string, description: "A project key" }
       responses:
         "201":
           description: The design
@@ -7708,13 +6861,6 @@ components:
       in: query
       required: true
       schema: { type: string, format: uuid }
-    TicketKey:
-      name: key
-      in: path
-      required: true
-      description: Ticket key, e.g. PAY-214
-      schema: { type: string, pattern: "^[A-Z][A-Z0-9]{1,9}-[0-9]+$" }
-
     ArtifactId:
       name: id
       in: path
@@ -7867,110 +7013,13 @@ components:
           maxItems: 10
           items: { type: string, maxLength: 254 }
           description: "Every address, replacing the list; the first is the primary. Trimmed; repeats (ignoring case) are refused."
-    Project:
-      type: object
-      required: [id, key, name, color, default_branch, archived, revision]
-      properties:
-        id: { type: string, format: uuid }
-        key: { type: string }
-        name: { type: string }
-        color: { type: string }
-        repo_url: { type: string, description: "GitHub URL: https://github.com/owner/repo[.git] (stored as https://github.com/owner/repo.git; runs use the git:pat token), git@github.com:owner/repo[.git] or ssh://git@github.com/owner/repo[.git] (runs use the git:ssh key). Legacy values are kept until changed." }
-        default_branch: { type: string }
-        archived: { type: boolean }
-        revision: { type: integer }
-        space_id: { type: string, format: uuid, description: "The space whose work this is (LAZYAGENTS-213); absent only for work a space stopped tracking (then archived)" }
-    Epic:
-      type: object
-      required: [id, project_id, name, health, requires_mockup, status, criteria_total, criteria_done, points_total, points_done, tickets_total, tickets_open]
-      properties:
-        id: { type: string, format: uuid }
-        project_id: { type: string, format: uuid }
-        name: { type: string }
-        health: { type: string, enum: [on_track, at_risk, off_track] }
-        requires_mockup: { type: boolean, description: Tickets in this epic need a person-approved UI mockup }
-        status: { $ref: "#/components/schemas/EpicStatus" }
-        criteria_total: { type: integer, description: Epic acceptance criteria }
-        criteria_done: { type: integer }
-        points_total: { type: integer, description: "Sum of estimate_points over the epic's tickets, canceled excluded" }
-        points_done: { type: integer, description: Sum of estimate_points over its done tickets }
-        tickets_total: { type: integer, description: "Tickets in the epic, canceled excluded" }
-        tickets_open: { type: integer, description: Tickets not done or canceled }
-    EpicStatus:
-      type: string
-      enum: [open, done]
-      description: "done is gated: all criteria checked and every ticket done or canceled (409 otherwise)"
-    EpicCriterion:
-      type: object
-      required: [id, epic_id, position, text, done]
-      properties:
-        id: { type: string, format: uuid }
-        epic_id: { type: string, format: uuid }
-        position: { type: integer, description: 1-based; agents address criteria by this number }
-        text: { type: string }
-        done: { type: boolean }
-        checked_by: { $ref: "#/components/schemas/Actor" }
-        checked_at: { type: string, format: date-time }
-    EstimatePoints:
-      type: integer
-      minimum: 0
-      maximum: 100
-      description: |
-        Story points. The server accepts only the configured scale (v1:
-        Fibonacci 1, 2, 3, 5, 8, 13) and answers 422 with field
-        `estimate_points` for anything else; the schema bound is wider so the
-        scale can change without a contract change.
-    Board:
-      type: object
-      required: [project, columns]
-      properties:
-        project: { $ref: "#/components/schemas/Project" }
-        epic: { $ref: "#/components/schemas/BoardEpic" }
-        columns: { type: array, items: { $ref: "#/components/schemas/BoardColumn" } }
-    BoardColumn:
-      type: object
-      required: [status, cards, count, points, truncated]
-      properties:
-        status: { $ref: "#/components/schemas/TicketStatus" }
-        cards: { type: array, items: { $ref: "#/components/schemas/TicketSummary" } }
-        count: { type: integer, description: "All tickets in the column, including ones cut by truncation" }
-        points: { type: integer, description: "Sum of estimate_points over all tickets in the column, truncated ones included" }
-        truncated: { type: boolean }
-    BoardEpic:
-      type: object
-      description: Set when the board is filtered to one epic
-      required: [epic, criteria, done_blockers]
-      properties:
-        epic: { $ref: "#/components/schemas/Epic" }
-        objective: { type: string }
-        criteria: { type: array, items: { $ref: "#/components/schemas/EpicCriterion" } }
-        done_blockers:
-          type: object
-          description: What stops the epic from moving to done; both empty means it can
-          required: [open_tickets, unchecked_criteria]
-          properties:
-            open_tickets: { type: array, items: { type: string }, description: Ticket keys not done or canceled }
-            unchecked_criteria: { type: array, items: { type: integer }, description: Criterion positions }
-        review:
-          description: "The epic's final review ticket, once it exists"
-          allOf: [{ $ref: "#/components/schemas/WorkTicket" }]
-    Label:
-      type: object
-      required: [id, name, color]
-      properties:
-        id: { type: string, format: uuid }
-        name: { type: string }
-        color: { type: string }
     Bootstrap:
       type: object
-      required: [workspace, me, users, projects, epics, labels, counts]
+      required: [workspace, me, users, counts]
       properties:
         workspace: { $ref: "#/components/schemas/Workspace" }
         me: { $ref: "#/components/schemas/User" }
         users: { type: array, items: { $ref: "#/components/schemas/User" } }
-        projects: { type: array, items: { $ref: "#/components/schemas/Project" } }
-        epics: { type: array, items: { $ref: "#/components/schemas/Epic" } }
-        labels: { type: array, items: { $ref: "#/components/schemas/Label" } }
         counts:
           type: object
           required: [inbox, needs_you, wiki_suggestions]
@@ -7979,13 +7028,6 @@ components:
             needs_you: { type: integer, description: "Open inbox items the person has to act on (the sidebar's Needs you badge); Updates are not counted" }
             wiki_suggestions: { type: integer }
 
-    TicketStatus:
-      type: string
-      enum: [backlog, todo, in_progress, in_review, done, canceled]
-      description: "canceled is set by people only; it is excluded from the active, backlog and agent_owned views, from dispatch and from epic point totals"
-    Priority:
-      type: string
-      enum: [none, low, medium, high, urgent]
     AgentRef:
       type: object
       required: [id, name, handle, color_index]
@@ -8003,12 +7045,6 @@ components:
         initials: { type: string }
         avatar_color: { type: string }
         avatar_url: { type: string, description: "GET /users/{userId}/avatar with a cache-busting ?v=<updated_at unix>; absent without a picture" }
-    EpicRef:
-      type: object
-      required: [id, name]
-      properties:
-        id: { type: string, format: uuid }
-        name: { type: string }
     PullRequestState:
       type: string
       enum: [draft, open, merged, closed]
@@ -8065,77 +7101,6 @@ components:
           type: string
           enum: [ci, review, all]
 
-    PullRequest:
-      type: object
-      required: [number, state]
-      properties:
-        number: { type: integer }
-        state: { $ref: "#/components/schemas/PullRequestState" }
-        url: { type: string }
-        additions: { type: integer }
-        deletions: { type: integer }
-        closed_unmerged: { type: boolean, description: Closed without merging; a person should look }
-        synced_at: { type: string, format: date-time }
-        feedback: { $ref: "#/components/schemas/PRFeedback" }
-
-    TicketSummary:
-      type: object
-      required: [id, key, project_key, title, status, priority, labels, criteria_total, criteria_done, unmet_dependencies, updated_at]
-      properties:
-        id: { type: string, format: uuid }
-        key: { type: string }
-        project_key: { type: string }
-        title: { type: string }
-        status: { $ref: "#/components/schemas/TicketStatus" }
-        priority: { $ref: "#/components/schemas/Priority" }
-        epic: { $ref: "#/components/schemas/EpicRef" }
-        assignee: { $ref: "#/components/schemas/AgentRef" }
-        labels: { type: array, items: { $ref: "#/components/schemas/Label" } }
-        due_date: { type: string, format: date }
-        pr: { $ref: "#/components/schemas/PullRequest" }
-        unmet_dependencies: { type: integer, description: "Blockers not done yet; > 0 shows the blocked badge" }
-        criteria_total: { type: integer }
-        criteria_done: { type: integer }
-        estimate_points: { $ref: "#/components/schemas/EstimatePoints" }
-        updated_at: { type: string, format: date-time }
-    TicketList:
-      type: object
-      required: [tickets]
-      properties:
-        tickets:
-          type: array
-          items: { $ref: "#/components/schemas/TicketSummary" }
-    SavedView:
-      type: object
-      description: |
-        A named ticket-list view owned by one person. query is the list's URL
-        search string without project (e.g. "view=active&group=epic"), so the
-        view applies to whichever project is current.
-      required: [id, name, query, created_at, updated_at]
-      properties:
-        id: { type: string, format: uuid }
-        name: { type: string }
-        query: { type: string }
-        created_at: { type: string, format: date-time }
-        updated_at: { type: string, format: date-time }
-    SavedViewList:
-      type: object
-      required: [views]
-      properties:
-        views:
-          type: array
-          items: { $ref: "#/components/schemas/SavedView" }
-    SavedViewInput:
-      type: object
-      required: [name, query]
-      properties:
-        name: { type: string, minLength: 1, maxLength: 80, description: "Unique per person, ignoring case; a duplicate is 409" }
-        query: { type: string, maxLength: 2000 }
-    SavedViewPatch:
-      type: object
-      properties:
-        name: { type: string, minLength: 1, maxLength: 80 }
-        query: { type: string, maxLength: 2000 }
     ChatSuggestionIcon:
       type: string
       enum: [msg, terminal, edit, wiki, agents, search, graph, bulb, dice, gamepad, compass, dumbbell, film, gear]
@@ -8273,8 +7238,6 @@ components:
         instructions: { type: string, description: "Added to every chat in the space, below the persona" }
         persona_id: { type: string, format: uuid, description: "Persona new chats start with; absent: the default persona" }
         persona: { $ref: "#/components/schemas/ChatSpacePersonaRef" }
-        project: { type: string, description: "Key new chats here file tickets under: the space's own work, or another space's when this one doesn't track work; absent: none" }
-        work: { $ref: "#/components/schemas/SpaceWork" }
         connector_ids: { type: array, items: { type: string, format: uuid }, description: "Connectors chats here may use; empty is none" }
         space_memory: { type: boolean, description: "What the assistant saves about the person in this space stays here" }
         chat_count: { type: integer, description: Active chats }
@@ -8293,23 +7256,6 @@ components:
         last_activity_at: { type: string, format: date-time, description: "Most recent chat activity or update in this space" }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
-    SpaceWork:
-      type: object
-      description: The work a space tracks (its tickets, epics, runs and repository); absent when the space doesn't track work
-      required: [key, default_branch, archived, revision]
-      properties:
-        key: { type: string, description: "Ticket key prefix, e.g. VESPER" }
-        repo_url: { type: string }
-        default_branch: { type: string }
-        archived: { type: boolean }
-        revision: { type: integer, description: "For PUT /projects/{key}, which edits the repository, branch and archiving" }
-    SpaceWorkInput:
-      type: object
-      required: [key]
-      properties:
-        key: { type: string, pattern: "^[A-Za-z][A-Za-z0-9]{1,9}$", description: "2–10 letters or digits, starting with a letter; upper-cased" }
-        repo_url: { type: string }
-        default_branch: { type: string }
     ChatSpaceRef:
       type: object
       description: The space a chat is in, as the chat shows it
@@ -8330,8 +7276,6 @@ components:
         color: { $ref: "#/components/schemas/ChatSpaceColor" }
         instructions: { type: string, maxLength: 4000 }
         persona_id: { type: string, format: uuid }
-        project: { type: string }
-        work: { $ref: "#/components/schemas/SpaceWorkInput" }
         connector_ids: { type: array, maxItems: 50, items: { type: string, format: uuid } }
         space_memory: { type: boolean, default: true }
         coordinator_enabled: { type: boolean, description: "Enable an orchestration-only Space Coordinator chat for this space" }
@@ -8346,7 +7290,6 @@ components:
         color: { $ref: "#/components/schemas/ChatSpaceColor" }
         instructions: { type: string, maxLength: 4000 }
         persona_id: { type: string, description: "A persona id, or empty for the default persona" }
-        project: { type: string, description: "A project key, or empty for none" }
         connector_ids: { type: array, maxItems: 50, items: { type: string, format: uuid } }
         space_memory: { type: boolean }
         coordinator_enabled: { type: boolean, description: "Enable (creating/pinning coordinator_chat_id) or disable Space Coordinator mode" }
@@ -8572,7 +7515,6 @@ components:
         updated_at: { type: string, format: date-time }
         seq: { type: integer, format: int32, description: "The current version, for its body (getDesignVersion)" }
         persona_edited: { type: boolean, description: "A persona wrote at least one of its versions" }
-        project_id: { type: string, format: uuid, nullable: true }
         pages: { type: integer }
         frames: { type: integer, description: "Top-level frames across its pages" }
         pending_proposals: { type: integer }
@@ -8582,7 +7524,6 @@ components:
       properties:
         direct_edit: { type: boolean }
         persona_paused: { type: boolean }
-        project_id: { type: string, format: uuid, nullable: true }
     Design:
       allOf:
         - { $ref: "#/components/schemas/MyCanvas" }
@@ -8742,68 +7683,6 @@ components:
         type: { $ref: "#/components/schemas/MemoryType" }
         superseded_by: { type: string, format: uuid, description: Retire this entry in favour of another current entry }
         restore: { type: boolean, description: true clears superseded_by }
-    Ticket:
-      type: object
-      required: [id, key, project, title, description_md, status, priority, labels, criteria, artifacts, approvals, blocked_by, blocks, revision, dependency_revision, requires_mockup, epic_review, mockup_gate, created_at, updated_at]
-      properties:
-        id: { type: string, format: uuid }
-        key: { type: string }
-        project: { $ref: "#/components/schemas/Project" }
-        title: { type: string }
-        description_md: { type: string }
-        revision: { type: integer, description: Bumped on every field change; send it back in TicketPatch.revision }
-        dependency_revision: { type: integer }
-        blocked_by: { type: array, items: { $ref: '#/components/schemas/TicketDependency' } }
-        blocks: { type: array, items: { $ref: '#/components/schemas/TicketDependency' } }
-        status: { $ref: "#/components/schemas/TicketStatus" }
-        priority: { $ref: "#/components/schemas/Priority" }
-        epic: { $ref: "#/components/schemas/EpicRef" }
-        assignee: { $ref: "#/components/schemas/AgentRef" }
-        reviewer: { $ref: "#/components/schemas/UserRef" }
-        created_by: { $ref: "#/components/schemas/UserRef" }
-        labels: { type: array, items: { $ref: "#/components/schemas/Label" } }
-        criteria: { type: array, items: { $ref: "#/components/schemas/Criterion" } }
-        artifacts: { type: array, items: { $ref: "#/components/schemas/DocCard" } }
-        run: { $ref: "#/components/schemas/Run" }
-        approvals:
-          type: array
-          description: Pending approval requests on this ticket
-          items: { $ref: "#/components/schemas/Approval" }
-        estimate: { type: string, description: "Legacy free-text sizing note (e.g. \"L · ~6h\"); kept as is, superseded by estimate_points" }
-        estimate_points: { $ref: "#/components/schemas/EstimatePoints" }
-        estimate_rationale: { type: string, description: Why the estimator chose the points (agents give one; people may leave it empty) }
-        estimated_by: { $ref: "#/components/schemas/Actor" }
-        estimated_at: { type: string, format: date-time }
-        due_date: { type: string, format: date }
-        branch: { type: string }
-        pr: { $ref: "#/components/schemas/PullRequest" }
-        requires_mockup: { type: boolean, description: This ticket itself is flagged (its epic may also require one) }
-        epic_review: { type: boolean, description: "The epic's final review: created by the server, it consolidates the epic's branches and runs its tests once" }
-        mockup_gate: { $ref: "#/components/schemas/MockupGate" }
-        created_at: { type: string, format: date-time }
-        updated_at: { type: string, format: date-time }
-    MockupRef:
-      type: object
-      required: [id, title, version_id, version_label, review_state, review_note]
-      properties:
-        id: { type: string, format: uuid }
-        title: { type: string }
-        version_id: { type: string, format: uuid }
-        version_label: { type: string }
-        review_state: { $ref: "#/components/schemas/MockupReviewState" }
-        review_note: { type: string }
-    MockupGate:
-      type: object
-      description: Whether the ticket needs a person-approved UI mockup before implementation can finish
-      required: [required, from_epic, approved, mockups]
-      properties:
-        required: { type: boolean }
-        from_epic: { type: boolean, description: Required only because the ticket's epic says so }
-        approved: { type: boolean, description: A candidate mockup's current version is approved }
-        mockups:
-          type: array
-          description: Mockups attached to the ticket or in its epic (current versions)
-          items: { $ref: "#/components/schemas/MockupRef" }
     MockupReviewState:
       type: string
       enum: [pending, approved, changes_requested]
@@ -8987,104 +7866,9 @@ components:
         x: { type: number, format: double, minimum: 0, maximum: 1, description: Horizontal position as a fraction of the drawing's width }
         y: { type: number, format: double, minimum: 0, maximum: 1, description: Vertical position as a fraction of the drawing's height }
         text: { type: string, minLength: 1, maxLength: 500 }
-    Criterion:
-      type: object
-      required: [id, position, text, done]
-      properties:
-        id: { type: string, format: uuid }
-        position: { type: integer }
-        text: { type: string }
-        done: { type: boolean }
-
-    NewTicket:
-      type: object
-      required: [project_key, title]
-      properties:
-        project_key: { type: string }
-        title: { type: string, minLength: 1, maxLength: 300 }
-        description_md: { type: string }
-        status: { $ref: "#/components/schemas/TicketStatus" }
-        priority: { $ref: "#/components/schemas/Priority" }
-        epic_id: { type: string, format: uuid }
-        assignee_agent_id: { type: string, format: uuid }
-        reviewer_user_id: { type: string, format: uuid }
-        label_ids: { type: array, items: { type: string, format: uuid } }
-        estimate: { type: string }
-        estimate_points: { $ref: "#/components/schemas/EstimatePoints" }
-        due_date: { type: string, format: date }
-        criteria: { type: array, items: { type: string } }
-        requires_mockup: { type: boolean }
-    TicketPatch:
-      type: object
-      properties:
-        revision:
-          type: integer
-          description: "Expected current Ticket.revision; stale → 409. Not allowed in BulkUpdate.patch (422)."
-        title: { type: string, minLength: 1, maxLength: 300 }
-        description_md: { type: string }
-        status: { $ref: "#/components/schemas/TicketStatus" }
-        priority: { $ref: "#/components/schemas/Priority" }
-        epic_id: { type: string, format: uuid, nullable: true }
-        assignee_agent_id: { type: string, format: uuid, nullable: true }
-        reviewer_user_id: { type: string, format: uuid, nullable: true }
-        estimate: { type: string, nullable: true }
-        estimate_points:
-          type: integer
-          minimum: 0
-          maximum: 100
-          nullable: true
-          description: "Same scale as EstimatePoints; null clears. Records the person as estimated_by and clears the rationale."
-        due_date: { type: string, format: date, nullable: true }
-        label_ids: { type: array, items: { type: string, format: uuid } }
-        requires_mockup: { type: boolean }
-        criteria: { $ref: "#/components/schemas/TicketCriteriaDraft" }
-    TicketCriteriaDraft:
-      type: object
-      description: |
-        Replaces the ticket's acceptance criteria atomically with the ticket
-        fields (ADR-034). Requires revision. expected is the complete criteria
-        list the client started from; if it no longer matches, nothing changes
-        and the server answers 409 with field criteria. items order defines the
-        final positions; existing IDs are kept, items without id are created and
-        omitted IDs are deleted. Not allowed in BulkUpdate.patch (422).
-      required: [expected, items]
-      properties:
-        expected:
-          type: array
-          maxItems: 200
-          items: { $ref: "#/components/schemas/Criterion" }
-        items:
-          type: array
-          maxItems: 200
-          items: { $ref: "#/components/schemas/TicketCriterionDraft" }
-    TicketCriterionDraft:
-      type: object
-      required: [text, done]
-      properties:
-        id: { type: string, format: uuid, description: "Existing criterion of this ticket; omit to create" }
-        text: { type: string, minLength: 1, maxLength: 1000 }
-        done: { type: boolean }
-    BulkUpdate:
-      type: object
-      required: [keys, patch]
-      properties:
-        keys:
-          type: array
-          minItems: 1
-          maxItems: 200
-          items: { type: string }
-        patch: { $ref: "#/components/schemas/TicketPatch" }
-        attach_artifact_id:
-          type: string
-          format: uuid
-          description: Also attach this artifact (as context) to every ticket
-
     ArtifactType:
       type: string
       enum: [prd, spec, adr, report, design, note, mockup]
-    ArtifactRelation:
-      type: string
-      enum: [context, generated]
     ArtifactContent:
       type: object
       required: [kind, content_type, size_bytes, sections]
@@ -9096,21 +7880,18 @@ components:
         sections: { type: integer, description: Headings in the outline (markdown only) }
     ArtifactSummary:
       type: object
-      required: [id, type, title, summary, author, content, ticket_count, updated_at]
+      required: [id, type, title, summary, author, content, updated_at]
       properties:
         id: { type: string, format: uuid }
         type: { $ref: "#/components/schemas/ArtifactType" }
         title: { type: string }
         display_id: { type: string, description: "ADR-012; set for numbered types" }
         summary: { type: string }
-        project: { $ref: "#/components/schemas/Project" }
         path: { type: string, description: Notes only }
-        epic: { $ref: "#/components/schemas/EpicRef" }
         author: { $ref: "#/components/schemas/Actor" }
         version_label: { type: string }
         content: { $ref: "#/components/schemas/ArtifactContent" }
         review_state: { $ref: "#/components/schemas/MockupReviewState" }
-        ticket_count: { type: integer }
         updated_at: { type: string, format: date-time }
     ArtifactCounts:
       type: object
@@ -9158,17 +7939,9 @@ components:
         agent: { $ref: "#/components/schemas/AgentRef" }
         reads: { type: integer }
         last_read_at: { type: string, format: date-time }
-    LinkedTicket:
-      type: object
-      required: [key, title, status, relation]
-      properties:
-        key: { type: string }
-        title: { type: string }
-        status: { $ref: "#/components/schemas/TicketStatus" }
-        relation: { $ref: "#/components/schemas/ArtifactRelation" }
     Artifact:
       type: object
-      required: [id, type, title, summary, author, current_version, body_md, outline, read_by, versions, tickets, suggestions, created_at, updated_at]
+      required: [id, type, title, summary, author, current_version, body_md, outline, read_by, versions, suggestions, created_at, updated_at]
       properties:
         audience: { type: string, description: "private, shared or agent; only a person can change private/shared" }
         id: { type: string, format: uuid }
@@ -9179,13 +7952,11 @@ components:
         aliases: { type: array, items: { type: string }, description: Link names; old moved paths are preserved separately }
         display_id: { type: string }
         summary: { type: string }
-        project: { $ref: "#/components/schemas/Project" }
         path: { type: string, description: "Notes: Payments/Ledger/Rollback runbook" }
         kind: { $ref: "#/components/schemas/PageKind" }
         canvas_id: { type: string, format: uuid, description: The deck or design this page is (kind deck or design) }
         sheet_workbook_id: { type: string, format: uuid, description: The sheet workbook this page is (kind sheet) }
         suggestions: { type: integer, description: Pending agent suggestions (notes) }
-        epic: { $ref: "#/components/schemas/EpicRef" }
         author: { $ref: "#/components/schemas/Actor" }
         current_version: { $ref: "#/components/schemas/ArtifactVersion" }
         body_md:
@@ -9195,35 +7966,18 @@ components:
         outline: { type: array, items: { $ref: "#/components/schemas/OutlineSection" } }
         read_by: { type: array, items: { $ref: "#/components/schemas/ArtifactReader" } }
         versions: { type: array, items: { $ref: "#/components/schemas/ArtifactVersion" } }
-        tickets: { type: array, items: { $ref: "#/components/schemas/LinkedTicket" } }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
-    DocCard:
-      type: object
-      required: [id, type, title, relation, author, read_by_assignee]
-      properties:
-        id: { type: string, format: uuid }
-        type: { $ref: "#/components/schemas/ArtifactType" }
-        title: { type: string }
-        display_id: { type: string }
-        version_label: { type: string }
-        relation: { $ref: "#/components/schemas/ArtifactRelation" }
-        author: { $ref: "#/components/schemas/Actor" }
-        read_by_assignee: { type: boolean, description: "The ticket's agent has read it (\"Read by Atlas\")" }
-        review_state: { $ref: "#/components/schemas/MockupReviewState" }
     NewArtifact:
       type: object
-      required: [project_key, type]
+      required: [type]
       properties:
-        project_key: { type: string }
         type: { $ref: "#/components/schemas/ArtifactType" }
         title: { type: string }
         summary: { type: string }
-        epic_id: { type: string, format: uuid }
         version_label: { type: string }
         body_md: { type: string, description: "Markdown text, or SVG source for type mockup (self-contained: no scripts or external references)" }
         file: { type: string, format: binary, description: "Mockups accept an .svg file, which is stored as text" }
-        ticket_key: { type: string, description: "Also attach the new artifact to this ticket (relation context) in the same transaction. The ticket must be in the artifact's project; nothing is created on failure." }
     NewArtifactVersion:
       type: object
       properties:
@@ -9232,40 +7986,9 @@ components:
         body_md: { type: string, description: "Markdown text, or SVG source for a mockup" }
         file: { type: string, format: binary }
 
-    ScopeMode:
-      type: string
-      enum: [allowed, requires_approval, denied]
     Harness:
       type: string
       enum: [claude-code, codex, antigravity, local]
-    Budget:
-      type: object
-      properties:
-        max_runtime: { type: string, description: "Go duration, e.g. 2h" }
-        max_turns: { type: integer }
-    McpServer:
-      type: object
-      required: [name, url]
-      properties:
-        name: { type: string }
-        url: { type: string }
-        description: { type: string }
-    HarnessFallback:
-      type: object
-      required: [harness, model]
-      properties:
-        harness: { $ref: "#/components/schemas/Harness" }
-        model: { type: string }
-        harness_options:
-          type: object
-          additionalProperties: { type: string }
-    AgentSkill:
-      type: object
-      required: [name, description, body]
-      properties:
-        name: { type: string, description: "Lowercase letters, digits and -; becomes the skill's folder" }
-        description: { type: string, description: When to use it. The agent matches tasks against this line }
-        body: { type: string, description: Markdown instructions }
     AgentService:
       type: object
       description: A container each turn of a run can reach by name, e.g. the database its tests need. Started next to every turn on a network of that turn's own, sandboxed like the turn but with Docker's default capabilities, and removed when the turn ends. Services run under the Docker daemon inside the run's microVM, so they need a microVM runner.
@@ -9306,39 +8029,6 @@ components:
       required: [environments]
       properties:
         environments: { type: array, items: { $ref: "#/components/schemas/TestEnvironment" } }
-    ResolvedScope:
-      type: object
-      required: [scope, mode, source, enforcement, how, description]
-      properties:
-        scope: { type: string }
-        mode: { $ref: "#/components/schemas/ScopeMode" }
-        source: { type: string, enum: [agent, project] }
-        enforcement: { type: string, enum: [credential, brokered, harness, none] }
-        how: { type: string }
-        description: { type: string }
-    ResolvedDefinition:
-      type: object
-      required: [harness, model, instructions, scopes, budget, max_concurrency, mcp_servers, harness_options, setup, provenance]
-      properties:
-        harness: { $ref: "#/components/schemas/Harness" }
-        model: { type: string }
-        fallbacks: { type: array, items: { $ref: "#/components/schemas/HarnessFallback" } }
-        instructions: { type: string }
-        scopes: { type: array, items: { $ref: "#/components/schemas/ResolvedScope" } }
-        budget: { $ref: "#/components/schemas/Budget" }
-        max_concurrency: { type: integer }
-        mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
-        harness_options:
-          type: object
-          additionalProperties: { type: string }
-        setup: { type: array, items: { type: string } }
-        services: { type: array, items: { $ref: "#/components/schemas/AgentService" } }
-        memory: { $ref: "#/components/schemas/AgentMemory" }
-        skills: { type: array, items: { $ref: "#/components/schemas/AgentSkill" } }
-        provenance:
-          type: object
-          description: Fields a project changed, e.g. {"harness":"project"}
-          additionalProperties: { type: string, enum: [agent, project] }
     SecretInfo:
       type: object
       description: Secret metadata. Values are write-only; no part of a value is ever returned.
@@ -9346,7 +8036,6 @@ components:
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
-        project: { $ref: "#/components/schemas/Project" }
         grants_scope: { type: string }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -9422,26 +8111,16 @@ components:
 
     CostReport:
       type: object
-      required: [total, unpriced_runs, estimated, days, agents, projects, models, purposes, top_tickets]
+      required: [total, unpriced_runs, days, agents, models, purposes]
       properties:
         from: { type: string, format: date }
         to: { type: string, format: date }
         total: { $ref: "#/components/schemas/CostSlice" }
         unpriced_runs: { type: integer, description: Runs whose cost is unknown or partial; totals are lower bounds }
-        estimated:
-          type: object
-          description: Spend on estimated tickets and their points, for cost per point
-          required: [tickets, points, cost_micros]
-          properties:
-            tickets: { type: integer }
-            points: { type: integer }
-            cost_micros: { type: integer, format: int64 }
         days: { type: array, description: Every UTC day in the range, oldest first, empty days included, items: { $ref: "#/components/schemas/CostDay" } }
         agents: { type: array, items: { $ref: "#/components/schemas/CostSlice" } }
-        projects: { type: array, items: { $ref: "#/components/schemas/CostSlice" } }
         models: { type: array, description: "Keyed harness/model", items: { $ref: "#/components/schemas/CostSlice" } }
         purposes: { type: array, items: { $ref: "#/components/schemas/CostSlice" } }
-        top_tickets: { type: array, description: The 10 most expensive tickets in the range, items: { $ref: "#/components/schemas/CostTicket" } }
     CostSlice:
       type: object
       description: One breakdown row; slices of a breakdown add up to the total. Runs can appear in several model slices.
@@ -9469,37 +8148,13 @@ components:
         cost_micros: { type: integer, format: int64 }
         agents: { type: array, description: Keyed by agent handle, items: { $ref: "#/components/schemas/CostPart" } }
         models: { type: array, description: "Keyed harness/model", items: { $ref: "#/components/schemas/CostPart" } }
-    CostTicket:
-      type: object
-      required: [key, title, project_key, cost_micros, runs]
-      properties:
-        key: { type: string }
-        title: { type: string }
-        project_key: { type: string }
-        points: { type: integer }
-        cost_micros: { type: integer, format: int64 }
-        runs: { type: array, description: Runs behind the spend, sub agents included, newest first, items: { $ref: "#/components/schemas/CostRun" } }
-    CostRun:
-      type: object
-      required: [id, agent, model, state, started_at, cost_micros]
-      properties:
-        id: { type: string, format: uuid }
-        parent_run_id: { type: string, format: uuid }
-        agent: { type: string, description: Agent handle }
-        model: { type: string }
-        state: { type: string }
-        started_at: { type: string, format: date-time }
-        cost_micros: { type: integer, format: int64 }
     Run:
       type: object
-      required: [id, ticket_key, purpose, agent, mode, state, harness, model, started_at, tool_calls, input_tokens, output_tokens, cost_usd, plan, approval_scopes, scopes]
+      required: [id, purpose, agent, mode, state, harness, model, started_at, tool_calls, input_tokens, output_tokens, cost_usd, plan, approval_scopes, scopes]
       properties:
         id: { type: string, format: uuid }
-        ticket_key: { type: string, description: Empty for standalone planning runs }
-        purpose: { type: string, enum: [ticket, planning, chat, space_coordinator, research, workflow, learning], description: "What the run works on: a ticket, a plan, a chat or a Space Coordinator" }
-        planning_id: { type: string, format: uuid }
+        purpose: { type: string, enum: [ticket, planning, chat, space_coordinator, research, workflow, learning], description: "What the run works on: a chat, Space Coordinator, research, workflow or learning" }
         chat_id: { type: string, format: uuid, description: The chat session of a chat run }
-        project_key: { type: string, description: "Project of the ticket, plan or chat" }
         work_title: { type: string, description: "Ticket title, plan goal or chat title" }
         branch: { type: string, description: "Ticket runs: the ticket's branch" }
         pr_number: { type: integer }
@@ -9518,7 +8173,6 @@ components:
         session_id: { type: string, description: The harness session turns resume }
         dispatched_by: { $ref: "#/components/schemas/UserRef" }
         wait_reason: { type: string, enum: [approval, human_reply, pause, delegation, mockup_review, checks], description: "delegation: waiting for a sub agent the run delegated to; checks: a delegated run that finished, waiting for the server to check its result; mockup_review: waiting for a person to review a UI mockup" }
-        parent_run_id: { type: string, format: uuid, description: "Set on a run a main agent delegated to a sub agent; it works in the parent's checkout" }
         harness: { type: string }
         model: { type: string }
         outcome: { type: string }
@@ -9630,13 +8284,9 @@ components:
         completed_at: { type: string, format: date-time, nullable: true }
     RunDetail:
       type: object
-      required: [run, turns, approvals, events, child_runs]
+      required: [run, turns, approvals, events]
       properties:
         run: { $ref: "#/components/schemas/Run" }
-        child_runs:
-          type: array
-          description: Direct delegated runs, including active and finished runs. Fetch each run for its own events and cursor.
-          items: { $ref: "#/components/schemas/Run" }
         subagent_jobs:
           type: array
           description: In-turn explorer/helper subagent jobs spawned during this run.
@@ -9645,12 +8295,6 @@ components:
         approvals: { type: array, items: { $ref: "#/components/schemas/Approval" } }
         events: { type: array, items: { $ref: "#/components/schemas/RunEvent" } }
 
-    NewComment:
-      type: object
-      required: [body_md]
-      properties:
-        body_md: { type: string, minLength: 1, maxLength: 20000 }
-        parent_comment_id: { type: string, format: uuid }
     Actor:
       type: object
       required: [type, name]
@@ -9661,21 +8305,6 @@ components:
         initials: { type: string }
         avatar_color: { type: string }
         color_index: { type: integer }
-    ActivityEvent:
-      type: object
-      required: [id, actor, verb, payload, created_at]
-      description: |
-        One timeline entry. `verb` says what happened; `payload` carries the
-        details for that verb (see server/internal/tracker/activity.go).
-      properties:
-        id: { type: string, format: uuid }
-        actor: { $ref: "#/components/schemas/Actor" }
-        verb: { type: string }
-        payload:
-          type: object
-          additionalProperties: true
-        created_at: { type: string, format: date-time }
-
     NodeKind:
       type: string
       enum: [artifact, ticket, epic, agent]
@@ -9902,13 +8531,6 @@ components:
         updated: { type: integer }
         unchanged: { type: integer }
         skipped: { type: array, items: { type: string } }
-    AgentMemory:
-      type: object
-      required: [enabled, inject, max_tokens]
-      properties:
-        enabled: { type: boolean }
-        inject: { type: string, enum: [selective, index, linked, search], description: "selective: bounded relevant previews loaded on demand; index: the Memory page; linked: full linked pages; search: plus title search hits" }
-        max_tokens: { type: integer, minimum: 500, maximum: 50000 }
     RunnerInfo:
       type: object
       required: [id, backend, max_concurrent, running, heartbeat_at]
@@ -10030,7 +8652,6 @@ components:
       properties:
         host_folder_workspaces: { type: boolean }
         max_concurrent_subagents: { type: integer, minimum: 1, maximum: 16 }
-        max_parallel_delegations: { type: integer, minimum: 1, maximum: 8 }
         subagent_tier_routing: { type: boolean }
         subagent_tier_models:
           type: object
@@ -10038,11 +8659,10 @@ components:
         default_auto_rollover_tokens: { type: integer, format: int64, minimum: 0, nullable: true, description: "Workspace-wide default auto-compaction threshold in context tokens for chats without a per-chat override (0 disables; null clears back to server default)." }
     RunnerStatus:
       type: object
-      required: [online, runners, slots, busy, live, queued, host_folder_workspaces, max_concurrent_subagents, max_parallel_delegations]
+      required: [online, runners, slots, busy, live, queued, host_folder_workspaces, max_concurrent_subagents]
       properties:
         host_folder_workspaces: { type: boolean, description: "New runs keep their checkout in a host folder when their runner has host_workspaces_dir" }
         max_concurrent_subagents: { type: integer, description: "In-turn MCP subagents (explorer/helper) allowed to run concurrently per active turn (1–16)" }
-        max_parallel_delegations: { type: integer, description: "Delegated child ticket runs allowed to run in parallel per parent run (1–8)" }
         subagent_tier_routing: { type: boolean, description: "Whether in-turn MCP subagents apply tier routing (effort scaling by default or configured model ladders)" }
         subagent_tier_models:
           type: object
@@ -10112,66 +8732,9 @@ components:
       properties:
         runner: { $ref: "#/components/schemas/RunnerStatus" }
         snapshots: { type: array, items: { $ref: "#/components/schemas/EnvironmentSnapshot" } }
-    DispatchScope:
-      type: object
-      required: [scope, mode, source, enforcement, how]
-      properties:
-        scope: { type: string }
-        mode: { $ref: "#/components/schemas/ScopeMode" }
-        source: { type: string, enum: [agent, project] }
-        enforcement: { type: string, enum: [credential, brokered, harness, none] }
-        how: { type: string }
-        description: { type: string }
-    DispatchSecret:
-      type: object
-      required: [name, injected, reason]
-      properties:
-        name: { type: string }
-        scope: { type: string }
-        injected: { type: boolean }
-        reason: { type: string }
-    DispatchContext:
-      type: object
-      required: [title, kind, path]
-      properties:
-        title: { type: string }
-        kind: { type: string, description: "artifact type, or wiki" }
-        path: { type: string, description: Where it's written in the workspace }
-    DispatchPreview:
-      type: object
-      required: [ticket_key, agent, resolved, branch, setup, context, scopes, secrets, harness_key, runner, blockers, queued_behind]
-      properties:
-        ticket_key: { type: string }
-        agent: { $ref: "#/components/schemas/AgentRef" }
-        definition_version: { type: integer }
-        has_override: { type: boolean }
-        resolved: { $ref: "#/components/schemas/ResolvedDefinition" }
-        base_branch: { type: string }
-        repo_url: { type: string }
-        branch: { type: string }
-        setup: { type: array, items: { type: string } }
-        context: { type: array, items: { $ref: "#/components/schemas/DispatchContext" } }
-        scopes: { type: array, items: { $ref: "#/components/schemas/DispatchScope" } }
-        secrets: { type: array, items: { $ref: "#/components/schemas/DispatchSecret" } }
-        harness_key:
-          type: object
-          required: [secret, present]
-          properties:
-            secret: { type: string }
-            present: { type: boolean }
-        runner: { $ref: "#/components/schemas/RunnerStatus" }
-        blockers:
-          type: array
-          description: Why dispatch would be refused right now (no agent, a live run, done)
-          items: { type: string }
-        queued_behind:
-          type: array
-          description: Unfinished blocker tickets; the run is queued and starts once they are all Done
-          items: { type: string }
-
     InboxItem:
       type: object
-      required: [id, kind, title, summary, href, project, ticket_key, created_at, resolved, read, needs_you]
+      required: [id, kind, title, summary, href, created_at, resolved, read, needs_you]
       properties:
         id: { type: string }
         kind:
@@ -10181,8 +8744,6 @@ components:
         title: { type: string }
         summary: { type: string }
         href: { type: string }
-        project: { type: string }
-        ticket_key: { type: string }
         created_at: { type: string, format: date-time, description: "When the item last changed; the wait starts here" }
         resolved: { type: boolean }
         read: { type: boolean, description: "Marked done by this person since the item last changed" }
@@ -10195,238 +8756,6 @@ components:
           type: boolean
           description: "True when the person has something to do (the Needs you tab and badge); false for news that asks nothing (the Updates tab): scheduled results, merged pull requests and mentions that ask no question"
 
-    WorkflowCounts:
-      type: object
-      required: [total, backlog, todo, in_progress, in_review, done]
-      properties:
-        total: { type: integer }
-        backlog: { type: integer }
-        todo: { type: integer }
-        in_progress: { type: integer }
-        in_review: { type: integer }
-        done: { type: integer }
-
-    PerformanceStats:
-      type: object
-      required: [completed, median_cycle_seconds, merged_prs, closed_prs, spend_usd]
-      properties:
-        completed: { type: integer }
-        median_cycle_seconds: { type: number, format: double, nullable: true }
-        merged_prs: { type: integer }
-        closed_prs: { type: integer }
-        spend_usd: { type: number, format: double }
-        unpriced_runs: { type: integer, description: "Runs with unknown or partially priced usage in this window" }
-
-    DailyCompletions:
-      type: object
-      required: [date, count]
-      properties:
-        date: { type: string, format: date }
-        count: { type: integer }
-
-    RangeStats:
-      type: object
-      required: [range, generated_at, performance, daily]
-      properties:
-        range: { type: string }
-        generated_at: { type: string, format: date-time }
-        performance: { $ref: "#/components/schemas/PerformanceStats" }
-        daily: { type: array, items: { $ref: "#/components/schemas/DailyCompletions" } }
-
-    WorkTicket:
-      type: object
-      required: [id, key, title, status, priority]
-      properties:
-        id: { type: string, format: uuid }
-        key: { type: string }
-        title: { type: string }
-        status: { $ref: "#/components/schemas/TicketStatus" }
-        priority: { $ref: "#/components/schemas/Priority" }
-
-    DelegationEfficiency:
-      type: object
-      required: [agent_id, handle, name, delegations, checked, first_pass, first_pass_rate, repair_loops, bounces, child_cost_usd_micros, parent_cost_usd_micros, total_cost_usd_micros, avg_seconds, avg_setup_seconds, avg_harness_seconds, avg_checks_seconds]
-      properties:
-        agent_id: { type: string, format: uuid }
-        handle: { type: string }
-        name: { type: string }
-        delegations: { type: integer, description: "Finished delegated runs" }
-        checked: { type: integer, description: "Delegated runs the runner checked (older runs were never checked)" }
-        first_pass: { type: integer, description: "Runs whose result passed the runner's checks on the first attempt (the server never sent a check failure back) and needed no repeat delegation to the same agent" }
-        first_pass_rate: { type: number, format: double, description: "first_pass / checked, 0 to 1; 0 when nothing was checked" }
-        repair_loops: { type: integer, description: "Runs followed by another delegation to the same agent under the same parent run" }
-        bounces: { type: integer, description: "Times the server sent a mechanical check failure back to the sub agent before waking the main agent, summed over its runs" }
-        child_cost_usd_micros: { type: integer, format: int64 }
-        parent_cost_usd_micros: { type: integer, format: int64, description: "Main-agent run cost attributed to this agent: each parent run's cost is split evenly by count across its child runs, and this sums the shares of this agent's children" }
-        total_cost_usd_micros: { type: integer, format: int64 }
-        avg_seconds: { type: number, format: double, description: "Mean elapsed time of a delegated run" }
-        avg_setup_seconds: { type: number, format: double, description: "Mean setup time over delegated runs that have timings" }
-        avg_harness_seconds: { type: number, format: double, description: "Mean harness time over delegated runs that have timings" }
-        avg_checks_seconds: { type: number, format: double, description: "Mean checks time over delegated runs that have timings" }
-
-    DelegationEfficiencyList:
-      type: object
-      required: [agents]
-      properties:
-        agents: { type: array, items: { $ref: "#/components/schemas/DelegationEfficiency" } }
-
-    ProjectOverview:
-      type: object
-      required: [project, counts, agents, updated_at]
-      properties:
-        project: { $ref: "#/components/schemas/Project" }
-        counts: { $ref: "#/components/schemas/WorkflowCounts" }
-        agents: { type: array, items: { $ref: "#/components/schemas/AgentRef" } }
-        updated_at: { type: string, format: date-time }
-
-    OverviewArtifact:
-      type: object
-      required: [id, title, type, href, updated_at]
-      properties:
-        id: { type: string, format: uuid }
-        title: { type: string }
-        type: { $ref: "#/components/schemas/ArtifactType" }
-        href: { type: string }
-        updated_at: { type: string, format: date-time }
-
-    EpicOverview:
-      type: object
-      required: [epic, project, objective, counts, agents, agent_seconds, tickets]
-      properties:
-        epic: { $ref: "#/components/schemas/Epic" }
-        project: { $ref: "#/components/schemas/Project" }
-        objective: { type: string }
-        owner: { $ref: "#/components/schemas/UserRef" }
-        source: { $ref: "#/components/schemas/OverviewArtifact" }
-        start_date: { type: string, format: date }
-        target_date: { type: string, format: date }
-        counts: { $ref: "#/components/schemas/WorkflowCounts" }
-        agents: { type: array, items: { $ref: "#/components/schemas/AgentRef" } }
-        agent_seconds: { type: number, format: double }
-        tickets: { type: array, items: { $ref: "#/components/schemas/WorkTicket" } }
-
-    EpicOverviewList:
-      type: object
-      required: [epics]
-      properties:
-        epics: { type: array, items: { $ref: "#/components/schemas/EpicOverview" } }
-
-    Dashboard:
-      type: object
-      required: [stats, counts, review_over_day, projects, attention, recent_artifacts, runner]
-      properties:
-        stats: { $ref: "#/components/schemas/RangeStats" }
-        counts: { $ref: "#/components/schemas/WorkflowCounts" }
-        review_over_day: { type: integer }
-        projects: { type: array, items: { $ref: "#/components/schemas/ProjectOverview" } }
-        attention: { type: array, items: { $ref: "#/components/schemas/InboxItem" } }
-        recent_artifacts: { type: array, items: { $ref: "#/components/schemas/OverviewArtifact" } }
-        runner: { $ref: "#/components/schemas/RunnerStatus" }
-        weekly_spend: { $ref: "#/components/schemas/WeeklySpend" }
-
-    WeeklySpend:
-      type: object
-      description: Reported cost of runs started since Monday 00:00 UTC
-      required: [since, cost_usd, runs, unpriced_runs]
-      properties:
-        since: { type: string, format: date-time, description: "Start of the week: Monday 00:00 UTC" }
-        cost_usd: { type: number, format: double }
-        runs: { type: integer, description: Runs started this week }
-        unpriced_runs: { type: integer, description: "Runs whose cost is unknown or partial, so cost_usd may be low" }
-
-    TicketProposal:
-      type: object
-      required: [title, description, criteria]
-      properties:
-        ref: { type: string, description: Stable unique proposal reference }
-        depends_on: { type: array, items: { type: string }, description: References to other proposals }
-        blocked_by: { type: array, items: { type: string }, description: Existing blocker ticket keys }
-        title: { type: string, minLength: 1, maxLength: 300 }
-        description: { type: string }
-        criteria:
-          type: array
-          items: { type: string }
-        agent_id: { type: string, format: uuid }
-        requires_mockup: { type: boolean, description: "The ticket changes UI: a person must approve a mockup before implementation" }
-        estimate_points: { $ref: "#/components/schemas/EstimatePoints" }
-        estimate_rationale: { type: string, maxLength: 2000 }
-        planner_estimate:
-          type: object
-          readOnly: true
-          description: Original planner estimate, preserved across reviewer saves.
-          properties:
-            points: { $ref: "#/components/schemas/EstimatePoints" }
-            rationale: { type: string }
-    PlanningInput:
-      type: object
-      required: [project, agent_id, goal]
-      properties:
-        project: { type: string }
-        agent_id: { type: string, format: uuid }
-        goal: { type: string, maxLength: 20000 }
-        epic_id: { type: string, format: uuid }
-        artifact_id: { type: string, format: uuid }
-        context_refs:
-          type: array
-          maxItems: 20
-          description: Wiki pages, sections, artifacts and tickets anywhere in the workspace for the planner to read; delivered as context files when the run starts.
-          items: { $ref: "#/components/schemas/ChatContextRef" }
-    PlanningSession:
-      type: object
-      required: [id, project, goal, run_id, run_state, state, revision, proposals, proposal_count, context_refs, ticket_keys, ready_keys, created_at, updated_at, harness, model]
-      properties:
-        id: { type: string, format: uuid }
-        project: { type: string }
-        epic_id: { type: string, format: uuid }
-        artifact_id: { type: string, format: uuid }
-        source_version_id: { type: string, format: uuid }
-        goal: { type: string }
-        run_id: { type: string, format: uuid }
-        run_state: { type: string }
-        outcome: { type: string }
-        harness: { type: string }
-        model: { type: string }
-        state: { type: string, enum: [planning, review, accepted, dismissed] }
-        revision: { type: integer }
-        proposals:
-          type: array
-          items: { $ref: '#/components/schemas/TicketProposal' }
-        proposal_count: { type: integer, description: How many proposals the planner submitted (0 until it does); ticket_keys counts the accepted ones }
-        context_refs: { type: array, items: { $ref: "#/components/schemas/ChatContextRef" }, description: What the person attached when starting the plan }
-        ready_keys: { type: array, items: { type: string }, description: Created tickets currently ready for manual dispatch }
-        ticket_keys:
-          type: array
-          items: { type: string }
-        created_at: { type: string, format: date-time }
-        updated_at: { type: string, format: date-time }
-
-    NewProject:
-      type: object
-      required: [key, name, color, repo_url, default_branch]
-      properties:
-        key: { type: string }
-        name: { type: string }
-        color: { type: string }
-        repo_url: { type: string, description: "GitHub URL: https://github.com/owner/repo[.git] (stored as https://github.com/owner/repo.git; runs use the git:pat token), git@github.com:owner/repo[.git] or ssh://git@github.com/owner/repo[.git] (runs use the git:ssh key). Legacy values are kept until changed." }
-        default_branch: { type: string }
-    ProjectUpdate:
-      type: object
-      required: [name, color, repo_url, default_branch, archived, revision]
-      properties:
-        name: { type: string }
-        color: { type: string }
-        repo_url: { type: string, description: "GitHub URL: https://github.com/owner/repo[.git] (stored as https://github.com/owner/repo.git; runs use the git:pat token), git@github.com:owner/repo[.git] or ssh://git@github.com/owner/repo[.git] (runs use the git:ssh key). Legacy values are kept until changed." }
-        default_branch: { type: string }
-        archived: { type: boolean }
-        revision: { type: integer }
-    TicketDependency:
-      type: object
-      required: [id, key, title, status]
-      properties:
-        id: { type: string, format: uuid }
-        key: { type: string }
-        title: { type: string }
-        status: { $ref: '#/components/schemas/TicketStatus' }
     ChatState:
       type: string
       enum: [idle, running, failed]
@@ -10477,7 +8806,6 @@ components:
       required: [id, title, agent, harness, model, state, archived, revision, message_count, unread, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
-        project: { type: string, description: "Key of the attached project; absent when none is attached" }
         title: { type: string, description: "Defaults to the start of the first message" }
         agent: { $ref: "#/components/schemas/AgentRef" }
         harness: { $ref: "#/components/schemas/Harness" }
@@ -10583,7 +8911,6 @@ components:
     NewChat:
       type: object
       properties:
-        project: { type: string, description: "Project to attach from the start; omit for a chat with no project" }
         title: { type: string, maxLength: 200 }
         harness: { $ref: "#/components/schemas/Harness" }
         model: { type: string, description: "Defaults to the harness's default model in GET /chat-models; auto routes the model per turn (see ChatSession.auto_model)" }
@@ -10605,7 +8932,6 @@ components:
         revision: { type: integer }
         title: { type: string, minLength: 1, maxLength: 200 }
         archived: { type: boolean }
-        project: { type: string, description: "Key of the project to attach; empty detaches. The next message starts a fresh session with the conversation handed off." }
         space_id: { type: string, description: "Move the chat into one of your spaces (not an app's), or empty for none. Its instructions, sources and memory reach the chat from the next message, and the chat files tickets where the space does unless project is given too." }
         auto_rollover_tokens: { type: integer, format: int64, minimum: 0, nullable: true, description: "Auto-compact this chat's context window when a turn reaches this many tokens (0 disables auto-compaction; null inherits the server default)." }
     NewChatMessage:
@@ -11018,57 +9344,6 @@ components:
         workflow_id: { type: string, format: uuid }
         input: { type: string }
         message_id: { type: string, format: uuid, description: "The reply that proposed this run; omit for /workflow" }
-    ChatTicketRunStart:
-      type: object
-      required: [ticket]
-      properties:
-        ticket: { type: string, description: "Ticket key, e.g. PAY-31" }
-        message_id: { type: string, format: uuid, description: "The reply whose dispatch card was pressed" }
-    ChatTicketRun:
-      type: object
-      required: [run_id, ticket, ticket_title, agent, state, started_at, cost_usd, steps_total, steps_done]
-      properties:
-        run_id: { type: string, format: uuid }
-        message_id: { type: string, format: uuid, description: The reply whose card started it }
-        ticket: { type: string }
-        ticket_title: { type: string }
-        agent: { type: string, description: The assigned agent's handle }
-        state: { type: string, description: "Run state: queued, starting, running, waiting, paused, blocked, completed, failed or cancelled" }
-        wait_reason: { type: string }
-        started_at: { type: string, format: date-time }
-        ended_at: { type: string, format: date-time }
-        cost_usd: { type: number }
-        steps_total: { type: integer, description: Steps in the agent's plan; 0 until it posts one }
-        steps_done: { type: integer }
-        current_step: { type: string, description: The first plan step not done yet }
-        repository: { type: string, description: "Repository URL for the ticket's project, if configured" }
-        branch: { type: string, description: "The ticket's git branch, once recorded" }
-        pr_url: { type: string, description: "The ticket's pull request, once recorded" }
-        pr_state: { $ref: "#/components/schemas/PullRequestState" }
-        activity: { $ref: "#/components/schemas/ChatTicketRunActivity" }
-        approval: { $ref: "#/components/schemas/ChatTicketRunApproval" }
-    ChatTicketRunActivity:
-      type: object
-      description: "The agent's latest tool call, for the tray's activity label: only the tool and, for a shell, its command (capped)"
-      required: [tool]
-      properties:
-        tool: { type: string }
-        command: { type: string }
-    ChatTicketRunApproval:
-      type: object
-      description: "A request the run is waiting on; decide it with POST /approvals/{id}/{decision}"
-      required: [id, scope, action, detail, risk]
-      properties:
-        id: { type: string, format: uuid }
-        scope: { type: string }
-        action: { type: string }
-        detail: { type: string, description: "The request's details as JSON text, capped" }
-        risk: { type: string }
-    ChatTicketRuns:
-      type: object
-      required: [runs]
-      properties:
-        runs: { type: array, items: { $ref: "#/components/schemas/ChatTicketRun" } }
     WorkflowGateDecision:
       type: object
       required: [node_id, decision]
@@ -11079,9 +9354,8 @@ components:
     CourseState: { type: string, enum: [scoping, outline_ready, researching, authoring, verifying, ready, stopped, failed] }
     CourseCreate:
       type: object
-      required: [project, topic, level, minutes_budget]
+      required: [topic, level, minutes_budget]
       properties:
-        project: { type: string }
         topic: { type: string, minLength: 1, maxLength: 200 }
         goal: { type: string, maxLength: 1000 }
         level: { type: string, enum: [new, some, experienced] }
@@ -11961,38 +10235,6 @@ components:
       required: [decision]
       properties:
         decision: { type: string, enum: [allow, always, deny] }
-    TicketChange:
-      type: object
-      description: One line of a proposed ticket edit, as it was when proposed.
-      required: [field, label, after]
-      properties:
-        field: { type: string, enum: [title, description, status, priority, estimate, epic, agent, requires_mockup, labels, due_date, criteria, pr_url, comment, blocked_by] }
-        label: { type: string, description: "Display name of the field" }
-        before: { type: string, description: "Absent for a comment, which only adds" }
-        after: { type: string }
-    TicketChangeRequest:
-      type: object
-      required: [id, ticket_key, ticket_title, tool, changes, state, created_at]
-      properties:
-        id: { type: string, format: uuid }
-        ticket_key: { type: string }
-        ticket_title: { type: string }
-        tool: { type: string, enum: [update_ticket, comment_ticket, update_ticket_blockers] }
-        changes: { type: array, items: { $ref: "#/components/schemas/TicketChange" } }
-        state: { type: string, enum: [pending, applied, declined, failed] }
-        error: { type: string, description: "Why applying it failed" }
-        persona: { $ref: "#/components/schemas/PersonaSummary" }
-        created_at: { type: string, format: date-time }
-    TicketChangeRequestList:
-      type: object
-      required: [requests]
-      properties:
-        requests: { type: array, items: { $ref: "#/components/schemas/TicketChangeRequest" } }
-    TicketChangeDecision:
-      type: object
-      required: [decision]
-      properties:
-        decision: { type: string, enum: [allow, always, deny], description: "allow applies it once; always applies it and lets the persona edit tickets without asking; deny declines it" }
     ConnectorProposal:
       type: object
       required: [id, name, url, auth_kind, reason, created_at]
@@ -12185,7 +10427,6 @@ components:
         instructions: { type: string, maxLength: 20000 }
         workflow_id: { type: string, format: uuid }
         persona_id: { type: string, format: uuid }
-        project: { type: string, description: "Project key to attach; omit for none" }
         space_id: { type: string, format: uuid, description: "Space id to attach (personal or work-tracking); omit for none" }
         chat_id: { type: string, format: uuid, description: "Existing chat to convert into this task's persistent recurring thread (on create)" }
         connector_ids: { type: array, items: { type: string, format: uuid } }
@@ -12229,7 +10470,6 @@ components:
         instructions: { type: string }
         workflow_id: { type: string, format: uuid }
         persona_id: { type: string, format: uuid }
-        project: { type: string }
         space_id: { type: string, format: uuid }
         space_name: { type: string }
         space_color: { type: string }
@@ -12272,7 +10512,6 @@ components:
         connectors: { type: boolean, description: "Propose new MCP connectors from a chat; each is added only when the person approves it and signs in. Absent in a request means unchanged (false for a new persona)." }
         svg: { type: boolean, description: "Show SVG images in chat replies; a reply from a persona without it keeps its SVG as plain code. Absent in a request means unchanged (false for a new persona)." }
         workflows: { type: boolean, description: "Propose new workflows and edits to them from a chat; each is applied only when the person accepts it. Absent in a request means unchanged (false for a new persona)." }
-        ticket_edits: { type: string, enum: [ask, allow], description: "Whether the persona's ticket edits from a chat (update_ticket, comment_ticket, update_ticket_blockers) wait for the person on a card (ask) or apply at once (allow). Canceling, or reopening a canceled ticket, always asks. Absent in a request means unchanged (ask for a new persona)." }
     PersonaSummary:
       type: object
       description: What a chat needs to render its persona. Absent on a chat means the built-in Assistant.

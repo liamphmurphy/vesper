@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
@@ -240,15 +241,15 @@ func TestPersonaVMDepsAndChatApprovalDecisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ags, err := s.Q.ListAgents(ctx, me.WorkspaceID)
-	if err != nil || len(ags) == 0 {
-		t.Fatalf("list agents: %v (len=%d)", err, len(ags))
+	assistant, err := agents.EnsureAssistant(ctx, s.Q, me.WorkspaceID)
+	if err != nil {
+		t.Fatalf("ensure assistant: %v", err)
 	}
 	chatRow, err := s.Q.CreateChatSession(ctx, store.CreateChatSessionParams{
 		WorkspaceID: me.WorkspaceID,
 		Title:       "VM Deps API Test",
 		CreatedBy:   me.ID,
-		AgentID:     ags[0].ID,
+		AgentID:     assistant.ID,
 		Harness:     "claude-code",
 		Model:       "test",
 		PersonaID:   &persona.ID,

@@ -15,7 +15,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // newSignedInServer is a server as `vesper serve` builds it: no AnonymousAPI.
@@ -25,7 +24,7 @@ func newSignedInServer(t *testing.T) (*store.Queries, http.Handler) {
 		t.Fatal(err)
 	}
 	q := store.New(pool)
-	s := &Server{Pool: pool, Q: q, Tracker: &tracker.Service{Pool: pool}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	s := &Server{Pool: pool, Q: q, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	return q, s.Handler()
 }
 

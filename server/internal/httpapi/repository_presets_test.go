@@ -14,7 +14,7 @@ import (
 
 type presetToken struct{}
 
-func (presetToken) Reveal(context.Context, uuid.UUID, *uuid.UUID, string) (string, error) {
+func (presetToken) Reveal(context.Context, uuid.UUID, string) (string, error) {
 	return "fixture-token", nil
 }
 

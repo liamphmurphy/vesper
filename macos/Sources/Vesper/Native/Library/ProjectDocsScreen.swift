@@ -21,20 +21,15 @@ struct ProjectDocsScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
     @State private var type = "all"
-    @State private var project = ""
     /// The search, from the sidebar's field (which already waits for typing to pause).
     @State private var query = ""
     @State private var selection: Set<String> = []
     @State private var sheet: ArtifactSheetRequest?
     @State private var dropping = false
 
-    private static let bootstrap = API.getBootstrap()
-    private static let pickSpace = "pick-space"
-    private static let openSpace = "space-open"
-
     private var request: APIRequest<API.ArtifactList> {
         API.listArtifacts(type: type == "all" ? nil : API.ArtifactType(rawValue: type),
-                          project: project.isEmpty ? nil : project, q: query.isEmpty ? nil : query)
+                          q: query.isEmpty ? nil : query)
     }
 
     private var selected: String? { selection.count == 1 ? selection.first : nil }
@@ -62,20 +57,19 @@ struct ProjectDocsScreen: View {
         .sheet(item: $sheet) { request in
             switch request.kind {
             case .upload(let files):
-                ArtifactUploadSheet(initialFiles: files, defaultProject: project) { created in
+                ArtifactUploadSheet(initialFiles: files) { created in
                     type = "all"
                     query = ""
                     selection = [created.id]
                 }
             case .mockup:
-                NewMockupSheet(defaultProject: project)
+                NewMockupSheet()
             case .newVersion(let artifact):
                 NewVersionSheet(artifact: artifact)
             }
         }
         .onChange(of: context.match, initial: true) { _, match in applyRoute(match) }
         .onChange(of: entry.data?.counts) { _, _ in publishChrome() }
-        .onChange(of: context.store.entry(Self.bootstrap).data?.projects.map(\.name)) { _, _ in publishChrome() }
         .onChange(of: request.key, initial: true) { old, new in
             if old != new { context.store.stopObserving(old) }
             context.store.load(request)
@@ -85,7 +79,6 @@ struct ProjectDocsScreen: View {
             selection.formIntersection(ids)
             context.find.texts = rows.map { Self.searchText($0.artifact) }
         }
-        .task { context.store.load(Self.bootstrap) }
         .onAppear {
             publishChrome()
             context.onCommand = { command in handle(command) }
@@ -94,27 +87,19 @@ struct ProjectDocsScreen: View {
     }
 
     private static func searchText(_ a: API.ArtifactSummary) -> String {
-        [LibraryLogic.artifactTitle(title: a.title, displayId: a.displayId), a.path ?? "", a.author.name, a.project?.name ?? ""].joined(separator: " ")
+        [LibraryLogic.artifactTitle(title: a.title, displayId: a.displayId), a.path ?? "", a.author.name].joined(separator: " ")
     }
 
     // MARK: Route and chrome
 
     private func applyRoute(_ match: NativeRouteMatch) {
         type = match.query["type"].flatMap { $0.isEmpty ? nil : $0 } ?? "all"
-        project = match.query["project"] ?? ""
         query = match.query["q"] ?? ""
         selection = match.query["id"].map { [$0] } ?? []
         publishChrome()
     }
 
     private func publishChrome() {
-        let projects = (context.store.entry(Self.bootstrap).data?.projects ?? []).filter { !$0.archived }
-        let current = projects.first { $0.key == project }
-        var menu: [MenuItem] = [MenuItem(id: "space:", label: "All spaces", icon: "folder", checked: current == nil), MenuItem(id: "sep-all", separator: true)]
-        menu += projects.map { MenuItem(id: "space:\($0.key)", label: $0.name, checked: $0.key == project) }
-        menu += [MenuItem(id: "sep-open", separator: true),
-                 MenuItem(id: Self.openSpace, label: current.map { "Open \($0.name)" } ?? "New space", icon: current == nil ? "plus" : "gear")]
-        let action = NavAction(id: Self.pickSpace, label: "Space: \(current?.name ?? "All spaces")", icon: "folder", menu: menu)
         context.chrome = NativeChrome(
             title: "Library",
             subtitle: "From spaces",
@@ -123,7 +108,7 @@ struct ProjectDocsScreen: View {
                 ShellToolbarItem(id: "docs.upload", label: "Upload", icon: "upload", kind: .button, accent: true, showsLabel: true),
             ],
             navigator: LibraryLogic.projectDocsNavigator(type: type, counts: context.store.entry(request).data?.counts,
-                                                          search: query, projectAction: action))
+                                                          search: query))
     }
 
     private func handle(_ command: NativeCommand) {
@@ -132,7 +117,7 @@ struct ProjectDocsScreen: View {
         case .toolbarAction(itemId: "docs.upload", _): sheet = ArtifactSheetRequest(kind: .upload([]))
         case .navActivate(_, let itemId, let newTab):
             if newTab {
-                context.openInNewTab(LibraryLogic.projectDocsHref(type: itemId, q: query, project: project, id: nil))
+                context.openInNewTab(LibraryLogic.projectDocsHref(type: itemId, q: query, project: "", id: nil))
             } else {
                 type = itemId
                 selection = []
@@ -143,15 +128,6 @@ struct ProjectDocsScreen: View {
             publishChrome()
         case .navPicker(_, LibraryLogic.sourcePickerId, let value):
             context.navigate(LibraryLogic.sourceHref(LibraryLogic.Source(rawValue: value) ?? .projects))
-        case .navAction(_, Self.pickSpace, _, let menuItemId?):
-            if menuItemId == Self.openSpace {
-                let current = context.store.entry(Self.bootstrap).data?.projects.first { $0.key == project }
-                context.navigate(current?.spaceId.map { "/spaces/\($0)" } ?? "/spaces/new?work=1")
-            } else if menuItemId.hasPrefix("space:") {
-                project = String(menuItemId.dropFirst("space:".count))
-                selection = []
-                publishChrome()
-            }
         default: break
         }
     }
@@ -217,24 +193,6 @@ struct ProjectDocsScreen: View {
             Table(rows, selection: $selection) {
                 TableColumn("Name") { row in nameCell(row.artifact) }
                 TableColumn("Author") { row in AuthorCell(author: row.artifact.author) }.width(min: 120, ideal: 150)
-                TableColumn("Project") { row in
-                    if let p = row.artifact.project {
-                        HStack(spacing: 8) {
-                            RoundedRectangle(cornerRadius: 3).fill(Color(cssHex: p.color) ?? .gray).frame(width: 10, height: 10)
-                            Text(p.name).lineLimit(1)
-                        }
-                        .foregroundStyle(theme.palette.secondaryText)
-                    } else {
-                        Text("Workspace").foregroundStyle(theme.palette.tertiaryText)
-                    }
-                }
-                .width(min: 120, ideal: 170)
-                TableColumn("Tickets") { row in
-                    Text(row.artifact.ticketCount > 0 ? "\(row.artifact.ticketCount)" : "\u{2013}")
-                        .font(.system(size: theme.pointSize(.small), design: .monospaced))
-                        .foregroundStyle(theme.palette.secondaryText)
-                }
-                .width(60)
                 TableColumn("Updated") { row in
                     Text(APIDate.shortAgo(row.artifact.updatedAt))
                         .font(.system(size: theme.pointSize(.small)))

@@ -140,7 +140,7 @@ func createScheduledTask(ctx context.Context, d Deps, c agents.Caller, in Create
 		sc.MonthDay = 1
 	}
 	var taskIn runs.ScheduledTaskInput
-	var projectKey, spaceName string
+	var spaceName string
 	var spaceID *uuid.UUID
 	tell := "Scheduled. It runs on its own with no time or cost cap unless configured, in a dedicated recurring chat in their Scheduled sidebar; they can follow up, pause, change or delete it right there or in [Scheduled](/scheduled)."
 	if strings.TrimSpace(in.CustomAppSlug) != "" || strings.TrimSpace(in.CustomAppTool) != "" {
@@ -160,9 +160,9 @@ func createScheduledTask(ctx context.Context, d Deps, c agents.Caller, in Create
 		tell = "Scheduled. It runs the Custom App tool directly without an LLM turn and only posts to their Inbox if a run fails; they can pause, change or delete it in [Scheduled](/scheduled)."
 	} else {
 		if in.Space != nil {
-			spaceID, projectKey, spaceName, err = resolveScheduledSpace(ctx, d, c.Agent.WorkspaceID, s.UserID, *in.Space)
+			spaceID, spaceName, err = resolveScheduledSpace(ctx, d, c.Agent.WorkspaceID, s.UserID, *in.Space)
 		} else {
-			spaceID, projectKey, spaceName, err = defaultScheduledSpace(ctx, d, c.Agent.WorkspaceID, s)
+			spaceID, spaceName, err = defaultScheduledSpace(ctx, d, c.Agent.WorkspaceID, s)
 		}
 		if err != nil {
 			return nil, err
@@ -174,7 +174,6 @@ func createScheduledTask(ctx context.Context, d Deps, c agents.Caller, in Create
 			Kind:          "prompt",
 			Instructions:  in.Instructions,
 			PersonaID:     s.PersonaID,
-			Project:       projectKey,
 			SpaceID:       spaceID,
 			Schedule:      sc,
 			Enabled:       true,
@@ -194,9 +193,6 @@ func createScheduledTask(ctx context.Context, d Deps, c agents.Caller, in Create
 	out := map[string]any{"task_id": t.ID, "name": t.Name, "href": href, "tell_the_person": tell}
 	if t.ChatID != nil {
 		out["chat_id"] = *t.ChatID
-	}
-	if projectKey != "" {
-		out["project"] = projectKey
 	}
 	if t.SpaceID != nil {
 		out["space_id"] = *t.SpaceID
@@ -225,7 +221,7 @@ func createLearningModule(ctx context.Context, d Deps, c agents.Caller, in Creat
 	if in.MinutesBudget == 0 {
 		in.MinutesBudget = 60
 	}
-	course, err := d.Runs.StartCourse(ctx, c.Agent.WorkspaceID, s.UserID, runs.CourseInput{Project: s.ProjectKey, Topic: in.Topic, Goal: in.Goal, Level: in.Level, MinutesBudget: in.MinutesBudget, PersonaID: s.PersonaID})
+	course, err := d.Runs.StartCourse(ctx, c.Agent.WorkspaceID, s.UserID, runs.CourseInput{Topic: in.Topic, Goal: in.Goal, Level: in.Level, MinutesBudget: in.MinutesBudget, PersonaID: s.PersonaID})
 	if err != nil {
 		return nil, err
 	}

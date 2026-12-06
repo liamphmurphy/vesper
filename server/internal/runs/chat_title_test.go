@@ -9,7 +9,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 func TestChatFirstMessageTitleAndNote(t *testing.T) {
@@ -21,9 +20,9 @@ func TestChatFirstMessageTitleAndNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	me, _ := q.GetLocalUser(ctx)
-	rs := &Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Artifacts: arts}
+	rs := &Service{Pool: pool, Artifacts: arts}
 
-	chat, err := rs.StartChat(ctx, me.WorkspaceID, me.ID, ChatInput{Project: "PAY"})
+	chat, err := rs.StartChat(ctx, me.WorkspaceID, me.ID, ChatInput{})
 	if err != nil || chat.Title != "" {
 		t.Fatalf("empty chat = %+v, %v", chat, err)
 	}

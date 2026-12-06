@@ -215,7 +215,6 @@ private struct PersonaDetailView: View {
     @State private var capConnectors = false
     @State private var codeMode = true
     @State private var capWorkflows = false
-    @State private var capTicketEdits: API.PersonaCapabilities.TicketEdits = .ask
     @State private var repos: [String] = []
     @State private var newRepo = ""
 
@@ -495,10 +494,6 @@ private struct PersonaDetailView: View {
             Toggle("Propose new personas from chats", isOn: $capPersonas)
             Toggle("Propose new connectors from chats", isOn: $capConnectors)
             Toggle("Propose & edit workflows from chats", isOn: $capWorkflows)
-            Picker("Ticket edits from chats", selection: $capTicketEdits) {
-                Text("Ask before applying").tag(API.PersonaCapabilities.TicketEdits.ask)
-                Text("Apply immediately").tag(API.PersonaCapabilities.TicketEdits.allow)
-            }
 
             Divider()
             Text("Repository favorites").font(.subheadline.weight(.medium))
@@ -537,7 +532,6 @@ private struct PersonaDetailView: View {
                         images: capImages,
                         personas: capPersonas,
                         svg: capSvg,
-                        ticketEdits: capTicketEdits,
                         workflows: capWorkflows
                     )
                     patchPersona(API.PersonaPatch(
@@ -1042,7 +1036,6 @@ private struct PersonaDetailView: View {
         capConnectors = p.capabilities.connectors ?? false
         codeMode = p.codeMode ?? true
         capWorkflows = p.capabilities.workflows ?? false
-        capTicketEdits = p.capabilities.ticketEdits ?? .ask
         repos = p.repos
         if let vd = p.vmDeps {
             vmNixPolicy = vd.nixPolicy

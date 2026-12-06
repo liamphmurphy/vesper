@@ -375,7 +375,7 @@ func TestQueuedListingsFreshHitSurvivesRevealAndSetInvalidates(t *testing.T) {
 	e.runner(t, []Model{{ID: "opus", Default: true}}, "")
 	before := e.row(t)
 	// Reveal bumps last_used_at (and updated_at) but must not invalidate.
-	if _, err := e.secs.Reveal(e.ctx, e.ws, nil, KeySecret[cc]); err != nil {
+	if _, err := e.secs.Reveal(e.ctx, e.ws, KeySecret[cc]); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := e.quick().Models(e.ctx, e.ws, cc, true); err != nil || len(got) != 1 {

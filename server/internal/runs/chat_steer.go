@@ -382,10 +382,6 @@ func startTurnForExistingChatMessage(ctx context.Context, q *store.Queries, chat
 	if chat.Archived || chat.State != "idle" {
 		return nil
 	}
-	p, err := chatProject(ctx, q, chat)
-	if err != nil || p.Archived {
-		return err
-	}
 	msg, err := q.GetChatMessage(ctx, messageID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -403,7 +399,7 @@ func startTurnForExistingChatMessage(ctx context.Context, q *store.Queries, chat
 	}); err != nil {
 		return err
 	}
-	_, run, turn, err := startClassifiedChatTurn(ctx, q, chat, p.Key, prefix+msg.BodyMd, msg.BodyMd, interrupted, false, handoffChars)
+	_, run, turn, err := startClassifiedChatTurn(ctx, q, chat, "", prefix+msg.BodyMd, msg.BodyMd, interrupted, false, handoffChars)
 	if err != nil {
 		return err
 	}

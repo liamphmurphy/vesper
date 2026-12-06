@@ -11,7 +11,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // A build chat stays out of every list of the person's chats, and only a
@@ -25,7 +24,7 @@ func TestHiddenBuildChatAndWorkflowCapability(t *testing.T) {
 		t.Fatal(err)
 	}
 	me, _ := q.GetLocalUser(ctx)
-	rs := &Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Artifacts: arts}
+	rs := &Service{Pool: pool, Artifacts: arts}
 	ps := &personas.Service{Pool: pool}
 	owner := personas.Owner{WorkspaceID: me.WorkspaceID, UserID: me.ID}
 	yes := true
@@ -47,11 +46,11 @@ func TestHiddenBuildChatAndWorkflowCapability(t *testing.T) {
 		return ok
 	}
 	body := "uniquebuildprompt add a step"
-	hidden, err := rs.StartChat(ctx, me.WorkspaceID, me.ID, ChatInput{Project: "PAY", Title: "Workflow: x", PersonaID: &builder.ID, Hidden: true, Message: &ChatMessageInput{Body: body}})
+	hidden, err := rs.StartChat(ctx, me.WorkspaceID, me.ID, ChatInput{Title: "Workflow: x", PersonaID: &builder.ID, Hidden: true, Message: &ChatMessageInput{Body: body}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := rs.StartChat(ctx, me.WorkspaceID, me.ID, ChatInput{Project: "PAY", PersonaID: &other.ID})
+	plain, err := rs.StartChat(ctx, me.WorkspaceID, me.ID, ChatInput{PersonaID: &other.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

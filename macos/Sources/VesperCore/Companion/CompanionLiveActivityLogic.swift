@@ -12,7 +12,6 @@ public struct AgentRunLiveActivityAttributesPayload: Codable, Hashable, Sendable
     public var harness: String
     public var agentName: String
     public var purpose: String
-    public var ticketKey: String
     public var chatID: String?
     public var startedAtEpoch: Int64
 
@@ -22,7 +21,6 @@ public struct AgentRunLiveActivityAttributesPayload: Codable, Hashable, Sendable
         harness: String,
         agentName: String,
         purpose: String,
-        ticketKey: String = "",
         chatID: String? = nil,
         startedAtEpoch: Int64
     ) {
@@ -31,7 +29,6 @@ public struct AgentRunLiveActivityAttributesPayload: Codable, Hashable, Sendable
         self.harness = harness
         self.agentName = agentName
         self.purpose = purpose
-        self.ticketKey = ticketKey
         self.chatID = chatID
         self.startedAtEpoch = startedAtEpoch
     }
@@ -42,7 +39,6 @@ public struct AgentRunLiveActivityAttributesPayload: Codable, Hashable, Sendable
         case harness
         case agentName = "agent_name"
         case purpose
-        case ticketKey = "ticket_key"
         case chatID = "chat_id"
         case startedAtEpoch = "started_at"
     }
@@ -54,7 +50,6 @@ public struct AgentRunLiveActivityAttributesPayload: Codable, Hashable, Sendable
         harness = try c.decodeIfPresent(String.self, forKey: .harness) ?? ""
         agentName = try c.decodeIfPresent(String.self, forKey: .agentName) ?? ""
         purpose = try c.decodeIfPresent(String.self, forKey: .purpose) ?? ""
-        ticketKey = try c.decodeIfPresent(String.self, forKey: .ticketKey) ?? ""
         let rawChat = try c.decodeIfPresent(String.self, forKey: .chatID)?.trimmingCharacters(in: .whitespacesAndNewlines)
         chatID = (rawChat?.isEmpty == false) ? rawChat : nil
         startedAtEpoch = try c.decodeIfPresent(Int64.self, forKey: .startedAtEpoch) ?? Int64(Date().timeIntervalSince1970)
@@ -150,7 +145,6 @@ public struct AgentRunActivityAttributes: ActivityAttributes, Hashable, Sendable
     public var harness: String
     public var agentName: String
     public var purpose: String
-    public var ticketKey: String
     public var chatID: String?
     public var startedAtEpoch: Int64
 
@@ -160,7 +154,6 @@ public struct AgentRunActivityAttributes: ActivityAttributes, Hashable, Sendable
         harness: String,
         agentName: String,
         purpose: String,
-        ticketKey: String = "",
         chatID: String? = nil,
         startedAtEpoch: Int64
     ) {
@@ -169,7 +162,6 @@ public struct AgentRunActivityAttributes: ActivityAttributes, Hashable, Sendable
         self.harness = harness
         self.agentName = agentName
         self.purpose = purpose
-        self.ticketKey = ticketKey
         self.chatID = chatID
         self.startedAtEpoch = startedAtEpoch
     }
@@ -181,7 +173,6 @@ public struct AgentRunActivityAttributes: ActivityAttributes, Hashable, Sendable
             harness: payload.harness,
             agentName: payload.agentName,
             purpose: payload.purpose,
-            ticketKey: payload.ticketKey,
             chatID: payload.chatID,
             startedAtEpoch: payload.startedAtEpoch
         )
@@ -193,7 +184,6 @@ public struct AgentRunActivityAttributes: ActivityAttributes, Hashable, Sendable
         case harness
         case agentName = "agent_name"
         case purpose
-        case ticketKey = "ticket_key"
         case chatID = "chat_id"
         case startedAtEpoch = "started_at"
     }
@@ -398,7 +388,6 @@ public enum CompanionLiveActivityLogic {
 
     /// Whether a run should be tracked with a Live Activity while the companion app is active.
     public static func shouldTrackLocally(_ run: API.Run, now: Date = Date()) -> Bool {
-        guard run.parentRunId == nil else { return false }
         guard RunLogic.liveStates.contains(run.state.rawValue) else { return false }
         if run.purpose != .chat {
             return true
@@ -419,7 +408,6 @@ public enum CompanionLiveActivityLogic {
             harness: run.harness,
             agentName: clip(run.agent.name, max: 40),
             purpose: run.purpose.rawValue,
-            ticketKey: run.ticketKey,
             chatID: run.chatId,
             startedAtEpoch: startedEpoch
         )
