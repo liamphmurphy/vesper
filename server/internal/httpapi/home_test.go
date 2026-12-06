@@ -52,11 +52,12 @@ func TestHomeSummaryAndCardsLifecycle(t *testing.T) {
 		t.Fatalf("expected 0 engineering cards, got %+v", engCards)
 	}
 
-	// Dismissing the card hides it from /home/cards.
+	// Dismissing the card permanently deletes it from /home/cards and the DB.
 	e.want(http.MethodPost, "/home/cards/"+cardID+"/dismiss", map[string]any{}, http.StatusOK)
 	after := e.want(http.MethodGet, "/home/cards?lens=all", nil, http.StatusOK)
 	afterCards, _ := after["cards"].([]any)
 	if len(afterCards) != 0 {
 		t.Fatalf("expected 0 cards after dismiss, got %+v", afterCards)
 	}
+	e.want(http.MethodPost, "/home/cards/"+cardID+"/dismiss", map[string]any{}, http.StatusNotFound)
 }

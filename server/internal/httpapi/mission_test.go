@@ -470,6 +470,29 @@ func TestMissionClearQueueAndMCPTools(t *testing.T) {
 		}
 	}
 
+	// Verify cleared inbox notifications are gone from both /api/v1/inbox and /api/v1/home/summary.
+	homeReq := httptest.NewRequest(http.MethodGet, "/api/v1/home/summary?lens=all", nil)
+	homeRec := httptest.NewRecorder()
+	handler.ServeHTTP(homeRec, homeReq)
+	if homeRec.Code != http.StatusOK {
+		t.Fatalf("home summary after mission clear status=%d body=%s", homeRec.Code, homeRec.Body.String())
+	}
+	var homeResp struct {
+		WaitingItems []struct {
+			Kind     string `json:"kind"`
+			TargetID string `json:"target_id"`
+			Title    string `json:"title"`
+		} `json:"waiting_items"`
+	}
+	if err := json.Unmarshal(homeRec.Body.Bytes(), &homeResp); err != nil {
+		t.Fatalf("decode home summary: %v", err)
+	}
+	for _, wi := range homeResp.WaitingItems {
+		if wi.Kind == "inbox" {
+			t.Fatalf("expected 0 cleared inbox items on Home after mission clear, found %+v", wi)
+		}
+	}
+
 	// Verify all Mail Butler logs are cleared from active listing.
 	afterLogs, err := ml.ListTriageLog(ctx, ws, me.ID, 50)
 	if err != nil || len(afterLogs) != 0 {
@@ -490,5 +513,9 @@ func TestMissionClearQueueAndMCPTools(t *testing.T) {
 	afterMCP, err := ml.ListTriageLog(ctx, ws, me.ID, 50)
 	if err != nil || len(afterMCP) != 0 {
 		t.Fatalf("expected 0 active mail logs after mail_clear_triage_log MCP, got %d err=%v", len(afterMCP), err)
+	}
+	listInboxAfterMCP := callTool("list_inbox", map[string]any{"limit": 100})
+	if items, _ := listInboxAfterMCP["items"].([]any); len(items) != 0 {
+		t.Fatalf("expected 0 open items in list_inbox after clear_inbox MCP, got %+v", items)
 	}
 }

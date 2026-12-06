@@ -83,7 +83,7 @@ func listInbox(ctx context.Context, d Deps, c agents.Caller, in ListInboxIn) (an
 	unread := 0
 	for _, r := range rows {
 		unread = int(r.UnreadCount)
-		if (r.Resolved && !in.IncludeResolved) || (kind != "" && r.Kind != kind) {
+		if ((r.Resolved || r.Read) && !in.IncludeResolved) || (kind != "" && r.Kind != kind) {
 			continue
 		}
 		if len(out) == in.Limit {

@@ -416,15 +416,14 @@ func (s *Service) PostCard(ctx context.Context, ws, userID uuid.UUID, in PostCar
 	return scanStoredCard(row)
 }
 
-// DismissCard marks a stored Home card dismissed so it no longer appears on /home.
+// DismissCard permanently deletes a stored Home card so it no longer appears on /home.
 func (s *Service) DismissCard(ctx context.Context, ws, userID, cardID uuid.UUID) error {
 	if s == nil || s.Pool == nil {
 		return apperr.Conflict("home service not configured")
 	}
 	tag, err := s.Pool.Exec(ctx, `
-		UPDATE home_cards
-		SET dismissed_at = now(), updated_at = now()
-		WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND dismissed_at IS NULL
+		DELETE FROM home_cards
+		WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 	`, cardID, ws, userID)
 	if err != nil {
 		return err
@@ -624,7 +623,7 @@ func (s *Service) Summary(ctx context.Context, ws, userID uuid.UUID, userName, l
 		return Summary{}, err
 	}
 	for _, row := range inboxRows {
-		if row.Resolved {
+		if row.Resolved || row.Read {
 			continue
 		}
 		cat := classifyInboxCategory(row.Kind)

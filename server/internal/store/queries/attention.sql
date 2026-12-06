@@ -213,25 +213,26 @@ WITH items AS (
 )
 SELECT items.id, items.kind, items.title, items.summary, items.href, items.project, items.ticket_key, items.created_at, items.resolved,
  items.run_id, items.artifact_id, items.chat_id, items.space_id, ag.id AS agent_id, coalesce(ag.handle,'')::text AS agent_handle, coalesce(ag.name,'')::text AS agent_name, coalesce(ag.color_index,0)::int AS agent_color_index,
- (rd.read_at IS NOT NULL AND rd.read_at>=items.created_at)::boolean AS read,
- (count(*) FILTER (WHERE NOT items.resolved AND NOT coalesce(rd.read_at>=items.created_at,false)) OVER ())::int AS unread_count
+ false::boolean AS read,
+ (count(*) FILTER (WHERE NOT items.resolved) OVER ())::int AS unread_count
 FROM items LEFT JOIN inbox_reads rd ON rd.user_id=sqlc.arg(user_id) AND rd.item_id=items.id
 LEFT JOIN agents ag ON ag.id=items.agent_id
 WHERE (sqlc.narg(project)::text IS NULL OR items.project=sqlc.narg(project))
   AND (sqlc.narg(space_id)::uuid IS NULL OR items.space_id=sqlc.narg(space_id))
+  AND (rd.read_at IS NULL OR rd.read_at<items.created_at)
 -- Open items to act on first (including failed scheduled runs), then mentions (which may ask), then news: plenty of unread
 -- merged PRs or successful scheduled results must never push a pending approval or failure past the limit.
-ORDER BY items.resolved, (rd.read_at IS NOT NULL AND rd.read_at>=items.created_at),
+ORDER BY items.resolved,
  CASE WHEN items.kind IN ('merged','pr_approved') OR (items.kind='scheduled' AND items.summary NOT LIKE 'Failed: %') THEN 2 WHEN items.kind='mention' THEN 1 ELSE 0 END,
  items.created_at DESC,items.id LIMIT 500;
 
 -- name: ReadInboxItem :exec
-INSERT INTO inbox_reads (user_id,item_id) VALUES ($1,$2)
+INSERT INTO inbox_reads (user_id,item_id,read_at) VALUES ($1,$2,clock_timestamp())
 ON CONFLICT (user_id,item_id) DO UPDATE SET read_at=clock_timestamp();
 
 -- name: ReadInboxItems :exec
-INSERT INTO inbox_reads (user_id,item_id)
-SELECT sqlc.arg(user_id)::uuid, unnest(sqlc.arg(item_ids)::text[])
+INSERT INTO inbox_reads (user_id,item_id,read_at)
+SELECT sqlc.arg(user_id)::uuid, unnest(sqlc.arg(item_ids)::text[]), clock_timestamp()
 ON CONFLICT (user_id,item_id) DO UPDATE SET read_at=clock_timestamp();
 
 -- name: UnreadInboxItem :exec

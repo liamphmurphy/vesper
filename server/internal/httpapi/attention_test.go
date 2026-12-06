@@ -101,8 +101,8 @@ func TestAttentionAndCrossTabApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, item := range inbox.(api.ListInbox200JSONResponse).Items {
-		if item.Id == id && !item.Read {
-			t.Fatal("read state did not persist")
+		if item.Id == id {
+			t.Fatal("cleared item should be removed from inbox")
 		}
 	}
 	// Undo: the item is open again.
@@ -113,10 +113,17 @@ func TestAttentionAndCrossTabApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	foundAfterUndo := false
 	for _, item := range inbox.(api.ListInbox200JSONResponse).Items {
-		if item.Id == id && item.Read {
-			t.Fatal("unread did not reopen the item")
+		if item.Id == id {
+			foundAfterUndo = true
+			if item.Read {
+				t.Fatal("unread did not reopen the item")
+			}
 		}
+	}
+	if !foundAfterUndo {
+		t.Fatal("unread did not restore the item to inbox")
 	}
 
 	// Human mentions are matched by @email-local-part or @full name, with
@@ -566,22 +573,22 @@ func TestReadAllAndUnreadAllInboxItems(t *testing.T) {
 		t.Fatalf("updates item %s should not be cleared by needs_you scope", mergedID)
 	}
 	afterNeeds := byID()
-	if !afterNeeds[askMentionID].Read {
-		t.Fatalf("expected asking mention marked read")
+	if _, stillPresent := afterNeeds[askMentionID]; stillPresent {
+		t.Fatalf("expected asking mention removed from inbox after clear, still got %+v", afterNeeds[askMentionID])
 	}
-	if afterNeeds[mergedID].Read {
-		t.Fatalf("expected merged PR still unread")
+	if it, ok := afterNeeds[mergedID]; !ok || it.Read {
+		t.Fatalf("expected merged PR still present and unread, got ok=%v item=%+v", ok, it)
 	}
 
-	// Undo via UnreadAllInboxItems reopens the cleared items.
+	// Undo via UnreadAllInboxItems restores the cleared items.
 	if _, err := srv.UnreadAllInboxItems(authctx, api.UnreadAllInboxItemsRequestObject{
 		Body: &api.UnreadAllInboxItemsJSONRequestBody{Ids: cleared.ClearedIds},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	afterUndo := byID()
-	if afterUndo[askMentionID].Read {
-		t.Fatalf("expected asking mention reopened after unread-all")
+	if it, ok := afterUndo[askMentionID]; !ok || it.Read {
+		t.Fatalf("expected asking mention restored after unread-all, got ok=%v item=%+v", ok, it)
 	}
 
 	// Explicit IDs clears only those IDs.
@@ -597,8 +604,11 @@ func TestReadAllAndUnreadAllInboxItems(t *testing.T) {
 		t.Fatalf("unexpected explicit clear result: %+v", cleared2)
 	}
 	afterExplicit := byID()
-	if !afterExplicit[mergedID].Read || afterExplicit[askMentionID].Read {
-		t.Fatalf("explicit clear mismatch: merged.Read=%v ask.Read=%v", afterExplicit[mergedID].Read, afterExplicit[askMentionID].Read)
+	if _, stillPresent := afterExplicit[mergedID]; stillPresent {
+		t.Fatalf("expected merged PR removed after explicit clear, still got %+v", afterExplicit[mergedID])
+	}
+	if it, ok := afterExplicit[askMentionID]; !ok || it.Read {
+		t.Fatalf("expected asking mention untouched after explicit clear, got ok=%v item=%+v", ok, it)
 	}
 
 	// Validation: invalid scope and empty unread-all are rejected.

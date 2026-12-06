@@ -160,15 +160,22 @@ func TestPRFeedbackInboxAPIAndResumeActions(t *testing.T) {
 	// Chat is now running; second request conflicts.
 	e.want("POST", "/push-requests/"+prReq.ID.String()+"/address-pr-feedback", map[string]any{"mode": "ci"}, http.StatusConflict)
 
-	// Review item was marked read; CI item stays unread.
+	// Review item was cleared from inbox; CI item stays open.
 	myInbox2, _ := srv.ListInbox(meCtx, api.ListInboxRequestObject{})
+	foundPushCIAfter := false
 	for _, it := range myInbox2.(api.ListInbox200JSONResponse).Items {
-		if it.Id == revPushID && !it.Read {
-			t.Fatalf("expected %s marked read", revPushID)
+		if it.Id == revPushID {
+			t.Fatalf("expected %s removed from inbox once addressed", revPushID)
 		}
-		if it.Id == ciPushID && it.Read {
-			t.Fatalf("expected %s still unread", ciPushID)
+		if it.Id == ciPushID {
+			foundPushCIAfter = true
+			if it.Read {
+				t.Fatalf("expected %s still unread", ciPushID)
+			}
 		}
+	}
+	if !foundPushCIAfter {
+		t.Fatalf("expected %s still present in inbox", ciPushID)
 	}
 
 	// ---- Part B: Ticket PR feedback & resume ----
