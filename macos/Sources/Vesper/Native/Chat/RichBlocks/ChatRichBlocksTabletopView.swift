@@ -108,16 +108,18 @@ struct ChatStatblockCardView: View {
                 context.copyToClipboard(spec.markdownFallback)
                 context.showToast(ToastItemModel(id: "statblock.copy", title: "Copied \(spec.name)", tone: .success))
             }
-            if saving {
-                ProgressView().controlSize(.mini)
-            } else {
-                TabHeaderButton(
-                    symbol: saved ? "checkmark.circle" : "books.vertical",
-                    help: saved ? "Saved to Knowledge" : "Save to Knowledge at \(spec.knowledgePath)"
-                ) {
-                    save()
+            if env.allowSaveToKnowledge {
+                if saving {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    TabHeaderButton(
+                        symbol: saved ? "checkmark.circle" : "books.vertical",
+                        help: saved ? "Saved to Knowledge" : "Save to Knowledge at \(spec.knowledgePath)"
+                    ) {
+                        save()
+                    }
+                    .disabled(saved)
                 }
-                .disabled(saved)
             }
         }
     }

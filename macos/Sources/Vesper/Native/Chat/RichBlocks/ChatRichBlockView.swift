@@ -19,9 +19,26 @@ struct ChatRichBlockEnv {
     /// Sends a message to the chat as the person, as `choices` does. Returns the error to show,
     /// nil once the message is posted, so a card only marks itself answered when it was.
     let onSendReply: @MainActor (String) async -> String?
+    /// Whether cards with a "Save to Knowledge" action (statblock, decision) should show it.
+    /// False when the card is already being rendered inside a Knowledge page or Doc.
+    var allowSaveToKnowledge: Bool = true
 
     /// The key interactive state is stored under for this block.
     var stateKey: String { "\(messageId)#\(index)" }
+
+    /// Environment for a rich block rendered inside a Knowledge page or Doc (non-chat host).
+    static func knowledge(ownerId: String, index: Int, source: String) -> ChatRichBlockEnv {
+        ChatRichBlockEnv(
+            chatId: "",
+            messageId: "knowledge:\(ownerId)",
+            index: index,
+            source: source,
+            isRunning: false,
+            nextMessageBody: nil,
+            onSendReply: { _ in nil },
+            allowSaveToKnowledge: false
+        )
+    }
 }
 
 // MARK: - Interactive state

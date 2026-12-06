@@ -257,7 +257,7 @@ struct ChatDecisionCardView: View {
                 }
                 facts
                 if let kill = spec.killCriteria { killCriteria(kill) }
-                actions
+                if env.allowSaveToKnowledge { actions }
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
