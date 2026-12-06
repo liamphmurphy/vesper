@@ -68,7 +68,17 @@
     "pdf",
     "subagent",
     "choices",
-    "script"
+    "script",
+    "mail",
+    "sheets",
+    "calendar",
+    "meeting",
+    "copilot",
+    "recall",
+    "war-room",
+    "eval",
+    "reader",
+    "skills"
   ],
   "uniqueScenes": [
     "thinking",
@@ -127,7 +137,17 @@
     "http",
     "pdf",
     "subagent",
-    "script"
+    "script",
+    "mail",
+    "sheets",
+    "calendar",
+    "meeting",
+    "copilot",
+    "recall",
+    "war-room",
+    "eval",
+    "reader",
+    "skills"
   ],
   "splitAliases": {
     "writing-reply": "writing-code",
@@ -406,6 +426,50 @@
         100
       ]
     },
+    "scene-cal-ev": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        30,
+        35,
+        38,
+        88,
+        100
+      ]
+    },
+    "scene-cal-pin": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        44,
+        54,
+        58,
+        62,
+        88,
+        100
+      ]
+    },
+    "scene-cal-slot": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        4,
+        10,
+        18,
+        26,
+        32,
+        100
+      ]
+    },
     "scene-card": {
       "duration": 3.6,
       "easing": "ease-in-out",
@@ -607,6 +671,74 @@
         78,
         84,
         92,
+        100
+      ]
+    },
+    "scene-cp-cur": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        12,
+        30,
+        38,
+        50,
+        88,
+        100
+      ]
+    },
+    "scene-cp-hit": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        52,
+        56,
+        88,
+        100
+      ]
+    },
+    "scene-cp-mk": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        2,
+        10,
+        88,
+        100
+      ]
+    },
+    "scene-cp-ok": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        62,
+        67,
+        70,
+        88,
+        100
+      ]
+    },
+    "scene-cp-rip": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        52,
+        54,
+        66,
         100
       ]
     },
@@ -887,6 +1019,74 @@
         30,
         31,
         46,
+        88,
+        100
+      ]
+    },
+    "scene-ev-a": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        4,
+        24,
+        50,
+        88,
+        100
+      ]
+    },
+    "scene-ev-b": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        4,
+        24,
+        58,
+        88,
+        100
+      ]
+    },
+    "scene-ev-d0": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        20,
+        26,
+        88,
+        100
+      ]
+    },
+    "scene-ev-d1": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        40,
+        46,
+        88,
+        100
+      ]
+    },
+    "scene-ev-w": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        62,
+        67,
+        70,
         88,
         100
       ]
@@ -1453,6 +1653,111 @@
         100
       ]
     },
+    "scene-ml-l0": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        20,
+        30,
+        88,
+        100
+      ]
+    },
+    "scene-ml-l1": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        28,
+        38,
+        88,
+        100
+      ]
+    },
+    "scene-ml-l2": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        36,
+        46,
+        88,
+        100
+      ]
+    },
+    "scene-ml-letter": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        4,
+        22,
+        88,
+        100
+      ]
+    },
+    "scene-ml-ok": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        72,
+        77,
+        80,
+        88,
+        100
+      ]
+    },
+    "scene-ml-r0": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        46,
+        56,
+        88,
+        100
+      ]
+    },
+    "scene-ml-r1": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        54,
+        64,
+        88,
+        100
+      ]
+    },
+    "scene-ml-r2": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        62,
+        72,
+        88,
+        100
+      ]
+    },
     "scene-ms-link0": {
       "duration": 4.8,
       "easing": "ease-in-out",
@@ -1506,6 +1811,107 @@
         58,
         62,
         88,
+        100
+      ]
+    },
+    "scene-mt-ai": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        68,
+        78,
+        88,
+        100
+      ]
+    },
+    "scene-mt-ok": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        78,
+        83,
+        86,
+        88,
+        100
+      ]
+    },
+    "scene-mt-s0": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        2,
+        6,
+        40,
+        44,
+        100
+      ]
+    },
+    "scene-mt-s1": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        42,
+        46,
+        80,
+        84,
+        100
+      ]
+    },
+    "scene-mt-t0": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        6,
+        36,
+        88,
+        100
+      ]
+    },
+    "scene-mt-t1": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        46,
+        76,
+        88,
+        100
+      ]
+    },
+    "scene-mt-wa": {
+      "duration": 0.9,
+      "easing": "ease-in-out",
+      "direction": "alternate",
+      "fillMode": "none",
+      "stops": [
+        0,
+        100
+      ]
+    },
+    "scene-mt-wb": {
+      "duration": 0.9,
+      "easing": "ease-in-out",
+      "direction": "alternate-reverse",
+      "fillMode": "none",
+      "stops": [
+        0,
         100
       ]
     },
@@ -2008,6 +2414,163 @@
         100
       ]
     },
+    "scene-rc-h0": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        24,
+        34,
+        88,
+        100
+      ]
+    },
+    "scene-rc-h1": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        34,
+        44,
+        88,
+        100
+      ]
+    },
+    "scene-rc-h2": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        44,
+        54,
+        88,
+        100
+      ]
+    },
+    "scene-rc-l0": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        4,
+        20,
+        88,
+        100
+      ]
+    },
+    "scene-rc-l1": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        12,
+        28,
+        88,
+        100
+      ]
+    },
+    "scene-rc-l2": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        20,
+        36,
+        88,
+        100
+      ]
+    },
+    "scene-rc-l3": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        28,
+        44,
+        88,
+        100
+      ]
+    },
+    "scene-rc-ok": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        60,
+        65,
+        68,
+        88,
+        100
+      ]
+    },
+    "scene-rd-c": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        52,
+        60,
+        88,
+        100
+      ]
+    },
+    "scene-rd-h0": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        6,
+        24,
+        88,
+        100
+      ]
+    },
+    "scene-rd-h1": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        32,
+        50,
+        88,
+        100
+      ]
+    },
+    "scene-rd-n": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        58,
+        68,
+        88,
+        100
+      ]
+    },
     "scene-rl-0": {
       "duration": 4.8,
       "easing": "ease-out",
@@ -2427,6 +2990,154 @@
         35,
         55,
         75,
+        100
+      ]
+    },
+    "scene-sh-fx": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        50,
+        60,
+        88,
+        100
+      ]
+    },
+    "scene-sh-r0": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        4,
+        12,
+        88,
+        100
+      ]
+    },
+    "scene-sh-r1": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        12,
+        20,
+        88,
+        100
+      ]
+    },
+    "scene-sh-r2": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        20,
+        28,
+        88,
+        100
+      ]
+    },
+    "scene-sh-sel": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        24,
+        28,
+        36,
+        44,
+        52,
+        88,
+        100
+      ]
+    },
+    "scene-sh-sum": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        58,
+        63,
+        66,
+        88,
+        100
+      ]
+    },
+    "scene-sk-l": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        4,
+        20,
+        88,
+        100
+      ]
+    },
+    "scene-sk-r0": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        24,
+        32,
+        88,
+        100
+      ]
+    },
+    "scene-sk-r1": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        34,
+        42,
+        88,
+        100
+      ]
+    },
+    "scene-sk-r2": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        44,
+        52,
+        88,
+        100
+      ]
+    },
+    "scene-sk-sp": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        56,
+        62,
+        66,
+        88,
         100
       ]
     },
@@ -2862,6 +3573,87 @@
       "direction": "normal",
       "fillMode": "none",
       "stops": [
+        100
+      ]
+    },
+    "scene-wr-p0": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        4,
+        12,
+        88,
+        100
+      ]
+    },
+    "scene-wr-p1": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        11,
+        19,
+        88,
+        100
+      ]
+    },
+    "scene-wr-p2": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        18,
+        26,
+        88,
+        100
+      ]
+    },
+    "scene-wr-s": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        52,
+        64,
+        88,
+        100
+      ]
+    },
+    "scene-wr-v": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        64,
+        69,
+        72,
+        88,
+        100
+      ]
+    },
+    "scene-wr-x": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        26,
+        30,
+        42,
+        48,
+        88,
         100
       ]
     }

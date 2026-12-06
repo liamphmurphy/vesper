@@ -1,19 +1,14 @@
 # Activity scene fixtures
 
-Shared parity fixtures for the Mac app's native activity scenes (`macos/Sources/VesperCore/Native/ActivityScene*.swift`),
-extracted from the web's source of truth:
+Shared parity fixtures for the Mac app's native activity scenes (`macos/Sources/VesperCore/Native/ActivityScene*.swift`).
+The first 59 kinds and their animations were extracted from the web app's `chat-ui.ts`, `activity-scene.tsx` and
+`globals.css` before it was removed; the web script that generated them went with it.
 
-- `web/lib/chat-ui.ts` (`ChatStatusKind`, 59 total kinds)
-- `web/app/(app)/chat/_components/activity-scene.tsx` (`SCENES`, `SCENE_OF`, `HOLD_MS`, `FADE_MS`, `WIND_DOWN_MS`)
-- `web/app/globals.css` (all `.scene-*` animation rules and `@keyframes scene-*`)
+A scene added since (`script`, and the feature scenes in `ActivitySceneCatalog+Features.swift`) is added here by
+hand: append its kind to `kinds` and `uniqueScenes`, and an entry under `animations` for each keyframe animation it
+uses, with the duration, easing, direction, fill mode and keyframe stops (in percent) of its Swift definition.
 
-Regenerate `fixtures.json` with:
-
-```bash
-node web/scripts/activity-scene-fixtures.mjs
-```
-
-`ActivitySceneTests` (`make -C macos test`) verifies 100% coverage of every `ChatStatusKind`,
+`ActivitySceneTests` (`make -C macos test`) verifies 100% coverage of every kind,
 split alias mapping, transition timings, and animation durations/easings/directions/fill modes/keyframe stops.
 
 ## Chat tools

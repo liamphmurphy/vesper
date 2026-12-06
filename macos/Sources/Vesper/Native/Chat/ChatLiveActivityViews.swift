@@ -190,6 +190,16 @@ private struct ChatTargetTickerView: View {
         case .script: "curlybraces"
         case .commit, .push, .pullRequest, .repoHistory, .github: "arrow.triangle.branch"
         case .image, .imageView: "photo"
+        case .mail: "envelope"
+        case .sheets: "tablecells"
+        case .calendar: "calendar"
+        case .meeting: "waveform"
+        case .copilot: "cursorarrow.click"
+        case .recall: "point.3.connected.trianglepath.dotted"
+        case .warRoom: "person.3"
+        case .eval: "chart.bar.xaxis"
+        case .reader: "highlighter"
+        case .skills: "wand.and.stars"
         default: "sparkle"
         }
     }

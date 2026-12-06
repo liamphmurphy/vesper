@@ -59,6 +59,16 @@ extension ActivitySceneKind {
         case .subagent: "person.2.wave.2"
         case .choices: "list.bullet.circle"
         case .script: "curlybraces"
+        case .mail: "envelope"
+        case .sheets: "tablecells"
+        case .calendar: "calendar"
+        case .meeting: "waveform"
+        case .copilot: "cursorarrow.click"
+        case .recall: "point.3.connected.trianglepath.dotted"
+        case .warRoom: "person.3"
+        case .eval: "chart.bar.xaxis"
+        case .reader: "highlighter"
+        case .skills: "wand.and.stars"
         }
     }
 

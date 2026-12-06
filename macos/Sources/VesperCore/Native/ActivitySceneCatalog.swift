@@ -1,13 +1,14 @@
 import Foundation
 
-/// Registry of all 60 native activity scenes (`57` unique definitions + `3` split aliases),
-/// ported 1:1 from `web/app/(app)/chat/_components/activity-scene.tsx` and `web/app/globals.css`.
+/// Registry of all 70 native activity scenes (`67` unique definitions + `3` split aliases). The core,
+/// creation and tools scenes were ported 1:1 from the web's `activity-scene.tsx` and `globals.css`.
 public enum ActivitySceneCatalog {
     public static let definitions: [ActivitySceneKind: ActivitySceneDefinition] = {
         var map: [ActivitySceneKind: ActivitySceneDefinition] = [:]
         for (k, v) in coreDefinitions { map[k] = v }
         for (k, v) in creationDefinitions { map[k] = v }
         for (k, v) in toolsDefinitions { map[k] = v }
+        for (k, v) in featureDefinitions { map[k] = v }
         return map
     }()
 

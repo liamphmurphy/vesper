@@ -1,7 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// All 60 `ChatStatusKind` values from `web/lib/chat-ui.ts`.
+/// Every activity scene a chat turn can show: the 59 `ChatStatusKind` values ported from the web's
+/// `chat-ui.ts`, `script`, and the ten feature scenes in `ActivitySceneCatalog+Features.swift`.
 public enum ActivitySceneKind: String, CaseIterable, Sendable, Hashable, Codable {
     case thinking
     case nextStep = "next-step"
@@ -64,6 +65,17 @@ public enum ActivitySceneKind: String, CaseIterable, Sendable, Hashable, Codable
     case choices
     /// A Code Mode `run_script` call fanning out to tools in parallel.
     case script
+    /// Person-facing features that arrived after the web port (`ActivitySceneCatalog+Features.swift`).
+    case mail
+    case sheets
+    case calendar
+    case meeting
+    case copilot
+    case recall
+    case warRoom = "war-room"
+    case eval
+    case reader
+    case skills
 
     /// Aliases split off a broader kind (`SCENE_OF` in `activity-scene.tsx`).
     public static let splitAliases: [ActivitySceneKind: ActivitySceneKind] = [
@@ -72,7 +84,7 @@ public enum ActivitySceneKind: String, CaseIterable, Sendable, Hashable, Codable
         .designView: .design,
     ]
 
-    /// Unique base scenes (all 57 keys in `SCENES`).
+    /// Unique base scenes: every kind but the split aliases.
     public static let uniqueSceneKinds: [ActivitySceneKind] = allCases.filter { splitAliases[$0] == nil }
 
     /// Resolves split aliases (`writing-reply`, `image-view`, `design-view`) to their backing scene.
