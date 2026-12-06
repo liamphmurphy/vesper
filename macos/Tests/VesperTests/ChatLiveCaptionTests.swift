@@ -106,6 +106,7 @@ struct ChatLiveCaptionTests {
         let model: ChatTranscriptProbeModel
         let context: NativeScreenContext
         var suppressInlineMaps: Bool = false
+        var theme = ThemeTokens(mode: .dark)
 
         var body: some View {
             ChatTranscriptView(
@@ -116,7 +117,7 @@ struct ChatLiveCaptionTests {
                 onSendReply: { _ in nil }
             )
                 .environment(context)
-                .environment(\.vesperTheme, ThemeTokens(mode: .dark))
+                .environment(\.vesperTheme, theme)
         }
     }
 
@@ -495,6 +496,64 @@ struct ChatLiveCaptionTests {
         #expect(textViews(containing: "About 8 minutes by car.", in: view).count == 1)
         #expect(textViews(containing: "Coffee Run", in: view).isEmpty)
         #expect((frames["canvas"]?.height ?? 0) < 150, "Inline map card must not render in the Maps docked chat")
+    }
+
+    @Test("a turn's stored opening line shows once, as a quiet note above its reply")
+    func storedOpeningLineShowsAsItsRepliesWorkNote() async throws {
+        let store = QueryStore()
+        let session = API.ChatSession(
+            agent: API.AgentRef(colorIndex: 0, handle: "judy", id: "agent-1", name: "Judy"),
+            archived: false,
+            createdAt: "2026-12-06T10:00:00Z",
+            currentRunId: nil,
+            harness: .claudeCode,
+            id: "c1",
+            messageCount: 3,
+            model: "claude-opus-4-6",
+            revision: 3,
+            state: .idle,
+            title: "Flaky test",
+            unread: 0,
+            updatedAt: "2026-12-06T10:01:00Z"
+        )
+        let opening = "On it, let me reproduce the flake before touching anything."
+        let answer = "The flake is a shared temp dir, so each test now gets its own."
+        let messages = [
+            API.ChatMessage(bodyMd: "Why is the export test flaky?", createdAt: "2026-12-06T10:00:00Z", id: "m1", role: .user, seq: 1),
+            API.ChatMessage(bodyMd: opening, createdAt: "2026-12-06T10:01:00Z", id: "m2", role: .assistant, runId: "r1", seq: 2, turnSeq: 1),
+            API.ChatMessage(bodyMd: answer, createdAt: "2026-12-06T10:01:00Z", id: "m3", role: .assistant, runId: "r1", seq: 3, turnSeq: 1),
+        ]
+        store.setData(session, for: API.getChat(id: "c1"))
+        store.setData(API.ListChatMessagesResponse(hasMore: false, messages: messages), for: API.listChatMessages(id: "c1", limit: 200))
+        let context = NativeScreenContext(
+            match: NativeRouteMatch(screen: .chatDetail, path: "/chat/c1", params: ["id": "c1"], query: [:]),
+            store: store,
+            chatStreams: ChatStreamStore(throttleInterval: .zero)
+        ) { _, _ in }
+        let theme = ThemeTokens(mode: .dark, colors: ["text": "#EEEDF3", "text-secondary": "#A4A1B3"])
+        let (view, window) = await host(
+            TranscriptHost(model: ChatTranscriptProbeModel(session: session), context: context, theme: theme),
+            width: 620,
+            height: 640
+        )
+        defer { window.close() }
+
+        await eventually(view) { !textViews(containing: answer, in: view).isEmpty }
+        await settle(view)
+        let notes = textViews(containing: opening, in: view)
+        #expect(notes.count == 1, "The opening line shows exactly once")
+        let note = try #require(notes.first)
+        let reply = try #require(textViews(containing: answer, in: view).first)
+        let noteInk = try #require(ink(of: note))
+        let replyInk = try #require(ink(of: reply))
+        #expect(noteInk != replyInk, "The opening line reads as a note, not a second reply")
+
+        let noteFrame = note.convert(note.bounds, to: nil)
+        let replyFrame = reply.convert(reply.bounds, to: nil)
+        #expect(abs(noteFrame.minX - replyFrame.minX) < 0.5, "Note and reply share one text column")
+        // AppKit window coordinates grow upward: the note sits just above the answer, inside its row.
+        #expect(noteFrame.minY > replyFrame.maxY - 0.5)
+        #expect(noteFrame.minY - replyFrame.maxY < 24, "No second reply header between note and answer")
     }
 
     @Test("ChatTranscriptView omits inline map cards when suppressInlineMaps is enabled")
