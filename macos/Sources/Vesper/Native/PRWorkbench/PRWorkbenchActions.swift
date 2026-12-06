@@ -6,14 +6,21 @@ extension PRWorkbenchScreen {
 
     // MARK: - Actions & Mutations
 
-    func jumpTo(path: String, line: Int) {
+    func jumpTo(path: String, line: Int, side: String = "RIGHT") {
+        if selectedFilePath != path { changeIndex = nil }
         selectedFilePath = path
-        focusedLocation = JumpLocation(path: path, line: line)
+        focusedLocation = JumpLocation(path: path, line: line, side: side)
+    }
+
+    /// Opens a file in the focus reader at its top.
+    func selectFile(_ path: String) {
+        selectedFilePath = path
+        changeIndex = nil
+        focusedLocation = JumpLocation(path: path, line: 0)
     }
 
     func goToStop(_ stop: PRGuideStop) {
         currentStopId = stop.id
-        foldOverrides[stop.path] = false
         jumpTo(path: stop.path, line: stop.line)
     }
 
@@ -25,6 +32,8 @@ extension PRWorkbenchScreen {
     /// Marks a file viewed (or clears the mark) at the diff on screen. The
     /// cached guide is updated first so the screen answers at once; fetching
     /// the pull request again would cost a round of GitHub calls per tick.
+    /// Marking the open file viewed moves the reader on to the next file that
+    /// still needs reading.
     func setViewed(target: PRTarget, guideFile: PRGuideFile, viewed: Bool) async {
         let request = detailRequest(for: target)
         guard let client = context.store.client,
@@ -39,9 +48,12 @@ extension PRWorkbenchScreen {
         var optimistic = before
         optimistic.guide = PRGuideLogic.settingViewed(viewed, path: guideFile.path, in: guide)
         context.store.setData(optimistic, for: request)
-        // The guide's default now decides the fold: a viewed file folds away.
-        foldOverrides[guideFile.path] = nil
-        let wasCurrent = guide.stops.first { $0.id == currentStopId }?.path == guideFile.path
+        if viewed, readerPath(before.pr.files, guide: guide) == guideFile.path {
+            let order = PRGuideLogic.readingOrder(before.pr.files, guide: optimistic.guide).map(\.filename)
+            if let next = PRDiffReadingLogic.nextUnreadPath(order, after: guideFile.path, guide: optimistic.guide) {
+                selectFile(next)
+            }
+        }
 
         do {
             _ = try await client.send(PRWorkbenchAPI.setFileViewed(
@@ -52,10 +64,6 @@ extension PRWorkbenchScreen {
                 patchHash: guideFile.patchHash,
                 viewed: viewed
             ))
-            if viewed, wasCurrent, let next = optimistic.guide,
-               let stop = PRGuideLogic.stop(from: currentStopId, step: 1, in: next), stop.path != guideFile.path {
-                goToStop(stop)
-            }
         } catch {
             // Only undo this file's mark: other marks may have landed meanwhile.
             if var current = context.store.entry(request).data, let currentGuide = current.guide {
@@ -109,8 +117,6 @@ extension PRWorkbenchScreen {
                 ),
                 invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
             )
-            showInspector = true
-            inspectorTab = .preReview
             context.showToast(ToastItemModel(
                 id: "pr.prereview",
                 title: "Pre-review complete",

@@ -300,235 +300,10 @@ extension PRWorkbenchScreen {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Right 340pt Collapsible Inspector
+    // MARK: - Review, Checks and Pre-Review panels
+    // The header's Submit review, Checks and Pre-review buttons open these in popovers.
 
-    func rightInspector(
-        target: PRTarget,
-        pr: PRDetail,
-        active: PRActiveReviewState,
-        linked: PRLinkedPushRequest?,
-        guide: PRReviewGuide?,
-        p: NativePalette
-    ) -> some View {
-        VStack(spacing: 0) {
-            Picker("Inspector tab", selection: $inspectorTab) {
-                ForEach(InspectorTab.allCases) { tab in
-                    Text(tab.label).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .padding(10)
-
-            Divider().overlay(p.border)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    switch inspectorTab {
-                    case .guide:
-                        guideInspectorTab(target: target, guide: guide, p: p)
-                    case .review:
-                        reviewInspectorTab(target: target, pr: pr, active: active, p: p)
-                    case .checks:
-                        checksInspectorTab(target: target, pr: pr, linked: linked, p: p)
-                    case .preReview:
-                        preReviewInspectorTab(target: target, active: active, p: p)
-                    }
-                }
-                .padding(12)
-            }
-        }
-        .background(p.surface)
-    }
-
-    // MARK: Inspector Tab 0 — Guide
-
-    @ViewBuilder
-    private func guideInspectorTab(target: PRTarget, guide: PRReviewGuide?, p: NativePalette) -> some View {
-        if let guide {
-            let currentStop = guide.stops.first { $0.id == currentStopId }
-            let currentFile = currentStop.flatMap { PRGuideLogic.file($0.path, in: guide) }
-            let mechanical = guide.files.filter { $0.category == PRGuideLogic.categoryMechanical }
-
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
-                    ProgressView(value: PRGuideLogic.progressFraction(guide))
-                        .tint(theme.swiftUIColor("pill-done-fg", fallback: .green))
-                    Text(PRGuideLogic.progressLine(guide.summary))
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.secondaryText)
-                }
-
-                guideChecksLine(guide.summary, p: p)
-
-                HStack(spacing: 6) {
-                    Button {
-                        stepStop(-1, guide: guide)
-                    } label: {
-                        Image(systemName: "chevron.up")
-                    }
-                    .buttonStyle(.vesper(.outline))
-                    .controlSize(.small)
-                    .keyboardShortcut(.upArrow, modifiers: [.command, .option])
-                    .help("Previous stop (\u{2325}\u{2318}\u{2191})")
-                    .accessibilityLabel("Previous stop")
-
-                    Button(currentStop == nil ? "Start with the riskiest" : "Next stop") {
-                        stepStop(1, guide: guide)
-                    }
-                    .buttonStyle(.vesper(.primary))
-                    .controlSize(.small)
-                    .keyboardShortcut(.downArrow, modifiers: [.command, .option])
-                    .help("Next stop (\u{2325}\u{2318}\u{2193})")
-
-                    Spacer(minLength: 4)
-
-                    if let position = PRGuideLogic.position(of: currentStopId, in: guide) {
-                        Text("Stop \(position) of \(guide.stops.count)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(p.tertiaryText)
-                    }
-                }
-                .disabled(guide.stops.isEmpty)
-
-                if let currentFile, currentFile.view != PRGuideLogic.viewViewed {
-                    Button("Mark this file viewed and go on") {
-                        Task { await setViewed(target: target, guideFile: currentFile, viewed: true) }
-                    }
-                    .buttonStyle(.vesper(.outline))
-                    .controlSize(.small)
-                    .keyboardShortcut("v", modifiers: [.command, .option])
-                    .help("Mark the file viewed (\u{2325}\u{2318}V)")
-                    .disabled(markingViewed.contains(currentFile.path))
-                }
-
-                Divider().overlay(p.border)
-
-                if guide.stops.isEmpty {
-                    Text("Nothing in this pull request needs a close read.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.secondaryText)
-                } else {
-                    Text("Reading order, riskiest first")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(p.text)
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(guide.stops) { stop in
-                            guideStopRow(stop, file: PRGuideLogic.file(stop.path, in: guide), isCurrent: stop.id == currentStopId, p: p)
-                        }
-                    }
-                }
-
-                if !mechanical.isEmpty {
-                    Divider().overlay(p.border)
-                    DisclosureGroup("Needs no reading (\(mechanical.count))") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(mechanical) { file in
-                                HStack(spacing: 6) {
-                                    Text(ChatCodeReviewLogic.baseName(file.path))
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(p.secondaryText)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Spacer(minLength: 4)
-                                    Text(file.mechanicalReason)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(p.tertiaryText)
-                                }
-                            }
-                        }
-                        .padding(.top, 6)
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(p.secondaryText)
-                }
-            }
-        } else {
-            Text("This server doesn't provide a review guide yet. Update Vesper's server to get the riskiest-first reading order.")
-                .font(.system(size: 12))
-                .foregroundStyle(p.secondaryText)
-        }
-    }
-
-    @ViewBuilder
-    private func guideChecksLine(_ summary: PRGuideSummary, p: NativePalette) -> some View {
-        if !summary.failingChecks.isEmpty {
-            Button {
-                inspectorTab = .checks
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "xmark.octagon.fill")
-                    Text("Failing: \(summary.failingChecks.joined(separator: ", "))")
-                        .multilineTextAlignment(.leading)
-                }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-            }
-            .buttonStyle(.plain)
-            .help("Open the checks")
-        } else if summary.pendingChecks > 0 {
-            Label("\(summary.pendingChecks) \(summary.pendingChecks == 1 ? "check" : "checks") still running", systemImage: "clock")
-                .font(.system(size: 11))
-                .foregroundStyle(p.secondaryText)
-        } else if summary.passingChecks > 0 {
-            Label("\(summary.passingChecks) \(summary.passingChecks == 1 ? "check" : "checks") passing", systemImage: "checkmark.circle")
-                .font(.system(size: 11))
-                .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
-        }
-    }
-
-    private func guideStopRow(_ stop: PRGuideStop, file: PRGuideFile?, isCurrent: Bool, p: NativePalette) -> some View {
-        let viewed = file?.view == PRGuideLogic.viewViewed
-        return Button {
-            goToStop(stop)
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    TonePill(label: PRGuideLogic.levelLabel(stop.level), tone: PRGuideLogic.levelTone(stop.level))
-                    Text("\(ChatCodeReviewLogic.baseName(stop.path)):\(stop.line)")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    if viewed {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
-                    } else if file?.view == PRGuideLogic.viewChanged {
-                        TonePill(label: "Changed", tone: "human")
-                    }
-                }
-                if !stop.reasons.isEmpty {
-                    Text(stop.reasons.joined(separator: " \u{00B7} "))
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.secondaryText)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                ForEach(Array(stop.evidence.enumerated()), id: \.offset) { _, evidence in
-                    Label(evidence.label, systemImage: PRGuideLogic.evidenceSymbol(evidence.kind))
-                        .font(.system(size: 11))
-                        .foregroundStyle(theme.swiftUIColor("pill-\(PRGuideLogic.evidenceTone(evidence.kind))-fg", fallback: .secondary))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isCurrent ? theme.swiftUIColor("selected", fallback: p.surface) : p.background, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(isCurrent ? p.accent : p.border))
-            .opacity(viewed && !isCurrent ? 0.6 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: 8))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(PRGuideLogic.levelLabel(stop.level)): \(stop.path) line \(stop.line). \(stop.reasons.joined(separator: ", "))")
-    }
-
-    // MARK: Inspector Tab 1 — Review
-
-    private func reviewInspectorTab(
+    func reviewPanel(
         target: PRTarget,
         pr: PRDetail,
         active: PRActiveReviewState,
@@ -640,9 +415,9 @@ extension PRWorkbenchScreen {
         }
     }
 
-    // MARK: Inspector Tab 2 — Checks & Logs + Fix Loop
+    // MARK: Checks & logs, fix loop
 
-    private func checksInspectorTab(
+    func checksPanel(
         target: PRTarget,
         pr: PRDetail,
         linked: PRLinkedPushRequest?,
@@ -827,9 +602,9 @@ extension PRWorkbenchScreen {
         }
     }
 
-    // MARK: Inspector Tab 3 — 4-Angle AI Pre-Review
+    // MARK: 4-angle AI pre-review
 
-    private func preReviewInspectorTab(
+    func preReviewPanel(
         target: PRTarget,
         active: PRActiveReviewState,
         p: NativePalette
