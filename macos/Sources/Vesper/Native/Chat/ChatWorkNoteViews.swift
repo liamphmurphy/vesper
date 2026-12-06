@@ -86,3 +86,49 @@ struct ChatWorkNoteTagPill: View {
         .fixedSize()
     }
 }
+
+/// A stored work note in the transcript: the turn's opening line, shown inside its reply's row
+/// between the speaker header and the answer, the way it looked while the turn ran.
+struct ChatWorkNoteView: View {
+    let note: API.ChatMessage
+    let gutter: CGFloat
+    var joinsAbove: CGFloat = 0
+    var findRow: Int?
+
+    var body: some View {
+        let tagged = ChatWorkNoteLogic.tagged(note.bodyMd)
+        HStack(alignment: .top, spacing: 6) {
+            if let tag = tagged.tag {
+                ChatWorkNoteTagPill(tag: tag)
+                    .padding(.top, 2)
+            }
+            MarkdownView(markdown: tagged.body, textStyle: .chat, textColor: "text-secondary", chat: true, findRow: findRow)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .chatWorkNoteRail(true, tag: tagged.tag, gutter: gutter, joinsAbove: joinsAbove)
+    }
+}
+
+/// A stored work note and its row in the transcript's message list (for find-in-chat).
+struct ChatWorkNoteItem: Equatable {
+    let message: API.ChatMessage
+    let findRow: Int
+
+    /// Each reply's stored work notes, and the ids of every note, which the transcript draws
+    /// inside their reply's row instead of as rows of their own.
+    static func index(_ messages: [API.ChatMessage]) -> (byReply: [String: [ChatWorkNoteItem]], noteIds: Set<String>) {
+        let notesByReply = ChatWorkNoteLogic.notesByReply(in: messages)
+        guard !notesByReply.isEmpty else { return ([:], []) }
+        var replyByNote: [String: String] = [:]
+        for (replyId, notes) in notesByReply {
+            for note in notes { replyByNote[note.id] = replyId }
+        }
+        var byReply: [String: [ChatWorkNoteItem]] = [:]
+        for (row, message) in messages.enumerated() {
+            if let replyId = replyByNote[message.id] {
+                byReply[replyId, default: []].append(ChatWorkNoteItem(message: message, findRow: row))
+            }
+        }
+        return (byReply, Set(replyByNote.keys))
+    }
+}
