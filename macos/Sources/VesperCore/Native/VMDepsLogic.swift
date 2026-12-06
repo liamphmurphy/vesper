@@ -200,17 +200,231 @@ public enum VMDepsDisplay {
         return "\(mins)m \(rem)s"
     }
 
-    /// Requests that should appear in the chat proposals section: all active
-    /// (pending/approved/installing) plus the most recent settled cards so the
-    /// person sees install receipts or zero-prompt toolbox hits cleanly.
-    public static func visibleChatRequests(_ requests: [API.VMDependencyRequest], recentSettledLimit: Int = 3) -> [API.VMDependencyRequest] {
-        let active = requests.filter {
+    /// Requests that should appear in the bottom chat proposals dock: only active
+    /// (pending/approved/installing) requests that need attention or are in progress.
+    /// Settled requests render inline on the turn that triggered them via `placeSettledRequests`.
+    public static func visibleChatRequests(_ requests: [API.VMDependencyRequest]) -> [API.VMDependencyRequest] {
+        requests.filter {
             $0.state == .pending || $0.state == .approved || $0.state == .installing
         }
-        let settled = requests.filter {
-            $0.state == .installed || $0.state == .denied || $0.state == .failed
+    }
+
+    /// UserDefaults key storing dismissed inline VM dependency receipt request IDs.
+    public static let dismissedReceiptsDefaultsKey = "VesperDismissedVMDepReceipts"
+
+    /// Parses a stored JSON array of dismissed VM dependency request IDs (oldest first).
+    public static func parseDismissedReceiptIds(_ raw: String?) -> [String] {
+        guard let raw, !raw.isEmpty, let data = raw.data(using: .utf8),
+              let ids = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
         }
-        return active + Array(settled.prefix(recentSettledLimit))
+        return deduplicatedTail(ids, limit: 500)
+    }
+
+    /// Encodes dismissed VM dependency request IDs as a bounded JSON array (most recent kept).
+    public static func encodeDismissedReceiptIds(_ ids: [String], limit: Int = 500) -> String {
+        let bounded = deduplicatedTail(ids, limit: max(1, limit))
+        guard let data = try? JSONEncoder().encode(bounded),
+              let str = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return str
+    }
+
+    /// Appends a dismissed request ID, preserving recency order and bounding storage size.
+    public static func addingDismissedReceiptId(
+        _ id: String,
+        to existing: [String],
+        limit: Int = 500
+    ) -> [String] {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return deduplicatedTail(existing, limit: max(1, limit)) }
+        var next = existing.filter { $0 != trimmed }
+        next.append(trimmed)
+        return deduplicatedTail(next, limit: max(1, limit))
+    }
+
+    private static func deduplicatedTail(_ ids: [String], limit: Int) -> [String] {
+        var seen = Set<String>()
+        var unique: [String] = []
+        for raw in ids {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            unique.append(trimmed)
+        }
+        if unique.count > limit {
+            return Array(unique.suffix(limit))
+        }
+        return unique
+    }
+
+    /// Where settled microVM dependency receipt chips sit in the chat transcript.
+    public struct PlacedReceipts: Equatable, Sendable {
+        /// Shown inline inside the assistant turn that requested the package/capability.
+        public var byMessage: [String: [API.VMDependencyRequest]] = [:]
+        /// Shown right after this user message when a turn ended without an assistant reply.
+        public var afterMessage: [String: [API.VMDependencyRequest]] = [:]
+        /// Shown with the currently running turn's live activity before its reply lands.
+        public var live: [API.VMDependencyRequest] = []
+        /// Settled requests falling after the last loaded message while idle.
+        public var trailing: [API.VMDependencyRequest] = []
+
+        public init() {}
+    }
+
+    /// Anchors each non-dismissed settled VM dependency request (`installed`, `denied`, `failed`)
+    /// onto the turn that triggered it so receipts scroll away naturally instead of sticking to
+    /// the bottom of the chat.
+    public static func placeSettledRequests<M: ChatPushAnchorMessage>(
+        _ requests: [API.VMDependencyRequest],
+        messages: [M],
+        dismissedIds: Set<String>,
+        running: Bool,
+        currentRunId: String?,
+        hasMore: Bool
+    ) -> PlacedReceipts {
+        var placed = PlacedReceipts()
+
+        let settled = requests
+            .filter {
+                ($0.state == .installed || $0.state == .denied || $0.state == .failed)
+                    && !dismissedIds.contains($0.id)
+            }
+            .sorted { lhs, rhs in
+                let lDate = isoDate(lhs.createdAt)
+                let rDate = isoDate(rhs.createdAt)
+                if lDate != rDate {
+                    return (lDate ?? .distantPast) < (rDate ?? .distantPast)
+                }
+                return lhs.id < rhs.id
+            }
+        guard !settled.isEmpty else { return placed }
+
+        let messageDates = messages.map { isoDate($0.createdAt) }
+        let firstAt = messageDates.first ?? nil
+        let lastAt = messageDates.last ?? nil
+
+        for request in settled {
+            let requestAt = isoDate(request.createdAt) ?? request.completedAt.flatMap(isoDate)
+
+            // When earlier messages aren't loaded yet, receipts before the loaded window stay hidden with them.
+            if hasMore, let firstAt, let requestAt, requestAt < firstAt {
+                continue
+            }
+
+            let afterLast: Bool
+            if let lastAt, !messages.isEmpty {
+                afterLast = requestAt.map { $0 >= lastAt } ?? false
+            } else {
+                afterLast = true
+            }
+            if running, request.runId == nil || request.runId == currentRunId, afterLast {
+                placed.live.append(request)
+                continue
+            }
+
+            guard let requestAt,
+                  let idx = messageDates.firstIndex(where: { $0.map { $0 >= requestAt } ?? false })
+            else {
+                placed.trailing.append(request)
+                continue
+            }
+
+            let anchor = messages[idx]
+            if !anchor.isUser {
+                // Opening lines share a turn with the final reply; attach to the turn's last assistant message.
+                var end = idx
+                while anchor.isAssistant, let runId = anchor.runId, end + 1 < messages.count,
+                      messages[end + 1].isAssistant, messages[end + 1].runId == runId,
+                      messages[end + 1].turnSeq == anchor.turnSeq {
+                    end += 1
+                }
+                placed.byMessage[messages[end].id, default: []].append(request)
+                continue
+            }
+
+            if idx == 0 {
+                placed.afterMessage[messages[0].id, default: []].append(request)
+            } else if !messages[idx - 1].isUser {
+                placed.byMessage[messages[idx - 1].id, default: []].append(request)
+            } else {
+                placed.afterMessage[messages[idx - 1].id, default: []].append(request)
+            }
+        }
+        return placed
+    }
+
+    private static func isoDate(_ raw: String) -> Date? {
+        let d = parseISODate(raw)
+        return d == .distantPast ? nil : d
+    }
+
+    /// Maps a package's cache state string to a compact badge ("cached" or "fetch"), omitting unknown states.
+    public static func cacheStateLabel(_ raw: String?) -> String? {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "hit": return "cached"
+        case "miss": return "fetch"
+        default: return nil
+        }
+    }
+
+    /// Short leading verb for an inline settled receipt chip.
+    public static func receiptVerb(for request: API.VMDependencyRequest) -> String {
+        if request.kind == .capability {
+            switch request.state {
+            case .installed: return "Enabled"
+            case .denied: return "Declined"
+            case .failed: return "Failed"
+            default: return request.state.rawValue.capitalized
+            }
+        }
+        switch request.state {
+        case .installed: return "Installed"
+        case .denied: return "Declined"
+        case .failed: return "Failed"
+        default: return request.state.rawValue.capitalized
+        }
+    }
+
+    /// Compact subject text for an inline settled receipt chip (e.g. `hyperfine`, `rustc, cargo +2`, `Docker`).
+    public static func receiptSubject(for request: API.VMDependencyRequest) -> String {
+        if request.kind == .capability {
+            return capabilityShortBadge(request.capability)
+        }
+        let pkgs = request.packages
+        guard !pkgs.isEmpty else { return "package" }
+        if pkgs.count == 1 { return pkgs[0] }
+        if pkgs.count == 2 { return "\(pkgs[0]), \(pkgs[1])" }
+        return "\(pkgs[0]), \(pkgs[1]) +\(pkgs.count - 2)"
+    }
+
+    /// Aggregate cache summary ("cached" / "fetch") for a settled Nix package install receipt.
+    public static func receiptCacheSummary(for request: API.VMDependencyRequest) -> String? {
+        guard request.kind == .nixPackages, request.state == .installed else { return nil }
+        let hits = request.progress.cacheHits ?? 0
+        let misses = request.progress.cacheMisses ?? 0
+        if misses > 0 { return "fetch" }
+        if hits > 0 { return "cached" }
+        let states = (request.progress.packages ?? []).compactMap { cacheStateLabel($0.cacheState) }
+        if states.contains("fetch") { return "fetch" }
+        if states.contains("cached") { return "cached" }
+        return nil
+    }
+
+    /// Compact dot-separated metadata tail for an inline receipt chip (e.g. `fetch · This chat · 838ms`).
+    public static func receiptMetaSummary(for request: API.VMDependencyRequest) -> String {
+        var parts: [String] = []
+        if let cache = receiptCacheSummary(for: request) {
+            parts.append(cache)
+        }
+        let scope = scopeBadge(request.decisionScope)
+        if !scope.isEmpty, request.state != .denied {
+            parts.append(scope)
+        }
+        if let dur = formatDuration(ms: request.progress.durationMs) {
+            parts.append(dur)
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// Summary for the compact `microVM · N pkgs` chat header status pill.
