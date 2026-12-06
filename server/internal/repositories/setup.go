@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/liamphmurphy/vesper/server/internal/personas"
+	"github.com/liamphmurphy/vesper/server/internal/pushreq"
 )
 
 const BranchConfig = "vesper.branch"
@@ -41,6 +42,18 @@ func PrePushHook(known []string) string {
 	return strings.Join(quoted, " ")
 }
 
+// FetchCheckpoint is a shell condition that fetches a stored checkpoint (a
+// hidden ref, a branch saved before those, or a commit) from origin into
+// FETCH_HEAD. A branch saved before hidden refs may since have moved to the
+// matching hidden ref, which it tries next (see pushreq.CheckpointRefs).
+func FetchCheckpoint(name string) string {
+	tries := []string{"git fetch --quiet origin " + quote(name) + " 2>/dev/null"}
+	for _, ref := range pushreq.CheckpointRefs(name)[1:] {
+		tries = append(tries, "git fetch --quiet origin "+quote(ref)+" 2>/dev/null")
+	}
+	return strings.Join(tries, " || ")
+}
+
 // SetupScript is also returned by use_repository: a newly attached checkout
 // is prepared during the same agent turn, including the branch guard.
 // Inputs are validated identities or server-owned paths, still shell quoted.
@@ -75,14 +88,14 @@ func SetupScriptWithFork(url, dir string, branches []string, checkpoint, forkBra
 	if hasFork {
 		if checkpoint != nil && *checkpoint != "" {
 			cleanRef := strings.ReplaceAll(*checkpoint, "'", "")
-			b.WriteString("if git fetch --quiet origin " + quote(*checkpoint) + " 2>/dev/null; then git checkout --quiet -B " + quote(*forkBranch) + " FETCH_HEAD; echo '→ branched " + strings.ReplaceAll(*forkBranch, "'", "") + " from " + cleanRef + "'; elif git rev-parse -q --verify " + quote(*checkpoint+"^{commit}") + " >/dev/null 2>&1; then git checkout --quiet -B " + quote(*forkBranch) + " " + quote(*checkpoint) + "; echo '→ branched " + strings.ReplaceAll(*forkBranch, "'", "") + " from " + cleanRef + "'; else git checkout --quiet -B " + quote(*forkBranch) + "; echo '→ ref " + cleanRef + " unavailable: branched " + strings.ReplaceAll(*forkBranch, "'", "") + " from HEAD'; fi\n")
+			b.WriteString("if " + FetchCheckpoint(*checkpoint) + "; then git checkout --quiet -B " + quote(*forkBranch) + " FETCH_HEAD; echo '→ branched " + strings.ReplaceAll(*forkBranch, "'", "") + " from " + cleanRef + "'; elif git rev-parse -q --verify " + quote(*checkpoint+"^{commit}") + " >/dev/null 2>&1; then git checkout --quiet -B " + quote(*forkBranch) + " " + quote(*checkpoint) + "; echo '→ branched " + strings.ReplaceAll(*forkBranch, "'", "") + " from " + cleanRef + "'; else git checkout --quiet -B " + quote(*forkBranch) + "; echo '→ ref " + cleanRef + " unavailable: branched " + strings.ReplaceAll(*forkBranch, "'", "") + " from HEAD'; fi\n")
 		} else {
 			b.WriteString("git checkout --quiet -B " + quote(*forkBranch) + "\n")
 		}
 		b.WriteString("git config --add " + BranchConfig + " " + quote(*forkBranch) + "\n")
 	} else if checkpoint != nil && *checkpoint != "" {
 		// Recovery restores the exact unsaved snapshot before accepting new work.
-		b.WriteString("if git fetch --quiet origin " + quote(*checkpoint) + " 2>/dev/null; then git checkout --quiet --detach FETCH_HEAD; echo '→ recovered checkpoint " + strings.ReplaceAll(*checkpoint, "'", "") + "'; else echo '→ checkpoint " + strings.ReplaceAll(*checkpoint, "'", "") + " is no longer on origin: starting without it'; fi\n")
+		b.WriteString("if " + FetchCheckpoint(*checkpoint) + "; then git checkout --quiet --detach FETCH_HEAD; echo '→ recovered checkpoint " + strings.ReplaceAll(*checkpoint, "'", "") + "'; else echo '→ checkpoint " + strings.ReplaceAll(*checkpoint, "'", "") + " is no longer on origin: starting without it'; fi\n")
 	}
 	b.WriteString("git config vesper.base \"$(git rev-parse HEAD 2>/dev/null || true)\"\nfi\n")
 	b.WriteString("git config user.name " + quote(name) + "\ngit config user.email " + quote(email) + "\n")

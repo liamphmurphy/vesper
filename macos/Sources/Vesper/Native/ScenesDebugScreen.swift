@@ -1,7 +1,7 @@
 import SwiftUI
 import VesperCore
 
-/// /native-debug/scenes, behind `NativeDebug`: previews all 59 `ActivitySceneKind` scenes,
+/// /native-debug/scenes, behind `NativeDebug`: previews every `ActivitySceneKind` scene,
 /// tests hold/crossfade/wind-down transitions, and exercises the natively drawn `PersonaCharacterView`
 /// (`active: true` animating alongside still `active: false` frames). Not a product screen.
 struct ScenesDebugScreen: View {

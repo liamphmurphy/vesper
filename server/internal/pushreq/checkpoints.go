@@ -14,7 +14,7 @@ import (
 const compareFilesLimit = 300
 
 // CheckpointTarget identifies a pull request whose head commit is checked
-// against open checkpoint branches before those branches may be deleted.
+// against open checkpoints before they may be deleted.
 type CheckpointTarget struct {
 	Owner              string
 	Name               string
@@ -208,7 +208,7 @@ func recoveryChain(targetRunID *uuid.UUID, ckpts []store.RunCheckpoint) map[uuid
 }
 
 // CleanupCheckpoints checks each checkpoint against target, deletes verified
-// remote checkpoint branches, marks them deleted in Postgres, and emits a
+// remote checkpoint refs, marks them deleted in Postgres, and emits a
 // checkpoint_deleted lifecycle event.
 func CleanupCheckpoints(ctx context.Context, gh *GitHub, q *store.Queries, target CheckpointTarget, ckpts []store.RunCheckpoint) ([]string, error) {
 	if gh == nil || len(ckpts) == 0 || target.PRHeadSHA == "" {
@@ -225,7 +225,7 @@ func CleanupCheckpoints(ctx context.Context, gh *GitHub, q *store.Queries, targe
 		if target.SkipAlreadyChecked && ckpt.LastCheckedPrSha != nil && *ckpt.LastCheckedPrSha == target.PRHeadSHA {
 			continue
 		}
-		ckptSHA, berr := gh.BranchSHA(ctx, target.Owner, target.Name, ckpt.Branch)
+		ckptRef, ckptSHA, berr := findCheckpoint(ctx, gh, target.Owner, target.Name, ckpt.Branch)
 		if berr != nil {
 			errs = append(errs, berr)
 			continue
@@ -248,7 +248,7 @@ func CleanupCheckpoints(ctx context.Context, gh *GitHub, q *store.Queries, targe
 			})
 			continue
 		}
-		if derr := gh.DeleteBranch(ctx, target.Owner, target.Name, ckpt.Branch); derr != nil {
+		if derr := gh.DeleteRef(ctx, target.Owner, target.Name, ckptRef); derr != nil {
 			errs = append(errs, derr)
 			continue
 		}
@@ -272,6 +272,18 @@ func CleanupCheckpoints(ctx context.Context, gh *GitHub, q *store.Queries, targe
 		deleted = append(deleted, ckpt.Branch)
 	}
 	return deleted, errors.Join(errs...)
+}
+
+// findCheckpoint returns the ref a stored checkpoint name is at on the remote
+// and its commit, or "" for both when it's gone (see CheckpointRefs).
+func findCheckpoint(ctx context.Context, gh *GitHub, owner, name, stored string) (ref, sha string, err error) {
+	for _, ref := range CheckpointRefs(stored) {
+		sha, err := gh.RefSHA(ctx, owner, name, ref)
+		if err != nil || sha != "" {
+			return ref, sha, err
+		}
+	}
+	return "", "", nil
 }
 
 func markCheckpointCleaned(ctx context.Context, q *store.Queries, ckpt store.RunCheckpoint) error {
