@@ -38,6 +38,7 @@ struct ChatLiveCaptionTests {
         let model: ChatLiveCaptionProbeModel
         let context: NativeScreenContext
         var suppressInlineMaps: Bool = false
+        var theme = ThemeTokens(mode: .dark)
         let onFrames: ([String: CGRect]) -> Void
 
         var body: some View {
@@ -58,7 +59,7 @@ struct ChatLiveCaptionTests {
             .frame(width: 520, height: 600, alignment: .topLeading)
             .coordinateSpace(name: "canvas-host")
             .environment(context)
-            .environment(\.vesperTheme, ThemeTokens(mode: .dark))
+            .environment(\.vesperTheme, theme)
             .onPreferenceChange(FramesKey.self, perform: onFrames)
         }
 
@@ -105,6 +106,7 @@ struct ChatLiveCaptionTests {
         let model: ChatTranscriptProbeModel
         let context: NativeScreenContext
         var suppressInlineMaps: Bool = false
+        var theme = ThemeTokens(mode: .dark)
 
         var body: some View {
             ChatTranscriptView(
@@ -115,7 +117,7 @@ struct ChatLiveCaptionTests {
                 onSendReply: { _ in nil }
             )
                 .environment(context)
-                .environment(\.vesperTheme, ThemeTokens(mode: .dark))
+                .environment(\.vesperTheme, theme)
         }
     }
 
@@ -258,8 +260,9 @@ struct ChatLiveCaptionTests {
         // Reset + confirmedOpening from run events must not duplicate or shift the opening block.
         streams.handle(delta(2, "", reset: true))
         model.confirmedOpening = opening
-        let shortUpdate = "Surprise: the runner resets the stream on every tool call."
-        streams.handle(delta(3, shortUpdate, reset: true))
+        // A tagged note shows its tag as a pill, so only the words after it are text.
+        let shortUpdate = "the runner resets the stream on every tool call."
+        streams.handle(delta(3, "Surprise: \(shortUpdate)", reset: true))
         await eventually(view) { !textViews(containing: shortUpdate, in: view).isEmpty }
         await settle(view)
         #expect(textViews(containing: opening, in: view).count == 1, "Opening line is never duplicated")
@@ -288,6 +291,45 @@ struct ChatLiveCaptionTests {
         await settle(view)
         let longAfterReset = try #require(textViews(containing: longReply, in: view).first)
         #expect(sameFrame(longBeforeFrame, longAfterReset.convert(longAfterReset.bounds, to: nil)))
+    }
+
+    @Test("work notes stream in quiet ink and the reply in full ink, in one text column")
+    func workNotesAndReplyShareAColumnInDifferentInk() async throws {
+        let streams = ChatStreamStore(throttleInterval: .zero)
+        let route = NativeRouteMatch(screen: .chatDetail, path: "/chat/c1", params: ["id": "c1"], query: [:])
+        let context = NativeScreenContext(match: route, store: QueryStore(), chatStreams: streams) { _, _ in }
+        let model = ChatLiveCaptionProbeModel()
+        // The app always sends its palette; without it every token falls back to `labelColor`.
+        let theme = ThemeTokens(mode: .dark, colors: ["text": "#EEEDF3", "text-secondary": "#A4A1B3"])
+        let (view, window) = await host(CanvasHost(model: model, context: context, theme: theme) { _ in }, width: 520, height: 600)
+        defer { window.close() }
+
+        let note = "On it, let me reproduce the flake before touching anything."
+        streams.handle(delta(1, note, reset: true))
+        await eventually(view) { !textViews(containing: note, in: view).isEmpty }
+        await settle(view)
+        let noteView = try #require(textViews(containing: note, in: view).first)
+        let noteInk = try #require(ink(of: noteView))
+
+        // A tool call closes the note, then the answer streams long enough to read as the reply.
+        streams.handle(delta(2, "", reset: true))
+        let reply = "The flake is a shared temp dir: two parallel tests write the same archive path, and whichever one finishes first deletes it before the other reads it back. The fix is a t.TempDir() per test."
+        streams.handle(delta(3, reply, reset: true))
+        await eventually(view) { !textViews(containing: reply, in: view).isEmpty }
+        await settle(view)
+        let replyView = try #require(textViews(containing: reply, in: view).first)
+        let replyInk = try #require(ink(of: replyView))
+
+        #expect(noteInk != replyInk, "A work note doesn't read as the answer")
+        let noteFrame = noteView.convert(noteView.bounds, to: nil)
+        let replyFrame = replyView.convert(replyView.bounds, to: nil)
+        #expect(abs(noteFrame.minX - replyFrame.minX) < 0.5, "Notes and the reply share one text column")
+        #expect(textViews(containing: note, in: view).first.flatMap(ink(of:)) == noteInk, "The note kept its ink")
+    }
+
+    private func ink(of textView: MarkdownTextView) -> NSColor? {
+        guard let storage = textView.textStorage, storage.length > 0 else { return nil }
+        return storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
     }
 
     @Test("expanding the bottom diorama mid-reply causes 0 pt vertical drift on streamed prose above")
@@ -454,6 +496,64 @@ struct ChatLiveCaptionTests {
         #expect(textViews(containing: "About 8 minutes by car.", in: view).count == 1)
         #expect(textViews(containing: "Coffee Run", in: view).isEmpty)
         #expect((frames["canvas"]?.height ?? 0) < 150, "Inline map card must not render in the Maps docked chat")
+    }
+
+    @Test("a turn's stored opening line shows once, as a quiet note above its reply")
+    func storedOpeningLineShowsAsItsRepliesWorkNote() async throws {
+        let store = QueryStore()
+        let session = API.ChatSession(
+            agent: API.AgentRef(colorIndex: 0, handle: "judy", id: "agent-1", name: "Judy"),
+            archived: false,
+            createdAt: "2026-12-06T10:00:00Z",
+            currentRunId: nil,
+            harness: .claudeCode,
+            id: "c1",
+            messageCount: 3,
+            model: "claude-opus-4-6",
+            revision: 3,
+            state: .idle,
+            title: "Flaky test",
+            unread: 0,
+            updatedAt: "2026-12-06T10:01:00Z"
+        )
+        let opening = "On it, let me reproduce the flake before touching anything."
+        let answer = "The flake is a shared temp dir, so each test now gets its own."
+        let messages = [
+            API.ChatMessage(bodyMd: "Why is the export test flaky?", createdAt: "2026-12-06T10:00:00Z", id: "m1", role: .user, seq: 1),
+            API.ChatMessage(bodyMd: opening, createdAt: "2026-12-06T10:01:00Z", id: "m2", role: .assistant, runId: "r1", seq: 2, turnSeq: 1),
+            API.ChatMessage(bodyMd: answer, createdAt: "2026-12-06T10:01:00Z", id: "m3", role: .assistant, runId: "r1", seq: 3, turnSeq: 1),
+        ]
+        store.setData(session, for: API.getChat(id: "c1"))
+        store.setData(API.ListChatMessagesResponse(hasMore: false, messages: messages), for: API.listChatMessages(id: "c1", limit: 200))
+        let context = NativeScreenContext(
+            match: NativeRouteMatch(screen: .chatDetail, path: "/chat/c1", params: ["id": "c1"], query: [:]),
+            store: store,
+            chatStreams: ChatStreamStore(throttleInterval: .zero)
+        ) { _, _ in }
+        let theme = ThemeTokens(mode: .dark, colors: ["text": "#EEEDF3", "text-secondary": "#A4A1B3"])
+        let (view, window) = await host(
+            TranscriptHost(model: ChatTranscriptProbeModel(session: session), context: context, theme: theme),
+            width: 620,
+            height: 640
+        )
+        defer { window.close() }
+
+        await eventually(view) { !textViews(containing: answer, in: view).isEmpty }
+        await settle(view)
+        let notes = textViews(containing: opening, in: view)
+        #expect(notes.count == 1, "The opening line shows exactly once")
+        let note = try #require(notes.first)
+        let reply = try #require(textViews(containing: answer, in: view).first)
+        let noteInk = try #require(ink(of: note))
+        let replyInk = try #require(ink(of: reply))
+        #expect(noteInk != replyInk, "The opening line reads as a note, not a second reply")
+
+        let noteFrame = note.convert(note.bounds, to: nil)
+        let replyFrame = reply.convert(reply.bounds, to: nil)
+        #expect(abs(noteFrame.minX - replyFrame.minX) < 0.5, "Note and reply share one text column")
+        // AppKit window coordinates grow upward: the note sits just above the answer, inside its row.
+        #expect(noteFrame.minY > replyFrame.maxY - 0.5)
+        #expect(noteFrame.minY - replyFrame.maxY < 24, "No second reply header between note and answer")
     }
 
     @Test("ChatTranscriptView omits inline map cards when suppressInlineMaps is enabled")

@@ -105,6 +105,8 @@ private struct ChatLiveMarkdownBlock: View {
     let display: StreamingMarkdownDisplay
     let live: Bool
     let fadeInitial: Bool
+    /// Theme colour token for prose: work notes draw in `text-secondary`, the reply in `text`.
+    var textColor = "text"
     var suppressInlineMaps: Bool = false
 
     private var streamMessageKey: String {
@@ -145,6 +147,7 @@ private struct ChatLiveMarkdownBlock: View {
                     MarkdownView(
                         markdown: display.markdown,
                         textStyle: .chat,
+                        textColor: textColor,
                         chat: true,
                         streamingFade: live && !reduceMotion,
                         fadeInitialContent: fadeInitial
@@ -166,6 +169,7 @@ private struct ChatLiveMarkdownBlock: View {
             MarkdownView(
                 markdown: text,
                 textStyle: .chat,
+                textColor: textColor,
                 chat: true,
                 streamingFade: fadeTail,
                 fadeInitialContent: fadeInitial
@@ -290,8 +294,16 @@ struct ChatLiveStreamCanvasView: View {
     let chatEnteredAt: Date
     /// The run events' opening line, used when joining mid-turn after the opening line closed.
     let confirmedOpening: String?
+    /// The turn is handing off to its stored reply, so the streaming segment is the reply.
+    var isSettling: Bool = false
+    /// The run's timing phase: `writing_reply` marks the streaming segment as the reply.
+    var timingPhase: ChatTurnTimingPhase = .thinking
+    /// Gap between the avatar and the text column, where work notes draw their rail.
+    var railGutter: CGFloat = 10
     var suppressInlineMaps: Bool = false
     let onTextGrowth: @MainActor () -> Void
+
+    private static let blockSpacing: CGFloat = 10
 
     @State private var controller = ChatStreamingTextController()
 
@@ -302,6 +314,11 @@ struct ChatLiveStreamCanvasView: View {
         let display: StreamingMarkdownDisplay
         let live: Bool
         let fadeInitial: Bool
+        /// A work note rather than the reply (`ChatWorkNoteLogic`).
+        let isNote: Bool
+        let tag: ChatIntentTag?
+        /// Characters streamed for this block, counting a tag prefix the note no longer shows.
+        let streamedLength: Int
     }
 
     var body: some View {
@@ -320,29 +337,76 @@ struct ChatLiveStreamCanvasView: View {
             reduceMotion: reduceMotion
         )
         let blocks: [Block] = {
+            // A tool call closed every settled segment, so each is a work note.
             var out = placed.settled.enumerated().map { index, text in
-                Block(id: index, display: StreamingMarkdownDisplay(markdown: text), live: false, fadeInitial: false)
+                let note = ChatWorkNoteLogic.tagged(text)
+                return Block(
+                    id: index,
+                    display: StreamingMarkdownDisplay(markdown: note.body),
+                    live: false,
+                    fadeInitial: false,
+                    isNote: true,
+                    tag: note.tag,
+                    streamedLength: text.count
+                )
             }
             if placed.hasLive, let turn {
                 let paced = pacedDisplay(controller, chatId: chatId, turn: turn, chatEnteredAt: chatEnteredAt, reduceMotion: reduceMotion)
                 if !paced.display.isEmpty {
-                    out.append(Block(id: out.count, display: paced.display, live: true, fadeInitial: paced.fadeInitial))
+                    let isNote = !ChatWorkNoteLogic.liveSegmentReadsAsReply(
+                        turn.rawText,
+                        isSettling: isSettling,
+                        timingPhase: timingPhase
+                    )
+                    var display = paced.display
+                    var tag: ChatIntentTag?
+                    if isNote {
+                        let note = ChatWorkNoteLogic.tagged(display.markdown)
+                        display.markdown = note.body
+                        tag = note.tag
+                    }
+                    out.append(Block(
+                        id: out.count,
+                        display: display,
+                        live: true,
+                        fadeInitial: paced.fadeInitial,
+                        isNote: isNote,
+                        tag: tag,
+                        streamedLength: paced.display.markdown.count
+                    ))
                 }
             }
             return out
         }()
 
         if !blocks.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: Self.blockSpacing) {
                 ForEach(blocks) { block in
-                    ChatLiveMarkdownBlock(
-                        chatId: chatId,
-                        runId: runId,
-                        display: block.display,
+                    let joinsNoteAbove = block.id > 0 && blocks[block.id - 1].isNote
+                    HStack(alignment: .top, spacing: 6) {
+                        if let tag = block.tag {
+                            ChatWorkNoteTagPill(tag: tag)
+                                .padding(.top, 2)
+                        }
+                        ChatLiveMarkdownBlock(
+                            chatId: chatId,
+                            runId: runId,
+                            display: block.display,
+                            live: block.live,
+                            fadeInitial: block.fadeInitial,
+                            textColor: block.isNote ? "text-secondary" : "text",
+                            suppressInlineMaps: suppressInlineMaps
+                        )
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .chatWorkNoteRail(
+                        block.isNote,
+                        tag: block.tag,
                         live: block.live,
-                        fadeInitial: block.fadeInitial,
-                        suppressInlineMaps: suppressInlineMaps
+                        gutter: railGutter,
+                        joinsAbove: joinsNoteAbove ? Self.blockSpacing : 0
                     )
+                    .animation(.easeOut(duration: 0.2), value: block.isNote)
                 }
             }
             .modifier(ChatLiveStreamPacing(
@@ -350,7 +414,7 @@ struct ChatLiveStreamCanvasView: View {
                 key: key,
                 turn: turn,
                 chatEnteredAt: chatEnteredAt,
-                renderedLength: blocks.reduce(0) { $0 + $1.display.markdown.count },
+                renderedLength: blocks.reduce(0) { $0 + $1.streamedLength },
                 onTextGrowth: onTextGrowth
             ))
         }

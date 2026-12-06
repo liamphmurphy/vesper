@@ -188,7 +188,11 @@ struct ChatTranscriptView: View {
         )
         let visibleRange = ChatTranscriptWindow.visibleRange(totalCount: messages.count, visibleLimit: effectiveLimit)
         let hiddenCount = visibleRange.lowerBound
-        let visibleMessages = visibleRange.map { idx in (index: idx, message: messages[idx]) }
+        // A turn's stored opening line draws inside its reply's row, as the work note it was.
+        let workNotes = ChatWorkNoteItem.index(messages)
+        let visibleMessages = visibleRange
+            .filter { !workNotes.noteIds.contains(messages[$0].id) }
+            .map { idx in (index: idx, message: messages[idx]) }
         let lastUserMessage = messages.last(where: { $0.role == .user })
         let lastAssistantMessage = messages.last(where: { $0.role == .assistant })
         let latestScheduledTriggerId = messages.last(where: { $0.role == .user && $0.scheduledRun != nil })?.id
@@ -353,6 +357,7 @@ struct ChatTranscriptView: View {
                                     lastUserMessageBody: lastUserMessage?.bodyMd,
                                     variants: variantState?.items ?? [],
                                     activeVariantIndex: variantState?.activeIndex ?? 0,
+                                    workNotes: workNotes.byReply[message.id] ?? [],
                                     turnWindow: turnWindows[message.id],
                                     endedTurn: endedTurns[message.id],
                                     workflowRuns: parsed.hasWorkflowRunSegment ? workflowRuns : [],
@@ -1042,6 +1047,8 @@ private struct ChatMessageRowView: View, Equatable {
     let lastUserMessageBody: String?
     let variants: [ChatReplyVariant]
     let activeVariantIndex: Int
+    /// This reply's turn's stored work notes, drawn between its header and the answer.
+    var workNotes: [ChatWorkNoteItem] = []
     let turnWindow: ChatTurnWindow?
     let endedTurn: ChatEndedTurn?
     let workflowRuns: [API.WorkflowRun]
@@ -1084,6 +1091,7 @@ private struct ChatMessageRowView: View, Equatable {
             && lhs.lastUserMessageBody == rhs.lastUserMessageBody
             && lhs.variants == rhs.variants
             && lhs.activeVariantIndex == rhs.activeVariantIndex
+            && lhs.workNotes == rhs.workNotes
             && lhs.turnWindow == rhs.turnWindow
             && lhs.endedTurn == rhs.endedTurn
             && lhs.workflowRuns == rhs.workflowRuns
@@ -1487,6 +1495,21 @@ private struct ChatMessageRowView: View, Equatable {
                         ) {
                             assistantActionBar
                         }
+                    }
+
+                    if !workNotes.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(Array(workNotes.enumerated()), id: \.element.message.id) { offset, note in
+                                ChatWorkNoteView(
+                                    note: note.message,
+                                    gutter: resolvedAvatarSize.gutterSpacing,
+                                    joinsAbove: offset > 0 ? 10 : 0,
+                                    findRow: note.findRow
+                                )
+                                .id(note.message.id)
+                            }
+                        }
+                        .padding(.bottom, 4)
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
