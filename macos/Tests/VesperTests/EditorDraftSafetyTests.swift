@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VesperCore
 @testable import Vesper
 
 @Suite("EditorDraftSafety")
@@ -204,5 +205,165 @@ struct EditorDraftSafetyTests {
                 hasPendingSaveTask: true
             ) == nil
         )
+    }
+
+    // MARK: - Mail Draft Dirty Flush
+
+    private func makeDraft(
+        id: String = "draft-1",
+        to: [String] = ["alice@example.com"],
+        cc: [String] = [],
+        bcc: [String] = [],
+        subject: String = "Original subject",
+        bodyText: String = "Original body"
+    ) throws -> MailDraft {
+        let payload: [String: Any] = [
+            "id": id,
+            "workspace_id": "ws-1",
+            "user_id": "u-1",
+            "session_id": "sess-1",
+            "persona_id": "p-1",
+            "to": to,
+            "cc": cc,
+            "bcc": bcc,
+            "subject": subject,
+            "body_text": bodyText,
+            "in_reply_to": "<msg-1@example.com>",
+            "references_hdr": "<msg-1@example.com>",
+            "thread_folder": "INBOX",
+            "thread_uid": 42,
+            "status": "pending_approval",
+            "reason": "Follow-up",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        return try JSONDecoder().decode(MailDraft.self, from: data)
+    }
+
+    @Test("MailDraftDirtyFlush returns nil when composer and inline edits match persisted draft")
+    func mailDraftDirtyFlushSkipsCleanDraft() throws {
+        let draft = try makeDraft()
+        let fields = MailDraftDirtyFlush.EditorFields(
+            to: "alice@example.com",
+            cc: "",
+            bcc: "",
+            subject: "Original subject",
+            bodyText: "Original body"
+        )
+        let input = MailDraftDirtyFlush.pendingUpdateInput(
+            for: draft,
+            selectedDraftId: draft.id,
+            editorFields: fields,
+            pendingBodyEdit: "Original body"
+        )
+        #expect(input == nil)
+    }
+
+    @Test("MailDraftDirtyFlush captures dirty composer recipients, subject, and body before send/approve")
+    func mailDraftDirtyFlushCapturesComposerEdits() throws {
+        let draft = try makeDraft()
+        let fields = MailDraftDirtyFlush.EditorFields(
+            to: "bob@example.com, carol@example.com",
+            cc: "cc@example.com",
+            bcc: "bcc@example.com",
+            subject: "Updated subject",
+            bodyText: "Updated body"
+        )
+        let input = MailDraftDirtyFlush.pendingUpdateInput(
+            for: draft,
+            selectedDraftId: draft.id,
+            editorFields: fields,
+            pendingBodyEdit: nil
+        )
+        #expect(input != nil)
+        #expect(input?.to == ["bob@example.com", "carol@example.com"])
+        #expect(input?.cc == ["cc@example.com"])
+        #expect(input?.bcc == ["bcc@example.com"])
+        #expect(input?.subject == "Updated subject")
+        #expect(input?.bodyText == "Updated body")
+        #expect(input?.inReplyTo == "<msg-1@example.com>")
+        #expect(input?.threadFolder == "INBOX")
+        #expect(input?.threadUid == 42)
+    }
+
+    @Test("MailDraftDirtyFlush captures inline pending-strip body edits for non-selected and selected drafts")
+    func mailDraftDirtyFlushCapturesInlineEdits() throws {
+        let draft = try makeDraft()
+        let inlineOnly = MailDraftDirtyFlush.pendingUpdateInput(
+            for: draft,
+            selectedDraftId: "other-draft",
+            editorFields: MailDraftDirtyFlush.EditorFields(
+                to: "other@example.com",
+                cc: "",
+                bcc: "",
+                subject: "Other",
+                bodyText: "Other body"
+            ),
+            pendingBodyEdit: "Inline edited body",
+            preferInlineBody: true
+        )
+        #expect(inlineOnly != nil)
+        #expect(inlineOnly?.to == ["alice@example.com"])
+        #expect(inlineOnly?.subject == "Original subject")
+        #expect(inlineOnly?.bodyText == "Inline edited body")
+
+        let preferredInline = MailDraftDirtyFlush.pendingUpdateInput(
+            for: draft,
+            selectedDraftId: draft.id,
+            editorFields: MailDraftDirtyFlush.EditorFields(
+                to: "alice@example.com",
+                cc: "",
+                bcc: "",
+                subject: "Original subject",
+                bodyText: "Original body"
+            ),
+            pendingBodyEdit: "Inline override body",
+            preferInlineBody: true
+        )
+        #expect(preferredInline?.bodyText == "Inline override body")
+    }
+
+    // MARK: - Recorder Lifecycle Cleanup
+
+    @MainActor
+    @Test("RecorderLifecycleCleanup tears down all engine callbacks to break retain cycles")
+    func recorderLifecycleClearsCallbacks() {
+        let engine = MeetingAudioCaptureEngine()
+        engine.onFinalSegment = { _ in }
+        engine.onRetractSegments = { _ in }
+        engine.onRelabelSegments = { _ in }
+
+        RecorderLifecycleCleanup.tearDownCallbacks(on: engine)
+
+        #expect(engine.onFinalSegment == nil)
+        #expect(engine.onRetractSegments == nil)
+        #expect(engine.onRelabelSegments == nil)
+    }
+
+    @MainActor
+    @Test("RecorderLifecycleCleanup stops orphaned capture and removes temporary audio file on failed create")
+    func recorderLifecycleCleansUpOrphanedCapture() async throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-orphan-recording-\(UUID().uuidString).m4a")
+        try Data("audio-bytes".utf8).write(to: tempURL)
+        #expect(FileManager.default.fileExists(atPath: tempURL.path))
+
+        var stopCalled = false
+        await RecorderLifecycleCleanup.cleanupOrphanedCapture(stopEngine: {
+            stopCalled = true
+            return tempURL
+        })
+
+        #expect(stopCalled)
+        #expect(!FileManager.default.fileExists(atPath: tempURL.path))
+    }
+
+    @Test("RecorderLifecycleCleanup avoids double-stopping on disappear when stopRecording is already in flight")
+    func recorderLifecyclePreventsDoubleStop() {
+        #expect(RecorderLifecycleCleanup.shouldStopOnDisappear(isRecording: true, isSavingRecording: false))
+        #expect(!RecorderLifecycleCleanup.shouldStopOnDisappear(isRecording: true, isSavingRecording: true))
+        #expect(!RecorderLifecycleCleanup.shouldStopOnDisappear(isRecording: false, isSavingRecording: false))
+        #expect(!RecorderLifecycleCleanup.shouldStopOnDisappear(isRecording: false, isSavingRecording: true))
     }
 }

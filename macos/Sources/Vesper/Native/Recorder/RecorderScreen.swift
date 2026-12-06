@@ -3,6 +3,36 @@ import CoreGraphics
 import SwiftUI
 import VesperCore
 
+/// Pure lifecycle cleanup helpers for `RecorderScreen` capture teardown and failed-start recovery.
+enum RecorderLifecycleCleanup {
+    /// Clears all engine callbacks that capture `RecorderScreen` state to prevent retain cycles
+    /// when the view disappears.
+    @MainActor
+    static func tearDownCallbacks(on engine: MeetingAudioCaptureEngine) {
+        engine.onFinalSegment = nil
+        engine.onRetractSegments = nil
+        engine.onRelabelSegments = nil
+    }
+
+    /// Returns `true` when `.onDisappear` should stop an active capture session without racing an
+    /// in-flight `stopRecording()` call.
+    nonisolated static func shouldStopOnDisappear(isRecording: Bool, isSavingRecording: Bool) -> Bool {
+        isRecording && !isSavingRecording
+    }
+
+    /// Stops an orphaned capture session (e.g. when `RecordingsAPI.create` fails after
+    /// `engine.start()` succeeded) and deletes any temporary local audio file left on disk.
+    @MainActor
+    static func cleanupOrphanedCapture(
+        stopEngine: () async -> URL?,
+        removeFile: (URL) -> Void = { try? FileManager.default.removeItem(at: $0) }
+    ) async {
+        if let orphanedURL = await stopEngine() {
+            removeFile(orphanedURL)
+        }
+    }
+}
+
 /// Pure draft-flush helper for `RecorderScreen`'s debounced private scratchpad.
 enum RecorderScratchpadFlush {
     struct Payload: Equatable, Sendable {
@@ -249,7 +279,43 @@ struct RecorderScreen: View {
                 scratchpadSaveTask?.cancel()
                 scratchpadSaveTask = nil
                 copilotAutoTask?.cancel()
+                copilotAutoTask = nil
                 player.stop()
+                RecorderLifecycleCleanup.tearDownCallbacks(on: engine)
+                if RecorderLifecycleCleanup.shouldStopOnDisappear(
+                    isRecording: engine.isRecording,
+                    isSavingRecording: savingRecording
+                ) {
+                    let captureEngine = engine
+                    let client = context.store.client
+                    let recId = activeRecordingId
+                    activeRecordingId = nil
+                    Task { @MainActor in
+                        let fileURL = await captureEngine.stop()
+                        let allSegments = captureEngine.liveSegments
+                        let finalDurationMs = captureEngine.elapsedMs
+                        if let client, let recId {
+                            if !allSegments.isEmpty {
+                                _ = try? await client.send(
+                                    RecordingsAPI.appendSegments(id: recId, segments: allSegments, replace: true)
+                                )
+                            }
+                            if let fileURL {
+                                _ = try? await captureEngine.uploadAudio(fileURL: fileURL, recordingId: recId, client: client)
+                                try? FileManager.default.removeItem(at: fileURL)
+                            }
+                            _ = try? await client.send(
+                                RecordingsAPI.update(
+                                    id: recId,
+                                    status: RecordingStatus.ready.rawValue,
+                                    durationMs: finalDurationMs
+                                )
+                            )
+                        } else if let fileURL {
+                            try? FileManager.default.removeItem(at: fileURL)
+                        }
+                    }
+                }
                 context.onCommand = nil
                 context.find.texts = []
             }
