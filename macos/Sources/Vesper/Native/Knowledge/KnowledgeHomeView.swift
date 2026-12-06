@@ -97,9 +97,9 @@ struct KnowledgeHomeView: View {
         .onChange(of: controller.viewMode) { oldMode, newMode in
             let oldAgent = oldMode == .agent
             let newAgent = newMode == .agent
-            context.store.stopObserving(KnowledgeAPI.listPages(audience: oldAgent ? .agent : nil, includeAgent: oldAgent, limit: 8, offset: 0).key)
+            context.store.stopObserving(KnowledgeShellController.recentPagesRequest(agent: oldAgent).key)
             context.store.stopObserving(KnowledgeAPI.getNetwork(includeAgent: oldAgent).key)
-            let nextRecent = KnowledgeAPI.listPages(audience: newAgent ? .agent : nil, includeAgent: newAgent, limit: 8, offset: 0)
+            let nextRecent = KnowledgeShellController.recentPagesRequest(agent: newAgent)
             let nextNet = KnowledgeAPI.getNetwork(includeAgent: newAgent)
             context.store.observe(nextRecent)
             context.store.observe(nextNet)
@@ -177,6 +177,7 @@ struct KnowledgeHomeView: View {
                         .padding(.leading, 12)
                         .padding(.trailing, 10)
                         .frame(maxHeight: .infinity)
+                        .knowledgeHoverFill(cornerRadius: 10)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -197,6 +198,7 @@ struct KnowledgeHomeView: View {
                             .foregroundStyle(p.accent)
                             .frame(width: 34)
                             .frame(maxHeight: .infinity)
+                            .knowledgeHoverFill(cornerRadius: 10)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -379,18 +381,29 @@ struct KnowledgeHomeView: View {
                     .foregroundStyle(p.tertiaryText)
                     .padding(.vertical, 12)
             } else {
-                VStack(spacing: 0) {
-                    ForEach(summary.otherRecentPages) { row in
-                        recentRow(row)
-                            .id("home-recent-\(row.id)")
-                        Divider().overlay(p.rowBorder)
+                // Grouping by day lets each row's time stay short ("3 h ago", "Dec 3").
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(KnowledgeShellLogic.recentDayGroups(summary.otherRecentPages)) { group in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(group.day.title)
+                                .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                                .foregroundStyle(p.tertiaryText)
+                                .padding(.leading, 8)
+                            VStack(spacing: 0) {
+                                ForEach(group.rows) { row in
+                                    recentRow(row, day: group.day)
+                                        .id("home-recent-\(row.id)")
+                                    Divider().overlay(p.rowBorder)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    private func recentRow(_ row: KnowledgePageRow) -> some View {
+    private func recentRow(_ row: KnowledgePageRow, day: KnowledgeRecentGroup.Day) -> some View {
         let p = theme.palette
         let hit = context.find.matches(row.title)
         let untitled = KnowledgeShellLogic.isUntitled(row.title)
@@ -426,7 +439,7 @@ struct KnowledgeHomeView: View {
                         Image(systemName: symbol)
                             .font(.system(size: 11))
                     }
-                    Text(KnowledgeShellLogic.relativeAgo(row.updatedAt))
+                    Text(recentTime(row, day: day))
                         .font(.system(size: theme.pointSize(.small)))
                 }
                 .foregroundStyle(p.tertiaryText)
@@ -434,6 +447,7 @@ struct KnowledgeHomeView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 8)
             .background(hit ? p.hover : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .knowledgeHoverFill(cornerRadius: 6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -442,25 +456,35 @@ struct KnowledgeHomeView: View {
 
     private func vaultOverviewSection(summary: KnowledgeHomeSummary, templates: [String]) -> some View {
         let p = theme.palette
+        // A metric card only earns its place when there's something to act on; with nothing
+        // to report, the section is just templates and says so.
+        let showMetrics = summary.unresolvedCount > 0 || summary.orphanCount > 0
+        let hasOverview = showMetrics || !summary.topTags.isEmpty
         return VStack(alignment: .leading, spacing: 14) {
-            sectionTitle("OVERVIEW & TEMPLATES")
+            sectionTitle(hasOverview ? "OVERVIEW & TEMPLATES" : "TEMPLATES")
 
-            HStack(spacing: 10) {
-                overviewMetricCard(
-                    title: "Unresolved links",
-                    count: summary.unresolvedCount,
-                    symbol: "link",
-                    actionLabel: "Connect notes \u{2192}"
-                ) {
-                    context.navigate("/knowledge/connect")
-                }
-                overviewMetricCard(
-                    title: "Orphan pages",
-                    count: summary.orphanCount,
-                    symbol: "doc.questionmark",
-                    actionLabel: "View orphans \u{2192}"
-                ) {
-                    controller.openSearch(orphans: true, in: context)
+            if showMetrics {
+                HStack(spacing: 10) {
+                    if summary.unresolvedCount > 0 {
+                        overviewMetricCard(
+                            title: "Unresolved links",
+                            count: summary.unresolvedCount,
+                            symbol: "link",
+                            actionLabel: "Connect notes \u{2192}"
+                        ) {
+                            context.navigate("/knowledge/connect")
+                        }
+                    }
+                    if summary.orphanCount > 0 {
+                        overviewMetricCard(
+                            title: "Orphan pages",
+                            count: summary.orphanCount,
+                            symbol: "doc.questionmark",
+                            actionLabel: "View orphans \u{2192}"
+                        ) {
+                            controller.openSearch(orphans: true, in: context)
+                        }
+                    }
                 }
             }
 
@@ -488,9 +512,11 @@ struct KnowledgeHomeView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Templates")
-                    .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                    .foregroundStyle(p.secondaryText)
+                if hasOverview {
+                    Text("Templates")
+                        .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                        .foregroundStyle(p.secondaryText)
+                }
                 FlowLayout(spacing: 8) {
                     Button("Blank page") {
                         controller.createDocument(in: context)
@@ -564,6 +590,14 @@ struct KnowledgeHomeView: View {
             .font(.system(size: theme.pointSize(.micro), weight: .bold))
             .tracking(0.6)
             .foregroundStyle(theme.palette.tertiaryText)
+    }
+
+    /// Under the Yesterday heading "Yesterday" says nothing new, so those rows show the time.
+    private func recentTime(_ row: KnowledgePageRow, day: KnowledgeRecentGroup.Day) -> String {
+        if day == .yesterday, let date = APIDate.parse(row.updatedAt) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        return KnowledgeShellLogic.relativeAgo(row.updatedAt)
     }
 
     private var allClearNote: some View {

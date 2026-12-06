@@ -8,10 +8,35 @@ import VesperCore
 struct ChatStreamingRichBlockPlaceholderView: View {
     @Environment(\.vesperTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.vesperWindowVisible) private var windowVisible
 
     let pending: StreamingPendingRichBlock
 
     @State private var showRaw = false
+
+    nonisolated static func isAnimationPaused(
+        reduceMotion: Bool,
+        windowVisible: Bool,
+        appHidden: Bool = false
+    ) -> Bool {
+        !AnimationPolicy.shouldAnimate(
+            working: true,
+            context: AnimationPolicy.Context(
+                reduceMotion: reduceMotion,
+                windowVisible: windowVisible && !appHidden,
+                appActive: true,
+                lowPowerMode: false
+            )
+        )
+    }
+
+    private var animationsPaused: Bool {
+        Self.isAnimationPaused(
+            reduceMotion: reduceMotion,
+            windowVisible: windowVisible,
+            appHidden: AppPowerState.shared.isHidden
+        )
+    }
 
     private var category: StreamingRichBlockVisualCategory {
         ChatStreamingMarkdownLogic.visualCategory(for: pending.kind)
@@ -172,15 +197,24 @@ struct ChatStreamingRichBlockPlaceholderView: View {
 
     // MARK: - Kind-Aware Blueprint Wireframe Body
 
+    @ViewBuilder
     private func blueprintCanvasBody() -> some View {
         let p = theme.palette
-        return TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
-            let t = reduceMotion ? 0.45 : timeline.date.timeIntervalSinceReferenceDate
-            Canvas { ctx, size in
-                drawBlueprintGrid(ctx: &ctx, size: size, accent: p.accent)
-                drawKindWireframe(ctx: &ctx, size: size, accent: p.accent, border: p.border, time: t)
-                if !reduceMotion {
-                    drawShimmerSweep(ctx: &ctx, size: size, accent: p.accent, time: t)
+        let paused = animationsPaused
+        Group {
+            if paused {
+                Canvas { ctx, size in
+                    drawBlueprintGrid(ctx: &ctx, size: size, accent: p.accent)
+                    drawKindWireframe(ctx: &ctx, size: size, accent: p.accent, border: p.border, time: 0.45)
+                }
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                    let t = timeline.date.timeIntervalSinceReferenceDate
+                    Canvas { ctx, size in
+                        drawBlueprintGrid(ctx: &ctx, size: size, accent: p.accent)
+                        drawKindWireframe(ctx: &ctx, size: size, accent: p.accent, border: p.border, time: t)
+                        drawShimmerSweep(ctx: &ctx, size: size, accent: p.accent, time: t)
+                    }
                 }
             }
         }
@@ -437,26 +471,38 @@ struct ChatStreamingRichBlockPlaceholderView: View {
         return "Streaming \(pending.kind) spec…"
     }
 
+    @ViewBuilder
     private func hairlineProgressBar(accent: Color) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
-            GeometryReader { geo in
-                let width = geo.size.width
-                let cycle = reduceMotion ? 0.5 : (timeline.date.timeIntervalSinceReferenceDate * 0.72).truncatingRemainder(dividingBy: 1.0)
-                let glowW = max(60, width * 0.36)
-                let offsetX = -glowW + (width + glowW) * CGFloat(cycle)
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(accent.opacity(0.08))
-                    LinearGradient(
-                        colors: [accent.opacity(0), accent.opacity(0.85), accent.opacity(0)],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: glowW)
-                    .offset(x: offsetX)
+        let paused = animationsPaused
+        Group {
+            if paused {
+                hairlineProgressBarContent(accent: accent, cycle: 0.5)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                    let cycle = (timeline.date.timeIntervalSinceReferenceDate * 0.72).truncatingRemainder(dividingBy: 1.0)
+                    hairlineProgressBarContent(accent: accent, cycle: cycle)
                 }
             }
         }
         .frame(height: 2)
+    }
+
+    private func hairlineProgressBarContent(accent: Color, cycle: Double) -> some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let glowW = max(60, width * 0.36)
+            let offsetX = -glowW + (width + glowW) * CGFloat(cycle)
+            ZStack(alignment: .leading) {
+                Rectangle().fill(accent.opacity(0.08))
+                LinearGradient(
+                    colors: [accent.opacity(0), accent.opacity(0.85), accent.opacity(0)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: glowW)
+                .offset(x: offsetX)
+            }
+        }
     }
 
     private static func formattedBytes(_ bytes: Int) -> String {
