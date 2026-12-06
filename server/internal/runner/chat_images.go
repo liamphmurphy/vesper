@@ -240,9 +240,9 @@ func (r *Runner) runChatImageJob(ctx context.Context, c runCtx, turn store.RunTu
 	// Only the likenesses the request asked for are in the workspace while
 	// the step runs (loadChatReferences blanks the rest).
 	refs := r.loadChatReferences(ctx, q, c.run, job.ReferenceRoles)
-	var h harness.Harness = harness.Codex{Prices: r.Cfg.ModelPrices}
-	if engine == agentdef.HarnessAntigravity {
-		h = harness.Antigravity{}
+	h, err := harness.ForConfigured(spec.Harness, r.Cfg.ModelPrices, harness.Usage{})
+	if err != nil {
+		return finish(label + " isn't available")
 	}
 	sh, ok := h.(harness.SessionHarness)
 	if !ok {

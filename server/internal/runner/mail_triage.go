@@ -126,7 +126,7 @@ func (r *Runner) runMailTriageBatch(ctx context.Context, due store.NextMailTriag
 		failAll(err.Error())
 		return err
 	}
-	h, err := harness.For(spec.Harness)
+	h, err := harness.ForConfigured(spec.Harness, r.Cfg.ModelPrices, harness.Usage{})
 	if err != nil {
 		failAll(err.Error())
 		return err

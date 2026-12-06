@@ -193,13 +193,10 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 	}
 	sysAppend = scopeNote + "\n\n" + sysAppend
 
-	h, err := harness.For(subSpec.Harness)
+	h, err := harness.ForConfigured(subSpec.Harness, r.Cfg.ModelPrices, harness.Usage{})
 	if err != nil {
 		failJob(err.Error(), harness.Usage{}, 0)
 		return
-	}
-	if subSpec.Harness == agentdef.HarnessCodex {
-		h = harness.Codex{Prices: r.Cfg.ModelPrices}
 	}
 	sh, ok := h.(harness.SessionHarness)
 	if !ok {

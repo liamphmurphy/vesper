@@ -140,13 +140,19 @@ type Harness interface {
 
 // For returns the adapter for a resolved harness name.
 func For(name string) (Harness, error) {
+	return ForConfigured(name, nil, Usage{})
+}
+
+// ForConfigured returns the adapter for a resolved harness name configured with
+// operator model price overrides and optional cumulative-session usage baseline.
+func ForConfigured(name string, prices map[string]Price, baseline Usage) (Harness, error) {
 	switch name {
 	case agentdef.HarnessClaudeCode:
-		return ClaudeCode{}, nil
+		return ClaudeCode{Baseline: baseline}, nil
 	case agentdef.HarnessCodex:
-		return Codex{}, nil
+		return Codex{Prices: prices, Baseline: baseline}, nil
 	case agentdef.HarnessAntigravity:
-		return Antigravity{}, nil
+		return Antigravity{Prices: prices}, nil
 	case agentdef.HarnessLocal:
 		return NewLocalHarness(), nil
 	}

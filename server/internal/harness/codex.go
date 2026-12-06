@@ -294,20 +294,7 @@ func (p *codexParser) Line(b []byte) []Event {
 				p.res.Usage.CacheReportedInputTokens = p.res.Usage.InputTokens
 			}
 		}
-		p.res.Usage.CostSource = "unknown"
-		cost, known := computeCost(p.model, p.res.Usage, p.prices)
-		if known && (p.res.Usage.CacheReportedInputTokens < p.res.Usage.InputTokens || p.res.Usage.CachedTokens > p.res.Usage.InputTokens) {
-			price, ok := p.prices[p.model]
-			if !ok {
-				price = Prices[p.model]
-			}
-			if price.Input != price.CachedInput || p.res.Usage.CachedTokens > p.res.Usage.InputTokens {
-				known = false
-			}
-		}
-		if known {
-			p.res.Usage.CostUSD, p.res.Usage.CostSource = cost, "computed"
-		}
+		known := applyComputedCost(p.model, &p.res.Usage, p.prices)
 		payload := map[string]any{"input_tokens": p.res.Usage.InputTokens, "output_tokens": p.res.Usage.OutputTokens, "cached_tokens": p.res.Usage.CachedTokens, "cache_reported_input_tokens": p.res.Usage.CacheReportedInputTokens, "cost_source": p.res.Usage.CostSource, "cost_known": known}
 		if known {
 			payload["cost_usd"] = p.res.Usage.CostUSD
@@ -451,42 +438,3 @@ func (p *codexParser) item(done bool, it codexItem) []Event {
 }
 
 func (p *codexParser) Result() Result { return p.res }
-
-// ---------------------------------------------------------------- prices
-
-// Price is USD per million tokens.
-type Price struct {
-	Input       float64 `json:"input_per_million"`
-	CachedInput float64 `json:"cached_input_per_million"`
-	Output      float64 `json:"output_per_million"`
-}
-
-// Prices is the model_prices table for harnesses that don't report cost
-// (Codex). Unknown models leave cost unset rather than guessing; add rows
-// as models change.
-var Prices = map[string]Price{
-	"gpt-5":         {Input: 1.25, CachedInput: 0.125, Output: 10},
-	"gpt-5-codex":   {Input: 1.25, CachedInput: 0.125, Output: 10},
-	"gpt-5-mini":    {Input: 0.25, CachedInput: 0.025, Output: 2},
-	"gpt-5.1-codex": {Input: 1.25, CachedInput: 0.125, Output: 10},
-}
-
-// ComputeCost prices usage for a model; known is false for unknown models.
-func ComputeCost(model string, u Usage) (cost float64, known bool) {
-	return computeCost(model, u, nil)
-}
-
-func computeCost(model string, u Usage, overrides map[string]Price) (cost float64, known bool) {
-	pr, ok := overrides[model]
-	if !ok {
-		pr, ok = Prices[model]
-	}
-	if !ok {
-		return 0, false
-	}
-	uncached := u.InputTokens - u.CachedTokens
-	if uncached < 0 {
-		uncached = 0
-	}
-	return (float64(uncached)*pr.Input + float64(u.CachedTokens)*pr.CachedInput + float64(u.OutputTokens)*pr.Output) / 1e6, true
-}

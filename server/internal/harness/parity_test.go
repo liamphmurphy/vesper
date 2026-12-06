@@ -25,6 +25,47 @@ func TestCodexUnknownCostAndConfiguredPrice(t *testing.T) {
 	}
 }
 
+func TestAntigravityComputedCostDefaultOverrideAndUnknown(t *testing.T) {
+	// 1. Stream-json parser: unknown model stays unknown without fabricating $0.
+	step := []byte(`{"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"ok","usage":{"input_tokens":750000,"output_tokens":100000,"cache_read_tokens":250000}}}`)
+	res := []byte(`{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"ok"}}`)
+
+	p := (Antigravity{}).NewParser("unpriced-gemini")
+	p.Line(step)
+	evs := p.Line(res)
+	if got := p.Result().Usage; got.CostSource != "unknown" || evs[len(evs)-1].Payload["cost_known"] != false {
+		t.Fatalf("unpriced stream turn: usage=%+v ev=%+v", got, evs[len(evs)-1].Payload)
+	}
+	if _, ok := evs[len(evs)-1].Payload["cost_usd"]; ok {
+		t.Fatal("unpriced stream turn emitted cost_usd")
+	}
+
+	// 2. Stream-json parser: known default price (with effort suffix normalized).
+	p = (Antigravity{}).NewParser("gemini-3.8-flash-medium")
+	p.Line(step)
+	evs = p.Line(res)
+	// uncached 750k * 0.50 + cached 250k * 0.05 + output 100k * 3.00 = 0.375 + 0.0125 + 0.30 = 0.6875
+	if got := p.Result().Usage; got.CostSource != "computed" || math.Abs(got.CostUSD-0.6875) > 1e-9 {
+		t.Fatalf("default Gemini price: %+v", got)
+	}
+
+	// 3. ACP session finishPrompt: operator price override wins over default table.
+	var emitted []Event
+	st := &agySessionState{
+		model:  "custom-gemini",
+		prices: map[string]Price{"custom-gemini": {Input: 2, CachedInput: 0.2, Output: 10}},
+		emit:   func(ev Event) { emitted = append(emitted, ev) },
+	}
+	st.finishPrompt(json.RawMessage(`{"stopReason":"end_turn","usage":{"inputTokens":750000,"cachedReadTokens":250000,"outputTokens":100000}}`), nil)
+	// uncached 750k * 2.0 + cached 250k * 0.2 + output 100k * 10 = 1.50 + 0.05 + 1.00 = 2.55
+	if got := st.res.Usage; got.CostSource != "computed" || math.Abs(got.CostUSD-2.55) > 1e-9 {
+		t.Fatalf("ACP configured price: %+v", got)
+	}
+	if len(emitted) != 1 || emitted[0].Payload["cost_known"] != true || emitted[0].Payload["cost_source"] != "computed" {
+		t.Fatalf("ACP usage event: %+v", emitted)
+	}
+}
+
 func TestNativeSkillsAndPolicyHooks(t *testing.T) {
 	for _, h := range []Harness{ClaudeCode{}, Codex{}} {
 		inv, err := h.Invocation(ws, Turn{Spec: spec("repo:read", "allowed"), Prompt: "go"})
