@@ -26,6 +26,8 @@ struct MarkdownTableGridView: View {
     let onToggleRawMode: (Bool) -> Void
     let onApplyRawMarkdown: (String) -> Bool
     let onFocusCell: (TableCellCoordinate) -> Void
+    /// Optional action to exit inline grid editing back to the rendered `MarkdownTableCard`.
+    var onDoneEditing: (() -> Void)? = nil
 
     @FocusState private var focusedCell: TableCellCoordinate?
     @State private var rawDraft: String = ""
@@ -50,7 +52,7 @@ struct MarkdownTableGridView: View {
                 onFocusCell(next)
             }
         }
-        .onChange(of: requestedFocusCell) { _, next in
+        .onChange(of: requestedFocusCell, initial: true) { _, next in
             if let next, table.isValidCoordinate(next) {
                 focusedCell = next
             }
@@ -121,7 +123,19 @@ struct MarkdownTableGridView: View {
             }
             .buttonStyle(.borderless)
             .font(.system(size: theme.pointSize(.small), weight: .medium))
-            .foregroundStyle(p.accent)
+            .foregroundStyle(table.isEditingRawMarkdown ? p.accent : p.secondaryText)
+
+            if let onDoneEditing, !table.isEditingRawMarkdown {
+                Button {
+                    onDoneEditing()
+                } label: {
+                    Label("Done", systemImage: "checkmark")
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                .foregroundStyle(p.accent)
+                .help("Finish editing and return to rendered table")
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)

@@ -276,10 +276,14 @@ struct KnowledgeEditorView: View {
                             jumpToHeading(req.heading, scrollProxy: scrollProxy)
                         }
                         .onChange(of: activeFindIndex) { _, _ in
-                            guard let active = activeFindMatch,
-                                  case .richBlock(let segIdx, _) = active.position else { return }
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                scrollProxy.scrollTo("editor-segment-\(segIdx)", anchor: .center)
+                            guard let active = activeFindMatch else { return }
+                            switch active.position {
+                            case .richBlock(let segIdx, _), .tableCell(let segIdx, _, _, _):
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    scrollProxy.scrollTo("editor-segment-\(segIdx)", anchor: .center)
+                                }
+                            case .prose:
+                                break
                             }
                         }
                     }
@@ -870,9 +874,11 @@ struct KnowledgeEditorView: View {
     private func tableSegmentView(table: MarkdownTableModel, index: Int) -> some View {
         let tableMatches = findMatches.filter { $0.isInTable && $0.position.segmentIndex == index }
         let requested = (requestedTableFocus?.segmentIndex == index) ? requestedTableFocus?.coord : nil
-        return MarkdownTableGridView(
+        let workbookTitle = page.title.isEmpty ? "Table from Knowledge" : "\(page.title) \u{2014} Table"
+        return KnowledgeTableSegmentView(
             table: table,
             segmentIndex: index,
+            workbookTitle: workbookTitle,
             requestedFocusCell: requested,
             findMatches: tableMatches,
             activeFindMatch: activeFindMatch,

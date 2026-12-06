@@ -602,9 +602,11 @@ struct DocEditorView: View {
                             .allowsHitTesting(!readOnly)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         case .table(let table):
-                            MarkdownTableGridView(
+                            KnowledgeTableSegmentView(
                                 table: table,
                                 segmentIndex: index,
+                                workbookTitle: "Table from Doc",
+                                readOnly: readOnly,
                                 requestedFocusCell: requestedTableFocus?.segmentIndex == index ? requestedTableFocus?.coord : nil,
                                 onEditCell: { row, col, text in
                                     guard !readOnly else { return }
@@ -670,7 +672,6 @@ struct DocEditorView: View {
                                     requestedTableFocus = (index, coord)
                                 }
                             )
-                            .allowsHitTesting(!readOnly)
                         case .richBlock(let block):
                             KnowledgeRichBlockSegmentView(
                                 ownerId: canvasId,

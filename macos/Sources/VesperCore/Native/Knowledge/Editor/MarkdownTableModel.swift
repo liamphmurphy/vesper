@@ -310,6 +310,47 @@ public struct MarkdownTableModel: Sendable, Equatable, Hashable, Identifiable {
         return lines.joined(separator: lineEnding)
     }
 
+    /// Converts this editable table model into a parsed `MarkdownTable` (with rich inline formatting,
+    /// status emojis, and `[[wikilinks]]`) plus the unique wiki link references to resolve.
+    public func parsedMarkdownTable() -> (table: MarkdownTable, wikiRefs: [String]) {
+        guard columnCount > 0 else {
+            return (MarkdownTable(alignments: [], header: [], rows: []), [])
+        }
+        let doc = MarkdownParser.parse(serializeTiptapFormatted(), chat: false)
+        if case .table(let parsed)? = doc.blocks.first {
+            return (parsed, doc.wikiRefs)
+        }
+
+        // Fallback: parse each cell individually if cmark-gfm did not produce a table block.
+        var refs: [String] = []
+        func parseCell(_ raw: String) -> [MarkdownInline] {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return [] }
+            let cellDoc = MarkdownParser.parse(trimmed, chat: false)
+            for ref in cellDoc.wikiRefs where !refs.contains(ref) {
+                refs.append(ref)
+            }
+            if case .paragraph(let inlines)? = cellDoc.blocks.first {
+                return inlines
+            }
+            return [.text(trimmed)]
+        }
+
+        let mappedAlignments: [MarkdownAlignment?] = alignments.map { align in
+            switch align {
+            case .left: .left
+            case .center: .center
+            case .right: .right
+            case .none: nil
+            }
+        }
+        let headerCells = headers.map(parseCell)
+        let bodyRows = rows.map { row in
+            (0..<columnCount).map { col in parseCell(col < row.count ? row[col] : "") }
+        }
+        return (MarkdownTable(alignments: mappedAlignments, header: headerCells, rows: bodyRows), refs)
+    }
+
     private static func escapeCellForSerialization(_ raw: String) -> String {
         // Match @tiptap/extension-table: newlines become <br>, unescaped pipes become \|.
         let withBreaks = raw.replacingOccurrences(

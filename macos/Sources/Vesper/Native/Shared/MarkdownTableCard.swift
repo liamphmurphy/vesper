@@ -16,6 +16,14 @@ struct MarkdownTableCard: View {
     let onLink: (MarkdownLinkTarget, Bool) -> Void
     /// Opens the table as a new workbook in Sheets; nil hides the button.
     var onOpenInSheets: ((MarkdownTable) -> Void)?
+    /// Switches the table into inline grid editing (used by Knowledge and Docs); nil hides Edit.
+    var onEdit: (() -> Void)?
+    /// Opens inline grid editing focused on a specific cell when double-clicked (nil in read-only hosts).
+    var onDoubleClickCell: ((TableCellCoordinate) -> Void)?
+    /// Number of `⌘F` matches inside this table while rendered as a card (0 hides the badge).
+    var findMatchCount: Int
+    /// Highlights the card border when the active `⌘F` match is inside this table.
+    var hasActiveFindMatch: Bool
 
     /// The person's pick from the toolbar; nil shows the table when it fits and cards otherwise.
     @State private var chosen: Presentation?
@@ -32,6 +40,10 @@ struct MarkdownTableCard: View {
         linkStates: [String: MarkdownLinkState],
         onLink: @escaping (MarkdownLinkTarget, Bool) -> Void,
         onOpenInSheets: ((MarkdownTable) -> Void)? = nil,
+        onEdit: (() -> Void)? = nil,
+        onDoubleClickCell: ((TableCellCoordinate) -> Void)? = nil,
+        findMatchCount: Int = 0,
+        hasActiveFindMatch: Bool = false,
         presentation: Presentation? = nil
     ) {
         self.table = table
@@ -39,6 +51,10 @@ struct MarkdownTableCard: View {
         self.linkStates = linkStates
         self.onLink = onLink
         self.onOpenInSheets = onOpenInSheets
+        self.onEdit = onEdit
+        self.onDoubleClickCell = onDoubleClickCell
+        self.findMatchCount = findMatchCount
+        self.hasActiveFindMatch = hasActiveFindMatch
         _chosen = State(initialValue: presentation)
     }
 
@@ -103,7 +119,10 @@ struct MarkdownTableCard: View {
         }
         .background(p.surface)
         .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(hasActiveFindMatch ? p.accent : p.border, lineWidth: hasActiveFindMatch ? 2 : 1)
+        )
     }
 
     private func grid(unboundedWidth: MarkdownTableLayout.UnboundedWidth) -> some View {
@@ -158,6 +177,8 @@ struct MarkdownTableCard: View {
         .overlay(alignment: .trailing) {
             if col == 0 { Rectangle().fill(p.border).frame(width: 1) }
         }
+        .contentShape(Rectangle())
+        .modifier(TableCellDoubleClickModifier(coord: TableCellCoordinate(row: row, column: col), onDoubleClick: onDoubleClickCell))
     }
 
     /// Opaque, so the pinned column hides what scrolls beneath it.
@@ -180,13 +201,13 @@ struct MarkdownTableCard: View {
     private var rowCards: some View {
         VStack(alignment: .leading, spacing: 8) {
             toolbar(current: .cards)
-            ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
-                rowCard(row)
+            ForEach(Array(table.rows.enumerated()), id: \.offset) { rowIndex, row in
+                rowCard(row, rowIndex: rowIndex)
             }
         }
     }
 
-    private func rowCard(_ row: [[MarkdownInline]]) -> some View {
+    private func rowCard(_ row: [[MarkdownInline]], rowIndex: Int) -> some View {
         let p = theme.palette
         let title = row.first ?? []
         let titleSplit = MarkdownTableCellStatus.split(title)
@@ -227,7 +248,10 @@ struct MarkdownTableCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(p.surface)
         .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(hasActiveFindMatch ? p.accent : p.border, lineWidth: hasActiveFindMatch ? 2 : 1)
+        )
         .overlay(alignment: .leading) {
             // The row's worst status, at a glance.
             if let worst = statuses.max() {
@@ -237,6 +261,7 @@ struct MarkdownTableCard: View {
                     .padding(.vertical, 10)
             }
         }
+        .modifier(TableCellDoubleClickModifier(coord: TableCellCoordinate(row: rowIndex + 1, column: 0), onDoubleClick: onDoubleClickCell))
     }
 
     private func field(col: Int, in row: [[MarkdownInline]]) -> some View {
@@ -278,7 +303,35 @@ struct MarkdownTableCard: View {
                 .foregroundStyle(p.tertiaryText)
                 .lineLimit(1)
                 .layoutPriority(-1)
+            if findMatchCount > 0 {
+                Text(findMatchCount == 1 ? "1 match" : "\(findMatchCount) matches")
+                    .font(.system(size: max(10, theme.pointSize(.micro)), weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(hasActiveFindMatch ? p.accent : p.secondaryText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(
+                        hasActiveFindMatch ? p.accent.opacity(0.14) : p.surface,
+                        in: Capsule()
+                    )
+                    .overlay(Capsule().stroke(hasActiveFindMatch ? p.accent.opacity(0.4) : p.border))
+                    .fixedSize()
+            }
             Spacer(minLength: 8)
+            if let onEdit {
+                Button(action: onEdit) {
+                    Label("Edit", systemImage: "pencil")
+                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                        .foregroundStyle(p.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(theme.swiftUIColor("accent-soft", fallback: p.selected).opacity(0.7), in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.accent.opacity(0.35), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("Edit table cells (or double-click any cell)")
+                .fixedSize()
+            }
             toolbarButton(copied == .markdown ? "Copied" : "Copy", systemImage: "doc.on.doc", help: "Copy as Markdown") {
                 copy(MarkdownTableExport.markdown(table), as: .markdown)
             }
@@ -451,6 +504,19 @@ struct MarkdownTableCard: View {
 private struct MarkdownTableScrollOffsetKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+private struct TableCellDoubleClickModifier: ViewModifier {
+    let coord: TableCellCoordinate
+    let onDoubleClick: ((TableCellCoordinate) -> Void)?
+
+    func body(content: Content) -> some View {
+        if let onDoubleClick {
+            content.onTapGesture(count: 2) { onDoubleClick(coord) }
+        } else {
+            content
+        }
+    }
 }
 
 /// Where a cell sits in the table: row 0 is the header.
