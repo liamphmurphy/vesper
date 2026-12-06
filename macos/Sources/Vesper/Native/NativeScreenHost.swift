@@ -147,15 +147,27 @@ final class NativeScreenContext {
     /// The window's undo manager, so ⌘Z (Edit ▸ Undo) undoes a screen's action.
     var undoManager: UndoManager? { window()?.window?.undoManager }
 
-    /// Opens an http(s) link in Vesper's internal Browser when enabled (hold ⌥ to open in Safari instead).
-    func openExternal(_ href: String) {
+    /// Opens an http(s) link: routes GitHub PR links into Vesper's PR Review Workbench when enabled
+    /// (unless `bypassPRWorkbench` is true or ⌥ is held), otherwise opens in Vesper's internal Browser
+    /// when enabled (hold ⌥ to open in the system browser instead).
+    func openExternal(_ href: String, bypassPRWorkbench: Bool = false) {
         guard let url = URL(string: href), url.scheme == "https" || url.scheme == "http" else { return }
         let optionHeld = NSEvent.modifierFlags.contains(.option)
-        if !optionHeld, let win = window(), win.app.browser.openExternalLinksInBrowser {
-            win.openInBrowser(url)
-            return
+        let win = window()
+        let destination = PRWorkbenchLogic.resolveExternalURL(
+            url,
+            openPRsInWorkbench: !bypassPRWorkbench && (win?.app.settings.settings.deepLinks.openGitHubPRsInWorkbench ?? true),
+            openLinksInBrowser: win?.app.browser.openExternalLinksInBrowser ?? false,
+            optionHeld: optionHeld
+        )
+        switch destination {
+        case .prWorkbench(let prPath):
+            navigate(prPath)
+        case .vesperBrowser(let target):
+            win?.openInBrowser(target)
+        case .systemBrowser(let target):
+            NSWorkspace.shared.open(target)
         }
-        NSWorkspace.shared.open(url)
     }
 
     /// Resolves an API or media path relative to the active server `baseURL`, or returns an http(s) URL as-is.

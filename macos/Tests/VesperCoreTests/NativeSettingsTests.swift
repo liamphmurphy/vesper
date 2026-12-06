@@ -218,4 +218,25 @@ final class NativeSettingsTests: XCTestCase {
         let reloaded = ConfigFile.loadNative(from: cfg)
         XCTAssertEqual(reloaded.appearance, cleared.appearance)
     }
+
+    func testOpenGitHubPRsInWorkbenchDefaultsOnAndNormalizes() throws {
+        XCTAssertTrue(NativeSettings.defaults().deepLinks.openGitHubPRsInWorkbench)
+        XCTAssertTrue(NativeSettings.normalize(nil).deepLinks.openGitHubPRsInWorkbench)
+        XCTAssertTrue(NativeSettings.normalize(["deepLinks": ["enabled": true]]).deepLinks.openGitHubPRsInWorkbench, "legacy configs default to true")
+        XCTAssertFalse(NativeSettings.normalize(["deepLinks": ["openGitHubPRsInWorkbench": false]]).deepLinks.openGitHubPRsInWorkbench)
+        XCTAssertTrue(NativeSettings.normalize(["deepLinks": ["openGitHubPRsInWorkbench": "no"]]).deepLinks.openGitHubPRsInWorkbench, "non-boolean falls back to default")
+
+        let optedOut = NativeSettings.defaults().applying(patch: ["deepLinks": ["openGitHubPRsInWorkbench": false]])
+        XCTAssertFalse(optedOut.deepLinks.openGitHubPRsInWorkbench)
+        XCTAssertTrue(optedOut.deepLinks.enabled, "untouched deepLinks fields are preserved")
+        let badPatch = optedOut.applying(patch: ["deepLinks": ["openGitHubPRsInWorkbench": 1]])
+        XCTAssertFalse(badPatch.deepLinks.openGitHubPRsInWorkbench, "invalid patch keeps current value")
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vesper-prlinks-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let cfg = ConfigFile.url(dataDirectory: dir)
+        try ConfigFile.save(native: optedOut, to: cfg)
+        XCTAssertFalse(ConfigFile.loadNative(from: cfg).deepLinks.openGitHubPRsInWorkbench)
+    }
 }

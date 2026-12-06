@@ -442,4 +442,50 @@ final class PRWorkbenchTests: XCTestCase {
             .selectFile("server/main.go")
         )
     }
+
+    func testResolveExternalURLRoutesGitHubPRsWhenEnabledAndRespectsOptOutAndOptionClick() {
+        let prURL = URL(string: "https://github.com/acme/vesper/pull/42/files?w=1#diff-123")!
+        let wwwPRURL = URL(string: "https://www.github.com/acme/vesper/pull/42")!
+        let issueURL = URL(string: "https://github.com/acme/vesper/issues/42")!
+        let blobURL = URL(string: "https://github.com/acme/vesper/blob/main/README.md")!
+        let otherURL = URL(string: "https://example.com/pull/42")!
+
+        // Enabled: GitHub PR URLs route to PR Workbench regardless of in-app browser preference.
+        XCTAssertEqual(
+            PRWorkbenchLogic.resolveExternalURL(prURL, openPRsInWorkbench: true, openLinksInBrowser: true),
+            .prWorkbench(path: "/prs/acme/vesper/42")
+        )
+        XCTAssertEqual(
+            PRWorkbenchLogic.resolveExternalURL(wwwPRURL, openPRsInWorkbench: true, openLinksInBrowser: false),
+            .prWorkbench(path: "/prs/acme/vesper/42")
+        )
+
+        // Opted out: falls back to Vesper Browser or system browser.
+        XCTAssertEqual(
+            PRWorkbenchLogic.resolveExternalURL(prURL, openPRsInWorkbench: false, openLinksInBrowser: true),
+            .vesperBrowser(prURL)
+        )
+        XCTAssertEqual(
+            PRWorkbenchLogic.resolveExternalURL(prURL, openPRsInWorkbench: false, openLinksInBrowser: false),
+            .systemBrowser(prURL)
+        )
+
+        // Holding Option always opens in the system browser.
+        XCTAssertEqual(
+            PRWorkbenchLogic.resolveExternalURL(prURL, openPRsInWorkbench: true, openLinksInBrowser: true, optionHeld: true),
+            .systemBrowser(prURL)
+        )
+
+        // Non-PR URLs never route to PR Workbench.
+        for nonPR in [issueURL, blobURL, otherURL] {
+            XCTAssertEqual(
+                PRWorkbenchLogic.resolveExternalURL(nonPR, openPRsInWorkbench: true, openLinksInBrowser: true),
+                .vesperBrowser(nonPR)
+            )
+            XCTAssertEqual(
+                PRWorkbenchLogic.resolveExternalURL(nonPR, openPRsInWorkbench: true, openLinksInBrowser: false),
+                .systemBrowser(nonPR)
+            )
+        }
+    }
 }
