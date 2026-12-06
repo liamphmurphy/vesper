@@ -10,6 +10,7 @@ final class RailBarView: NSVisualEffectView {
     static let width: CGFloat = 44
 
     private let send: (NativeCommand) -> Void
+    private let openExternal: (URL) -> Void
     private let services: () -> SystemServices?
     private let topStack = RailBarView.makeStack()
     private let middleStack = RailBarView.makeStack()
@@ -21,8 +22,13 @@ final class RailBarView: NSVisualEffectView {
     private let menuPopover = RailMenuPopover()
     private var currentTheme: ThemeTokens = ThemeTokens(mode: .dark)
 
-    init(send: @escaping (NativeCommand) -> Void, services: @escaping () -> SystemServices?) {
+    init(
+        send: @escaping (NativeCommand) -> Void,
+        openExternal: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
+        services: @escaping () -> SystemServices?
+    ) {
         self.send = send
+        self.openExternal = openExternal
         self.services = services
         super.init(frame: .zero)
         material = .sidebar
@@ -124,7 +130,11 @@ final class RailBarView: NSVisualEffectView {
     private func clicked(_ button: RailButton) {
         guard let item = button.item else { return }
         if item.kind == .needsYou {
-            let popover = needsYou ?? NeedsYouPopover(services: services, navigate: { [weak self] path in self?.send(.navigate(path: path)) })
+            let popover = needsYou ?? NeedsYouPopover(
+                services: services,
+                navigate: { [weak self] path in self?.send(.navigate(path: path)) },
+                openExternal: openExternal
+            )
             needsYou = popover
             popover.toggle(relativeTo: button, theme: currentTheme)
         } else if let menu = item.menu, !menu.isEmpty {

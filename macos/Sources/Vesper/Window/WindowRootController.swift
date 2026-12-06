@@ -77,10 +77,11 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
         tabs: TabsModel,
         isInspectorPoppedOut: @escaping () -> Bool = { false },
         send: @escaping (NativeCommand) -> Void,
+        openExternal: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
         services: @escaping () -> SystemServices?
     ) {
         precondition(rail == nil)
-        let bar = RailBarView(send: send, services: services)
+        let bar = RailBarView(send: send, openExternal: openExternal, services: services)
         bar.translatesAutoresizingMaskIntoConstraints = false
         bar.isHidden = true
         rail = bar

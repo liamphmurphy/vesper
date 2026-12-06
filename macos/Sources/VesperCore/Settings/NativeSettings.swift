@@ -123,6 +123,7 @@ public struct NativeSettings: Sendable, Codable, Equatable {
     }
     public struct DeepLinks: Sendable, Codable, Equatable {
         public var enabled = true
+        public var openGitHubPRsInWorkbench = true
         public init() {}
     }
     public struct Power: Sendable, Codable, Equatable {
@@ -363,6 +364,7 @@ extension NativeSettings {
         out.workspaces.editor.app = isValidAppName(editor["app"]) ? editor["app"] as! String : base.workspaces.editor.app
 
         out.deepLinks.enabled = bool(deep["enabled"], base.deepLinks.enabled)
+        out.deepLinks.openGitHubPRsInWorkbench = bool(deep["openGitHubPRsInWorkbench"], base.deepLinks.openGitHubPRsInWorkbench)
 
         out.power.preventSleepWhileRunning = bool(power["preventSleepWhileRunning"], base.power.preventSleepWhileRunning)
         out.power.onSleep = oneOf(power["onSleep"], base.power.onSleep)

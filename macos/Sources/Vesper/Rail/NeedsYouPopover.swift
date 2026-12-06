@@ -11,10 +11,16 @@ final class NeedsYouPopover: NSObject, NSPopoverDelegate {
     private var hostController: NSHostingController<ThemedNeedsYouRoot>?
     private let services: () -> SystemServices?
     private let navigate: (String) -> Void
+    private let openExternal: (URL) -> Void
 
-    init(services: @escaping () -> SystemServices?, navigate: @escaping (String) -> Void) {
+    init(
+        services: @escaping () -> SystemServices?,
+        navigate: @escaping (String) -> Void,
+        openExternal: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }
+    ) {
         self.services = services
         self.navigate = navigate
+        self.openExternal = openExternal
         super.init()
         popover.behavior = .semitransient
         popover.animates = true
@@ -61,9 +67,9 @@ final class NeedsYouPopover: NSObject, NSPopoverDelegate {
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minX)
     }
 
-    /// An app route navigates in the window; a GitHub URL opens in the default browser.
+    /// An app route navigates in the window; an external URL routes through the window's external link handler.
     private func go(_ href: String) {
-        if InboxTray.isExternalHref(href), let url = URL(string: href) { NSWorkspace.shared.open(url) } else { navigate(href) }
+        if InboxTray.isExternalHref(href), let url = URL(string: href) { openExternal(url) } else { navigate(href) }
     }
 
     func close() {

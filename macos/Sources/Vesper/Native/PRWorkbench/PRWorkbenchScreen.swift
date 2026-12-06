@@ -536,7 +536,7 @@ struct PRWorkbenchScreen: View {
 
                 if !pr.url.isEmpty {
                     Button {
-                        context.openExternal(pr.url)
+                        context.openExternal(pr.url, bypassPRWorkbench: true)
                     } label: {
                         Label("GitHub", systemImage: "arrow.up.right.square")
                     }

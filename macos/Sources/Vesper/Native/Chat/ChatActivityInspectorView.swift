@@ -69,7 +69,7 @@ struct ChatActivityInspectorView: View {
                     navigate: { path, newTab in
                         if newTab { context.openInNewTab(path) } else { context.navigate(path) }
                     },
-                    openURL: { NSWorkspace.shared.open($0) }
+                    openURL: { context.openExternal($0.absoluteString) }
                 )
             } else {
                 Text("No activity yet.")

@@ -226,6 +226,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             tabs: tabs,
             isInspectorPoppedOut: { [weak self] in self?.inspectorController?.isPoppedOut ?? false },
             send: { [weak self] in self?.handleRailCommand($0) },
+            openExternal: { [weak self] in self?.openExternalURL($0) },
             services: { [weak app] in app?.system }
         )
         root.installToasts(store: toastStore)
@@ -389,11 +390,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 app.aux.openSettings()
             }
         case .openExternalURL(let url):
-            if let prPath = PRWorkbenchLogic.workbenchPath(fromGitHubURL: url) {
-                send(.navigate(path: prPath))
-            } else {
-                NSWorkspace.shared.open(url)
-            }
+            openExternalURL(url)
         case .refreshReviews:
             app.system.nativeRail.refreshReviews()
         case .clearReviews:
@@ -705,6 +702,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             toggleInspector(nil)
         }
         app.browser.scheduleAutoFollowSync()
+    }
+
+    /// Opens an http(s) URL, routing GitHub PR links into Vesper's PR Review Workbench when enabled
+    /// (unless `bypassPRWorkbench` is true or ⌥ is held), otherwise Vesper's Browser or the system browser.
+    func openExternalURL(_ url: URL, bypassPRWorkbench: Bool = false) {
+        let optionHeld = NSEvent.modifierFlags.contains(.option)
+        let destination = PRWorkbenchLogic.resolveExternalURL(
+            url,
+            openPRsInWorkbench: !bypassPRWorkbench && app.settings.settings.deepLinks.openGitHubPRsInWorkbench,
+            openLinksInBrowser: app.browser.openExternalLinksInBrowser,
+            optionHeld: optionHeld
+        )
+        switch destination {
+        case .prWorkbench(let prPath):
+            send(.navigate(path: prPath))
+        case .vesperBrowser(let target):
+            openInBrowser(target)
+        case .systemBrowser(let target):
+            NSWorkspace.shared.open(target)
+        }
     }
 
     /// Opens an http(s) URL in Vesper's internal Browser, switching to an existing Browser tab in

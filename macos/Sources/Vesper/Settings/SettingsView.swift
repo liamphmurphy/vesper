@@ -494,6 +494,10 @@ struct SettingsDetail: View {
                 Text("Handle vesper:// links in this app")
                 Text("Links from terminals, scripts and browsers open the chat, space or Knowledge page inside Vesper.")
             }
+            Toggle(isOn: bind(\.deepLinks.openGitHubPRsInWorkbench)) {
+                Text("Open GitHub PR links in PR Workbench")
+                Text("Opens GitHub pull request links inside Vesper's PR Review Workbench. Hold ⌥ while clicking to open on GitHub instead.")
+            }
             LabeledContent {
                 EmptyView()
             } label: {

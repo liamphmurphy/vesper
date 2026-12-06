@@ -215,6 +215,34 @@ public enum PRWorkbenchLogic: Sendable {
         return prRoutePath(owner: parts[0], repo: parts[1], number: num)
     }
 
+    /// Destination for an external `http(s)` URL clicked inside Vesper.
+    public enum ExternalLinkDestination: Equatable, Sendable {
+        case prWorkbench(path: String)
+        case vesperBrowser(URL)
+        case systemBrowser(URL)
+    }
+
+    /// Resolves where an external `http(s)` URL should open based on user preferences and modifiers.
+    /// Holding Option always opens in the system browser. Otherwise GitHub PR URLs route to the
+    /// PR Review Workbench when enabled, falling back to Vesper's internal Browser or the system browser.
+    public static func resolveExternalURL(
+        _ url: URL,
+        openPRsInWorkbench: Bool,
+        openLinksInBrowser: Bool,
+        optionHeld: Bool = false
+    ) -> ExternalLinkDestination {
+        if optionHeld {
+            return .systemBrowser(url)
+        }
+        if openPRsInWorkbench, let prPath = workbenchPath(fromGitHubURL: url) {
+            return .prWorkbench(path: prPath)
+        }
+        if openLinksInBrowser {
+            return .vesperBrowser(url)
+        }
+        return .systemBrowser(url)
+    }
+
     /// Groups AI pre-review suggestions, draft/promoted inline comments, and GitHub review threads
     /// by line number for one file path. Dismissed comments are excluded.
     public static func inlineAnnotations(
