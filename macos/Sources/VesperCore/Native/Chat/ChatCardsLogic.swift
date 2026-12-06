@@ -460,6 +460,11 @@ public enum ChatCardDisplay {
     }
 
     public static func pushSummary(branch: String, commitCount: Int, fileCount: Int) -> String {
+        // A push always carries at least one commit; zero of both means
+        // staging hasn't counted them yet, so don't claim an empty push.
+        if commitCount == 0 && fileCount == 0 {
+            return branch
+        }
         let c = commitCount == 1 ? "1 commit" : "\(commitCount) commits"
         let f = fileCount == 1 ? "1 file" : "\(fileCount) files"
         return "\(branch) · \(c) · \(f)"

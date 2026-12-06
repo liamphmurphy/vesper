@@ -753,6 +753,13 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
     public var totalCount: Int
     public var checks: [ChatPRGateCheck]
     public var updatedAt: TimeInterval
+    /// `self_check` (run_pr_gates) or `staging`; nil from older runners.
+    public var stage: String?
+    /// The commit these gates verified.
+    public var headSHA: String?
+
+    /// Staging progress belongs to the push card, not the run card.
+    public var isStaging: Bool { stage == "staging" }
 
     public var isRunning: Bool {
         status == "running" || runningCount > 0 || (phase != "finished" && checks.contains { $0.status == .pending || $0.status == .running })
@@ -810,7 +817,9 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
         runningCount: Int = 0,
         totalCount: Int = 0,
         checks: [ChatPRGateCheck] = [],
-        updatedAt: TimeInterval = 0
+        updatedAt: TimeInterval = 0,
+        stage: String? = nil,
+        headSHA: String? = nil
     ) {
         self.phase = phase
         self.status = status
@@ -832,6 +841,8 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
         self.totalCount = totalCount
         self.checks = checks
         self.updatedAt = updatedAt
+        self.stage = stage
+        self.headSHA = headSHA
     }
 }
 
@@ -874,7 +885,11 @@ public struct ChatTurnActivity: Sendable, Equatable {
     public var between: Bool
     public var quiet: Bool
     public var activePhase: Phase?
+    /// The turn's run_pr_gates self-check, which the run card shows.
     public var prGateLive: ChatPRGateLiveState?
+    /// Push staging's gate run. The push card owns its detail; the run card
+    /// only uses it to fold a finished self-check into one line.
+    public var prGateStaging: ChatPRGateLiveState?
     /// Inline runner environment chips and recovery/failure notices folded from lifecycle events.
     public var runnerNotices: [ChatRunnerNotice]
     /// Two-tier live heartbeat status (active / amber quiet / red stuck) when a command or gate is running.
@@ -905,6 +920,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         quiet: Bool = false,
         activePhase: Phase? = nil,
         prGateLive: ChatPRGateLiveState? = nil,
+        prGateStaging: ChatPRGateLiveState? = nil,
         runnerNotices: [ChatRunnerNotice] = [],
         liveness: ChatGateLiveness? = nil,
         scripts: [ChatScriptRun] = []
@@ -928,6 +944,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         self.quiet = quiet
         self.activePhase = activePhase
         self.prGateLive = prGateLive
+        self.prGateStaging = prGateStaging
         self.runnerNotices = runnerNotices
         self.liveness = liveness
         self.scripts = scripts
@@ -1318,7 +1335,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         var status = computeStatus(calls: parsed.calls, between: between, phase: parsed.activePhase)
         var activeTarget = computeActiveTarget(calls: parsed.calls, between: between, phase: parsed.activePhase)
         var liveness: ChatGateLiveness? = nil
-        if let gateLive = parsed.prGateLive, gateLive.isRunning {
+        if let gateLive = [parsed.prGateStaging, parsed.prGateLive].compactMap({ $0 }).first(where: \.isRunning) {
             status = ChatStatusInfo(kind: .tests, phrase: "verifying PR quality gates")
             let runningList = gateLive.runningChecks
             if runningList.count > 1 {
@@ -1373,6 +1390,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
             quiet: quiet,
             activePhase: parsed.activePhase,
             prGateLive: parsed.prGateLive,
+            prGateStaging: parsed.prGateStaging,
             runnerNotices: parsed.runnerNotices,
             liveness: liveness,
             scripts: parsed.scripts.scripts
@@ -1705,8 +1723,10 @@ public struct ChatTurnActivity: Sendable, Equatable {
         var subagents: [ChatSubagentLane]
         /// Auto-RAG context items recalled before this turn.
         var recalledContext: ChatRecalledContext?
-        /// Latest PR quality gate progress snapshot emitted during this turn.
+        /// Latest run_pr_gates progress snapshot emitted during this turn.
         var prGateLive: ChatPRGateLiveState?
+        /// Latest push staging gate snapshot emitted during this turn.
+        var prGateStaging: ChatPRGateLiveState?
         /// Inline runner environment chips and warning/recovery notices.
         var runnerNotices: [ChatRunnerNotice]
         /// The turn's `run_script` calls and which tool call ran each.
@@ -1738,6 +1758,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         var subagentById: [String: ChatSubagentLane] = [:]
         var recalledContext: ChatRecalledContext?
         var prGateLive: ChatPRGateLiveState?
+        var prGateStaging: ChatPRGateLiveState?
         var runnerNotices: [ChatRunnerNotice] = []
         var scripts = ChatScriptFold()
 
@@ -1923,7 +1944,11 @@ public struct ChatTurnActivity: Sendable, Equatable {
                     }
                 } else if state == "pr_gates" {
                     if let parsedGates = parsePRGateLive(e.payload, at: at) {
-                        prGateLive = parsedGates
+                        if parsedGates.isStaging {
+                            prGateStaging = parsedGates
+                        } else {
+                            prGateLive = parsedGates
+                        }
                     }
                 } else if let notice = parseRunnerNotice(state: state, payload: e.payload, at: at) {
                     runnerNotices.removeAll { $0.id == notice.id }
@@ -2019,6 +2044,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
             subagents: subagents,
             recalledContext: recalledContext,
             prGateLive: prGateLive,
+            prGateStaging: prGateStaging,
             runnerNotices: runnerNotices,
             scripts: scripts
         )
@@ -2193,7 +2219,9 @@ public struct ChatTurnActivity: Sendable, Equatable {
             runningCount: jsonInt(payload["running_count"]) ?? checks.filter { $0.status == .running }.count,
             totalCount: jsonInt(payload["total_count"]) ?? checks.count,
             checks: checks,
-            updatedAt: at
+            updatedAt: at,
+            stage: payload["stage"]?.stringValue,
+            headSHA: payload["head_sha"]?.stringValue
         )
     }
 

@@ -174,6 +174,8 @@ struct ChatPRGatesReceiptView: View {
 
     let report: API.PRGateReport
     var live: Bool = false
+    /// The push request's state, for the pipeline's Push stage.
+    var pushState: API.PushRequest.State? = nil
     var onOpenDraftPR: ((String) -> Void)? = nil
 
     @State private var expanded: Bool = false
@@ -208,6 +210,34 @@ struct ChatPRGatesReceiptView: View {
     }
 
     var body: some View {
+        Group {
+            if let pipeline = PRGatePipeline(report: report, pushState: pushState) {
+                PRGatePipelineView(
+                    pipeline: pipeline,
+                    report: report,
+                    checks: checks,
+                    animateRunning: shouldAnimate,
+                    now: now,
+                    expandedFailureIds: $expandedFailureIds,
+                    onOpenDraftPR: onOpenDraftPR
+                )
+            } else {
+                checklistReceipt
+            }
+        }
+        .task(id: isRunning) {
+            guard isRunning else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                now = Date()
+            }
+        }
+    }
+
+    /// The single-stage receipt, for reports without a same-turn self-check.
+    @ViewBuilder
+    private var checklistReceipt: some View {
         let p = theme.palette
         let accent = receiptAccent(p: p)
         let completed = report.passedCount + report.failedCount + report.skippedCount
@@ -345,14 +375,6 @@ struct ChatPRGatesReceiptView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(accent.opacity(0.28), lineWidth: 1)
         )
-        .task(id: isRunning) {
-            guard isRunning else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled else { return }
-                now = Date()
-            }
-        }
     }
 
     private var summaryHeadline: String {
@@ -404,6 +426,258 @@ struct ChatPRGatesReceiptView: View {
             return p.accent
         }
         return theme.swiftUIColor("state-done", fallback: .green)
+    }
+}
+
+// MARK: - Two-Stage Gate Pipeline (Self-check → Staging → Push)
+
+/// The push card's gates when the turn ran `run_pr_gates` first: a stage row,
+/// a per-gate grid comparing self-check and staging, and live detail only for
+/// gates still running or failed, so a reused result never reads as a re-run.
+private struct PRGatePipelineView: View {
+    @Environment(\.vesperTheme) private var theme
+
+    let pipeline: PRGatePipeline
+    let report: API.PRGateReport
+    let checks: [ChatPRGateCheck]
+    let animateRunning: Bool
+    let now: Date
+    @Binding var expandedFailureIds: Set<String>
+    var onOpenDraftPR: ((String) -> Void)? = nil
+
+    var body: some View {
+        let p = theme.palette
+        let attention = checks.filter { $0.status == .running || $0.status == .failed }
+
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .top, spacing: 4) {
+                ForEach(Array(pipeline.stages.enumerated()), id: \.element.id) { index, stage in
+                    if index > 0 {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(p.tertiaryText)
+                            .padding(.top, 14)
+                    }
+                    PRGatePipelineStageView(stage: stage, animate: animateRunning)
+                }
+            }
+
+            if let prNum = report.draftPrNumber, prNum > 0, let prUrl = report.draftPrUrl, !prUrl.isEmpty {
+                Button {
+                    onOpenDraftPR?(prUrl)
+                } label: {
+                    Text("Draft PR #\(prNum)")
+                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                        .foregroundStyle(p.accent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(p.accent.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Open draft backup PR #\(prNum)")
+            }
+
+            if report.configModified == true {
+                PRGateConfigModifiedBanner()
+            }
+
+            if let note = PRGateConfigDisplay.skippedGatesNote(for: report) {
+                PRGateSkippedBanner(note: note)
+            }
+
+            PRGatePipelineGridView(rows: pipeline.rows)
+
+            if !attention.isEmpty {
+                PRGateChecklistContentView(
+                    checks: attention,
+                    animateRunning: animateRunning,
+                    now: now,
+                    defaultExpandedFailedCount: report.failedCount,
+                    expandedFailureIds: $expandedFailureIds
+                )
+            }
+
+            if pipeline.missReason == nil && pipeline.rows.contains(where: { $0.staging.reused }) {
+                Text("Staging always re-runs the fast checks; it reuses slow ones only on the exact commit run_pr_gates verified.")
+                    .font(.system(size: theme.pointSize(.micro)))
+                    .foregroundStyle(p.tertiaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+private struct PRGatePipelineStageView: View {
+    @Environment(\.vesperTheme) private var theme
+
+    let stage: PRGatePipeline.Stage
+    let animate: Bool
+
+    var body: some View {
+        let p = theme.palette
+        let color = pipelineToneColor(stage.tone, theme: theme)
+
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                if stage.tone == .running && animate {
+                    ChatPulsingStatusDot(color: color, size: 6, active: true)
+                        .frame(width: 12, height: 12)
+                } else {
+                    Image(systemName: pipelineToneIcon(stage.tone))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(color)
+                }
+                Text(stage.title)
+                    .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+            }
+            Text(stage.detail)
+                .font(.system(size: theme.pointSize(.micro)))
+                .foregroundStyle(p.secondaryText)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(color.opacity(stage.tone == .pending ? 0.05 : 0.10), in: RoundedRectangle(cornerRadius: 7))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(color.opacity(0.28), lineWidth: 1)
+        )
+        .help(stage.detail)
+    }
+}
+
+private struct PRGatePipelineGridView: View {
+    @Environment(\.vesperTheme) private var theme
+
+    let rows: [PRGatePipeline.Row]
+
+    var body: some View {
+        let p = theme.palette
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+            GridRow {
+                header("GATE")
+                header("SELF-CHECK")
+                header("STAGING")
+            }
+            Divider()
+                .gridCellUnsizedAxes(.horizontal)
+            ForEach(rows) { row in
+                GridRow {
+                    Text(row.name)
+                        .font(.system(size: theme.pointSize(.small)))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let cell = row.selfCheck {
+                        cellView(cell)
+                    } else {
+                        Text("—")
+                            .font(.system(size: theme.pointSize(.micro)))
+                            .foregroundStyle(p.tertiaryText)
+                            .help("run_pr_gates didn't evaluate this gate")
+                    }
+                    cellView(row.staging)
+                }
+            }
+        }
+    }
+
+    private func header(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: theme.pointSize(.micro), weight: .bold))
+            .tracking(0.6)
+            .foregroundStyle(theme.palette.tertiaryText)
+    }
+
+    private func cellView(_ cell: PRGatePipeline.Cell) -> some View {
+        let tone: PRGatePipeline.Tone = cell.reused ? .running : pipelineTone(for: cell.status)
+        let color = pipelineToneColor(tone, theme: theme)
+        return HStack(spacing: 4) {
+            Image(systemName: cell.reused ? "arrow.triangle.2.circlepath.circle.fill" : pipelineToneIcon(tone))
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(color)
+            Text(cell.label)
+                .font(.system(size: theme.pointSize(.micro), design: cell.reused ? .default : .monospaced))
+                .foregroundStyle(cell.reused ? color : theme.palette.secondaryText)
+                .lineLimit(1)
+        }
+        .help(cell.reused ? "Verified on this exact commit by run_pr_gates and reused" : cell.label)
+    }
+}
+
+/// One line on the run card for a finished self-check once staging has taken
+/// over on the push card, so the turn shows a single gates panel per push.
+struct ChatPRGatesSelfCheckLineView: View {
+    @Environment(\.vesperTheme) private var theme
+
+    let state: ChatPRGateLiveState
+
+    var body: some View {
+        let p = theme.palette
+        let failed = state.failedCount > 0
+        let tone: PRGatePipeline.Tone = failed ? .failed : .passed
+        let color = pipelineToneColor(tone, theme: theme)
+
+        HStack(spacing: 7) {
+            Image(systemName: pipelineToneIcon(tone))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(color)
+            Text(failed ? "Self-check: \(state.failedCount) failed" : "Self-check passed")
+                .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                .foregroundStyle(p.text)
+                .lineLimit(1)
+            Text(detail)
+                .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                .foregroundStyle(p.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 6)
+            Text("See push card ↓")
+                .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                .foregroundStyle(p.accent)
+        }
+        .help("Staging confirms these results on the push card below")
+    }
+
+    private var detail: String {
+        var parts = ["run_pr_gates", "\(state.passedCount)/\(max(state.totalCount, state.checks.count))"]
+        if let ms = state.durationMs, ms > 0 { parts.append(PRGatePipeline.duration(ms)) }
+        var out = parts.joined(separator: " · ")
+        if let sha = PRGatePipeline.shortSHA(state.headSHA) { out += " on \(sha)" }
+        return out
+    }
+}
+
+private func pipelineTone(for status: ChatPRGateCheckStatus) -> PRGatePipeline.Tone {
+    switch status {
+    case .passed: return .passed
+    case .failed: return .failed
+    case .running: return .running
+    case .pending, .skipped: return .pending
+    }
+}
+
+private func pipelineToneIcon(_ tone: PRGatePipeline.Tone) -> String {
+    switch tone {
+    case .passed: return "checkmark.circle.fill"
+    case .failed: return "xmark.circle.fill"
+    case .warning: return "exclamationmark.circle.fill"
+    case .running: return "circle.dotted"
+    case .pending: return "clock"
+    }
+}
+
+private func pipelineToneColor(_ tone: PRGatePipeline.Tone, theme: ThemeTokens) -> Color {
+    switch tone {
+    case .passed: return theme.swiftUIColor("state-done", fallback: .green)
+    case .failed: return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+    case .warning: return theme.swiftUIColor("state-human", fallback: .orange)
+    case .running: return theme.palette.accent
+    case .pending: return theme.palette.secondaryText
     }
 }
 

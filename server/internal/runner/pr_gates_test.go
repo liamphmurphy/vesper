@@ -325,7 +325,6 @@ forbidden_patterns:
 		t.Fatal(err)
 	}
 	dir := ".vesper-run/repos/acme/alpha"
-	run := e.chatRun(chat.ID)
 
 	// The report request_push records when the person asks to skip the gates.
 	skippedReport := func(branch string) []byte {
@@ -341,6 +340,8 @@ forbidden_patterns:
 	stage := func(branch, script string) (store.PushRequest, prgates.Report) {
 		t.Helper()
 		e.postSh(chat.ID, "cd "+dir+" && git checkout -q main && git checkout -q -b "+branch+" && "+script+" && git add -A && git commit -qm 'Change'")
+		// The chat has a run only once a message has been posted.
+		run := e.chatRun(chat.ID)
 		// No PR contract sections in the body: skipped gates don't check it.
 		req, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
 			WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
@@ -957,6 +958,12 @@ commands:
 	if reusedCount != 3 {
 		t.Fatalf("case 1 expected 3 reused Tier 2 checks in staging report, got %d: %+v", reusedCount, rep1.Checks)
 	}
+	if rep1.SelfCheck == nil || rep1.SelfCheck.HeadSHA != rep1.HeadSHA || rep1.SelfCheck.Status != prgates.StatusPassed {
+		t.Fatalf("case 1 staging report must carry the passing self-check on the same head, got self_check=%+v head=%q", rep1.SelfCheck, rep1.HeadSHA)
+	}
+	if rep1.ReuseMissReason != "" {
+		t.Fatalf("case 1 full reuse must not report a miss, got %q", rep1.ReuseMissReason)
+	}
 
 	// Case 2: Commit after run_pr_gates within the same turn introduces
 	// FORBIDDEN_LINT -> staging MUST invalidate cache, re-run Tier 2, and block auto_push.
@@ -1005,6 +1012,12 @@ commands:
 	if !lintFailed {
 		t.Fatalf("case 2 expected fresh lint failure in staging, got %+v", rep2.Checks)
 	}
+	if rep2.SelfCheck == nil || rep2.SelfCheck.HeadSHA == rep2.HeadSHA {
+		t.Fatalf("case 2 self-check should be on the pre-edit head, got self_check=%+v head=%q", rep2.SelfCheck, rep2.HeadSHA)
+	}
+	if !strings.Contains(rep2.ReuseMissReason, "HEAD moved") || !strings.Contains(rep2.ReuseMissReason, "after run_pr_gates") {
+		t.Fatalf("case 2 staging must say HEAD moved after run_pr_gates, got %q", rep2.ReuseMissReason)
+	}
 
 	// Case 3: Draft run_pr_gates skips tests (build & lint pass), then non-draft
 	// request_push stages -> build & lint reused, tests executed fresh (3 total).
@@ -1052,6 +1065,9 @@ commands:
 				t.Errorf("case 3 tests must run fresh (not reused from draft skip), got %+v", ch)
 			}
 		}
+	}
+	if rep3.ReuseMissReason != "" {
+		t.Errorf("case 3 tests were skipped in the draft self-check, so running them is not a reuse miss; got %q", rep3.ReuseMissReason)
 	}
 
 	// Case 4: Dirty worktree during run_pr_gates (even with CleanWorktree disabled)
@@ -1102,6 +1118,9 @@ commands:
 		if strings.Contains(ch.Summary, "(reused from run_pr_gates)") {
 			t.Fatalf("case 4 check %s unexpectedly reused from dirty preflight: %+v", ch.ID, ch)
 		}
+	}
+	if !strings.Contains(rep4.ReuseMissReason, "uncommitted changes during run_pr_gates") {
+		t.Fatalf("case 4 staging must explain the dirty self-check, got %q", rep4.ReuseMissReason)
 	}
 }
 

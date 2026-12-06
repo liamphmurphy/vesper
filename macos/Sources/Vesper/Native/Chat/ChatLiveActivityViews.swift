@@ -1357,8 +1357,14 @@ struct ChatLiveActivityCardView: View {
                                 .padding(.vertical, 8)
                         }
 
-                        // Live animated PR quality gates checklist (mid-turn run_pr_gates or Runner.stage)
-                        if let prGateLive = activity.prGateLive {
+                        // Live run_pr_gates self-check. Once push staging starts, the push card
+                        // owns the gates, so a finished self-check folds to one line here.
+                        if let prGateLive = activity.prGateLive, !prGateLive.isRunning, activity.prGateStaging != nil {
+                            Divider()
+                            ChatPRGatesSelfCheckLineView(state: prGateLive)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                        } else if let prGateLive = activity.prGateLive {
                             Divider()
                             ChatPRGatesWorkingSectionView(
                                 state: prGateLive,
@@ -1582,8 +1588,8 @@ struct ChatLiveActivityCardView: View {
         }()
 
         let positiveNotices = activity.runnerNotices.filter { $0.tone == .positive }
-        let draftPRNum = activity.prGateLive?.draftPRNumber
-        let draftPRUrl = activity.prGateLive?.draftPRURL
+        let draftPRNum = (activity.prGateLive ?? activity.prGateStaging)?.draftPRNumber
+        let draftPRUrl = (activity.prGateLive ?? activity.prGateStaging)?.draftPRURL
         let hasEnvChips = !positiveNotices.isEmpty || (draftPRNum != nil && (draftPRUrl?.isEmpty == false))
 
         return VStack(alignment: .leading, spacing: 6) {
