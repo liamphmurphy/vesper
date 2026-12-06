@@ -3,7 +3,7 @@
 # headless design worker on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-server-shard test-server-changed test-worker test-mac build-ios lint lint-server lint-macos lint-worker lint-vendor-agnostic build build-server reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-server-shard test-server-changed test-worker test-mac test-mac-changed build-ios lint lint-server lint-macos lint-worker lint-vendor-agnostic build build-server reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -94,6 +94,9 @@ test-worker: worker-deps ## Typecheck the design worker and run its unit tests
 
 test-mac: ## Build and run the macOS app Swift tests (macos/Makefile)
 	$(MAKE) -C macos check
+
+test-mac-changed: ## Run macOS Swift tests scoped to changed/affected suites (uses VESPER_CHANGED_FILES and VESPER_AFFECTED_TEST_FILES)
+	@scripts/test-mac-changed.sh
 
 build-ios: ## Build the iOS companion app, share extension, and widgets for iOS Simulator (unsigned)
 	xcodebuild -project ios/VesperCompanion.xcodeproj -scheme VesperCompanion \
