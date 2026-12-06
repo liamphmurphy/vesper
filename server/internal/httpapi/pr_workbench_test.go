@@ -1,14 +1,17 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -299,5 +302,119 @@ func TestPRWorkbenchGuidedReviewViewedMarksFollowTheDiff(t *testing.T) {
 	}
 	if v := fileOf(toolGuide, "README.md")["view"]; v != "viewed" {
 		t.Fatalf("the persona's guide lost the person's viewed mark: %v", v)
+	}
+}
+
+func TestPRWorkbenchConcurrentSubmitAndRetryAfterFailure(t *testing.T) {
+	t.Parallel()
+	var failGitHub atomic.Bool
+	var blockSubmit atomic.Bool
+	var concurrentSubmitCalls atomic.Int32
+	submitStarted := make(chan struct{}, 4)
+	releaseSubmit := make(chan struct{})
+
+	ghServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/repos/acme/vesper/pulls/42/reviews" {
+			if failGitHub.Load() {
+				w.WriteHeader(http.StatusBadGateway)
+				_ = json.NewEncoder(w).Encode(map[string]any{"message": "upstream unavailable"})
+				return
+			}
+			concurrentSubmitCalls.Add(1)
+			if blockSubmit.Load() {
+				submitStarted <- struct{}{}
+				<-releaseSubmit
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       888,
+				"state":    "APPROVED",
+				"html_url": "https://github.com/acme/vesper/pull/42#pullrequestreview-888",
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ghServer.Close()
+
+	rawKey := make([]byte, 32)
+	_, _ = rand.Read(rawKey)
+	box, err := secrets.NewBox(base64.StdEncoding.EncodeToString(rawKey))
+	if err != nil {
+		t.Fatalf("secrets box: %v", err)
+	}
+
+	e := newChatEnvServer(t, nil, func(s *Server) {
+		s.Secrets = &secrets.Service{Q: s.Q, Box: box}
+		s.GitHubAPIURL = ghServer.URL
+		s.GitHubPR = &githubpr.Service{BaseURL: ghServer.URL, HTTP: ghServer.Client()}
+	})
+	e.want("PUT", "/secrets", map[string]any{"name": "git:pat", "value": "ghp_testtoken1234567890"}, http.StatusOK)
+
+	// Create a draft review.
+	draft := e.want("PUT", "/github/prs/acme/vesper/42/review", map[string]any{
+		"head_sha": "abc1234",
+		"event":    "APPROVE",
+		"body":     "Looks good!",
+	}, http.StatusOK)
+	reviewID := draft["id"].(string)
+
+	// 1. Transient GitHub failure must revert status back to 'draft' so a retry succeeds.
+	failGitHub.Store(true)
+	failCode, _ := e.do("POST", "/github/prs/reviews/"+reviewID+"/submit", map[string]any{})
+	if failCode == http.StatusOK {
+		t.Fatalf("expected error on GitHub 502, got 200")
+	}
+	wbStore := &githubpr.WorkbenchStore{Pool: e.pool}
+	revAfterFail, _, err := wbStore.GetReview(context.Background(), e.me.WorkspaceID, e.me.ID, uuid.MustParse(reviewID))
+	if err != nil {
+		t.Fatalf("GetReview after failure: %v", err)
+	}
+	if revAfterFail.Status != "draft" {
+		t.Fatalf("status after GitHub failure = %q, want draft", revAfterFail.Status)
+	}
+
+	// 2. Two concurrent submit requests: first calls GitHub, second gets 409 Conflict,
+	//    and GitHub receives exactly ONE SubmitPRReview call.
+	failGitHub.Store(false)
+	blockSubmit.Store(true)
+
+	var firstStatus int
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		firstStatus, _ = e.do("POST", "/github/prs/reviews/"+reviewID+"/submit", map[string]any{})
+	}()
+
+	select {
+	case <-submitStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first submit to reach GitHub")
+	}
+
+	// Second concurrent request while first is in flight must receive 409 Conflict.
+	secondStatus, _ := e.do("POST", "/github/prs/reviews/"+reviewID+"/submit", map[string]any{})
+	if secondStatus != http.StatusConflict {
+		close(releaseSubmit)
+		wg.Wait()
+		t.Fatalf("second concurrent submit status = %d, want 409 Conflict", secondStatus)
+	}
+
+	close(releaseSubmit)
+	wg.Wait()
+
+	if firstStatus != http.StatusOK {
+		t.Fatalf("first submit status = %d, want 200 OK", firstStatus)
+	}
+	if got := concurrentSubmitCalls.Load(); got != 1 {
+		t.Fatalf("GitHub SubmitPRReview calls = %d, want 1", got)
+	}
+	revFinal, _, err := wbStore.GetReview(context.Background(), e.me.WorkspaceID, e.me.ID, uuid.MustParse(reviewID))
+	if err != nil {
+		t.Fatalf("GetReview final: %v", err)
+	}
+	if revFinal.Status != "submitted" {
+		t.Fatalf("final review status = %q, want submitted", revFinal.Status)
 	}
 }
