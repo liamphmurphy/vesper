@@ -225,6 +225,140 @@ public enum CompanionLiveActivityLogic {
     /// Maximum concurrent local Live Activities started by the foreground app.
     public static let maxConcurrentLocalActivities = 3
 
+    /// Minimal snapshot of an existing ActivityKit Live Activity used for reconciliation planning.
+    public struct ExistingActivitySnapshot: Hashable, Sendable {
+        public var activityID: String
+        public var runID: String
+        public var isTerminal: Bool
+        public var updatedAtEpoch: Int64
+
+        public init(activityID: String, runID: String, isTerminal: Bool, updatedAtEpoch: Int64 = 0) {
+            self.activityID = activityID
+            self.runID = runID
+            self.isTerminal = isTerminal
+            self.updatedAtEpoch = updatedAtEpoch
+        }
+    }
+
+    /// Reconciliation plan computed so finished and duplicate activities are ended BEFORE
+    /// evaluating the concurrency cap for starting new local Live Activities.
+    public struct ReconcilePlan: Equatable, Sendable {
+        /// Non-terminal activities whose run is no longer in the live set.
+        public var finishedActivitiesToEnd: [ExistingActivitySnapshot]
+        /// Extra duplicate activities for a live run (all except the chosen primary).
+        public var duplicateActivitiesToEnd: [ExistingActivitySnapshot]
+        /// Primary existing activity ID per live run ID.
+        public var primaryActivityIDByRunID: [String: String]
+        /// Ordered candidate run IDs without an existing activity that fit within `maxConcurrent`
+        /// after finished and duplicate activities are ended.
+        public var runIDsToStart: [String]
+        /// Non-terminal primary activities remaining active before starting `runIDsToStart`.
+        public var remainingLiveCount: Int
+
+        public init(
+            finishedActivitiesToEnd: [ExistingActivitySnapshot],
+            duplicateActivitiesToEnd: [ExistingActivitySnapshot],
+            primaryActivityIDByRunID: [String: String],
+            runIDsToStart: [String],
+            remainingLiveCount: Int
+        ) {
+            self.finishedActivitiesToEnd = finishedActivitiesToEnd
+            self.duplicateActivitiesToEnd = duplicateActivitiesToEnd
+            self.primaryActivityIDByRunID = primaryActivityIDByRunID
+            self.runIDsToStart = runIDsToStart
+            self.remainingLiveCount = remainingLiveCount
+        }
+    }
+
+    /// Plans Live Activity reconciliation:
+    /// 1. Groups existing activities by `runID` (preserving all duplicates).
+    /// 2. Schedules ending all non-terminal activities whose run left `liveRuns`, plus any
+    ///    duplicate activities for the same live `runID` (keeping the newest non-terminal one).
+    /// 3. Computes `remainingLiveCount` from the kept primaries and selects new candidate runs
+    ///    up to `maxConcurrent`.
+    public static func planReconcile(
+        existing: [ExistingActivitySnapshot],
+        liveRuns: [API.Run],
+        now: Date = Date(),
+        maxConcurrent: Int = maxConcurrentLocalActivities
+    ) -> ReconcilePlan {
+        let liveRunIDs = Set(liveRuns.map(\.id))
+
+        var groupedByRunID: [String: [ExistingActivitySnapshot]] = [:]
+        var runIDOrder: [String] = []
+        for snapshot in existing {
+            if groupedByRunID[snapshot.runID] == nil {
+                runIDOrder.append(snapshot.runID)
+            }
+            groupedByRunID[snapshot.runID, default: []].append(snapshot)
+        }
+
+        var finishedToEnd: [ExistingActivitySnapshot] = []
+        var duplicatesToEnd: [ExistingActivitySnapshot] = []
+        var primaryByRunID: [String: String] = [:]
+        var remainingLiveCount = 0
+
+        for runID in runIDOrder {
+            guard let group = groupedByRunID[runID], !group.isEmpty else { continue }
+            if !liveRunIDs.contains(runID) {
+                for item in group where !item.isTerminal {
+                    finishedToEnd.append(item)
+                }
+                continue
+            }
+
+            // Pick the best primary for this live run: prefer non-terminal, then newest updatedAtEpoch,
+            // breaking ties by keeping the first observed entry.
+            let primaryIndex = group.indices.max { a, b in
+                let lhs = group[a]
+                let rhs = group[b]
+                if lhs.isTerminal != rhs.isTerminal {
+                    return lhs.isTerminal && !rhs.isTerminal
+                }
+                if lhs.updatedAtEpoch != rhs.updatedAtEpoch {
+                    return lhs.updatedAtEpoch < rhs.updatedAtEpoch
+                }
+                return a > b
+            } ?? 0
+
+            let primary = group[primaryIndex]
+            primaryByRunID[runID] = primary.activityID
+            if !primary.isTerminal {
+                remainingLiveCount += 1
+            }
+
+            for (idx, item) in group.enumerated() where idx != primaryIndex {
+                duplicatesToEnd.append(item)
+            }
+        }
+
+        let candidates = liveRuns
+            .filter { shouldTrackLocally($0, now: now) }
+            .sorted { a, b in
+                let wa = CompanionActivityLogic.needsAttention(a)
+                let wb = CompanionActivityLogic.needsAttention(b)
+                if wa != wb { return wa }
+                return APIDate.epoch(a.startedAt) > APIDate.epoch(b.startedAt)
+            }
+
+        var availableSlots = max(0, maxConcurrent - remainingLiveCount)
+        var runIDsToStart: [String] = []
+        for run in candidates {
+            guard primaryByRunID[run.id] == nil else { continue }
+            guard availableSlots > 0 else { break }
+            runIDsToStart.append(run.id)
+            availableSlots -= 1
+        }
+
+        return ReconcilePlan(
+            finishedActivitiesToEnd: finishedToEnd,
+            duplicateActivitiesToEnd: duplicatesToEnd,
+            primaryActivityIDByRunID: primaryByRunID,
+            runIDsToStart: runIDsToStart,
+            remainingLiveCount: remainingLiveCount
+        )
+    }
+
     /// API call to upload the device's ActivityKit push-to-start token.
     public static func registerStartTokenRequest(token: String, environment: String) -> APICall {
         APICall(
