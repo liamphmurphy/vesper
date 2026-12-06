@@ -245,7 +245,7 @@ func runPRGatesTool(ctx context.Context, d Deps, c agents.Caller, in RunPRGatesI
 
 type ProposePRGateSettingsIn struct {
 	Persona     string              `json:"persona,omitempty" jsonschema:"Target persona name to update (defaults to you or the chat host) when proposing pr_gates"`
-	PRGates     *prgates.Policy     `json:"pr_gates,omitempty" jsonschema:"Proposed persona-level PR quality gate policy (pass preset like fast/standard/strict, individual boolean checkboxes, limits, or auto_remediate / max_remediation_attempts)"`
+	PRGates     *prgates.Policy     `json:"pr_gates,omitempty" jsonschema:"Proposed persona-level PR quality gate policy (pass preset like fast/standard/strict, individual boolean checkboxes, limits, auto_remediate / max_remediation_attempts, or run_mode: always, or ask to have the persona ask the person before running gates)"`
 	Repository  string              `json:"repository,omitempty" jsonschema:"Target repository URL when proposing repo_config or gate_storage (defaults to the chat's active repository)"`
 	GateStorage string              `json:"gate_storage,omitempty" jsonschema:"Optional per-repository gate storage preference: 'internal' (store gate config inside Vesper with no .vesper/gates.yaml in the repo), 'repo' (commit .vesper/gates.yaml in the repo), or 'unset' (ask before creating)"`
 	RepoConfig  *prgates.RepoConfig `json:"repo_config,omitempty" jsonschema:"Optional repository-level gate commands/patterns stored internally in Vesper without editing the repo"`

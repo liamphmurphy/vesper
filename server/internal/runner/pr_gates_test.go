@@ -243,6 +243,156 @@ forbidden_patterns:
 	}
 }
 
+// TestRunnerPRGatesSkippedAtPersonsRequest stages a push whose request_push
+// asked to skip the gates: the lint violation goes unchecked, the secrets scan
+// still runs and can still fail, and the push never auto-ships.
+func TestRunnerPRGatesSkippedAtPersonsRequest(t *testing.T) {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GIT_PAT"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	e := setup(t)
+	e.setenv("FAKE_HARNESS_MODE", "chat")
+
+	bare := bareRepo(t)
+	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	seedDir := t.TempDir()
+	gitIn(t, seedDir, "clone", "-q", bare, ".")
+	gitIn(t, seedDir, "config", "user.email", "test@example.com")
+	gitIn(t, seedDir, "config", "user.name", "Test")
+	if err := os.MkdirAll(filepath.Join(seedDir, ".vesper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gatesYAML := `version: 1
+commands:
+  lint:
+    - name: Check lint
+      run: '! grep -q "FORBIDDEN_LINT" app.go'
+forbidden_patterns:
+  - id: no-swallowed-sql
+    name: No swallowed SQL errors
+    pattern: '_\s*=\s*pool\.QueryRow\('
+    paths: ["**/*.go"]
+`
+	if err := os.WriteFile(filepath.Join(seedDir, ".vesper", "gates.yaml"), []byte(gatesYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seedDir, "app.go"), []byte("package app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, seedDir, "add", ".vesper/gates.yaml", "app.go")
+	gitIn(t, seedDir, "commit", "-qm", "Add base gates.yaml and app")
+	gitIn(t, seedDir, "push", "-q", "origin", "main")
+
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if out, err := exec.Command("git", "config", "--file", config, "url."+bare+".insteadOf", "https://github.com/acme/alpha.git").CombinedOutput(); err != nil {
+		t.Fatalf("rewrite: %v %s", err, out)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	sec := e.runner.Secrets.(*secrets.Service)
+	if _, err := sec.Set(e.ctx, e.ws, e.me.ID, secrets.SetInput{Name: "git:pat", Value: "ghp_testtoken123"}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(&fakeGitHub{t: t, bare: bare})
+	t.Cleanup(srv.Close)
+	e.runner.Cfg.GitHubAPIURL = srv.URL
+
+	repoURL := "https://github.com/acme/alpha.git"
+	if _, err := e.q.SetRepositoryPushPolicy(e.ctx, store.SetRepositoryPushPolicyParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, RepoUrl: repoURL, AutoPush: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := e.persona("JudySkip", true, false)
+	policy := prgates.PresetPolicy(prgates.PresetStandard)
+	// No follow-up remediation turn: this test is about staging alone.
+	noRemediation := false
+	policy.AutoRemediate = &noRemediation
+	stdBytes, err := policy.MarshalJSONBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{
+		ID: p.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: stdBytes,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/alpha", nil); err != nil {
+		t.Fatal(err)
+	}
+	dir := ".vesper-run/repos/acme/alpha"
+	run := e.chatRun(chat.ID)
+
+	// The report request_push records when the person asks to skip the gates.
+	skippedReport := func(branch string) []byte {
+		runPolicy, skipped := policy.WithGatesSkipped()
+		rep := prgates.NewPendingReport(runPolicy, "JudySkip", repoURL, branch)
+		rep.MarkGatesSkipped("skip PR gates", skipped)
+		raw, err := json.Marshal(rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	stage := func(branch, script string) (store.PushRequest, prgates.Report) {
+		t.Helper()
+		e.postSh(chat.ID, "cd "+dir+" && git checkout -q main && git checkout -q -b "+branch+" && "+script+" && git add -A && git commit -qm 'Change'")
+		// No PR contract sections in the body: skipped gates don't check it.
+		req, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+			WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+			PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: branch, Title: "Ship it", Body: "no sections",
+			GateReport: skippedReport(branch),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.postSh(chat.ID, "cd "+dir+" && true")
+		staged, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: req.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rep prgates.Report
+		if err := json.Unmarshal(staged.GateReport, &rep); err != nil {
+			t.Fatalf("unmarshal gate_report: %v (raw=%s)", err, staged.GateReport)
+		}
+		return staged, rep
+	}
+	checkStatus := func(rep prgates.Report, id string) string {
+		for _, ch := range rep.Checks {
+			if ch.ID == id {
+				return ch.Status
+			}
+		}
+		return ""
+	}
+
+	// A lint violation the person chose not to check: skipped, secrets scan
+	// passes, and the push waits for the person even though the repo auto-pushes.
+	staged, rep := stage("feat/skip-lint", "printf 'package app\\n// FORBIDDEN_LINT\\n' > app.go")
+	if staged.State != "pending" {
+		t.Fatalf("skipped-gates push state = %q, want pending (never auto-ship)", staged.State)
+	}
+	if rep.Status != prgates.StatusSkipped || !rep.GatesSkipped || rep.SkipReason != "skip PR gates" {
+		t.Fatalf("report = %+v, want skipped with the person's reason", rep)
+	}
+	if got := checkStatus(rep, prgates.GateLint); got != prgates.StatusSkipped {
+		t.Fatalf("lint check = %q, want skipped", got)
+	}
+	if got := checkStatus(rep, prgates.GateNoSecretsAndPatterns); got != prgates.StatusPassed {
+		t.Fatalf("secrets scan = %q, want passed", got)
+	}
+
+	// Skipping never turns off the secrets and forbidden-pattern scan.
+	_, rep = stage("feat/skip-sql", "printf 'package app\\nfunc Bad() { _ = pool.QueryRow() }\\n' > app.go")
+	if rep.Status != prgates.StatusFailed || checkStatus(rep, prgates.GateNoSecretsAndPatterns) != prgates.StatusFailed || !rep.GatesSkipped {
+		t.Fatalf("report = %+v, want the forbidden-pattern scan to fail while the rest stay skipped", rep)
+	}
+}
+
 func TestRunnerInTurnPRGateInferAndRunJobs(t *testing.T) {
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")

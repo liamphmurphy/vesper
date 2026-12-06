@@ -292,6 +292,10 @@ type prGateExecInput struct {
 	ReadBaseFile    func(ctx context.Context, relPath string) ([]byte, bool)
 	ListBaseFiles   func(ctx context.Context) map[string][]byte
 	ReadWorkdirFile func(ctx context.Context, relPath string) ([]byte, bool)
+	// SkipReason is set when the person asked to skip the gates for this push;
+	// Policy is then the reduced policy and SkippedGateIDs the gates it left out.
+	SkipReason     string
+	SkippedGateIDs []string
 }
 
 // startPRGatesWorker claims queued pr_gate_jobs (infer_repo_gates, run_pr_gates)
@@ -547,6 +551,15 @@ func (r *Runner) evaluatePushGates(
 		return r.evaluateOffPresetPushGates(ctx, req, policy, personaName, diffFiles, changedPaths)
 	}
 
+	// request_push records the person's request to skip the gates on the
+	// push request's initial report; restaging keeps it on the report it writes.
+	var skipReason string
+	var skippedIDs []string
+	if requested := pushRequestSkipReason(req.GateReport); requested != "" {
+		policy, skippedIDs = policy.WithGatesSkipped()
+		skipReason = requested
+	}
+
 	reqID := req.ID
 	report := r.executePRGates(ctx, c, prGateExecInput{
 		RunID:         c.run.ID,
@@ -571,6 +584,8 @@ func (r *Runner) evaluatePushGates(
 		ListBaseFiles: func(ctx context.Context) map[string][]byte {
 			return r.scanRepoGateFilesAtCommit(ctx, readBaseFile, listBasePaths)
 		},
+		SkipReason:     skipReason,
+		SkippedGateIDs: skippedIDs,
 	})
 	raw, err := json.Marshal(report)
 	if err != nil {
@@ -607,7 +622,10 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 		c.chatID = in.ChatID
 	}
 	report := prgates.NewPendingReport(in.Policy, in.PersonaName, in.RepoURL, in.Branch)
-	if len(report.Checks) == 0 {
+	if in.SkipReason != "" {
+		report.MarkGatesSkipped(in.SkipReason, in.SkippedGateIDs)
+	}
+	if !in.Policy.AnyEnabled() {
 		report.Recount(true)
 		return report
 	}
@@ -2043,6 +2061,22 @@ func (r *Runner) pushBranchObjectsForDraftBackup(ctx context.Context, c runCtx, 
 	return markerValue(out, stagedMarker), staging, nil
 }
 
+// pushRequestSkipReason returns the person's request to skip the gates
+// recorded on a push request's gate report, or "" when they weren't skipped.
+func pushRequestSkipReason(raw []byte) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var rep prgates.Report
+	if err := json.Unmarshal(raw, &rep); err != nil || !rep.GatesSkipped {
+		return ""
+	}
+	if reason := prgates.ClipSkipReason(rep.SkipReason); reason != "" {
+		return reason
+	}
+	return "The person asked to skip the PR quality gates."
+}
+
 func gateReportBlocksAutoShip(raw []byte) bool {
 	if len(raw) == 0 || string(raw) == "null" {
 		return false
@@ -2051,7 +2085,8 @@ func gateReportBlocksAutoShip(raw []byte) bool {
 	if err := json.Unmarshal(raw, &rep); err != nil {
 		return false
 	}
-	if rep.ConfigModified {
+	// Skipped gates never auto-ship: the person approves the push on the card.
+	if rep.ConfigModified || rep.GatesSkipped {
 		return true
 	}
 	return rep.Status == prgates.StatusFailed && rep.BlockAutoPush

@@ -39,6 +39,13 @@ const (
 // and RequiredSections is omitted.
 var DefaultRequiredSections = []string{"Problem", "Change", "Verification", "Risk"}
 
+// Run modes decide whether a persona runs its PR quality gates without asking
+// the person first. The empty string means RunModeAlways.
+const (
+	RunModeAlways = "always"
+	RunModeAsk    = "ask"
+)
+
 // ValidPresets are the accepted persona PR gate preset names.
 var ValidPresets = []string{PresetOff, PresetFast, PresetStandard, PresetStrict, PresetCustom}
 
@@ -87,6 +94,11 @@ type Policy struct {
 	RequireOverride        *bool `json:"require_override,omitempty"`
 	AutoRemediate          *bool `json:"auto_remediate,omitempty"`
 	MaxRemediationAttempts int   `json:"max_remediation_attempts,omitempty"`
+
+	// RunMode is RunModeAsk when the persona should ask the person before
+	// running run_pr_gates; empty or RunModeAlways runs them unless the person
+	// says to skip them.
+	RunMode string `json:"run_mode,omitempty" jsonschema:"always (default: run the gates unless the person says to skip them) or ask (ask the person before running them)"`
 }
 
 // GateDescriptor documents one check-listable gate for settings UI and MCP tools.
@@ -355,6 +367,10 @@ func (p Policy) MarshalJSONBytes() ([]byte, error) {
 // Normalize fills defaults, validates bounds, and reconciles Preset with the
 // enabled checkboxes.
 func (p *Policy) Normalize() error {
+	p.RunMode = strings.ToLower(strings.TrimSpace(p.RunMode))
+	if p.RunMode != "" && p.RunMode != RunModeAlways && p.RunMode != RunModeAsk {
+		return apperr.Invalid("pr_gates.run_mode", "must be %s or %s", RunModeAlways, RunModeAsk)
+	}
 	preset := strings.ToLower(strings.TrimSpace(p.Preset))
 	if preset == "" {
 		if p.AnyEnabled() {
@@ -398,6 +414,7 @@ func (p *Policy) Normalize() error {
 		if p.MaxRemediationAttempts > 0 {
 			expanded.MaxRemediationAttempts = p.MaxRemediationAttempts
 		}
+		expanded.RunMode = p.RunMode
 		*p = expanded
 	}
 	if preset == PresetOff && !p.AnyEnabled() {
@@ -561,6 +578,12 @@ func (p Policy) AutoRemediates() bool {
 	return p.AutoRemediate == nil || *p.AutoRemediate
 }
 
+// AsksBeforeRunning reports whether the persona asks the person before running
+// its PR quality gates.
+func (p Policy) AsksBeforeRunning() bool {
+	return p.RunMode == RunModeAsk
+}
+
 // EffectiveMaxRemediationAttempts returns the configured bounded remediation
 // attempt limit, defaulting to DefaultMaxRemediationAttempts.
 func (p Policy) EffectiveMaxRemediationAttempts() int {
@@ -603,7 +626,14 @@ func (p Policy) PromptMarkdown(personaName string, repoOverride *RepoConfig, gat
 		who = "this persona"
 	}
 	fmt.Fprintf(&b, "\n### PR Quality Gates (%s — %s, %d/%d active)\n", who, p.Preset, p.EnabledCount(), TotalGates())
-	b.WriteString("Vesper enforces these checked gates automatically on request_push and independently in a credential-free workspace when staging your branch. Run `run_pr_gates` before `request_push`; if any gate fails, fix the root cause, commit, and re-run `run_pr_gates` until all checks pass before calling `request_push`:\n")
+	b.WriteString("Vesper enforces these checked gates automatically on request_push and independently in a credential-free workspace when staging your branch. ")
+	runVerb := "Run"
+	if p.AsksBeforeRunning() {
+		b.WriteString("**Ask first:** before running `run_pr_gates`, ask the person whether to run the gates or skip them for this push (a choices block), unless they already said which in this chat. If they choose to run them, ")
+		runVerb = "run"
+	}
+	b.WriteString(runVerb + " `run_pr_gates` before `request_push`; if any gate fails, fix the root cause, commit, and re-run `run_pr_gates` until all checks pass before calling `request_push`. ")
+	b.WriteString("**When the person tells you to skip the gates**, don't run `run_pr_gates`: call `request_push` with `skip_gates: true` and `skip_gates_reason` quoting what they said. Vesper then skips every gate except the secrets scan and the push always waits for their approval on the card. Never skip the gates unless the person asked:\n")
 	if p.PRContract {
 		secs := p.RequiredSections
 		if len(secs) == 0 {

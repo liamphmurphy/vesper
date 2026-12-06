@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -126,5 +127,38 @@ func TestRedactAndBudgetCodeChangesPreservesAllPathsForGates(t *testing.T) {
 	}
 	if all[55].Patch == nil || strings.Contains(*all[55].Patch, "secret-val-55") {
 		t.Fatalf("secret was not redacted in uncapped gate change #55: %v", all[55].Patch)
+	}
+}
+
+func TestSkippedGatesNeverAutoShip(t *testing.T) {
+	t.Parallel()
+	run, skipped := prgates.PresetPolicy(prgates.PresetStandard).WithGatesSkipped()
+	rep := prgates.NewPendingReport(run, "Judy", "https://github.com/acme/alpha.git", "feat/x")
+	rep.MarkGatesSkipped("just push it, skip PR gates", skipped)
+	rep.SetCheck(prgates.GateResult{ID: prgates.GateNoSecretsAndPatterns, Status: prgates.StatusPassed})
+	rep.Recount(true)
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gateReportBlocksAutoShip(raw) {
+		t.Fatalf("skipped gates must block auto-ship: %s", raw)
+	}
+	if got := pushRequestSkipReason(raw); got != "just push it, skip PR gates" {
+		t.Fatalf("pushRequestSkipReason = %q", got)
+	}
+
+	passing := prgates.NewPendingReport(prgates.PresetPolicy(prgates.PresetFast), "Judy", "", "feat/x")
+	for _, ch := range passing.Checks {
+		ch.Status = prgates.StatusPassed
+		passing.SetCheck(ch)
+	}
+	passing.Recount(true)
+	raw, _ = json.Marshal(passing)
+	if gateReportBlocksAutoShip(raw) || pushRequestSkipReason(raw) != "" {
+		t.Fatalf("a passing report without a skip must auto-ship: %s", raw)
+	}
+	if pushRequestSkipReason(nil) != "" || pushRequestSkipReason([]byte("null")) != "" {
+		t.Fatal("no report means no skip")
 	}
 }

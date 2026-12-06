@@ -19419,6 +19419,8 @@ extension API {
         public var durationMs: Swift.Int?
         public var failedCount: Swift.Int
         public var finishedAt: Swift.String?
+        /// The person asked to skip the gates for this push. Only the secrets scan ran, and the push never auto-ships.
+        public var gatesSkipped: Swift.Bool?
         public var maxRemediationAttempts: Swift.Int?
         public var passedCount: Swift.Int
         public var personaName: Swift.String?
@@ -19427,6 +19429,8 @@ extension API {
         public var repository: Swift.String?
         public var requireOverride: Swift.Bool
         public var runningCount: Swift.Int
+        /// What the person said when they asked to skip the gates.
+        public var skipReason: Swift.String?
         public var skippedCount: Swift.Int
         public var startedAt: Swift.String?
         public var status: Status
@@ -19453,6 +19457,7 @@ extension API {
             durationMs: Swift.Int? = nil,
             failedCount: Swift.Int,
             finishedAt: Swift.String? = nil,
+            gatesSkipped: Swift.Bool? = nil,
             maxRemediationAttempts: Swift.Int? = nil,
             passedCount: Swift.Int,
             personaName: Swift.String? = nil,
@@ -19461,6 +19466,7 @@ extension API {
             repository: Swift.String? = nil,
             requireOverride: Swift.Bool,
             runningCount: Swift.Int,
+            skipReason: Swift.String? = nil,
             skippedCount: Swift.Int,
             startedAt: Swift.String? = nil,
             status: Status,
@@ -19476,6 +19482,7 @@ extension API {
             self.durationMs = durationMs
             self.failedCount = failedCount
             self.finishedAt = finishedAt
+            self.gatesSkipped = gatesSkipped
             self.maxRemediationAttempts = maxRemediationAttempts
             self.passedCount = passedCount
             self.personaName = personaName
@@ -19484,6 +19491,7 @@ extension API {
             self.repository = repository
             self.requireOverride = requireOverride
             self.runningCount = runningCount
+            self.skipReason = skipReason
             self.skippedCount = skippedCount
             self.startedAt = startedAt
             self.status = status
@@ -19501,6 +19509,7 @@ extension API {
             case durationMs = "duration_ms"
             case failedCount = "failed_count"
             case finishedAt = "finished_at"
+            case gatesSkipped = "gates_skipped"
             case maxRemediationAttempts = "max_remediation_attempts"
             case passedCount = "passed_count"
             case personaName = "persona_name"
@@ -19509,6 +19518,7 @@ extension API {
             case repository
             case requireOverride = "require_override"
             case runningCount = "running_count"
+            case skipReason = "skip_reason"
             case skippedCount = "skipped_count"
             case startedAt = "started_at"
             case status
@@ -19527,6 +19537,7 @@ extension API {
             self.durationMs = try c.decodeIfPresent(Swift.Int.self, forKey: .durationMs)
             self.failedCount = try c.decode(Swift.Int.self, forKey: .failedCount)
             self.finishedAt = try c.decodeIfPresent(Swift.String.self, forKey: .finishedAt)
+            self.gatesSkipped = try c.decodeIfPresent(Swift.Bool.self, forKey: .gatesSkipped)
             self.maxRemediationAttempts = try c.decodeIfPresent(Swift.Int.self, forKey: .maxRemediationAttempts)
             self.passedCount = try c.decode(Swift.Int.self, forKey: .passedCount)
             self.personaName = try c.decodeIfPresent(Swift.String.self, forKey: .personaName)
@@ -19535,6 +19546,7 @@ extension API {
             self.repository = try c.decodeIfPresent(Swift.String.self, forKey: .repository)
             self.requireOverride = try c.decode(Swift.Bool.self, forKey: .requireOverride)
             self.runningCount = try c.decode(Swift.Int.self, forKey: .runningCount)
+            self.skipReason = try c.decodeIfPresent(Swift.String.self, forKey: .skipReason)
             self.skippedCount = try c.decode(Swift.Int.self, forKey: .skippedCount)
             self.startedAt = try c.decodeIfPresent(Swift.String.self, forKey: .startedAt)
             self.status = try c.decode(Status.self, forKey: .status)
@@ -19553,6 +19565,7 @@ extension API {
             try c.encodeIfPresent(durationMs, forKey: .durationMs)
             try c.encode(failedCount, forKey: .failedCount)
             try c.encodeIfPresent(finishedAt, forKey: .finishedAt)
+            try c.encodeIfPresent(gatesSkipped, forKey: .gatesSkipped)
             try c.encodeIfPresent(maxRemediationAttempts, forKey: .maxRemediationAttempts)
             try c.encode(passedCount, forKey: .passedCount)
             try c.encodeIfPresent(personaName, forKey: .personaName)
@@ -19561,6 +19574,7 @@ extension API {
             try c.encodeIfPresent(repository, forKey: .repository)
             try c.encode(requireOverride, forKey: .requireOverride)
             try c.encode(runningCount, forKey: .runningCount)
+            try c.encodeIfPresent(skipReason, forKey: .skipReason)
             try c.encode(skippedCount, forKey: .skippedCount)
             try c.encodeIfPresent(startedAt, forKey: .startedAt)
             try c.encode(status, forKey: .status)
@@ -20437,8 +20451,19 @@ extension API {
         public var preset: PRGatePreset?
         public var requireOverride: Swift.Bool?
         public var requiredSections: [Swift.String]?
+        /// always (the default): the persona runs the gates unless the person says to skip them. ask: the persona asks the person before running them.
+        public var runMode: RunMode?
         public var testPaired: Swift.Bool?
         public var tests: Swift.Bool?
+
+        /// always (the default): the persona runs the gates unless the person says to skip them. ask: the persona asks the person before running them.
+        public struct RunMode: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let always = RunMode(rawValue: "always")
+            public static let ask = RunMode(rawValue: "ask")
+            public static let allKnown: [RunMode] = [always, ask]
+        }
 
         public init(
             autoRemediate: Swift.Bool? = nil,
@@ -20459,6 +20484,7 @@ extension API {
             preset: PRGatePreset? = nil,
             requireOverride: Swift.Bool? = nil,
             requiredSections: [Swift.String]? = nil,
+            runMode: RunMode? = nil,
             testPaired: Swift.Bool? = nil,
             tests: Swift.Bool? = nil
         ) {
@@ -20480,6 +20506,7 @@ extension API {
             self.preset = preset
             self.requireOverride = requireOverride
             self.requiredSections = requiredSections
+            self.runMode = runMode
             self.testPaired = testPaired
             self.tests = tests
         }
@@ -20503,6 +20530,7 @@ extension API {
             case preset
             case requireOverride = "require_override"
             case requiredSections = "required_sections"
+            case runMode = "run_mode"
             case testPaired = "test_paired"
             case tests
         }
@@ -20527,6 +20555,7 @@ extension API {
             self.preset = try c.decodeIfPresent(PRGatePreset.self, forKey: .preset)
             self.requireOverride = try c.decodeIfPresent(Swift.Bool.self, forKey: .requireOverride)
             self.requiredSections = try c.decodeIfPresent([Swift.String].self, forKey: .requiredSections)
+            self.runMode = try c.decodeIfPresent(RunMode.self, forKey: .runMode)
             self.testPaired = try c.decodeIfPresent(Swift.Bool.self, forKey: .testPaired)
             self.tests = try c.decodeIfPresent(Swift.Bool.self, forKey: .tests)
         }
@@ -20551,6 +20580,7 @@ extension API {
             try c.encodeIfPresent(preset, forKey: .preset)
             try c.encodeIfPresent(requireOverride, forKey: .requireOverride)
             try c.encodeIfPresent(requiredSections, forKey: .requiredSections)
+            try c.encodeIfPresent(runMode, forKey: .runMode)
             try c.encodeIfPresent(testPaired, forKey: .testPaired)
             try c.encodeIfPresent(tests, forKey: .tests)
         }
