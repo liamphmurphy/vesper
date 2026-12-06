@@ -7,6 +7,7 @@ public enum ChatInspectorLogic {
     public static let runsTabId = "runs"
     public static let coordinatorTabId = "coordinator"
     public static let turnTabId = "turn"
+    public static let spaceTabId = "space"
     public static let designTabId = "design"
     public static let canvasTabId = "canvas"
     public static let threadTabId = "thread"
@@ -554,6 +555,16 @@ public enum ChatInspectorLogic {
             badge: workbenchBadgeCount > 0 ? NavBadge(text: "\(workbenchBadgeCount)", tone: .accent) : nil,
             sections: activitySections
         ))
+
+        if input.session?.space != nil {
+            tabs.append(InspectorTab(
+                id: spaceTabId,
+                label: "Space",
+                icon: "spaces",
+                kind: .native,
+                width: .regular
+            ))
+        }
 
         if let designId = effectiveDesignId {
             let props: [String: JSONValue] = [

@@ -40,6 +40,7 @@ struct SpacesHomeScreen: View {
             navigator: SpacesLogic.navModel(
                 spaces: rawSpaces,
                 activeSpaceId: nil,
+                allSpaceChats: spaceChats,
                 personas: personas,
                 origin: context.baseURL()
             )

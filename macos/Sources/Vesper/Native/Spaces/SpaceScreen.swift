@@ -97,6 +97,7 @@ struct SpaceScreen: View {
         let models = context.store.entry(Self.modelsRequest).data ?? []
         let spaces = context.store.entry(Self.spacesRequest).data?.spaces ?? []
         let spaceChats = chatsEntry.data?.chats ?? []
+        let allSpaceChats = context.store.entry(SpacesLogic.allSpaceChatsRequest).data?.chats ?? []
 
         Group {
             if let error = spaceEntry.error, space == nil {
@@ -179,14 +180,15 @@ struct SpaceScreen: View {
             syncWatches()
             installInspectorView(space: space)
         }
-        .onChange(of: chromeFingerprint(space: space, sources: sources, reposCount: repos.count, linksCount: knowledgeLinks.count, branchesCount: branches.count, activeBranchesCount: SpacesLogic.activeBranches(branches).count, personasCount: personas.count, spacesCount: spaces.count, chatsCount: spaceChats.count)) { _, _ in
+        .onChange(of: chromeFingerprint(space: space, sources: sources, reposCount: repos.count, linksCount: knowledgeLinks.count, branchesCount: branches.count, activeBranchesCount: SpacesLogic.activeBranches(branches).count, personasCount: personas.count, spacesCount: spaces.count, chatsCount: spaceChats.count, allInFlightCount: SpacesLogic.inFlightChats(allSpaceChats).count)) { _, _ in
             publishChrome(
                 space: space,
                 repos: repos,
                 branches: branches,
                 personas: personas,
                 spaces: spaces,
-                chats: spaceChats
+                chats: spaceChats,
+                allSpaceChats: allSpaceChats
             )
         }
         .onAppear {
@@ -196,7 +198,8 @@ struct SpaceScreen: View {
                 branches: branches,
                 personas: personas,
                 spaces: spaces,
-                chats: spaceChats
+                chats: spaceChats,
+                allSpaceChats: allSpaceChats
             )
             installCommands(space: space)
             installInspectorView(space: space)
@@ -833,9 +836,10 @@ struct SpaceScreen: View {
         activeBranchesCount: Int,
         personasCount: Int,
         spacesCount: Int,
-        chatsCount: Int
+        chatsCount: Int,
+        allInFlightCount: Int = 0
     ) -> String {
-        "\(space?.id ?? "")|\(space?.name ?? "")|\(space?.coordinatorChatId ?? "")|\(space?.instructions.count ?? 0)|\(space?.spaceMemory ?? false)|\(space?.personaId ?? "")|\(space?.sourceCount ?? 0)|\(sources.count)|\(reposCount)|\(linksCount)|\(branchesCount)|\(activeBranchesCount)|\(personasCount)|\(spacesCount)|\(chatsCount)|\(editing)|\(inspectorOpen)|\(inspectorTabId)"
+        "\(space?.id ?? "")|\(space?.name ?? "")|\(space?.coordinatorChatId ?? "")|\(space?.instructions.count ?? 0)|\(space?.spaceMemory ?? false)|\(space?.personaId ?? "")|\(space?.sourceCount ?? 0)|\(sources.count)|\(reposCount)|\(linksCount)|\(branchesCount)|\(activeBranchesCount)|\(personasCount)|\(spacesCount)|\(chatsCount)|\(allInFlightCount)|\(editing)|\(inspectorOpen)|\(inspectorTabId)"
     }
 
     private func publishChrome(
@@ -844,12 +848,14 @@ struct SpaceScreen: View {
         branches: [API.ChatSpaceBranch],
         personas: [API.Persona],
         spaces: [API.ChatSpace],
-        chats: [API.ChatSession]
+        chats: [API.ChatSession],
+        allSpaceChats: [API.ChatSession] = []
     ) {
         let nav = SpacesLogic.navModel(
             spaces: spaces,
             activeSpaceId: spaceId.isEmpty ? nil : spaceId,
             chats: chats,
+            allSpaceChats: allSpaceChats,
             personas: personas,
             origin: context.baseURL()
         )
@@ -1181,6 +1187,7 @@ struct SpaceScreen: View {
         watch(Self.personasRequest)
         watch(Self.modelsRequest)
         watch(Self.spacesRequest)
+        watch(SpacesLogic.allSpaceChatsRequest)
     }
 }
 

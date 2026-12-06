@@ -311,12 +311,37 @@ public enum SpacesLogic {
         spaces: [API.ChatSpace],
         activeSpaceId: String?,
         chats: [API.ChatSession] = [],
+        allSpaceChats: [API.ChatSession] = [],
         viewedChatId: String? = nil,
         personas: [API.Persona] = [],
         origin: URL? = nil
     ) -> NavModel {
         let personaById = Dictionary(personas.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let sortedChats = sortChats(chats, sort: .newest)
+        var runningSpaceIds = Set<String>()
+        var unreadBySpaceId: [String: Int] = [:]
+        for chat in allSpaceChats {
+            guard let sid = chat.space?.id else { continue }
+            if chat.state == .running {
+                runningSpaceIds.insert(sid)
+            }
+            if chat.unread > 0 && chat.id != viewedChatId {
+                unreadBySpaceId[sid, default: 0] += chat.unread
+            }
+        }
+        if let activeSpaceId {
+            if sortedChats.contains(where: { $0.state == .running }) {
+                runningSpaceIds.insert(activeSpaceId)
+            }
+            if unreadBySpaceId[activeSpaceId] == nil {
+                let activeUnread = sortedChats
+                    .filter { $0.unread > 0 && $0.id != viewedChatId }
+                    .reduce(0) { $0 + $1.unread }
+                if activeUnread > 0 {
+                    unreadBySpaceId[activeSpaceId] = activeUnread
+                }
+            }
+        }
 
         let spaceItems = spaces.map { sp -> NavItem in
             let isActive = sp.id == activeSpaceId
@@ -360,13 +385,15 @@ public enum SpacesLogic {
                 children = rows
             }
 
-            let hasRunning = isActive && sortedChats.contains(where: { $0.state == .running })
+            let hasRunning = runningSpaceIds.contains(sp.id)
+            let unreadTotal = unreadBySpaceId[sp.id] ?? 0
             return NavItem(
                 id: "\(spacePrefix)\(sp.id)",
                 title: sp.name,
                 avatar: rowAvatar,
+                badge: unreadTotal > 0 ? NavBadge(text: "\(unreadTotal)", tone: .human) : nil,
                 status: hasRunning ? .done : nil,
-                trailing: sp.chatCount > 0 ? "\(sp.chatCount)" : nil,
+                trailing: unreadTotal == 0 && sp.chatCount > 0 ? "\(sp.chatCount)" : nil,
                 href: "/spaces/\(sp.id)",
                 children: children,
                 expanded: isActive ? true : nil,

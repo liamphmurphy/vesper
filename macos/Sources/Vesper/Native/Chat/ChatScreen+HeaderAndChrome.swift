@@ -69,6 +69,14 @@ extension ChatScreen {
                     ChatVMHeaderPillView(response: vmDepsResp, summary: vmPill)
                 }
 
+                if let space = session.space,
+                   session.isCoordinator != true,
+                   (session.parentCoordinatorChatId ?? "").isEmpty {
+                    ChatSpaceHeaderChip(space: space) {
+                        context.navigate("/spaces/\(space.id)")
+                    }
+                }
+
                 if let sched = session.scheduledTask {
                     ChatScheduleHeaderPill(
                         summary: sched,
@@ -87,11 +95,6 @@ extension ChatScreen {
                             context.navigate("/scheduled")
                         }
                     )
-                    if let space = session.space {
-                        ChatSpaceHeaderChip(space: space) {
-                            context.navigate("/spaces/\(space.id)")
-                        }
-                    }
                 }
 
                 if personas.count > 1 || participants.count > 1 {
@@ -528,6 +531,22 @@ extension ChatScreen {
                         focusScriptId: model.focusedScriptId
                     )
                     .id("turn:\(currentChatId)")
+                    .environment(context)
+                    .environment(\.vesperTheme, model.theme)
+                    .environment(\.colorScheme, model.colorScheme)
+                )
+            }
+            if tabId == ChatInspectorLogic.spaceTabId,
+               let currentChatId = context.match.params["id"],
+               let spaceId = context.store.entry(API.getChat(id: currentChatId)).data?.space?.id {
+                return AnyView(
+                    SpaceContextInspectorView(
+                        spaceId: spaceId,
+                        tabId: "context",
+                        onEditSpace: { context.navigate("/spaces/\(spaceId)") },
+                        onManageSources: { context.navigate("/spaces/\(spaceId)") }
+                    )
+                    .id("space:\(spaceId)")
                     .environment(context)
                     .environment(\.vesperTheme, model.theme)
                     .environment(\.colorScheme, model.colorScheme)
