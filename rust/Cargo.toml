@@ -11,6 +11,6 @@ edition = "2024"
 license = "MIT"
 
 [profile.release]
-lto = "thin"
-codegen-units = 1
+# Keep default codegen-units and omit LTO so boa_engine compiles cleanly within
+# modest VM/CI RAM budgets without monolithic LLVM OOM spikes.
 strip = "symbols"
