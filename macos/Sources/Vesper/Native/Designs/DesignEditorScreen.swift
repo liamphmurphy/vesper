@@ -608,15 +608,27 @@ struct DesignEditorView: View {
                             HStack(spacing: 6) {
                                 Button(directEdit ? "Direct" : "Suggests") {
                                     Task {
-                                        _ = try? await context.store.mutate(API.updateDesignSettings(canvasId: canvasId, body: API.UpdateDesignSettingsBody(directEdit: !directEdit)))
-                                        _ = await context.store.refetch(refRequest)
+                                        do {
+                                            _ = try await context.store.mutate(API.updateDesignSettings(canvasId: canvasId, body: API.UpdateDesignSettingsBody(directEdit: !directEdit)))
+                                            _ = await context.store.refetch(refRequest)
+                                        } catch {
+                                            vlog("design: update directEdit failed for \(canvasId): \(error)")
+                                            let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                                            context.showToast(ToastItemModel(id: "design.direct.\(canvasId)", title: "Couldn\u{2019}t update edit mode", description: msg, tone: .error))
+                                        }
                                     }
                                 }
                                 .buttonStyle(.vesper(.outline))
                                 Button(paused ? "Resume" : "Pause") {
                                     Task {
-                                        _ = try? await context.store.mutate(API.updateDesignSettings(canvasId: canvasId, body: API.UpdateDesignSettingsBody(personaPaused: !paused)))
-                                        _ = await context.store.refetch(refRequest)
+                                        do {
+                                            _ = try await context.store.mutate(API.updateDesignSettings(canvasId: canvasId, body: API.UpdateDesignSettingsBody(personaPaused: !paused)))
+                                            _ = await context.store.refetch(refRequest)
+                                        } catch {
+                                            vlog("design: update personaPaused failed for \(canvasId): \(error)")
+                                            let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                                            context.showToast(ToastItemModel(id: "design.pause.\(canvasId)", title: "Couldn\u{2019}t update persona state", description: msg, tone: .error))
+                                        }
                                     }
                                 }
                                 .buttonStyle(.vesper(.outline))

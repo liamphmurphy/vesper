@@ -280,10 +280,16 @@ struct MissionControlScreen: View {
                             }
                             Button("Done") {
                                 Task {
-                                    _ = try? await context.store.mutate(
-                                        MailClientAPI.updateFollowup(id: item.id, MailUpdateFollowupInput(status: "dismissed")),
-                                        invalidating: MailClientAPI.mailInvalidation
-                                    )
+                                    do {
+                                        _ = try await context.store.mutate(
+                                            MailClientAPI.updateFollowup(id: item.id, MailUpdateFollowupInput(status: "dismissed")),
+                                            invalidating: MailClientAPI.mailInvalidation
+                                        )
+                                    } catch {
+                                        vlog("mission: dismiss mail followup \(item.id) failed: \(error)")
+                                        let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                                        context.showToast(ToastItemModel(id: "mission.followup.err.\(item.id)", title: "Couldn\u{2019}t dismiss follow-up", description: msg, tone: .error))
+                                    }
                                 }
                             }
                             .buttonStyle(.vesper())
