@@ -25,6 +25,9 @@ func TestInferFromVespersCI(t *testing.T) {
 	if !reflect.DeepEqual(s.Healthcheck, []string{"CMD-SHELL", "pg_isready -U vesper"}) {
 		t.Fatalf("healthcheck = %q", s.Healthcheck)
 	}
+	if !reflect.DeepEqual(s.Tmpfs, []string{"/var/lib/postgresql/data"}) {
+		t.Fatalf("tmpfs = %q, want [/var/lib/postgresql/data]", s.Tmpfs)
+	}
 	want := "postgres://vesper:vesper@postgres:5432/vesper?sslmode=disable"
 	if s.Expose["TEST_DATABASE_URL"] != want {
 		t.Fatalf("expose = %v, want TEST_DATABASE_URL=%s", s.Expose, want)
@@ -68,10 +71,13 @@ services:
     environment:
       - POSTGRES_PASSWORD=pw
       - POSTGRES_USER=${PGUSER}
+    tmpfs:
+      - /var/lib/postgresql/data:rw,size=1g
     healthcheck:
       test: ["CMD", "pg_isready"]
   redis:
     image: redis:7-alpine
+    tmpfs: /data
 `
 	r := Infer(map[string][]byte{"docker-compose.yml": []byte(compose)})
 	var names []string
@@ -81,8 +87,11 @@ services:
 	if strings.Join(names, ",") != "postgres,redis" {
 		t.Fatalf("services = %v", names)
 	}
-	if pg := r.Services[0]; pg.Env["POSTGRES_PASSWORD"] != "pw" || pg.Env["POSTGRES_USER"] != "" || pg.Healthcheck[0] != "CMD" {
+	if pg := r.Services[0]; pg.Env["POSTGRES_PASSWORD"] != "pw" || pg.Env["POSTGRES_USER"] != "" || pg.Healthcheck[0] != "CMD" || !reflect.DeepEqual(pg.Tmpfs, []string{"/var/lib/postgresql/data"}) {
 		t.Fatalf("postgres = %+v", pg)
+	}
+	if rd := r.Services[1]; !reflect.DeepEqual(rd.Tmpfs, []string{"/data"}) {
+		t.Fatalf("redis = %+v", rd)
 	}
 }
 
