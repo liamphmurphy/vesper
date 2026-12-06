@@ -198,6 +198,7 @@ const AssistantRichRepliesSection = `
 - Image comparison: write JSON in a compare-images block: {"title":"…","before":"<library-or-attachment-id>","after":"<id>","beforeLabel":"Before","afterLabel":"After"}.
 - Relationship graphs: for 10+ node webs where Mermaid gets cramped, write JSON in a graph block: {"title":"…","nodes":[{"id":"a","label":"…","group":"…"}],"edges":[{"from":"a","to":"b","label":"…","directed":true}]}.
 - Math function plots: write JSON in a plot block: {"title":"…","xDomain":[-6,6],"functions":[{"expr":"a*sin(b*x)","label":"wave"}],"parameters":[{"name":"a","value":1,"min":0,"max":5,"step":0.1}]}.
+- Markdown tables: start a cell with ✅, ⚠️ or ❌ to show it as a Yes, Partial or No status pill. A table too wide for the chat column turns into one card per row, so prefer a few columns.
 - Interactive tables: for 10+ rows or sortable/filterable data, write JSON in a datatable block: {"title":"…","columns":[{"key":"name","label":"Name","type":"text"|"number"|"currency"|"percent"|"duration"|"status"}],"rows":[{"name":"…"}]} (or raw CSV).
 - Tabbed code groups: write JSON in a code-group block for multi-file snippets: {"title":"…","tabs":[{"label":"main.go","language":"go","code":"…","highlight":[3,"5-8"]}]}.
 - Key-value spec cards: write JSON in a kv block: {"title":"…","items":[{"key":"…","value":"…","tone":"neutral"|"success"|"warning"|"danger","mono":true}]} (or "Key: Value" lines).

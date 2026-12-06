@@ -98,7 +98,8 @@ struct MarkdownView: View {
                                 linkStates: linkStates,
                                 onLink: { target, newTab in
                                     open(target, newTab: newTab, anchor: nil, codeBlocks: codeBlocks)
-                                }
+                                },
+                                onOpenInSheets: openInSheets
                             )
                         case .baseBlock(let spec):
                             InlineBaseBlockView(rawSpec: spec)
@@ -261,6 +262,35 @@ struct MarkdownView: View {
                 context.navigate("/wiki/" + path.components(separatedBy: "/").map(MarkdownSource.encodeURIComponent).joined(separator: "/") + "?edit=1")
             } catch {
                 context.showToast(ToastItemModel(id: "markdown.create.\(target)", title: "Couldn\u{2019}t create \u{201C}\(target)\u{201D}", description: (error as? APIError)?.userMessage, tone: .error))
+            }
+        }
+    }
+
+    /// A table's Open in Sheets: a new workbook holding the table, opened in Sheets.
+    private func openInSheets(_ table: MarkdownTable) {
+        let invalidation = QueryInvalidation(
+            resources: ["sheets", "knowledge", "artifacts"],
+            prefixes: [["sheets"], ["knowledge"], ["artifacts"]]
+        )
+        Task {
+            do {
+                let created = try await context.store.mutate(
+                    SheetsAPI.createWorkbook(title: "Table from chat"),
+                    invalidating: invalidation
+                )
+                let workbook = created.workbook
+                _ = try await context.store.mutate(
+                    SheetsAPI.importCSV(
+                        id: workbook.id,
+                        sheet: workbook.sheets.first?.name ?? "Sheet1",
+                        csv: MarkdownTableExport.csv(table),
+                        baseVersion: workbook.version
+                    ),
+                    invalidating: invalidation
+                )
+                context.navigate("/sheets/\(workbook.id)")
+            } catch {
+                context.showToast(ToastItemModel(id: "markdown.table.sheets", title: "Couldn\u{2019}t open the table in Sheets", description: (error as? APIError)?.userMessage, tone: .error))
             }
         }
     }
@@ -574,185 +604,5 @@ private struct MarkdownCodeBlockCard: View {
             }
         }
         return result
-    }
-}
-
-/// Native Markdown table card: renders GFM tables inside a horizontally scrollable SwiftUI `Grid`
-/// with clamped per-column width bounds so wide tables never collide or crush when the inspector
-/// narrows the reading column.
-private struct MarkdownTableCard: View {
-    @Environment(\.vesperTheme) private var theme
-
-    let table: MarkdownTable
-    let textStyle: ThemeTokens.TextStyle
-    let linkStates: [String: MarkdownLinkState]
-    let onLink: (MarkdownLinkTarget, Bool) -> Void
-
-    var body: some View {
-        let p = theme.palette
-        let sunken = theme.swiftUIColor("surface-sunken", fallback: p.surface)
-        let columnCount = max(table.header.count, table.rows.map(\.count).max() ?? 0)
-        if columnCount > 0 {
-            ScrollView(.horizontal, showsIndicators: true) {
-                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                    GridRow {
-                        ForEach(0..<columnCount, id: \.self) { col in
-                            let cell = col < table.header.count ? table.header[col] : []
-                            let align = horizontalAlignment(for: col)
-                            Text(inlineAttributed(cell, isHeader: true))
-                                .font(.system(size: cellFontSize, weight: .semibold))
-                                .foregroundStyle(p.text)
-                                .multilineTextAlignment(textAlignment(for: col))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(minWidth: 64, maxWidth: 320, alignment: Alignment(horizontal: align, vertical: .center))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .gridColumnAlignment(align)
-                        }
-                    }
-                    .background(sunken)
-
-                    Rectangle()
-                        .fill(p.border)
-                        .frame(height: 1)
-                        .gridCellUnsizedAxes(.horizontal)
-
-                    ForEach(Array(table.rows.enumerated()), id: \.offset) { rIdx, row in
-                        GridRow {
-                            ForEach(0..<columnCount, id: \.self) { col in
-                                let cell = col < row.count ? row[col] : []
-                                let align = horizontalAlignment(for: col)
-                                Text(inlineAttributed(cell, isHeader: false))
-                                    .font(.system(size: cellFontSize))
-                                    .foregroundStyle(p.text)
-                                    .multilineTextAlignment(textAlignment(for: col))
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(minWidth: 64, maxWidth: 320, alignment: Alignment(horizontal: align, vertical: .top))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .textSelection(.enabled)
-                                    .gridColumnAlignment(align)
-                            }
-                        }
-
-                        if rIdx + 1 < table.rows.count {
-                            Rectangle()
-                                .fill(p.rowBorder)
-                                .frame(height: 1)
-                                .gridCellUnsizedAxes(.horizontal)
-                        }
-                    }
-                }
-                .frame(minWidth: 1, maxWidth: .infinity, alignment: .leading)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
-            .environment(\.openURL, OpenURLAction { url in
-                guard let target = MarkdownLinkTarget(url: url) else { return .systemAction }
-                let newTab = NSApp.currentEvent?.modifierFlags.contains(.command) == true
-                onLink(target, newTab)
-                return .handled
-            })
-        }
-    }
-
-    private var cellFontSize: CGFloat {
-        theme.contentPointSize(textStyle) * 0.92
-    }
-
-    private func horizontalAlignment(for col: Int) -> HorizontalAlignment {
-        guard col < table.alignments.count else { return .leading }
-        switch table.alignments[col] {
-        case .center?: return .center
-        case .right?: return .trailing
-        default: return .leading
-        }
-    }
-
-    private func textAlignment(for col: Int) -> TextAlignment {
-        guard col < table.alignments.count else { return .leading }
-        switch table.alignments[col] {
-        case .center?: return .center
-        case .right?: return .trailing
-        default: return .leading
-        }
-    }
-
-    private func inlineAttributed(_ inlines: [MarkdownInline], isHeader: Bool) -> AttributedString {
-        var out = AttributedString()
-        for item in inlines {
-            out.append(renderInline(item, isHeader: isHeader))
-        }
-        return out
-    }
-
-    private func renderInline(_ inline: MarkdownInline, isHeader: Bool) -> AttributedString {
-        let p = theme.palette
-        switch inline {
-        case .text(let s):
-            return AttributedString(s.replacingOccurrences(of: "\n", with: " "))
-        case .emphasis(let children):
-            var s = inlineAttributed(children, isHeader: isHeader)
-            s.font = .system(size: cellFontSize, weight: isHeader ? .semibold : .regular).italic()
-            return s
-        case .strong(let children):
-            var s = inlineAttributed(children, isHeader: isHeader)
-            s.font = .system(size: cellFontSize, weight: .bold)
-            return s
-        case .strikethrough(let children):
-            var s = inlineAttributed(children, isHeader: isHeader)
-            s.strikethroughStyle = .single
-            return s
-        case .code(let code):
-            var s = AttributedString(" \(code) ")
-            s.font = .system(size: theme.contentPointSize(.mono), design: .monospaced)
-            s.backgroundColor = theme.swiftUIColor("surface-raised", fallback: p.surface)
-            return s
-        case .math(let tex):
-            var s = AttributedString(tex)
-            s.font = .system(size: cellFontSize * 0.95, design: .monospaced)
-            return s
-        case .html(let html):
-            return AttributedString(html)
-        case .lineBreak:
-            return AttributedString("\n")
-        case .footnoteReference(let n):
-            var s = AttributedString("[\(n)]")
-            s.foregroundColor = p.accent
-            return s
-        case .image(_, let alt, _):
-            var s = AttributedString(alt.isEmpty ? "[image]" : alt)
-            s.foregroundColor = p.tertiaryText
-            return s
-        case .link(let url, _, let children):
-            if url.hasPrefix(MarkdownSource.citeScheme), let n = Int(url.dropFirst(MarkdownSource.citeScheme.count)) {
-                var s = AttributedString("\u{202F}\(n)\u{202F}")
-                s.font = .system(size: theme.contentPointSize(.micro) + 1, weight: .semibold, design: .monospaced)
-                s.foregroundColor = p.accent
-                s.backgroundColor = theme.swiftUIColor("accent-soft", fallback: p.selected)
-                if let parsed = URL(string: url) { s.link = parsed }
-                return s
-            }
-            if url.hasPrefix(MarkdownSource.wikiLinkScheme) {
-                let ref = String(url.dropFirst(MarkdownSource.wikiLinkScheme.count)).removingPercentEncoding ?? ""
-                var s = inlineAttributed(children, isHeader: isHeader)
-                switch linkStates[ref] {
-                case .resolved(let href, _)?:
-                    s.foregroundColor = p.accent
-                    if let parsed = URL(string: href) { s.link = parsed }
-                case .unresolved?:
-                    s.foregroundColor = p.tertiaryText
-                    s.underlineStyle = .single
-                    if let parsed = URL(string: url) { s.link = parsed }
-                case nil:
-                    s.foregroundColor = p.accent
-                }
-                return s
-            }
-            var s = inlineAttributed(children, isHeader: isHeader)
-            s.foregroundColor = p.accent
-            if let parsed = URL(string: url) { s.link = parsed }
-            return s
-        }
     }
 }
