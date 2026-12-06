@@ -38,6 +38,7 @@ struct ChatLiveCaptionTests {
         let model: ChatLiveCaptionProbeModel
         let context: NativeScreenContext
         var suppressInlineMaps: Bool = false
+        var theme = ThemeTokens(mode: .dark)
         let onFrames: ([String: CGRect]) -> Void
 
         var body: some View {
@@ -58,7 +59,7 @@ struct ChatLiveCaptionTests {
             .frame(width: 520, height: 600, alignment: .topLeading)
             .coordinateSpace(name: "canvas-host")
             .environment(context)
-            .environment(\.vesperTheme, ThemeTokens(mode: .dark))
+            .environment(\.vesperTheme, theme)
             .onPreferenceChange(FramesKey.self, perform: onFrames)
         }
 
@@ -258,8 +259,9 @@ struct ChatLiveCaptionTests {
         // Reset + confirmedOpening from run events must not duplicate or shift the opening block.
         streams.handle(delta(2, "", reset: true))
         model.confirmedOpening = opening
-        let shortUpdate = "Surprise: the runner resets the stream on every tool call."
-        streams.handle(delta(3, shortUpdate, reset: true))
+        // A tagged note shows its tag as a pill, so only the words after it are text.
+        let shortUpdate = "the runner resets the stream on every tool call."
+        streams.handle(delta(3, "Surprise: \(shortUpdate)", reset: true))
         await eventually(view) { !textViews(containing: shortUpdate, in: view).isEmpty }
         await settle(view)
         #expect(textViews(containing: opening, in: view).count == 1, "Opening line is never duplicated")
@@ -288,6 +290,45 @@ struct ChatLiveCaptionTests {
         await settle(view)
         let longAfterReset = try #require(textViews(containing: longReply, in: view).first)
         #expect(sameFrame(longBeforeFrame, longAfterReset.convert(longAfterReset.bounds, to: nil)))
+    }
+
+    @Test("work notes stream in quiet ink and the reply in full ink, in one text column")
+    func workNotesAndReplyShareAColumnInDifferentInk() async throws {
+        let streams = ChatStreamStore(throttleInterval: .zero)
+        let route = NativeRouteMatch(screen: .chatDetail, path: "/chat/c1", params: ["id": "c1"], query: [:])
+        let context = NativeScreenContext(match: route, store: QueryStore(), chatStreams: streams) { _, _ in }
+        let model = ChatLiveCaptionProbeModel()
+        // The app always sends its palette; without it every token falls back to `labelColor`.
+        let theme = ThemeTokens(mode: .dark, colors: ["text": "#EEEDF3", "text-secondary": "#A4A1B3"])
+        let (view, window) = await host(CanvasHost(model: model, context: context, theme: theme) { _ in }, width: 520, height: 600)
+        defer { window.close() }
+
+        let note = "On it, let me reproduce the flake before touching anything."
+        streams.handle(delta(1, note, reset: true))
+        await eventually(view) { !textViews(containing: note, in: view).isEmpty }
+        await settle(view)
+        let noteView = try #require(textViews(containing: note, in: view).first)
+        let noteInk = try #require(ink(of: noteView))
+
+        // A tool call closes the note, then the answer streams long enough to read as the reply.
+        streams.handle(delta(2, "", reset: true))
+        let reply = "The flake is a shared temp dir: two parallel tests write the same archive path, and whichever one finishes first deletes it before the other reads it back. The fix is a t.TempDir() per test."
+        streams.handle(delta(3, reply, reset: true))
+        await eventually(view) { !textViews(containing: reply, in: view).isEmpty }
+        await settle(view)
+        let replyView = try #require(textViews(containing: reply, in: view).first)
+        let replyInk = try #require(ink(of: replyView))
+
+        #expect(noteInk != replyInk, "A work note doesn't read as the answer")
+        let noteFrame = noteView.convert(noteView.bounds, to: nil)
+        let replyFrame = replyView.convert(replyView.bounds, to: nil)
+        #expect(abs(noteFrame.minX - replyFrame.minX) < 0.5, "Notes and the reply share one text column")
+        #expect(textViews(containing: note, in: view).first.flatMap(ink(of:)) == noteInk, "The note kept its ink")
+    }
+
+    private func ink(of textView: MarkdownTextView) -> NSColor? {
+        guard let storage = textView.textStorage, storage.length > 0 else { return nil }
+        return storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
     }
 
     @Test("expanding the bottom diorama mid-reply causes 0 pt vertical drift on streamed prose above")

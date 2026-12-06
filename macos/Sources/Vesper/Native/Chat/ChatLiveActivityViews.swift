@@ -1311,6 +1311,9 @@ struct ChatLiveActivityCardView: View {
                         runId: runId,
                         chatEnteredAt: chatEnteredAt,
                         confirmedOpening: activity.openingLine,
+                        isSettling: isSettling,
+                        timingPhase: activity.timingPhase,
+                        railGutter: resolvedAvatarSize.gutterSpacing,
                         suppressInlineMaps: suppressInlineMaps,
                         onTextGrowth: onLiveTextGrowth
                     )
