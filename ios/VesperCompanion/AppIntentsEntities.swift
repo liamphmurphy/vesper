@@ -50,13 +50,9 @@ struct PersonaEntity: AppEntity {
 
     let id: String
     let name: String
-    let handle: String?
 
     var displayRepresentation: DisplayRepresentation {
-        if let handle, !handle.isEmpty {
-            return DisplayRepresentation(title: "\(name)", subtitle: "@\(handle)")
-        }
-        return DisplayRepresentation(title: "\(name)")
+        DisplayRepresentation(title: "\(name)")
     }
 }
 
@@ -70,9 +66,7 @@ struct PersonaEntityQuery: EntityStringQuery {
         let query = string.trimmingCharacters(in: .whitespacesAndNewlines)
         let all = try await Self.all()
         guard !query.isEmpty else { return all }
-        return all.filter {
-            $0.name.localizedCaseInsensitiveContains(query) || ($0.handle?.localizedCaseInsensitiveContains(query) ?? false)
-        }
+        return all.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
     func suggestedEntities() async throws -> [PersonaEntity] {
@@ -83,7 +77,7 @@ struct PersonaEntityQuery: EntityStringQuery {
         let client = try await CompanionIntentSupport.client()
         do {
             let list = try await client.send(API.listPersonas())
-            return list.personas.map { PersonaEntity(id: $0.id, name: $0.name, handle: $0.handle) }
+            return list.personas.map { PersonaEntity(id: $0.id, name: $0.name) }
         } catch {
             throw CompanionIntentError.from(error)
         }
