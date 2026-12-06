@@ -160,8 +160,16 @@ final class ChatRichBlocksTabletopTests: XCTestCase {
         XCTAssertEqual(creature.path, "NPCs/Umbral Lantern-Wight")
         XCTAssertNil(creature.template, "the create API would replace the body with the bare template")
         let body = try XCTUnwrap(creature.bodyMd)
-        XCTAssertTrue(body.hasPrefix("# Umbral Lantern-Wight\n\n## Role\n\n## Motivation\n\n## Connections\n\n## Stat block"))
-        XCTAssertTrue(body.contains("***Grave Lantern.***"))
+        XCTAssertTrue(body.hasPrefix("# Umbral Lantern-Wight\n\n## Role\n\n## Motivation\n\n## Connections\n\n## Stat block\n\n```statblock\n"))
+        XCTAssertTrue(body.contains("\"Grave Lantern\""))
+        let doc = KnowledgeEditorDocument(markdown: body)
+        XCTAssertEqual(doc.richBlockSegmentIndices.count, 1)
+        if case .richBlock(.statblock(let roundTripped))? = doc.richBlockSegmentIndices.first.flatMap({ doc.richBlock(at: $0)?.payload }) {
+            XCTAssertEqual(roundTripped.name, "Umbral Lantern-Wight")
+            XCTAssertEqual(roundTripped.creature?.cr, "3")
+        } else {
+            XCTFail("saved statblock page must parse back into a richBlock segment in KnowledgeEditorDocument")
+        }
         XCTAssertEqual(creature.properties?["type"], .string("NPC"))
         XCTAssertEqual(creature.properties?["cr"], .string("3"))
 

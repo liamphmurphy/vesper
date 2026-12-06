@@ -394,6 +394,8 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
     public var killCriteria: String?
     /// Where "Save as page only" puts the page; `Decisions/<title>` when nil.
     public var path: String?
+    /// Trimmed fence body captured by `parse(_:)`, so "Save as page only" preserves the rich block.
+    public var rawSource: String?
 
     public init(
         title: String? = nil,
@@ -403,7 +405,8 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
         confidence: Int? = nil,
         reviewInDays: Int? = nil,
         killCriteria: String? = nil,
-        path: String? = nil
+        path: String? = nil,
+        rawSource: String? = nil
     ) {
         self.title = title
         self.question = question
@@ -413,6 +416,7 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
         self.reviewInDays = reviewInDays
         self.killCriteria = killCriteria
         self.path = path
+        self.rawSource = rawSource
     }
 
     public static func parse(_ code: String) -> Result<ChatDecisionSpec, ChatVisualizationError> {
@@ -441,7 +445,8 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
                 confidence: PlanParse.confidence(obj).map { min(99, max(1, $0)) },
                 reviewInDays: ChatRichBlockJSON.int(obj, "reviewInDays").flatMap { $0 > 0 ? $0 : nil },
                 killCriteria: ChatRichBlockJSON.string(obj, "killCriteria"),
-                path: ChatRichBlockJSON.string(obj, "path")
+                path: ChatRichBlockJSON.string(obj, "path"),
+                rawSource: code.trimmingCharacters(in: .whitespacesAndNewlines)
             ))
         }
     }
@@ -489,15 +494,21 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
         return formatter.string(from: date)
     }
 
-    /// The decision as an ADR-style note for Knowledge: status and dates up top, then the question,
-    /// each option with its pros and cons, the decision, rationale and kill criteria.
-    public func knowledgePageMarkdown(savedOn: Date, timeZone: TimeZone = .current) -> String {
+    /// The decision as an ADR-style note for Knowledge: status and dates up top, followed by the
+    /// preserved fenced `decision` block so Knowledge renders the native decision card (falling
+    /// back to plain prose sections when no source is available).
+    public func knowledgePageMarkdown(savedOn: Date, timeZone: TimeZone = .current, source: String? = nil) -> String {
         var lines: [String] = []
         lines.append("- **Status:** \(chosenOption == nil ? "Undecided" : "Decided")")
         lines.append("- **Date:** \(Self.isoDay(savedOn, timeZone: timeZone))")
         if let confidence { lines.append("- **Confidence:** \(confidence)%") }
         if let review = reviewDate(savedOn: savedOn, timeZone: timeZone) {
             lines.append("- **Review by:** \(Self.isoDay(review, timeZone: timeZone))")
+        }
+        let fenceSource = (source ?? rawSource)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let fenceSource, !fenceSource.isEmpty {
+            lines += ["", KnowledgeRichBlockModel.fencedMarkdown(tag: "decision", body: fenceSource)]
+            return lines.joined(separator: "\n")
         }
         if let question { lines += ["", "## Question", "", question] }
         lines += ["", "## Options"]
@@ -533,11 +544,11 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
 
     /// The request that creates the Knowledge page at `path` (`knowledgePath` by default; the
     /// card passes "Name 2"… when that's taken).
-    public func knowledgePageInput(path: String? = nil, savedOn: Date, timeZone: TimeZone = .current) -> KnowledgePageInput {
+    public func knowledgePageInput(path: String? = nil, savedOn: Date, timeZone: TimeZone = .current, source: String? = nil) -> KnowledgePageInput {
         KnowledgePageInput(
             title: recordTitle,
             path: path ?? knowledgePath,
-            bodyMd: knowledgePageMarkdown(savedOn: savedOn, timeZone: timeZone),
+            bodyMd: knowledgePageMarkdown(savedOn: savedOn, timeZone: timeZone, source: source),
             properties: knowledgeProperties(savedOn: savedOn, timeZone: timeZone)
         )
     }

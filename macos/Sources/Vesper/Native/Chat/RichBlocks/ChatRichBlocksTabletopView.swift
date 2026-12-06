@@ -135,7 +135,7 @@ struct ChatStatblockCardView: View {
         Task {
             defer { store.set(env, "saving", nil) }
             do {
-                let page = try await ChatRichBlockKnowledgeSaver.create(store: context.store, path: spec.knowledgePath) { spec.knowledgePage(at: $0) }
+                let page = try await ChatRichBlockKnowledgeSaver.create(store: context.store, path: spec.knowledgePath) { spec.knowledgePage(at: $0, source: env.source) }
                 store.set(env, "saved", .bool(true))
                 context.showToast(ToastItemModel(id: "statblock.knowledge", title: "Saved to Knowledge", description: page.path, tone: .success))
             } catch {
