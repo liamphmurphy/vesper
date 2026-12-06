@@ -29,6 +29,7 @@ public final class CompanionConnectionManager {
     @ObservationIgnored private var failoverTask: Task<Void, Never>?
     @ObservationIgnored private var foregroundProbeTask: Task<Void, Never>?
     @ObservationIgnored private var activeSessions: [URLSession] = []
+    @ObservationIgnored var pairSessionFactory: (@Sendable (String) -> URLSession)?
 
     public init(
         store: CompanionCredentialStore = KeychainCompanionStore(),
@@ -93,10 +94,12 @@ public final class CompanionConnectionManager {
             throw CompanionPairingError.pairingFailed(msg)
         }
 
-        let session = CompanionTLSPinning.makePinnedSession(fingerprintSHA256: payload.certSHA256)
         guard let pairURL = URL(string: "/api/v1/companion/pair", relativeTo: endpoint.url)?.absoluteURL else {
             throw CompanionPairingError.invalidURI
         }
+        let session = pairSessionFactory?(payload.certSHA256)
+            ?? CompanionTLSPinning.makePinnedSession(fingerprintSHA256: payload.certSHA256)
+        defer { session.finishTasksAndInvalidate() }
         var req = URLRequest(url: pairURL, timeoutInterval: 15)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")

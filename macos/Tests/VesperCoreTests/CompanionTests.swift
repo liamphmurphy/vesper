@@ -353,4 +353,176 @@ final class CompanionTests: XCTestCase {
         manager.unpair()
         probeState.finishAll()
     }
+
+    func testHealthProbeInvalidatesSessionPerProbeCall() async throws {
+        final class StubURLProtocol: URLProtocol {
+            nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                guard let handler = Self.handler else {
+                    client?.urlProtocol(self, didFailWithError: URLError(.unknown))
+                    return
+                }
+                do {
+                    let (response, data) = try handler(request)
+                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: data)
+                    client?.urlProtocolDidFinishLoading(self)
+                } catch {
+                    client?.urlProtocol(self, didFailWithError: error)
+                }
+            }
+            override func stopLoading() {}
+        }
+
+        final class InvalidationSpy: NSObject, URLSessionDelegate, @unchecked Sendable {
+            private let lock = NSLock()
+            private var _invalidatedCount = 0
+            var invalidatedCount: Int { lock.withLock { _invalidatedCount } }
+            func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+                lock.withLock { _invalidatedCount += 1 }
+            }
+        }
+
+        final class CounterBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _value = 0
+            var value: Int { lock.withLock { _value } }
+            func increment() { lock.withLock { _value += 1 } }
+        }
+
+        StubURLProtocol.handler = { req in
+            let status = req.url?.host == "healthy.local" ? 200 : 503
+            let resp = HTTPURLResponse(url: req.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            return (resp, Data())
+        }
+        defer { StubURLProtocol.handler = nil }
+
+        let spy = InvalidationSpy()
+        let created = CounterBox()
+        let probe = CompanionEndpointResolver.makeHealthProbe(timeout: 2.0) {
+            created.increment()
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [StubURLProtocol.self]
+            return URLSession(configuration: config, delegate: spy, delegateQueue: nil)
+        }
+
+        let ok = await probe(URL(string: "https://healthy.local:8443")!)
+        let fail = await probe(URL(string: "https://unhealthy.local:8443")!)
+        XCTAssertTrue(ok)
+        XCTAssertFalse(fail)
+        XCTAssertEqual(created.value, 2)
+
+        for _ in 0..<40 {
+            if spy.invalidatedCount == 2 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(spy.invalidatedCount, 2, "each health probe session must be invalidated after use")
+    }
+
+    @MainActor
+    func testConnectionManagerPairInvalidatesTemporarySession() async throws {
+        final class PairStubProtocol: URLProtocol {
+            nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                guard let handler = Self.handler else {
+                    client?.urlProtocol(self, didFailWithError: URLError(.unknown))
+                    return
+                }
+                do {
+                    let (response, data) = try handler(request)
+                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: data)
+                    client?.urlProtocolDidFinishLoading(self)
+                } catch {
+                    client?.urlProtocol(self, didFailWithError: error)
+                }
+            }
+            override func stopLoading() {}
+        }
+
+        final class InvalidationSpy: NSObject, URLSessionDelegate, @unchecked Sendable {
+            private let lock = NSLock()
+            private var _invalidatedCount = 0
+            var invalidatedCount: Int { lock.withLock { _invalidatedCount } }
+            func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+                lock.withLock { _invalidatedCount += 1 }
+            }
+        }
+
+        final class MemoryStore: CompanionCredentialStore, @unchecked Sendable {
+            var token: String?
+            var host: CompanionPairedHost?
+            func loadToken() -> String? { token }
+            func saveToken(_ token: String) throws { self.token = token }
+            func deleteToken() throws { token = nil }
+            func loadHost() -> CompanionPairedHost? { host }
+            func saveHost(_ host: CompanionPairedHost) throws { self.host = host }
+            func deleteHost() throws { host = nil }
+        }
+
+        defer { PairStubProtocol.handler = nil }
+
+        let fp = String(repeating: "e", count: 64)
+        let payload = CompanionPairingPayload(
+            v: 1,
+            name: "Test-Mac",
+            port: 8443,
+            certSHA256: fp,
+            code: "vcp_code",
+            lanHosts: ["192.168.1.42"],
+            tailscaleHosts: [],
+            bonjourService: "_vesper._tcp"
+        )
+        let uri = try payload.encodeURI()
+
+        let spy = InvalidationSpy()
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-companion-pair-session-\(UUID().uuidString)", isDirectory: true)
+        let manager = CompanionConnectionManager(
+            store: MemoryStore(),
+            cacheDirectory: cacheDir,
+            probeOverride: { _ in true },
+            sseConnectorOverride: { _ in AsyncThrowingStream { $0.finish() } }
+        )
+        manager.pairSessionFactory = { _ in
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [PairStubProtocol.self]
+            return URLSession(configuration: config, delegate: spy, delegateQueue: nil)
+        }
+
+        // 1. Failed pairing must still invalidate the temporary pairing session.
+        PairStubProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!
+            return (resp, Data(#"{"message":"expired code"}"#.utf8))
+        }
+        do {
+            try await manager.pair(uri: uri, deviceName: "Test iPhone")
+            XCTFail("expected pairing to fail on HTTP 400")
+        } catch {
+            // expected
+        }
+        for _ in 0..<40 {
+            if spy.invalidatedCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(spy.invalidatedCount, 1, "failed pairing must invalidate its temporary URLSession")
+
+        // 2. Successful pairing must also invalidate the temporary pairing session.
+        PairStubProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let json = #"{"device_id":"dev-9","device_name":"Test iPhone","device_token":"vcd_tok","host_name":"Test-Mac"}"#
+            return (resp, Data(json.utf8))
+        }
+        try await manager.pair(uri: uri, deviceName: "Test iPhone")
+        for _ in 0..<40 {
+            if spy.invalidatedCount == 2 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(spy.invalidatedCount, 2, "successful pairing must invalidate its temporary URLSession")
+        manager.unpair()
+    }
 }
