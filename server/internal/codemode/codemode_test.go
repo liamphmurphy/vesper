@@ -201,7 +201,7 @@ func TestRunReportsScriptErrorsWithLines(t *testing.T) {
 		error  string
 	}{
 		"const a = 1;\nreturn {{":                     {StatusSyntaxError, "(line 2)"},
-		"const a = 1;\n\nnull.y;":                     {StatusRuntimeError, "cannot read property 'y' of null (line 3)"},
+		"const a = 1;\n\nnull.y;":                     {StatusRuntimeError, "(line 3)"},
 		"return JSON.parse('{');":                     {StatusRuntimeError, "SyntaxError"},
 		"return { n: 1n };":                           {StatusRuntimeError, "isn't JSON-serializable"},
 		"await new Promise(() => {});":                {StatusRuntimeError, "awaiting something no tool call will settle"},
@@ -217,7 +217,14 @@ func TestRunReportsScriptErrorsWithLines(t *testing.T) {
 }
 
 func TestRunSandboxCannotReachTheHost(t *testing.T) {
-	wantStatus(t, run(t, Request{Code: "const std = await import('qjs:std'); return std.loadFile('/etc/passwd');"}), StatusSyntaxError, `"import" isn't allowed`)
+	wantStatus(t, run(t, Request{Code: "const std = await import('qjs:std'); return std.loadFile('/etc/passwd');"}), StatusRuntimeError, "can't import modules")
+	// Plain strings/identifiers containing "import" work now that module loading
+	// is disabled at the engine level instead of via a source regex.
+	okImportStr := run(t, Request{Code: `return { query: "import vault" };`})
+	wantStatus(t, okImportStr, StatusOK, "")
+	if string(okImportStr.Result) != `{"query":"import vault"}` {
+		t.Fatalf("result = %s", okImportStr.Result)
+	}
 
 	res := run(t, Request{Code: `
 		const blocked = [];

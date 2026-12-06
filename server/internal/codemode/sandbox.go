@@ -1,60 +1,154 @@
 package codemode
 
 import (
+	"bufio"
+	"bytes"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"regexp"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
-
-	"github.com/fastschema/qjs"
-	"github.com/tetratelabs/wazero/experimental"
 )
-
-//go:embed prelude.js
-var prelude string
 
 const (
-	scriptFile = "run_script.js"
-	// The wrapper's opening brace shares the script's first line, so errors
-	// report the script's own line numbers.
-	scriptPrefix = "await __vesper_run(async () => {"
-	scriptSuffix = "\n})"
-	// unreachableDir is the directory qjs mounts as the sandbox's root.
-	// /dev/null is a file, so nothing can exist under it and every open
-	// from the sandbox fails.
-	unreachableDir = "/dev/null/vesper-run-script"
-	// canary runs after a script that succeeded. Recursion deeper than the
-	// interpreter's small C stack can corrupt it without raising anything;
-	// a corrupted interpreter fails this.
-	canary       = "(function () { let s = 0; for (let i = 1; i <= 10; i++) s += i; return s; })()"
-	canaryResult = "55"
-	crashMessage = "the sandbox crashed, most often from recursion deeper than about 250 calls; use a loop instead"
+	// oomExitCode matches rust/vesper-sandbox/src/allocator.rs::OOM_EXIT_CODE.
+	oomExitCode  = 42
+	crashMessage = "the sandbox stopped after recursion deeper than about 250 calls; use a loop instead"
 )
 
-// importWord finds the import keyword. A script can't load modules, and
-// QuickJS's built-in ones reach the host, so the word is refused anywhere
-// in the source; code generation is off inside the sandbox, so a script
-// can't assemble it at run time either.
-var importWord = regexp.MustCompile(`(^|[^A-Za-z0-9_$])import($|[^A-Za-z0-9_$])`)
+var (
+	sandboxBuildMu  sync.Mutex
+	sandboxBuiltBin string
+)
 
-var lineRef = regexp.MustCompile(regexp.QuoteMeta(scriptFile) + `:(\d+):\d+`)
+// ResolveBin locates the vesper-sandbox sidecar binary:
+//  1. VESPER_SANDBOX_BIN environment override
+//  2. Beside the running executable (Vesper.app/Contents/Resources/bin)
+//  3. Checkout staged/build directories walking up from cwd
+//  4. PATH
+//  5. Auto-build once with cargo if a rust/Cargo.toml checkout and cargo are available
+func ResolveBin() (string, error) {
+	if env := strings.TrimSpace(os.Getenv("VESPER_SANDBOX_BIN")); env != "" {
+		if isExecutable(env) {
+			return env, nil
+		}
+		return "", fmt.Errorf("VESPER_SANDBOX_BIN=%q is not executable", env)
+	}
+	if exe, err := os.Executable(); err == nil {
+		if adj := filepath.Join(filepath.Dir(exe), "vesper-sandbox"); isExecutable(adj) {
+			return adj, nil
+		}
+	}
+	if found := findCheckoutBin("vesper-sandbox"); found != "" {
+		return found, nil
+	}
+	if found, err := exec.LookPath("vesper-sandbox"); err == nil {
+		return found, nil
+	}
+	if built, err := autoBuildSandboxBin(); err == nil && built != "" {
+		return built, nil
+	} else if err != nil {
+		return "", err
+	}
+	return "", errors.New("vesper-sandbox binary not found (build with `make build-rust` or set VESPER_SANDBOX_BIN)")
+}
+
+func findCheckoutBin(name string) string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for range 6 {
+		for _, rel := range []string{
+			filepath.Join("macos", "staged", "bin", name),
+			filepath.Join("rust", "target", "release", name),
+			filepath.Join("rust", "target", "debug", name),
+		} {
+			cand := filepath.Join(dir, rel)
+			if isExecutable(cand) {
+				return cand
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
+func findRustManifest() string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for range 6 {
+		cand := filepath.Join(dir, "rust", "Cargo.toml")
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return cand
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
+func autoBuildSandboxBin() (string, error) {
+	sandboxBuildMu.Lock()
+	defer sandboxBuildMu.Unlock()
+
+	if sandboxBuiltBin != "" && isExecutable(sandboxBuiltBin) {
+		return sandboxBuiltBin, nil
+	}
+	if found := findCheckoutBin("vesper-sandbox"); found != "" {
+		sandboxBuiltBin = found
+		return found, nil
+	}
+	manifest := findRustManifest()
+	if manifest == "" {
+		return "", nil
+	}
+	cargoBin, err := exec.LookPath("cargo")
+	if err != nil {
+		return "", nil
+	}
+	cmd := exec.Command(cargoBin, "build", "--manifest-path", manifest, "-p", "vesper-sandbox")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("auto-build vesper-sandbox: %w: %s", err, strings.TrimSpace(out.String()))
+	}
+	built := filepath.Join(filepath.Dir(manifest), "target", "debug", "vesper-sandbox")
+	if !isExecutable(built) {
+		return "", fmt.Errorf("auto-build vesper-sandbox succeeded but %s is missing", built)
+	}
+	sandboxBuiltBin = built
+	return built, nil
+}
+
+func isExecutable(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
+}
 
 func checkSource(code string) error {
 	if len(code) > maxCodeBytes {
 		return fmt.Errorf("the script is %d KB, over the %d KB limit", len(code)>>10, maxCodeBytes>>10)
-	}
-	if importWord.MatchString(code) {
-		return errors.New(`run_script can't import modules, so the word "import" isn't allowed anywhere in a script; write it as "im" + "port" if a query needs it`)
 	}
 	return nil
 }
@@ -64,6 +158,7 @@ type outcome struct {
 	err      error  // the script's exception, a trap, or the context
 	syntax   bool
 	crashed  bool
+	oom      bool
 	startErr error
 }
 
@@ -74,9 +169,42 @@ type callResult struct {
 	Error string          `json:"error,omitempty"`
 }
 
-// session is one script's state. The interpreter calls the host functions
-// on one goroutine; tool calls finish on others, and Run reads the state on
-// its own, so everything below mu is guarded by it.
+// Host-to-sandbox and sandbox-to-host JSON-line IPC envelopes.
+type hostInitMsg struct {
+	Type             string   `json:"type"`
+	Code             string   `json:"code"`
+	Tools            []string `json:"tools"`
+	MemoryLimitBytes int      `json:"memory_limit_bytes"`
+	RecursionLimit   int      `json:"recursion_limit"`
+}
+
+type hostCallAckMsg struct {
+	Type string `json:"type"`
+	ID   int    `json:"id"`
+}
+
+type hostCallErrMsg struct {
+	Type  string `json:"type"`
+	Error string `json:"error"`
+}
+
+type hostWaitResMsg struct {
+	Type        string `json:"type"`
+	ResultsJSON string `json:"results_json"`
+}
+
+type sandboxMsg struct {
+	Type    string `json:"type"`
+	Name    string `json:"name,omitempty"`
+	Args    string `json:"args,omitempty"`
+	Line    string `json:"line,omitempty"`
+	Value   string `json:"value,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// session is one script's state. Tool calls run concurrently in goroutines
+// while the sandbox child process drives the JS event loop over stdio IPC.
 type session struct {
 	ctx     context.Context
 	req     Request
@@ -114,80 +242,144 @@ func newSession(ctx context.Context, req Request, limits Limits, start time.Time
 	return s
 }
 
-func (s *session) execute(code string) (out outcome) {
-	defer func() {
-		// wazero traps (and the module closing when ctx ends) surface as
-		// panics from qjs.
-		if p := recover(); p != nil {
-			out = outcome{err: fmt.Errorf("%v", p), crashed: true}
-		}
-	}()
-	// qjs keeps one wazero config for the process, taken from the first
-	// runtime it builds, so every runtime here must ask for the same
-	// CloseOnContextDone.
-	rt, err := qjs.New(qjs.Option{
-		Context:            experimental.WithMemoryAllocator(s.ctx, cappedAllocator(wasmMemoryBytes)),
-		CloseOnContextDone: true,
-		MemoryLimit:        jsHeapBytes,
-		CWD:                unreachableDir,
-		Stdout:             io.Discard,
-		Stderr:             io.Discard,
-	})
+func (s *session) execute(code string) outcome {
+	bin, err := ResolveBin()
 	if err != nil {
 		return outcome{startErr: fmt.Errorf("start sandbox: %w", err)}
 	}
-	defer closeRuntime(rt)
 
-	c := rt.Context()
-	c.SetFunc("__vesper_call", s.hostCall)
-	c.SetFunc("__vesper_wait", s.hostWait)
-	c.SetFunc("__vesper_log", s.hostLog)
-	names, err := json.Marshal(append([]string{}, s.req.Tools...))
+	cmd := exec.CommandContext(s.ctx, bin)
+	// Strip host environment variables so no credentials or paths leak into the child.
+	cmd.Env = []string{}
+	cmd.WaitDelay = 500 * time.Millisecond
+
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return outcome{startErr: err}
+		return outcome{startErr: fmt.Errorf("start sandbox stdin: %w", err)}
 	}
-	c.Global().SetPropertyStr("__vesper_tools", c.NewString(string(names)))
-	if _, err := c.Eval("prelude.js", qjs.Code(prelude)); err != nil {
-		return outcome{startErr: fmt.Errorf("load prelude: %w", err)}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return outcome{startErr: fmt.Errorf("start sandbox stdout: %w", err)}
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	if err := cmd.Start(); err != nil {
+		return outcome{startErr: fmt.Errorf("start sandbox: %w", err)}
 	}
 
-	wrapped := scriptPrefix + code + scriptSuffix
-	if _, err := c.Compile(scriptFile, qjs.Code(wrapped), qjs.FlagAsync()); err != nil {
-		return outcome{err: err, syntax: true}
+	writeMsg := func(v any) error {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		raw = append(raw, '\n')
+		_, err = stdin.Write(raw)
+		return err
 	}
-	v, err := c.Eval(scriptFile, qjs.Code(wrapped), qjs.FlagAsync())
-	if err != nil {
-		return outcome{err: err}
+
+	tools := append([]string{}, s.req.Tools...)
+	if err := writeMsg(hostInitMsg{
+		Type:             "init",
+		Code:             code,
+		Tools:            tools,
+		MemoryLimitBytes: jsHeapBytes,
+		RecursionLimit:   250,
+	}); err != nil {
+		_ = stdin.Close()
+		_ = cmd.Wait()
+		return outcome{startErr: fmt.Errorf("send sandbox init: %w", err)}
 	}
-	value := v.String()
-	if check, err := c.Eval("canary.js", qjs.Code(canary)); err != nil || check.String() != canaryResult {
-		return outcome{err: errors.New("interpreter state corrupted"), crashed: true}
+
+	reader := bufio.NewReaderSize(stdout, 64*1024)
+	var finalOutcome *outcome
+
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			var msg sandboxMsg
+			if err := json.Unmarshal(bytes.TrimSpace(line), &msg); err != nil {
+				finalOutcome = &outcome{err: fmt.Errorf("invalid sandbox protocol message: %w", err)}
+				break
+			}
+			switch msg.Type {
+			case "log":
+				s.recordLog(msg.Line)
+			case "call":
+				id, callErr := s.startToolCall(msg.Name, msg.Args)
+				if callErr != nil {
+					if werr := writeMsg(hostCallErrMsg{Type: "call_err", Error: callErr.Error()}); werr != nil {
+						finalOutcome = &outcome{err: werr}
+					}
+				} else if werr := writeMsg(hostCallAckMsg{Type: "call_ack", ID: id}); werr != nil {
+					finalOutcome = &outcome{err: werr}
+				}
+			case "wait":
+				raw, werr := s.waitResults()
+				if werr != nil {
+					finalOutcome = &outcome{err: werr}
+				} else if werr := writeMsg(hostWaitResMsg{Type: "wait_res", ResultsJSON: raw}); werr != nil {
+					finalOutcome = &outcome{err: werr}
+				}
+			case "done":
+				finalOutcome = &outcome{value: msg.Value}
+			case "error":
+				switch msg.Kind {
+				case "syntax":
+					finalOutcome = &outcome{err: errors.New(msg.Message), syntax: true}
+				case "recursion":
+					finalOutcome = &outcome{err: errors.New(msg.Message), crashed: true}
+				default:
+					finalOutcome = &outcome{err: errors.New(msg.Message)}
+				}
+			default:
+				finalOutcome = &outcome{err: fmt.Errorf("unknown sandbox message type %q", msg.Type)}
+			}
+			if finalOutcome != nil {
+				break
+			}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) && s.ctx.Err() == nil {
+				finalOutcome = &outcome{err: readErr}
+			}
+			break
+		}
 	}
-	return outcome{value: value}
+
+	_ = stdin.Close()
+	waitErr := cmd.Wait()
+
+	if finalOutcome != nil {
+		return *finalOutcome
+	}
+	var exitErr *exec.ExitError
+	if errors.As(waitErr, &exitErr) && exitErr.ExitCode() == oomExitCode {
+		return outcome{oom: true}
+	}
+	if s.ctx.Err() != nil {
+		return outcome{err: context.Cause(s.ctx)}
+	}
+	if waitErr != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail != "" {
+			return outcome{err: fmt.Errorf("%w: %s", waitErr, detail), crashed: true}
+		}
+		return outcome{err: waitErr, crashed: true}
+	}
+	return outcome{err: errors.New("sandbox exited without a result"), crashed: true}
 }
 
-func closeRuntime(rt *qjs.Runtime) {
-	// Close calls into the module, which panics once ctx has closed it.
-	defer func() { _ = recover() }()
-	rt.Close()
-}
-
-func (s *session) hostCall(this *qjs.This) (*qjs.Value, error) {
-	args := this.Args()
-	if len(args) != 2 {
-		return nil, errors.New("__vesper_call takes a tool name and its arguments")
-	}
-	name, input := args[0].String(), args[1].String()
-
+func (s *session) startToolCall(name, input string) (int, error) {
 	s.mu.Lock()
 	if !s.allowed[name] {
 		s.mu.Unlock()
-		return nil, fmt.Errorf("tools.%s isn't available in run_script, which can call only the read-only tools search_tools lists; call any other tool directly", name)
+		return 0, fmt.Errorf("tools.%s isn't available in run_script, which can call only the read-only tools search_tools lists; call any other tool directly", name)
 	}
 	if len(s.calls) >= s.limits.MaxToolCalls {
 		s.limitHit = true
 		s.mu.Unlock()
-		return nil, fmt.Errorf("a script may make at most %d tool calls", s.limits.MaxToolCalls)
+		return 0, fmt.Errorf("a script may make at most %d tool calls", s.limits.MaxToolCalls)
 	}
 	id := len(s.calls)
 	s.calls = append(s.calls, Call{Tool: name, StartedMs: s.sinceStart()})
@@ -195,7 +387,7 @@ func (s *session) hostCall(this *qjs.This) (*qjs.Value, error) {
 	s.mu.Unlock()
 
 	go s.invoke(id, name, json.RawMessage(input))
-	return this.Context().NewInt64(int64(id)), nil
+	return id, nil
 }
 
 func (s *session) invoke(id int, name string, args json.RawMessage) {
@@ -265,15 +457,15 @@ func (s *session) observe(e CallEvent) {
 	}
 }
 
-// hostWait blocks until at least one tool call finishes, then returns every
-// finished call's result.
-func (s *session) hostWait(this *qjs.This) (*qjs.Value, error) {
+// waitResults blocks until at least one tool call finishes, then returns every
+// finished call's result as a JSON array.
+func (s *session) waitResults() (string, error) {
 	var batch []callResult
 	select {
 	case r := <-s.results:
 		batch = append(batch, r)
 	case <-s.ctx.Done():
-		return nil, context.Cause(s.ctx)
+		return "", context.Cause(s.ctx)
 	}
 	for more := true; more; {
 		select {
@@ -285,16 +477,12 @@ func (s *session) hostWait(this *qjs.This) (*qjs.Value, error) {
 	}
 	raw, err := json.Marshal(batch)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	return this.Context().NewString(string(raw)), nil
+	return string(raw), nil
 }
 
-func (s *session) hostLog(this *qjs.This) (*qjs.Value, error) {
-	line := ""
-	if args := this.Args(); len(args) > 0 {
-		line = args[0].String()
-	}
+func (s *session) recordLog(line string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	room := maxLogBytes - s.logBytes
@@ -306,7 +494,6 @@ func (s *session) hostLog(this *qjs.This) (*qjs.Value, error) {
 		s.logs = append(s.logs, line)
 		s.logBytes += len(line)
 	}
-	return nil, nil
 }
 
 func (s *session) sinceStart() int64 { return time.Since(s.start).Milliseconds() }
@@ -341,33 +528,22 @@ func (s *session) result(out outcome, cause error) Result {
 
 	switch {
 	// A script that finished as the deadline passed keeps its result.
-	case errors.Is(cause, errScriptTimeout) && out.err != nil:
+	case errors.Is(cause, errScriptTimeout) && (out.err != nil || out.oom):
 		r.Status, r.Error = StatusTimeout, fmt.Sprintf("the script ran longer than %s", s.limits.Timeout)
 	case out.syntax:
-		r.Status, r.Error = StatusSyntaxError, describe(out.err)
+		r.Status, r.Error = StatusSyntaxError, out.err.Error()
 	case s.limitHit:
 		r.Status, r.Error = StatusLimitExceeded, fmt.Sprintf("the script tried to make more than %d tool calls", s.limits.MaxToolCalls)
-	case out.crashed || (out.err != nil && strings.Contains(out.err.Error(), "invalid opcode")):
-		r.Status, r.Error = StatusRuntimeError, crashMessage
-	case out.err != nil && strings.Contains(out.err.Error(), "out of memory"):
+	case out.oom || (out.err != nil && strings.Contains(out.err.Error(), "out of memory")):
 		r.Status, r.Error = StatusLimitExceeded, fmt.Sprintf("the script used more than its %d MB of memory", jsHeapBytes>>20)
+	case out.crashed:
+		r.Status, r.Error = StatusRuntimeError, crashMessage
 	case out.err != nil:
-		r.Status, r.Error = StatusRuntimeError, describe(out.err)
+		r.Status, r.Error = StatusRuntimeError, out.err.Error()
 	default:
 		r.Status = StatusOK
 	}
 	return r
-}
-
-// describe turns a QuickJS exception into its message and the script line it
-// was thrown from.
-func describe(err error) string {
-	text := err.Error()
-	msg, _, _ := strings.Cut(text, "\n")
-	if m := lineRef.FindStringSubmatch(text); m != nil {
-		return fmt.Sprintf("%s (line %s)", msg, m[1])
-	}
-	return msg
 }
 
 func truncateUTF8(s string, n int) string {
@@ -382,34 +558,3 @@ func truncateUTF8(s string, n int) string {
 	}
 	return s[:n]
 }
-
-// cappedMemory backs the interpreter's linear memory and refuses to grow
-// past max, so a script runs out of memory inside the sandbox instead of
-// taking it from the server.
-type cappedMemory struct {
-	buf []byte
-	max uint64
-}
-
-func cappedAllocator(limit uint64) experimental.MemoryAllocator {
-	return experimental.MemoryAllocatorFunc(func(capacity, max uint64) experimental.LinearMemory {
-		limit := min(limit, max)
-		return &cappedMemory{buf: make([]byte, 0, min(capacity, limit)), max: limit}
-	})
-}
-
-func (m *cappedMemory) Reallocate(size uint64) []byte {
-	if size > m.max {
-		return nil
-	}
-	if size <= uint64(cap(m.buf)) {
-		m.buf = m.buf[:size]
-		return m.buf
-	}
-	grown := make([]byte, size, min(m.max, size+size/2))
-	copy(grown, m.buf)
-	m.buf = grown
-	return m.buf
-}
-
-func (m *cappedMemory) Free() { m.buf = nil }

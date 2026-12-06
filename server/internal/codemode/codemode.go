@@ -2,11 +2,12 @@
 // so an agent can fan out reads, join and filter the results, and return only
 // what it needs instead of pulling every tool result into its context.
 //
-// Each Run gets a fresh QuickJS interpreter compiled to WebAssembly and run by
-// wazero: its memory is capped, it has no filesystem, clock, network, module
-// loader or code generation, and it reaches the host only through the tools it
-// is given. Tool calls run in parallel on the Go side; the sandbox sees their
-// results as settled promises.
+// Each Run spawns an isolated out-of-process vesper-sandbox (Rust boa_engine
+// bytecode interpreter with zero JIT): its memory and recursion depth are
+// capped, it receives an empty environment with no filesystem, clock, network,
+// module loader or dynamic code generation, and it reaches the host only
+// through the tools it is given over stdio JSON-line IPC. Tool calls run in
+// parallel on the Go side; the sandbox sees their results as settled promises.
 package codemode
 
 import (
@@ -48,10 +49,6 @@ const (
 	maxLogBytes        = 4 << 10
 	maxToolResultBytes = 4 << 20
 	jsHeapBytes        = 32 << 20
-	// wasmMemoryBytes caps the interpreter's whole linear memory. QuickJS's
-	// own heap limit misses some string allocations, so this is the bound
-	// that holds.
-	wasmMemoryBytes = 64 << 20
 )
 
 // Normalized is l as Run applies it: defaults filled in, maximums enforced.
