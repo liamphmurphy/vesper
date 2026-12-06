@@ -21,6 +21,10 @@ final class AuxState {
     var servicesInstalled = false
     var lastUpdateCheckAt: Date?
     var checkingForUpdates = false
+    var availableUpdate: UpdateInfo?
+    var updateInstallProgress: String?
+    var updateInstallError: String?
+    var runningTeamID: String? = UpdateInstaller.currentBundleTeamIdentifier()
 }
 
 /// The app's auxiliary windows and flows: Settings, Quick Capture, Screenshot to Chat, files in
@@ -39,7 +43,9 @@ final class AuxWindows {
     private(set) lazy var files = FilesIn(aux: self)
     private(set) lazy var importer = ImportBackupFlow(aux: self)
     private(set) lazy var settingsWindow = SettingsWindowController(aux: self)
-    private(set) lazy var shortcutsWindow = ShortcutsWindowController()
+    private(set) lazy var shortcutsWindow = ShortcutsWindowController(themeProvider: { [weak self] in
+        self?.app?.effectiveTheme() ?? ThemeTokens(mode: .dark)
+    })
     private(set) lazy var commandPalette = CommandPaletteController(aux: self)
     private(set) lazy var quickLook = QuickLookController(aux: self)
 
@@ -440,6 +446,8 @@ final class AuxWindows {
             let info = try await UpdateCheck.fetch(feedURL: settings.updates.feedUrl, currentVersion: current)
             let now = Date()
             state.lastUpdateCheckAt = now
+            state.availableUpdate = info
+            state.updateInstallError = nil
             AppStateFile.update(dataDirectory: dataDirectory) { $0["lastUpdateCheckAt"] = now.timeIntervalSince1970 * 1000 }
             if let info {
                 if manual || notifiedVersion != info.version { announce(info) }
@@ -452,16 +460,77 @@ final class AuxWindows {
         }
     }
 
+    var canInstallAvailableUpdateInPlace: Bool {
+        guard let info = state.availableUpdate else { return false }
+        return Updates.canInstallInPlace(
+            runningTeamID: state.runningTeamID,
+            bundlePath: Bundle.main.bundlePath,
+            update: info
+        )
+    }
+
+    func installAvailableUpdate() {
+        guard let info = state.availableUpdate,
+              let teamID = state.runningTeamID,
+              Updates.canInstallInPlace(runningTeamID: teamID, bundlePath: Bundle.main.bundlePath, update: info),
+              state.updateInstallProgress == nil else {
+            return
+        }
+        state.updateInstallError = nil
+        state.updateInstallProgress = "Preparing update\u{2026}"
+        let targetURL = Bundle.main.bundleURL
+        let auxState = self.state
+        Task {
+            do {
+                let staged = try await Task.detached(priority: .userInitiated) {
+                    try await UpdateInstaller.downloadAndStage(
+                        update: info,
+                        runningTeamID: teamID,
+                        targetAppURL: targetURL,
+                        onProgress: { msg in
+                            auxState.updateInstallProgress = msg
+                        }
+                    )
+                }.value
+                auxState.updateInstallProgress = "Restarting Vesper to apply \(info.version)\u{2026}"
+                try UpdateInstaller.installAndRelaunch(staged)
+            } catch {
+                vlog("updates: in-place install failed: \(error)")
+                auxState.updateInstallProgress = nil
+                auxState.updateInstallError = error.localizedDescription
+            }
+        }
+    }
+
     private var notifiedVersion: String? { AppStateFile.read(dataDirectory: dataDirectory)["lastNotifiedUpdateVersion"] as? String }
 
     private func announce(_ info: UpdateInfo) {
         NSApp.activate()
         let alert = NSAlert()
         alert.messageText = "Vesper \(info.version) is available"
-        alert.informativeText = "\(info.name). Download the new DMG and drag Vesper.app into Applications, replacing the old one. Your data stays in place and is upgraded on the next launch."
-        alert.addButton(withTitle: "Open Release")
-        alert.addButton(withTitle: "Later")
-        if alert.runModal() == .alertFirstButtonReturn, let url = URL(string: info.url) { NSWorkspace.shared.open(url) }
+        let canInPlace = Updates.canInstallInPlace(
+            runningTeamID: state.runningTeamID,
+            bundlePath: Bundle.main.bundlePath,
+            update: info
+        )
+        if canInPlace {
+            alert.informativeText = "\(info.name). Vesper will verify the download\u{2019}s SHA-256 checksum, Developer ID signature, and notarization before updating in place. Your data stays in place and is upgraded on relaunch."
+            alert.addButton(withTitle: "Download & Install")
+            alert.addButton(withTitle: "Open Release")
+            alert.addButton(withTitle: "Later")
+            let response = alert.runModal()
+            if response == .alertFirstButtonReturn {
+                openSettings(destination: .pane(pane: .updates))
+                installAvailableUpdate()
+            } else if response == .alertSecondButtonReturn, let url = URL(string: info.url) {
+                NSWorkspace.shared.open(url)
+            }
+        } else {
+            alert.informativeText = "\(info.name). Download the new DMG and drag Vesper.app into Applications, replacing the old one. Your data stays in place and is upgraded on the next launch."
+            alert.addButton(withTitle: "Open Release")
+            alert.addButton(withTitle: "Later")
+            if alert.runModal() == .alertFirstButtonReturn, let url = URL(string: info.url) { NSWorkspace.shared.open(url) }
+        }
     }
 
     private func alert(_ title: String, _ detail: String) {

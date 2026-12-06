@@ -123,10 +123,10 @@ public enum SettingsRouteResolver {
         .notifications: "alerts sound quiet hours approvals",
         .shortcuts: "hotkey keyboard quick capture screenshot show hide",
         .files: "dock drop deep links universal links",
-        .workspaces: "terminal editor ghostty iterm vscode zed",
+        .workspaces: "workspaces terminal editor ghostty iterm vscode zed external apps",
         .power: "sleep battery thermal quit stack postgres runner slots",
         .security: "touch id biometric sign-in",
-        .updates: "auto check feed version sparkle",
+        .updates: "auto check feed version update install notarized",
     ]
 
     /// Resolves an arbitrary path or URL string (`/settings?...`, `/customization?who=...`, `/memory`, etc.)

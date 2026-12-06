@@ -161,6 +161,72 @@ final class UpdatesTests: XCTestCase {
         XCTAssertTrue(Updates.isCheckDue(lastCheckedAt: 3 * day, now: 5 * day))
         XCTAssertTrue(Updates.isCheckDue(lastCheckedAt: 9 * day, now: 5 * day), "a clock that moved back re-checks")
     }
+
+    func testPickUpdateExtractsTrustedDMGAndSHA256Assets() {
+        let feed = "https://api.github.com/repos/liamphmurphy/vesper/releases/latest"
+        let rel: [String: Any] = [
+            "tag_name": "v0.8.0",
+            "html_url": "https://github.com/liamphmurphy/vesper/releases/tag/v0.8.0",
+            "name": "Vesper 0.8.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                ["name": "Vesper-arm64.dmg", "browser_download_url": "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/Vesper-arm64.dmg"],
+                ["name": "Vesper-arm64.dmg.sha256", "browser_download_url": "https://objects.githubusercontent.com/releases/Vesper-arm64.dmg.sha256"],
+                ["name": "agent-base.erofs", "browser_download_url": "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/agent-base.erofs"],
+            ],
+        ]
+        let picked = Updates.pickUpdate(currentVersion: "0.7.4", feedURL: feed, release: rel)
+        XCTAssertEqual(picked?.version, "0.8.0")
+        XCTAssertEqual(picked?.dmgURL, "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/Vesper-arm64.dmg")
+        XCTAssertEqual(picked?.sha256URL, "https://objects.githubusercontent.com/releases/Vesper-arm64.dmg.sha256")
+
+        // Untrusted asset host is ignored while keeping the valid release page.
+        var untrusted = rel
+        untrusted["assets"] = [
+            ["name": "Vesper-arm64.dmg", "browser_download_url": "https://evil.example/Vesper-arm64.dmg"],
+            ["name": "Vesper-arm64.dmg.sha256", "browser_download_url": "http://github.com/insecure.sha256"],
+        ]
+        let pickedUntrusted = Updates.pickUpdate(currentVersion: "0.7.4", feedURL: feed, release: untrusted)
+        XCTAssertNotNil(pickedUntrusted)
+        XCTAssertNil(pickedUntrusted?.dmgURL)
+        XCTAssertNil(pickedUntrusted?.sha256URL)
+    }
+
+    func testSHA256ChecksumAndCodesignTeamIdentifierParsing() {
+        let hex = String(repeating: "a1b2c3d4", count: 8)
+        XCTAssertEqual(Updates.parseSHA256Checksum("\(hex.uppercased())  Vesper-arm64.dmg\n"), hex)
+        XCTAssertEqual(Updates.parseSHA256Checksum("\(hex) *dist/Vesper-arm64.dmg\n"), hex)
+        XCTAssertEqual(Updates.parseSHA256Checksum("\(hex)\n"), hex)
+        XCTAssertNil(Updates.parseSHA256Checksum("\(hex)  other.dmg\n"))
+        XCTAssertNil(Updates.parseSHA256Checksum("not-a-hash  Vesper-arm64.dmg"))
+
+        let signedOutput = """
+        Executable=/Applications/Vesper.app/Contents/MacOS/Vesper
+        Authority=Developer ID Application: Liam Murphy (ABCD123456)
+        TeamIdentifier=ABCD123456
+        """
+        XCTAssertEqual(Updates.parseCodesignTeamIdentifier(signedOutput), "ABCD123456")
+
+        let adhocOutput = """
+        Executable=/Applications/Vesper.app/Contents/MacOS/Vesper
+        Signature=adhoc
+        TeamIdentifier=not set
+        """
+        XCTAssertNil(Updates.parseCodesignTeamIdentifier(adhocOutput))
+
+        let update = UpdateInfo(
+            version: "0.8.0",
+            url: "https://github.com/liamphmurphy/vesper/releases/tag/v0.8.0",
+            name: "Vesper 0.8.0",
+            dmgURL: "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/Vesper-arm64.dmg",
+            sha256URL: "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/Vesper-arm64.dmg.sha256"
+        )
+        XCTAssertTrue(Updates.canInstallInPlace(runningTeamID: "ABCD123456", bundlePath: "/Applications/Vesper.app", update: update))
+        XCTAssertFalse(Updates.canInstallInPlace(runningTeamID: nil, bundlePath: "/Applications/Vesper.app", update: update))
+        XCTAssertFalse(Updates.canInstallInPlace(runningTeamID: "ABCD123456", bundlePath: "/Volumes/Vesper/Vesper.app", update: update))
+        XCTAssertFalse(Updates.canInstallInPlace(runningTeamID: "ABCD123456", bundlePath: "/private/var/folders/x/AppTranslocation/y/d/Vesper.app", update: update))
+    }
 }
 
 final class WorkspaceOpenTests: XCTestCase {

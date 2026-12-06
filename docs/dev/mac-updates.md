@@ -1,54 +1,23 @@
 # Mac app: how Vesper.app updates (LAZYAGENTS-249)
 
-Status: **option A in use** (Liam, 2026-11-17: "the release workflow approach
-for now"). Releases are published from version tags (see "Publishing a
-release"); the in-app check is still off by default. Option B is still open.
+Status: **Developer ID signed, notarized, and self-updating** for release builds (with automatic fallback to opening the GitHub release page on local ad-hoc dev builds). Releases are published from version tags via `.github/workflows/mac-release.yml` or `scripts/mac-release-local.sh`.
 
-## The constraint
+## How updates work
 
-`make -C macos dmg` builds an ad-hoc signed, not notarised app
-(`docs/dev/microvm-architecture.md`, "Signed, notarised distribution" is out of
-scope). That rules out an in-place updater such as Sparkle or Squirrel.Mac:
+Release builds are signed with Developer ID + Hardened Runtime and notarized with Apple (`MACOS_CERT_P12_BASE64`, `VESPER_CODESIGN_IDENTITY`, `APPLE_API_KEY_*`). Because the app ships with zero external binary dependencies (all Swift packages are vendored offline), Vesper implements a native, cryptographically verified in-place DMG installer (`macos/Sources/Vesper/System/UpdateInstaller.swift`):
 
-- **Squirrel.Mac** (`autoUpdater`) verifies that the new bundle's code
-  signature matches the running one's designated requirement. Ad-hoc
-  signatures have no stable identity, so every update fails verification.
-- Even with matching signatures, a quarantined download from the internet is
-  blocked by Gatekeeper unless notarised.
-
-## Options
-
-| Option | What it takes | Pros | Cons |
-| --- | --- | --- | --- |
-| A. Notify + manual replace (recommended) | Check a release feed; notify; open the download page. Person drags the new app into Applications. | No signing infrastructure. Nothing runs code it downloaded. Works with ad-hoc builds. | A few clicks per update; `xattr -cr` once for a downloaded DMG. |
-| B. Developer ID + notarisation + Squirrel.Mac | Apple Developer account ($99/yr), signing identity in CI, notarisation step, update server (or GitHub releases via Sparkle). | Real one-click auto-update; no Gatekeeper prompts. | Cost and setup; secrets in CI; the `vesper` binary's virtualization entitlement must be signed with `--options runtime` and re-tested. |
-| C. Self-replacing unsigned updater | App downloads a DMG, verifies a checksum, swaps its own bundle with a helper script. | Automatic without Apple. | Runs downloaded code with no signature trust; easy to brick the app mid-swap; strips the guarantees Gatekeeper gives. Not recommended. |
-
-## Recommendation: A now, B when distribution widens
-
-Vesper is single-user and built locally today, so A covers it. If the app is
-ever distributed beyond Liam's machines, do B.
-
-## What this PR implements (option A)
-
-- **Settings › Updates › Check for new versions daily** (off by default: it's
-  a network call to `api.github.com`). The feed URL is a setting
-  (`updates.feedUrl`), https only. "Vesper › Check for Updates…" checks on
-  demand.
-- `macos/Sources/VesperCore/Model/Updates.swift` (`UpdateCheck.swift` makes the request) reads the GitHub "latest release" JSON, ignores
-  drafts and pre-releases, compares semver, and accepts a download page only
-  on `github.com` or the feed's own host, over https. A newer version is
-  announced once with a notification that opens the page.
-- **Data survives upgrades**: The data directory (`~/Library/Application Support/vesper-desktop`)
-  is outside the bundle; replacing `Vesper.app` doesn't touch it, and
-  `vesper app` applies new migrations on the next start.
-- **Downgrade guard**: the app records the version that last opened the data
-  (`app-state.json`, `BackupExport.swift`). When an older build opens it, Vesper warns before
-  starting the stack (the database may have migrations it doesn't know) and
-  offers Quit, which changes nothing. The newer version number is kept, so the
-  warning repeats until the newer app is back.
-- **A failed update leaves a working app**: there's no in-place swap, so the
-  old app keeps working until the person replaces it.
+1. **Release feed check (`Updates.swift` / `UpdateCheck.swift`)**: Settings › Updates › **Check for new versions daily** (or **Vesper › Check for Updates…**) fetches GitHub's latest published release, ignoring drafts and pre-releases, validates semver, and accepts only HTTPS URLs on trusted GitHub or feed hosts for the release page, `Vesper-arm64.dmg`, and `Vesper-arm64.dmg.sha256`.
+2. **Cryptographic verification (`UpdateInstaller.downloadAndStage`)**:
+   - Downloads `Vesper-arm64.dmg.sha256` and `Vesper-arm64.dmg` into a fresh temporary directory using an ephemeral, cookie-free `URLSession`, and verifies the DMG's streaming SHA-256 digest before touching disk images.
+   - Mounts the DMG read-only (`hdiutil attach -nobrowse -readonly -plist`).
+   - Verifies `Vesper.app` inside the DMG with `codesign --verify --deep --strict`, confirms its `TeamIdentifier` matches the running app's `TeamIdentifier` (refusing ad-hoc or cross-team builds), and checks Gatekeeper notarization with `spctl --assess --type execute`.
+   - Copies the verified bundle with `ditto` and detaches the DMG.
+3. **Atomic swap & relaunch (`UpdateInstaller.installAndRelaunch`)**:
+   - Launches a detached swap script and triggers `NSApp.terminate(nil)` so `QuitCoordinator` confirms active runs and cleanly stops the embedded Postgres + API + runner stack.
+   - If the user cancels quit, the script times out without modifying `Vesper.app`.
+   - Once Vesper exits, the script backs up the old bundle, `ditto`-installs the verified bundle (restoring the backup on any failure), cleans up staging files, and relaunches `Vesper.app`.
+4. **Ad-hoc dev fallback**: Unbundled or ad-hoc signed builds (`TeamIdentifier=not set`) skip in-place replacement and offer **Open Release Page** instead.
+5. **Data survives upgrades & downgrade guard**: The data directory (`~/Library/Application Support/vesper-desktop`) lives outside the bundle; `vesper app` applies new migrations on next launch, and `app-state.json` guards against accidental downgrades.
 
 ## Publishing a release
 
@@ -58,10 +27,11 @@ ever distributed beyond Liam's machines, do B.
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-- The tag sets the app version (`web/package.json` stays as it is in
-  git; the workflow rewrites it before `make -C macos dmg`, and `build-app.sh`
-  puts it in `Info.plist`). A suffix, like `v0.2.0-rc.1`, publishes a pre-release, which
-  installed apps don't announce: use it to try a build first.
+- The tag sets the app version (`VERSION` stays as it is in git; the workflow
+  stamps the tag's version into `VERSION` before `make -C macos dmg`, and
+  `macos/scripts/build-app.sh` puts it in `Info.plist`). A suffix, like
+  `v0.7.5-rc.1`, publishes a pre-release, which installed apps don't announce:
+  use it to try a build first.
 - The release carries `Vesper-arm64.dmg` (+ `.sha256`) and
   `agent-base.erofs` (+ `.sha256`). A packaged app downloads the agent
   image from its own version's release on first launch, checked against
@@ -101,7 +71,6 @@ scripts/mac-release-local.sh v0.3.0 --dmg-only
 - Pass `--no-upload` to test the build without touching GitHub, or
   `VESPER_CODESIGN_IDENTITY=...` to sign with a stable local identity.
 
-## Not done
+## Notes
 
-- Option B (Developer ID, notarisation, self-installing updates) is unbuilt.
-- The workflow hasn't run yet (it was rebuilt around the Swift app): its first tag is its first test.
+- In-place updates require the app to live in a user-writable location (such as `/Applications`) and be signed with the same Developer ID Team ID as the downloaded release.

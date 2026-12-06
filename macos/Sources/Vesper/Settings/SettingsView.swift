@@ -29,7 +29,7 @@ extension SettingsPane: Identifiable {
         case .notifications: return "Notifications"
         case .shortcuts: return "Shortcuts"
         case .files: return "Files & Links"
-        case .workspaces: return "Workspaces"
+        case .workspaces: return "Terminal & Editor"
         case .power: return "Power & Stack"
         case .backups: return "Backups"
         case .security: return "Security"
@@ -60,7 +60,7 @@ extension SettingsPane: Identifiable {
         case .notifications: return "bell"
         case .shortcuts: return "keyboard"
         case .files: return "doc.on.doc"
-        case .workspaces: return "folder"
+        case .workspaces: return "apple.terminal"
         case .power: return "bolt"
         case .backups: return "externaldrive"
         case .security: return "touchid"
@@ -77,11 +77,9 @@ private struct SettingsSidebarGroup: Identifiable {
 }
 
 private let settingsSidebarGroups: [SettingsSidebarGroup] = [
-    SettingsSidebarGroup(id: "personal", title: "Personal", panes: [.you, .appearance, .memory, .promptTemplates]),
-    SettingsSidebarGroup(id: "personas", title: "Personas", panes: [.personas]),
+    SettingsSidebarGroup(id: "personal", title: "Personal", panes: [.you, .appearance, .memory, .promptTemplates, .personas]),
     SettingsSidebarGroup(id: "integrations", title: "Integrations", panes: [.secrets, .connectors, .mail, .messagingBridge, .repositories]),
-    SettingsSidebarGroup(id: "workspace", title: "Workspace", panes: [.workspace, .localModels, .runners, .devWorkspace, .spaces]),
-    SettingsSidebarGroup(id: "account", title: "Account", panes: [.signIn]),
+    SettingsSidebarGroup(id: "workspace", title: "Workspace", panes: [.workspace, .localModels, .runners, .devWorkspace, .spaces, .signIn]),
     SettingsSidebarGroup(id: "mac-app", title: "Mac App", panes: [.general, .notifications, .shortcuts, .files, .workspaces, .power, .backups, .security, .companion, .updates]),
 ]
 
@@ -500,7 +498,7 @@ struct SettingsDetail: View {
                 EmptyView()
             } label: {
                 Text("Universal links")
-                Text("Supported once Vesper is distributed as a signed app.")
+                Text("Available in Developer ID signed builds.")
             }
         }
     }
@@ -944,19 +942,50 @@ struct SettingsDetail: View {
             }
             LabeledContent {
                 Button(state.checkingForUpdates ? "Checking…" : "Check for Updates…") { aux.checkForUpdates() }
-                    .disabled(state.checkingForUpdates)
+                    .disabled(state.checkingForUpdates || state.updateInstallProgress != nil)
             } label: {
                 Text("Check now")
-                Text("Last checked: \(state.lastUpdateCheckAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "never").")
+                Text("Installed: \(AuxWindows.currentVersion) · Last checked: \(state.lastUpdateCheckAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "never").")
             }
-            LabeledContent {
-                EmptyView()
-            } label: {
-                Text("Updating")
-                Text("Download the new DMG and drag Vesper.app into Applications, replacing the old one. Your data stays in the data folder and is upgraded on next launch.")
+            if let info = state.availableUpdate {
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        if let progress = state.updateInstallProgress {
+                            ProgressView().controlSize(.small)
+                            Text(progress)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else if aux.canInstallAvailableUpdateInPlace {
+                            Button("Download & Install") {
+                                aux.installAvailableUpdate()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button("Release Notes") {
+                                if let url = URL(string: info.url) { NSWorkspace.shared.open(url) }
+                            }
+                        } else {
+                            Button("Open Release Page") {
+                                if let url = URL(string: info.url) { NSWorkspace.shared.open(url) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                } label: {
+                    Text("Vesper \(info.version) available")
+                    Text(info.name)
+                }
+            }
+            if let err = state.updateInstallError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
             }
         } footer: {
-            footer("Vesper.app isn't notarised, so it can't update itself. It can tell you when a newer DMG is out.")
+            if state.runningTeamID != nil {
+                footer("Signed with Developer ID and notarized. In-place updates verify the DMG\u{2019}s SHA-256 checksum, Team ID, and Gatekeeper notarization before swapping Vesper.app; your data folder is preserved and migrated on relaunch.")
+            } else {
+                footer("This local build is ad-hoc signed, so updates open the GitHub release page for manual install. Signed Developer ID builds update in place automatically.")
+            }
         }
     }
 }

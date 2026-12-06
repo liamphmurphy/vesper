@@ -87,9 +87,12 @@ Every built-in app shares the same native workbench shell and right inspector ra
   - **Decks**: slide presentations with themes, layouts, speaker notes, and a presenter view, co-authored with your personas and exportable to PDF or your Library.
   - **Designs**: multi-frame vector flows, wireframes, and system diagrams. A persona's edits across a turn are staged in a private draft and published at turn end as one clean net-diff suggestion you review frame by frame.
 - **Library** collects every generated image, rendered video, audio/music track, saved link, file, and PDF (viewed natively with PDFKit and Quick Look) across your workspace, with reference portraits for keeping persona and user likenesses consistent.
-- **Learn** turns any topic or research brief into an interactive learning module with structured lessons, knowledge checks, and a tutor persona that tracks your progress.
-- **Reports** tracks token usage, run costs across harnesses with native Swift Charts, and weekly workspace highlights.
-- **HTTP Client** provides a native API request workbench (`/http`) with workspaces, environments, cURL import, response inspection, and persona tools.
+- **Mission Control** (`/mission`, `⌘0`) provides a cross-space cockpit showing every running agent and workflow alongside a keyboard-driven decision queue for Inbox items, PR pushes, Knowledge reviews, and Mail Butler events.
+- **PR Review Workbench** (`/prs`) brings multi-repo pull request queues, unified diff review with inline comments, 4-angle AI pre-reviews, CI log inspection, and gated GitHub review submission into Vesper.
+- **Mail, Calendar & Map & Places** pair synced multi-account mail triage, EventKit/CalDAV calendar + reminders + Focus integration, and a native MapKit itinerary & saved-places workbench with persona proposals.
+- **Meeting Co-Pilot & Recorder** (`/recorder`) records desktop and microphone audio with on-device speaker diarization, private scratchpads, live context hints, and one-click commitment/Knowledge export.
+- **Browser Co-Pilot, Sheets, Learn, Reports & HTTP Client** add a native tab-managed browser with persona observation/action tools, formula-evaluated spreadsheets bound to Knowledge Bases, guided learning modules, token/cost analytics, and an API request workbench (`/http`).
+- **iPhone Companion** (`ios/`) pairs over LAN or Tailscale to triage *Needs You* approvals, chat and steer turns, capture notes/photos, and browse Knowledge and Spaces on the go.
 
 ## Build Custom Apps
 
@@ -147,11 +150,8 @@ When a job is bigger than a single chat turn, ask your persona to plan tickets o
 ### Install from a release DMG
 
 1. Download `Vesper-arm64.dmg` from [GitHub Releases](https://github.com/liamphmurphy/Vesper/releases) and drag **Vesper.app** into `/Applications`.
-2. Because releases are ad hoc signed and not notarised, clear the quarantine attribute once before opening:
-   ```sh
-   xattr -cr /Applications/Vesper.app
-   ```
-3. Launch **Vesper.app**. On first boot it downloads the Linux microVM rootfs image (`agent-base.erofs`), starts its embedded Postgres, signs itself in locally, and opens the Assistant's **Welcome Wizard** to connect **Claude Code**, **Codex**, or **Antigravity** and draft your first persona. (`Settings → Run setup again` restarts the wizard at any time.)
+2. Launch **Vesper.app**. Official releases are Developer ID signed and notarized (supporting verified in-place updates from **Vesper → Check for Updates…**). If you install a locally built ad-hoc DMG, clear quarantine once with `xattr -cr /Applications/Vesper.app`.
+3. On first boot Vesper downloads the Linux microVM rootfs image (`agent-base.erofs`), starts its embedded Postgres, signs itself in locally, and opens the Assistant's **Welcome Wizard** to connect **Claude Code**, **Codex**, **Antigravity**, or local **Ollama / MLX** models and draft your first persona. (`Settings → Run setup again` restarts the wizard at any time.)
 
 To connect providers with API keys or subscription sign-ins later, open **Settings → Credentials & API Secrets** (`harness:anthropic` for Claude Code, `harness:openai` for Codex, `harness:google` for Antigravity) or follow the **[setup guide](docs/guide.md#running-agents)**.
 
@@ -169,7 +169,7 @@ make mac-golden # optional: set up headless macOS guest VM for `mac` builds
 
 Use `VESPER_CODESIGN_IDENTITY` with a local self-signed certificate so Keychain and macOS privacy grants survive rebuilds ([`macos/README.md`](macos/README.md)). Releases are built and published from version tags via [`.github/workflows/mac-release.yml`](.github/workflows/mac-release.yml) ([updates](docs/dev/mac-updates.md)).
 
-Developing Vesper's Go server or Vite web panels? `make dev` starts a local Postgres (`make dev-infra`), the Go API with hot reload, and the Vite dev server at **[localhost:3000](http://localhost:3000)** (`SEED=true` opts into the Northwind Labs demo dataset, and `make signin` prints a one-time browser sign-in link). See **[Develop](docs/guide.md#develop)**.
+Developing Vesper's Go server headless? `make dev` starts a local Postgres (`make dev-infra`) and the Go API with hot reload (`SEED=true` opts into the Northwind Labs demo dataset), and you can run the native Swift app against it with `make mac-app` or `swift run` in `macos/`. See **[Develop](docs/guide.md#develop)**.
 
 ### Current scope
 
@@ -180,9 +180,8 @@ Vesper is currently a single-user **native Apple Silicon macOS application**. Al
 - **[Running and developing](docs/guide.md)**: setup, harnesses, chat tools, Knowledge, Custom Apps, workflows, and development commands.
 - **[macOS app](macos/README.md)**: building, signing, and running the native app; [architecture and contracts](docs/dev/native-mac-app.md); [native macOS features](docs/dev/mac-native-features.md).
 - **[MicroVM architecture](docs/dev/microvm-architecture.md)**: Apple Virtualization isolation, sandboxing, and memory lifecycle.
-- **[Kanban board](docs/board.md)**: ticket statuses, estimates, epics, and work tools.
 - **[Example skills](examples/skills/)**: starter playbooks for your personas.
 - **[Project plan](docs/dev/plan.md)**: architecture and implementation details.
-- **[Design system](docs/design-system/)**: Vesper's shell, typography, and palette references.
+- **[Design system](docs/design-system/DESIGN.md)**: Vesper's shell, typography, and palette references.
 
 Have an idea or found something that could work better? [Open an issue](https://github.com/liamphmurphy/Vesper/issues).

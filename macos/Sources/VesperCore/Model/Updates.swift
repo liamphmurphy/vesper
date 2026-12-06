@@ -1,8 +1,9 @@
 import Foundation
 
-// Port of desktop/src/updates.ts. The app is signed ad hoc / self-signed and not notarised, so the
-// supported path is: check a release feed (opt-in), tell the person a newer build exists, and open
-// its download page. The data directory lives outside the bundle, so it survives replacing the app.
+// Release feed & verified in-place update helpers. Signed Developer ID builds download the release
+// DMG + SHA-256 checksum, verify the hash, signature, matching Team ID, and Gatekeeper notarization,
+// then swap in place; local ad-hoc builds fall back to opening the GitHub release page. The data
+// directory lives outside the bundle, so it survives every upgrade.
 
 public struct ParsedVersion: Sendable, Equatable {
     public var major: Int
@@ -16,6 +17,18 @@ public struct UpdateInfo: Sendable, Equatable {
     /// The release page to open; always https on github.com or the feed's own host.
     public var url: String
     public var name: String
+    /// Direct HTTPS download URL for `Vesper-arm64.dmg` when present on a trusted host.
+    public var dmgURL: String?
+    /// Direct HTTPS download URL for `Vesper-arm64.dmg.sha256` when present on a trusted host.
+    public var sha256URL: String?
+
+    public init(version: String, url: String, name: String, dmgURL: String? = nil, sha256URL: String? = nil) {
+        self.version = version
+        self.url = url
+        self.name = name
+        self.dmgURL = dmgURL
+        self.sha256URL = sha256URL
+    }
 }
 
 public enum VersionTransition: Equatable, Sendable { case firstRun, same, upgrade, downgrade }
@@ -59,11 +72,96 @@ public enum Updates {
         guard pageURL.scheme?.lowercased() == "https", hostOK else { return nil }
         let rawName = (r["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let name = rawName.isEmpty ? tag : String(rawName.prefix(100))
+        var dmgURL: String?
+        var sha256URL: String?
+        if let assets = r["assets"] as? [[String: Any]] {
+            for asset in assets {
+                guard let assetName = asset["name"] as? String,
+                      let dl = asset["browser_download_url"] as? String,
+                      isTrustedAssetURL(dl, feedHost: feedHost) else { continue }
+                if assetName == dmgAssetName {
+                    dmgURL = dl
+                } else if assetName == dmgSHA256AssetName {
+                    sha256URL = dl
+                }
+            }
+        }
         return UpdateInfo(
             version: "\(version.major).\(version.minor).\(version.patch)\(version.pre.isEmpty ? "" : "-\(version.pre)")",
             url: pageURL.absoluteString,
-            name: name
+            name: name,
+            dmgURL: dmgURL,
+            sha256URL: sha256URL
         )
+    }
+
+    public static let dmgAssetName = "Vesper-arm64.dmg"
+    public static let dmgSHA256AssetName = "Vesper-arm64.dmg.sha256"
+
+    private static let trustedAssetHosts: Set<String> = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    ]
+
+    /// True when `raw` is an HTTPS URL on GitHub's release asset hosts or the feed's own host.
+    public static func isTrustedAssetURL(_ raw: String, feedHost: String?) -> Bool {
+        guard let url = URL(string: raw),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else { return false }
+        if trustedAssetHosts.contains(host) { return true }
+        if let feedHost = feedHost?.lowercased(), !feedHost.isEmpty, host == feedHost { return true }
+        return false
+    }
+
+    /// Parses a `shasum -a 256` checksum file (`<64-hex>  Vesper-arm64.dmg` or bare `<64-hex>`).
+    /// Returns the lowercased 64-character hex digest, or nil if malformed or mismatched filename.
+    public static func parseSHA256Checksum(_ content: String, expectedFileName: String = dmgAssetName) -> String? {
+        for rawLine in content.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let parts = line.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
+            guard let hashPart = parts.first else { continue }
+            let hash = String(hashPart).lowercased()
+            guard hash.count == 64, hash.allSatisfy({ $0.isHexDigit }) else { continue }
+            if parts.count == 2 {
+                var file = String(parts[1]).trimmingCharacters(in: .whitespaces)
+                if file.hasPrefix("*") { file.removeFirst() }
+                let base = (file as NSString).lastPathComponent
+                guard base == expectedFileName else { continue }
+            }
+            return hash
+        }
+        return nil
+    }
+
+    /// Extracts a non-empty Apple Developer TeamIdentifier from `codesign -dv --verbose=4` output.
+    /// Returns nil for ad-hoc builds (`TeamIdentifier=not set`) or unparseable output.
+    public static func parseCodesignTeamIdentifier(_ output: String) -> String? {
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("TeamIdentifier=") else { continue }
+            let value = String(line.dropFirst("TeamIdentifier=".count)).trimmingCharacters(in: .whitespaces)
+            guard !value.isEmpty,
+                  value.lowercased() != "not set",
+                  value.range(of: #"^[A-Z0-9]{10}\z"#, options: .regularExpression) != nil else {
+                return nil
+            }
+            return value
+        }
+        return nil
+    }
+
+    /// True when the running app is a Developer ID signed `.app` outside read-only volumes/translocation
+    /// and the release includes both the DMG and its SHA-256 checksum on trusted HTTPS hosts.
+    public static func canInstallInPlace(runningTeamID: String?, bundlePath: String, update: UpdateInfo) -> Bool {
+        guard let team = runningTeamID, !team.isEmpty else { return false }
+        guard bundlePath.hasSuffix(".app"),
+              !bundlePath.hasPrefix("/Volumes/"),
+              !bundlePath.contains("/AppTranslocation/") else {
+            return false
+        }
+        return update.dmgURL != nil && update.sha256URL != nil
     }
 
     /// Compares this build with the one that last opened the data directory. A downgrade can leave

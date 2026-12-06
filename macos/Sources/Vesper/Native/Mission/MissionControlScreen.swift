@@ -25,6 +25,7 @@ struct MissionControlScreen: View {
     @State private var steerTargetChatId: String?
     @State private var steerDraft = ""
     @State private var steeringBusy = false
+    @State private var observingMail = false
     @FocusState private var listHasFocus: Bool
 
     private static let inboxReq = API.listInbox()
@@ -123,8 +124,11 @@ struct MissionControlScreen: View {
         .onChange(of: chrome, initial: true) { _, next in
             context.chrome = next
         }
+        .onChange(of: mailAccountResp?.configured ?? false) { _, configured in
+            syncMailObservations(configured: configured)
+        }
         .onAppear {
-            startObserving()
+            startObserving(mailConfigured: mailAccountResp?.configured ?? false)
             context.chrome = chrome
             context.onCommand = { handleCommand($0) }
             listHasFocus = true
@@ -194,17 +198,32 @@ struct MissionControlScreen: View {
         }
     }
 
-    private func startObserving() {
+    private func startObserving(mailConfigured: Bool) {
         context.store.observe(Self.inboxReq)
         context.store.observe(Self.chatsReq)
         context.store.observe(Self.workflowRunsReq)
         context.store.observe(Self.pushesReq)
         context.store.observe(Self.knowledgeReviewsReq)
         context.store.observe(Self.mailAccountReq)
-        context.store.observe(Self.mailLogReq)
-        context.store.observe(Self.mailRulesReq)
-        context.store.observe(Self.dueFollowupsReq)
-        refreshAll()
+        syncMailObservations(configured: mailConfigured)
+        refreshAll(mailConfigured: mailConfigured)
+    }
+
+    private func syncMailObservations(configured: Bool) {
+        if configured && !observingMail {
+            observingMail = true
+            context.store.observe(Self.mailLogReq)
+            context.store.observe(Self.mailRulesReq)
+            context.store.observe(Self.dueFollowupsReq)
+            context.store.load(Self.mailLogReq)
+            context.store.load(Self.mailRulesReq)
+            context.store.load(Self.dueFollowupsReq)
+        } else if !configured && observingMail {
+            observingMail = false
+            context.store.stopObserving(Self.mailLogReq.key)
+            context.store.stopObserving(Self.mailRulesReq.key)
+            context.store.stopObserving(Self.dueFollowupsReq.key)
+        }
     }
 
     private func stopObserving() {
@@ -214,21 +233,22 @@ struct MissionControlScreen: View {
         context.store.stopObserving(Self.pushesReq.key)
         context.store.stopObserving(Self.knowledgeReviewsReq.key)
         context.store.stopObserving(Self.mailAccountReq.key)
-        context.store.stopObserving(Self.mailLogReq.key)
-        context.store.stopObserving(Self.mailRulesReq.key)
-        context.store.stopObserving(Self.dueFollowupsReq.key)
+        syncMailObservations(configured: false)
     }
 
-    private func refreshAll() {
+    private func refreshAll(mailConfigured: Bool? = nil) {
         context.store.load(Self.inboxReq)
         context.store.load(Self.chatsReq)
         context.store.load(Self.workflowRunsReq)
         context.store.load(Self.pushesReq)
         context.store.load(Self.knowledgeReviewsReq)
         context.store.load(Self.mailAccountReq)
-        context.store.load(Self.mailLogReq)
-        context.store.load(Self.mailRulesReq)
-        context.store.load(Self.dueFollowupsReq)
+        let shouldLoadMail = mailConfigured ?? (context.store.entry(Self.mailAccountReq).data?.configured ?? false)
+        if shouldLoadMail {
+            context.store.load(Self.mailLogReq)
+            context.store.load(Self.mailRulesReq)
+            context.store.load(Self.dueFollowupsReq)
+        }
     }
 
     @ViewBuilder

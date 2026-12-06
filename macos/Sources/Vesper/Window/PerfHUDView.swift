@@ -65,16 +65,26 @@ final class PerfHUDView: NSView {
     private static let redrawInterval: CFTimeInterval = 0.25
     private static let sparklineCeilingMs: Double = 33.33
 
-    private static let bgColor = NSColor(srgbRed: 0.07, green: 0.08, blue: 0.10, alpha: 0.90)
-    private static let borderColor = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.15)
-    private static let smoothColor = NSColor(srgbRed: 0.22, green: 0.84, blue: 0.56, alpha: 1)
-    private static let cautionColor = NSColor(srgbRed: 0.98, green: 0.75, blue: 0.20, alpha: 1)
-    private static let hitchColor = NSColor(srgbRed: 0.97, green: 0.42, blue: 0.42, alpha: 1)
-    private static let mutedTextColor = NSColor(srgbRed: 0.78, green: 0.81, blue: 0.86, alpha: 0.92)
-    private static let badgeTextColor = NSColor(srgbRed: 0.62, green: 0.67, blue: 0.75, alpha: 0.92)
-    private static let splitBadgeFill = NSColor(srgbRed: 0.36, green: 0.56, blue: 0.98, alpha: 0.26)
-    private static let splitBadgeText = NSColor(srgbRed: 0.68, green: 0.82, blue: 1.0, alpha: 1)
-    private static let budgetLineColor = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.18)
+    private static let hudTheme: ThemeTokens = PaletteTokens.themeTokens(
+        for: AppearancePreference(mode: .dark),
+        systemColorMode: .dark
+    )
+
+    private static func hudColor(_ name: String, alpha overrideAlpha: Double? = nil, fallback: NSColor) -> NSColor {
+        guard let c = hudTheme.color(name) else { return fallback }
+        return NSColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: overrideAlpha ?? c.alpha)
+    }
+
+    private static let bgColor = hudColor("bg", alpha: 0.92, fallback: NSColor(srgbRed: 0.07, green: 0.08, blue: 0.10, alpha: 0.90))
+    private static let borderColor = hudColor("border", alpha: 0.45, fallback: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.15))
+    private static let smoothColor = hudColor("state-done", fallback: NSColor(srgbRed: 0.22, green: 0.84, blue: 0.56, alpha: 1))
+    private static let cautionColor = hudColor("state-human", fallback: NSColor(srgbRed: 0.98, green: 0.75, blue: 0.20, alpha: 1))
+    private static let hitchColor = hudColor("pill-blocked-fg", fallback: NSColor(srgbRed: 0.97, green: 0.42, blue: 0.42, alpha: 1))
+    private static let mutedTextColor = hudColor("text-secondary", alpha: 0.92, fallback: NSColor(srgbRed: 0.78, green: 0.81, blue: 0.86, alpha: 0.92))
+    private static let badgeTextColor = hudColor("text-tertiary", alpha: 0.92, fallback: NSColor(srgbRed: 0.62, green: 0.67, blue: 0.75, alpha: 0.92))
+    private static let splitBadgeFill = hudColor("accent", alpha: 0.26, fallback: NSColor(srgbRed: 0.36, green: 0.56, blue: 0.98, alpha: 0.26))
+    private static let splitBadgeText = hudColor("accent", fallback: NSColor(srgbRed: 0.68, green: 0.82, blue: 1.0, alpha: 1))
+    private static let budgetLineColor = hudColor("border", alpha: 0.35, fallback: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.18))
 
     private static let fpsFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
     private static let detailFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
