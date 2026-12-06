@@ -42,12 +42,39 @@ const (
 // reuse them when the exact same clean commit and resolved gate commands are
 // being verified. Scoped strictly to a single turn via runCtx.
 type prGateTier2Cache struct {
-	mu      sync.Mutex
-	entries map[string]prgates.GateResult
+	mu         sync.Mutex
+	entries    map[string]prgates.GateResult
+	selfChecks map[string]selfCheckRecord
+}
+
+// selfCheckRecord is the latest run_pr_gates pass for a branch this turn.
+// unreusable says why its Tier 2 results were not cached, if they weren't.
+type selfCheckRecord struct {
+	summary    prgates.SelfCheck
+	unreusable string
 }
 
 func newPRGateTier2Cache() *prGateTier2Cache {
-	return &prGateTier2Cache{entries: make(map[string]prgates.GateResult)}
+	return &prGateTier2Cache{entries: make(map[string]prgates.GateResult), selfChecks: make(map[string]selfCheckRecord)}
+}
+
+func (c *prGateTier2Cache) putSelfCheck(branch string, rec selfCheckRecord) {
+	if c == nil || branch == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.selfChecks[branch] = rec
+}
+
+func (c *prGateTier2Cache) selfCheck(branch string) (selfCheckRecord, bool) {
+	if c == nil || branch == "" {
+		return selfCheckRecord{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rec, ok := c.selfChecks[branch]
+	return rec, ok
 }
 
 func (c *prGateTier2Cache) get(key string) (prgates.GateResult, bool) {
@@ -622,6 +649,16 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 		c.chatID = in.ChatID
 	}
 	report := prgates.NewPendingReport(in.Policy, in.PersonaName, in.RepoURL, in.Branch)
+	if commitRe.MatchString(in.HeadSHA) {
+		report.HeadSHA = in.HeadSHA
+	}
+	selfCheck, haveSelfCheck := selfCheckRecord{}, false
+	if in.Staging {
+		if selfCheck, haveSelfCheck = c.prGateCache.selfCheck(in.Branch); haveSelfCheck {
+			summary := selfCheck.summary
+			report.SelfCheck = &summary
+		}
+	}
 	if in.SkipReason != "" {
 		report.MarkGatesSkipped(in.SkipReason, in.SkippedGateIDs)
 	}
@@ -702,10 +739,18 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 
 	var reportMu sync.Mutex
 	var lastStagingPushUpdate time.Time
+	// The run card shows the self-check; the push card owns staging. Tag live
+	// events so the app keeps them apart.
+	gateStage := "self_check"
+	if in.Staging {
+		gateStage = "staging"
+	}
 
 	emit := func(phase string) {
 		reportMu.Lock()
-		payloadBytes, _ := json.Marshal(prGateEventPayload(report, phase, false))
+		payload := prGateEventPayload(report, phase, false)
+		payload["stage"] = gateStage
+		payloadBytes, _ := json.Marshal(payload)
 		var stagingBytes []byte
 		if in.PushRequestID != nil {
 			stagingBytes, _ = json.Marshal(report)
@@ -732,7 +777,9 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	emitProgress := func(res prgates.GateResult, forceStagingUpdate bool) {
 		reportMu.Lock()
 		report.SetCheck(res)
-		payloadBytes, _ := json.Marshal(prGateEventPayload(report, "progress", true))
+		payload := prGateEventPayload(report, "progress", true)
+		payload["stage"] = gateStage
+		payloadBytes, _ := json.Marshal(payload)
 		var stagingBytes []byte
 		if in.PushRequestID != nil && (forceStagingUpdate || time.Since(lastStagingPushUpdate) >= prGateStagingReportInterval) {
 			stagingRep := report
@@ -916,6 +963,17 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 					canStoreTier2Cache = true
 				}
 			}
+		}
+	}
+	// Say up front why staging can't reuse the self-check, before slow gates
+	// start, so the push card never shows an unexplained full re-run.
+	if in.Staging && needTier2 && haveSelfCheck {
+		dirtyAtStaging := worktreeCleanChecked && !worktreeClean
+		if reason := stagingReuseMissReason(selfCheck, in.HeadSHA, canUseTier2Cache, dirtyAtStaging); reason != "" {
+			reportMu.Lock()
+			report.ReuseMissReason = reason
+			reportMu.Unlock()
+			emit("running")
 		}
 	}
 	var (
@@ -1233,6 +1291,7 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 
 	// Confirm HEAD did not move and the worktree stayed clean while Tier 2 ran
 	// before exposing results to end-of-turn staging and future turns.
+	movedDuringRun := false
 	if (canStoreTier2Cache && len(pendingCache) > 0) || (canStoreCommandHistory && len(pendingCmdCache) > 0) {
 		postHead := r.gitLine(inRepository(ctx, in.Dir), c.run.ID.String(), "rev-parse", "--verify", "-q", "HEAD")
 		if postHead == in.HeadSHA && r.checkCleanWorktree(ctx, c, in.Dir).Status == prgates.StatusPassed {
@@ -1246,7 +1305,15 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 					histCache.put(item.key, item.entry)
 				}
 			}
+		} else {
+			movedDuringRun = true
 		}
+	}
+
+	if in.Staging && haveSelfCheck && report.ReuseMissReason == "" {
+		reportMu.Lock()
+		report.ReuseMissReason = unexplainedTier2Rerun(report, selfCheck.summary)
+		reportMu.Unlock()
 	}
 
 	if in.Staging {
@@ -1258,8 +1325,67 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 		}
 	}
 	report.Recount(true)
+	if !in.Staging && c.prGateCache != nil {
+		c.prGateCache.putSelfCheck(in.Branch, selfCheckRecord{
+			summary: prgates.SummarizeSelfCheck(report),
+			unreusable: selfCheckUnreusableReason(needTier2, canStoreTier2Cache, usedWorkdirGatesYAML,
+				worktreeCleanChecked && !worktreeClean, movedDuringRun),
+		})
+	}
 	emit("finished")
 	return report
+}
+
+// selfCheckUnreusableReason says why a run_pr_gates pass left nothing for
+// staging to reuse, or "" when its passing Tier 2 results were cached.
+func selfCheckUnreusableReason(needTier2, cached, workdirGatesYAML, dirty, moved bool) string {
+	switch {
+	case !needTier2:
+		return ""
+	case workdirGatesYAML:
+		return "run_pr_gates used an uncommitted .vesper/gates.yaml"
+	case dirty:
+		return "worktree had uncommitted changes during run_pr_gates"
+	case moved:
+		return "HEAD or the worktree changed while run_pr_gates was running"
+	case !cached:
+		return "run_pr_gates didn't verify the checked-out commit"
+	}
+	return ""
+}
+
+// stagingReuseMissReason explains why staging can't reuse a same-turn
+// self-check's slow gates, or returns "" when it can or there's nothing to
+// reuse.
+func stagingReuseMissReason(rec selfCheckRecord, headSHA string, canUseCache, dirtyAtStaging bool) string {
+	if !rec.summary.PassedTier2() {
+		return ""
+	}
+	switch {
+	case rec.summary.HeadSHA != headSHA:
+		return fmt.Sprintf("HEAD moved %s → %s after run_pr_gates", shortGateSHA(rec.summary.HeadSHA), shortGateSHA(headSHA))
+	case rec.unreusable != "":
+		return rec.unreusable
+	case dirtyAtStaging:
+		return "worktree had uncommitted changes at staging"
+	case !canUseCache:
+		return "staging verified a separate checkout of this commit"
+	}
+	return ""
+}
+
+// unexplainedTier2Rerun catches a slow gate that passed in the self-check but
+// ran again at staging for a reason the up-front checks didn't foresee.
+func unexplainedTier2Rerun(report prgates.Report, self prgates.SelfCheck) string {
+	for _, ch := range report.Checks {
+		if ch.Tier != 2 || ch.Reused || (ch.Status != prgates.StatusPassed && ch.Status != prgates.StatusFailed) {
+			continue
+		}
+		if g, ok := self.Gate(ch.ID); ok && g.Status == prgates.StatusPassed {
+			return "gate commands or changed files differ from run_pr_gates"
+		}
+	}
+	return ""
 }
 
 func (r *Runner) preparePRGateWorktree(ctx context.Context, runID uuid.UUID, repoDir, commitSHA string) (string, func(), error) {
@@ -1918,6 +2044,9 @@ func prGateEventPayload(report prgates.Report, phase string, includeTail bool) m
 		"running_count":   report.RunningCount,
 		"total_count":     report.TotalCount,
 		"checks":          checks,
+	}
+	if report.HeadSHA != "" {
+		payload["head_sha"] = report.HeadSHA
 	}
 	if report.DraftPRURL != "" {
 		payload["draft_pr_url"] = report.DraftPRURL

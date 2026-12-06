@@ -557,6 +557,7 @@ struct ChatPushRequestCardView: View {
                 ChatPRGatesReceiptView(
                     report: report,
                     live: request.state == .staging,
+                    pushState: request.state,
                     onOpenDraftPR: { context.openExternal($0) }
                 )
             }

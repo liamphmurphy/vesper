@@ -13159,7 +13159,35 @@ components:
         skip_reason:
           type: string
           description: What the person said when they asked to skip the gates.
+        head_sha:
+          type: string
+          description: The commit these gates verified.
+        self_check: { $ref: "#/components/schemas/PRGateSelfCheck" }
+        reuse_miss_reason:
+          type: string
+          description: Why staging re-ran slow gates that the same turn's run_pr_gates had already passed. Empty when results were reused or there was nothing to reuse.
         checks: { type: array, items: { $ref: "#/components/schemas/PRGateCheckResult" } }
+    PRGateSelfCheck:
+      type: object
+      description: The same turn's run_pr_gates pass on this branch, attached to a staging report.
+      required: [status, passed_count, failed_count, total_count, checks]
+      properties:
+        head_sha: { type: string }
+        status: { type: string, enum: [running, passed, failed, skipped] }
+        passed_count: { type: integer }
+        failed_count: { type: integer }
+        total_count: { type: integer }
+        duration_ms: { type: integer }
+        finished_at: { type: string, format: date-time }
+        checks: { type: array, items: { $ref: "#/components/schemas/PRGateSelfCheckGate" } }
+    PRGateSelfCheckGate:
+      type: object
+      required: [id, tier, status]
+      properties:
+        id: { type: string }
+        tier: { type: integer }
+        status: { $ref: "#/components/schemas/PRGateCheckStatus" }
+        duration_ms: { type: integer }
     PRGateProposal:
       type: object
       required: [id, chat_id, summary, state, created_at]
