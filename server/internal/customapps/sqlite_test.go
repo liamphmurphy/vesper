@@ -3,9 +3,11 @@ package customapps
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
@@ -169,5 +171,180 @@ func TestBatchSQLAtomicCommitAndRollback(t *testing.T) {
 		{Query: "ATTACH DATABASE '/tmp/evil.db' AS evil"},
 	}); err == nil {
 		t.Fatal("expected ATTACH in batch to be rejected")
+	}
+}
+
+func TestSQLiteCacheEvictionRaceDoesNotRehydrateOrLeak(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	if _, err := seed.Run(ctx, pool, seed.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := store.New(pool).GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &Service{Pool: pool}
+	defer svc.Close()
+
+	app, err := svc.Create(ctx, u.WorkspaceID, u.ID, CreateInput{
+		Slug: "evict-race",
+		Name: "Evict Race",
+		Files: map[string]string{
+			"app.tsx":    "export default function App() { return null; }",
+			"schema.sql": `CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);`,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// Hydrate initial cache entry e1.
+	if _, err := svc.QuerySQL(ctx, u.WorkspaceID, u.ID, "evict-race",
+		"INSERT INTO items (name) VALUES (?)", []any{"seed"}); err != nil {
+		t.Fatalf("initial insert: %v", err)
+	}
+
+	e1 := svc.sqliteEntry(app.ID)
+	e1.mu.Lock()
+	e1Dir := e1.dir
+	if e1Dir == "" || e1.db == nil {
+		e1.mu.Unlock()
+		t.Fatalf("expected hydrated e1, got dir=%q db=%v", e1Dir, e1.db)
+	}
+
+	// Start read and write batches while holding e1.mu so both fetch e1 from
+	// s.sqliteEntry(app.ID) and block waiting on e1.mu.
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, rerr := svc.runReadBatch(ctx, app.ID, []SQLStatement{{Query: "SELECT count(*) AS cnt FROM items"}})
+		if rerr != nil {
+			errs <- fmt.Errorf("runReadBatch: %w", rerr)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		_, werr := svc.runWriteBatch(ctx, app.ID, []SQLStatement{{Query: "INSERT INTO items (name) VALUES (?)", Params: []any{"after-evict"}}}, []bool{false})
+		if werr != nil {
+			errs <- fmt.Errorf("runWriteBatch: %w", werr)
+		}
+	}()
+
+	// Give both batch goroutines time to fetch e1 and queue on e1.mu.
+	time.Sleep(50 * time.Millisecond)
+
+	// Perform eviction of e1 (delete from map + closeAndRemoveLocked) before
+	// releasing e1.mu so both waiting batches deterministically wake up holding
+	// an evicted entry.
+	svc.sqlCache.mu.Lock()
+	delete(svc.sqlCache.entries, app.ID)
+	svc.sqlCache.mu.Unlock()
+	e1.closeAndRemoveLocked()
+	e1.mu.Unlock()
+
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	// e1 must remain evicted with no re-hydrated handle or temp dir.
+	e1.mu.RLock()
+	e1Evicted, e1DB, e1CurDir, e1Loaded := e1.evicted, e1.db, e1.dir, e1.loaded
+	e1.mu.RUnlock()
+	if !e1Evicted || e1DB != nil || e1CurDir != "" || e1Loaded {
+		t.Fatalf("evicted entry e1 was re-hydrated: evicted=%v db=%v dir=%q loaded=%v", e1Evicted, e1DB, e1CurDir, e1Loaded)
+	}
+	if _, err := os.Stat(e1Dir); !os.IsNotExist(err) {
+		t.Fatalf("evicted temp dir %q still exists: err=%v", e1Dir, err)
+	}
+
+	// New entry e2 in the cache must be distinct and cleaned up completely on Service.Close().
+	svc.sqlCache.mu.Lock()
+	e2 := svc.sqlCache.entries[app.ID]
+	svc.sqlCache.mu.Unlock()
+	if e2 == nil || e2 == e1 {
+		t.Fatalf("expected fresh replacement entry e2 in cache, got %v", e2)
+	}
+	e2.mu.RLock()
+	e2Dir := e2.dir
+	e2.mu.RUnlock()
+	if e2Dir == "" {
+		t.Fatal("expected replacement entry e2 to have an active temp dir before Close")
+	}
+
+	// Concurrent read/write/evict stress: track all entries and dirs created,
+	// then verify Service.Close() leaves zero open handles or temp dirs.
+	var seenMu sync.Mutex
+	seenEntries := map[*sqliteCacheEntry]struct{}{e1: {}, e2: {}}
+	seenDirs := map[string]struct{}{e1Dir: {}, e2Dir: {}}
+	recordCurrent := func() {
+		svc.sqlCache.mu.Lock()
+		cur := svc.sqlCache.entries[app.ID]
+		svc.sqlCache.mu.Unlock()
+		if cur == nil {
+			return
+		}
+		cur.mu.RLock()
+		d := cur.dir
+		cur.mu.RUnlock()
+		seenMu.Lock()
+		seenEntries[cur] = struct{}{}
+		if d != "" {
+			seenDirs[d] = struct{}{}
+		}
+		seenMu.Unlock()
+	}
+
+	var stressWG sync.WaitGroup
+	stressErrs := make(chan error, 30)
+	for i := 0; i < 10; i++ {
+		i := i
+		stressWG.Add(3)
+		go func() {
+			defer stressWG.Done()
+			if _, rerr := svc.runReadBatch(ctx, app.ID, []SQLStatement{{Query: "SELECT count(*) AS cnt FROM items"}}); rerr != nil {
+				stressErrs <- fmt.Errorf("stress read %d: %w", i, rerr)
+			}
+			recordCurrent()
+		}()
+		go func() {
+			defer stressWG.Done()
+			if _, werr := svc.runWriteBatch(ctx, app.ID, []SQLStatement{{Query: "INSERT INTO items (name) VALUES (?)", Params: []any{fmt.Sprintf("item-%d", i)}}}, []bool{false}); werr != nil {
+				stressErrs <- fmt.Errorf("stress write %d: %w", i, werr)
+			}
+			recordCurrent()
+		}()
+		go func() {
+			defer stressWG.Done()
+			recordCurrent()
+			svc.evictSQLiteCache(app.ID)
+		}()
+	}
+	stressWG.Wait()
+	close(stressErrs)
+	for err := range stressErrs {
+		t.Fatal(err)
+	}
+	recordCurrent()
+
+	svc.Close()
+
+	for entry := range seenEntries {
+		entry.mu.RLock()
+		db, dir := entry.db, entry.dir
+		entry.mu.RUnlock()
+		if db != nil || dir != "" {
+			t.Fatalf("cache entry leaked after Service.Close(): db=%v dir=%q", db, dir)
+		}
+	}
+	for dir := range seenDirs {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("temp dir %q leaked after Service.Close(): err=%v", dir, err)
+		}
 	}
 }
