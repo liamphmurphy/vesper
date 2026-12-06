@@ -85,7 +85,7 @@ extension KnowledgeShellController {
             defer { isWorking = false }
             do {
                 let canvas = try await context.store.mutate(
-                    API.createDesign(body: API.CreateDesignBody(project: nil, starter: starter, title: title)),
+                    API.createDesign(body: API.CreateDesignBody(starter: starter, title: title)),
                     invalidating: invalidation
                 )
                 let qs = brief.map { APIQuery.encode([URLQueryItem(name: "brief", value: $0)]) } ?? ""

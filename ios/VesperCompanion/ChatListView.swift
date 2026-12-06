@@ -494,10 +494,6 @@ struct ChatRow: View {
                         Text("· \(spaceName)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                    } else if let project = chat.project, !project.isEmpty {
-                        Text("· \(project)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
                 }
             }

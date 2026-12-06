@@ -223,7 +223,7 @@ public enum MissionControlLogic {
                 tone: tone,
                 title: item.title,
                 subtitle: sub,
-                scope: item.ticketKey.isEmpty ? item.project : item.ticketKey,
+                scope: "",
                 createdAt: item.createdAt,
                 priority: priority,
                 canApprove: canDecide,

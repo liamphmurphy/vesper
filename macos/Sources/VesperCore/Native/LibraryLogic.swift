@@ -76,9 +76,9 @@ public enum LibraryLogic {
     }
 
     /// The "From spaces" filters: what each row of the navigator selects, with counts once known.
-    public static func projectDocsNavigator(type: String, counts: API.ArtifactCounts?, search: String, projectAction: NavAction) -> NavModel {
+    public static func projectDocsNavigator(type: String, counts: API.ArtifactCounts?, search: String, projectAction: NavAction? = nil) -> NavModel {
         NavModel(
-            id: navigatorId, title: "Library", actions: [projectAction], picker: sourcePicker(.projects),
+            id: navigatorId, title: "Library", actions: projectAction.map { [$0] } ?? [], picker: sourcePicker(.projects),
             search: NavSearch(id: searchId, placeholder: "Search titles and contents", value: search),
             sections: [NavSection(id: "types", items: artifactTabs.map { tab in
                 NavItem(id: tab.key, title: tab.label, trailing: counts.flatMap { artifactCount($0, tab.key) }.map(String.init))

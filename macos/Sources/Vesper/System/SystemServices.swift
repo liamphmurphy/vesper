@@ -371,13 +371,7 @@ final class SystemServices {
     }
 
     private func reply(_ alert: DesktopAlert, _ text: String) async {
-        guard let call = NotificationLogic.replyRequest(alert, text) else { return openHref(alert.href) }
-        do {
-            guard let client else { throw APIError.unreachable }
-            try await client.send(call)
-        } catch {
-            notifications.notice(title: "Reply not sent", body: Self.message(error, fallback: "Open Vesper to reply."), target: .href(alert.href))
-        }
+        openHref(alert.href)
     }
 
     private static func message(_ error: Error, fallback: String) -> String {

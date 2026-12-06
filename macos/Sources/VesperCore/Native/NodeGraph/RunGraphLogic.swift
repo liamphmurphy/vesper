@@ -374,19 +374,6 @@ public enum RunGraphLogic {
         return nil
     }
 
-    private static func delegateChild(call: API.RunEvent, children: [API.Run]) -> API.Run? {
-        let tool = normalizedToolName(jsonString(call.payload["tool"]))
-        guard tool == "vesper.delegate" || tool == "lazyagents.delegate" || tool == "delegate" else { return nil }
-        let rawHandle = jsonString(call.payload["input"]?["agent"])
-        let handle = rawHandle.hasPrefix("@") ? String(rawHandle.dropFirst()) : rawHandle
-        guard !handle.isEmpty else { return nil }
-        let at = APIDate.epoch(call.at)
-        return children
-            .filter { $0.agent.handle == handle && APIDate.epoch($0.startedAt) >= at - 1.0 }
-            .sorted { APIDate.epoch($0.startedAt) < APIDate.epoch($1.startedAt) }
-            .first
-    }
-
     private static func turnStarts(_ events: [API.RunEvent]) -> [(turn: Int, at: TimeInterval)] {
         events.compactMap { e in
             guard e.type.rawValue == "lifecycle",
@@ -406,7 +393,7 @@ public enum RunGraphLogic {
     // MARK: - Build Graph
 
     public static func buildRunGraph(detail: API.RunDetail, loaded: [API.RunDetail] = []) -> RunGraph {
-        let detailsById = Dictionary(loaded.map { ($0.run.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        _ = loaded
         var nodes: [GraphNode] = []
         var edges: [GraphEdge] = []
         func addEdge(_ kind: EdgeKind, _ from: String, _ to: String) {
@@ -511,49 +498,6 @@ public enum RunGraphLogic {
         }
 
         let starts = turnStarts(events)
-        var remaining = detail.childRuns
-        var parentTurnOf: [String: Int] = [:]
-        for call in events where call.type.rawValue == "tool_call" && jsonString(call.payload["tool"]).hasSuffix("delegate") {
-            if let child = delegateChild(call: call, children: remaining),
-               let idx = remaining.firstIndex(where: { $0.id == child.id }) {
-                remaining.remove(at: idx)
-                parentTurnOf[child.id] = byEvent[call.seq] ?? 0
-            }
-        }
-
-        var seen: Set<String> = [run.id]
-        func byStart(_ runs: [API.Run]) -> [API.Run] {
-            runs.sorted {
-                let a = APIDate.epoch($0.startedAt), b = APIDate.epoch($1.startedAt)
-                return a == b ? $0.id < $1.id : a < b
-            }
-        }
-        func addRun(_ r: API.Run, from: String, depth: Int) {
-            guard !seen.contains(r.id) else { return }
-            seen.insert(r.id)
-            let id = NodeID.run(r.id)
-            let d = detailsById[r.id]
-            nodes.append(.subagentRun(SubagentNode(
-                id: id,
-                runId: r.id,
-                agent: r.agent.handle,
-                status: runStatus(r.state.rawValue),
-                costUsd: r.costUsd,
-                depth: depth,
-                childCount: d?.childRuns.count ?? r.childCount ?? 0,
-                expanded: d != nil
-            )))
-            addEdge(.delegation, from, id)
-            for child in byStart(d?.childRuns ?? []) {
-                addRun(child, from: id, depth: depth + 1)
-            }
-        }
-
-        for child in byStart(detail.childRuns) {
-            let t = parentTurnOf[child.id] ?? turnAt(starts, at: child.startedAt)
-            guard let resolvedTurn = turnOf(t) else { continue }
-            addRun(child, from: NodeID.turn(resolvedTurn), depth: 1)
-        }
 
         // In-turn explorer/helper subagent jobs: attach via their first lifecycle event
         // (or timestamp fallback), preserve creation order, and compute batching/anomaly flags.

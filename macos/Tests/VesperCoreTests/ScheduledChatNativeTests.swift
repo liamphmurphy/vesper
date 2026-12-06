@@ -328,7 +328,6 @@ final class ScheduledChatNativeTests: XCTestCase {
             name: "Daily Brief",
             nextRunAt: "2026-12-02T08:00:00Z",
             personaId: "p-1",
-            project: nil,
             revision: 3,
             runs: [
                 API.ScheduledRun(

@@ -11,13 +11,10 @@ struct ReportsScreen: View {
     @State private var preset: ReportsLogic.RangePreset = .days30
     @State private var customFrom: String = ReportsLogic.presetRange(days: 30).from
     @State private var customTo: String = ReportsLogic.presetRange(days: 30).to
-    @State private var projectFilter: String = ""
     @State private var groupBy: ReportsLogic.GroupBy = .agents
     @State private var personaFilter: String = "all"
     @State private var effortSelection: ReportsLogic.EffortSelection = .all
     @State private var watched: [QueryKey] = []
-
-    private static let bootstrapRequest = API.getBootstrap()
 
     private var activeRange: (from: String, to: String) {
         if let days = preset.dayCount {
@@ -26,30 +23,25 @@ struct ReportsScreen: View {
         return (customFrom, customTo)
     }
 
-    private var projectParam: String? { projectFilter.isEmpty ? nil : projectFilter }
-
     private var costsRequest: APIRequest<API.CostReport> {
         let range = activeRange
-        return API.getCosts(from: range.from, to: range.to, project: projectParam)
+        return API.getCosts(from: range.from, to: range.to)
     }
 
     private var highlightsRequest: APIRequest<API.GetHighlightsResponse> {
         let range = activeRange
-        return API.getHighlights(from: range.from, to: range.to, project: projectParam)
+        return API.getHighlights(from: range.from, to: range.to)
     }
 
     var body: some View {
         let store = context.store
-        let projects = (store.entry(Self.bootstrapRequest).data?.projects ?? []).filter { !$0.archived }
         let currentChrome = NativeChrome(
             title: "Reports",
             subtitle: tab.label,
             navigator: ReportsLogic.navModel(
                 tab: tab,
                 preset: preset,
-                groupBy: groupBy,
-                projectFilter: projectFilter,
-                projects: projects
+                groupBy: groupBy
             )
         )
         let costsEntry = store.entry(costsRequest)
@@ -97,7 +89,7 @@ struct ReportsScreen: View {
             seed(from: context.match)
             watch()
         }
-        .task(id: "\(tab.rawValue)|\(activeRange.from)|\(activeRange.to)|\(projectFilter)") {
+        .task(id: "\(tab.rawValue)|\(activeRange.from)|\(activeRange.to)") {
             watch()
         }
         .onDisappear {
@@ -116,7 +108,6 @@ struct ReportsScreen: View {
             var entries: [(id: String, text: String)] = []
             entries.append(contentsOf: report.agents.prefix(10).map { ("rep:agents", $0.label) })
             entries.append(contentsOf: report.models.prefix(10).map { ("rep:models", $0.label) })
-            entries.append(contentsOf: report.projects.prefix(10).map { ("rep:projects", $0.label) })
             entries.append(contentsOf: report.purposes.prefix(10).map { ("rep:purposes", $0.label) })
             return entries
         }
@@ -135,7 +126,6 @@ struct ReportsScreen: View {
         case .selectTab(let next): tab = next
         case .selectRange(let next): preset = next
         case .selectGroup(let next): groupBy = next
-        case .selectSpace(let key): projectFilter = key
         }
     }
 
@@ -168,12 +158,10 @@ struct ReportsScreen: View {
             let actorNames = Dictionary(report.agents.map { ($0.key, $0.label) }, uniquingKeysWith: { _, latest in latest })
             let stacked = ReportsLogic.stackSeries(days: report.days, by: groupBy)
             let points = ReportsLogic.chartPoints(from: stacked, by: groupBy, agentNames: actorNames)
-            let cpp = ReportsLogic.costPerPoint(micros: report.estimated.costMicros, points: report.estimated.points)
 
             HStack(spacing: 12) {
                 kpiCard(title: "Total spend", value: ReportsLogic.spendLabel(micros: report.total.costMicros, unpricedRuns: report.unpricedRuns), subtitle: "\(report.total.runs) runs")
                 kpiCard(title: "Tokens", value: ReportsLogic.compactCount(report.total.tokens), subtitle: report.unpricedRuns > 0 ? "\(report.unpricedRuns) unpriced" : "All priced")
-                kpiCard(title: "Cost / point", value: cpp ?? "–", subtitle: "\(report.estimated.tickets) estimated tickets")
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -215,12 +203,8 @@ struct ReportsScreen: View {
                     .id("rep:models")
             }
 
-            HStack(alignment: .top, spacing: 16) {
-                breakdownCard(title: "By space", slices: report.projects, total: report.total.costMicros)
-                    .id("rep:projects")
-                breakdownCard(title: "By purpose", slices: report.purposes, total: report.total.costMicros)
-                    .id("rep:purposes")
-            }
+            breakdownCard(title: "By purpose", slices: report.purposes, total: report.total.costMicros)
+                .id("rep:purposes")
         }
     }
 
@@ -347,9 +331,6 @@ struct ReportsScreen: View {
         } else if match.query["tab"] == "highlights" {
             tab = .highlights
         }
-        if let project = match.query["project"] {
-            projectFilter = project
-        }
     }
 
     private func watch() {
@@ -360,7 +341,7 @@ struct ReportsScreen: View {
             store.load(req)
             return req.key
         }
-        var next = [start(Self.bootstrapRequest)]
+        var next: [QueryKey] = []
         if ReportsLogic.rangeError(from: activeRange.from, to: activeRange.to) == nil {
             next.append(tab == .costs ? start(costsRequest) : start(highlightsRequest))
         }

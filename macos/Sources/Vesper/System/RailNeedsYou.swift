@@ -21,7 +21,6 @@ enum RailItemActions {
             title: item.title, body: item.summary ?? "", href: item.href.isEmpty ? "/inbox" : item.href,
             signature: "\(item.id):\(item.createdAt)", kind: item.kind, itemId: item.id,
             runId: item.runId.flatMap { $0.isEmpty ? nil : $0 },
-            ticketKey: item.ticketKey.flatMap { $0.isEmpty ? nil : $0 },
             agentHandle: item.agent?.handle.flatMap { $0.isEmpty ? nil : $0 })
     }
 
@@ -40,18 +39,17 @@ enum RailItemActions {
         item.needsYou && NotificationLogic.decisionRequest(alert(for: item), .approve) != nil
     }
 
-    /// A reply field: a question the notification reply can post (a ticket and a named agent).
+    /// Inline ticket replies are no longer supported.
     static func canReply(_ item: InboxItem) -> Bool {
-        action(item) == .reply && NotificationLogic.replyRequest(alert(for: item), "x") != nil
+        false
     }
 
     static func replyPlaceholder(_ item: InboxItem) -> String {
         "Reply to \(item.agent?.handle ?? item.agent?.name ?? "the agent")"
     }
 
-    /// "agent · KEY-12", or what there is.
     static func subtitle(_ item: InboxItem) -> String {
-        [item.agent?.name, item.ticketKey].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        item.agent?.name ?? ""
     }
 
     /// "4m", "2h", "3d".
@@ -109,14 +107,7 @@ extension SystemServices {
         }
     }
 
-    /// Reply to a question from the popover (a ticket comment mentioning the agent). nil on success.
     func railReply(_ item: InboxItem, text: String) async -> String? {
-        guard let call = NotificationLogic.replyRequest(RailItemActions.alert(for: item), text) else { return "Couldn't send that." }
-        do {
-            try await sendRailCall(call)
-            return nil
-        } catch {
-            return (error as? APIError)?.userMessage ?? "Reply not sent."
-        }
+        "Couldn't send that."
     }
 }

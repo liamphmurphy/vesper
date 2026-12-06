@@ -177,7 +177,6 @@ final class NodeGraphTests: XCTestCase {
             scopes: [],
             startedAt: "2026-11-24T20:00:00Z",
             state: .running,
-            ticketKey: "",
             toolCalls: 2
         )
         let turn = API.RunTurn(
@@ -217,7 +216,6 @@ final class NodeGraphTests: XCTestCase {
         )
         let detail = API.RunDetail(
             approvals: [],
-            childRuns: [],
             events: [
                 API.RunEvent(at: "2026-11-24T20:00:00Z", payload: ["state": .string("turn_started"), "turn": .int(1)], seq: 1, type: .lifecycle),
                 API.RunEvent(at: "2026-11-24T20:00:02Z", payload: ["state": .string("subagent_started"), "subagent_id": .string("job-1")], seq: 2, type: .lifecycle),

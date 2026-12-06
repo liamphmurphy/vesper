@@ -200,7 +200,6 @@ public enum InboxLogic {
     public static let navId = "inbox"
     public static let viewPickerId = "inbox-view"
     public static let sortFilterId = "inbox-sort"
-    public static let spaceFilterId = "inbox-space"
     public static let itemPrefix = "item:"
 
     public static func itemNavId(_ id: String) -> String { "\(itemPrefix)\(id)" }
@@ -217,16 +216,13 @@ public enum InboxLogic {
         items: [API.InboxItem],
         view: View,
         sort: Sort,
-        projectFilter: String,
-        projects: [API.Project],
         selectedItemId: String?,
         now: Date = Date()
     ) -> NavModel {
         let openCount = items.filter(isOpen).count
         let doneCount = items.count - openCount
-        let activeProjects = projects.filter { !$0.archived }
 
-        var filters: [NavFilterMenu] = [
+        let filters: [NavFilterMenu] = [
             NavFilterMenu(
                 id: sortFilterId,
                 label: "Sort",
@@ -237,17 +233,6 @@ public enum InboxLogic {
                 ]
             ),
         ]
-        if !activeProjects.isEmpty {
-            filters.append(NavFilterMenu(
-                id: spaceFilterId,
-                label: "Space",
-                icon: "briefcase",
-                options: [NavFilterOption(value: "", label: "All spaces", checked: projectFilter.isEmpty)]
-                    + activeProjects.map {
-                        NavFilterOption(value: $0.key, label: $0.name, checked: projectFilter == $0.key)
-                    }
-            ))
-        }
 
         let grouped = group(items, view: view, sort: sort)
         let sections: [NavSection]
@@ -264,12 +249,10 @@ public enum InboxLogic {
                     title: g.label,
                     items: g.items.map { item in
                         let k = kind(item.kind.rawValue)
-                        let scope = item.ticketKey.isEmpty ? item.project : item.ticketKey
-                        let sub = scope.isEmpty ? item.agent?.name : scope
                         return NavItem(
                             id: itemNavId(item.id),
                             title: item.title,
-                            subtitle: sub,
+                            subtitle: item.agent?.name,
                             status: navTone(for: k.tone),
                             trailing: APIDate.waited(item.createdAt, now: now)
                         )
@@ -299,7 +282,6 @@ public enum InboxLogic {
     public enum NavActionResult: Sendable, Equatable {
         case selectView(View)
         case selectSort(Sort)
-        case selectSpace(String)
         case selectItem(String)
     }
 
@@ -309,8 +291,6 @@ public enum InboxLogic {
             return View(rawValue: value).map(NavActionResult.selectView)
         case .navFilter(navId, sortFilterId, let value, _):
             return Sort(rawValue: value).map(NavActionResult.selectSort)
-        case .navFilter(navId, spaceFilterId, let value, _):
-            return .selectSpace(value)
         case .navActivate(navId, let itemId, _):
             guard itemId.hasPrefix(itemPrefix) else { return nil }
             return .selectItem(String(itemId.dropFirst(itemPrefix.count)))

@@ -45,8 +45,8 @@ final class SettingsRouteResolverTests: XCTestCase {
     func testResolvesRunnerProjectsCustomizationMemoryAndPersonas() {
         XCTAssertEqual(SettingsRouteResolver.resolve("/settings/runner"), .pane(pane: .runners, runnerRunId: nil))
         XCTAssertEqual(SettingsRouteResolver.resolve("/settings/runner?run_id=run-42"), .pane(pane: .runners, runnerRunId: "run-42"))
-        XCTAssertEqual(SettingsRouteResolver.resolve("/settings/projects?project=LAZY"), .spaceRedirect(projectKey: "LAZY"))
-        XCTAssertEqual(SettingsRouteResolver.resolve("/settings/projects"), .spaceRedirect(projectKey: nil))
+        XCTAssertEqual(SettingsRouteResolver.resolve("/settings/projects?project=LAZY"), .pane(pane: .you))
+        XCTAssertEqual(SettingsRouteResolver.resolve("/settings/projects"), .pane(pane: .you))
 
         XCTAssertEqual(SettingsRouteResolver.resolve("/customization?who=person"), .pane(pane: .you))
         XCTAssertEqual(SettingsRouteResolver.resolve("/customization?who=personas"), .pane(pane: .personas))

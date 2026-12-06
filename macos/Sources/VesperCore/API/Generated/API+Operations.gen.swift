@@ -102,10 +102,9 @@ extension API {
     /// Artifacts, newest first, with per-type counts for the tabs
     ///
     /// `GET /artifacts`
-    public static func listArtifacts(type: ArtifactType? = nil, project: Swift.String? = nil, q: Swift.String? = nil) -> APIRequest<ArtifactList> {
+    public static func listArtifacts(type: ArtifactType? = nil, q: Swift.String? = nil) -> APIRequest<ArtifactList> {
         var _query: [URLQueryItem] = []
         APIQuery.append(&_query, "type", type)
-        APIQuery.append(&_query, "project", project)
         APIQuery.append(&_query, "q", q)
         return APIRequest(
             method: "GET", template: "/artifacts",
@@ -637,34 +636,6 @@ extension API {
         )
     }
 
-    /// Make a space track work
-    ///
-    /// Gives the space a key, tickets, epics, runs and a repository, named and colored as the
-    /// space is. New chats in the space file tickets there. 409 if it already tracks work or the
-    /// key is taken; 422 for an invalid key, repository or branch, or an app's space.
-    ///
-    /// `PUT /chat-spaces/{spaceId}/work`
-    public static func trackSpaceWork(spaceId: Swift.String, body: SpaceWorkInput) -> APIRequest<ChatSpace> {
-        return APIRequest(
-            method: "PUT", template: "/chat-spaces/{spaceId}/work",
-            path: "/api/v1/chat-spaces/\(APIPath.escape(spaceId))/work",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Stop tracking work in a space
-    ///
-    /// Only while the work has no tickets or live runs (409 otherwise). The work is archived and its key stays taken.
-    ///
-    /// `DELETE /chat-spaces/{spaceId}/work`
-    public static func stopSpaceWork(spaceId: Swift.String) -> APIRequest<ChatSpace> {
-        return APIRequest(
-            method: "DELETE", template: "/chat-spaces/{spaceId}/work",
-            path: "/api/v1/chat-spaces/\(APIPath.escape(spaceId))/work",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
     /// Conversation starters for the signed-in person's empty chats
     ///
     /// Written ahead of time from the person's memory and recent messages, so this never waits on a model. Empty until the first batch exists.
@@ -681,9 +652,8 @@ extension API {
     /// The local user's chats, most recently active first
     ///
     /// `GET /chats`
-    public static func listChats(project: Swift.String? = nil, archived: Swift.Bool? = nil, personaId: Swift.String? = nil, space: Swift.String? = nil, scheduled: Swift.Bool? = nil, offset: Swift.Int? = nil) -> APIRequest<ListChatsResponse> {
+    public static func listChats(archived: Swift.Bool? = nil, personaId: Swift.String? = nil, space: Swift.String? = nil, scheduled: Swift.Bool? = nil, offset: Swift.Int? = nil) -> APIRequest<ListChatsResponse> {
         var _query: [URLQueryItem] = []
-        APIQuery.append(&_query, "project", project)
         APIQuery.append(&_query, "archived", archived)
         APIQuery.append(&_query, "persona_id", personaId)
         APIQuery.append(&_query, "space", space)
@@ -1503,35 +1473,6 @@ extension API {
         )
     }
 
-    /// The ticket runs this chat started, oldest first
-    ///
-    /// `GET /chats/{id}/runs`
-    public static func listChatTicketRuns(id: Swift.String) -> APIRequest<ChatTicketRuns> {
-        return APIRequest(
-            method: "GET", template: "/chats/{id}/runs",
-            path: "/api/v1/chats/\(APIPath.escape(id))/runs",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// Start a ticket's run from a chat, as the signed-in person
-    ///
-    /// The persona offers a ```dispatch card; nothing runs until the person
-    /// presses Start here. Runs the same checks as dispatching from the
-    /// ticket (an assigned main agent, no live run, no hard blockers) and
-    /// records the person as the dispatcher. The chat then follows the run.
-    /// A card may offer several tickets; each starts at most once from it
-    /// (409 for a second start of the same ticket from the same reply).
-    ///
-    /// `POST /chats/{id}/runs`
-    public static func startChatTicketRun(id: Swift.String, body: ChatTicketRunStart) -> APIRequest<ChatTicketRun> {
-        return APIRequest(
-            method: "POST", template: "/chats/{id}/runs",
-            path: "/api/v1/chats/\(APIPath.escape(id))/runs",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
     /// Choose which persona answers the next message by default
     ///
     /// `PUT /chats/{id}/speaker`
@@ -1579,17 +1520,6 @@ extension API {
             method: "DELETE", template: "/chats/{id}/steers/{steerId}",
             path: "/api/v1/chats/\(APIPath.escape(id))/steers/\(APIPath.escape(steerId))",
             query: [], headers: [:], body: nil, decode: .empty
-        )
-    }
-
-    /// Ticket edits a persona proposed in this chat, waiting for the person
-    ///
-    /// `GET /chats/{id}/ticket-changes`
-    public static func listTicketChangeRequests(id: Swift.String) -> APIRequest<TicketChangeRequestList> {
-        return APIRequest(
-            method: "GET", template: "/chats/{id}/ticket-changes",
-            path: "/api/v1/chats/\(APIPath.escape(id))/ticket-changes",
-            query: [], headers: [:], body: nil, decode: .json
         )
     }
 
@@ -1795,40 +1725,15 @@ extension API {
     /// Every number is summed server-side from runs.cost_usd_micros (sub agent runs included), so breakdowns, days and chips reconcile with each other. Chat runs are split by the model of each reply. Omit from and to for all-time spend (cost chips); days are only listed when both are given.
     ///
     /// `GET /costs`
-    public static func getCosts(from: Swift.String? = nil, to: Swift.String? = nil, project: Swift.String? = nil, ticket: Swift.String? = nil, chat: Swift.String? = nil, epic: Swift.String? = nil) -> APIRequest<CostReport> {
+    public static func getCosts(from: Swift.String? = nil, to: Swift.String? = nil, chat: Swift.String? = nil) -> APIRequest<CostReport> {
         var _query: [URLQueryItem] = []
         APIQuery.append(&_query, "from", from)
         APIQuery.append(&_query, "to", to)
-        APIQuery.append(&_query, "project", project)
-        APIQuery.append(&_query, "ticket", ticket)
         APIQuery.append(&_query, "chat", chat)
-        APIQuery.append(&_query, "epic", epic)
         return APIRequest(
             method: "GET", template: "/costs",
             path: "/api/v1/costs",
             query: _query, headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// Edit or tick an acceptance criterion
-    ///
-    /// `PATCH /criteria/{id}`
-    public static func updateCriterion(id: Swift.String, body: UpdateCriterionBody) -> APIRequest<Criterion> {
-        return APIRequest(
-            method: "PATCH", template: "/criteria/{id}",
-            path: "/api/v1/criteria/\(APIPath.escape(id))",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Remove an acceptance criterion
-    ///
-    /// `DELETE /criteria/{id}`
-    public static func deleteCriterion(id: Swift.String) -> APIRequest<APIEmpty> {
-        return APIRequest(
-            method: "DELETE", template: "/criteria/{id}",
-            path: "/api/v1/criteria/\(APIPath.escape(id))",
-            query: [], headers: [:], body: nil, decode: .empty
         )
     }
 
@@ -2004,40 +1909,14 @@ extension API {
         )
     }
 
-    /// Live Dashboard data and recorded performance statistics
-    ///
-    /// `GET /dashboard`
-    public static func getDashboard(range: GetDashboardRange? = nil) -> APIRequest<Dashboard> {
-        var _query: [URLQueryItem] = []
-        APIQuery.append(&_query, "range", range)
-        return APIRequest(
-            method: "GET", template: "/dashboard",
-            path: "/api/v1/dashboard",
-            query: _query, headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// What delegating to each sub agent costs, and how often its first attempt passes the runner's checks
-    ///
-    /// `GET /delegation-efficiency`
-    public static func listDelegationEfficiency() -> APIRequest<DelegationEfficiencyList> {
-        return APIRequest(
-            method: "GET", template: "/delegation-efficiency",
-            path: "/api/v1/delegation-efficiency",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
     /// The signed-in person's designs, most recently changed first
     ///
     /// `GET /designs`
-    public static func listDesigns(project: Swift.String? = nil) -> APIRequest<ListDesignsResponse> {
-        var _query: [URLQueryItem] = []
-        APIQuery.append(&_query, "project", project)
+    public static func listDesigns() -> APIRequest<ListDesignsResponse> {
         return APIRequest(
             method: "GET", template: "/designs",
             path: "/api/v1/designs",
-            query: _query, headers: [:], body: nil, decode: .json
+            query: [], headers: [:], body: nil, decode: .json
         )
     }
 
@@ -2343,97 +2222,6 @@ extension API {
         )
     }
 
-    /// Edit or tick an epic acceptance criterion
-    ///
-    /// Unticking or editing a criterion of a done epic is 409 (reopen the epic first).
-    ///
-    /// `PATCH /epic-criteria/{id}`
-    public static func updateEpicCriterion(id: Swift.String, body: UpdateEpicCriterionBody) -> APIRequest<EpicCriterion> {
-        return APIRequest(
-            method: "PATCH", template: "/epic-criteria/{id}",
-            path: "/api/v1/epic-criteria/\(APIPath.escape(id))",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Remove an epic acceptance criterion (later positions move up; 409 when the epic is done)
-    ///
-    /// `DELETE /epic-criteria/{id}`
-    public static func deleteEpicCriterion(id: Swift.String) -> APIRequest<APIEmpty> {
-        return APIRequest(
-            method: "DELETE", template: "/epic-criteria/{id}",
-            path: "/api/v1/epic-criteria/\(APIPath.escape(id))",
-            query: [], headers: [:], body: nil, decode: .empty
-        )
-    }
-
-    /// Live EpicOverviewList data and recorded performance statistics
-    ///
-    /// `GET /epics`
-    public static func listEpicOverviews() -> APIRequest<EpicOverviewList> {
-        return APIRequest(
-            method: "GET", template: "/epics",
-            path: "/api/v1/epics",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// Change an epic. Omitted fields are untouched.
-    ///
-    /// Setting `status: done` is gated: every acceptance criterion must be
-    /// checked and every ticket in the epic must be `done` or `canceled`.
-    /// Otherwise 409, with a message naming the open tickets and the
-    /// unchecked criterion positions. Moving back to `open` is always allowed.
-    ///
-    /// `PATCH /epics/{id}`
-    public static func updateEpic(id: Swift.String, body: UpdateEpicBody) -> APIRequest<Epic> {
-        return APIRequest(
-            method: "PATCH", template: "/epics/{id}",
-            path: "/api/v1/epics/\(APIPath.escape(id))",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// The epic's final acceptance criteria, in order
-    ///
-    /// `GET /epics/{id}/criteria`
-    public static func listEpicCriteria(id: Swift.String) -> APIRequest<ListEpicCriteriaResponse> {
-        return APIRequest(
-            method: "GET", template: "/epics/{id}/criteria",
-            path: "/api/v1/epics/\(APIPath.escape(id))/criteria",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// Append an acceptance criterion to an epic (409 when the epic is done)
-    ///
-    /// `POST /epics/{id}/criteria`
-    public static func createEpicCriterion(id: Swift.String, body: CreateEpicCriterionBody) -> APIRequest<EpicCriterion> {
-        return APIRequest(
-            method: "POST", template: "/epics/{id}/criteria",
-            path: "/api/v1/epics/\(APIPath.escape(id))/criteria",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Add the epic's final review ticket now
-    ///
-    /// The server creates an epic's final review ticket automatically once its
-    /// last regular ticket finishes (in review, done or canceled). This adds it
-    /// early so it can be dispatched at the end: until the epic's other tickets
-    /// finish, dispatching it is refused. Idempotent: returns the existing
-    /// review ticket if there is one. 409 when the epic is done or its project
-    /// is archived.
-    ///
-    /// `POST /epics/{id}/review`
-    public static func createEpicReview(id: Swift.String) -> APIRequest<WorkTicket> {
-        return APIRequest(
-            method: "POST", template: "/epics/{id}/review",
-            path: "/api/v1/epics/\(APIPath.escape(id))/review",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
     /// Open GitHub pull requests requesting the connected user's review
     ///
     /// `GET /github/review-requests`
@@ -2493,11 +2281,10 @@ extension API {
     /// Private to the signed-in person. Counts one sample per replying turn, including legacy replies without turn metadata as unknown. Dates are the first reply UTC date for each turn. Model usage does not imply automatic model selection.
     ///
     /// `GET /highlights`
-    public static func getHighlights(from: Swift.String, to: Swift.String, project: Swift.String? = nil) -> APIRequest<GetHighlightsResponse> {
+    public static func getHighlights(from: Swift.String, to: Swift.String) -> APIRequest<GetHighlightsResponse> {
         var _query: [URLQueryItem] = []
         APIQuery.append(&_query, "from", from)
         APIQuery.append(&_query, "to", to)
-        APIQuery.append(&_query, "project", project)
         return APIRequest(
             method: "GET", template: "/highlights",
             path: "/api/v1/highlights",
@@ -2535,9 +2322,8 @@ extension API {
     /// Attention items for the local user, including resolved history
     ///
     /// `GET /inbox`
-    public static func listInbox(project: Swift.String? = nil, spaceId: Swift.String? = nil) -> APIRequest<ListInboxResponse> {
+    public static func listInbox(spaceId: Swift.String? = nil) -> APIRequest<ListInboxResponse> {
         var _query: [URLQueryItem] = []
-        APIQuery.append(&_query, "project", project)
         APIQuery.append(&_query, "space_id", spaceId)
         return APIRequest(
             method: "GET", template: "/inbox",
@@ -3648,42 +3434,6 @@ extension API {
         )
     }
 
-    /// `GET /planning-sessions`
-    public static func listPlanningSessions() -> APIRequest<[PlanningSession]> {
-        return APIRequest(
-            method: "GET", template: "/planning-sessions",
-            path: "/api/v1/planning-sessions",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// `POST /planning-sessions`
-    public static func startPlanning(body: PlanningInput) -> APIRequest<PlanningSession> {
-        return APIRequest(
-            method: "POST", template: "/planning-sessions",
-            path: "/api/v1/planning-sessions",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// `GET /planning-sessions/{id}`
-    public static func getPlanningSession(id: Swift.String) -> APIRequest<PlanningSession> {
-        return APIRequest(
-            method: "GET", template: "/planning-sessions/{id}",
-            path: "/api/v1/planning-sessions/\(APIPath.escape(id))",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// `PATCH /planning-sessions/{id}`
-    public static func reviewPlanning(id: Swift.String, body: ReviewPlanningBody) -> APIRequest<PlanningSession> {
-        return APIRequest(
-            method: "PATCH", template: "/planning-sessions/{id}",
-            path: "/api/v1/planning-sessions/\(APIPath.escape(id))",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
     /// Available PR quality gates and built-in strictness presets
     ///
     /// `GET /pr-gates/catalog`
@@ -3692,56 +3442,6 @@ extension API {
             method: "GET", template: "/pr-gates/catalog",
             path: "/api/v1/pr-gates/catalog",
             query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// `GET /projects`
-    public static func listProjects() -> APIRequest<[Project]> {
-        return APIRequest(
-            method: "GET", template: "/projects",
-            path: "/api/v1/projects",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// `POST /projects`
-    public static func createProject(body: NewProject) -> APIRequest<Project> {
-        return APIRequest(
-            method: "POST", template: "/projects",
-            path: "/api/v1/projects",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// `PUT /projects/{key}`
-    public static func updateProject(key: Swift.String, body: ProjectUpdate) -> APIRequest<Project> {
-        return APIRequest(
-            method: "PUT", template: "/projects/{key}",
-            path: "/api/v1/projects/\(APIPath.escape(key))",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Kanban board for a project, optionally one epic
-    ///
-    /// One column per status in workflow order (backlog, todo, in_progress,
-    /// in_review, done; canceled only when `include_canceled`). Cards are
-    /// ordered by priority (urgent first), then `sort_order`, then ticket
-    /// number; there's no manual ranking in v1. The done and canceled
-    /// columns hold the 50 most recently updated cards (`truncated` says
-    /// when more exist). "Blocked" is not a column: cards with
-    /// `unmet_dependencies > 0` show a badge.
-    ///
-    /// `GET /projects/{key}/board`
-    public static func getProjectBoard(key: Swift.String, epic: Swift.String? = nil, assignee: Swift.String? = nil, includeCanceled: Swift.Bool? = nil) -> APIRequest<Board> {
-        var _query: [URLQueryItem] = []
-        APIQuery.append(&_query, "epic", epic)
-        APIQuery.append(&_query, "assignee", assignee)
-        APIQuery.append(&_query, "include_canceled", includeCanceled)
-        return APIRequest(
-            method: "GET", template: "/projects/{key}/board",
-            path: "/api/v1/projects/\(APIPath.escape(key))/board",
-            query: _query, headers: [:], body: nil, decode: .json
         )
     }
 
@@ -4036,13 +3736,11 @@ extension API {
     /// Top-level runs, newest first, 50 per page (delegated runs are counted in child_count; a ticket filter lists them too)
     ///
     /// `GET /runs`
-    public static func listRuns(state: ListRunsState? = nil, agent: Swift.String? = nil, project: Swift.String? = nil, purpose: ListRunsPurpose? = nil, ticket: Swift.String? = nil, offset: Swift.Int? = nil) -> APIRequest<ListRunsResponse> {
+    public static func listRuns(state: ListRunsState? = nil, agent: Swift.String? = nil, purpose: ListRunsPurpose? = nil, offset: Swift.Int? = nil) -> APIRequest<ListRunsResponse> {
         var _query: [URLQueryItem] = []
         APIQuery.append(&_query, "state", state)
         APIQuery.append(&_query, "agent", agent)
-        APIQuery.append(&_query, "project", project)
         APIQuery.append(&_query, "purpose", purpose)
-        APIQuery.append(&_query, "ticket", ticket)
         APIQuery.append(&_query, "offset", offset)
         return APIRequest(
             method: "GET", template: "/runs",
@@ -4097,50 +3795,6 @@ extension API {
             method: "POST", template: "/runs/{id}/{action}",
             path: "/api/v1/runs/\(APIPath.escape(id))/\(APIPath.escape(action))",
             query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// The signed-in person's saved ticket-list views, by name
-    ///
-    /// `GET /saved-views`
-    public static func listSavedViews() -> APIRequest<SavedViewList> {
-        return APIRequest(
-            method: "GET", template: "/saved-views",
-            path: "/api/v1/saved-views",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// Save a ticket-list view for the signed-in person
-    ///
-    /// `POST /saved-views`
-    public static func createSavedView(body: SavedViewInput) -> APIRequest<SavedView> {
-        return APIRequest(
-            method: "POST", template: "/saved-views",
-            path: "/api/v1/saved-views",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Rename a saved view or replace its query
-    ///
-    /// `PATCH /saved-views/{id}`
-    public static func updateSavedView(id: Swift.String, body: SavedViewPatch) -> APIRequest<SavedView> {
-        return APIRequest(
-            method: "PATCH", template: "/saved-views/{id}",
-            path: "/api/v1/saved-views/\(APIPath.escape(id))",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Delete a saved view (tickets are untouched)
-    ///
-    /// `DELETE /saved-views/{id}`
-    public static func deleteSavedView(id: Swift.String) -> APIRequest<APIEmpty> {
-        return APIRequest(
-            method: "DELETE", template: "/saved-views/{id}",
-            path: "/api/v1/saved-views/\(APIPath.escape(id))",
-            query: [], headers: [:], body: nil, decode: .empty
         )
     }
 
@@ -4201,11 +3855,10 @@ extension API {
     /// message's id.
     ///
     /// `GET /search`
-    public static func search(q: Swift.String, includeAgent: Swift.Bool? = nil, project: Swift.String? = nil, kind: SearchType? = nil) -> APIRequest<SearchResponse> {
+    public static func search(q: Swift.String, includeAgent: Swift.Bool? = nil, kind: SearchType? = nil) -> APIRequest<SearchResponse> {
         var _query: [URLQueryItem] = []
         APIQuery.append(&_query, "q", q)
         APIQuery.append(&_query, "include_agent", includeAgent)
-        APIQuery.append(&_query, "project", project)
         APIQuery.append(&_query, "kind", kind)
         return APIRequest(
             method: "GET", template: "/search",
@@ -4458,205 +4111,6 @@ extension API {
             method: "POST", template: "/slides/{canvasId}/library",
             path: "/api/v1/slides/\(APIPath.escape(canvasId))/library",
             query: [], headers: [:], body: APIRequestBody.multipart(body), decode: .json
-        )
-    }
-
-    /// Apply once, always allow (applies it and lets the persona edit tickets without asking) or decline
-    ///
-    /// Applying runs the edit as the persona that proposed it, with the
-    /// person's approval recorded on the ticket's timeline. When the ticket
-    /// changed since the proposal (a stale revision, a run that has since
-    /// started), nothing is applied: the request is marked failed and the
-    /// response is a 409 or 422 naming why.
-    ///
-    /// `POST /ticket-changes/{id}`
-    public static func decideTicketChangeRequest(id: Swift.String, body: TicketChangeDecision) -> APIRequest<TicketChangeRequest> {
-        return APIRequest(
-            method: "POST", template: "/ticket-changes/{id}",
-            path: "/api/v1/ticket-changes/\(APIPath.escape(id))",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// List tickets for a view, with optional filters
-    ///
-    /// `GET /tickets`
-    public static func listTickets(project: Swift.String? = nil, view: ListTicketsView? = nil, status: TicketStatus? = nil, ready: Swift.Bool? = nil, assignee: Swift.String? = nil, label: Swift.String? = nil, q: Swift.String? = nil, epic: Swift.String? = nil) -> APIRequest<TicketList> {
-        var _query: [URLQueryItem] = []
-        APIQuery.append(&_query, "project", project)
-        APIQuery.append(&_query, "view", view)
-        APIQuery.append(&_query, "status", status)
-        APIQuery.append(&_query, "ready", ready)
-        APIQuery.append(&_query, "assignee", assignee)
-        APIQuery.append(&_query, "label", label)
-        APIQuery.append(&_query, "q", q)
-        APIQuery.append(&_query, "epic", epic)
-        return APIRequest(
-            method: "GET", template: "/tickets",
-            path: "/api/v1/tickets",
-            query: _query, headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// Create a ticket
-    ///
-    /// `POST /tickets`
-    public static func createTicket(body: NewTicket) -> APIRequest<Ticket> {
-        return APIRequest(
-            method: "POST", template: "/tickets",
-            path: "/api/v1/tickets",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Apply one patch to many tickets
-    ///
-    /// `POST /tickets/bulk`
-    public static func bulkUpdateTickets(body: BulkUpdate) -> APIRequest<BulkUpdateTicketsResponse> {
-        return APIRequest(
-            method: "POST", template: "/tickets/bulk",
-            path: "/api/v1/tickets/bulk",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Bulk dispatch (all or nothing)
-    ///
-    /// `POST /tickets/dispatch`
-    public static func dispatchTickets(body: DispatchTicketsBody) -> APIRequest<DispatchTicketsResponse> {
-        return APIRequest(
-            method: "POST", template: "/tickets/dispatch",
-            path: "/api/v1/tickets/dispatch",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// A ticket with its criteria
-    ///
-    /// `GET /tickets/{key}`
-    public static func getTicket(key: Swift.String) -> APIRequest<Ticket> {
-        return APIRequest(
-            method: "GET", template: "/tickets/{key}",
-            path: "/api/v1/tickets/\(APIPath.escape(key))",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// Change ticket fields. Omitted fields are untouched; null clears.
-    ///
-    /// Revision-checked: when `revision` is sent it must equal the ticket's
-    /// current `revision`, otherwise 409 (`conflict`) and nothing changes;
-    /// refetch and retry. The board and the edit modal always send it;
-    /// callers that omit it get last-write-wins. Every applied change bumps
-    /// `revision` by one (including runner, agent and PR-sync changes);
-    /// criteria edits through `/criteria` don't.
-    /// 422 (`invalid`, with `field`) on an unknown status or priority, an
-    /// `estimate_points` value outside the scale, or an epic from another
-    /// project. Setting `canceled` while the ticket has a live run is 409.
-    ///
-    /// `PATCH /tickets/{key}`
-    public static func updateTicket(key: Swift.String, body: TicketPatch) -> APIRequest<Ticket> {
-        return APIRequest(
-            method: "PATCH", template: "/tickets/{key}",
-            path: "/api/v1/tickets/\(APIPath.escape(key))",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// The ticket timeline, oldest first
-    ///
-    /// `GET /tickets/{key}/activity`
-    public static func listTicketActivity(key: Swift.String) -> APIRequest<ListTicketActivityResponse> {
-        return APIRequest(
-            method: "GET", template: "/tickets/{key}/activity",
-            path: "/api/v1/tickets/\(APIPath.escape(key))/activity",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// Dispatch or resume a run on this ticket's branch to fix CI failures or address review comments
-    ///
-    /// `POST /tickets/{key}/address-pr-feedback`
-    public static func addressTicketPRFeedback(key: Swift.String, body: AddressPRFeedbackRequest) -> APIRequest<Run> {
-        return APIRequest(
-            method: "POST", template: "/tickets/{key}/address-pr-feedback",
-            path: "/api/v1/tickets/\(APIPath.escape(key))/address-pr-feedback",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Attach an artifact to a ticket as context (or as generated output)
-    ///
-    /// `POST /tickets/{key}/artifacts`
-    public static func attachArtifact(key: Swift.String, body: AttachArtifactBody) -> APIRequest<Ticket> {
-        return APIRequest(
-            method: "POST", template: "/tickets/{key}/artifacts",
-            path: "/api/v1/tickets/\(APIPath.escape(key))/artifacts",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Remove an artifact from a ticket
-    ///
-    /// `DELETE /tickets/{key}/artifacts/{artifactId}`
-    public static func detachArtifact(key: Swift.String, artifactId: Swift.String) -> APIRequest<Ticket> {
-        return APIRequest(
-            method: "DELETE", template: "/tickets/{key}/artifacts/{artifactId}",
-            path: "/api/v1/tickets/\(APIPath.escape(key))/artifacts/\(APIPath.escape(artifactId))",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// Comment on a ticket (appears in the timeline)
-    ///
-    /// `POST /tickets/{key}/comments`
-    public static func createComment(key: Swift.String, body: NewComment) -> APIRequest<ActivityEvent> {
-        return APIRequest(
-            method: "POST", template: "/tickets/{key}/comments",
-            path: "/api/v1/tickets/\(APIPath.escape(key))/comments",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Add an acceptance criterion
-    ///
-    /// `POST /tickets/{key}/criteria`
-    public static func createCriterion(key: Swift.String, body: CreateCriterionBody) -> APIRequest<Criterion> {
-        return APIRequest(
-            method: "POST", template: "/tickets/{key}/criteria",
-            path: "/api/v1/tickets/\(APIPath.escape(key))/criteria",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// `PUT /tickets/{key}/dependencies`
-    public static func setTicketDependencies(key: Swift.String, body: SetTicketDependenciesBody) -> APIRequest<Ticket> {
-        return APIRequest(
-            method: "PUT", template: "/tickets/{key}/dependencies",
-            path: "/api/v1/tickets/\(APIPath.escape(key))/dependencies",
-            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
-        )
-    }
-
-    /// Exactly what a run of this ticket would get, for the dispatch dialog
-    ///
-    /// `GET /tickets/{key}/dispatch`
-    public static func getDispatchPreview(key: Swift.String) -> APIRequest<DispatchPreview> {
-        return APIRequest(
-            method: "GET", template: "/tickets/{key}/dispatch",
-            path: "/api/v1/tickets/\(APIPath.escape(key))/dispatch",
-            query: [], headers: [:], body: nil, decode: .json
-        )
-    }
-
-    /// Approve & dispatch: queue a managed run for the assigned agent
-    ///
-    /// `POST /tickets/{key}/dispatch`
-    public static func dispatchTicket(key: Swift.String) -> APIRequest<Ticket> {
-        return APIRequest(
-            method: "POST", template: "/tickets/{key}/dispatch",
-            path: "/api/v1/tickets/\(APIPath.escape(key))/dispatch",
-            query: [], headers: [:], body: nil, decode: .json
         )
     }
 

@@ -276,15 +276,11 @@ final class CommandPaletteModel {
     var activeProject: String? {
         if let routeProject, !routeProject.isEmpty { return routeProject }
         if let rememberedProject, !rememberedProject.isEmpty { return rememberedProject }
-        return projects.first?.key
+        return nil
     }
 
     var scopedProjectFilter: String? {
         scopeToProject ? activeProject : nil
-    }
-
-    var projects: [API.Project] {
-        (store?.entry(API.getBootstrap()).data?.projects ?? []).filter { !$0.archived }
     }
 
     var chatSpaces: [API.ChatSpace] {
@@ -583,9 +579,10 @@ final class CommandPaletteModel {
             return
         }
         do {
-            async let allReq = client.send(API.search(q: q, project: project))
+            _ = project
+            async let allReq = client.send(API.search(q: q))
             if let kind {
-                async let oneReq = client.send(API.search(q: q, project: project, kind: kind))
+                async let oneReq = client.send(API.search(q: q, kind: kind))
                 let (allRes, oneRes) = try await (allReq, oneReq)
                 guard !Task.isCancelled else { return }
                 allSearchResponse = allRes
@@ -942,7 +939,7 @@ final class CommandPaletteModel {
         close(restoreFocus: false)
         Task { @MainActor [weak self] in
             do {
-                let chat = try await client.send(API.createChat(body: API.NewChat(project: attach.project)))
+                let chat = try await client.send(API.createChat(body: API.NewChat()))
                 let q = CommandPaletteLogic.attachQuery(project: nil, kind: attach.kind, idOrKey: attach.idOrKey, title: attach.label)
                 self?.onNavigate?("/chat/\(chat.id)?\(q)", false)
             } catch {
@@ -958,8 +955,7 @@ final class CommandPaletteModel {
             do {
                 let chat = try await client.send(API.createChat(body: API.NewChat(
                     message: API.NewChatMessage(body: prompt),
-                    personaId: personaId,
-                    project: self?.activeProject
+                    personaId: personaId
                 )))
                 self?.onNavigate?("/chat/\(chat.id)", false)
             } catch {
@@ -1012,7 +1008,7 @@ final class CommandPaletteModel {
         if !inboxItems.isEmpty {
             let rows = inboxItems.prefix(3).map { item -> PaletteRow in
                 let kindText = item.kind.rawValue.replacingOccurrences(of: "_", with: " ")
-                let sub = [item.agent?.name, kindText, item.ticketKey.isEmpty ? nil : item.ticketKey]
+                let sub = [item.agent?.name, kindText]
                     .compactMap { $0 }
                     .joined(separator: " · ")
                 return PaletteRow(
@@ -1826,108 +1822,67 @@ final class CommandPaletteModel {
     private func buildProjectSections() -> [PaletteSection] {
         let q = query.trimmingCharacters(in: .whitespaces)
         let spaces = chatSpaces
-        if !spaces.isEmpty {
-            let activeSid = activeSpaceIdFromHost
-            let projectBySpaceId = Dictionary(projects.compactMap { p -> (String, String)? in
-                guard let sid = p.spaceId, !sid.isEmpty else { return nil }
-                return (sid, p.key)
-            }, uniquingKeysWith: { first, _ in first })
-            let matchedSpaces = spaces.filter { sp in
-                let pk = projectBySpaceId[sp.id] ?? ""
-                return q.isEmpty || CommandPaletteLogic.matchesWords("\(sp.name) \(sp.description) \(pk)", query: q)
-            }
-            let openRows = matchedSpaces.map { sp -> PaletteRow in
-                let isCurrent = sp.id == activeSid
-                let subtitle = SpacesLogic.subtitle(for: sp)
-                let linkedKey = projectBySpaceId[sp.id]
-                return PaletteRow(
-                    id: "space-\(sp.id)",
-                    title: sp.name,
-                    subtitle: subtitle.isEmpty ? "Space" : subtitle,
-                    meta: isCurrent ? "current" : (sp.chatCount > 0 ? "\(sp.chatCount) chats" : nil),
-                    metaTone: isCurrent ? "accent" : nil,
-                    sfSymbol: "square.stack.3d.up",
-                    tone: isCurrent ? .accent : .neutral,
-                    href: "/spaces/\(sp.id)",
-                    highlightTitle: !q.isEmpty,
-                    preview: .command(PaletteCommandPreview(
-                        category: "Space",
-                        title: sp.name,
-                        description: sp.description.isEmpty ? "Open \(sp.name) Space hub." : sp.description,
-                        shortcut: "↵",
-                        contextLabel: "Chats",
-                        contextValue: "\(sp.chatCount)"
-                    )),
-                    perform: { [weak self] in
-                        if let pk = linkedKey, !pk.isEmpty {
-                            self?.rememberProject(pk)
-                        }
-                        self?.close(restoreFocus: false)
-                        self?.onNavigate?("/spaces/\(sp.id)", false)
-                    }
-                )
-            }
-            let newChatRows = matchedSpaces.prefix(6).map { sp -> PaletteRow in
-                PaletteRow(
-                    id: "space-new-chat-\(sp.id)",
-                    title: "New chat in \(sp.name)",
-                    subtitle: "Start a fresh conversation with \(sp.name) context",
-                    sfSymbol: "square.and.pencil",
-                    tone: .neutral,
-                    highlightTitle: !q.isEmpty,
-                    preview: .command(PaletteCommandPreview(
-                        category: "Space · Create",
-                        title: "New chat in \(sp.name)",
-                        description: "Creates a new conversation inside \(sp.name) with its shared instructions, repos, and Knowledge links.",
-                        shortcut: "↵",
-                        contextLabel: "Space",
-                        contextValue: sp.name
-                    )),
-                    perform: { [weak self] in
-                        self?.createChatInSpace(spaceId: sp.id, spaceName: sp.name)
-                    }
-                )
-            }
-            var sections: [PaletteSection] = []
-            if !openRows.isEmpty {
-                sections.append(PaletteSection(id: "spaces", label: "Switch space", rows: openRows))
-            }
-            if !newChatRows.isEmpty {
-                sections.append(PaletteSection(id: "spaces-new-chat", label: "New chat in space", rows: newChatRows))
-            }
-            return sections
+        guard !spaces.isEmpty else { return [] }
+        let activeSid = activeSpaceIdFromHost
+        let matchedSpaces = spaces.filter { sp in
+            q.isEmpty || CommandPaletteLogic.matchesWords("\(sp.name) \(sp.description)", query: q)
         }
-
-        let rows = projects
-            .filter { q.isEmpty || CommandPaletteLogic.matchesWords("\($0.key) \($0.name)", query: q) }
-            .map { project -> PaletteRow in
-                let isCurrent = project.key == activeProject
-                return PaletteRow(
-                    id: "proj-\(project.key)",
-                    title: "\(project.key) · \(project.name)",
-                    subtitle: "Space",
-                    meta: isCurrent ? "current" : nil,
-                    metaTone: isCurrent ? "accent" : nil,
-                    sfSymbol: "folder",
-                    tone: isCurrent ? .accent : .neutral,
-                    highlightTitle: !q.isEmpty,
-                    preview: .command(PaletteCommandPreview(
-                        category: "Space",
-                        title: "\(project.key) · \(project.name)",
-                        description: "Switch your active space context to \(project.name).",
-                        shortcut: "↵",
-                        contextLabel: "Key",
-                        contextValue: project.key
-                    )),
-                    perform: { [weak self] in
-                        self?.rememberProject(project.key)
-                        self?.close(restoreFocus: false)
-                        let href = project.spaceId.map { "/spaces/\($0)" } ?? "/spaces"
-                        self?.onNavigate?(href, false)
-                    }
-                )
-            }
-        return rows.isEmpty ? [] : [PaletteSection(id: "projects", label: "Switch space", rows: rows)]
+        let openRows = matchedSpaces.map { sp -> PaletteRow in
+            let isCurrent = sp.id == activeSid
+            let subtitle = SpacesLogic.subtitle(for: sp)
+            return PaletteRow(
+                id: "space-\(sp.id)",
+                title: sp.name,
+                subtitle: subtitle.isEmpty ? "Space" : subtitle,
+                meta: isCurrent ? "current" : (sp.chatCount > 0 ? "\(sp.chatCount) chats" : nil),
+                metaTone: isCurrent ? "accent" : nil,
+                sfSymbol: "square.stack.3d.up",
+                tone: isCurrent ? .accent : .neutral,
+                href: "/spaces/\(sp.id)",
+                highlightTitle: !q.isEmpty,
+                preview: .command(PaletteCommandPreview(
+                    category: "Space",
+                    title: sp.name,
+                    description: sp.description.isEmpty ? "Open \(sp.name) Space hub." : sp.description,
+                    shortcut: "↵",
+                    contextLabel: "Chats",
+                    contextValue: "\(sp.chatCount)"
+                )),
+                perform: { [weak self] in
+                    self?.close(restoreFocus: false)
+                    self?.onNavigate?("/spaces/\(sp.id)", false)
+                }
+            )
+        }
+        let newChatRows = matchedSpaces.prefix(6).map { sp -> PaletteRow in
+            PaletteRow(
+                id: "space-new-chat-\(sp.id)",
+                title: "New chat in \(sp.name)",
+                subtitle: "Start a fresh conversation with \(sp.name) context",
+                sfSymbol: "square.and.pencil",
+                tone: .neutral,
+                highlightTitle: !q.isEmpty,
+                preview: .command(PaletteCommandPreview(
+                    category: "Space · Create",
+                    title: "New chat in \(sp.name)",
+                    description: "Creates a new conversation inside \(sp.name) with its shared instructions, repos, and Knowledge links.",
+                    shortcut: "↵",
+                    contextLabel: "Space",
+                    contextValue: sp.name
+                )),
+                perform: { [weak self] in
+                    self?.createChatInSpace(spaceId: sp.id, spaceName: sp.name)
+                }
+            )
+        }
+        var sections: [PaletteSection] = []
+        if !openRows.isEmpty {
+            sections.append(PaletteSection(id: "spaces", label: "Switch space", rows: openRows))
+        }
+        if !newChatRows.isEmpty {
+            sections.append(PaletteSection(id: "spaces-new-chat", label: "New chat in space", rows: newChatRows))
+        }
+        return sections
     }
 
     private func createChatInSpace(spaceId: String, spaceName: String) {

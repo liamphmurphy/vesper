@@ -87,13 +87,11 @@ final class CompanionNeedsYouLogicTests: XCTestCase {
         XCTAssertFalse(CompanionNeedsYouLogic.canDecide(inbox("approval:not-a-uuid", kind: "approval")))
     }
 
-    func testReplyNeedsTicketAgentAndRun() {
-        var item = InboxItem(
-            id: "question:r1", kind: "question", title: "Q", ticketKey: "VES-12", needsYou: true,
+    func testReplyIsUnsupported() {
+        let item = InboxItem(
+            id: "question:r1", kind: "question", title: "Q", needsYou: true,
             agent: AgentRef(name: "Quill", handle: "quill"), runId: "r1"
         )
-        XCTAssertTrue(CompanionNeedsYouLogic.canReply(item))
-        item.runId = nil
         XCTAssertFalse(CompanionNeedsYouLogic.canReply(item))
     }
 

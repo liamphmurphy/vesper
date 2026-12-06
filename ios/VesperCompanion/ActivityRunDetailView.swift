@@ -169,21 +169,6 @@ struct ActivityRunDetailView: View {
                 }
             }
         }
-
-        if !detail.childRuns.isEmpty {
-            Section("Delegated Runs (\(detail.childRuns.count))") {
-                ForEach(detail.childRuns, id: \.id) { child in
-                    NavigationLink(value: ActivityRoute.run(child.id)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(CompanionActivityLogic.title(of: child)).font(.subheadline)
-                            Text("\(child.agent.name) · \(CompanionActivityLogic.stateLabel(child))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private func header(_ run: API.Run) -> some View {
@@ -192,8 +177,7 @@ struct ActivityRunDetailView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(CompanionActivityLogic.title(of: run))
                     .font(.headline)
-                Text([run.agent.name, run.ticketKey.isEmpty ? nil : run.ticketKey, run.projectKey]
-                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                Text(run.agent.name)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 NeedsYouPill(text: CompanionActivityLogic.stateLabel(run), tint: tint(run))

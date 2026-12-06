@@ -15,11 +15,11 @@ private func at(_ hh: Int, _ mm: Int) -> Date {
 }
 
 final class NotificationPolicyTests: XCTestCase {
-    func testCollectCarriesKindIdsTicketAndAgentHandle() {
+    func testCollectCarriesKindIdsAndAgentHandle() {
         var seen = Set<String>()
         _ = NotificationLogic.collectNewNotifications(seen: &seen, items: [], baselineInitialized: false)
         let item = InboxItem(
-            id: "question:\(RUN)", kind: "question", title: "Which DB?", href: "/runs/\(RUN)", ticketKey: "PAY-9",
+            id: "question:\(RUN)", kind: "question", title: "Which DB?", href: "/runs/\(RUN)",
             createdAt: "2026-11-17T00:00:00Z", needsYou: true, agent: AgentRef(name: "Pike", handle: "pike"), runId: RUN
         )
         let r = NotificationLogic.collectNewNotifications(seen: &seen, items: [item], baselineInitialized: true)
@@ -27,7 +27,6 @@ final class NotificationPolicyTests: XCTestCase {
         XCTAssertEqual(r.alerts[0].kind, "question")
         XCTAssertEqual(r.alerts[0].itemId, "question:\(RUN)")
         XCTAssertEqual(r.alerts[0].runId, RUN)
-        XCTAssertEqual(r.alerts[0].ticketKey, "PAY-9")
         XCTAssertEqual(r.alerts[0].agentHandle, "pike")
     }
 
@@ -54,18 +53,18 @@ final class NotificationPolicyTests: XCTestCase {
         XCTAssertEqual(first.alerts.count, 0)
         let second = NotificationLogic.collectNewNotifications(
             seen: &seen,
-            items: initial + [InboxItem(id: "item-2", kind: "question", title: "Which target arch?", summary: "arm64 or universal?", href: "/tickets/LAZYAGENTS-232", ticketKey: "LAZYAGENTS-232", createdAt: "2026-11-16T01:05:00Z", needsYou: true, agent: AgentRef(name: "Tech Lead"))],
+            items: initial + [InboxItem(id: "item-2", kind: "question", title: "Which target arch?", summary: "arm64 or universal?", href: "/chat/2", createdAt: "2026-11-16T01:05:00Z", needsYou: true, agent: AgentRef(name: "Tech Lead"))],
             baselineInitialized: true
         )
         XCTAssertEqual(second.badgeCount, 2)
         XCTAssertEqual(second.alerts.count, 1)
         XCTAssertEqual(second.alerts[0].title, "Question: Which target arch?")
-        XCTAssertEqual(second.alerts[0].body, "Tech Lead · LAZYAGENTS-232 · arm64 or universal?")
-        XCTAssertEqual(second.alerts[0].href, "/tickets/LAZYAGENTS-232")
+        XCTAssertEqual(second.alerts[0].body, "Tech Lead · arm64 or universal?")
+        XCTAssertEqual(second.alerts[0].href, "/chat/2")
     }
 
     func testShouldRefreshForSSEEventPrefixes() {
-        for t in ["reset", "inbox.updated", "run.completed", "approval.requested", "ticket.updated", "workflow.x", "pr_feedback.updated"] {
+        for t in ["reset", "inbox.updated", "run.completed", "approval.requested", "chat.updated", "workflow.x", "pr_feedback.updated"] {
             XCTAssertTrue(NotificationLogic.shouldRefreshInbox(forEvent: t), t)
         }
         XCTAssertFalse(NotificationLogic.shouldRefreshInbox(forEvent: "video.updated"))
@@ -111,10 +110,9 @@ final class NotificationPolicyTests: XCTestCase {
     }
 
     func testAlertGroupId() {
-        XCTAssertEqual(NotificationLogic.alertGroupId(alert { $0.ticketKey = "PAY-1"; $0.runId = RUN }, groupByWork: true), "ticket:PAY-1")
         XCTAssertEqual(NotificationLogic.alertGroupId(alert { $0.runId = RUN }, groupByWork: true), "run:\(RUN)")
         XCTAssertNil(NotificationLogic.alertGroupId(alert(), groupByWork: true))
-        XCTAssertNil(NotificationLogic.alertGroupId(alert { $0.ticketKey = "PAY-1" }, groupByWork: false))
+        XCTAssertNil(NotificationLogic.alertGroupId(alert { $0.runId = RUN }, groupByWork: false))
     }
 
     func testDecisionRequestMapsEachApprovalKindAndRefusesMismatches() {
@@ -139,24 +137,9 @@ final class NotificationPolicyTests: XCTestCase {
         for b in bad { XCTAssertNil(NotificationLogic.decisionRequest(b, .approve), b.itemId) }
     }
 
-    func testReplyRequestPostsTicketCommentMentioningAgentOnce() {
-        let q = alert { $0.kind = "question"; $0.itemId = "question:\(RUN)"; $0.ticketKey = "PAY-9"; $0.agentHandle = "pike" }
-        XCTAssertEqual(NotificationLogic.replyRequest(q, "  use Postgres  "), APICall(path: "/api/v1/tickets/PAY-9/comments", body: ["body_md": "@pike use Postgres"]))
-        XCTAssertEqual(NotificationLogic.replyRequest(q, "@pike use Postgres")?.body["body_md"], "@pike use Postgres", "no double mention")
-        XCTAssertNil(NotificationLogic.replyRequest(q, "   "))
-        var badKey = q; badKey.ticketKey = "../x"
-        XCTAssertNil(NotificationLogic.replyRequest(badKey, "hi"))
-        var badHandle = q; badHandle.agentHandle = "pi ke"
-        XCTAssertNil(NotificationLogic.replyRequest(badHandle, "hi"))
-        var notQuestion = q; notQuestion.kind = "approval"
-        XCTAssertNil(NotificationLogic.replyRequest(notQuestion, "hi"))
-    }
-
     func testAlertActionFor() {
         XCTAssertEqual(NotificationLogic.alertActionFor(alert(), actionsEnabled: true), .decide(approve: "Approve", decline: "Decline"))
-        let q = alert { $0.kind = "question"; $0.itemId = "question:\(RUN)"; $0.ticketKey = "PAY-9"; $0.agentHandle = "pike" }
-        XCTAssertEqual(NotificationLogic.alertActionFor(q, actionsEnabled: true), .reply(placeholder: "Reply to pike"))
-        XCTAssertEqual(NotificationLogic.alertActionFor(alert { $0.kind = "question"; $0.itemId = "question:\(RUN)" }, actionsEnabled: true), .none, "no ticket to comment on")
+        XCTAssertEqual(NotificationLogic.alertActionFor(alert { $0.kind = "question"; $0.itemId = "question:\(RUN)" }, actionsEnabled: true), .none)
         XCTAssertEqual(NotificationLogic.alertActionFor(alert { $0.kind = "merged"; $0.itemId = "merged:x" }, actionsEnabled: true), .none)
         XCTAssertEqual(NotificationLogic.alertActionFor(alert(), actionsEnabled: false), .none)
     }
@@ -169,10 +152,10 @@ final class NotificationPolicyTests: XCTestCase {
     }
 
     func testInboxItemDecodesAPIJSONWithMissingFields() throws {
-        let json = #"{"items":[{"id":"a","kind":"approval","title":"T","href":"/x","created_at":"2026-11-17T00:00:00Z","needs_you":true,"ticket_key":"PAY-1","agent":{"name":"N","handle":"n"},"run_id":"r"},{"id":"b"}]}"#
+        let json = #"{"items":[{"id":"a","kind":"approval","title":"T","href":"/x","created_at":"2026-11-17T00:00:00Z","needs_you":true,"agent":{"name":"N","handle":"n"},"run_id":"r"},{"id":"b"}]}"#
         struct R: Decodable { var items: [InboxItem] }
         let r = try JSONDecoder().decode(R.self, from: Data(json.utf8))
-        XCTAssertEqual(r.items[0].ticketKey, "PAY-1")
+        XCTAssertEqual(r.items[0].runId, "r")
         XCTAssertTrue(r.items[0].needsYou)
         XCTAssertEqual(r.items[0].agent?.handle, "n")
         XCTAssertFalse(r.items[1].needsYou)

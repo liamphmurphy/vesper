@@ -23,21 +23,12 @@ struct NewModuleSheet: View {
     private static let steps = ["Topic", "Purpose", "Level", "Time", "Review"]
     private static let lastStep = steps.count - 1
 
-    private static let bootstrapRequest = API.getBootstrap()
     private static let personasRequest = API.listPersonas()
     private static let modelsRequest = API.listChatModels()
 
     private var minutesBudget: Int {
         let idx = min(max(Int(timeIndex.rounded()), 0), LearnLogic.timeSteps.count - 1)
         return LearnLogic.timeSteps[idx]
-    }
-
-    private var projects: [API.Project] {
-        context.store.entry(Self.bootstrapRequest).data?.projects ?? []
-    }
-
-    private var projectKey: String? {
-        LearnLogic.defaultProjectKey(projects: projects, preferred: context.match.query["project"])
     }
 
     private var modelGroups: [API.ChatHarnessModels] {
@@ -57,7 +48,7 @@ struct NewModuleSheet: View {
     }
 
     private var blocked: Bool {
-        trimmedTopic.isEmpty || (step == Self.lastStep && (projectKey == nil || submitting))
+        trimmedTopic.isEmpty || (step == Self.lastStep && submitting)
     }
 
     var body: some View {
@@ -135,7 +126,6 @@ struct NewModuleSheet: View {
         .frame(width: 600)
         .background(theme.swiftUIColor("surface-raised", fallback: p.background))
         .task {
-            context.store.load(Self.bootstrapRequest)
             context.store.load(Self.personasRequest)
             context.store.load(Self.modelsRequest)
         }
@@ -385,9 +375,6 @@ struct NewModuleSheet: View {
                     }
                 }
 
-                if projectKey == nil {
-                    LearnBanner(tone: "blocked", title: "No active project found to run this module.")
-                }
                 if let submitError {
                     LearnBanner(tone: "blocked", title: submitError)
                 }
@@ -432,7 +419,6 @@ struct NewModuleSheet: View {
             go(to: step + 1)
             return
         }
-        guard let projectKey else { return }
         submitting = true
         submitError = nil
         let selection = effectiveSelection
@@ -444,7 +430,6 @@ struct NewModuleSheet: View {
             minutesBudget: minutesBudget,
             model: selection?.model,
             personaId: tutorId.isEmpty ? nil : tutorId,
-            project: projectKey,
             topic: trimmedTopic
         )
         Task {

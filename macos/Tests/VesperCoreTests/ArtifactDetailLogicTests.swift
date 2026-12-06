@@ -79,7 +79,6 @@ final class ArtifactDetailLogicTests: XCTestCase {
             readBy: [],
             suggestions: 0,
             summary: "",
-            tickets: [],
             title: "Sidebar spec",
             type: .spec,
             updatedAt: "2026-11-21T00:00:00Z",

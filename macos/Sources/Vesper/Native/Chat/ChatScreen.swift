@@ -835,7 +835,6 @@ struct ChatScreen: View {
             ChatSaveWikiSheetView(
                 chatId: chatId,
                 chatTitle: session?.title ?? "",
-                projectKey: session?.project,
                 bodyMd: model.saveWikiBodyOverride ?? message.bodyMd,
                 onClose: {
                     model.saveWikiTarget = nil

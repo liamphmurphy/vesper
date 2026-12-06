@@ -186,18 +186,15 @@ public enum ChatNav {
         public var name: String
         public var color: String?
         public var chatCount: Int?
-        public var workKey: String?
-        public var workArchived: Bool
 
-        public init(id: String, name: String, color: String? = nil, chatCount: Int? = nil, workKey: String? = nil, workArchived: Bool = false) {
+        public init(id: String, name: String, color: String? = nil, chatCount: Int? = nil) {
             self.id = id; self.name = name; self.color = color; self.chatCount = chatCount
-            self.workKey = workKey; self.workArchived = workArchived
         }
 
         public init(_ space: API.ChatSpace) {
             self.init(
                 id: space.id, name: space.name, color: space.color.rawValue,
-                chatCount: space.chatCount, workKey: space.work?.key, workArchived: space.work?.archived ?? false
+                chatCount: space.chatCount
             )
         }
     }

@@ -252,7 +252,7 @@ private struct ActivityRunRow: View {
                 Text(CompanionActivityLogic.title(of: run))
                     .font(.body.weight(.medium))
                     .lineLimit(2)
-                Text([run.agent.name, run.ticketKey.isEmpty ? nil : run.ticketKey].compactMap { $0 }.joined(separator: " · "))
+                Text(run.agent.name)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
