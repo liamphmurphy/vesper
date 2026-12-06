@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import os
 import VesperCore
 
 /// Zero-dependency, cryptographically verified in-place macOS app updater for Developer ID signed
@@ -43,7 +44,9 @@ enum UpdateInstaller {
             throw InstallError("This release is missing a verified DMG or SHA-256 asset.")
         }
         let targetParent = targetAppURL.deletingLastPathComponent()
-        guard FileManager.default.isWritableFile(atPath: targetParent.path) else {
+        let targetWritable = !FileManager.default.fileExists(atPath: targetAppURL.path)
+            || FileManager.default.isWritableFile(atPath: targetAppURL.path)
+        guard FileManager.default.isWritableFile(atPath: targetParent.path), targetWritable else {
             throw InstallError("Vesper doesn\u{2019}t have permission to replace \(targetAppURL.path). Open the release page and drag Vesper.app into Applications instead.")
         }
 
@@ -145,7 +148,10 @@ enum UpdateInstaller {
         staged="$2"
         target="$3"
         workdir="$4"
+        version="$5"
         backup="${target}.vesper-old"
+
+        echo "[$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')] Vesper updater starting swap to ${version} (pid=${pid}, target=${target})"
 
         # Wait up to 45s for the running app (and its embedded stack) to shut down cleanly.
         waited=0
@@ -153,22 +159,36 @@ enum UpdateInstaller {
             sleep 0.5
             waited=$((waited + 1))
             if [ "$waited" -ge 90 ]; then
+                echo "[$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')] Timed out waiting for pid ${pid} to exit; aborting update." >&2
                 rm -rf "$workdir"
                 exit 0
             fi
         done
 
         rm -rf "$backup"
-        mv "$target" "$backup"
+        if ! mv "$target" "$backup"; then
+            echo "[$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')] Failed to move ${target} to ${backup}; aborting update." >&2
+            rm -rf "$workdir"
+            exit 1
+        fi
         if ! /usr/bin/ditto "$staged" "$target"; then
+            echo "[$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')] Failed to copy staged bundle into ${target}; restoring backup." >&2
             rm -rf "$target"
             mv "$backup" "$target"
             rm -rf "$workdir"
             exit 1
         fi
         rm -rf "$backup" "$workdir"
+        echo "[$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')] Swap succeeded; relaunching ${target}"
         /usr/bin/open -n "$target"
         """
+
+        let logHandle = openUpdateLogHandle()
+        defer {
+            if logHandle !== FileHandle.nullDevice {
+                try? logHandle.close()
+            }
+        }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -178,10 +198,11 @@ enum UpdateInstaller {
             staged.stagedAppURL.path,
             staged.targetAppURL.path,
             staged.cleanupDirURL.path,
+            staged.version,
         ]
         proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
+        proc.standardOutput = logHandle
+        proc.standardError = logHandle
         try proc.run()
 
         NSApp.terminate(nil)
@@ -189,7 +210,7 @@ enum UpdateInstaller {
 
     // MARK: - Helpers
 
-    private struct ToolOutput: Sendable {
+    struct ToolOutput: Sendable {
         let status: Int32
         let stdout: Data
         let stderr: Data
@@ -198,7 +219,7 @@ enum UpdateInstaller {
         }
     }
 
-    private static func runTool(_ path: String, _ args: [String]) throws -> ToolOutput {
+    static func runTool(_ path: String, _ args: [String]) throws -> ToolOutput {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
         proc.arguments = args
@@ -207,10 +228,49 @@ enum UpdateInstaller {
         proc.standardOutput = outPipe
         proc.standardError = errPipe
         try proc.run()
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+
+        let outHandle = outPipe.fileHandleForReading
+        let errHandle = errPipe.fileHandleForReading
+        let outBox = OSAllocatedUnfairLock<Data>(initialState: Data())
+        let errBox = OSAllocatedUnfairLock<Data>(initialState: Data())
+        let group = DispatchGroup()
+        let queue = DispatchQueue.global(qos: .userInitiated)
+
+        group.enter()
+        queue.async {
+            let data = outHandle.readDataToEndOfFile()
+            outBox.withLock { $0 = data }
+            group.leave()
+        }
+        group.enter()
+        queue.async {
+            let data = errHandle.readDataToEndOfFile()
+            errBox.withLock { $0 = data }
+            group.leave()
+        }
+
+        group.wait()
         proc.waitUntilExit()
+        let outData = outBox.withLock { $0 }
+        let errData = errBox.withLock { $0 }
         return ToolOutput(status: proc.terminationStatus, stdout: outData, stderr: errData)
+    }
+
+    private static func openUpdateLogHandle() -> FileHandle {
+        let logDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/Vesper", isDirectory: true)
+        let logURL = logDir.appendingPathComponent("update.log", isDirectory: false)
+        do {
+            try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: logURL.path) {
+                FileManager.default.createFile(atPath: logURL.path, contents: nil)
+            }
+            let handle = try FileHandle(forWritingTo: logURL)
+            try handle.truncate(atOffset: 0)
+            return handle
+        } catch {
+            return FileHandle.nullDevice
+        }
     }
 
     private static func computeSHA256(of fileURL: URL) throws -> String {
