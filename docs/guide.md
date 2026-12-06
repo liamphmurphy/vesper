@@ -53,13 +53,13 @@ in 15 minutes pause password sign-in until the window passes.
 **Locked out**, or no password yet:
 
 ```sh
-make signin    # → http://localhost:3000/…/sign-in?code=…
+make signin    # → http://localhost:8080/…/sign-in?code=…
 ```
 
 Open it within 15 minutes. It works once and drops you into the app. The API
 also logs a link at startup while a claimed install has no password and no
-signed-in browser. `make signin` reads the dev database (`make dev`),
-linking to Next on `WEB_URL` (`http://localhost:3000`). Agents are unaffected: they use bearer tokens on
+signed-in client. `make signin` reads the dev database (`make dev`),
+defaulting `WEB_URL` to `http://localhost:8080`. Agents are unaffected: they use bearer tokens on
 `/mcp` and `/api/v1/agent/`.
 
 ### Running agents
@@ -367,7 +367,6 @@ every dispatch.
 
 Open **Board** to see project tickets by status, edit a ticket in its modal,
 or filter by epic to manage final acceptance criteria and the done gate.
-See [the board guide](board.md) for estimates, statuses and the agent MCP tools.
 
 ### Move Vesper to another machine
 
@@ -586,7 +585,7 @@ trade-offs.
 
 | Path | What |
 |---|---|
-| `api/openapi.yaml` | REST contract. Go server interfaces and the TS client are generated from it. |
+| `api/openapi.yaml` | REST contract. Go server interfaces and the Swift client are generated from it. |
 | `server/` | Go module: the `vesper` binary (`serve`, `runner`, `migrate`) |
 | `server/internal/harness/` | Claude Code, Codex and Antigravity adapters: invocation and stream parsing |
 | `server/internal/runner/` | Queue, workspaces (microVM or fake), turns, guards |
@@ -594,7 +593,9 @@ trade-offs.
 | `server/migrations/` | goose SQL, embedded and applied on boot |
 | `server/internal/store/queries/` | SQL for sqlc. `internal/store` is generated. |
 | `server/internal/tracker/` | Ticket domain service; every change writes its activity event in the same transaction |
-| `web/` | The UI: a static React SPA (Vite) and the design worker, a pure client of the API |
+| `macos/` | Native Swift/AppKit/SwiftUI macOS app (`Vesper.app`), shared `VesperCore`, and offline Swift helpers (`vesper-pdf`, `vesper-embed`, `vesper-matte`) |
+| `ios/` | Native SwiftUI iPhone Companion app (`VesperCompanion`), Share Extension, and Widgets |
+| `design-worker/` | Headless Node rendering worker for the Design surface (`@resvg/resvg-js` + bundled fonts) |
 | `deploy/` | Guest image builds (`agent-base`, `microvm`) |
 
 Agents can continue automatically when a provider's usage or rate limit is
