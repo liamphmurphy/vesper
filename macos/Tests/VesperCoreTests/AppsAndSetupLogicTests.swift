@@ -16,12 +16,15 @@ final class AppsAndSetupLogicTests: XCTestCase {
     }
 
     func testAppsRedirects() {
-        XCTAssertEqual(AppsHomeLogic.knowledgeRedirectPath(for: "/apps/docs"), "/knowledge?kind=document")
-        XCTAssertEqual(AppsHomeLogic.knowledgeRedirectPath(for: "/apps/slides"), "/knowledge?kind=deck")
-        XCTAssertEqual(AppsHomeLogic.knowledgeRedirectPath(for: "/apps/designs"), "/knowledge?kind=design")
-        XCTAssertEqual(AppsHomeLogic.knowledgeRedirectPath(for: "/sheets"), "/knowledge?kind=sheet")
-        XCTAssertEqual(AppsHomeLogic.knowledgeRedirectPath(for: "/apps/sheets"), "/knowledge?kind=sheet")
-        XCTAssertNil(AppsHomeLogic.knowledgeRedirectPath(for: "/apps/finance"))
+        XCTAssertEqual(AppsHomeLogic.legacyRedirectPath(for: "/apps/docs"), "/knowledge?kind=document")
+        XCTAssertEqual(AppsHomeLogic.legacyRedirectPath(for: "/apps/slides"), "/knowledge?kind=deck")
+        XCTAssertEqual(AppsHomeLogic.legacyRedirectPath(for: "/apps/designs"), "/knowledge?kind=design")
+        XCTAssertEqual(AppsHomeLogic.legacyRedirectPath(for: "/sheets"), "/knowledge?kind=sheet")
+        XCTAssertEqual(AppsHomeLogic.legacyRedirectPath(for: "/apps/sheets"), "/knowledge?kind=sheet")
+        XCTAssertNil(AppsHomeLogic.legacyRedirectPath(for: "/apps/finance"))
+        // The Custom Apps hub moved into Home's sidebar; old /apps links land on Home.
+        XCTAssertEqual(AppsHomeLogic.legacyRedirectPath(for: "/apps"), "/home")
+        XCTAssertEqual(NativeRouteRegistry.standard(debug: false).resolve("/apps")?.screen, .appsRedirect)
     }
 
     func testLandingAndProfileSetupHelpers() {
@@ -64,34 +67,7 @@ final class AppsAndSetupLogicTests: XCTestCase {
         )
     }
 
-    func testAppsHomeNavModelAndCommands() {
-        let app = API.CustomAppSummary(
-            capabilities: [:],
-            createdAt: "2026-11-20T00:00:00Z",
-            currentSeq: 1,
-            dbSizeBytes: 4096,
-            description: "Track expenses",
-            hasMcpServer: false,
-            icon: "dollar",
-            id: "a1",
-            manifest: API.CustomAppManifest(entry: "index.tsx", toolScope: .appOnly),
-            mcpTools: nil,
-            mounts: nil,
-            name: "Budget",
-            slug: "budget",
-            spaceId: nil,
-            updatedAt: "2026-11-20T00:00:00Z"
-        )
-        let nav = AppsHomeLogic.navModel(apps: [app], devWorkspaceEnabled: true)
-        XCTAssertEqual(nav.id, AppsHomeLogic.navId)
-        XCTAssertEqual(nav.sections.map(\.id), ["your-apps", "tools", "starters"])
-        XCTAssertEqual(nav.sections[0].items.map(\.id), ["app:budget"])
-        XCTAssertEqual(nav.sections[0].items[0].contextMenu?.first?.id, AppsHomeLogic.openStandaloneMenu)
-        XCTAssertEqual(nav.sections[1].items.last?.href, "/dev")
-
-        let filtered = AppsHomeLogic.navModel(apps: [app], search: "http", devWorkspaceEnabled: false)
-        XCTAssertEqual(filtered.sections.first(where: { $0.id == "tools" })?.items.map(\.href), ["/http"])
-
+    func testToolEntriesAndToolRoutes() {
         let allToolHrefs = Set(AppsHomeLogic.toolEntries(devWorkspaceEnabled: false).map(\.href))
         XCTAssertFalse(allToolHrefs.contains("/sheets"), "Sheets lives in Knowledge, not Apps")
         for expected in ["/calendar", "/recorder", "/mail", "/evals"] {
@@ -106,35 +82,6 @@ final class AppsAndSetupLogicTests: XCTestCase {
         XCTAssertEqual(registry.resolve("/recorder")?.screen, .recorder)
         XCTAssertEqual(registry.resolve("/mail")?.screen, .mail)
         XCTAssertEqual(registry.resolve("/evals")?.screen, .evals)
-
-        XCTAssertEqual(
-            AppsHomeLogic.navAction(for: .navAction(navigatorId: AppsHomeLogic.navId, actionId: AppsHomeLogic.newAppAction)),
-            .newApp(.blank)
-        )
-        XCTAssertEqual(
-            AppsHomeLogic.navAction(for: .navActivate(navigatorId: AppsHomeLogic.navId, itemId: "app:budget", newTab: true)),
-            .openPath("/apps/budget", newTab: true)
-        )
-        XCTAssertEqual(
-            AppsHomeLogic.navAction(for: .navActivate(navigatorId: AppsHomeLogic.navId, itemId: "tool:/http", newTab: false)),
-            .openPath("/http", newTab: false)
-        )
-        XCTAssertEqual(
-            AppsHomeLogic.navAction(for: .navActivate(navigatorId: AppsHomeLogic.navId, itemId: "starter:ledger")),
-            .newApp(.ledger)
-        )
-        XCTAssertEqual(
-            AppsHomeLogic.navAction(for: .navAction(navigatorId: AppsHomeLogic.navId, actionId: AppsHomeLogic.openStandaloneMenu, itemId: "app:budget")),
-            .openStandalone(slug: "budget")
-        )
-        XCTAssertEqual(
-            AppsHomeLogic.navAction(for: .navAction(navigatorId: AppsHomeLogic.navId, actionId: AppsHomeLogic.deleteAppMenu, itemId: "app:budget")),
-            .deleteApp(slug: "budget")
-        )
-        XCTAssertEqual(
-            AppsHomeLogic.navAction(for: .navSearch(navigatorId: AppsHomeLogic.navId, searchId: AppsHomeLogic.searchId, value: "bud")),
-            .search("bud")
-        )
     }
 
     func testToolTiersAndProgressiveDisclosure() {
@@ -175,23 +122,5 @@ final class AppsAndSetupLogicTests: XCTestCase {
         XCTAssertEqual(encoded, "/prs,/war-room")
         XCTAssertEqual(AppsHomeLogic.decodePinnedToolHrefs(encoded), ["/prs", "/war-room"])
         XCTAssertTrue(AppsHomeLogic.decodePinnedToolHrefs(" , ").isEmpty)
-
-        // Apps sidebar progressive disclosure: collapsed secondary section when showSecondaryTools == false.
-        let hiddenNav = AppsHomeLogic.navModel(apps: [], devWorkspaceEnabled: true, showSecondaryTools: false)
-        XCTAssertEqual(hiddenNav.sections.map(\.id), ["your-apps", "tools", "secondary-tools", "starters"])
-        XCTAssertEqual(hiddenNav.sections[1].items.map(\.href), ["/mission", "/calendar", "/mail", "/workflows"])
-        XCTAssertEqual(hiddenNav.sections[2].collapsible, true)
-        XCTAssertEqual(hiddenNav.sections[2].collapsed, true)
-        XCTAssertTrue(hiddenNav.sections[2].items.contains(where: { $0.href == "/dev" }))
-
-        // Search bypasses progressive disclosure and finds secondary tools directly in "tools".
-        let searchBypassNav = AppsHomeLogic.navModel(
-            apps: [],
-            search: "http",
-            devWorkspaceEnabled: false,
-            showSecondaryTools: false
-        )
-        XCTAssertEqual(searchBypassNav.sections.first(where: { $0.id == "tools" })?.items.map(\.href), ["/http"])
-        XCTAssertNil(searchBypassNav.sections.first(where: { $0.id == "secondary-tools" }))
     }
 }

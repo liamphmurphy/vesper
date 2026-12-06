@@ -157,10 +157,28 @@ public enum HomeLogic {
     }
 
     /// Compact left sidebar model when viewing `/home`.
+    public static let searchId = "home-search"
+    public static let quickCaptureAction = "quick-capture"
+    public static let newAppAction = "new-app"
+    public static let openNewTabMenu = "open-new-tab"
+    public static let openStandaloneMenu = "open-standalone"
+    public static let deleteAppMenu = "delete-app"
+    /// Trailing marker on apps whose `manifest.home_feed` posts cards to "For you".
+    public static let homeFeedMarker = "\u{25CF}"
+
+    private static let itemPrefix = "nav:"
+    private static let appHrefPrefix = "/apps/"
+
+    /// Home's sidebar: the daily surfaces, every Custom App, the opted-in tools (with the rest
+    /// collapsed under "More tools"), and Spaces. It replaces the old `/apps` hub, so the search
+    /// field filters apps and every tool regardless of opt-in.
     public static func navModel(
         summary: HomeSummary?,
         spaces: [API.ChatSpace],
         lens: HomeLens,
+        apps: [API.CustomAppSummary] = [],
+        appsLoading: Bool = false,
+        search: String = "",
         devWorkspaceEnabled: Bool = false,
         showSecondaryTools: Bool = false,
         optedInToolHrefs: Set<String> = []
@@ -172,13 +190,14 @@ public enum HomeLogic {
         let remBadge = remTotal > 0 ? "\(remTotal)" : nil
         let mailBadge = counts.mailFollowups > 0 ? "\(counts.mailFollowups)" : nil
 
-        let extraTools = AppsHomeLogic.visibleSecondaryTools(
-            devWorkspaceEnabled: devWorkspaceEnabled,
-            showAllSecondary: showSecondaryTools,
-            optedInHrefs: optedInToolHrefs
-        )
+        let trimmedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needle = trimmedSearch.lowercased()
+        let searching = !needle.isEmpty
+        func matches(_ fields: String...) -> Bool {
+            !searching || fields.contains { $0.lowercased().contains(needle) }
+        }
 
-        var primaryItems: [NavItem] = [
+        let primaryItems = [
             NavItem(id: "nav:/home", title: "Home", icon: "home", href: "/home"),
             NavItem(id: "nav:/mission", title: "Mission Control", icon: "inbox", trailing: waitingBadge, href: "/mission"),
             NavItem(id: "nav:/calendar", title: "Calendar", icon: "calendar", trailing: eventsBadge, href: "/calendar"),
@@ -186,53 +205,66 @@ public enum HomeLogic {
             NavItem(id: "nav:/reminders", title: "Reminders", icon: "checklist", trailing: remBadge, href: "/calendar"),
             NavItem(id: "nav:/mail", title: "Mail Butler", icon: "mail", trailing: mailBadge, href: "/mail"),
             NavItem(id: "nav:/workflows", title: "Workflows", icon: "bolt", href: "/workflows"),
-            NavItem(id: "nav:/apps", title: "Custom Apps", icon: "dashboard", href: "/apps"),
-        ]
-        if extraTools.isEmpty {
-            primaryItems.append(
-                NavItem(id: "nav:more-tools", title: "More tools\u{2026}", icon: "more", href: "/apps")
+        ].filter { matches($0.title) }
+
+        var sections: [NavSection] = []
+        if !primaryItems.isEmpty {
+            sections.append(NavSection(id: "primary", items: primaryItems))
+        }
+
+        let feedHrefs = Set((summary?.homeApps ?? []).map(\.href))
+        let appItems = apps
+            .filter { matches($0.name, $0.slug, $0.description) }
+            .map { appNavItem($0, onHomeFeed: feedHrefs.contains(appHrefPrefix + $0.slug)) }
+        let appsEmptyText: String = {
+            if appsLoading && apps.isEmpty { return "Loading\u{2026}" }
+            if searching { return "No apps match." }
+            return "No custom apps yet. Use New app or ask a persona to build one."
+        }()
+        sections.append(NavSection(
+            id: "apps",
+            title: "Apps",
+            items: appItems,
+            badge: appItems.isEmpty ? nil : NavBadge(text: "\(appItems.count)"),
+            emptyText: appsEmptyText
+        ))
+
+        let secondaryTools = AppsHomeLogic.secondaryToolEntries(devWorkspaceEnabled: devWorkspaceEnabled)
+        let shownTools: [AppsHomeLogic.ToolEntry]
+        let tuckedTools: [AppsHomeLogic.ToolEntry]
+        if searching {
+            shownTools = secondaryTools.filter { matches($0.label, $0.href) }
+            tuckedTools = []
+        } else {
+            shownTools = AppsHomeLogic.visibleSecondaryTools(
+                devWorkspaceEnabled: devWorkspaceEnabled,
+                showAllSecondary: showSecondaryTools,
+                optedInHrefs: optedInToolHrefs
             )
+            let shownHrefs = Set(shownTools.map(\.href))
+            tuckedTools = secondaryTools.filter { !shownHrefs.contains($0.href) }
         }
-
-        var sections: [NavSection] = [
-            NavSection(id: "primary", items: primaryItems),
-        ]
-
-        let homeApps = summary?.homeApps ?? []
-        if !homeApps.isEmpty {
-            sections.append(NavSection(
-                id: "apps",
-                title: "Custom Apps on Home",
-                items: homeApps.map { app in
-                    NavItem(
-                        id: "nav:\(app.href)",
-                        title: app.name,
-                        icon: "dashboard",
-                        trailing: app.category.capitalized,
-                        href: app.href
-                    )
-                }
-            ))
-        }
-
-        if !extraTools.isEmpty {
+        if !shownTools.isEmpty {
             sections.append(NavSection(
                 id: "tools",
                 title: "Tools",
-                items: extraTools.map { tool in
-                    NavItem(
-                        id: "nav:\(tool.href)",
-                        title: tool.label,
-                        icon: tool.icon,
-                        href: tool.href
-                    )
-                },
+                items: shownTools.map(toolNavItem),
                 collapsible: true,
                 collapsed: false
             ))
         }
+        if !tuckedTools.isEmpty {
+            sections.append(NavSection(
+                id: "more-tools",
+                title: "More tools",
+                items: tuckedTools.map(toolNavItem),
+                collapsible: true,
+                collapsed: true,
+                badge: NavBadge(text: "\(tuckedTools.count)")
+            ))
+        }
 
-        if !spaces.isEmpty {
+        if !spaces.isEmpty && !searching {
             sections.append(NavSection(
                 id: "spaces",
                 title: "Spaces",
@@ -249,26 +281,83 @@ public enum HomeLogic {
 
         return NavModel(
             id: navId,
-            title: "Home · \(lens.label)",
-            actions: [NavAction(id: "quick-capture", label: "Quick capture", icon: "plus")],
+            title: "Home \u{00B7} \(lens.label)",
+            actions: [
+                NavAction(id: quickCaptureAction, label: "Quick capture", icon: "plus"),
+                NavAction(id: newAppAction, label: "New app", icon: "dashboard", accent: true, showsLabel: true),
+            ],
+            search: NavSearch(id: searchId, placeholder: "Filter apps & tools\u{2026}", value: search),
             sections: sections,
             selectedId: "nav:/home"
         )
     }
 
-    public static func destination(for command: NativeCommand) -> String? {
+    private static func appNavItem(_ app: API.CustomAppSummary, onHomeFeed: Bool) -> NavItem {
+        let href = appHrefPrefix + app.slug
+        return NavItem(
+            id: itemPrefix + href,
+            title: app.name,
+            icon: AppsHomeLogic.resolveIcon(app.icon),
+            trailing: onHomeFeed ? homeFeedMarker : nil,
+            href: href,
+            contextMenu: [
+                MenuItem(id: openStandaloneMenu, label: "Open in Standalone Window", icon: "window"),
+                MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external"),
+                MenuItem(id: "separator", separator: true),
+                MenuItem(id: deleteAppMenu, label: "Delete App\u{2026}", icon: "trash", destructive: true),
+            ]
+        )
+    }
+
+    private static func toolNavItem(_ tool: AppsHomeLogic.ToolEntry) -> NavItem {
+        NavItem(
+            id: itemPrefix + tool.href,
+            title: tool.label,
+            icon: tool.icon,
+            href: tool.href,
+            contextMenu: [MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external")]
+        )
+    }
+
+    /// What a sidebar command on Home asks for.
+    public enum SidebarIntent: Sendable, Equatable {
+        case navigate(String, newTab: Bool)
+        case newApp
+        case openStandalone(slug: String)
+        case deleteApp(slug: String)
+        case search(String)
+    }
+
+    public static func sidebarIntent(for command: NativeCommand) -> SidebarIntent? {
         switch command {
-        case .navAction(navId, "quick-capture", _, _):
-            return "/chat?new"
-        case .navActivate(navId, let itemId, _):
-            if itemId == "nav:/reminders" { return "/calendar" }
-            if itemId == "nav:more-tools" { return "/apps" }
-            if itemId.hasPrefix("nav:") {
-                return String(itemId.dropFirst(4))
-            }
-            return nil
+        case .navAction(navId, quickCaptureAction, _, _):
+            return .navigate("/chat?new", newTab: false)
+        case .navAction(navId, newAppAction, _, _):
+            return .newApp
+        case .navAction(navId, openStandaloneMenu, let itemId?, _):
+            return appSlug(itemId: itemId).map { .openStandalone(slug: $0) }
+        case .navAction(navId, deleteAppMenu, let itemId?, _):
+            return appSlug(itemId: itemId).map { .deleteApp(slug: $0) }
+        case .navAction(navId, openNewTabMenu, let itemId?, _):
+            return path(itemId: itemId).map { .navigate($0, newTab: true) }
+        case .navSearch(navId, searchId, let value):
+            return .search(value)
+        case .navActivate(navId, let itemId, let newTab):
+            return path(itemId: itemId).map { .navigate($0, newTab: newTab) }
         default:
             return nil
         }
+    }
+
+    private static func path(itemId: String) -> String? {
+        if itemId == "nav:/reminders" { return "/calendar" }
+        guard itemId.hasPrefix(itemPrefix) else { return nil }
+        return String(itemId.dropFirst(itemPrefix.count))
+    }
+
+    private static func appSlug(itemId: String) -> String? {
+        guard let path = path(itemId: itemId), path.hasPrefix(appHrefPrefix) else { return nil }
+        let slug = String(path.dropFirst(appHrefPrefix.count))
+        return slug.isEmpty ? nil : slug
     }
 }
