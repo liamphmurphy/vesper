@@ -177,6 +177,7 @@ struct KnowledgeHomeView: View {
                         .padding(.leading, 12)
                         .padding(.trailing, 10)
                         .frame(maxHeight: .infinity)
+                        .knowledgeHoverFill(cornerRadius: 10)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -197,6 +198,7 @@ struct KnowledgeHomeView: View {
                             .foregroundStyle(p.accent)
                             .frame(width: 34)
                             .frame(maxHeight: .infinity)
+                            .knowledgeHoverFill(cornerRadius: 10)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -434,6 +436,7 @@ struct KnowledgeHomeView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 8)
             .background(hit ? p.hover : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .knowledgeHoverFill(cornerRadius: 6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
