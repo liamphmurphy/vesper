@@ -54,13 +54,13 @@ struct TriageAndSpaceRenderTests {
         store.setData(API.ListInboxResponse(items: [
             API.InboxItem(
                 chatId: "c-merge", createdAt: "2026-12-06T11:56:00Z", href: "/chat/c-merge", id: "q1",
-                kind: .question, needsYou: true, project: "Vesper", read: false, resolved: false,
-                spaceId: "sp-1", summary: "Merge conflict in PRDiffView.swift", ticketKey: "",
+                kind: .question, needsYou: true, read: false, resolved: false,
+                spaceId: "sp-1", summary: "Merge conflict in PRDiffView.swift",
                 title: "Judy asks: keep your PRDiffView or main's?"
             ),
             API.InboxItem(
                 createdAt: "2026-12-04T10:00:00Z", href: "/inbox", id: "cap1", kind: .mention, needsYou: false,
-                project: "", read: false, resolved: false, summary: "Mentioned you in the Vesper space", ticketKey: "",
+                read: false, resolved: false, summary: "Mentioned you in the Vesper space",
                 title: "Idea: a weekly review workflow"
             ),
         ]), for: API.listInbox())

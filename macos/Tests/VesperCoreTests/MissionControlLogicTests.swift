@@ -303,11 +303,9 @@ final class MissionControlLogicTests: XCTestCase {
             id: id,
             kind: kind,
             needsYou: needsYou,
-            project: "Vesper",
             read: false,
             resolved: false,
             summary: summary,
-            ticketKey: "",
             title: "Inbox \(id)"
         )
     }

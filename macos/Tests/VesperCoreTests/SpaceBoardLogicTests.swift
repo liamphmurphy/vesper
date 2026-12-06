@@ -98,8 +98,8 @@ final class SpaceBoardLogicTests: XCTestCase {
     ) -> API.InboxItem {
         API.InboxItem(
             chatId: chatId, createdAt: at, href: chatId.map { "/chat/\($0)" } ?? "/inbox", id: id,
-            kind: kind, needsYou: needsYou, project: "", read: read, resolved: resolved,
-            spaceId: "sp-1", summary: summary, ticketKey: "", title: title
+            kind: kind, needsYou: needsYou, read: read, resolved: resolved,
+            spaceId: "sp-1", summary: summary, title: title
         )
     }
 
