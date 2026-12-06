@@ -30,4 +30,8 @@ func TestCapsOfInvariants(t *testing.T) {
 	if unknown := CapsOf("nonexistent"); unknown != (Caps{}) {
 		t.Errorf("CapsOf(nonexistent) = %+v, want zero Caps", unknown)
 	}
+	local := CapsOf(HarnessLocal)
+	if local.Subagents || local.Steer || local.Vision || local.FullTier || local.SkillsDir != "" {
+		t.Errorf("HarnessLocal must honestly report offline-tier caps, got %+v", local)
+	}
 }

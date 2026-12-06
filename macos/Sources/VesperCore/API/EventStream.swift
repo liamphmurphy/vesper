@@ -79,14 +79,17 @@ public enum SSE {
         }
     }
 
-    static let urlSessionConnector: SSEConnector = { request in
+    static func makeDefaultSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.timeoutIntervalForResource = 24 * 3600
-        let session = URLSession(configuration: config)
-        return try await urlSessionConnector(session: session)(request)
+        return URLSession(configuration: config)
     }
+
+    static let sharedDefaultSession: URLSession = makeDefaultSession()
+
+    static let urlSessionConnector: SSEConnector = urlSessionConnector(session: sharedDefaultSession)
 }
 
 /// Server-sent events from GET /events. One stream for the app: `onEvent` gets every event type
@@ -96,41 +99,65 @@ public enum SSE {
 public final class EventStream {
     public var onEvent: ((String) -> Void)?
     public var onServerEvent: ((ServerEvent) -> Void)?
+    public var onReconnect: (() -> Void)?
+    public var onDisconnect: ((Error?) -> Void)?
 
-    private let connector: SSEConnector
+    private let customConnector: SSEConnector?
     private let reconnectDelay: Duration
-    private var task: Task<Void, Never>?
+    nonisolated(unsafe) private var ownedSession: URLSession?
+    nonisolated(unsafe) private var task: Task<Void, Never>?
 
     public init(reconnectDelay: Duration = .seconds(5), connector: SSEConnector? = nil) {
-        self.connector = connector ?? SSE.urlSessionConnector
+        self.customConnector = connector
         self.reconnectDelay = reconnectDelay
     }
 
+    deinit {
+        task?.cancel()
+        ownedSession?.invalidateAndCancel()
+    }
+
     public var isRunning: Bool { task != nil }
+    var activeOwnedSession: URLSession? { ownedSession }
 
     public func start(client: APIClient) {
         stop()
-        let connector = connector
+        let activeConnector: SSEConnector
+        if let customConnector {
+            activeConnector = customConnector
+        } else {
+            let session = SSE.makeDefaultSession()
+            ownedSession = session
+            activeConnector = SSE.urlSessionConnector(session: session)
+        }
         let delay = reconnectDelay
         task = Task { [weak self] in
+            var hadConnected = false
             while !Task.isCancelled {
+                guard self != nil else { return }
                 do {
                     guard let url = URL(string: "/events", relativeTo: client.baseURL)?.absoluteURL else { return }
                     var request = URLRequest(url: url, timeoutInterval: 3600)
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     client.authorize(&request)
-                    let lines = try await connector(request)
+                    let lines = try await activeConnector(request)
+                    if Task.isCancelled { return }
+                    if hadConnected {
+                        self?.onReconnect?()
+                    }
+                    hadConnected = true
                     for try await line in lines {
                         if Task.isCancelled { return }
                         if let event = SSE.event(fromLine: line) {
-                            await MainActor.run {
-                                self?.onEvent?(event.type)
-                                self?.onServerEvent?(event)
-                            }
+                            self?.onEvent?(event.type)
+                            self?.onServerEvent?(event)
                         }
                     }
+                    if Task.isCancelled { return }
+                    self?.onDisconnect?(nil)
                 } catch {
-                    // Aborts and transient network drops: reconnect below.
+                    if Task.isCancelled { return }
+                    self?.onDisconnect?(error)
                 }
                 if Task.isCancelled { return }
                 try? await Task.sleep(for: delay)
@@ -141,5 +168,7 @@ public final class EventStream {
     public func stop() {
         task?.cancel()
         task = nil
+        ownedSession?.invalidateAndCancel()
+        ownedSession = nil
     }
 }

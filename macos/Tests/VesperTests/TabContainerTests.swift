@@ -202,4 +202,49 @@ struct TabContainerTests {
         #expect(container.isVisible(vcA))
         #expect(!container.isVisible(vcB))
     }
+
+    @Test("switching focused split panes rebinds the find bar target to the newly focused pane")
+    func splitPaneFocusSwitchUpdatesFindBarTarget() {
+        final class FindableVC: NSViewController, FindTargetProviding {
+            let findModel = NativeFindModel()
+            var findTarget: (any FindTarget)? { findModel }
+            override func loadView() { view = NSView() }
+        }
+
+        let (window, container) = makeHostedContainer()
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 900, height: 600))
+
+        let idA = UUID(), idB = UUID()
+        let vcA = FindableVC(), vcB = FindableVC()
+        let map: [UUID: NSViewController] = [idA: vcA, idB: vcB]
+
+        var layout = SplitPaneLayout(content: idA)
+        let paneAId = layout.focusedPaneId
+        layout.splitFocused(axis: .horizontal, newContent: idB)
+        let paneBId = layout.focusedPaneId
+
+        // Full split build binds findBar.target to the focused pane (pane B).
+        container.showSplitLayout(layout) { map[$0] }
+        #expect(container.current === vcB)
+        #expect(container.findBar.target === vcB.findModel)
+
+        // Open find bar on pane B, then switch focus to pane A (same-topology fast path).
+        container.findBar.present(initialQuery: "needle")
+        #expect(container.findBar.isVisible)
+
+        let focusedA = layout.focusPane(paneAId)
+        #expect(focusedA)
+        container.showSplitLayout(layout) { map[$0] }
+        #expect(container.current === vcA)
+        #expect(container.findBar.target === vcA.findModel)
+        #expect(!container.findBar.isVisible)
+
+        // Switching focus back to pane B rebinds findBar.target again.
+        let focusedB = layout.focusPane(paneBId)
+        #expect(focusedB)
+        container.showSplitLayout(layout) { map[$0] }
+        #expect(container.current === vcB)
+        #expect(container.findBar.target === vcB.findModel)
+    }
 }

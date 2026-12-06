@@ -102,6 +102,14 @@ final class SystemServices {
             self?.chatStreams.handle(event)
             self?.store.handle(event)
         }
+        eventStream.onReconnect = { [weak self] in
+            guard let self else { return }
+            self.store.invalidate(QueryInvalidation(prefixes: [[]]))
+            Task { @MainActor [weak self] in
+                await self?.inboxMonitor.refreshNow()
+                await self?.runMonitor.refreshNow()
+            }
+        }
         // The monitors call back after every refetch; skip unchanged answers so they don't redraw
         // the Dock tile, the menu-bar item and every window's rail.
         inboxMonitor.onBadgeChange = { [weak self] text, count in

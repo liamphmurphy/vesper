@@ -53,6 +53,56 @@ func TestPRGateTier2CacheOnlyStoresPassed(t *testing.T) {
 	}
 }
 
+func TestStagingReuseMissReason(t *testing.T) {
+	t.Parallel()
+	const headA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+	const headB = "e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3"
+	passed := selfCheckRecord{summary: prgates.SelfCheck{HeadSHA: headA, Checks: []prgates.SelfCheckGate{
+		{ID: prgates.GatePRContract, Tier: 1, Status: prgates.StatusPassed},
+		{ID: prgates.GateTests, Tier: 2, Status: prgates.StatusPassed},
+	}}}
+	tier1Only := selfCheckRecord{summary: prgates.SelfCheck{HeadSHA: headA, Checks: []prgates.SelfCheckGate{
+		{ID: prgates.GateTests, Tier: 2, Status: prgates.StatusSkipped},
+	}}}
+	dirtySelf := passed
+	dirtySelf.unreusable = "worktree had uncommitted changes during run_pr_gates"
+
+	for _, tc := range []struct {
+		name     string
+		rec      selfCheckRecord
+		head     string
+		canUse   bool
+		dirty    bool
+		contains string
+	}{
+		{"same commit reuses", passed, headA, true, false, ""},
+		{"nothing passed to reuse", tier1Only, headB, false, false, ""},
+		{"HEAD moved", passed, headB, false, false, "HEAD moved a1b2c3d4 → e4f5a6b7 after run_pr_gates"},
+		{"self-check not cacheable", dirtySelf, headA, true, false, "uncommitted changes during run_pr_gates"},
+		{"dirty at staging", passed, headA, false, true, "uncommitted changes at staging"},
+		{"separate checkout", passed, headA, false, false, "separate checkout"},
+	} {
+		got := stagingReuseMissReason(tc.rec, tc.head, tc.canUse, tc.dirty)
+		if tc.contains == "" && got != "" {
+			t.Errorf("%s: got %q, want no reason", tc.name, got)
+		}
+		if tc.contains != "" && !strings.Contains(got, tc.contains) {
+			t.Errorf("%s: got %q, want it to mention %q", tc.name, got, tc.contains)
+		}
+	}
+
+	rep := prgates.Report{Checks: []prgates.GateResult{
+		{ID: prgates.GateLint, Tier: 2, Status: prgates.StatusPassed, Reused: true},
+		{ID: prgates.GateTests, Tier: 2, Status: prgates.StatusPassed},
+	}}
+	if got := unexplainedTier2Rerun(rep, passed.summary); got == "" {
+		t.Error("a self-check pass re-run at staging without reuse must be explained")
+	}
+	if got := unexplainedTier2Rerun(rep, tier1Only.summary); got != "" {
+		t.Errorf("tests skipped in the self-check ran fresh at staging; got reason %q, want none", got)
+	}
+}
+
 func TestPRGateTier2CommandKeySensitivity(t *testing.T) {
 	t.Parallel()
 	base := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

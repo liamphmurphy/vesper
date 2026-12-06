@@ -73,6 +73,7 @@ func RunCLI(ctx context.Context, args []string, stdout io.Writer) error {
 	apiKey := strings.TrimSpace(os.Getenv("VESPER_LOCAL_API_KEY"))
 	systemPrompt := strings.TrimSpace(os.Getenv("VESPER_LOCAL_SYSTEM_APPEND"))
 	noTools := os.Getenv("VESPER_LOCAL_NO_TOOLS") == "1"
+	readonly := os.Getenv("VESPER_LOCAL_READONLY") == "1"
 	mcpURL := strings.TrimSpace(os.Getenv("VESPER_LOCAL_MCP_URL"))
 	mcpToken := strings.TrimSpace(os.Getenv("VESPER_LOCAL_MCP_TOKEN"))
 	_ = sessionFlag
@@ -104,7 +105,12 @@ func RunCLI(ctx context.Context, args []string, stdout io.Writer) error {
 		if err == nil {
 			defer sess.Close()
 			if list, err := sess.ListTools(ctx, &mcp.ListToolsParams{}); err == nil {
+				allowedTools := make(map[string]bool, len(list.Tools))
 				for _, t := range list.Tools {
+					if readonly && !isReadOnlyTool(t) {
+						continue
+					}
+					allowedTools[t.Name] = true
 					var params json.RawMessage
 					if b, err := json.Marshal(t.InputSchema); err == nil && len(b) > 0 && string(b) != "null" {
 						params = b
@@ -121,6 +127,9 @@ func RunCLI(ctx context.Context, args []string, stdout io.Writer) error {
 					})
 				}
 				execFn = func(callCtx context.Context, name string, argsJSON string) (string, error) {
+					if readonly && !allowedTools[name] {
+						return "", fmt.Errorf("local-harness: tool %q is blocked in read-only mode", name)
+					}
 					var rawArgs map[string]any
 					if strings.TrimSpace(argsJSON) != "" {
 						_ = json.Unmarshal([]byte(argsJSON), &rawArgs)
@@ -165,4 +174,56 @@ func RunCLI(ctx context.Context, args []string, stdout io.Writer) error {
 		},
 	})
 	return err
+}
+
+// isReadOnlyTool reports whether an MCP tool is safe to expose and execute
+// when VESPER_LOCAL_READONLY=1 is set. It honors MCP ToolAnnotations first
+// (explicit DestructiveHint blocks, explicit ReadOnlyHint allows) and falls
+// back to a fail-closed read-only name check when annotations are absent.
+func isReadOnlyTool(t *mcp.Tool) bool {
+	if t == nil {
+		return false
+	}
+	if t.Annotations != nil {
+		if t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint {
+			return false
+		}
+		if t.Annotations.ReadOnlyHint {
+			return true
+		}
+	}
+	return isReadOnlyToolName(t.Name)
+}
+
+func isReadOnlyToolName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "" {
+		return false
+	}
+	if idx := strings.LastIndex(n, "__"); idx >= 0 {
+		n = n[idx+2:]
+	}
+	switch n {
+	case "read", "glob", "grep", "toolsearch", "whoami", "next_ticket",
+		"playground_status", "web_search", "fetch_url", "websearch", "webfetch":
+		return true
+	}
+	for _, prefix := range []string{
+		"read_", "get_", "list_", "search_", "find_", "show_",
+		"view_", "describe_", "inspect_", "query_", "lookup_", "fetch_",
+	} {
+		if strings.HasPrefix(n, prefix) {
+			return true
+		}
+	}
+	for _, suffix := range []string{
+		"_read", "_list", "_get", "_search", "_find", "_status",
+		"_outline", "_render", "_info", "_diff", "_log", "_show",
+		"_view", "_describe", "_query", "_lookup",
+	} {
+		if strings.HasSuffix(n, suffix) {
+			return true
+		}
+	}
+	return false
 }

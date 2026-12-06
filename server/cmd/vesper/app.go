@@ -69,6 +69,28 @@ type appRuntimeMetadata struct {
 	PID         int    `json:"pid"`
 }
 
+const (
+	appRunnerGrace        = 30 * time.Second
+	appRunnerShutdownWait = appRunnerGrace + 5*time.Second
+)
+
+func waitForAppRunner(cancel context.CancelFunc, done <-chan error, timeout time.Duration) bool {
+	if cancel != nil {
+		cancel()
+	}
+	if done == nil {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	// Security invariant: desktop mode never disables session cookies.
 	if v := strings.TrimSpace(os.Getenv("VESPER_NO_SIGNIN")); v != "" && v != "0" && strings.ToLower(v) != "false" {
@@ -145,6 +167,9 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	}
 	defer pool.Close()
 
+	appCtx, appCancel := context.WithCancel(ctx)
+	defer appCancel()
+
 	migCtx, migCancel := context.WithTimeout(ctx, 60*time.Second)
 	err = db.Migrate(migCtx, pool)
 	migCancel()
@@ -201,7 +226,7 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	workerDir := resolveDesignWorkerDir(exeDir)
 	var designWorkerURL string
 	if workerDir != "" {
-		workerPort, stopFn, werr := startDesignWorker(ctx, log, workerDir, designToken, filepath.Join(dataDir, "logs", "design-worker.log"))
+		workerPort, stopFn, werr := startDesignWorker(appCtx, log, workerDir, designToken, filepath.Join(dataDir, "logs", "design-worker.log"))
 		if werr != nil {
 			_ = ln.Close()
 			return fmt.Errorf("start design worker: %w", werr)
@@ -215,7 +240,7 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 		_ = ln.Close()
 		return err
 	}
-	if err := jobs.Start(ctx); err != nil {
+	if err := jobs.Start(appCtx); err != nil {
 		_ = ln.Close()
 		return err
 	}
@@ -229,7 +254,7 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	secretsSvc := &secrets.Service{Q: q, Box: box}
 	trackerSvc := &tracker.Service{Pool: pool}
 	events := realtime.New()
-	go events.Run(ctx, pool)
+	go events.Run(appCtx, pool)
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -291,14 +316,14 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	srv.Runs.CustomApps = srv.CustomApps()
 	defer srv.CloseCustomApps()
 	defer srv.CloseMedia()
-	go srv.Wiki.RunVaultWorker(ctx, log)
+	go srv.Wiki.RunVaultWorker(appCtx, log)
 	folderSyncSvc := wiki.NewFolderSyncService(srv.Wiki, log)
 	srv.FolderSync = folderSyncSvc
 	msgBridgeSvc := msgbridge.NewService(pool)
 	srv.MsgBridge = msgBridgeSvc
-	go msgBridgeSvc.Start(ctx)
-	go folderSyncSvc.RunLoop(ctx)
-	go push.NewDispatcher(pool, q, srv.PushService(), log).Run(ctx)
+	go msgBridgeSvc.Start(appCtx)
+	go folderSyncSvc.RunLoop(appCtx)
+	go push.NewDispatcher(pool, q, srv.PushService(), log).Run(appCtx)
 	if appCfg.PRSyncInterval > 0 {
 		prSyncer := &prsync.Syncer{Pool: pool, Secrets: secretsSvc, Tracker: trackerSvc, Log: log, MinAge: time.Duration(appCfg.PRSyncInterval) * time.Second,
 			OnPREvent: func(pctx context.Context, ev prsync.PREvent) {
@@ -321,26 +346,26 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 			_, err := prSyncer.SyncSpace(ctx, ws, user, space)
 			return err
 		}
-		go prSyncer.Run(ctx, time.Duration(appCfg.PRSyncInterval)*time.Second)
+		go prSyncer.Run(appCtx, time.Duration(appCfg.PRSyncInterval)*time.Second)
 		approvals := &githubpr.ApprovalSyncer{Queries: q, Secrets: secretsSvc, GitHub: &githubpr.Service{BaseURL: srv.GitHubAPIURL}, Log: log}
-		go approvals.Run(ctx, time.Duration(appCfg.PRSyncInterval)*time.Second)
+		go approvals.Run(appCtx, time.Duration(appCfg.PRSyncInterval)*time.Second)
 	}
-	go srv.Runs.RunAutomationPoller(ctx, log)
+	go srv.Runs.RunAutomationPoller(appCtx, log)
 	if appCfg.MemoryConsolidateInterval > 0 {
-		go memory.RunConsolidation(ctx, q, log, time.Duration(appCfg.MemoryConsolidateInterval)*time.Second)
+		go memory.RunConsolidation(appCtx, q, log, time.Duration(appCfg.MemoryConsolidateInterval)*time.Second)
 	}
 	mailSvc := &mail.Service{Pool: pool, Q: q, Box: box, Log: log}
 	srv.Mail = mailSvc
-	go mailSvc.Run(ctx, 15*time.Second)
+	go mailSvc.Run(appCtx, 15*time.Second)
 
 	semanticSvc := semantic.New(q, semantic.DefaultEmbedderForDataDir(dataDir), log)
 	semanticSvc.Blobs = blobs
 	semanticSvc.BlobBucket = blobCfg.ArtifactBucket
 	srv.Semantic = semanticSvc
 	defer semanticSvc.Close()
-	go semanticSvc.StartNeuralModelUpgrade(ctx, dataDir, log)
-	go semanticSvc.RunIndexer(ctx, log)
-	go semanticSvc.RunSleepConsolidator(ctx, log)
+	go semanticSvc.StartNeuralModelUpgrade(appCtx, dataDir, log)
+	go semanticSvc.RunIndexer(appCtx, log)
+	go semanticSvc.RunSleepConsolidator(appCtx, log)
 
 	imgMgr := NewImageManager()
 	apiHandler := srv.Handler()
@@ -398,17 +423,32 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 		mediaSvc := srv.MediaService()
 		go func() {
 			defer runnerStarting.Store(false)
-			runnerDone <- runAppMicroVMRunner(ctx, log, dataDir, exeDir, baseURL, designWorkerURL, designToken, pool, blobs, box, blobCfg.ArtifactBucket, appCfg, apiHandler, imgMgr, speechBroker, mediaSvc, events, semanticSvc, srv.SetCustomAppVM, srv.SetNixpkgsRevHook, func() {
+			runnerDone <- runAppMicroVMRunner(appCtx, log, dataDir, exeDir, baseURL, designWorkerURL, designToken, pool, blobs, box, blobCfg.ArtifactBucket, appCfg, apiHandler, imgMgr, speechBroker, mediaSvc, events, semanticSvc, srv.SetCustomAppVM, srv.SetNixpkgsRevHook, func() {
 				runnerStarting.Store(false)
 			})
 		}()
 	}
 
+	shutdownApp := func() error {
+		appCancel()
+		sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if companionServer != nil {
+			_ = companionServer.Shutdown(sctx)
+		}
+		serr := hs.Shutdown(sctx)
+		scancel()
+		if !waitForAppRunner(appCancel, runnerDone, appRunnerShutdownWait) {
+			log.Warn("runner did not finish within shutdown wait", "timeout", appRunnerShutdownWait)
+		}
+		return serr
+	}
+
 	// The native shell asks for a one-time sign-in code on stdout (its own pipe), so it can
 	// sign its web view in without reading runtime.json or running sign-in-link.
 	if os.Getenv("VESPER_APP_SIGN_IN_CODE") == "stdout" {
-		code, cerr := auth.NewSignInCode(ctx, q)
+		code, cerr := auth.NewSignInCode(appCtx, q)
 		if cerr != nil {
+			_ = shutdownApp()
 			return fmt.Errorf("sign-in code: %w", cerr)
 		}
 		fmt.Printf("VESPER_SIGN_IN_CODE=%s\n", code)
@@ -422,22 +462,11 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 		if !errors.Is(err, http.ErrServerClosed) {
 			serveErr = err
 		}
-	case <-ctx.Done():
+	case <-appCtx.Done():
 	}
 
-	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
-	if companionServer != nil {
-		_ = companionServer.Shutdown(sctx)
-	}
-	if serr := hs.Shutdown(sctx); serr != nil && serveErr == nil {
+	if serr := shutdownApp(); serr != nil && serveErr == nil {
 		serveErr = serr
-	}
-	scancel()
-	if runnerDone != nil {
-		select {
-		case <-runnerDone:
-		case <-time.After(15 * time.Second):
-		}
 	}
 	return serveErr
 }
@@ -593,7 +622,7 @@ func runAppMicroVMRunner(
 			MaxConcurrent:         cfg.Runner.MaxConcurrent,
 			MCPURL:                "http://" + microvm.InternalAPIHost + "/mcp",
 			HostMCPURL:            baseURL + "/mcp",
-			Grace:                 30 * time.Second,
+			Grace:                 appRunnerGrace,
 			LogBucket:             "run-logs",
 			AttachmentBucket:      artifactBucket,
 			Version:               cfg.Version,

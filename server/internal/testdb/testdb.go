@@ -54,6 +54,19 @@ func create(t testing.TB, migrate bool) *pgxpool.Pool {
 		}
 		t.Skip("TEST_DATABASE_URL not set")
 	}
+	// Build/await the per-binary migrated template (which has its own 2m timeout)
+	// before starting the 30s clone timeout and opening the admin connection, so
+	// heavy parallel package migrations don't exhaust this test's clone deadline.
+	name := randomName("test_")
+	createSQL := "CREATE DATABASE " + name
+	if migrate {
+		tmpl, err := migratedTemplate(base)
+		if err != nil {
+			t.Fatalf("testdb: template: %v", err)
+		}
+		createSQL += " TEMPLATE " + tmpl
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -63,16 +76,7 @@ func create(t testing.TB, migrate bool) *pgxpool.Pool {
 	}
 	defer admin.Close(ctx)
 
-	name := randomName("test_")
-	create := "CREATE DATABASE " + name
-	if migrate {
-		tmpl, err := migratedTemplate(base)
-		if err != nil {
-			t.Fatalf("testdb: template: %v", err)
-		}
-		create += " TEMPLATE " + tmpl
-	}
-	if _, err := admin.Exec(ctx, create); err != nil {
+	if _, err := admin.Exec(ctx, createSQL); err != nil {
 		t.Fatalf("testdb: create: %v", err)
 	}
 	// The database is thrown away, so a commit needn't wait for its WAL to

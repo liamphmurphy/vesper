@@ -92,6 +92,7 @@ type FolderSyncReport struct {
 	SyncID    uuid.UUID `json:"sync_id"`
 	Pulled    int       `json:"pulled"`
 	Pushed    int       `json:"pushed"`
+	Deleted   int       `json:"deleted,omitempty"`
 	Conflicts int       `json:"conflicts"`
 	Unchanged int       `json:"unchanged"`
 	Skipped   int       `json:"skipped"`
@@ -391,14 +392,16 @@ func (s *FolderSyncService) ResolveConflict(ctx context.Context, ws, userID, con
 			mt := info.ModTime().UTC()
 			mtime = &mt
 		}
-		_, _ = q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
+		if _, uerr := q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
 			SyncID:         b.ID,
 			RelPath:        c.RelPath,
 			PageID:         &pageID,
 			LastDiskHash:   hashBytes(raw),
 			LastVesperHash: hash,
 			LastDiskMtime:  mtime,
-		})
+		}); uerr != nil {
+			return FolderSyncConflictView{}, uerr
+		}
 		nextStatus = "resolved_local"
 	case "use_vesper":
 		root, rerr := openSyncRoot()
@@ -426,14 +429,16 @@ func (s *FolderSyncService) ResolveConflict(ctx context.Context, ws, userID, con
 			mtime = &mt
 		}
 		h := hashString(rendered)
-		_, _ = q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
+		if _, uerr := q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
 			SyncID:         b.ID,
 			RelPath:        c.RelPath,
 			PageID:         &note.ID,
 			LastDiskHash:   h,
 			LastVesperHash: h,
 			LastDiskMtime:  mtime,
-		})
+		}); uerr != nil {
+			return FolderSyncConflictView{}, uerr
+		}
 		nextStatus = "resolved_vesper"
 	case "dismiss":
 		nextStatus = "dismissed"
@@ -609,6 +614,24 @@ func (s *FolderSyncService) syncBinding(ctx context.Context, b store.KnowledgeFo
 
 		switch {
 		case hasDisk && !hasVesper:
+			if hasWM && d.hash == wm.LastDiskHash {
+				// Page was deleted or moved in Vesper while the disk file remained unchanged.
+				if !canPush {
+					report.Unchanged++
+					continue
+				}
+				if rerr := removeRegularFileInRoot(root, rel); rerr != nil {
+					report.Errors = append(report.Errors, fmt.Sprintf("delete disk %s: %v", rel, rerr))
+					continue
+				}
+				if derr := q.DeleteKnowledgeFolderSyncFile(ctx, store.DeleteKnowledgeFolderSyncFileParams{
+					SyncID: b.ID, RelPath: rel,
+				}); derr != nil {
+					report.Errors = append(report.Errors, fmt.Sprintf("watermark delete %s: %v", rel, derr))
+				}
+				report.Deleted++
+				continue
+			}
 			if !canPull {
 				report.Unchanged++
 				continue
@@ -623,13 +646,33 @@ func (s *FolderSyncService) syncBinding(ctx context.Context, b store.KnowledgeFo
 				continue
 			}
 			mt := d.mtime
-			_, _ = q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
+			if _, werr := q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
 				SyncID: b.ID, RelPath: rel, PageID: &pageID,
 				LastDiskHash: d.hash, LastVesperHash: vHash, LastDiskMtime: &mt,
-			})
+			}); werr != nil {
+				report.Errors = append(report.Errors, fmt.Sprintf("watermark %s: %v", rel, werr))
+			}
 			report.Pulled++
 
 		case !hasDisk && hasVesper:
+			if hasWM && v.hash == wm.LastVesperHash {
+				// File was deleted or renamed on disk while the Vesper page remained unchanged.
+				if !canPull {
+					report.Unchanged++
+					continue
+				}
+				if derr := s.Wiki.DeletePageAsUser(ctx, b.WorkspaceID, b.UserID, v.pageID); derr != nil && !errors.Is(derr, apperr.ErrNotFound) {
+					report.Errors = append(report.Errors, fmt.Sprintf("delete vesper %s: %v", rel, derr))
+					continue
+				}
+				if derr := q.DeleteKnowledgeFolderSyncFile(ctx, store.DeleteKnowledgeFolderSyncFileParams{
+					SyncID: b.ID, RelPath: rel,
+				}); derr != nil {
+					report.Errors = append(report.Errors, fmt.Sprintf("watermark delete %s: %v", rel, derr))
+				}
+				report.Deleted++
+				continue
+			}
 			if !canPush {
 				report.Unchanged++
 				continue
@@ -639,10 +682,12 @@ func (s *FolderSyncService) syncBinding(ctx context.Context, b store.KnowledgeFo
 				continue
 			}
 			now := time.Now().UTC()
-			_, _ = q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
+			if _, werr := q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
 				SyncID: b.ID, RelPath: rel, PageID: &v.pageID,
 				LastDiskHash: v.hash, LastVesperHash: v.hash, LastDiskMtime: &now,
-			})
+			}); werr != nil {
+				report.Errors = append(report.Errors, fmt.Sprintf("watermark %s: %v", rel, werr))
+			}
 			report.Pushed++
 
 		case hasDisk && hasVesper:
@@ -653,10 +698,12 @@ func (s *FolderSyncService) syncBinding(ctx context.Context, b store.KnowledgeFo
 			if d.hash == v.hash || normalizeBodyEqual(string(d.raw), v.rendered) {
 				if !hasWM || wm.LastDiskHash != d.hash || wm.LastVesperHash != v.hash {
 					mt := d.mtime
-					_, _ = q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
+					if _, werr := q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
 						SyncID: b.ID, RelPath: rel, PageID: &v.pageID,
 						LastDiskHash: d.hash, LastVesperHash: v.hash, LastDiskMtime: &mt,
-					})
+					}); werr != nil {
+						report.Errors = append(report.Errors, fmt.Sprintf("watermark %s: %v", rel, werr))
+					}
 				}
 				report.Unchanged++
 				continue
@@ -674,10 +721,12 @@ func (s *FolderSyncService) syncBinding(ctx context.Context, b store.KnowledgeFo
 					continue
 				}
 				mt := d.mtime
-				_, _ = q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
+				if _, werr := q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
 					SyncID: b.ID, RelPath: rel, PageID: &pageID,
 					LastDiskHash: d.hash, LastVesperHash: vHash, LastDiskMtime: &mt,
-				})
+				}); werr != nil {
+					report.Errors = append(report.Errors, fmt.Sprintf("watermark %s: %v", rel, werr))
+				}
 				report.Pulled++
 
 			case !diskChanged && vesperChanged:
@@ -690,10 +739,12 @@ func (s *FolderSyncService) syncBinding(ctx context.Context, b store.KnowledgeFo
 					continue
 				}
 				now := time.Now().UTC()
-				_, _ = q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
+				if _, werr := q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
 					SyncID: b.ID, RelPath: rel, PageID: &v.pageID,
 					LastDiskHash: v.hash, LastVesperHash: v.hash, LastDiskMtime: &now,
-				})
+				}); werr != nil {
+					report.Errors = append(report.Errors, fmt.Sprintf("watermark %s: %v", rel, werr))
+				}
 				report.Pushed++
 
 			default:
@@ -707,10 +758,12 @@ func (s *FolderSyncService) syncBinding(ctx context.Context, b store.KnowledgeFo
 							continue
 						}
 						mt := d.mtime
-						_, _ = q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
+						if _, werr := q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
 							SyncID: b.ID, RelPath: rel, PageID: &pageID,
 							LastDiskHash: d.hash, LastVesperHash: vHash, LastDiskMtime: &mt,
-						})
+						}); werr != nil {
+							report.Errors = append(report.Errors, fmt.Sprintf("watermark %s: %v", rel, werr))
+						}
 						report.Pulled++
 					}
 				case ConflictPolicyVesperWins:
@@ -720,18 +773,22 @@ func (s *FolderSyncService) syncBinding(ctx context.Context, b store.KnowledgeFo
 							continue
 						}
 						now := time.Now().UTC()
-						_, _ = q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
+						if _, werr := q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
 							SyncID: b.ID, RelPath: rel, PageID: &v.pageID,
 							LastDiskHash: v.hash, LastVesperHash: v.hash, LastDiskMtime: &now,
-						})
+						}); werr != nil {
+							report.Errors = append(report.Errors, fmt.Sprintf("watermark %s: %v", rel, werr))
+						}
 						report.Pushed++
 					}
 				default:
 					// keep_both: preserve Vesper's version alongside local file & enqueue conflict.
 					conflictRel := makeConflictRelPath(rel, time.Now().UTC())
-					_ = writeFileAtomicInRoot(root, conflictRel, []byte(v.rendered))
+					if werr := writeFileAtomicInRoot(root, conflictRel, []byte(v.rendered)); werr != nil {
+						report.Errors = append(report.Errors, fmt.Sprintf("conflict backup %s: %v", rel, werr))
+					}
 					pid := v.pageID
-					_, _ = q.CreateKnowledgeFolderSyncConflict(ctx, store.CreateKnowledgeFolderSyncConflictParams{
+					if _, cerr := q.CreateKnowledgeFolderSyncConflict(ctx, store.CreateKnowledgeFolderSyncConflictParams{
 						SyncID:       b.ID,
 						WorkspaceID:  b.WorkspaceID,
 						UserID:       b.UserID,
@@ -740,14 +797,31 @@ func (s *FolderSyncService) syncBinding(ctx context.Context, b store.KnowledgeFo
 						PageID:       &pid,
 						DiskHash:     d.hash,
 						VesperHash:   v.hash,
-					})
+					}); cerr != nil {
+						report.Errors = append(report.Errors, fmt.Sprintf("conflict record %s: %v", rel, cerr))
+					}
 					// Advance watermarks so the same conflict isn't re-created every 15s while open.
 					mt := d.mtime
-					_, _ = q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
+					if _, werr := q.UpsertKnowledgeFolderSyncFile(ctx, store.UpsertKnowledgeFolderSyncFileParams{
 						SyncID: b.ID, RelPath: rel, PageID: &pid,
 						LastDiskHash: d.hash, LastVesperHash: v.hash, LastDiskMtime: &mt,
-					})
+					}); werr != nil {
+						report.Errors = append(report.Errors, fmt.Sprintf("watermark %s: %v", rel, werr))
+					}
 					report.Conflicts++
+				}
+			}
+		}
+	}
+
+	// Clean up stale watermarks whose file is now absent from both disk and Vesper.
+	for rel := range wmByRel {
+		if _, hasDisk := diskFiles[rel]; !hasDisk {
+			if _, hasVesper := vesperFiles[rel]; !hasVesper {
+				if derr := q.DeleteKnowledgeFolderSyncFile(ctx, store.DeleteKnowledgeFolderSyncFileParams{
+					SyncID: b.ID, RelPath: rel,
+				}); derr != nil {
+					report.Errors = append(report.Errors, fmt.Sprintf("watermark cleanup %s: %v", rel, derr))
 				}
 			}
 		}
@@ -758,9 +832,10 @@ func (s *FolderSyncService) syncBinding(ctx context.Context, b store.KnowledgeFo
 	if len(report.Errors) > 0 {
 		lastErr = strings.Join(report.Errors[:min(3, len(report.Errors))], "; ")
 	}
+	filesSynced := max(0, report.Total-report.Deleted)
 	updated, err := q.RecordKnowledgeFolderSyncStatus(ctx, store.RecordKnowledgeFolderSyncStatusParams{
 		ID:          b.ID,
-		FilesSynced: int32(report.Total),
+		FilesSynced: int32(filesSynced),
 		LastError:   lastErr,
 	})
 	if err != nil {
@@ -904,6 +979,37 @@ func readRegularFileInRoot(root *os.Root, relSlash string, maxBytes int64) ([]by
 		return nil, nil, errFolderSyncFileTooLarge
 	}
 	return raw, info, nil
+}
+
+func removeRegularFileInRoot(root *os.Root, relSlash string) error {
+	relSlash, err := cleanRelPathInRoot(relSlash)
+	if err != nil {
+		return err
+	}
+	if err := rejectSymlinkComponents(root, relSlash); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	dstOS := filepath.FromSlash(relSlash)
+	info, err := root.Lstat(dstOS)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %q", errFolderSyncSymlink, relSlash)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("target %q is not a regular file", relSlash)
+	}
+	if err := root.Remove(dstOS); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func writeFileAtomicInRoot(root *os.Root, relSlash string, data []byte) error {

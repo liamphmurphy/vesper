@@ -29,6 +29,62 @@ struct KnowledgeHeadingJumpRequest: Equatable {
     let heading: KnowledgeOutlineHeading
 }
 
+// MARK: - Version Sync & Draft Safety
+
+/// Pure state-transition helpers for optimistic-concurrency version tracking and
+/// draft-flush-on-disappear in `KnowledgeEditorView`.
+enum KnowledgeEditorVersionSync {
+    enum RemoteVersionAction: Equatable, Sendable {
+        case ignore
+        case adoptRemote(versionId: String)
+        case flagConflict(pinnedVersionId: String, remoteVersionId: String)
+    }
+
+    struct PendingSavePayload: Equatable, Sendable {
+        let pageId: String
+        let bodyMd: String
+        let baseVersionId: String
+    }
+
+    /// Decides how the editor should react when `page.versionId` updates from the store.
+    /// When the user has unsaved local edits, `currentVersionId` MUST remain pinned so
+    /// subsequent saves preserve server-side 409 optimistic concurrency instead of
+    /// silently overwriting the incoming edit.
+    nonisolated static func resolveRemoteVersionChange(
+        currentVersionId: String,
+        incomingVersionId: String,
+        hasUnsavedChanges: Bool
+    ) -> RemoteVersionAction {
+        guard incomingVersionId != currentVersionId else { return .ignore }
+        if hasUnsavedChanges {
+            return .flagConflict(pinnedVersionId: currentVersionId, remoteVersionId: incomingVersionId)
+        }
+        return .adoptRemote(versionId: incomingVersionId)
+    }
+
+    /// Builds the payload to flush on editor disappear when unsaved edits exist and no save
+    /// is already in flight.
+    nonisolated static func pendingDisappearFlush(
+        pageId: String,
+        serializedBody: String,
+        lastSavedMarkdown: String,
+        hasUnsavedChanges: Bool,
+        isDocumentDirty: Bool,
+        isSavingInFlight: Bool,
+        baseVersionId: String,
+        hasRemoteConflict: Bool = false
+    ) -> PendingSavePayload? {
+        guard !isSavingInFlight, !hasRemoteConflict else { return nil }
+        guard hasUnsavedChanges || isDocumentDirty else { return nil }
+        guard serializedBody != lastSavedMarkdown else { return nil }
+        return PendingSavePayload(
+            pageId: pageId,
+            bodyMd: serializedBody,
+            baseVersionId: baseVersionId
+        )
+    }
+}
+
 // MARK: - Knowledge Editor View
 
 /// Pure SwiftUI live-preview Knowledge markdown editor orchestrating `KnowledgeEditorDocument`.
@@ -77,6 +133,7 @@ struct KnowledgeEditorView: View {
     @State private var document: KnowledgeEditorDocument
     @State private var lastSavedMarkdown: String
     @State private var currentVersionId: String
+    @State private var remoteConflictVersionId: String? = nil
     @State private var resolvedEmbeds: [KnowledgeEmbed]
     @State private var embedLayoutVersion = 0
     @State private var saveStatus: SaveStatus = .saved
@@ -168,6 +225,10 @@ struct KnowledgeEditorView: View {
             editorToolbar
                 .zIndex(20)
             Divider().overlay(p.border)
+            if remoteConflictVersionId != nil {
+                remoteConflictBanner
+                Divider().overlay(p.border)
+            }
             if showFindBar {
                 KnowledgeEditorFindBar(
                     query: $findQuery,
@@ -278,15 +339,27 @@ struct KnowledgeEditorView: View {
             resolvedEmbeds = nextEmbeds
         }
         .onChange(of: page.versionId) { _, nextVersion in
-            guard nextVersion != currentVersionId else { return }
-            currentVersionId = nextVersion
-            if !hasUnsavedChanges {
+            switch KnowledgeEditorVersionSync.resolveRemoteVersionChange(
+                currentVersionId: currentVersionId,
+                incomingVersionId: nextVersion,
+                hasUnsavedChanges: hasUnsavedChanges
+            ) {
+            case .ignore:
+                return
+            case .adoptRemote(let versionId):
+                currentVersionId = versionId
+                remoteConflictVersionId = nil
                 let fresh = page.bodyMd ?? ""
                 document = KnowledgeEditorDocument(markdown: fresh)
                 lastSavedMarkdown = fresh
                 hasUnsavedChanges = false
                 saveStatus = .saved
                 emitHeadings(immediately: true)
+            case .flagConflict(_, let remoteVersionId):
+                // Keep `currentVersionId` pinned so optimistic concurrency protects
+                // against silently overwriting the incoming edit.
+                remoteConflictVersionId = remoteVersionId
+                autosaveTask?.cancel()
             }
         }
         .onAppear {
@@ -300,6 +373,7 @@ struct KnowledgeEditorView: View {
             onRegisterSave?({ await saveNow() })
         }
         .onDisappear {
+            flushPendingChangesOnDisappear()
             removeEmbedKeyMonitor()
             onRegisterSave?(nil)
             onSelectedEmbedChange?(nil, [])
@@ -562,6 +636,37 @@ struct KnowledgeEditorView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var remoteConflictBanner: some View {
+        let p = theme.palette
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+            Text("This note was updated elsewhere while you were editing.")
+                .vesperText(.small, theme)
+                .foregroundStyle(p.text)
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            Button("Reload latest") {
+                reloadLatestFromRemote()
+            }
+            .buttonStyle(.vesper(.outline))
+            .controlSize(.small)
+            .disabled(saveStatus == .saving)
+
+            Button("Save anyway") {
+                Task { await saveNow(forceOverwrite: true) }
+            }
+            .buttonStyle(.vesper(.primary))
+            .controlSize(.small)
+            .disabled(saveStatus == .saving)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.12)))
     }
 
     // MARK: - Page Header & Interleaved Segments
@@ -1872,6 +1977,9 @@ struct KnowledgeEditorView: View {
         }
         guard dirty else {
             saveStatus = .saved
+            if remoteConflictVersionId != nil {
+                reloadLatestFromRemote()
+            }
             return
         }
         if saveStatus != .dirty {
@@ -1881,6 +1989,7 @@ struct KnowledgeEditorView: View {
     }
 
     private func scheduleAutosave() {
+        guard remoteConflictVersionId == nil else { return }
         autosaveTask?.cancel()
         autosaveTask = Task {
             try? await Task.sleep(for: .milliseconds(1200))
@@ -1889,7 +1998,49 @@ struct KnowledgeEditorView: View {
         }
     }
 
-    private func saveNow() async {
+    private func reloadLatestFromRemote() {
+        autosaveTask?.cancel()
+        let needsRefetch = page.versionId == currentVersionId
+        currentVersionId = page.versionId
+        remoteConflictVersionId = nil
+        let fresh = page.bodyMd ?? ""
+        document = KnowledgeEditorDocument(markdown: fresh)
+        lastSavedMarkdown = fresh
+        hasUnsavedChanges = false
+        saveStatus = .saved
+        emitHeadings(immediately: true)
+        if needsRefetch {
+            context.store.invalidate(KnowledgeAPI.invalidation)
+        }
+    }
+
+    private func flushPendingChangesOnDisappear() {
+        guard let pending = KnowledgeEditorVersionSync.pendingDisappearFlush(
+            pageId: page.id,
+            serializedBody: document.serialize(),
+            lastSavedMarkdown: lastSavedMarkdown,
+            hasUnsavedChanges: hasUnsavedChanges,
+            isDocumentDirty: document.isDirty,
+            isSavingInFlight: saveStatus == .saving,
+            baseVersionId: currentVersionId,
+            hasRemoteConflict: remoteConflictVersionId != nil
+        ) else {
+            return
+        }
+        let store = context.store
+        Task { @MainActor in
+            _ = try? await store.mutate(
+                KnowledgeAPI.updatePage(
+                    id: pending.pageId,
+                    body: KnowledgePageInput(bodyMd: pending.bodyMd, baseVersionId: pending.baseVersionId)
+                ),
+                invalidating: KnowledgeAPI.invalidation
+            )
+        }
+    }
+
+    private func saveNow(forceOverwrite: Bool = false) async {
+        guard saveStatus != .saving else { return }
         guard hasUnsavedChanges || document.isDirty else { return }
         autosaveTask?.cancel()
         let serialized = document.serialize()
@@ -1903,16 +2054,23 @@ struct KnowledgeEditorView: View {
             let updated = try await context.store.mutate(
                 KnowledgeAPI.updatePage(
                     id: page.id,
-                    body: KnowledgePageInput(bodyMd: serialized, baseVersionId: currentVersionId)
+                    body: KnowledgePageInput(
+                        bodyMd: serialized,
+                        baseVersionId: forceOverwrite ? nil : currentVersionId
+                    )
                 ),
                 invalidating: KnowledgeAPI.invalidation
             )
             lastSavedMarkdown = serialized
             currentVersionId = updated.versionId
             resolvedEmbeds = updated.embeds
+            remoteConflictVersionId = nil
             hasUnsavedChanges = false
             saveStatus = .saved
         } catch {
+            if case .http(409, _) = error as? APIError {
+                remoteConflictVersionId = page.versionId
+            }
             saveStatus = .error((error as? APIError)?.userMessage ?? error.localizedDescription)
         }
     }

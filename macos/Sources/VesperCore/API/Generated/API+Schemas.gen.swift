@@ -19421,6 +19421,8 @@ extension API {
         public var finishedAt: Swift.String?
         /// The person asked to skip the gates for this push. Only the secrets scan ran, and the push never auto-ships.
         public var gatesSkipped: Swift.Bool?
+        /// The commit these gates verified.
+        public var headSha: Swift.String?
         public var maxRemediationAttempts: Swift.Int?
         public var passedCount: Swift.Int
         public var personaName: Swift.String?
@@ -19428,7 +19430,11 @@ extension API {
         public var remediationAttempt: Swift.Int?
         public var repository: Swift.String?
         public var requireOverride: Swift.Bool
+        /// Why staging re-ran slow gates that the same turn's run_pr_gates had already passed. Empty when results were reused or there was nothing to reuse.
+        public var reuseMissReason: Swift.String?
         public var runningCount: Swift.Int
+        /// The same turn's run_pr_gates pass on this branch, attached to a staging report.
+        public var selfCheck: PRGateSelfCheck?
         /// What the person said when they asked to skip the gates.
         public var skipReason: Swift.String?
         public var skippedCount: Swift.Int
@@ -19458,6 +19464,7 @@ extension API {
             failedCount: Swift.Int,
             finishedAt: Swift.String? = nil,
             gatesSkipped: Swift.Bool? = nil,
+            headSha: Swift.String? = nil,
             maxRemediationAttempts: Swift.Int? = nil,
             passedCount: Swift.Int,
             personaName: Swift.String? = nil,
@@ -19465,7 +19472,9 @@ extension API {
             remediationAttempt: Swift.Int? = nil,
             repository: Swift.String? = nil,
             requireOverride: Swift.Bool,
+            reuseMissReason: Swift.String? = nil,
             runningCount: Swift.Int,
+            selfCheck: PRGateSelfCheck? = nil,
             skipReason: Swift.String? = nil,
             skippedCount: Swift.Int,
             startedAt: Swift.String? = nil,
@@ -19483,6 +19492,7 @@ extension API {
             self.failedCount = failedCount
             self.finishedAt = finishedAt
             self.gatesSkipped = gatesSkipped
+            self.headSha = headSha
             self.maxRemediationAttempts = maxRemediationAttempts
             self.passedCount = passedCount
             self.personaName = personaName
@@ -19490,7 +19500,9 @@ extension API {
             self.remediationAttempt = remediationAttempt
             self.repository = repository
             self.requireOverride = requireOverride
+            self.reuseMissReason = reuseMissReason
             self.runningCount = runningCount
+            self.selfCheck = selfCheck
             self.skipReason = skipReason
             self.skippedCount = skippedCount
             self.startedAt = startedAt
@@ -19510,6 +19522,7 @@ extension API {
             case failedCount = "failed_count"
             case finishedAt = "finished_at"
             case gatesSkipped = "gates_skipped"
+            case headSha = "head_sha"
             case maxRemediationAttempts = "max_remediation_attempts"
             case passedCount = "passed_count"
             case personaName = "persona_name"
@@ -19517,7 +19530,9 @@ extension API {
             case remediationAttempt = "remediation_attempt"
             case repository
             case requireOverride = "require_override"
+            case reuseMissReason = "reuse_miss_reason"
             case runningCount = "running_count"
+            case selfCheck = "self_check"
             case skipReason = "skip_reason"
             case skippedCount = "skipped_count"
             case startedAt = "started_at"
@@ -19538,6 +19553,7 @@ extension API {
             self.failedCount = try c.decode(Swift.Int.self, forKey: .failedCount)
             self.finishedAt = try c.decodeIfPresent(Swift.String.self, forKey: .finishedAt)
             self.gatesSkipped = try c.decodeIfPresent(Swift.Bool.self, forKey: .gatesSkipped)
+            self.headSha = try c.decodeIfPresent(Swift.String.self, forKey: .headSha)
             self.maxRemediationAttempts = try c.decodeIfPresent(Swift.Int.self, forKey: .maxRemediationAttempts)
             self.passedCount = try c.decode(Swift.Int.self, forKey: .passedCount)
             self.personaName = try c.decodeIfPresent(Swift.String.self, forKey: .personaName)
@@ -19545,7 +19561,9 @@ extension API {
             self.remediationAttempt = try c.decodeIfPresent(Swift.Int.self, forKey: .remediationAttempt)
             self.repository = try c.decodeIfPresent(Swift.String.self, forKey: .repository)
             self.requireOverride = try c.decode(Swift.Bool.self, forKey: .requireOverride)
+            self.reuseMissReason = try c.decodeIfPresent(Swift.String.self, forKey: .reuseMissReason)
             self.runningCount = try c.decode(Swift.Int.self, forKey: .runningCount)
+            self.selfCheck = try c.decodeIfPresent(PRGateSelfCheck.self, forKey: .selfCheck)
             self.skipReason = try c.decodeIfPresent(Swift.String.self, forKey: .skipReason)
             self.skippedCount = try c.decode(Swift.Int.self, forKey: .skippedCount)
             self.startedAt = try c.decodeIfPresent(Swift.String.self, forKey: .startedAt)
@@ -19566,6 +19584,7 @@ extension API {
             try c.encode(failedCount, forKey: .failedCount)
             try c.encodeIfPresent(finishedAt, forKey: .finishedAt)
             try c.encodeIfPresent(gatesSkipped, forKey: .gatesSkipped)
+            try c.encodeIfPresent(headSha, forKey: .headSha)
             try c.encodeIfPresent(maxRemediationAttempts, forKey: .maxRemediationAttempts)
             try c.encode(passedCount, forKey: .passedCount)
             try c.encodeIfPresent(personaName, forKey: .personaName)
@@ -19573,12 +19592,133 @@ extension API {
             try c.encodeIfPresent(remediationAttempt, forKey: .remediationAttempt)
             try c.encodeIfPresent(repository, forKey: .repository)
             try c.encode(requireOverride, forKey: .requireOverride)
+            try c.encodeIfPresent(reuseMissReason, forKey: .reuseMissReason)
             try c.encode(runningCount, forKey: .runningCount)
+            try c.encodeIfPresent(selfCheck, forKey: .selfCheck)
             try c.encodeIfPresent(skipReason, forKey: .skipReason)
             try c.encode(skippedCount, forKey: .skippedCount)
             try c.encodeIfPresent(startedAt, forKey: .startedAt)
             try c.encode(status, forKey: .status)
             try c.encode(totalCount, forKey: .totalCount)
+        }
+    }
+
+    /// The same turn's run_pr_gates pass on this branch, attached to a staging report.
+    public struct PRGateSelfCheck: Codable, Sendable, Equatable {
+        public var checks: [PRGateSelfCheckGate]
+        public var durationMs: Swift.Int?
+        public var failedCount: Swift.Int
+        public var finishedAt: Swift.String?
+        public var headSha: Swift.String?
+        public var passedCount: Swift.Int
+        public var status: Status
+        public var totalCount: Swift.Int
+
+        public struct Status: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let running = Status(rawValue: "running")
+            public static let passed = Status(rawValue: "passed")
+            public static let failed = Status(rawValue: "failed")
+            public static let skipped = Status(rawValue: "skipped")
+            public static let allKnown: [Status] = [running, passed, failed, skipped]
+        }
+
+        public init(
+            checks: [PRGateSelfCheckGate],
+            durationMs: Swift.Int? = nil,
+            failedCount: Swift.Int,
+            finishedAt: Swift.String? = nil,
+            headSha: Swift.String? = nil,
+            passedCount: Swift.Int,
+            status: Status,
+            totalCount: Swift.Int
+        ) {
+            self.checks = checks
+            self.durationMs = durationMs
+            self.failedCount = failedCount
+            self.finishedAt = finishedAt
+            self.headSha = headSha
+            self.passedCount = passedCount
+            self.status = status
+            self.totalCount = totalCount
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case checks
+            case durationMs = "duration_ms"
+            case failedCount = "failed_count"
+            case finishedAt = "finished_at"
+            case headSha = "head_sha"
+            case passedCount = "passed_count"
+            case status
+            case totalCount = "total_count"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.checks = try c.decodeIfPresent([PRGateSelfCheckGate].self, forKey: .checks) ?? []
+            self.durationMs = try c.decodeIfPresent(Swift.Int.self, forKey: .durationMs)
+            self.failedCount = try c.decode(Swift.Int.self, forKey: .failedCount)
+            self.finishedAt = try c.decodeIfPresent(Swift.String.self, forKey: .finishedAt)
+            self.headSha = try c.decodeIfPresent(Swift.String.self, forKey: .headSha)
+            self.passedCount = try c.decode(Swift.Int.self, forKey: .passedCount)
+            self.status = try c.decode(Status.self, forKey: .status)
+            self.totalCount = try c.decode(Swift.Int.self, forKey: .totalCount)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(checks, forKey: .checks)
+            try c.encodeIfPresent(durationMs, forKey: .durationMs)
+            try c.encode(failedCount, forKey: .failedCount)
+            try c.encodeIfPresent(finishedAt, forKey: .finishedAt)
+            try c.encodeIfPresent(headSha, forKey: .headSha)
+            try c.encode(passedCount, forKey: .passedCount)
+            try c.encode(status, forKey: .status)
+            try c.encode(totalCount, forKey: .totalCount)
+        }
+    }
+
+    public struct PRGateSelfCheckGate: Codable, Sendable, Equatable {
+        public var durationMs: Swift.Int?
+        public var id: Swift.String
+        public var status: PRGateCheckStatus
+        public var tier: Swift.Int
+
+        public init(
+            durationMs: Swift.Int? = nil,
+            id: Swift.String,
+            status: PRGateCheckStatus,
+            tier: Swift.Int
+        ) {
+            self.durationMs = durationMs
+            self.id = id
+            self.status = status
+            self.tier = tier
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case durationMs = "duration_ms"
+            case id
+            case status
+            case tier
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.durationMs = try c.decodeIfPresent(Swift.Int.self, forKey: .durationMs)
+            self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.status = try c.decode(PRGateCheckStatus.self, forKey: .status)
+            self.tier = try c.decode(Swift.Int.self, forKey: .tier)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(durationMs, forKey: .durationMs)
+            try c.encode(id, forKey: .id)
+            try c.encode(status, forKey: .status)
+            try c.encode(tier, forKey: .tier)
         }
     }
 

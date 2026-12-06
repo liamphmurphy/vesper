@@ -327,9 +327,13 @@ func SubagentTierRoutingOn(spec Resolved) bool {
 	return SubagentsOn(spec) && spec.HarnessOptions[OptionSubagentTierRouting] != "false"
 }
 
-// SubagentsOn reports whether a run gets Vesper MCP sub agents: the option
-// isn't "false", and the turn has tools and MCP enabled and isn't an aside.
+// SubagentsOn reports whether a run gets Vesper MCP sub agents: the harness
+// supports subagents, the option isn't "false", and the turn has tools and
+// MCP enabled and isn't an aside.
 func SubagentsOn(spec Resolved) bool {
+	if spec.Harness != "" && !CapsOf(spec.Harness).Subagents {
+		return false
+	}
 	o := spec.HarnessOptions
 	return o[OptionSubagents] != "false" && o[OptionNoTools] != "true" && o[OptionNoMCP] != "true" && o[OptionAside] != "true"
 }

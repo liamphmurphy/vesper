@@ -3,6 +3,31 @@ import CoreGraphics
 import SwiftUI
 import VesperCore
 
+/// Pure draft-flush helper for `RecorderScreen`'s debounced private scratchpad.
+enum RecorderScratchpadFlush {
+    struct Payload: Equatable, Sendable {
+        let recordingId: String
+        let notesMd: String
+    }
+
+    /// Returns the outgoing scratchpad payload to flush before navigation or recording switch,
+    /// or `nil` when there are no unsaved edits for `recordingId`.
+    nonisolated static func pendingFlush(
+        recordingId: String?,
+        draft: String,
+        persistedNotes: String?,
+        saveState: RecorderScreen.ScratchpadSaveState,
+        hasPendingSaveTask: Bool
+    ) -> Payload? {
+        guard let recordingId, !recordingId.isEmpty else { return nil }
+        guard saveState != .saved else { return nil }
+        let persisted = persistedNotes ?? ""
+        let isDirty = draft != persisted
+        guard isDirty || saveState == .error else { return nil }
+        return Payload(recordingId: recordingId, notesMd: draft)
+    }
+}
+
 /// Bot-Free Local Meeting Co-Pilot & Audio Recorder workbench (`/recorder`).
 /// Uses the left native nav bar (`RecorderNav`) for capture entry, transcript search, and
 /// recordings history, giving the main pane a Granola-style Co-Pilot workspace:
@@ -113,7 +138,7 @@ struct RecorderScreen: View {
     @State var fusingExport = false
     @State var exportedPageIds: [String: String] = [:]
 
-    enum ScratchpadSaveState: Equatable {
+    enum ScratchpadSaveState: Equatable, Sendable {
         case idle
         case saving
         case saved
@@ -220,7 +245,9 @@ struct RecorderScreen: View {
                 screenCaptureAllowed = CGPreflightScreenCaptureAccess()
             }
             .onDisappear {
+                flushPendingScratchpad(for: activeCoPilotRecordingId ?? selectedId)
                 scratchpadSaveTask?.cancel()
+                scratchpadSaveTask = nil
                 copilotAutoTask?.cancel()
                 player.stop()
                 context.onCommand = nil
@@ -249,13 +276,15 @@ struct RecorderScreen: View {
                     copilotAutoTask = nil
                 }
             }
-            .onChange(of: selectedId) { _, nextId in
+            .onChange(of: selectedId) { oldId, nextId in
+                flushPendingScratchpad(for: oldId ?? selectedRecording?.id)
                 highlightedSegmentId = pendingHighlightSegmentId
                 pendingHighlightSegmentId = nil
                 renamingSpeaker = nil
                 renameDraft = ""
                 player.stop()
                 scratchpadSaveTask?.cancel()
+                scratchpadSaveTask = nil
                 guard let nextId else {
                     selectedRecording = nil
                     syncScratchpad(from: "")
@@ -293,6 +322,41 @@ struct RecorderScreen: View {
                     .environment(\.vesperTheme, theme)
                 }
             }
+    }
+
+    // MARK: - Scratchpad Draft Flush
+
+    /// Flushes any dirty scratchpad notes for `recordingId` via an unstructured task before
+    /// a debounced save task is cancelled on navigation or recording switch.
+    private func flushPendingScratchpad(for recordingId: String?) {
+        let persistedNotes: String?
+        if let recordingId {
+            if selectedRecording?.id == recordingId {
+                persistedNotes = selectedRecording?.notesMd
+            } else {
+                persistedNotes = recordings.first(where: { $0.id == recordingId })?.notesMd
+            }
+        } else {
+            persistedNotes = nil
+        }
+        guard let payload = RecorderScratchpadFlush.pendingFlush(
+            recordingId: recordingId,
+            draft: scratchpadDraft,
+            persistedNotes: persistedNotes,
+            saveState: scratchpadSaveState,
+            hasPendingSaveTask: scratchpadSaveTask != nil
+        ) else {
+            return
+        }
+        guard let client = context.store.client else { return }
+        if let idx = recordings.firstIndex(where: { $0.id == payload.recordingId }) {
+            recordings[idx].notesMd = payload.notesMd
+        }
+        Task { @MainActor in
+            _ = try? await client.send(
+                RecordingsAPI.upsertNotes(id: payload.recordingId, notesMd: payload.notesMd, append: false)
+            )
+        }
     }
 
     // MARK: - Route Query Params (Auto-Call Detection Deep Link)

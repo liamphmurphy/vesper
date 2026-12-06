@@ -24,16 +24,23 @@ public final class CompanionConnectionManager {
     private let bonjour = CompanionBonjourBrowser()
     private let probeOverride: CompanionEndpointResolver.HealthProbe?
     private let sseConnectorOverride: SSEConnector?
+    @ObservationIgnored private let disconnectFailoverDelay: Duration
+    @ObservationIgnored private var isReconnecting = false
+    @ObservationIgnored private var failoverTask: Task<Void, Never>?
+    @ObservationIgnored private var foregroundProbeTask: Task<Void, Never>?
+    @ObservationIgnored private var activeSessions: [URLSession] = []
 
     public init(
         store: CompanionCredentialStore = KeychainCompanionStore(),
         cacheDirectory: URL? = nil,
         probeOverride: CompanionEndpointResolver.HealthProbe? = nil,
-        sseConnectorOverride: SSEConnector? = nil
+        sseConnectorOverride: SSEConnector? = nil,
+        disconnectFailoverDelay: Duration = .milliseconds(500)
     ) {
         self.store = store
         self.probeOverride = probeOverride
         self.sseConnectorOverride = sseConnectorOverride
+        self.disconnectFailoverDelay = disconnectFailoverDelay
         let baseCacheDir = cacheDirectory
             ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
                 .appendingPathComponent("vesper-companion", isDirectory: true)
@@ -133,6 +140,12 @@ public final class CompanionConnectionManager {
     /// Re-resolves the best reachable transport (LAN first, then Tailscale) and rebuilds the
     /// pinned-TLS `APIClient` and SSE `EventStream`.
     public func reconnect() async {
+        guard !isReconnecting else { return }
+        isReconnecting = true
+        defer { isReconnecting = false }
+        failoverTask?.cancel()
+        failoverTask = nil
+
         guard let host = store.loadHost(), let token = store.loadToken() else {
             state = .unpaired
             return
@@ -141,7 +154,7 @@ public final class CompanionConnectionManager {
         state = .connecting
         lastError = nil
 
-        let probe = probeOverride ?? CompanionEndpointResolver.makeHealthProbe(fingerprintSHA256: host.certSHA256)
+        let probe = makeHealthProbe(for: host)
         guard let endpoint = await CompanionEndpointResolver.resolve(
             lanHosts: host.lanHosts,
             tailscaleHosts: host.tailscaleHosts,
@@ -149,8 +162,10 @@ public final class CompanionConnectionManager {
             bonjourLANHosts: bonjour.currentHosts,
             probe: probe
         ) else {
+            guard store.loadHost() != nil, store.loadToken() != nil else { return }
             eventStream?.stop()
             eventStream = nil
+            invalidateActiveSessions()
             apiClient = nil
             let msg = "\(host.hostName) appears to be asleep or unreachable on Wi-Fi and Tailscale."
             lastError = msg
@@ -158,17 +173,26 @@ public final class CompanionConnectionManager {
             return
         }
 
+        guard store.loadHost() != nil, store.loadToken() != nil else { return }
         activateConnection(host: host, token: token, endpoint: endpoint)
     }
 
     /// Triggers a refresh across active views when the app returns to the foreground,
+    /// verifies the active endpoint is still reachable (failing over LAN ↔ Tailscale if not),
     /// and retries any queued offline changes if connected.
     public func notifyForeground() {
-        guard state.isConnected else { return }
+        guard case .connected(_, let currentURL) = state, let host = pairedHost else { return }
         eventVersion += 1
-        if offlineQueue.pendingCount > 0 && !offlineQueue.isFlushing {
-            Task { @MainActor [weak self] in
-                _ = await self?.syncOfflineQueueNow()
+        foregroundProbeTask?.cancel()
+        foregroundProbeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.foregroundProbeTask = nil }
+            let healthy = await self.makeHealthProbe(for: host)(currentURL)
+            guard !Task.isCancelled else { return }
+            if !healthy {
+                await self.reconnect()
+            } else if self.offlineQueue.pendingCount > 0 && !self.offlineQueue.isFlushing {
+                _ = await self.syncOfflineQueueNow()
             }
         }
     }
@@ -189,8 +213,13 @@ public final class CompanionConnectionManager {
 
     /// Clears saved credentials and returns to `.unpaired`.
     public func unpair() {
+        failoverTask?.cancel()
+        failoverTask = nil
+        foregroundProbeTask?.cancel()
+        foregroundProbeTask = nil
         eventStream?.stop()
         eventStream = nil
+        invalidateActiveSessions()
         apiClient = nil
         bonjour.stop()
         try? store.deleteToken()
@@ -204,21 +233,61 @@ public final class CompanionConnectionManager {
         state = .unpaired
     }
 
+    private func makeHealthProbe(for host: CompanionPairedHost) -> CompanionEndpointResolver.HealthProbe {
+        probeOverride ?? CompanionEndpointResolver.makeHealthProbe(fingerprintSHA256: host.certSHA256)
+    }
+
+    private func invalidateActiveSessions() {
+        for session in activeSessions {
+            session.invalidateAndCancel()
+        }
+        activeSessions.removeAll()
+    }
+
+    private func scheduleDisconnectFailover() {
+        guard state.isConnected, pairedHost != nil, !isReconnecting, failoverTask == nil else { return }
+        let delay = disconnectFailoverDelay
+        failoverTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            self.failoverTask = nil
+            guard case .connected(_, let currentURL) = self.state,
+                  let host = self.pairedHost,
+                  !self.isReconnecting
+            else { return }
+            let healthy = await self.makeHealthProbe(for: host)(currentURL)
+            guard !Task.isCancelled else { return }
+            if !healthy {
+                await self.reconnect()
+            }
+        }
+    }
+
     private func activateConnection(
         host: CompanionPairedHost,
         token: String,
         endpoint: CompanionCandidateEndpoint
     ) {
+        failoverTask?.cancel()
+        failoverTask = nil
         let apiSession = CompanionTLSPinning.makePinnedSession(
             fingerprintSHA256: host.certSHA256,
             timeoutForRequest: 20,
             timeoutForResource: 120
         )
-        let sseSession = CompanionTLSPinning.makePinnedSession(
-            fingerprintSHA256: host.certSHA256,
-            timeoutForRequest: 3600,
-            timeoutForResource: 24 * 3600
-        )
+        var sessions: [URLSession] = [apiSession]
+        let connector: SSEConnector
+        if let sseConnectorOverride {
+            connector = sseConnectorOverride
+        } else {
+            let sseSession = CompanionTLSPinning.makePinnedSession(
+                fingerprintSHA256: host.certSHA256,
+                timeoutForRequest: 3600,
+                timeoutForResource: 24 * 3600
+            )
+            sessions.append(sseSession)
+            connector = SSE.urlSessionConnector(session: sseSession)
+        }
         let client = APIClient(
             baseURL: endpoint.url,
             auth: .bearer(token),
@@ -226,7 +295,7 @@ public final class CompanionConnectionManager {
         )
         let stream = EventStream(
             reconnectDelay: .seconds(5),
-            connector: sseConnectorOverride ?? SSE.urlSessionConnector(session: sseSession)
+            connector: connector
         )
         stream.onServerEvent = { [weak self] event in
             guard let self else { return }
@@ -234,7 +303,22 @@ public final class CompanionConnectionManager {
             self.queryStore.handle(event)
             self.eventVersion += 1
         }
+        stream.onReconnect = { [weak self] in
+            guard let self else { return }
+            self.failoverTask?.cancel()
+            self.failoverTask = nil
+            self.queryStore.invalidate(QueryInvalidation(prefixes: [[]]))
+            self.eventVersion += 1
+            Task { @MainActor [weak self] in
+                _ = await self?.syncOfflineQueueNow()
+            }
+        }
+        stream.onDisconnect = { [weak self] _ in
+            self?.scheduleDisconnectFailover()
+        }
         eventStream?.stop()
+        invalidateActiveSessions()
+        activeSessions = sessions
         apiClient = client
         queryStore.setClient(client, namespace: host.deviceId)
         eventStream = stream

@@ -27,6 +27,8 @@ func TestSubagentTypes(t *testing.T) {
 		{"codex with options on", HarnessCodex, map[string]string{OptionSubagents: "true", OptionExplorer: "true"}, both},
 		{"codex explorer off", HarnessCodex, map[string]string{OptionExplorer: "false"}, []string{HelperAgent}},
 		{"no MCP", HarnessClaudeCode, map[string]string{OptionNoMCP: "true"}, nil},
+		{"local harness default off", HarnessLocal, nil, nil},
+		{"local harness stays off even when option enabled", HarnessLocal, map[string]string{OptionSubagents: "true", OptionExplorer: "true"}, nil},
 	} {
 		spec := Resolved{Harness: c.harness, HarnessOptions: c.opts}
 		if got := SubagentTypes(spec); !slices.Equal(got, c.want) {

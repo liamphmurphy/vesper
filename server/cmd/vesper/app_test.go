@@ -351,3 +351,46 @@ func TestAppMicroVMRunnerClearsStartingOnEarlyExit(t *testing.T) {
 		t.Fatal("runnerStarting stayed true after runner exited without a kernel")
 	}
 }
+
+func TestAppRunnerShutdownGraceAndWait(t *testing.T) {
+	if appRunnerShutdownWait <= appRunnerGrace {
+		t.Fatalf("appRunnerShutdownWait (%v) must exceed appRunnerGrace (%v)", appRunnerShutdownWait, appRunnerGrace)
+	}
+	if appRunnerShutdownWait < appRunnerGrace+5*time.Second {
+		t.Fatalf("appRunnerShutdownWait (%v) should allow at least 5s past appRunnerGrace (%v)", appRunnerShutdownWait, appRunnerGrace)
+	}
+
+	// Cancelling the app-scoped runner context wakes a blocked runner even
+	// when the parent context is still live (e.g. hs.Serve or sign-in failure).
+	appCtx, appCancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		<-appCtx.Done()
+		done <- nil
+	}()
+	if !waitForAppRunner(appCancel, done, time.Second) {
+		t.Fatal("waitForAppRunner timed out waiting for cancelled runner")
+	}
+	if appCtx.Err() == nil {
+		t.Fatal("expected waitForAppRunner to cancel runner context")
+	}
+
+	// A hung runner returns false after the timeout rather than blocking forever.
+	hungDone := make(chan error)
+	start := time.Now()
+	if waitForAppRunner(nil, hungDone, 25*time.Millisecond) {
+		t.Fatal("expected waitForAppRunner to return false on timeout")
+	}
+	if time.Since(start) < 20*time.Millisecond {
+		t.Fatal("waitForAppRunner returned before timeout")
+	}
+
+	// Nil runnerDone (disabled runner) still invokes cancel and returns immediately.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	if !waitForAppRunner(cancel2, nil, time.Second) {
+		t.Fatal("expected true for nil runnerDone")
+	}
+	if ctx2.Err() == nil {
+		t.Fatal("expected cancel to be called even when runnerDone is nil")
+	}
+}

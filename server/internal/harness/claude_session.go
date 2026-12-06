@@ -330,7 +330,11 @@ func (s *claudePersistentSession) RunTurn(ctx context.Context, t Turn, cb Sessio
 			}
 		}
 		if env.Type == "result" {
-			return p.Result(), nil
+			res := p.Result()
+			if res.Usage.CostSource == "harness" {
+				s.c.Baseline = res.Usage
+			}
+			return res, nil
 		}
 	}
 	s.mu.Lock()
