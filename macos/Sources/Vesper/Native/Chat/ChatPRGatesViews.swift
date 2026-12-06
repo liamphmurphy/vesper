@@ -353,7 +353,11 @@ struct ChatPRGatesReceiptView: View {
 
     private var summaryHeadline: String {
         if isRunning {
-            if let active = checks.first(where: { $0.status == .running }) {
+            let activeChecks = checks.filter { $0.status == .running }
+            if activeChecks.count > 1 {
+                return "Running \(activeChecks.count) quality gates in parallel…"
+            }
+            if let active = activeChecks.first {
                 if let prog = active.progressLabel, !prog.isEmpty {
                     return "Running \(active.name) · \(prog)"
                 }
@@ -366,9 +370,9 @@ struct ChatPRGatesReceiptView: View {
         }
         if allTier2Reused {
             if let ms = report.durationMs, ms > 0 {
-                return "\(report.passedCount)/\(max(report.totalCount, checks.count)) gates passed · reused from run_pr_gates (\(formatGateDuration(ms)))"
+                return "\(report.passedCount)/\(max(report.totalCount, checks.count)) gates passed · reused (\(formatGateDuration(ms)))"
             }
-            return "\(report.passedCount)/\(max(report.totalCount, checks.count)) gates passed · reused from run_pr_gates"
+            return "\(report.passedCount)/\(max(report.totalCount, checks.count)) gates passed · reused"
         }
         if let ms = report.durationMs, ms > 0 {
             return "All \(report.passedCount) quality gate\(report.passedCount == 1 ? "" : "s") passed · \(formatGateDuration(ms))"
@@ -380,15 +384,16 @@ struct ChatPRGatesReceiptView: View {
         if report.failedCount > 0 {
             return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
         }
-        if isRunning, let activeLiveness = checks.first(where: { $0.status == .running })?.liveness(now: now) {
-            if activeLiveness.isStuck {
-                return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
-            }
-            if activeLiveness.isQuiet {
-                return theme.swiftUIColor("state-human", fallback: .orange)
-            }
-        }
         if isRunning {
+            let live = checks.filter { $0.status == .running }.compactMap { $0.liveness(now: now) }
+            if let freshest = live.min(by: { $0.secondsAgo < $1.secondsAgo }) {
+                if freshest.isStuck {
+                    return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+                }
+                if freshest.isQuiet {
+                    return theme.swiftUIColor("state-human", fallback: .orange)
+                }
+            }
             return p.accent
         }
         return theme.swiftUIColor("state-done", fallback: .green)

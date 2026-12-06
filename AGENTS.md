@@ -94,12 +94,17 @@ Database tests need `TEST_DATABASE_URL` (a Postgres server they may create
 databases on); inside a Vesper run or on CI they fail without it rather than
 skip.
 
-- The whole server suite (`go test ./...` in `server`) takes a few
+- The whole server suite (`go test ./...` in `server`) takes several
   minutes; `internal/runner`, `internal/httpapi` and `internal/runs` are
-  the slowest packages. While iterating, run only the package you changed,
-  narrowed with `-run` in those two:
-  `go test ./internal/runner -run 'TestChatAside'`. Run the full suite once,
-  at the end.
+  the slowest packages. While iterating, use `codegraph_blast_radius` (which
+  returns ready-to-run `suggested_test_commands`) and run only the affected
+  tests/packages—for example `go test ./internal/runner -run 'TestChatAside'`,
+  `make test-server-changed`, or `make test-mac-changed`. When active PR
+  quality gates cover tests, **do not manually run full suites** (`go test ./...`,
+  `make test-server`, `make test-mac`) before `run_pr_gates`—let `run_pr_gates`
+  own the pre-PR verification pass (GitHub CI runs the full sharded suite).
+  Only run `make test-server` manually when PR gates are off or you explicitly
+  need full-repo coverage.
 - `testdb.New` clones a database migrated once per test binary, so a new
   migration needs no test changes. Use `testdb.NewUnmigrated` for a test that
   runs migrations itself.

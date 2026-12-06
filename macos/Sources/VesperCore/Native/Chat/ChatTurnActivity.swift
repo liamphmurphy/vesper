@@ -677,7 +677,7 @@ public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
             activeDetail: api.activeDetail,
             tailLines: api.tailLines ?? [],
             tailTotalLines: api.tailTotalLines ?? (api.tailLines?.count ?? 0),
-            reused: api.reused ?? (api.summary?.contains("(reused from run_pr_gates)") == true),
+            reused: api.reused ?? (api.summary?.contains("(reused") == true),
             subcommands: parsedSubs
         )
     }
@@ -762,8 +762,23 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
         passedCount + failedCount + skippedCount
     }
 
+    public var runningChecks: [ChatPRGateCheck] {
+        checks.filter { $0.status == .running }
+    }
+
     public var activeCheck: ChatPRGateCheck? {
-        checks.first(where: { $0.status == .running })
+        runningChecks.first
+    }
+
+    /// Evaluates liveness across all concurrently running checks, picking the
+    /// freshest active check so a quiet parallel lane does not falsely flag the
+    /// overall gate run as quiet or stuck while another lane is streaming.
+    public func activeLiveness(now: Date) -> ChatGateLiveness? {
+        let live = runningChecks.compactMap { $0.liveness(now: now) }
+        if let freshest = live.min(by: { $0.secondsAgo < $1.secondsAgo }) {
+            return freshest
+        }
+        return ChatGateLiveness.evaluate(lastActivityEpoch: updatedAt, now: now)
     }
 
     public var reusedCount: Int {
@@ -1305,7 +1320,12 @@ public struct ChatTurnActivity: Sendable, Equatable {
         var liveness: ChatGateLiveness? = nil
         if let gateLive = parsed.prGateLive, gateLive.isRunning {
             status = ChatStatusInfo(kind: .tests, phrase: "verifying PR quality gates")
-            if let running = gateLive.activeCheck {
+            let runningList = gateLive.runningChecks
+            if runningList.count > 1 {
+                let names = runningList.map(\.name).joined(separator: ", ")
+                activeTarget = trimmedSingleLine("\(runningList.count) gates in parallel · \(names)", maxLength: 52)
+                liveness = gateLive.activeLiveness(now: now)
+            } else if let running = runningList.first {
                 if let prog = running.progressLabel, !prog.isEmpty {
                     activeTarget = trimmedSingleLine("\(running.name) · \(prog)", maxLength: 52)
                 } else if let cmd = running.command, !cmd.isEmpty {
@@ -2097,7 +2117,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
             }()
             let reused: Bool = {
                 if case .bool(let b) = obj["reused"] { return b }
-                return obj["summary"]?.stringValue?.contains("(reused from run_pr_gates)") == true
+                return obj["summary"]?.stringValue?.contains("(reused") == true
             }()
             let startedAt = obj["started_at"]?.stringValue.map(APIDate.epoch).flatMap { $0 > 0 ? $0 : nil }
             let lastOutputAt = obj["last_output_at"]?.stringValue.map(APIDate.epoch).flatMap { $0 > 0 ? $0 : nil }
