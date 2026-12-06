@@ -12,20 +12,54 @@ struct PRDiffActions {
     var onResolveThread: @MainActor (_ threadNodeId: String, _ resolved: Bool) async -> Bool
 }
 
-/// High-craft native SwiftUI syntax-highlighted unified diff viewer for a single `PRFile`.
-/// Renders collapsible AI pre-review suggestions, editable draft/promoted comments, and
-/// interactive GitHub review threads directly beneath their target diff lines.
+/// The focus reader's diff of one `PRFile`: unified or before/after split, with the words that
+/// changed inside a replaced line marked. AI notes, your draft comments and GitHub threads sit in
+/// a lane beside the lines they're about, or inline under them when the window is too narrow.
 struct PRDiffView: View {
+    enum Mode: String, CaseIterable, Identifiable {
+        case unified
+        case split
+
+        var id: String { rawValue }
+        var label: String { self == .unified ? "Unified" : "Split" }
+    }
+
+    /// A request from outside (the C key) to start a comment on a line.
+    struct CommentRequest: Equatable {
+        var line: Int
+        var side: String
+        var token = UUID()
+    }
+
+    enum NoteFilter: String, CaseIterable, Identifiable {
+        case all, ai, threads, drafts
+
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .all: "All"
+            case .ai: "AI"
+            case .threads: "Threads"
+            case .drafts: "Drafts"
+            }
+        }
+    }
+
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
     let file: PRFile
     let comments: [PRReviewCommentRecord]
     let threads: [PRReviewThreadItem]
-    let focusedLine: Int?
+    var mode: Mode = .unified
+    var notesInMargin = true
+    /// The line the reader is on, as a `PRDiffReadingLogic.anchorKey`.
+    var focusedAnchor: String?
+    var commentRequest: CommentRequest?
     let actions: PRDiffActions
 
-    @State private var isCollapsed = false
+    static let coordinateSpace = "pr-diff"
+
     @State private var hoveredRowId: String?
     @State private var composerTarget: ComposerTarget?
     @State private var composerText = ""
@@ -42,6 +76,10 @@ struct PRDiffView: View {
     @State private var replyingThreadId: String?
     @State private var replyText = ""
 
+    @State private var noteFilter: NoteFilter = .all
+    @State private var noteAnchors: [String: CGFloat] = [:]
+    @State private var codeViewportWidth: CGFloat = 0
+
     @State private var highlightedKey = ""
     @State private var highlightedLines: [String: [[CodeToken]]] = [:]
     @State private var parseCache = ParsedPatchCache()
@@ -51,220 +89,134 @@ struct PRDiffView: View {
         var side: String
     }
 
+    /// One parse of the patch and everything the reader derives from it.
+    struct ParsedPatch {
+        var hunks: [RunFilesLogic.DiffHunk] = []
+        var hiddenBefore: [Int: Int] = [:]
+        /// Word-level changes by hunk id, then row id.
+        var wordChanges: [Int: [Int: [Range<Int>]]] = [:]
+        /// Each row's index into its hunk's highlighted lines, by hunk id, then row id.
+        var tokenIndex: [Int: [Int: Int]] = [:]
+        var splitRows: [Int: [PRDiffReadingLogic.SplitRow]] = [:]
+    }
+
     @MainActor
     private final class ParsedPatchCache {
         private var key = ""
-        private var hunks: [RunFilesLogic.DiffHunk] = []
-        private var items: [ChatCodeReviewLogic.DiffDisplayItem] = []
+        private var parsed = ParsedPatch()
 
-        func parse(key: String, patch: String) -> (hunks: [RunFilesLogic.DiffHunk], items: [ChatCodeReviewLogic.DiffDisplayItem]) {
-            if self.key != key {
-                self.key = key
-                self.hunks = RunFilesLogic.parseHunks(patch)
-                self.items = ChatCodeReviewLogic.flattenHunks(hunks)
+        func parse(key: String, patch: String) -> ParsedPatch {
+            guard self.key != key else { return parsed }
+            self.key = key
+            var next = ParsedPatch()
+            next.hunks = RunFilesLogic.parseHunks(patch)
+            next.hiddenBefore = PRDiffReadingLogic.hiddenLinesBefore(next.hunks)
+            for hunk in next.hunks {
+                next.wordChanges[hunk.id] = PRDiffReadingLogic.wordChanges(hunk.rows)
+                next.splitRows[hunk.id] = PRDiffReadingLogic.splitRows(hunk.rows)
+                var index = 0
+                var indices: [Int: Int] = [:]
+                for row in hunk.rows where row.kind != .hunk && row.kind != .meta {
+                    indices[row.id] = index
+                    index += 1
+                }
+                next.tokenIndex[hunk.id] = indices
             }
-            return (hunks, items)
+            parsed = next
+            return next
+        }
+    }
+
+    /// A note in the lane: one AI suggestion, draft comment or GitHub thread on one line.
+    struct NoteEntry: Identifiable {
+        enum Kind {
+            case suggestion(PRReviewCommentRecord)
+            case draft(PRReviewCommentRecord)
+            case thread(PRReviewThreadItem)
+        }
+
+        var line: Int
+        var side: String
+        var kind: Kind
+
+        var anchor: String { PRDiffReadingLogic.anchorKey(side: side, line: line) }
+        var id: String {
+            switch kind {
+            case .suggestion(let c), .draft(let c): "c:\(c.id)"
+            case .thread(let t): "t:\(t.id)"
+            }
+        }
+
+        func matches(_ filter: NoteFilter) -> Bool {
+            switch (filter, kind) {
+            case (.all, _), (.ai, .suggestion), (.threads, .thread), (.drafts, .draft): true
+            default: false
+            }
         }
     }
 
     var body: some View {
         let p = theme.palette
-        let palette = CodePalette(theme: theme)
         let annotationsByLine = PRWorkbenchLogic.inlineAnnotations(
             for: file.filename,
             draftComments: comments,
             ghThreads: threads
         )
-        let counts = PRWorkbenchLogic.fileAnnotationCounts(
-            for: file.filename,
-            comments: comments,
-            threads: threads
-        )
         let patchKey = "\(file.filename):\(ChatCodeReviewLogic.contentFingerprint(file.patch))"
-        let activeHighlights = highlightedKey == patchKey ? highlightedLines : [:]
 
-        VStack(alignment: .leading, spacing: 0) {
-            fileHeader(counts: counts, p: p)
+        Group {
+            if file.patch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                emptyPatchBody(p: p)
+            } else {
+                let parsed = parseCache.parse(key: patchKey, patch: file.patch)
+                let activeHighlights = highlightedKey == patchKey ? highlightedLines : [:]
+                let entries = noteEntries(annotationsByLine)
 
-            if !isCollapsed {
-                Divider().overlay(p.border)
+                HStack(alignment: .top, spacing: 0) {
+                    codeColumn(parsed: parsed, highlights: activeHighlights, annotationsByLine: annotationsByLine, p: p)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
 
-                if file.patch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    emptyPatchBody(p: p)
-                } else {
-                    let parsed = parseCache.parse(key: patchKey, patch: file.patch)
-                    let renderedLines = collectRenderedLineSides(items: parsed.items)
-                    let orphanAnnotations = collectOrphanAnnotations(
-                        annotationsByLine: annotationsByLine,
-                        rendered: renderedLines
-                    )
-
-                    ScrollView(.horizontal, showsIndicators: true) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(parsed.items) { item in
-                                switch item {
-                                case .hunkHeader(_, let header):
-                                    Text(header)
-                                        .font(.system(size: theme.pointSize(.mono), design: .monospaced))
-                                        .foregroundStyle(p.tertiaryText)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 5)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface))
-
-                                case .row(let hunkId, let row, let tokenIndex):
-                                    let tokenLines = activeHighlights["hunk:\(hunkId)"]
-                                    let tokens = tokenIndex.flatMap { idx in
-                                        tokenLines.flatMap { idx < $0.count ? $0[idx] : nil }
-                                    }
-                                    diffLineSection(
-                                        hunkId: hunkId,
-                                        row: row,
-                                        tokens: tokens,
-                                        annotationsByLine: annotationsByLine,
-                                        palette: palette,
-                                        p: p
-                                    )
-                                }
-                            }
-
-                            if !orphanAnnotations.isEmpty {
-                                orphanAnnotationsSection(orphanAnnotations, p: p)
-                            }
-                        }
-                        .textSelection(.enabled)
-                        .frame(minWidth: 680, alignment: .leading)
+                    if notesInMargin {
+                        Rectangle().fill(p.border).frame(width: 1)
+                        notesLane(entries, p: p)
+                            .frame(width: PRDiffReadingLogic.notesLaneWidth, alignment: .topLeading)
                     }
-                    .task(id: patchKey) {
-                        await highlightPatch(key: patchKey)
-                    }
+                }
+                .coordinateSpace(.named(Self.coordinateSpace))
+                .onPreferenceChange(PRNoteAnchorKey.self) { noteAnchors = $0 }
+                .task(id: patchKey) {
+                    await highlightPatch(key: patchKey)
                 }
             }
         }
         .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
         .clipShape(RoundedRectangle(cornerRadius: 10))
-    }
-
-    // MARK: - File Header
-
-    private func fileHeader(
-        counts: (suggestions: Int, drafts: Int, unresolvedThreads: Int),
-        p: NativePalette
-    ) -> some View {
-        HStack(spacing: 8) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.14)) {
-                    isCollapsed.toggle()
-                }
-            } label: {
-                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(p.secondaryText)
-                    .frame(width: 16, height: 16)
-            }
-            .buttonStyle(.plain)
-
-            TonePill(label: statusLabel(file.status), tone: statusTone(file.status))
-
-            Text(file.filename)
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundStyle(p.text)
-                .lineLimit(1)
-                .truncationMode(.middle)
-
-            if !file.previousFilename.isEmpty && file.previousFilename != file.filename {
-                Text("\u{2190} \(file.previousFilename)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(p.tertiaryText)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-            }
-
-            Button {
-                context.copyToClipboard(file.filename)
-                context.showToast(ToastItemModel(id: "pr.copyPath", title: "Copied file path", tone: .success))
-            } label: {
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 11))
-                    .foregroundStyle(p.tertiaryText)
-            }
-            .buttonStyle(.plain)
-            .help("Copy path")
-
-            Spacer(minLength: 8)
-
-            if counts.suggestions > 0 {
-                HStack(spacing: 3) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 10))
-                    Text("\(counts.suggestions)")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(theme.swiftUIColor("pill-review-fg", fallback: .blue))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(
-                    theme.swiftUIColor("pill-review-bg", fallback: Color.blue.opacity(0.14)),
-                    in: Capsule()
-                )
-                .help("\(counts.suggestions) AI pre-review suggestion(s)")
-            }
-
-            if counts.drafts > 0 {
-                HStack(spacing: 3) {
-                    Image(systemName: "text.bubble.fill")
-                        .font(.system(size: 10))
-                    Text("\(counts.drafts)")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(p.accent)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(p.accent.opacity(0.12), in: Capsule())
-                .help("\(counts.drafts) staged comment(s)")
-            }
-
-            if counts.unresolvedThreads > 0 {
-                HStack(spacing: 3) {
-                    Image(systemName: "bubble.left.and.bubble.right.fill")
-                        .font(.system(size: 10))
-                    Text("\(counts.unresolvedThreads)")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(
-                    theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.14)),
-                    in: Capsule()
-                )
-                .help("\(counts.unresolvedThreads) unresolved GitHub thread(s)")
-            }
-
-            HStack(spacing: 5) {
-                if file.additions > 0 {
-                    Text("+\(file.additions)")
-                        .foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
-                }
-                if file.deletions > 0 {
-                    Text("-\(file.deletions)")
-                        .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-                }
-            }
-            .font(.system(size: 11, weight: .medium, design: .monospaced))
+        .onChange(of: commentRequest) { _, request in
+            guard let request, request.line > 0 else { return }
+            composerTarget = ComposerTarget(line: request.line, side: request.side)
+            composerText = ""
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface))
     }
+
+    private var codeFont: Font {
+        .system(size: theme.pointSize(.mono) + 1, design: .monospaced)
+    }
+
+    private var lineNumberFont: Font {
+        .system(size: theme.pointSize(.mono) - 0.5, design: .monospaced)
+    }
+
+    private var addColor: Color { theme.swiftUIColor("state-done", fallback: .green) }
+    private var removeColor: Color { theme.swiftUIColor("pill-blocked-fg", fallback: .red) }
+    private var sunken: Color { theme.swiftUIColor("surface-sunken", fallback: theme.palette.background) }
 
     private func emptyPatchBody(p: NativePalette) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "doc.plaintext")
                 .foregroundStyle(p.tertiaryText)
             Text(file.status == "renamed" ? "File renamed without content changes." : "Binary file or diff omitted by GitHub.")
-                .font(.system(size: 12))
+                .font(.system(size: 12.5))
                 .foregroundStyle(p.secondaryText)
             Spacer()
             if !file.blobUrl.isEmpty {
@@ -278,329 +230,604 @@ struct PRDiffView: View {
         .padding(14)
     }
 
-    // MARK: - Diff Row & Inline Annotations
+    // MARK: - Code column
 
     @ViewBuilder
-    private func diffLineSection(
+    private func codeColumn(
+        parsed: ParsedPatch,
+        highlights: [String: [[CodeToken]]],
+        annotationsByLine: [Int: PRLineAnnotationBucket],
+        p: NativePalette
+    ) -> some View {
+        let palette = CodePalette(theme: theme)
+        let rows = VStack(alignment: .leading, spacing: 0) {
+            ForEach(parsed.hunks) { hunk in
+                hunkHeader(hunk, hidden: parsed.hiddenBefore[hunk.id] ?? 0, p: p)
+                let tokenLines = highlights["hunk:\(hunk.id)"]
+                let changes = parsed.wordChanges[hunk.id] ?? [:]
+                let indices = parsed.tokenIndex[hunk.id] ?? [:]
+                let tokens: (RunFilesLogic.DiffRow) -> [CodeToken]? = { row in
+                    guard let lines = tokenLines, let i = indices[row.id], i < lines.count else { return nil }
+                    return lines[i]
+                }
+
+                switch mode {
+                case .unified:
+                    ForEach(hunk.rows.filter { $0.kind != .hunk && $0.kind != .meta }) { row in
+                        unifiedRowSection(
+                            hunkId: hunk.id, row: row, tokens: tokens(row), changed: changes[row.id] ?? [],
+                            annotationsByLine: annotationsByLine, palette: palette, p: p
+                        )
+                    }
+                case .split:
+                    ForEach(parsed.splitRows[hunk.id] ?? []) { splitRow in
+                        splitRowSection(
+                            hunkId: hunk.id, splitRow: splitRow, tokens: tokens, changes: changes,
+                            annotationsByLine: annotationsByLine, palette: palette, p: p
+                        )
+                    }
+                }
+            }
+
+            if !notesInMargin {
+                let orphans = orphanAnnotations(annotationsByLine, hunks: parsed.hunks)
+                if !orphans.isEmpty {
+                    orphanAnnotationsSection(orphans, p: p)
+                }
+            }
+        }
+        .textSelection(.enabled)
+
+        switch mode {
+        case .unified:
+            // Unified lines don't wrap: the column scrolls sideways, and every row is at least
+            // as wide as the column so its colour runs the full width.
+            ScrollView(.horizontal, showsIndicators: true) {
+                PRFillWidthLayout(minWidth: max(680, codeViewportWidth)) { rows }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { codeViewportWidth = $0 }
+        case .split:
+            // Two columns side by side wrap their lines instead of scrolling.
+            rows
+        }
+    }
+
+    private func hunkHeader(_ hunk: RunFilesLogic.DiffHunk, hidden: Int, p: NativePalette) -> some View {
+        let enclosing = PRDiffReadingLogic.hunkContext(hunk.header)
+        return HStack(spacing: 10) {
+            if hidden > 0 {
+                Label("\(hidden) unchanged \(hidden == 1 ? "line" : "lines")", systemImage: "arrow.up.and.down")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(p.secondaryText)
+                    .labelStyle(.titleAndIcon)
+            }
+            if !enclosing.isEmpty {
+                Text(enclosing)
+                    .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                    .foregroundStyle(p.tertiaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(sunken)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Unified rows
+
+    @ViewBuilder
+    private func unifiedRowSection(
         hunkId: Int,
         row: RunFilesLogic.DiffRow,
         tokens: [CodeToken]?,
+        changed: [Range<Int>],
         annotationsByLine: [Int: PRLineAnnotationBucket],
         palette: CodePalette,
         p: NativePalette
     ) -> some View {
         let side = row.kind == .deletion ? "LEFT" : "RIGHT"
-        let lineNumber = side == "LEFT" ? (row.oldLine ?? 0) : (row.newLine ?? row.oldLine ?? 0)
+        let line = (side == "LEFT" ? row.oldLine : row.newLine) ?? 0
+        let key = PRDiffReadingLogic.anchorKey(side: side, line: line)
+        let bucket = line > 0 ? (annotationsByLine[line]?.matching(side: side) ?? PRLineAnnotationBucket()) : PRLineAnnotationBucket()
+        let composing = line > 0 && composerTarget == ComposerTarget(line: line, side: side)
         let rowKey = "\(hunkId):\(row.id)"
-        let rawBucket = lineNumber > 0 ? annotationsByLine[lineNumber] : nil
-        let bucket = rawBucket?.matching(side: side) ?? PRLineAnnotationBucket()
-        let isComposingHere = composerTarget == ComposerTarget(line: lineNumber, side: side) && lineNumber > 0
-        let isFocused = focusedLine != nil && lineNumber == focusedLine && side == "RIGHT"
 
         VStack(alignment: .leading, spacing: 0) {
-            diffCodeRow(
-                row: row,
-                rowKey: rowKey,
-                tokens: tokens,
-                palette: palette,
-                p: p,
-                canComment: lineNumber > 0 && row.kind != .meta && row.kind != .hunk,
-                hasAnnotations: !bucket.isEmpty,
-                isFocused: isFocused
-            ) {
-                guard lineNumber > 0, row.kind != .meta, row.kind != .hunk else { return }
-                composerTarget = ComposerTarget(line: lineNumber, side: side)
-                composerText = ""
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                commentButton(rowKey: rowKey, line: line, side: side, hasNotes: !bucket.isEmpty, p: p)
+                lineNumber(row.oldLine, p: p)
+                lineNumber(row.newLine, p: p)
+                changeMarker(row.kind)
+                codeText(row.text, tokens: tokens, changed: changed, kind: row.kind, palette: palette)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.trailing, 16)
+                Spacer(minLength: 0)
             }
-            .id("line:\(file.filename):\(lineNumber)")
+            .padding(.vertical, 2.5)
+            .background(rowBackground(row.kind, focused: focusedAnchor == key, p: p))
+            .overlay(alignment: .leading) { changeBar(row.kind, focused: focusedAnchor == key, p: p) }
+            .onHover { hovering in
+                if hovering { hoveredRowId = rowKey } else if hoveredRowId == rowKey { hoveredRowId = nil }
+            }
+            .background { if notesInMargin && !bucket.isEmpty { anchorReporter([key]) } }
+            .id(Self.scrollId(file.filename, key))
 
-            if !bucket.isEmpty || isComposingHere {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(bucket.suggestions) { suggestion in
-                        suggestionCard(suggestion, p: p)
-                    }
-
-                    ForEach(bucket.draftComments) { comment in
-                        draftCommentCard(comment, p: p)
-                    }
-
-                    ForEach(bucket.threads) { thread in
-                        githubThreadCard(thread, p: p)
-                    }
-
-                    if isComposingHere {
-                        inlineNewCommentComposer(line: lineNumber, side: side, p: p)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(theme.swiftUIColor("surface-sunken", fallback: p.background).opacity(0.65))
+            if (!notesInMargin && !bucket.isEmpty) || composing {
+                inlineNotes(bucket: notesInMargin ? PRLineAnnotationBucket() : bucket, composer: composing ? ComposerTarget(line: line, side: side) : nil, p: p)
             }
         }
     }
 
-    private func diffCodeRow(
-        row: RunFilesLogic.DiffRow,
-        rowKey: String,
-        tokens: [CodeToken]?,
+    /// The scroll target for a line, shared with the screen's ScrollViewReader.
+    static func scrollId(_ path: String, _ anchorKey: String) -> String {
+        "line:\(path):\(anchorKey)"
+    }
+
+    // MARK: Split rows
+
+    @ViewBuilder
+    private func splitRowSection(
+        hunkId: Int,
+        splitRow: PRDiffReadingLogic.SplitRow,
+        tokens: (RunFilesLogic.DiffRow) -> [CodeToken]?,
+        changes: [Int: [Range<Int>]],
+        annotationsByLine: [Int: PRLineAnnotationBucket],
         palette: CodePalette,
-        p: NativePalette,
-        canComment: Bool,
-        hasAnnotations: Bool,
-        isFocused: Bool,
-        onStartComment: @escaping () -> Void
+        p: NativePalette
     ) -> some View {
-        let prefix: String
-        let bg: Color
-        let gutterFg: Color
-        switch row.kind {
-        case .addition:
-            prefix = "+"
-            bg = theme.swiftUIColor("state-done", fallback: .green).opacity(0.11)
-            gutterFg = theme.swiftUIColor("state-done", fallback: .green)
-        case .deletion:
-            prefix = "-"
-            bg = theme.swiftUIColor("pill-blocked-fg", fallback: .red).opacity(0.11)
-            gutterFg = theme.swiftUIColor("pill-blocked-fg", fallback: .red)
-        case .meta, .hunk, .context:
-            prefix = " "
-            bg = Color.clear
-            gutterFg = p.tertiaryText
-        }
+        let leftLine = splitRow.left?.oldLine ?? 0
+        let rightLine = splitRow.right?.newLine ?? 0
+        // A context line is one line on both sides: its notes live on the right.
+        let leftIsContext = splitRow.left?.kind == .context
+        let leftBucket = !leftIsContext && leftLine > 0
+            ? (annotationsByLine[leftLine]?.matching(side: "LEFT") ?? PRLineAnnotationBucket()) : PRLineAnnotationBucket()
+        let rightBucket = rightLine > 0
+            ? (annotationsByLine[rightLine]?.matching(side: "RIGHT") ?? PRLineAnnotationBucket()) : PRLineAnnotationBucket()
+        let leftKey = PRDiffReadingLogic.anchorKey(side: "LEFT", line: leftLine)
+        let rightKey = PRDiffReadingLogic.anchorKey(side: "RIGHT", line: rightLine)
+        let composer: ComposerTarget? = {
+            guard let target = composerTarget else { return nil }
+            if target.side == "LEFT", target.line == leftLine, leftLine > 0, !leftIsContext { return target }
+            if target.side == "RIGHT", target.line == rightLine, rightLine > 0 { return target }
+            return nil
+        }()
+        let anchored = [leftBucket.isEmpty ? nil : leftKey, rightBucket.isEmpty ? nil : rightKey].compactMap { $0 }
 
-        let isHovered = hoveredRowId == rowKey
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
+                splitCell(splitRow.left, side: "LEFT", key: leftKey, rowKey: "\(hunkId):\(splitRow.id):L",
+                          hasNotes: !leftBucket.isEmpty, tokens: tokens, changes: changes, palette: palette, p: p)
+                Rectangle().fill(p.border).frame(width: 1)
+                splitCell(splitRow.right, side: "RIGHT", key: rightKey, rowKey: "\(hunkId):\(splitRow.id):R",
+                          hasNotes: !rightBucket.isEmpty, tokens: tokens, changes: changes, palette: palette, p: p)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .background { if notesInMargin && !anchored.isEmpty { anchorReporter(anchored) } }
 
-        return HStack(alignment: .top, spacing: 0) {
-            Group {
-                if canComment {
-                    Button(action: onStartComment) {
-                        Image(systemName: hasAnnotations ? "text.bubble.fill" : "plus.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(hasAnnotations ? p.accent : (isHovered ? p.accent : p.tertiaryText.opacity(0.28)))
-                            .frame(width: 24, alignment: .center)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Add inline review comment")
-                } else {
-                    Color.clear.frame(width: 24)
+            if !notesInMargin || composer != nil {
+                let bucket = notesInMargin ? PRLineAnnotationBucket() : PRLineAnnotationBucket(
+                    suggestions: leftBucket.suggestions + rightBucket.suggestions,
+                    draftComments: leftBucket.draftComments + rightBucket.draftComments,
+                    threads: leftBucket.threads + rightBucket.threads
+                )
+                if !bucket.isEmpty || composer != nil {
+                    inlineNotes(bucket: bucket, composer: composer, p: p)
                 }
-            }
-
-            Text(row.oldLine.map(String.init) ?? "")
-                .frame(width: 38, alignment: .trailing)
-                .foregroundStyle(p.tertiaryText)
-                .padding(.trailing, 6)
-
-            Text(row.newLine.map(String.init) ?? "")
-                .frame(width: 38, alignment: .trailing)
-                .foregroundStyle(p.tertiaryText)
-                .padding(.trailing, 8)
-
-            Text(prefix)
-                .frame(width: 16, alignment: .center)
-                .foregroundStyle(gutterFg)
-
-            highlightedText(line: row.text, tokens: tokens, palette: palette)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .font(.system(size: theme.pointSize(.mono), design: .monospaced))
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(isFocused ? p.accent.opacity(0.16) : bg)
-        .overlay(alignment: .leading) {
-            if isFocused {
-                Rectangle().fill(p.accent).frame(width: 3)
-            }
-        }
-        .onHover { hovering in
-            if hovering {
-                hoveredRowId = rowKey
-            } else if hoveredRowId == rowKey {
-                hoveredRowId = nil
             }
         }
     }
 
-    // MARK: - AI Pre-Review Suggestion Card
+    @ViewBuilder
+    private func splitCell(
+        _ row: RunFilesLogic.DiffRow?,
+        side: String,
+        key: String,
+        rowKey: String,
+        hasNotes: Bool,
+        tokens: (RunFilesLogic.DiffRow) -> [CodeToken]?,
+        changes: [Int: [Range<Int>]],
+        palette: CodePalette,
+        p: NativePalette
+    ) -> some View {
+        if let row {
+            let line = (side == "LEFT" ? row.oldLine : row.newLine) ?? 0
+            let commentSide = side == "LEFT" && row.kind == .context ? "RIGHT" : side
+            let commentLine = commentSide == "RIGHT" ? (row.newLine ?? line) : line
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                commentButton(rowKey: rowKey, line: commentLine, side: commentSide, hasNotes: hasNotes, p: p)
+                lineNumber(line, p: p)
+                changeMarker(row.kind)
+                codeText(row.text, tokens: tokens(row), changed: changes[row.id] ?? [], kind: row.kind, palette: palette)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.trailing, 10)
+            }
+            .padding(.vertical, 2.5)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(rowBackground(row.kind, focused: focusedAnchor == key, p: p))
+            .overlay(alignment: .leading) { changeBar(row.kind, focused: focusedAnchor == key, p: p) }
+            .onHover { hovering in
+                if hovering { hoveredRowId = rowKey } else if hoveredRowId == rowKey { hoveredRowId = nil }
+            }
+            .id(Self.scrollId(file.filename, key))
+        } else {
+            sunken.opacity(0.7)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityHidden(true)
+        }
+    }
+
+    // MARK: Row parts
+
+    @ViewBuilder
+    private func commentButton(rowKey: String, line: Int, side: String, hasNotes: Bool, p: NativePalette) -> some View {
+        if line > 0 {
+            let hovered = hoveredRowId == rowKey
+            Button {
+                composerTarget = ComposerTarget(line: line, side: side)
+                composerText = ""
+            } label: {
+                Image(systemName: hasNotes ? "text.bubble.fill" : "plus.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(hasNotes || hovered ? p.accent : Color.clear)
+                    .frame(width: 22, alignment: .center)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Comment on line \(line)")
+            .accessibilityLabel("Comment on line \(line)")
+        } else {
+            Color.clear.frame(width: 22, height: 1)
+        }
+    }
+
+    private func lineNumber(_ number: Int?, p: NativePalette) -> some View {
+        // A blank, not an empty string: an empty Text has no baseline, and in a
+        // first-baseline row it pushes the row taller than its neighbours.
+        Text(number.map(String.init) ?? " ")
+            .font(lineNumberFont)
+            .foregroundStyle(p.tertiaryText)
+            .frame(width: 40, alignment: .trailing)
+            .padding(.trailing, 4)
+    }
+
+    private func changeMarker(_ kind: RunFilesLogic.DiffRowKind) -> some View {
+        Text(kind == .addition ? "+" : (kind == .deletion ? "\u{2212}" : " "))
+            .font(codeFont.weight(.semibold))
+            .foregroundStyle(kind == .addition ? addColor : removeColor)
+            .frame(width: 22, alignment: .center)
+            .accessibilityLabel(kind == .addition ? "Added" : (kind == .deletion ? "Removed" : ""))
+    }
+
+    private func rowBackground(_ kind: RunFilesLogic.DiffRowKind, focused: Bool, p: NativePalette) -> Color {
+        if focused { return p.accent.opacity(0.16) }
+        switch kind {
+        case .addition: return addColor.opacity(0.12)
+        case .deletion: return removeColor.opacity(0.12)
+        case .context, .hunk, .meta: return .clear
+        }
+    }
+
+    @ViewBuilder
+    private func changeBar(_ kind: RunFilesLogic.DiffRowKind, focused: Bool, p: NativePalette) -> some View {
+        if focused {
+            Rectangle().fill(p.accent).frame(width: 3)
+        } else if kind == .addition || kind == .deletion {
+            Rectangle().fill((kind == .addition ? addColor : removeColor).opacity(0.8)).frame(width: 3)
+        }
+    }
+
+    private func anchorReporter(_ keys: [String]) -> some View {
+        GeometryReader { geo in
+            let top = geo.frame(in: .named(Self.coordinateSpace)).minY
+            Color.clear.preference(
+                key: PRNoteAnchorKey.self,
+                value: Dictionary(keys.map { ($0, top) }, uniquingKeysWith: { first, _ in first })
+            )
+        }
+    }
+
+    private func codeText(
+        _ line: String,
+        tokens: [CodeToken]?,
+        changed: [Range<Int>],
+        kind: RunFilesLogic.DiffRowKind,
+        palette: CodePalette
+    ) -> Text {
+        var attributed: AttributedString
+        if let tokens, !tokens.isEmpty {
+            attributed = AttributedString()
+            for token in tokens {
+                var part = AttributedString(token.content)
+                let rawHex = theme.mode == .dark ? token.dark : token.light
+                if let rgba = RGBA(hex: palette.color(for: rawHex)) {
+                    part.foregroundColor = Color(.sRGB, red: rgba.red, green: rgba.green, blue: rgba.blue, opacity: rgba.alpha)
+                } else {
+                    part.foregroundColor = theme.palette.text
+                }
+                attributed.append(part)
+            }
+        } else {
+            attributed = AttributedString(line.isEmpty ? " " : line)
+            attributed.foregroundColor = theme.palette.text
+        }
+
+        if !changed.isEmpty {
+            let mark = (kind == .addition ? addColor : removeColor).opacity(0.36)
+            let count = attributed.characters.count
+            for range in changed where range.upperBound <= count {
+                let lower = attributed.characters.index(attributed.startIndex, offsetBy: range.lowerBound)
+                let upper = attributed.characters.index(attributed.startIndex, offsetBy: range.upperBound)
+                attributed[lower..<upper].backgroundColor = mark
+            }
+        }
+        return Text(attributed).font(codeFont)
+    }
+
+    // MARK: - Notes
+
+    private func noteEntries(_ annotationsByLine: [Int: PRLineAnnotationBucket]) -> [NoteEntry] {
+        var entries: [NoteEntry] = []
+        for line in annotationsByLine.keys.sorted() {
+            guard let full = annotationsByLine[line] else { continue }
+            for side in ["LEFT", "RIGHT"] {
+                let bucket = full.matching(side: side)
+                entries += bucket.suggestions.map { NoteEntry(line: line, side: side, kind: .suggestion($0)) }
+                entries += bucket.threads.map { NoteEntry(line: line, side: side, kind: .thread($0)) }
+                entries += bucket.draftComments.map { NoteEntry(line: line, side: side, kind: .draft($0)) }
+            }
+        }
+        // Top to bottom as drawn: old (LEFT) and new (RIGHT) line numbers don't compare, but
+        // their rows' positions do. Notes on lines outside the diff go last.
+        let anchors = noteAnchors
+        return entries.enumerated().sorted { a, b in
+            switch (anchors[a.element.anchor], anchors[b.element.anchor]) {
+            case let (ya?, yb?) where ya != yb: return ya < yb
+            case (.some, nil): return true
+            case (nil, .some): return false
+            default: return a.offset < b.offset
+            }
+        }.map(\.element)
+    }
+
+    private func notesLane(_ entries: [NoteEntry], p: NativePalette) -> some View {
+        let visible = entries.filter { $0.matches(noteFilter) }
+        return PRMarginNotesLayout(spacing: 10) {
+            laneHeader(entries, p: p)
+                .layoutValue(key: PRNoteDesiredTop.self, value: 0)
+
+            if visible.isEmpty {
+                Text(entries.isEmpty ? "No notes on this file yet. Hover a line and click + to comment." : "Nothing here for this filter.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.tertiaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ForEach(visible) { entry in
+                noteCard(entry, p: p)
+                    .layoutValue(key: PRNoteDesiredTop.self, value: noteAnchors[entry.anchor].map { Double(max(0, $0 - 6)) })
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+    }
+
+    private func laneHeader(_ entries: [NoteEntry], p: NativePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("NOTES ON THIS FILE")
+                .font(.system(size: 10.5, weight: .bold))
+                .tracking(0.6)
+                .foregroundStyle(p.tertiaryText)
+            HStack(spacing: 6) {
+                ForEach(NoteFilter.allCases) { filter in
+                    let count = entries.filter { $0.matches(filter) }.count
+                    if filter == .all || count > 0 {
+                        let on = noteFilter == filter
+                        Button {
+                            noteFilter = filter
+                        } label: {
+                            Text("\(filter.label) \(count)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(on ? p.accent : p.secondaryText)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(on ? p.accent.opacity(0.18) : Color.clear, in: Capsule())
+                                .overlay(Capsule().stroke(on ? Color.clear : p.border))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                }
+            }
+        }
+        .padding(.top, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func noteCard(_ entry: NoteEntry, p: NativePalette) -> some View {
+        switch entry.kind {
+        case .suggestion(let suggestion): suggestionCard(suggestion, p: p)
+        case .draft(let comment): draftCommentCard(comment, p: p)
+        case .thread(let thread): githubThreadCard(thread, p: p)
+        }
+    }
+
+    private func inlineNotes(bucket: PRLineAnnotationBucket, composer: ComposerTarget?, p: NativePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(bucket.suggestions) { suggestionCard($0, p: p) }
+            ForEach(bucket.draftComments) { draftCommentCard($0, p: p) }
+            ForEach(bucket.threads) { githubThreadCard($0, p: p) }
+            if let composer {
+                newCommentComposer(line: composer.line, side: composer.side, p: p)
+            }
+        }
+        .frame(maxWidth: 720, alignment: .leading)
+        .padding(.leading, 88)
+        .padding(.trailing, 16)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(sunken.opacity(0.65))
+    }
+
+    private func lineLabel(line: Int, side: String) -> String {
+        side.uppercased() == "LEFT" ? "old L\(line)" : "L\(line)"
+    }
+
+    /// The card shell every note shares: a coloured bar on the left, then its content.
+    private func noteShell<Content: View>(accent: Color, p: NativePalette, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            Rectangle().fill(accent).frame(width: 3)
+            VStack(alignment: .leading, spacing: 8) { content() }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(p.border))
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+    }
+
+    // MARK: AI suggestion
 
     private func suggestionCard(_ suggestion: PRReviewCommentRecord, p: NativePalette) -> some View {
         let angle = PRWorkbenchLogic.angleMeta(suggestion.angle)
         let severity = PRWorkbenchLogic.severityMeta(suggestion.severity)
-        let isCollapsedCard = collapsedSuggestionIds.contains(suggestion.id)
-        let isPromotingEdit = promotingSuggestionId == suggestion.id
-        let isBusy = busyIds.contains(suggestion.id)
-        let accentColor = colorForTone(severity.tone, p: p)
+        let collapsed = collapsedSuggestionIds.contains(suggestion.id)
+        let editing = promotingSuggestionId == suggestion.id
+        let busy = busyIds.contains(suggestion.id)
 
-        return HStack(spacing: 0) {
-            Rectangle()
-                .fill(accentColor)
-                .frame(width: 3)
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Button {
-                        if isCollapsedCard {
-                            collapsedSuggestionIds.remove(suggestion.id)
-                        } else {
-                            collapsedSuggestionIds.insert(suggestion.id)
-                        }
-                    } label: {
-                        Image(systemName: isCollapsedCard ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(p.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-
-                    Image(systemName: angle.symbol)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(colorForTone(angle.tone, p: p))
-
-                    Text(angle.label)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(p.text)
-
-                    TonePill(label: severity.label, tone: severity.tone)
-
-                    Text("AI Pre-Review · L\(suggestion.line)")
-                        .font(.system(size: 10, design: .monospaced))
+        return noteShell(accent: p.accent, p: p) {
+            Button {
+                if collapsed { collapsedSuggestionIds.remove(suggestion.id) } else { collapsedSuggestionIds.insert(suggestion.id) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                    Text("AI note").fontWeight(.bold)
+                    Text("\(angle.shortLabel) \u{00B7} \(severity.label)")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(colorForTone(severity.tone, p: p))
+                    Spacer(minLength: 4)
+                    if busy { ProgressView().controlSize(.mini) }
+                    Text(lineLabel(line: suggestion.line, side: suggestion.side))
+                        .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(p.tertiaryText)
-
-                    Spacer()
-
-                    if isBusy {
-                        ProgressView().controlSize(.small)
-                    }
                 }
+                .font(.system(size: 11.5))
+                .foregroundStyle(p.accent)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("AI note, \(angle.label), \(severity.label), line \(suggestion.line)")
 
-                if !isCollapsedCard {
-                    if isPromotingEdit {
-                        VStack(alignment: .leading, spacing: 6) {
-                            TextEditor(text: $promotingSuggestionText)
-                                .font(.system(size: 12))
-                                .frame(minHeight: 68, maxHeight: 140)
-                                .padding(4)
-                                .background(p.background, in: RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.accent.opacity(0.6)))
-
-                            HStack(spacing: 8) {
-                                Spacer()
-                                Button("Cancel") {
+            if !collapsed {
+                if editing {
+                    TextEditor(text: $promotingSuggestionText)
+                        .font(.system(size: 12.5))
+                        .frame(minHeight: 68, maxHeight: 140)
+                        .padding(4)
+                        .background(p.background, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.accent.opacity(0.6)))
+                    HStack(spacing: 8) {
+                        Spacer()
+                        Button("Cancel") {
+                            promotingSuggestionId = nil
+                            promotingSuggestionText = ""
+                        }
+                        .buttonStyle(.vesper(.outline))
+                        .controlSize(.small)
+                        Button("Save & keep") {
+                            let body = promotingSuggestionText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Task {
+                                busyIds.insert(suggestion.id)
+                                let ok = await actions.onPromoteSuggestion(suggestion.id, body)
+                                busyIds.remove(suggestion.id)
+                                if ok {
                                     promotingSuggestionId = nil
                                     promotingSuggestionText = ""
                                 }
-                                .buttonStyle(.vesper(.outline))
-                                .controlSize(.small)
-
-                                Button("Save & Promote") {
-                                    let body = promotingSuggestionText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    Task {
-                                        busyIds.insert(suggestion.id)
-                                        let ok = await actions.onPromoteSuggestion(suggestion.id, body)
-                                        busyIds.remove(suggestion.id)
-                                        if ok {
-                                            promotingSuggestionId = nil
-                                            promotingSuggestionText = ""
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.vesper(.primary))
-                                .controlSize(.small)
-                                .disabled(isBusy || promotingSuggestionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
                         }
-                    } else {
-                        Text(suggestion.body)
-                            .font(.system(size: 12))
-                            .foregroundStyle(p.text)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        HStack(spacing: 8) {
-                            Button {
-                                Task {
-                                    busyIds.insert(suggestion.id)
-                                    _ = await actions.onPromoteSuggestion(suggestion.id, "")
-                                    busyIds.remove(suggestion.id)
-                                }
-                            } label: {
-                                Label("Promote to GitHub Comment", systemImage: "arrow.up.circle.fill")
-                            }
-                            .buttonStyle(.vesper(.primary))
-                            .controlSize(.small)
-                            .disabled(isBusy)
-
-                            Button {
-                                promotingSuggestionId = suggestion.id
-                                promotingSuggestionText = suggestion.body
-                            } label: {
-                                Label("Edit & Promote", systemImage: "pencil")
-                            }
-                            .buttonStyle(.vesper(.outline))
-                            .controlSize(.small)
-                            .disabled(isBusy)
-
-                            Spacer()
-
-                            Button {
-                                Task {
-                                    busyIds.insert(suggestion.id)
-                                    _ = await actions.onDismissSuggestion(suggestion.id)
-                                    busyIds.remove(suggestion.id)
-                                }
-                            } label: {
-                                Label("Dismiss", systemImage: "xmark")
-                            }
-                            .buttonStyle(.vesper(.danger))
-                            .controlSize(.small)
-                            .disabled(isBusy)
-                        }
+                        .buttonStyle(.vesper(.primary))
+                        .controlSize(.small)
+                        .disabled(busy || promotingSuggestionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                } else {
+                    Text(suggestion.body)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+
+                    HStack(spacing: 6) {
+                        Button("Keep as comment") {
+                            Task {
+                                busyIds.insert(suggestion.id)
+                                _ = await actions.onPromoteSuggestion(suggestion.id, "")
+                                busyIds.remove(suggestion.id)
+                            }
+                        }
+                        .buttonStyle(.vesper(.primary))
+                        .controlSize(.small)
+                        .help("Stage it as a comment in your review")
+
+                        Button("Edit") {
+                            promotingSuggestionId = suggestion.id
+                            promotingSuggestionText = suggestion.body
+                        }
+                        .buttonStyle(.vesper(.outline))
+                        .controlSize(.small)
+
+                        Spacer(minLength: 4)
+
+                        Button("Dismiss") {
+                            Task {
+                                busyIds.insert(suggestion.id)
+                                _ = await actions.onDismissSuggestion(suggestion.id)
+                                busyIds.remove(suggestion.id)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.tertiaryText)
+                    }
+                    .disabled(busy)
                 }
             }
-            .padding(10)
         }
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(accentColor.opacity(0.35)))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
-    // MARK: - Draft / Promoted / Persona Inline Comment Card
+    // MARK: Draft comment
 
     private func draftCommentCard(_ comment: PRReviewCommentRecord, p: NativePalette) -> some View {
-        let isEditing = editingCommentId == comment.id
-        let isBusy = busyIds.contains(comment.id)
-        let pillLabel: String = {
-            if comment.source == "persona" { return "Persona" }
-            if comment.status == "promoted" { return "Promoted" }
-            return "Draft"
-        }()
-        let pillTone: String = {
-            if comment.source == "persona" { return "human" }
-            if comment.status == "promoted" { return "done" }
-            return "review"
+        let editing = editingCommentId == comment.id
+        let busy = busyIds.contains(comment.id)
+        let human = theme.swiftUIColor("pill-human-fg", fallback: .orange)
+        let title: String = {
+            if comment.source == "persona" { return "Persona draft" }
+            if comment.status == "promoted" { return "Kept AI note" }
+            return "Your draft"
         }()
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "text.bubble.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(p.accent)
-                TonePill(label: pillLabel, tone: pillTone)
-                Text("L\(comment.line) (\(comment.side))")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(p.tertiaryText)
-                Spacer()
-                if isBusy {
-                    ProgressView().controlSize(.small)
-                } else if !isEditing {
+        return noteShell(accent: human, p: p) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(human)
+                Spacer(minLength: 4)
+                if busy {
+                    ProgressView().controlSize(.mini)
+                } else if !editing {
                     Button("Edit") {
                         editingCommentId = comment.id
                         editingCommentText = comment.body
                     }
                     .buttonStyle(.borderless)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(p.secondaryText)
-
                     Button {
                         Task {
                             busyIds.insert(comment.id)
@@ -613,18 +840,21 @@ struct PRDiffView: View {
                             .foregroundStyle(p.tertiaryText)
                     }
                     .buttonStyle(.plain)
-                    .help("Delete staged comment")
+                    .help("Delete this draft comment")
+                    .accessibilityLabel("Delete this draft comment")
                 }
+                Text(lineLabel(line: comment.line, side: comment.side))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(p.tertiaryText)
             }
 
-            if isEditing {
+            if editing {
                 TextEditor(text: $editingCommentText)
-                    .font(.system(size: 12))
+                    .font(.system(size: 12.5))
                     .frame(minHeight: 60, maxHeight: 130)
                     .padding(4)
                     .background(p.background, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.accent.opacity(0.6)))
-
                 HStack(spacing: 8) {
                     Spacer()
                     Button("Cancel") {
@@ -633,7 +863,6 @@ struct PRDiffView: View {
                     }
                     .buttonStyle(.vesper(.outline))
                     .controlSize(.small)
-
                     Button("Save") {
                         let trimmed = editingCommentText.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
@@ -649,174 +878,159 @@ struct PRDiffView: View {
                     }
                     .buttonStyle(.vesper(.primary))
                     .controlSize(.small)
-                    .disabled(isBusy || editingCommentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(busy || editingCommentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             } else {
                 Text(comment.body)
-                    .font(.system(size: 12))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(p.text)
                     .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
         }
-        .padding(10)
-        .background(p.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.accent.opacity(0.3)))
     }
 
-    // MARK: - GitHub Review Thread Card
+    // MARK: GitHub thread
 
     private func githubThreadCard(_ thread: PRReviewThreadItem, p: NativePalette) -> some View {
-        let isExpanded = !thread.resolved || expandedResolvedThreadIds.contains(thread.id)
-        let isReplying = replyingThreadId == thread.id
-        let isBusy = busyIds.contains(thread.id)
+        let expanded = !thread.resolved || expandedResolvedThreadIds.contains(thread.id)
+        let replying = replyingThreadId == thread.id
+        let busy = busyIds.contains(thread.id)
         let rootAuthor = thread.comments.first?.authorLogin ?? "reviewer"
         let rootTime = thread.comments.first?.createdAt ?? ""
+        let info = theme.swiftUIColor("pill-review-fg", fallback: .blue)
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Button {
-                    if thread.resolved {
-                        if expandedResolvedThreadIds.contains(thread.id) {
-                            expandedResolvedThreadIds.remove(thread.id)
-                        } else {
-                            expandedResolvedThreadIds.insert(thread.id)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        if thread.resolved {
-                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(p.tertiaryText)
-                        }
-                        Image(systemName: "bubble.left.and.bubble.right")
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.secondaryText)
-                        Text("@\(rootAuthor)")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(p.text)
-                        if !rootTime.isEmpty {
-                            Text(APIDate.waited(rootTime))
-                                .font(.system(size: 10))
-                                .foregroundStyle(p.tertiaryText)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-
-                if thread.resolved {
-                    TonePill(label: "Resolved", tone: "done")
-                }
-                if thread.outdated {
-                    TonePill(label: "Outdated", tone: "neutral")
-                }
-
-                Spacer()
-
-                if isBusy {
-                    ProgressView().controlSize(.small)
+        return noteShell(accent: thread.resolved ? p.border : info, p: p) {
+            Button {
+                guard thread.resolved else { return }
+                if expandedResolvedThreadIds.contains(thread.id) {
+                    expandedResolvedThreadIds.remove(thread.id)
                 } else {
-                    if !thread.threadNodeId.isEmpty {
-                        Button(thread.resolved ? "Unresolve" : "Resolve") {
-                            Task {
-                                busyIds.insert(thread.id)
-                                _ = await actions.onResolveThread(thread.threadNodeId, !thread.resolved)
-                                busyIds.remove(thread.id)
+                    expandedResolvedThreadIds.insert(thread.id)
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(String(rootAuthor.prefix(1)).uppercased())
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(info)
+                        .frame(width: 18, height: 18)
+                        .background(info.opacity(0.22), in: Circle())
+                    Text(rootAuthor)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.text)
+                    if !rootTime.isEmpty {
+                        Text(APIDate.waited(rootTime))
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.tertiaryText)
+                    }
+                    if thread.resolved {
+                        Text("Resolved").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
+                    }
+                    if thread.outdated {
+                        Text("Outdated").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.tertiaryText)
+                    }
+                    Spacer(minLength: 4)
+                    if busy { ProgressView().controlSize(.mini) }
+                    Text(lineLabel(line: thread.line, side: thread.side))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                ForEach(Array(thread.comments.enumerated()), id: \.element.id) { index, comment in
+                    VStack(alignment: .leading, spacing: 2) {
+                        if index > 0 {
+                            HStack(spacing: 6) {
+                                Text(comment.authorLogin)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(p.secondaryText)
+                                if !comment.createdAt.isEmpty {
+                                    Text(APIDate.waited(comment.createdAt))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(p.tertiaryText)
+                                }
                             }
                         }
-                        .buttonStyle(.vesper(.outline))
-                        .controlSize(.small)
+                        Text(comment.body)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(p.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
                     }
-                    if thread.rootId > 0 && !isReplying {
-                        Button("Reply") {
-                            replyingThreadId = thread.id
+                }
+
+                if replying {
+                    TextField("Write a reply on GitHub\u{2026}", text: $replyText, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5))
+                        .lineLimit(2...5)
+                    HStack(spacing: 8) {
+                        Spacer()
+                        Button("Cancel") {
+                            replyingThreadId = nil
                             replyText = ""
                         }
                         .buttonStyle(.vesper(.outline))
                         .controlSize(.small)
-                    }
-                }
-            }
-
-            if isExpanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(thread.comments) { comment in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text("@\(comment.authorLogin)")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(p.secondaryText)
-                                if !comment.createdAt.isEmpty {
-                                    Text(APIDate.waited(comment.createdAt))
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(p.tertiaryText)
-                                }
-                            }
-                            Text(comment.body)
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.leading, 4)
-                    }
-
-                    if isReplying {
-                        VStack(alignment: .leading, spacing: 6) {
-                            TextField("Write a reply on GitHub\u{2026}", text: $replyText, axis: .vertical)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12))
-                                .lineLimit(2...5)
-                            HStack(spacing: 8) {
-                                Spacer()
-                                Button("Cancel") {
+                        Button("Post reply") {
+                            let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty, thread.rootId > 0 else { return }
+                            Task {
+                                busyIds.insert(thread.id)
+                                let ok = await actions.onReplyThread(thread.rootId, trimmed)
+                                busyIds.remove(thread.id)
+                                if ok {
                                     replyingThreadId = nil
                                     replyText = ""
                                 }
-                                .buttonStyle(.vesper(.outline))
-                                .controlSize(.small)
-
-                                Button("Post Reply") {
-                                    let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    guard !trimmed.isEmpty, thread.rootId > 0 else { return }
-                                    Task {
-                                        busyIds.insert(thread.id)
-                                        let ok = await actions.onReplyThread(thread.rootId, trimmed)
-                                        busyIds.remove(thread.id)
-                                        if ok {
-                                            replyingThreadId = nil
-                                            replyText = ""
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.vesper(.primary))
-                                .controlSize(.small)
-                                .disabled(isBusy || replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
                         }
-                        .padding(.top, 4)
+                        .buttonStyle(.vesper(.primary))
+                        .controlSize(.small)
+                        .disabled(busy || replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                } else {
+                    HStack(spacing: 6) {
+                        if thread.rootId > 0 {
+                            Button("Reply") {
+                                replyingThreadId = thread.id
+                                replyText = ""
+                            }
+                            .buttonStyle(.vesper(.primary))
+                            .controlSize(.small)
+                        }
+                        if !thread.threadNodeId.isEmpty {
+                            Button(thread.resolved ? "Unresolve" : "Resolve") {
+                                Task {
+                                    busyIds.insert(thread.id)
+                                    _ = await actions.onResolveThread(thread.threadNodeId, !thread.resolved)
+                                    busyIds.remove(thread.id)
+                                }
+                            }
+                            .buttonStyle(.vesper(.outline))
+                            .controlSize(.small)
+                        }
+                    }
+                    .disabled(busy)
                 }
             }
         }
-        .padding(10)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
     }
 
-    // MARK: - Inline New Comment Composer
+    // MARK: New comment
 
-    private func inlineNewCommentComposer(line: Int, side: String, p: NativePalette) -> some View {
+    private func newCommentComposer(line: Int, side: String, p: NativePalette) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("New review comment on \(ChatCodeReviewLogic.baseName(file.filename)):\(line)\(side == "LEFT" ? " (removed)" : "")")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(p.secondaryText)
-                Spacer()
-            }
+            Text("New comment on \(ChatCodeReviewLogic.baseName(file.filename)):\(line)\(side == "LEFT" ? " (removed line)" : "")")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(p.secondaryText)
 
-            TextField("Leave an inline review comment\u{2026}", text: $composerText, axis: .vertical)
+            TextField("Leave a review comment\u{2026}", text: $composerText, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12))
+                .font(.system(size: 12.5))
                 .lineLimit(2...6)
 
             HStack(spacing: 8) {
@@ -828,8 +1042,9 @@ struct PRDiffView: View {
                 .buttonStyle(.vesper(.outline))
                 .controlSize(.small)
                 .disabled(submittingComposer)
+                .keyboardShortcut(.cancelAction)
 
-                Button(submittingComposer ? "Saving\u{2026}" : "Add Draft Comment") {
+                Button(submittingComposer ? "Saving\u{2026}" : "Add draft comment") {
                     let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
                     Task {
@@ -848,98 +1063,55 @@ struct PRDiffView: View {
             }
         }
         .padding(10)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.accent.opacity(0.6)))
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(p.accent.opacity(0.6)))
     }
 
-    // MARK: - Orphan / Out-of-Hunk Annotations
+    // MARK: Notes outside the diff
 
-    private func orphanAnnotationsSection(_ buckets: [(line: Int, bucket: PRLineAnnotationBucket)], p: NativePalette) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Annotations outside visible hunks")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(p.secondaryText)
-            ForEach(buckets, id: \.line) { entry in
-                ForEach(entry.bucket.suggestions) { suggestion in
-                    suggestionCard(suggestion, p: p)
-                }
-                ForEach(entry.bucket.draftComments) { comment in
-                    draftCommentCard(comment, p: p)
-                }
-                ForEach(entry.bucket.threads) { thread in
-                    githubThreadCard(thread, p: p)
-                }
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.swiftUIColor("surface-sunken", fallback: p.background))
-    }
-
-    private func collectRenderedLineSides(items: [ChatCodeReviewLogic.DiffDisplayItem]) -> Set<String> {
-        var out = Set<String>()
-        for item in items {
-            if case .row(_, let row, _) = item {
-                let side = row.kind == .deletion ? "LEFT" : "RIGHT"
-                let line = side == "LEFT" ? (row.oldLine ?? 0) : (row.newLine ?? row.oldLine ?? 0)
-                if line > 0 {
-                    out.insert("\(side):\(line)")
-                }
-            }
-        }
-        return out
-    }
-
-    private func collectOrphanAnnotations(
-        annotationsByLine: [Int: PRLineAnnotationBucket],
-        rendered: Set<String>
+    private func orphanAnnotations(
+        _ annotationsByLine: [Int: PRLineAnnotationBucket],
+        hunks: [RunFilesLogic.DiffHunk]
     ) -> [(line: Int, bucket: PRLineAnnotationBucket)] {
+        var rendered = Set<String>()
+        for hunk in hunks {
+            for row in hunk.rows where row.kind != .hunk && row.kind != .meta {
+                if let old = row.oldLine, row.kind != .addition { rendered.insert(PRDiffReadingLogic.anchorKey(side: "LEFT", line: old)) }
+                if let new = row.newLine { rendered.insert(PRDiffReadingLogic.anchorKey(side: "RIGHT", line: new)) }
+            }
+        }
         var result: [(line: Int, bucket: PRLineAnnotationBucket)] = []
         for line in annotationsByLine.keys.sorted() {
             guard let full = annotationsByLine[line] else { continue }
-            var orphan = PRLineAnnotationBucket()
-            for s in full.suggestions {
-                let side = s.side.isEmpty ? "RIGHT" : s.side.uppercased()
-                if !rendered.contains("\(side):\(line)") { orphan.suggestions.append(s) }
-            }
-            for c in full.draftComments {
-                let side = c.side.isEmpty ? "RIGHT" : c.side.uppercased()
-                if !rendered.contains("\(side):\(line)") { orphan.draftComments.append(c) }
-            }
-            for t in full.threads {
-                let side = t.side.isEmpty ? "RIGHT" : t.side.uppercased()
-                if !rendered.contains("\(side):\(line)") { orphan.threads.append(t) }
-            }
-            if !orphan.isEmpty {
-                result.append((line: line, bucket: orphan))
-            }
+            func outside(_ side: String) -> Bool { !rendered.contains(PRDiffReadingLogic.anchorKey(side: side, line: line)) }
+            let orphan = PRLineAnnotationBucket(
+                suggestions: full.suggestions.filter { outside($0.side) },
+                draftComments: full.draftComments.filter { outside($0.side) },
+                threads: full.threads.filter { outside($0.side) }
+            )
+            if !orphan.isEmpty { result.append((line: line, bucket: orphan)) }
         }
         return result
     }
 
-    // MARK: - Syntax Highlighting
-
-    private func highlightedText(line: String, tokens: [CodeToken]?, palette: CodePalette) -> Text {
-        guard let tokens, !tokens.isEmpty else {
-            return Text(line.isEmpty ? " " : line)
-                .font(.system(size: theme.pointSize(.mono), design: .monospaced))
-                .foregroundStyle(theme.palette.text)
-        }
-        var attributed = AttributedString()
-        for token in tokens {
-            var part = AttributedString(token.content)
-            let rawHex = theme.mode == .dark ? token.dark : token.light
-            let mappedHex = palette.color(for: rawHex)
-            if let rgba = RGBA(hex: mappedHex) {
-                part.foregroundColor = Color(.sRGB, red: rgba.red, green: rgba.green, blue: rgba.blue, opacity: rgba.alpha)
-            } else {
-                part.foregroundColor = theme.palette.text
+    private func orphanAnnotationsSection(_ buckets: [(line: Int, bucket: PRLineAnnotationBucket)], p: NativePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Notes on lines outside this diff")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(p.secondaryText)
+            ForEach(buckets, id: \.line) { entry in
+                ForEach(entry.bucket.suggestions) { suggestionCard($0, p: p) }
+                ForEach(entry.bucket.draftComments) { draftCommentCard($0, p: p) }
+                ForEach(entry.bucket.threads) { githubThreadCard($0, p: p) }
             }
-            attributed.append(part)
         }
-        return Text(attributed)
-            .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+        .frame(maxWidth: 720, alignment: .leading)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(sunken)
     }
+
+    // MARK: - Syntax highlighting
 
     private func highlightPatch(key: String) async {
         if highlightedKey == key && !highlightedLines.isEmpty { return }
@@ -970,27 +1142,6 @@ struct PRDiffView: View {
         highlightedLines = collected
     }
 
-    // MARK: - Styling Helpers
-
-    private func statusLabel(_ status: String) -> String {
-        switch status.lowercased() {
-        case "added": "Added"
-        case "removed": "Deleted"
-        case "renamed": "Renamed"
-        case "copied": "Copied"
-        default: "Modified"
-        }
-    }
-
-    private func statusTone(_ status: String) -> String {
-        switch status.lowercased() {
-        case "added": "done"
-        case "removed": "blocked"
-        case "renamed": "review"
-        default: "neutral"
-        }
-    }
-
     private func colorForTone(_ tone: String, p: NativePalette) -> Color {
         switch tone {
         case "blocked": theme.swiftUIColor("pill-blocked-fg", fallback: .red)
@@ -999,5 +1150,68 @@ struct PRDiffView: View {
         case "done": theme.swiftUIColor("state-done", fallback: .green)
         default: p.secondaryText
         }
+    }
+}
+
+/// Where each annotated row sits in the diff, by `PRDiffReadingLogic.anchorKey`.
+struct PRNoteAnchorKey: PreferenceKey {
+    static let defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { first, _ in first }
+    }
+}
+
+/// How far down the lane a note wants to sit: beside its line, or nil to follow the note above.
+struct PRNoteDesiredTop: LayoutValueKey {
+    static let defaultValue: Double? = nil
+}
+
+/// Stacks the notes lane: each note beside its line, pushed down only as far as it takes not
+/// to overlap the note above (`PRDiffReadingLogic.stackNotes`).
+struct PRMarginNotesLayout: Layout {
+    var spacing: Double = 10
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? PRDiffReadingLogic.notesLaneWidth
+        let (tops, heights) = stack(subviews, width: width)
+        return CGSize(width: width, height: (tops.last ?? 0) + (heights.last ?? 0))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (tops, _) = stack(subviews, width: bounds.width)
+        for (index, subview) in subviews.enumerated() {
+            subview.place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY + tops[index]),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: nil)
+            )
+        }
+    }
+
+    private func stack(_ subviews: Subviews, width: CGFloat) -> (tops: [Double], heights: [Double]) {
+        let heights = subviews.map { Double($0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height) }
+        let desired = subviews.map { $0[PRNoteDesiredTop.self] }
+        return (PRDiffReadingLogic.stackNotes(desired: desired, heights: heights, spacing: spacing), heights)
+    }
+}
+
+/// Lays its one child out at its natural width or `minWidth`, whichever is wider, so rows in
+/// a sideways-scrolling diff fill the visible column instead of stopping where their text does.
+struct PRFillWidthLayout: Layout {
+    var minWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let width = max(child.sizeThatFits(.unspecified).width, minWidth)
+        let size = child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+        return CGSize(width: width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
     }
 }

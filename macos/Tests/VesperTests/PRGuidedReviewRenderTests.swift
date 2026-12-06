@@ -4,7 +4,7 @@ import Testing
 import VesperCore
 @testable import Vesper
 
-/// Renders the PR Workbench's guided review from fixture data, offscreen.
+/// Renders the PR Workbench's focus reader from fixture data, offscreen.
 ///
 /// Set `VESPER_UI_SNAPSHOT_DIR` to keep the PNG and look at it:
 /// `mac -e VESPER_UI_SNAPSHOT_DIR=.build/ui --pull macos/.build/ui swift test --package-path macos --filter PRGuidedReviewRender`
@@ -56,19 +56,55 @@ struct PRGuidedReviewRenderTests {
             ],
             summary: PRGuideSummary(files: 4, viewed: 1, changedSinceViewed: 1, mechanical: 1, stops: 3, highRiskStops: 1, failingChecks: ["go test"], passingChecks: 2)
         )
+        let loginPath = "server/internal/auth/login.go"
+        let suggestion = PRReviewCommentRecord(
+            id: "s1", path: loginPath, line: 41,
+            body: "This goroutine outlives the request: `ctx` is cancelled when Login returns, so `refresh` fails at once.",
+            source: "ai", angle: "correctness", severity: "warning", status: "suggested"
+        )
+        let thread = PRReviewThreadItem(
+            threadNodeId: "t1", rootId: 11, path: loginPath, line: 39,
+            comments: [PRReviewCommentItem(id: 11, path: loginPath, line: 39, authorLogin: "julia", body: "Where did the error check go?")]
+        )
         return PRDetailEnvelope(
             pr: PRDetail(
                 owner: "acme", repo: "vesper", repository: "acme/vesper", number: 7,
-                title: "Refresh sessions in the background", authorLogin: "julia", files: files
+                title: "Refresh sessions in the background", authorLogin: "julia",
+                headRef: "feat/session-refresh", baseRef: "main", additions: 8, deletions: 4,
+                files: files,
+                checkRuns: [PRCheckRun(id: 1, name: "go test", status: "completed", conclusion: "failure")],
+                threads: [thread]
             ),
+            activeReview: PRActiveReviewState(comments: [suggestion]),
             guide: guide
         )
     }
 
-    @Test("The guided review lays out without a server and paints the diff beside the guide")
-    func rendersGuideBesideDiff() throws {
+    @Test("The focus reader lays out without a server and paints the diff beside its notes")
+    func rendersDiffBesideNotes() throws {
+        let rep = try Self.render(diffMode: .unified)
+
+        // The reader opens on the riskiest unread file, login.go, whose AI note
+        // and thread sit in the notes lane (the right 300pt) beside the diff.
+        #expect(Self.distinctColors(in: rep, xRange: 0.05...0.65) > 8, "the diff area is blank")
+        #expect(Self.distinctColors(in: rep, xRange: 0.79...0.97) > 8, "the notes lane is blank")
+        try Self.keep(rep, as: "pr-guided-review.png")
+    }
+
+    @Test("Split mode paints both sides and folds the notes in under their lines")
+    func rendersSplitWithInlineNotes() throws {
+        let rep = try Self.render(diffMode: .split)
+
+        // At 1280pt there's no room for a lane beside two columns, so the right
+        // half is the new side of the diff, not a blank lane.
+        #expect(Self.distinctColors(in: rep, xRange: 0.05...0.45) > 8, "the old side is blank")
+        #expect(Self.distinctColors(in: rep, xRange: 0.55...0.95) > 8, "the new side is blank")
+        try Self.keep(rep, as: "pr-focus-reader-split.png")
+    }
+
+    private static func render(diffMode: PRDiffView.Mode) throws -> NSBitmapImageRep {
         let store = QueryStore(client: nil)
-        store.setData(Self.envelope, for: PRWorkbenchAPI.getPRDetail(owner: "acme", repo: "vesper", number: 7))
+        store.setData(envelope, for: PRWorkbenchAPI.getPRDetail(owner: "acme", repo: "vesper", number: 7))
         let context = NativeScreenContext(
             match: NativeRouteMatch(
                 screen: .prWorkbenchDetail,
@@ -79,12 +115,17 @@ struct PRGuidedReviewRenderTests {
         ) { _, _ in }
         let theme = ThemeTokens(mode: .dark)
         let size = NSSize(width: 1280, height: 800)
+        // The reader keeps its layout in app storage; a throwaway suite keeps the
+        // test off the real defaults.
+        let defaults = try #require(UserDefaults(suiteName: "PRGuidedReviewRender.\(diffMode.rawValue)"))
+        defaults.set(diffMode.rawValue, forKey: "prWorkbench.diffMode")
 
         let host = NSHostingView(rootView: PRWorkbenchScreen()
             .frame(width: size.width, height: size.height)
             .background(theme.palette.background)
             .foregroundStyle(theme.palette.text)
             .tint(theme.palette.accent)
+            .defaultAppStorage(defaults)
             .environment(\.vesperTheme, theme)
             .environment(\.colorScheme, .dark)
             .environment(context))
@@ -96,18 +137,16 @@ struct PRGuidedReviewRenderTests {
 
         let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)
+        return rep
+    }
 
-        // The inspector (right 340pt) and the diff (the rest) both paint
-        // something other than the page background.
-        #expect(Self.distinctColors(in: rep, xRange: 0.05...0.65) > 8, "the diff area is blank")
-        #expect(Self.distinctColors(in: rep, xRange: 0.76...0.98) > 8, "the guide inspector is blank")
-
-        if let dir = ProcessInfo.processInfo.environment["VESPER_UI_SNAPSHOT_DIR"], !dir.isEmpty {
-            let url = URL(fileURLWithPath: dir, isDirectory: true)
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            let png = try #require(rep.representation(using: .png, properties: [:]))
-            try png.write(to: url.appendingPathComponent("pr-guided-review.png"))
-        }
+    /// Writes the PNG when `VESPER_UI_SNAPSHOT_DIR` is set.
+    private static func keep(_ rep: NSBitmapImageRep, as name: String) throws {
+        guard let dir = ProcessInfo.processInfo.environment["VESPER_UI_SNAPSHOT_DIR"], !dir.isEmpty else { return }
+        let url = URL(fileURLWithPath: dir, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let png = try #require(rep.representation(using: .png, properties: [:]))
+        try png.write(to: url.appendingPathComponent(name))
     }
 
     /// Counts the distinct colors on a coarse grid across a horizontal band of the bitmap.

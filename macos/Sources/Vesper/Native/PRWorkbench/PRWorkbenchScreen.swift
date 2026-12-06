@@ -51,8 +51,9 @@ struct PRWorkbenchObservationTracker {
 
 /// Native PR Review Workbench screen handling both:
 /// - `/prs` (PR queue & hub)
-/// - `/prs/:owner/:repo/:number` (full diff workbench, 4-angle AI pre-review, gated review submission,
-///   CI check logs, persona-proposed review approval strip, and closed-loop Fix-CI/Review launcher)
+/// - `/prs/:owner/:repo/:number` (a one-file-at-a-time focus reader in the guide's riskiest-first
+///   order, with 4-angle AI pre-review, gated review submission, CI check logs and the closed-loop
+///   Fix-CI/Review launcher in header popovers, and the persona-proposed review approval strip)
 struct PRWorkbenchScreen: View {
     @Environment(NativeScreenContext.self) var context
     @Environment(\.vesperTheme) var theme
@@ -69,10 +70,15 @@ struct PRWorkbenchScreen: View {
     // Workbench detail state
     @State var selectedFilePath: String? = nil
     @State var focusedLocation: JumpLocation? = nil
-    @State var showInspector = true
-    @State var inspectorTab: InspectorTab = .guide
     @State private var showCommitsPopover = false
-    @State private var showPRDescription = false
+    @State var showPRDescription = false
+    @State var openPanel: Panel? = nil
+    @AppStorage("prWorkbench.diffMode") var diffModeRaw = PRDiffView.Mode.unified.rawValue
+    /// The change (`PRDiffReadingLogic.changeStops`) J and K last moved to in the open file.
+    @State var changeIndex: Int? = nil
+    @State var commentRequest: PRDiffView.CommentRequest? = nil
+    @State var diffAreaWidth: CGFloat = 0
+    @FocusState var readerFocused: Bool
 
     // Review composer state
     @State var draftEvent = "COMMENT"
@@ -103,8 +109,6 @@ struct PRWorkbenchScreen: View {
 
     // Guided review
     @State var currentStopId: String? = nil
-    /// Files the reviewer folded or unfolded by hand, overriding the guide's default.
-    @State var foldOverrides: [String: Bool] = [:]
     @State var markingViewed: Set<String> = []
 
     // Transient error banner
@@ -126,7 +130,10 @@ struct PRWorkbenchScreen: View {
 
     struct JumpLocation: Equatable {
         var path: String
+        /// 0 opens the file at its top.
         var line: Int
+        /// `"RIGHT"` for a line of the new file, `"LEFT"` for a removed one.
+        var side: String = "RIGHT"
         var token: UUID = UUID()
     }
 
@@ -140,21 +147,11 @@ struct PRWorkbenchScreen: View {
         let isPersonaProposal: Bool
     }
 
-    enum InspectorTab: String, CaseIterable, Identifiable {
-        case guide
+    /// The header popover that's open.
+    enum Panel {
         case review
         case checks
         case preReview
-
-        var id: String { rawValue }
-        var label: String {
-            switch self {
-            case .guide: "Guide"
-            case .review: "Review"
-            case .checks: "Checks"
-            case .preReview: "Pre-Review"
-            }
-        }
     }
 
     enum FixLoopMode: String, CaseIterable, Identifiable {
@@ -223,7 +220,7 @@ struct PRWorkbenchScreen: View {
         }
         .onChange(of: context.find.current) { _, idx in
             guard let idx, activeTarget != nil, idx < detailFiles.count else { return }
-            selectedFilePath = detailFiles[idx].filename
+            selectFile(detailFiles[idx].filename)
         }
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
@@ -248,7 +245,9 @@ struct PRWorkbenchScreen: View {
             syncedDraftReviewId = nil
             actionError = nil
             currentStopId = nil
-            foldOverrides = [:]
+            changeIndex = nil
+            commentRequest = nil
+            openPanel = nil
             markingViewed = []
         }
         .onChange(of: envelope?.activeReview.draft?.id) { _, _ in
@@ -303,20 +302,13 @@ struct PRWorkbenchScreen: View {
                 search: searchQuery,
                 selectedPR: pr,
                 activeComments: envelope?.activeReview.comments ?? [],
-                selectedFilePath: selectedFilePath,
+                selectedFilePath: readerPath(pr.files, guide: envelope?.guide),
                 guide: envelope?.guide
             )
             return NativeChrome(
                 title: "\(pr.repository)#\(pr.number)",
                 subtitle: pr.title,
                 toolbarItems: [
-                    ShellToolbarItem(
-                        id: "pr.inspector",
-                        label: showInspector ? "Hide Inspector" : "Show Inspector",
-                        icon: "sidebar-right",
-                        kind: .toggle,
-                        on: showInspector
-                    ),
                     ShellToolbarItem(
                         id: "pr.refresh",
                         label: "Refresh",
@@ -349,10 +341,6 @@ struct PRWorkbenchScreen: View {
             switch itemId {
             case "pr.refresh":
                 Task { await refreshActiveData() }
-            case "pr.inspector":
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    showInspector.toggle()
-                }
             default:
                 break
             }
@@ -377,9 +365,7 @@ struct PRWorkbenchScreen: View {
                 context.navigate(path)
             }
         case .selectFile(let path):
-            foldOverrides[path] = false
-            selectedFilePath = path
-            focusedLocation = JumpLocation(path: path, line: 0)
+            selectFile(path)
         }
     }
 
@@ -439,17 +425,8 @@ struct PRWorkbenchScreen: View {
                     Divider().overlay(p.border)
                 }
 
-                HStack(spacing: 0) {
-                    diffWorkspace(target: target, pr: pr, active: active, guide: envelope.guide, p: p)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if showInspector {
-                        Divider().overlay(p.border)
-                        rightInspector(target: target, pr: pr, active: active, linked: envelope.linkedPushRequest, guide: envelope.guide, p: p)
-                            .frame(width: 340)
-                            .frame(maxHeight: .infinity)
-                    }
-                }
+                focusReader(target: target, pr: pr, active: active, guide: envelope.guide, p: p)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
             VStack(spacing: 8) {
@@ -498,68 +475,10 @@ struct PRWorkbenchScreen: View {
 
                 Spacer(minLength: 8)
 
-                // Run 4-Angle AI Pre-Review
-                Button {
-                    Task { await runPreReview(target: target) }
-                } label: {
-                    HStack(spacing: 5) {
-                        if runningPreReview {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "sparkles")
-                        }
-                        Text(runningPreReview ? "Pre-Reviewing\u{2026}" : "4-Angle Pre-Review")
-                    }
-                }
-                .buttonStyle(.vesper(.primary))
-                .controlSize(.small)
-                .disabled(runningPreReview)
-
-                // Fix CI / Address Review
-                Button {
-                    showInspector = true
-                    inspectorTab = .checks
-                    Task { await launchFixLoop(target: target, mode: fixLoopMode, extra: fixLoopExtra) }
-                } label: {
-                    HStack(spacing: 5) {
-                        if launchingFixLoop {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "wrench.and.screwdriver")
-                        }
-                        Text(launchingFixLoop ? "Launching\u{2026}" : "Fix CI / Review")
-                    }
-                }
-                .buttonStyle(.vesper(.outline))
-                .controlSize(.small)
-                .disabled(launchingFixLoop)
-
-                if !pr.url.isEmpty {
-                    Button {
-                        context.openExternal(pr.url, bypassPRWorkbench: true)
-                    } label: {
-                        Label("GitHub", systemImage: "arrow.up.right.square")
-                    }
-                    .buttonStyle(.vesper(.outline))
-                    .controlSize(.small)
-                }
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        showInspector.toggle()
-                    }
-                } label: {
-                    Image(systemName: "sidebar.right")
-                        .font(.system(size: 13))
-                        .foregroundStyle(showInspector ? p.accent : p.secondaryText)
-                        .frame(width: 28, height: 28)
-                        .background(showInspector ? p.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .help(showInspector ? "Hide Inspector" : "Show Inspector")
+                headerActions(target: target, pr: pr, envelope: envelope, p: p)
             }
 
-            // Metadata sub-row: branch badge, diffstats, commit selector, linked chat
+            // Metadata sub-row: branch badge, diffstats, commits, linked chat, description, guide progress
             HStack(spacing: 10) {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.triangle.branch")
@@ -621,7 +540,42 @@ struct PRWorkbenchScreen: View {
                     .buttonStyle(.plain)
                 }
 
+                if !pr.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        showPRDescription.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "text.alignleft")
+                                .font(.system(size: 10))
+                            Text("Description")
+                                .font(.system(size: 11))
+                        }
+                        .foregroundStyle(p.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: $showPRDescription) {
+                        ScrollView {
+                            Text(pr.body)
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.text)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                        }
+                        .frame(width: 460)
+                        .frame(maxHeight: 420)
+                    }
+                }
+
                 Spacer()
+
+                if let guide = envelope.guide {
+                    Text(PRGuideLogic.progressLine(guide.summary))
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.tertiaryText)
+                        .lineLimit(1)
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -795,188 +749,4 @@ struct PRWorkbenchScreen: View {
         .padding(.vertical, 8)
         .background(theme.swiftUIColor("pill-done-bg", fallback: Color.green.opacity(0.1)))
     }
-
-    // MARK: - Main Diff Workspace
-
-    private func diffWorkspace(
-        target: PRTarget,
-        pr: PRDetail,
-        active: PRActiveReviewState,
-        guide: PRReviewGuide?,
-        p: NativePalette
-    ) -> some View {
-        let diffActions = PRDiffActions(
-            onAddComment: { path, line, side, body in
-                await addInlineComment(target: target, pr: pr, draftId: active.draft?.id, path: path, line: line, side: side, body: body)
-            },
-            onUpdateComment: { commentId, body in
-                await updateInlineComment(target: target, commentId: commentId, body: body)
-            },
-            onDeleteComment: { commentId in
-                await deleteInlineComment(target: target, commentId: commentId)
-            },
-            onPromoteSuggestion: { commentId, editedBody in
-                await promoteSuggestion(target: target, commentId: commentId, body: editedBody)
-            },
-            onDismissSuggestion: { commentId in
-                await dismissSuggestion(target: target, commentId: commentId)
-            },
-            onReplyThread: { inReplyToId, body in
-                await replyToThread(target: target, inReplyToId: inReplyToId, body: body)
-            },
-            onResolveThread: { threadNodeId, resolved in
-                await resolveThread(target: target, threadNodeId: threadNodeId, resolved: resolved)
-            }
-        )
-
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if !pr.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        prDescriptionCard(bodyText: pr.body, p: p)
-                    }
-
-                    if pr.files.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: "doc.text.magnifyingglass")
-                                .font(.system(size: 24))
-                                .foregroundStyle(p.tertiaryText)
-                            Text("No changed files returned for this pull request.")
-                                .font(.system(size: 13))
-                                .foregroundStyle(p.secondaryText)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 48)
-                    } else {
-                        ForEach(PRGuideLogic.readingOrder(pr.files, guide: guide)) { file in
-                            let guideFile = PRGuideLogic.file(file.filename, in: guide)
-                            let folded = foldOverrides[file.filename] ?? PRGuideLogic.startsFolded(guideFile)
-                            VStack(alignment: .leading, spacing: 6) {
-                                if let guideFile {
-                                    guideFileBar(target: target, file: file, guideFile: guideFile, folded: folded, p: p)
-                                }
-                                if !folded {
-                                    PRDiffView(
-                                        file: file,
-                                        comments: active.comments,
-                                        threads: pr.threads,
-                                        focusedLine: focusedLocation?.path == file.filename ? focusedLocation?.line : nil,
-                                        actions: diffActions
-                                    )
-                                }
-                            }
-                            .id("file:\(file.filename)")
-                        }
-                    }
-                }
-                .padding(16)
-            }
-            .onChange(of: focusedLocation) { _, loc in
-                guard let loc else { return }
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    if loc.line > 0 {
-                        proxy.scrollTo("line:\(loc.path):\(loc.line)", anchor: .center)
-                    } else {
-                        proxy.scrollTo("file:\(loc.path)", anchor: .top)
-                    }
-                }
-            }
-        }
-    }
-
-    /// The guide's strip above a file's diff: its viewed mark, why it matters
-    /// or doesn't, and, when the diff is folded away, the file's name.
-    private func guideFileBar(
-        target: PRTarget,
-        file: PRFile,
-        guideFile: PRGuideFile,
-        folded: Bool,
-        p: NativePalette
-    ) -> some View {
-        let viewed = guideFile.view == PRGuideLogic.viewViewed
-        return HStack(spacing: 8) {
-            Button {
-                Task { await setViewed(target: target, guideFile: guideFile, viewed: !viewed) }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: viewed ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(viewed ? theme.swiftUIColor("pill-done-fg", fallback: .green) : p.tertiaryText)
-                    Text(viewed ? "Viewed" : "Mark viewed")
-                        .foregroundStyle(viewed ? p.secondaryText : p.text)
-                }
-                .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .disabled(markingViewed.contains(file.filename))
-            .accessibilityLabel(viewed ? "Viewed \(file.filename). Clear the mark" : "Mark \(file.filename) viewed")
-
-            if guideFile.view == PRGuideLogic.viewChanged {
-                TonePill(label: "Changed since you viewed it", tone: "human")
-            }
-            if guideFile.category == PRGuideLogic.categoryMechanical {
-                TonePill(label: guideFile.mechanicalReason.isEmpty ? "Needs no reading" : guideFile.mechanicalReason, tone: "neutral")
-            } else if guideFile.level != "low" {
-                TonePill(label: PRGuideLogic.levelLabel(guideFile.level), tone: PRGuideLogic.levelTone(guideFile.level))
-            }
-
-            if folded {
-                Text(file.filename)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(p.secondaryText)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text("+\(file.additions) \u{2212}\(file.deletions)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(p.tertiaryText)
-            }
-
-            Spacer(minLength: 8)
-
-            Button(folded ? "Show diff" : "Hide diff") {
-                withAnimation(.easeInOut(duration: 0.14)) {
-                    foldOverrides[file.filename] = !folded
-                }
-            }
-            .buttonStyle(.borderless)
-            .font(.system(size: 11))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
-    }
-
-    private func prDescriptionCard(bodyText: String, p: NativePalette) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.14)) {
-                    showPRDescription.toggle()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: showPRDescription ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(p.secondaryText)
-                    Text("Pull Request Description")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(p.text)
-                    Spacer()
-                }
-            }
-            .buttonStyle(.plain)
-
-            if showPRDescription {
-                Text(bodyText)
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.secondaryText)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 4)
-            }
-        }
-        .padding(12)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
-    }
-
 }
