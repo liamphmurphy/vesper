@@ -179,7 +179,7 @@ final class InboxTrayTests: XCTestCase {
         ]
         let t = InboxTray.items(items)
         XCTAssertEqual(t.needs.map(\.id), ["a1", "a2", "q1", "m-ask", "gate"])
-        XCTAssertEqual(t.updates.map(\.id), ["sched", "m-fyi", "pr"])
+        XCTAssertEqual(t.updates.map(\.id), ["sched", "m-fyi"])
         XCTAssertEqual(t.unread, ["sched", "m-fyi"])
         XCTAssertEqual(InboxTray.items(items, updatesLimit: 1).updates.map(\.id), ["sched"])
     }

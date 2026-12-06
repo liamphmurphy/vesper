@@ -73,7 +73,7 @@ final class SystemServices {
     func sendRailCall(_ call: APICall) async throws {
         guard let client else { throw APIError.unreachable }
         _ = try await client.send(call)
-        store.invalidate(QueryInvalidation(resources: ["chats", "connectors", "api-secrets", "inbox", "bootstrap"]))
+        store.invalidate(QueryInvalidation(resources: ["chats", "connectors", "api-secrets", "inbox", "bootstrap", "home"]))
         await inboxMonitor.refreshNow()
     }
 

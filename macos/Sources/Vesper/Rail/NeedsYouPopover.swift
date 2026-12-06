@@ -138,9 +138,9 @@ private struct NeedsYouContent: View {
                     .foregroundStyle(p.accent)
                     .disabled(clearingAll)
                 } else if !showHealth && tab == .updates && !inbox.tray.unread.isEmpty {
-                    Button(clearingAll ? "Clearing…" : "Mark all read") {
+                    Button(clearingAll ? "Clearing…" : "Clear all") {
                         let ids = inbox.tray.unread
-                        clearBulk(ids, label: ids.count == 1 ? "Marked 1 read" : "Marked \(ids.count) read")
+                        clearBulk(ids, label: ids.count == 1 ? "Cleared 1 item" : "Cleared \(ids.count) items")
                     }
                     .buttonStyle(.plain)
                     .font(.caption.weight(.medium))
