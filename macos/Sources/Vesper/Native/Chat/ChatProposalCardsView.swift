@@ -502,12 +502,20 @@ struct ChatPushRequestStackView: View {
 
     let requests: [API.PushRequest]
     var avatarSize: AppearanceChatAvatarSize? = nil
+    /// Active turn's run context, used only while a push request is `staging` before
+    /// `report.selfCheck` is persisted so Stage 1 carries over seamlessly from `run_pr_gates`.
+    var liveRunId: String? = nil
+    var liveSince: String? = nil
 
     var body: some View {
         let resolvedAvatarSize = avatarSize ?? theme.chatAvatarSize
         VStack(alignment: .leading, spacing: 10) {
             ForEach(requests, id: \.id) { request in
-                ChatPushRequestCardView(request: request)
+                ChatPushRequestCardView(
+                    request: request,
+                    liveRunId: liveRunId,
+                    liveSince: liveSince
+                )
             }
         }
         .frame(maxWidth: 720, alignment: .leading)
@@ -520,8 +528,28 @@ struct ChatPushRequestCardView: View {
     @Environment(\.vesperTheme) private var theme
 
     let request: API.PushRequest
+    var liveRunId: String? = nil
+    var liveSince: String? = nil
     @State private var busy = false
     @State private var errorMessage: String?
+
+    /// Reads the turn's live `run_pr_gates` self-check only during the brief window
+    /// after `request_push` creates a staging push request and before `Runner.stage`
+    /// attaches `self_check` to `request.gateReport`.
+    private var liveSelfCheckBridge: ChatPRGateLiveState? {
+        guard request.state == .staging,
+              request.gateReport?.selfCheck == nil,
+              let liveRunId, !liveRunId.isEmpty else {
+            return nil
+        }
+        let liveEvents = context.store.entry(ChatTurnActivity.liveEventsRequest(runId: liveRunId, since: liveSince)).data?.events ?? []
+        let persistedRaw = liveEvents.isEmpty
+            ? (context.store.entry(API.listRunEvents(id: liveRunId)).data?.events ?? [])
+            : liveEvents
+        let persisted = persistedRaw.map(ChatRunEvent.init)
+        let merged = context.chatStreams.mergedEvents(persisted: persisted, runId: liveRunId)
+        return ChatTurnActivity.fold(events: merged, since: liveSince, now: Date()).prGateLive
+    }
 
     var body: some View {
         let p = theme.palette
@@ -558,6 +586,8 @@ struct ChatPushRequestCardView: View {
                     report: report,
                     live: request.state == .staging,
                     pushState: request.state,
+                    liveSelfCheck: liveSelfCheckBridge,
+                    onInspectLogs: { context.showLogs() },
                     onOpenDraftPR: { context.openExternal($0) }
                 )
             }
