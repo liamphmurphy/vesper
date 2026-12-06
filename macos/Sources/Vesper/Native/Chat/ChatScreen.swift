@@ -73,6 +73,23 @@ final class ChatScreenModel {
     var wizardStep: OnboardingLogic.WizardStep = .greeting
     var wizardDismissed = false
 
+    func resetComposerOverrides() {
+        selectedHarness = nil
+        selectedModel = nil
+        selectedEffort = nil
+        selectedRepoUrl = nil
+    }
+
+    func resetForChatSwitch(from oldId: String? = nil) {
+        resetComposerOverrides()
+        resetInspectorForChatSwitch()
+        inlineRenamingChatId = nil
+        inlineRenameDraft = ""
+        if let oldId, stoppingChatId == oldId {
+            stoppingChatId = nil
+        }
+    }
+
     func resetInspectorForChatSwitch() {
         inspectorTabId = ""
         activeDesignId = nil
@@ -445,10 +462,7 @@ struct ChatScreen: View {
         }
         .onChange(of: chatId) { oldId, newId in
             if oldId != newId {
-                model.resetInspectorForChatSwitch()
-                model.inlineRenamingChatId = nil
-                model.inlineRenameDraft = ""
-                if model.stoppingChatId == oldId { model.stoppingChatId = nil }
+                model.resetForChatSwitch(from: oldId)
                 applyInspectorQuery(context.match.query, canvases: currentCanvases())
             }
         }
