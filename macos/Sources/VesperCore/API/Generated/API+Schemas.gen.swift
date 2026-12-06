@@ -28829,6 +28829,80 @@ extension API {
         }
     }
 
+    public struct VMDepsPinRefreshRequest: Codable, Sendable, Equatable {
+        /// Optional channel override (defaults to workspace nixpkgs_channel)
+        public var channel: Swift.String?
+        /// Queue a batched pre-warm of approved_toolbox when the revision advances (default true)
+        public var prewarmToolbox: Swift.Bool?
+
+        public init(
+            channel: Swift.String? = nil,
+            prewarmToolbox: Swift.Bool? = nil
+        ) {
+            self.channel = channel
+            self.prewarmToolbox = prewarmToolbox
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case channel
+            case prewarmToolbox = "prewarm_toolbox"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.channel = try c.decodeIfPresent(Swift.String.self, forKey: .channel)
+            self.prewarmToolbox = try c.decodeIfPresent(Swift.Bool.self, forKey: .prewarmToolbox)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(channel, forKey: .channel)
+            try c.encodeIfPresent(prewarmToolbox, forKey: .prewarmToolbox)
+        }
+    }
+
+    public struct VMDepsPinRefreshResponse: Codable, Sendable, Equatable {
+        public var config: VMDepsWorkspaceConfig
+        public var previousRev: Swift.String?
+        public var resolvedRev: Swift.String
+        public var updated: Swift.Bool
+
+        public init(
+            config: VMDepsWorkspaceConfig,
+            previousRev: Swift.String? = nil,
+            resolvedRev: Swift.String,
+            updated: Swift.Bool
+        ) {
+            self.config = config
+            self.previousRev = previousRev
+            self.resolvedRev = resolvedRev
+            self.updated = updated
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case config
+            case previousRev = "previous_rev"
+            case resolvedRev = "resolved_rev"
+            case updated
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.config = try c.decode(VMDepsWorkspaceConfig.self, forKey: .config)
+            self.previousRev = try c.decodeIfPresent(Swift.String.self, forKey: .previousRev)
+            self.resolvedRev = try c.decode(Swift.String.self, forKey: .resolvedRev)
+            self.updated = try c.decode(Swift.Bool.self, forKey: .updated)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(config, forKey: .config)
+            try c.encodeIfPresent(previousRev, forKey: .previousRev)
+            try c.encode(resolvedRev, forKey: .resolvedRev)
+            try c.encode(updated, forKey: .updated)
+        }
+    }
+
     public struct VMDepsToolboxAddRequest: Codable, Sendable, Equatable {
         public var package: Swift.String
         public var prewarm: Swift.Bool?
@@ -28861,103 +28935,139 @@ extension API {
 
     public struct VMDepsWorkspaceConfig: Codable, Sendable, Equatable {
         public var approvedToolbox: [Swift.String]
+        public var autoUpdate: Swift.Bool
         public var cacheStats: RunnerCacheStats
         public var flakeRef: Swift.String
         public var nixpkgsChannel: Swift.String
         public var nixpkgsRev: Swift.String
         public var pinnedAt: Swift.String?
+        public var previousNixpkgsRev: Swift.String?
+        public var previousShortRev: Swift.String?
         public var recentJobs: [RunnerCacheJob]
+        public var refreshIntervalDays: Swift.Int
         public var shortRev: Swift.String
 
         public init(
             approvedToolbox: [Swift.String],
+            autoUpdate: Swift.Bool,
             cacheStats: RunnerCacheStats,
             flakeRef: Swift.String,
             nixpkgsChannel: Swift.String,
             nixpkgsRev: Swift.String,
             pinnedAt: Swift.String? = nil,
+            previousNixpkgsRev: Swift.String? = nil,
+            previousShortRev: Swift.String? = nil,
             recentJobs: [RunnerCacheJob],
+            refreshIntervalDays: Swift.Int,
             shortRev: Swift.String
         ) {
             self.approvedToolbox = approvedToolbox
+            self.autoUpdate = autoUpdate
             self.cacheStats = cacheStats
             self.flakeRef = flakeRef
             self.nixpkgsChannel = nixpkgsChannel
             self.nixpkgsRev = nixpkgsRev
             self.pinnedAt = pinnedAt
+            self.previousNixpkgsRev = previousNixpkgsRev
+            self.previousShortRev = previousShortRev
             self.recentJobs = recentJobs
+            self.refreshIntervalDays = refreshIntervalDays
             self.shortRev = shortRev
         }
 
         enum CodingKeys: Swift.String, CodingKey {
             case approvedToolbox = "approved_toolbox"
+            case autoUpdate = "auto_update"
             case cacheStats = "cache_stats"
             case flakeRef = "flake_ref"
             case nixpkgsChannel = "nixpkgs_channel"
             case nixpkgsRev = "nixpkgs_rev"
             case pinnedAt = "pinned_at"
+            case previousNixpkgsRev = "previous_nixpkgs_rev"
+            case previousShortRev = "previous_short_rev"
             case recentJobs = "recent_jobs"
+            case refreshIntervalDays = "refresh_interval_days"
             case shortRev = "short_rev"
         }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.approvedToolbox = try c.decodeIfPresent([Swift.String].self, forKey: .approvedToolbox) ?? []
+            self.autoUpdate = try c.decode(Swift.Bool.self, forKey: .autoUpdate)
             self.cacheStats = try c.decode(RunnerCacheStats.self, forKey: .cacheStats)
             self.flakeRef = try c.decode(Swift.String.self, forKey: .flakeRef)
             self.nixpkgsChannel = try c.decode(Swift.String.self, forKey: .nixpkgsChannel)
             self.nixpkgsRev = try c.decode(Swift.String.self, forKey: .nixpkgsRev)
             self.pinnedAt = try c.decodeIfPresent(Swift.String.self, forKey: .pinnedAt)
+            self.previousNixpkgsRev = try c.decodeIfPresent(Swift.String.self, forKey: .previousNixpkgsRev)
+            self.previousShortRev = try c.decodeIfPresent(Swift.String.self, forKey: .previousShortRev)
             self.recentJobs = try c.decodeIfPresent([RunnerCacheJob].self, forKey: .recentJobs) ?? []
+            self.refreshIntervalDays = try c.decode(Swift.Int.self, forKey: .refreshIntervalDays)
             self.shortRev = try c.decode(Swift.String.self, forKey: .shortRev)
         }
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(approvedToolbox, forKey: .approvedToolbox)
+            try c.encode(autoUpdate, forKey: .autoUpdate)
             try c.encode(cacheStats, forKey: .cacheStats)
             try c.encode(flakeRef, forKey: .flakeRef)
             try c.encode(nixpkgsChannel, forKey: .nixpkgsChannel)
             try c.encode(nixpkgsRev, forKey: .nixpkgsRev)
             try c.encodeIfPresent(pinnedAt, forKey: .pinnedAt)
+            try c.encodeIfPresent(previousNixpkgsRev, forKey: .previousNixpkgsRev)
+            try c.encodeIfPresent(previousShortRev, forKey: .previousShortRev)
             try c.encode(recentJobs, forKey: .recentJobs)
+            try c.encode(refreshIntervalDays, forKey: .refreshIntervalDays)
             try c.encode(shortRev, forKey: .shortRev)
         }
     }
 
     public struct VMDepsWorkspaceConfigPatch: Codable, Sendable, Equatable {
         public var approvedToolbox: [Swift.String]?
+        public var autoUpdate: Swift.Bool?
         public var nixpkgsChannel: Swift.String?
         public var nixpkgsRev: Swift.String?
+        public var refreshIntervalDays: Swift.Int?
 
         public init(
             approvedToolbox: [Swift.String]? = nil,
+            autoUpdate: Swift.Bool? = nil,
             nixpkgsChannel: Swift.String? = nil,
-            nixpkgsRev: Swift.String? = nil
+            nixpkgsRev: Swift.String? = nil,
+            refreshIntervalDays: Swift.Int? = nil
         ) {
             self.approvedToolbox = approvedToolbox
+            self.autoUpdate = autoUpdate
             self.nixpkgsChannel = nixpkgsChannel
             self.nixpkgsRev = nixpkgsRev
+            self.refreshIntervalDays = refreshIntervalDays
         }
 
         enum CodingKeys: Swift.String, CodingKey {
             case approvedToolbox = "approved_toolbox"
+            case autoUpdate = "auto_update"
             case nixpkgsChannel = "nixpkgs_channel"
             case nixpkgsRev = "nixpkgs_rev"
+            case refreshIntervalDays = "refresh_interval_days"
         }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.approvedToolbox = try c.decodeIfPresent([Swift.String].self, forKey: .approvedToolbox)
+            self.autoUpdate = try c.decodeIfPresent(Swift.Bool.self, forKey: .autoUpdate)
             self.nixpkgsChannel = try c.decodeIfPresent(Swift.String.self, forKey: .nixpkgsChannel)
             self.nixpkgsRev = try c.decodeIfPresent(Swift.String.self, forKey: .nixpkgsRev)
+            self.refreshIntervalDays = try c.decodeIfPresent(Swift.Int.self, forKey: .refreshIntervalDays)
         }
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encodeIfPresent(approvedToolbox, forKey: .approvedToolbox)
+            try c.encodeIfPresent(autoUpdate, forKey: .autoUpdate)
             try c.encodeIfPresent(nixpkgsChannel, forKey: .nixpkgsChannel)
             try c.encodeIfPresent(nixpkgsRev, forKey: .nixpkgsRev)
+            try c.encodeIfPresent(refreshIntervalDays, forKey: .refreshIntervalDays)
         }
     }
 

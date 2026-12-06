@@ -216,8 +216,9 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		DesignWorker:   &designs.Worker{URL: cfg.DesignWorkerURL, Token: cfg.DesignWorkerToken},
 		PDF:            &pdfrender.Native{},
 		Log:            log,
-		Usage:          &usage.Service{Q: q, Log: log},
-		Exporter:       exporter(cfg, pool, log),
+		Usage:           &usage.Service{Q: q, Log: log},
+		Exporter:        exporter(cfg, pool, log),
+		NixpkgsResolver: vmdeps.NewHydraChannelResolver(),
 	}
 	srv.Runs.CustomApps = srv.CustomApps()
 	defer srv.CloseCustomApps()
@@ -495,6 +496,10 @@ func runRunner(ctx context.Context, log *slog.Logger) error {
 	runnerSemantic.BlobBucket = cfg.Blob.ArtifactBucket
 	defer runnerSemantic.Close()
 	go runnerSemantic.StartNeuralModelUpgrade(ctx, "", log)
+	var nixpkgsResolver vmdeps.ChannelResolver
+	if rc.Backend != "fake" {
+		nixpkgsResolver = vmdeps.NewHydraChannelResolver()
+	}
 	r := &runner.Runner{
 		Cfg: runner.Config{
 			ModelPrices: rc.ModelPrices,
@@ -506,6 +511,7 @@ func runRunner(ctx context.Context, log *slog.Logger) error {
 		},
 		Pool: pool, Backend: backend, Secrets: secretStore,
 		Tracker: &tracker.Service{Pool: pool}, Blobs: blobs, Attachments: blobs, Log: log,
+		NixpkgsResolver: nixpkgsResolver,
 		Media:     mediaSvc,
 		Semantic:  runnerSemantic,
 		Workflows: workflows,

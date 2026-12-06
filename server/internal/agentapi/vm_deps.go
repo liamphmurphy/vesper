@@ -201,20 +201,30 @@ func listInstalledPackagesTool(ctx context.Context, d Deps, c agents.Caller, _ E
 		}
 	}
 
+	pinned := map[string]string{
+		"channel":               info.wsCfg.NixpkgsChannel,
+		"rev":                   info.wsCfg.NixpkgsRev,
+		"short_rev":             info.wsCfg.ShortRev(),
+		"flake_ref":             info.wsCfg.FlakeRef(),
+		"auto_update":           fmt.Sprintf("%t", info.wsCfg.AutoUpdate),
+		"refresh_interval_days": fmt.Sprintf("%d", info.wsCfg.RefreshIntervalDays),
+	}
+	if info.wsCfg.PinnedAt != nil {
+		pinned["pinned_at"] = info.wsCfg.PinnedAt.UTC().Format(time.RFC3339)
+	}
+	if prevShort := info.wsCfg.PreviousShortRev(); prevShort != "" {
+		pinned["previous_short_rev"] = prevShort
+	}
+
 	return ListInstalledPackagesOut{
 		InstalledPackages:  installed,
 		ActiveCapabilities: activeCaps,
 		PersonaPolicy:      info.personaCfg,
-		PinnedNixpkgs: map[string]string{
-			"channel":   info.wsCfg.NixpkgsChannel,
-			"rev":       info.wsCfg.NixpkgsRev,
-			"short_rev": info.wsCfg.ShortRev(),
-			"flake_ref": info.wsCfg.FlakeRef(),
-		},
-		ApprovedToolbox: info.wsCfg.ApprovedToolbox,
-		RepoPackages:    info.repoPkgs,
-		RepoKey:         info.repoKey,
-		PendingRequests: pending,
+		PinnedNixpkgs:      pinned,
+		ApprovedToolbox:    info.wsCfg.ApprovedToolbox,
+		RepoPackages:       info.repoPkgs,
+		RepoKey:            info.repoKey,
+		PendingRequests:    pending,
 	}, nil
 }
 

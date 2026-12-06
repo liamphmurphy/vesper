@@ -4832,6 +4832,28 @@ extension API {
         )
     }
 
+    /// Resolve the configured NixOS channel from Hydra (channels.nixos.org) and update the workspace nixpkgs pin
+    ///
+    /// `POST /vm-deps/pin/refresh`
+    public static func refreshVMDepsPin(body: VMDepsPinRefreshRequest? = nil) -> APIRequest<VMDepsPinRefreshResponse> {
+        return APIRequest(
+            method: "POST", template: "/vm-deps/pin/refresh",
+            path: "/api/v1/vm-deps/pin/refresh",
+            query: [], headers: [:], body: body.map { APIRequestBody.json($0) }, decode: .json
+        )
+    }
+
+    /// Roll back the workspace nixpkgs pin to the previous revision and pause automatic updates
+    ///
+    /// `POST /vm-deps/pin/rollback`
+    public static func rollbackVMDepsPin() -> APIRequest<VMDepsWorkspaceConfig> {
+        return APIRequest(
+            method: "POST", template: "/vm-deps/pin/rollback",
+            path: "/api/v1/vm-deps/pin/rollback",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
     /// Add a nixpkgs attribute to the workspace approved toolbox and optionally pre-warm the host Nix cache
     ///
     /// `POST /vm-deps/toolbox`
