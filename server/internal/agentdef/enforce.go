@@ -100,6 +100,17 @@ var Capabilities = map[string]Caps{
 // CapsOf returns the capability flags for a harness name.
 func CapsOf(harness string) Caps { return Capabilities[harness] }
 
+// WorkflowImageDelivery reports how a harness hands generated workflow images
+// back to the runner: "collected" when the runner harvests saved paths from
+// the harness's own output directory, or "outbox" when the turn copies files
+// into .vesper-run/outbox/.
+func (c Caps) WorkflowImageDelivery() string {
+	if c.CollectsGeneratedImages {
+		return "collected"
+	}
+	return "outbox"
+}
+
 // Enforcement is how strongly a scope holds (§6.3), strongest first:
 //   - credential: the agent only gets the secret when the scope is allowed;
 //   - brokered:   Vesper performs the action (run_gated) after approval;

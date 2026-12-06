@@ -12,121 +12,73 @@ struct SettingsSpacesPane: View {
 
     var body: some View {
         let spacesEntry = store?.entry(API.listChatSpaces())
-        let bootEntry = store?.entry(API.getBootstrap())
         let spaces = spacesEntry?.data?.spaces ?? []
         let selectedSpace = spaces.first(where: { $0.id == navigation.spaceId }) ?? spaces.first
 
-        ScrollViewReader { proxy in
-            SettingsScrollContainer {
-                SettingsPaneHeader(
-                    "Spaces",
-                    subtitle: "Per-space memory and agent skill overrides."
-                ) {
-                    Button("New Space") {
-                        aux.openInMainWindow("/spaces/new")
-                    }
-                }
-
-                if let errorMessage {
-                    SettingsBanner(tone: .blocked, title: "Space action failed", message: errorMessage)
-                }
-
-                if spacesEntry?.hasData == true {
-                    if spaces.isEmpty {
-                        SettingsCard("No spaces yet") {
-                            Text("Create a space to keep separate memory for a topic or repository and customize agent skills per space.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                            Button("Create Space") { aux.openInMainWindow("/spaces/new") }
-                                .buttonStyle(.borderedProminent)
-                        }
-                    } else if let space = selectedSpace {
-                        SettingsCard("Space memory") {
-                            Picker("Space", selection: Binding(
-                                get: { space.id },
-                                set: { navigation.spaceId = $0 }
-                            )) {
-                                ForEach(spaces, id: \.id) { sp in
-                                    Text(sp.memoryCount > 0 ? "\(sp.name) (\(sp.memoryCount))" : sp.name).tag(sp.id)
-                                }
-                            }
-                            .frame(width: 280)
-
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(space.spaceMemory
-                                         ? "Chats in \(space.name) store memories isolated to this space."
-                                         : "Space memory is off: chats here use your general memory.")
-                                        .font(.callout)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button("Open \(space.name)") {
-                                    aux.openInMainWindow("/spaces/\(space.id)")
-                                }
-                            }
-
-                            Divider()
-
-                            SpaceMemoryListView(aux: aux, spaceId: space.id, errorMessage: $errorMessage)
-                        }
-                    }
-                } else if spacesEntry?.isFetching == true {
-                    SettingsCard { ProgressView("Loading spaces…") }
-                } else {
-                    SettingsUnavailableCard(title: "Couldn't load spaces", error: spacesEntry?.error) {
-                        Task { await store?.refetch(API.listChatSpaces()) }
-                    }
-                }
-
-                SettingsCard(
-                    "Space overrides",
-                    subtitle: "Customize an agent's skills for one space while keeping future agent definition updates."
-                ) {
-                    if let boot = bootEntry?.data {
-                        let workAgents = boot.agents.filter { $0.kind == .main }
-                        let activeProjects = boot.projects.filter { !$0.archived }
-                        if activeProjects.isEmpty || workAgents.isEmpty {
-                            Text("No space overrides available yet. Create a space that tracks work and an agent first.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(workAgents, id: \.id) { agent in
-                                HStack {
-                                    Text(agent.name).font(.callout.weight(.medium))
-                                    Text("@\(agent.handle)").font(.caption.monospaced()).foregroundStyle(.secondary)
-                                    Spacer()
-                                    Button("Manage \(agent.name) project skills") {
-                                        aux.openInMainWindow("/agents/\(agent.handle)?tab=skills#overrides")
-                                    }
-                                }
-                                Divider()
-                            }
-                        }
-                    } else if bootEntry?.isFetching == true {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        SettingsUnavailableCard(title: "Couldn't load agent overrides", error: bootEntry?.error) {
-                            Task { await store?.refetch(API.getBootstrap()) }
-                        }
-                    }
-                }
-                .id("overrides")
-            }
-            .onAppear {
-                if navigation.anchor == "overrides" {
-                    proxy.scrollTo("overrides", anchor: .top)
+        SettingsScrollContainer {
+            SettingsPaneHeader(
+                "Spaces",
+                subtitle: "Per-space memory and isolation settings."
+            ) {
+                Button("New Space") {
+                    aux.openInMainWindow("/spaces/new")
                 }
             }
-            .onChange(of: navigation.anchor) { _, next in
-                if next == "overrides" {
-                    withAnimation { proxy.scrollTo("overrides", anchor: .top) }
+
+            if let errorMessage {
+                SettingsBanner(tone: .blocked, title: "Space action failed", message: errorMessage)
+            }
+
+            if spacesEntry?.hasData == true {
+                if spaces.isEmpty {
+                    SettingsCard("No spaces yet") {
+                        Text("Create a space to keep separate memory for a topic or repository.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Button("Create Space") { aux.openInMainWindow("/spaces/new") }
+                            .buttonStyle(.borderedProminent)
+                    }
+                } else if let space = selectedSpace {
+                    SettingsCard("Space memory") {
+                        Picker("Space", selection: Binding(
+                            get: { space.id },
+                            set: { navigation.spaceId = $0 }
+                        )) {
+                            ForEach(spaces, id: \.id) { sp in
+                                Text(sp.memoryCount > 0 ? "\(sp.name) (\(sp.memoryCount))" : sp.name).tag(sp.id)
+                            }
+                        }
+                        .frame(width: 280)
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(space.spaceMemory
+                                     ? "Chats in \(space.name) store memories isolated to this space."
+                                     : "Space memory is off: chats here use your general memory.")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Open \(space.name)") {
+                                aux.openInMainWindow("/spaces/\(space.id)")
+                            }
+                        }
+
+                        Divider()
+
+                        SpaceMemoryListView(aux: aux, spaceId: space.id, errorMessage: $errorMessage)
+                    }
+                }
+            } else if spacesEntry?.isFetching == true {
+                SettingsCard { ProgressView("Loading spaces…") }
+            } else {
+                SettingsUnavailableCard(title: "Couldn't load spaces", error: spacesEntry?.error) {
+                    Task { await store?.refetch(API.listChatSpaces()) }
                 }
             }
         }
         .task {
             store?.load(API.listChatSpaces())
-            store?.load(API.getBootstrap())
         }
     }
 }

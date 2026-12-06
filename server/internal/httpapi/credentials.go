@@ -2,80 +2,12 @@ package httpapi
 
 import (
 	"context"
-	"strings"
 
-	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/api"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
-
-func (s *Server) mcpURL() string { return strings.TrimRight(s.PublicURL, "/") + "/mcp" }
-
-func toToken(t store.AgentToken, dir actorDirectory) api.AgentToken {
-	out := api.AgentToken{Id: t.ID, Prefix: t.Prefix, Label: t.Label, CreatedAt: t.CreatedAt, LastUsedAt: t.LastUsedAt, RevokedAt: t.RevokedAt}
-	if t.CreatedByUserID != nil {
-		if u, ok := dir.users[*t.CreatedByUserID]; ok {
-			out.CreatedBy = toUserRef(u)
-		}
-	}
-	return out
-}
-
-func (s *Server) ListAgentTokens(ctx context.Context, req api.ListAgentTokensRequestObject) (api.ListAgentTokensResponseObject, error) {
-	_, _, ws := me(ctx)
-	a, err := s.agentByHandle(ctx, ws, req.Handle)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.Q.ListAgentTokens(ctx, a.ID)
-	if err != nil {
-		return nil, err
-	}
-	dir, err := s.directory(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	out := api.ListAgentTokens200JSONResponse{Tokens: make([]api.AgentToken, 0, len(rows)), McpUrl: s.mcpURL()}
-	for _, t := range rows {
-		out.Tokens = append(out.Tokens, toToken(t, dir))
-	}
-	return out, nil
-}
-
-func (s *Server) CreateAgentToken(ctx context.Context, req api.CreateAgentTokenRequestObject) (api.CreateAgentTokenResponseObject, error) {
-	u, _, ws := me(ctx)
-	a, err := s.agentByHandle(ctx, ws, req.Handle)
-	if err != nil {
-		return nil, err
-	}
-	label := deref(req.Body.Label)
-	if len(label) > 80 {
-		return nil, apperr.Invalid("label", "is limited to 80 characters")
-	}
-	tok, row, err := agents.IssueToken(ctx, s.Q, a.ID, "unmanaged", label, nil, &u.ID, nil)
-	if err != nil {
-		return nil, err
-	}
-	dir, err := s.directory(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	return api.CreateAgentToken201JSONResponse{Token: tok, Info: toToken(row, dir), McpUrl: s.mcpURL()}, nil
-}
-
-func (s *Server) RevokeAgentToken(ctx context.Context, req api.RevokeAgentTokenRequestObject) (api.RevokeAgentTokenResponseObject, error) {
-	_, _, ws := me(ctx)
-	a, err := s.agentByHandle(ctx, ws, req.Handle)
-	if err != nil {
-		return nil, err
-	}
-	if err := agents.RevokeToken(ctx, s.Q, a.ID, req.TokenId); err != nil {
-		return nil, err
-	}
-	return api.RevokeAgentToken204Response{}, nil
-}
 
 var knownSecrets = []struct{ name, grants, desc string }{
 	{"git:pat", "repo:write", "GitHub personal access token for clone, push and PRs"},

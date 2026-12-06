@@ -1979,11 +1979,10 @@ final class CommandPaletteModel {
                 facet: folder.isEmpty ? nil : folder
             )
         case .people:
-            let sub = t.kind == .agent ? [hit.detail, "agent"].compactMap { $0 }.joined(separator: " · ") : "persona"
             return PaletteRow(
                 id: "people-\(link.id)",
                 title: t.title,
-                subtitle: sub,
+                subtitle: "persona",
                 meta: at,
                 sfSymbol: type.sfSymbol,
                 href: link.href,
@@ -1991,7 +1990,7 @@ final class CommandPaletteModel {
                 score: hit.score,
                 highlightTitle: true,
                 type: type,
-                preview: .item(label: t.kind == .agent ? "Agent" : "Persona", title: t.title, detail: hit.detail, updatedAt: hit.updatedAt)
+                preview: .item(label: "Persona", title: t.title, detail: hit.detail, updatedAt: hit.updatedAt)
             )
         default:
             let sub = [hit.detail, type == .artifact ? t.artifactType?.rawValue : t.kind.rawValue]

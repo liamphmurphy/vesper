@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
-	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/prgates"
@@ -531,22 +530,6 @@ func (s *Service) Update(ctx context.Context, o Owner, id uuid.UUID, p Patch) (s
 		if err != nil {
 			return err
 		}
-		// Lock any active work record before updating personas so lock order
-		// (agent, then persona) matches SaveDefinition and prevents deadlocks.
-		var lockedAgent *store.Agent
-		if modelChanged {
-			rec, err := WorkRecord(ctx, q, o.WorkspaceID, id)
-			if err != nil {
-				return err
-			}
-			if WorkOf(rec) != WorkNone {
-				locked, err := q.LockAgentByHandle(ctx, store.LockAgentByHandleParams{WorkspaceID: o.WorkspaceID, Handle: rec.Handle})
-				if err != nil {
-					return err
-				}
-				lockedAgent = &locked
-			}
-		}
 		var nextHarness, nextModel, nextEffort *string
 		if modelChanged {
 			nextHarness, nextModel, nextEffort = &defHarness, &defModel, &defEffort
@@ -590,31 +573,6 @@ func (s *Service) Update(ctx context.Context, o Owner, id uuid.UUID, p Patch) (s
 		}
 		if p.TicketEdits != nil && *p.TicketEdits != out.TicketEdits {
 			if out, err = q.SetPersonaTicketEdits(ctx, store.SetPersonaTicketEditsParams{ID: id, WorkspaceID: o.WorkspaceID, UserID: o.UserID, TicketEdits: *p.TicketEdits}); err != nil {
-				return err
-			}
-		}
-		if lockedAgent != nil {
-			spec, _, err := agents.CurrentSpec(ctx, q, *lockedAgent)
-			if err != nil {
-				return err
-			}
-			if defHarness != "" && defModel != "" {
-				spec.SetModel(defHarness, defModel, defEffort)
-			} else {
-				def := agents.DefaultSpec()
-				spec.SetModel(def.Harness, def.Model, defEffort)
-			}
-			if err := spec.Normalize(); err != nil {
-				return apperr.Invalid("default_model", "%s", err.Error())
-			}
-			if _, err := agents.WriteVersion(ctx, q, *lockedAgent, agents.Identity{
-				Name: out.Name, Role: lockedAgent.Role, Specialty: lockedAgent.Specialty, ColorIndex: int(lockedAgent.ColorIndex),
-			}, spec, "Updated persona default model", &o.UserID, nil); err != nil {
-				return err
-			}
-		} else if out.Name != cur.Name {
-			// Its work record (if any) is named after it.
-			if err := q.RenameAgent(ctx, store.RenameAgentParams{ID: id, Name: out.Name}); err != nil {
 				return err
 			}
 		}
@@ -663,13 +621,6 @@ func (s *Service) Delete(ctx context.Context, o Owner, id uuid.UUID, revision *i
 		}
 		if revision != nil && *revision != cur.Revision {
 			return apperr.Conflict("the persona changed since you loaded it")
-		}
-		// A working persona's runs and tickets name it: turn its work off first, which keeps
-		// that history and refuses while it holds open tickets or live runs.
-		if rec, err := WorkRecord(ctx, q, o.WorkspaceID, id); err != nil {
-			return err
-		} else if WorkOf(rec) != WorkNone {
-			return apperr.Conflict("%s still works on tickets or runs; turn its work off before deleting it", cur.Name)
 		}
 		if err := q.LockPersonaChats(ctx, id); err != nil {
 			return err

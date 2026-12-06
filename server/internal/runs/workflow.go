@@ -1008,7 +1008,7 @@ func (e *WorkflowEngine) startAgent(ctx context.Context, q *store.Queries, chat 
 				effort = ""
 			}
 			harness, model = engine, engineModel
-			if agentdef.CapsOf(engine).CollectsGeneratedImages {
+			if agentdef.CapsOf(engine).WorkflowImageDelivery() == "collected" {
 				extra += fmt.Sprintf(workflowImageInstructionsCollected, MaxWorkflowImagesPerStep)
 			} else {
 				extra += fmt.Sprintf(workflowImageInstructions, MaxWorkflowImagesPerStep)

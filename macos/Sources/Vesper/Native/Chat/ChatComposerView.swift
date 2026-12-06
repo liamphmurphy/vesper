@@ -822,7 +822,7 @@ struct ChatComposerView: View {
             }
         } label: {
             HStack(spacing: 5) {
-                WorkPersonaAvatarView(id: activePersona?.id, handle: activePersona?.handle, name: personaName, size: 17)
+                WorkPersonaAvatarView(id: activePersona?.id, handle: nil, name: personaName, size: 17)
                 Text(personaName)
                     .font(.system(size: theme.pointSize(.small), weight: .medium))
                     .foregroundStyle(p.secondaryText)
