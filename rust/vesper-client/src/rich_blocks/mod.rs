@@ -5,9 +5,15 @@
 //! Records and their nested types are prefixed `Rb` so the generated Swift names never collide
 //! with VesperCore's own (`ChatRunSpec`, …), which keep their shape and map from these.
 
+pub mod cards;
+pub mod charts;
+pub mod comparisons;
+pub mod data;
 pub mod engineering;
+pub mod graphs;
 pub mod interactive;
 pub mod planning;
+pub mod streaming;
 pub mod tabletop;
 
 use std::fmt;
