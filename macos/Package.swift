@@ -18,8 +18,8 @@ let package = Package(
             name: "VesperCore",
             dependencies: ["VesperClient", "SwiftMath"],
             path: "Sources/VesperCore",
-            // Design presets and adblock starter filter lists for the internal browser's Wipr/uBO-style content blocker.
-            resources: [.copy("Resources/designs"), .copy("Resources/adblock")]
+            // Design presets for the native macOS shell.
+            resources: [.copy("Resources/designs")]
         ),
         // The Rust client core (rust/vesper-client): ../scripts/build-rust-apple.sh stages the static
         // libraries and the UniFFI Swift bindings, both git-ignored, before every build.
