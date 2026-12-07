@@ -1,4 +1,6 @@
 import Foundation
+import os
+import VesperClient
 
 // MARK: - Designs Schema (parity with server/internal/design/schema.go & web/lib/designs/schema.ts)
 
@@ -686,17 +688,11 @@ public struct DesignDocument: Codable, Sendable, Equatable, Hashable {
 
 public enum DesignSchema: Sendable {
     public static func round2(_ v: Double) -> Double {
-        let r = (v * 100).rounded() / 100
-        return r == 0 ? 0 : r
+        dsRound2(v: v)
     }
 
     public static func upperHex(_ s: String) -> String {
-        guard s.hasPrefix("#"), s.count == 7 || s.count == 9 else { return s }
-        let hexChars = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
-        if s.dropFirst().unicodeScalars.allSatisfy({ hexChars.contains($0) }) {
-            return s.uppercased()
-        }
-        return s
+        dsUpperHex(s: s)
     }
 
     public static func parse(_ json: String) throws -> DesignDocument {
@@ -704,22 +700,17 @@ public enum DesignSchema: Sendable {
     }
 
     public static func encodeCanonical(_ doc: DesignDocument) throws -> String {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let data = try enc.encode(doc)
-        return String(decoding: data, as: UTF8.self)
+        let data = try JSONEncoder().encode(doc)
+        let raw = String(decoding: data, as: UTF8.self)
+        return try dsCanonicalizeDocument(json: raw)
     }
 
     public static func newId(prefix: String) -> String {
-        let alphabet = Array("abcdefghijklmnopqrstuvwxyz234567")
-        var s = ""
-        s.reserveCapacity(10)
-        for _ in 0..<10 { s.append(alphabet[Int.random(in: 0..<32)]) }
-        return "\(prefix)_\(s)"
+        dsNewId(prefix: prefix)
     }
 }
 
-// MARK: - Inter Advance Metrics (exact parity with web/lib/designs/measure.ts)
+// MARK: - Inter Advance Metrics (backed by embedded metrics in rust/vesper-client)
 
 public struct DesignLineDecoMetrics: Codable, Sendable, Equatable {
     public var pos: Double
@@ -736,55 +727,28 @@ public struct DesignFaceMetrics: Sendable {
 }
 
 public enum DesignMetrics: Sendable {
-    private struct RawFace: Codable {
-        let adv: [String: Double]
-        let missing: Double
-        let asc: Double
-        let desc: Double
-        let underline: DesignLineDecoMetrics
-        let strike: DesignLineDecoMetrics
-    }
-
-    private static let fallbackFace = DesignFaceMetrics(
-        advances: [:],
-        missing: 0.6,
-        asc: 0.9688,
-        desc: 0.2412,
-        underline: .init(pos: 0.1699, thick: 0.0684),
-        strike: .init(pos: 0.3276, thick: 0.0684)
-    )
-
-    private static let faces: [String: DesignFaceMetrics] = {
-        guard let url = Bundle.module.url(forResource: "inter-metrics", withExtension: "json", subdirectory: "designs")
-            ?? Bundle.module.url(forResource: "inter-metrics", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let raw = try? JSONDecoder().decode([String: RawFace].self, from: data) else {
-            return ["400": fallbackFace]
-        }
-        var out: [String: DesignFaceMetrics] = [:]
-        for (k, v) in raw {
-            var map: [UInt32: Double] = [:]
-            map.reserveCapacity(v.adv.count)
-            for (cpStr, adv) in v.adv {
-                if let cp = UInt32(cpStr) { map[cp] = adv }
-            }
-            out[k] = DesignFaceMetrics(advances: map, missing: v.missing, asc: v.asc, desc: v.desc, underline: v.underline, strike: v.strike)
-        }
-        return out
-    }()
+    private static let faceCache = OSAllocatedUnfairLock<[String: DesignFaceMetrics]>(initialState: [:])
 
     public static func face(weight: Int, italic: Bool) -> DesignFaceMetrics {
         let key = "\(weight)\(italic ? "i" : "")"
-        return faces[key] ?? faces["400"] ?? fallbackFace
+        if let cached = faceCache.withLock({ $0[key] }) {
+            return cached
+        }
+        let raw = dsFaceMetrics(weight: Int32(weight), italic: italic)
+        let metrics = DesignFaceMetrics(
+            advances: raw.advances,
+            missing: raw.missing,
+            asc: raw.asc,
+            desc: raw.desc,
+            underline: DesignLineDecoMetrics(pos: raw.underline.pos, thick: raw.underline.thick),
+            strike: DesignLineDecoMetrics(pos: raw.strike.pos, thick: raw.strike.thick)
+        )
+        faceCache.withLock { $0[key] = metrics }
+        return metrics
     }
 
     /// Width in design px of `text` in Inter at a weight and size (matches `web/lib/designs/measure.ts`).
     public static func measure(text: String, weight: Int, italic: Bool, size: Double) -> Double {
-        let f = face(weight: weight, italic: italic)
-        var w = 0.0
-        for scalar in text.unicodeScalars {
-            w += f.advances[scalar.value] ?? f.missing
-        }
-        return w * size
+        dsMeasureText(text: text, weight: Int32(weight), italic: italic, size: size)
     }
 }

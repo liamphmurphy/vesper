@@ -1,7 +1,8 @@
 import CoreGraphics
 import Foundation
+import VesperClient
 
-// MARK: - Design Tree Edits & Hit Testing (parity with edit.ts & hit.ts)
+// MARK: - Design Tree Edits & Hit Testing (thin Swift adapters over rust/vesper-client)
 
 public struct DesignFound: Sendable {
     public var node: DesignNode
@@ -19,37 +20,28 @@ public struct DesignDevicePreset: Sendable, Equatable, Identifiable {
 }
 
 public enum DesignEditLogic: Sendable {
-    public static let presets: [DesignDevicePreset] = [
-        .init(id: "iphone-15", label: "iPhone 15", w: 393, h: 852),
-        .init(id: "iphone-15-pro-max", label: "iPhone 15 Pro Max", w: 430, h: 932),
-        .init(id: "android", label: "Android", w: 412, h: 915),
-        .init(id: "ipad", label: "iPad", w: 820, h: 1180),
-        .init(id: "desktop", label: "Desktop", w: 1440, h: 900),
-        .init(id: "web", label: "Web", w: 1280, h: 800),
-    ]
+    public static let presets: [DesignDevicePreset] = dsDevicePresets().map {
+        DesignDevicePreset(id: $0.id, label: $0.label, w: $0.w, h: $0.h)
+    }
 
     public static func find(_ d: DesignDocument, id: String) -> DesignFound? {
-        for page in d.pages {
-            func go(_ list: [DesignNode], parentId: String?, depth: Int) -> DesignFound? {
-                for (i, n) in list.enumerated() {
-                    if n.id == id { return DesignFound(node: n, parentId: parentId, pageId: page.id, index: i, depth: depth) }
-                    if let ch = n.children, let hit = go(ch, parentId: n.id, depth: depth + 1) { return hit }
-                }
-                return nil
-            }
-            if let hit = go(page.children, parentId: nil, depth: 0) { return hit }
+        guard let dj = dsEncodeJSON(d),
+              let hit = dsFindNode(designJson: dj, id: id),
+              let node = dsDecodeJSON(DesignNode.self, from: hit.nodeJson) else {
+            return nil
         }
-        return nil
+        return DesignFound(
+            node: node,
+            parentId: hit.parentId,
+            pageId: hit.pageId,
+            index: Int(hit.index),
+            depth: Int(hit.depth)
+        )
     }
 
     public static func ancestors(_ d: DesignDocument, id: String) -> [DesignNode] {
-        var out: [DesignNode] = []
-        var cur = find(d, id: id)
-        while let pid = cur?.parentId, let parent = find(d, id: pid) {
-            out.append(parent.node)
-            cur = parent
-        }
-        return out
+        guard let dj = dsEncodeJSON(d) else { return [] }
+        return dsAncestors(designJson: dj, id: id).compactMap { dsDecodeJSON(DesignNode.self, from: $0) }
     }
 
     public static func mapTree(_ d: DesignDocument, _ fn: (DesignNode) -> DesignNode?) -> DesignDocument {
@@ -84,239 +76,111 @@ public enum DesignEditLogic: Sendable {
     }
 
     public static func removeNodes(_ d: DesignDocument, ids: Set<String>) -> DesignDocument {
-        var gone = Set<String>()
-        for id in ids { if let f = find(d, id: id) { gone.formUnion(subtreeIds(f.node)) } }
-        guard !gone.isEmpty else { return d }
-        var changed = true
-        while changed {
-            changed = false
-            _ = mapTree(d) { n in
-                if n.type == .instance, !gone.contains(n.id), let comp = n.component, gone.contains(comp) {
-                    gone.formUnion(subtreeIds(n))
-                    changed = true
-                }
-                return n
-            }
+        guard let dj = dsEncodeJSON(d),
+              let out = try? dsRemoveNodes(designJson: dj, ids: Array(ids)),
+              let decoded = dsDecodeJSON(DesignDocument.self, from: out) else {
+            return d
         }
-        var out = mapTree(d) { n in
-            if gone.contains(n.id) { return nil }
-            if n.type == .connector, let f = n.from?.node, let t = n.to?.node, gone.contains(f) || gone.contains(t) { return nil }
-            if n.type == .instance, let ov = n.overrides {
-                var m = n
-                let kept = ov.filter { !gone.contains($0.key) }
-                m.overrides = kept.isEmpty ? nil : kept
-                return m
-            }
-            return n
-        }
-        out.links.removeAll { gone.contains($0.from) || gone.contains($0.to) }
-        return out
+        return decoded
     }
 
     public static func insertNodes(_ d: DesignDocument, parent: String, nodes: [DesignNode], at index: Int? = nil) -> DesignDocument {
-        func put(_ list: [DesignNode]) -> [DesignNode] {
-            var res = list
-            let i = index.map { max(0, min($0, list.count)) } ?? list.count
-            res.insert(contentsOf: nodes, at: i)
-            return res
+        guard let dj = dsEncodeJSON(d),
+              let nj = dsEncodeJSON(nodes),
+              let out = try? dsInsertNodes(designJson: dj, parent: parent, nodesJson: nj, index: index.map(Int32.init)),
+              let decoded = dsDecodeJSON(DesignDocument.self, from: out) else {
+            return d
         }
-        if d.pages.contains(where: { $0.id == parent }) {
-            return mapPage(d, pageId: parent) { var p = $0; p.children = put(p.children); return p }
-        }
-        return mapNode(d, id: parent) { n in
-            guard n.children != nil else { return n }
-            var m = n; m.children = put(m.children ?? []); return m
-        }
+        return decoded
     }
 
     public static func cloneFresh(_ n: DesignNode) -> DesignNode {
-        var idMap: [String: String] = [:]
-        func assign(_ m: DesignNode) {
-            idMap[m.id] = DesignSchema.newId(prefix: "n")
-            for c in m.children ?? [] { assign(c) }
+        guard let nj = dsEncodeJSON(n),
+              let out = try? dsCloneFresh(nodeJson: nj),
+              let decoded = dsDecodeJSON(DesignNode.self, from: out) else {
+            return n
         }
-        assign(n)
-        func copy(_ m: DesignNode) -> DesignNode {
-            var c = m
-            c.id = idMap[m.id] ?? DesignSchema.newId(prefix: "n")
-            if let ch = m.children { c.children = ch.map(copy) }
-            if c.type == .connector {
-                if var f = c.from { f.node = idMap[f.node] ?? f.node; c.from = f }
-                if var t = c.to { t.node = idMap[t.node] ?? t.node; c.to = t }
-            }
-            return c
-        }
-        return copy(n)
+        return decoded
     }
 
     public static func duplicateNodes(_ d: DesignDocument, ids: [String], offset: Double = 24) -> (design: DesignDocument, ids: [String]) {
-        var out = d
-        var made: [String] = []
-        for id in ids {
-            guard let f = find(out, id: id), f.node.type != .connector else { continue }
-            var c = cloneFresh(f.node)
-            let parentInAutoLayout = f.parentId.flatMap { find(out, id: $0)?.node.autoLayout } != nil
-            if !parentInAutoLayout { c.x += offset; c.y += offset }
-            out = insertNodes(out, parent: f.parentId ?? f.pageId, nodes: [c], at: f.index + 1)
-            made.append(c.id)
+        guard let dj = dsEncodeJSON(d),
+              let res = try? dsDuplicateNodes(designJson: dj, ids: ids, offset: offset),
+              let decoded = dsDecodeJSON(DesignDocument.self, from: res.designJson) else {
+            return (d, [])
         }
-        return (out, made)
+        return (decoded, res.ids)
     }
 
     public static func reorder(_ d: DesignDocument, ids: Set<String>, op: SlideZOrder) -> DesignDocument {
-        func reorderList(_ list: [DesignNode]) -> [DesignNode] {
-            var out = list
-            switch op {
-            case .front: out = list.filter { !ids.contains($0.id) } + list.filter { ids.contains($0.id) }
-            case .back: out = list.filter { ids.contains($0.id) } + list.filter { !ids.contains($0.id) }
-            case .forward:
-                if out.count >= 2 {
-                    for i in stride(from: out.count - 2, through: 0, by: -1) where ids.contains(out[i].id) && !ids.contains(out[i + 1].id) {
-                        out.swapAt(i, i + 1)
-                    }
-                }
-            case .backward:
-                if out.count >= 2 {
-                    for i in 1..<out.count where ids.contains(out[i].id) && !ids.contains(out[i - 1].id) {
-                        out.swapAt(i, i - 1)
-                    }
-                }
-            }
-            return out
+        guard let dj = dsEncodeJSON(d),
+              let out = try? dsReorderNodes(designJson: dj, ids: Array(ids), op: op.rawValue),
+              let decoded = dsDecodeJSON(DesignDocument.self, from: out) else {
+            return d
         }
-        var out = d
-        for i in out.pages.indices { out.pages[i].children = reorderList(out.pages[i].children) }
-        return mapTree(out) { n in
-            guard let ch = n.children else { return n }
-            var m = n; m.children = reorderList(ch); return m
-        }
+        return decoded
     }
 
     public static func resizeNode(_ n: DesignNode, to b: DesignBox) -> DesignNode {
-        guard n.type != .connector else { return n }
-        let nw = max(1, DesignSchema.round2(b.w))
-        let nh = max(1, DesignSchema.round2(b.h))
-        var out = n
-        out.x = DesignSchema.round2(b.x)
-        out.y = DesignSchema.round2(b.y)
-        out.w = nw; out.h = nh
-        if nw != n.w || nh != n.h {
-            if out.type == .group, let kids = n.children, n.w > 0, n.h > 0 {
-                let kx = nw / n.w, ky = nh / n.h
-                out.children = kids.map { c in
-                    c.type == .connector ? c : resizeNode(c, to: DesignBox(x: c.x * kx, y: c.y * ky, w: c.w * kx, h: c.h * ky))
-                }
-            } else if n.type.isBoard && n.autoLayout == nil, let kids = n.children {
-                out.children = kids.map { DesignLayoutEngine.constrain($0, ow: n.w, oh: n.h, nw: nw, nh: nh) }
-            }
-            if var sz = out.sizing {
-                if nw != n.w && sz.w == "hug" { sz.w = nil }
-                if nh != n.h && sz.h == "hug" { sz.h = nil }
-                out.sizing = (sz.w != nil || sz.h != nil) ? sz : nil
-            }
+        guard let nj = dsEncodeJSON(n),
+              let out = try? dsResizeNode(nodeJson: nj, to: b.dsBox),
+              let decoded = dsDecodeJSON(DesignNode.self, from: out) else {
+            return n
         }
-        return out
+        return decoded
     }
 
     public static func groupNodes(_ d: DesignDocument, ids: [String]) -> (design: DesignDocument, id: String)? {
-        let settled = DesignLayoutEngine.settle(d)
-        let fs = ids.compactMap { find(settled, id: $0) }.filter { $0.node.type != .connector }
-        guard fs.count >= 2 else { return nil }
-        let parent = fs[0].parentId ?? fs[0].pageId
-        guard fs.allSatisfy({ ($0.parentId ?? $0.pageId) == parent }) else { return nil }
-        let sorted = fs.sorted { $0.index < $1.index }
-        let nodes = sorted.map(\.node)
-        guard let l = nodes.map(\.x).min(),
-              let t = nodes.map(\.y).min(),
-              let r = nodes.map({ $0.x + $0.w }).max(),
-              let b = nodes.map({ $0.y + $0.h }).max(),
-              let last = sorted.last else { return nil }
-        let gid = DesignSchema.newId(prefix: "n")
-        let children = nodes.map { n -> DesignNode in var c = n; c.x -= l; c.y -= t; return c }
-        let group = DesignNode(id: gid, type: .group, name: "Group", x: l, y: t, w: r - l, h: b - t, children: children)
-        let topIdx = max(0, last.index - (sorted.count - 1))
-        let idSet = Set(ids)
-        let stripped = mapTree(settled) { idSet.contains($0.id) && $0.type != .connector ? nil : $0 }
-        return (insertNodes(stripped, parent: parent, nodes: [group], at: topIdx), gid)
+        guard let dj = dsEncodeJSON(d),
+              let res = dsGroupNodes(designJson: dj, ids: ids),
+              let decoded = dsDecodeJSON(DesignDocument.self, from: res.designJson) else {
+            return nil
+        }
+        return (decoded, res.id)
     }
 
     public static func ungroupNodes(_ d: DesignDocument, ids: [String]) -> (design: DesignDocument, ids: [String]) {
-        var out = d
-        var freed: [String] = []
-        for id in ids {
-            guard let f = find(out, id: id), f.node.type == .group else { continue }
-            let g = f.node
-            let ch = (g.children ?? []).map { c -> DesignNode in
-                guard c.type != .connector else { return c }
-                var m = c; m.x += g.x; m.y += g.y; return m
-            }
-            freed.append(contentsOf: ch.map(\.id))
-            out = mapTree(out) { $0.id == id ? nil : $0 }
-            out = insertNodes(out, parent: f.parentId ?? f.pageId, nodes: ch, at: f.index)
+        guard let dj = dsEncodeJSON(d),
+              let res = try? dsUngroupNodes(designJson: dj, ids: ids),
+              let decoded = dsDecodeJSON(DesignDocument.self, from: res.designJson) else {
+            return (d, [])
         }
-        return (out, freed)
+        return (decoded, res.ids)
     }
 
     public static func connectNodes(_ d: DesignDocument, from: String, to: String) -> (design: DesignDocument, id: String)? {
-        guard from != to, let a = find(d, id: from), let b = find(d, id: to),
-              a.pageId == b.pageId, a.node.type != .connector, b.node.type != .connector else { return nil }
-        let bUp = Set(ancestors(d, id: to).map(\.id))
-        var container = a.pageId
-        for anc in ancestors(d, id: from) where bUp.contains(anc.id) {
-            container = anc.id
-            break
+        guard let dj = dsEncodeJSON(d),
+              let res = dsConnectNodes(designJson: dj, from: from, to: to),
+              let decoded = dsDecodeJSON(DesignDocument.self, from: res.designJson) else {
+            return nil
         }
-        while container != a.pageId, let cf = find(d, id: container), cf.node.type == .group {
-            container = cf.parentId ?? a.pageId
-        }
-        let cid = DesignSchema.newId(prefix: "n")
-        let conn = DesignNode(id: cid, type: .connector, from: DesignEndpoint(node: from), to: DesignEndpoint(node: to))
-        return (insertNodes(d, parent: container, nodes: [conn]), cid)
+        return (decoded, res.id)
     }
 
     public static func pathFrom(points: [DesignPt], closed: Bool, name: String = "Path") -> DesignNode? {
-        guard points.count >= 2,
-              let x = points.map(\.x).min(),
-              let y = points.map(\.y).min(),
-              let maxX = points.map(\.x).max(),
-              let maxY = points.map(\.y).max() else { return nil }
-        let w = max(1, maxX - x), h = max(1, maxY - y)
-        let d = points.enumerated().map { i, p in
-            "\(i == 0 ? "M" : "L")\(DesignSchema.round2(p.x - x)) \(DesignSchema.round2(p.y - y))"
-        }.joined(separator: " ") + (closed ? " Z" : "")
-        return DesignNode(
-            id: DesignSchema.newId(prefix: "n"), type: .path, name: name,
-            x: DesignSchema.round2(x), y: DesignSchema.round2(y), w: DesignSchema.round2(w), h: DesignSchema.round2(h),
-            fill: closed ? .color("#D9D9E3") : nil, stroke: "#16161D", strokeWidth: 2,
-            d: d, cap: "round", join: "round"
-        )
+        guard let json = dsPathFromPoints(points: points.map(\.dsPt), closed: closed, name: name) else {
+            return nil
+        }
+        return dsDecodeJSON(DesignNode.self, from: json)
     }
 
     public static func plainText(_ ps: [DesignParagraph]) -> String {
-        ps.map { $0.runs.map(\.text).joined() }.joined(separator: "\n")
+        guard let pj = dsEncodeJSON(ps) else { return "" }
+        return dsPlainText(paragraphsJson: pj)
     }
 
     public static func withPlainText(_ ps: [DesignParagraph], text: String) -> [DesignParagraph] {
-        let lines = text.components(separatedBy: "\n")
-        let fallback = DesignParagraph(runs: [DesignRun(text: "", size: 16)])
-        return lines.enumerated().map { i, line in
-            let src = ps.isEmpty ? fallback : ps[min(i, ps.count - 1)]
-            let r0 = src.runs.first ?? DesignRun(text: "", size: 16)
-            var r = r0; r.text = line
-            var p = src; p.runs = [r]
-            return p
+        guard let pj = dsEncodeJSON(ps),
+              let out = try? dsWithPlainText(paragraphsJson: pj, text: text),
+              let decoded = dsDecodeJSON([DesignParagraph].self, from: out) else {
+            return ps
         }
+        return decoded
     }
 
     public static func labelOf(_ n: DesignNode) -> String {
-        if let name = n.name, !name.isEmpty { return name }
-        if n.type == .text {
-            let txt = plainText(n.paragraphs ?? []).prefix(40)
-            return txt.isEmpty ? "Text" : String(txt)
-        }
-        if n.type == .shape { return n.shape == "ellipse" ? "Ellipse" : "Rectangle" }
-        if n.type == .sticky { return n.author.map { "Sticky \u{00B7} \($0)" } ?? "Sticky" }
-        return n.type.rawValue.capitalized
+        guard let nj = dsEncodeJSON(n) else { return n.type.rawValue.capitalized }
+        return dsLabelOf(nodeJson: nj)
     }
 
     public static func newFrame(_ b: DesignBox, preset: String? = nil, name: String = "Frame") -> DesignNode {
@@ -345,19 +209,11 @@ public enum DesignEditLogic: Sendable {
 
 public enum DesignHitTest: Sendable {
     public static func hitPath(page: DesignPage, boxes: [String: DesignBox], x: Double, y: Double, slop: Double = 0) -> [DesignNode] {
-        func inside(_ b: DesignBox, s: Double) -> Bool {
-            x >= b.x - s && x <= b.x + b.w + s && y >= b.y - s && y <= b.y + b.h + s
+        guard let pj = dsEncodeJSON(page) else { return [] }
+        let dsBoxes = boxes.mapValues(\.dsBox)
+        return dsHitPath(pageJson: pj, boxes: dsBoxes, x: x, y: y, slop: slop).compactMap {
+            dsDecodeJSON(DesignNode.self, from: $0)
         }
-        func go(_ list: [DesignNode]) -> [DesignNode] {
-            for n in list.reversed() {
-                if n.type == .connector || n.visible == false || n.locked == true { continue }
-                guard let b = boxes[n.id], inside(b, s: n.type == .path ? max(slop, 4) : slop) else { continue }
-                let deeper = n.type == .instance ? [] : go(n.children ?? [])
-                if !deeper.isEmpty || n.type != .group { return [n] + deeper }
-            }
-            return []
-        }
-        return go(page.children)
     }
 
     public static func pick(path: [DesignNode], selected: [String], deeper: Bool = false, deep: Bool = false) -> DesignNode? {
@@ -375,73 +231,21 @@ public enum DesignHitTest: Sendable {
     }
 }
 
-// MARK: - 3-Way Merge (parity with web/lib/designs/merge.ts)
+// MARK: - 3-Way Merge (backed by rust/vesper-client)
 
 public enum DesignMergeLogic: Sendable {
     public static func mergeDesigns(base: DesignDocument, mine: DesignDocument, theirs: DesignDocument) -> DesignDocument? {
-        // Disjoint page-level & node-level merge; returns nil on overlapping edits so user resolves.
-        let bS = DesignLayoutEngine.settle(base)
-        let mS = DesignLayoutEngine.settle(mine)
-        let tS = DesignLayoutEngine.settle(theirs)
-
-        if mS.mode != bS.mode && tS.mode != bS.mode && mS.mode != tS.mode { return nil }
-        if mS.tokenSets != bS.tokenSets && tS.tokenSets != bS.tokenSets && mS.tokenSets != tS.tokenSets { return nil }
-
-        let bPages = Dictionary(bS.pages.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let mPages = Dictionary(mS.pages.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let tPages = Dictionary(tS.pages.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        var mergedPages: [DesignPage] = []
-        let allPageIds = tS.pages.map(\.id) + mS.pages.map(\.id).filter { tPages[$0] == nil }
-
-        for pid in allPageIds {
-            let bp = bPages[pid], mp = mPages[pid], tp = tPages[pid]
-            if mp == tp {
-                if let p = tp { mergedPages.append(p) }
-            } else if mp == bp {
-                if let p = tp { mergedPages.append(p) }
-            } else if tp == bp {
-                if let p = mp { mergedPages.append(p) }
-            } else if let bp, let mp, let tp {
-                guard let mergedKids = mergeNodeList(base: bp.children, mine: mp.children, theirs: tp.children) else { return nil }
-                mergedPages.append(DesignPage(id: pid, name: mp.name != bp.name ? mp.name : tp.name, background: mp.background != bp.background ? mp.background : tp.background, children: mergedKids))
-            } else {
-                return nil
-            }
+        guard let bj = dsEncodeJSON(base),
+              let mj = dsEncodeJSON(mine),
+              let tj = dsEncodeJSON(theirs),
+              let out = dsMergeDesigns(baseJson: bj, mineJson: mj, theirsJson: tj) else {
+            return nil
         }
-        guard !mergedPages.isEmpty else { return nil }
-        var assets = tS.assets
-        for (k, v) in mS.assets { assets[k] = v }
-        var links = tS.links
-        for l in mS.links where !links.contains(where: { $0.id == l.id }) { links.append(l) }
-        return DesignLayoutEngine.settle(DesignDocument(
-            schema: tS.schema,
-            mode: mS.mode != bS.mode ? mS.mode : tS.mode,
-            tokensRef: mS.tokensRef != bS.tokensRef ? mS.tokensRef : tS.tokensRef,
-            tokenSets: mS.tokenSets != bS.tokenSets ? mS.tokenSets : tS.tokenSets,
-            assets: assets,
-            pages: mergedPages,
-            links: links
-        ))
-    }
-
-    private static func mergeNodeList(base: [DesignNode], mine: [DesignNode], theirs: [DesignNode]) -> [DesignNode]? {
-        let bMap = Dictionary(base.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let mMap = Dictionary(mine.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let tMap = Dictionary(theirs.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let order = theirs.map(\.id) + mine.map(\.id).filter { tMap[$0] == nil }
-        var out: [DesignNode] = []
-        for id in order {
-            let bn = bMap[id], mn = mMap[id], tn = tMap[id]
-            if mn == tn { if let n = tn { out.append(n) } }
-            else if mn == bn { if let n = tn { out.append(n) } }
-            else if tn == bn { if let n = mn { out.append(n) } }
-            else { return nil }
-        }
-        return out
+        return dsDecodeJSON(DesignDocument.self, from: out)
     }
 }
 
-// MARK: - Design Proposal Review (parity with web/lib/designs/review.ts)
+// MARK: - Design Proposal Review (backed by rust/vesper-client)
 
 public struct DesignReviewChange: Sendable, Identifiable {
     public enum Kind: String, Sendable { case added, changed, removed }
@@ -468,162 +272,71 @@ public struct DesignOpDecision: Sendable, Equatable {
 
 public enum DesignReviewLogic: Sendable {
     public static func dependencies(ops: [[String: JSONValue]]) -> [[Int]] {
-        var createdBy: [String: Int] = [:]
-        let refKeys = ["id", "parent", "after", "before", "page", "from", "to", "component", "node"]
-        return ops.enumerated().map { j, op in
-            let made = creates(op)
-            var needs: [Int] = []
-            for k in refKeys {
-                if let r = op[k]?.stringValue, !made.contains(r), let i = createdBy[r], !needs.contains(i) {
-                    needs.append(i)
-                }
-            }
-            for id in made { createdBy[id] = j }
-            return needs
-        }
+        guard let oj = dsEncodeJSON(ops) else { return [] }
+        return dsReviewDependencies(opsJson: oj).map { $0.map(Int.init) }
     }
 
     public static func creates(_ op: [String: JSONValue]) -> [String] {
-        var out: [String] = []
-        func collect(_ val: JSONValue) {
-            guard case .object(let o) = val else { return }
-            if let id = o["id"]?.stringValue { out.append(id) }
-            if case .array(let arr) = o["children"] { arr.forEach(collect) }
-        }
-        switch op["op"]?.stringValue ?? "" {
-        case "add_node": if let n = op["node"] { collect(n) }
-        case "add_page": if let p = op["page"] { collect(p) }
-        case "connect", "add_sticky", "instantiate", "add_link":
-            if let id = op["id"]?.stringValue { out.append(id) }
-        default: break
-        }
-        return out
+        guard let oj = dsEncodeJSON(op) else { return [] }
+        return dsReviewCreates(opJson: oj)
     }
 
     public static func decide(deps: [[Int]], decisions: [Int: DesignOpDecision], index i: Int, state: API.ResolveDesignProposalBody.DecisionsItem.State, reason: String? = nil) -> [Int: DesignOpDecision] {
-        var out = decisions
-        func closure(_ start: Int, next: (Int) -> [Int]) -> Set<Int> {
-            var seen = Set<Int>()
-            func go(_ x: Int) {
-                for k in next(x) where seen.insert(k).inserted { go(k) }
-            }
-            go(start)
-            return seen
+        let dsDeps = deps.map { $0.map(Int32.init) }
+        var dsDecisions: [Int32: DsOpDecision] = [:]
+        for (k, v) in decisions {
+            dsDecisions[Int32(k)] = DsOpDecision(state: v.state.rawValue, reason: v.reason)
         }
-        if state == .accepted {
-            out[i] = DesignOpDecision(state: .accepted)
-            for k in closure(i, next: { $0 < deps.count ? deps[$0] : [] }) {
-                out[k] = DesignOpDecision(state: .accepted)
-            }
-        } else {
-            let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
-            out[i] = DesignOpDecision(state: .rejected, reason: trimmed?.isEmpty == false ? trimmed : nil)
-            for k in closure(i, next: { x in deps.indices.filter { deps[$0].contains(x) } }) {
-                out[k] = DesignOpDecision(state: .rejected)
-            }
+        let updated = dsReviewDecide(
+            deps: dsDeps,
+            decisions: dsDecisions,
+            index: Int32(i),
+            state: state.rawValue,
+            reason: reason
+        )
+        var out: [Int: DesignOpDecision] = [:]
+        for (k, v) in updated {
+            let st: API.ResolveDesignProposalBody.DecisionsItem.State = v.state == "accepted" ? .accepted : .rejected
+            out[Int(k)] = DesignOpDecision(state: st, reason: v.reason)
         }
         return out
     }
 
     public static func applyOps(_ d: DesignDocument, ops: [[String: JSONValue]], keep: (Int) -> Bool = { _ in true }) -> DesignDocument {
-        var cur = d
-        for (i, op) in ops.enumerated() where keep(i) {
-            if let next = applyOp(cur, op: op) { cur = next }
+        guard let dj = dsEncodeJSON(d), let oj = dsEncodeJSON(ops) else { return d }
+        let kept = ops.indices.filter(keep).map(Int32.init)
+        guard let out = try? dsReviewApplyOps(designJson: dj, opsJson: oj, keepIndices: kept),
+              let decoded = dsDecodeJSON(DesignDocument.self, from: out) else {
+            return d
         }
-        return DesignLayoutEngine.settle(cur)
-    }
-
-    private static func applyOp(_ d: DesignDocument, op: [String: JSONValue]) -> DesignDocument? {
-        let kind = op["op"]?.stringValue ?? ""
-        let id = op["id"]?.stringValue ?? ""
-        switch kind {
-        case "add_node":
-            guard let parent = op["parent"]?.stringValue,
-                  let nodeVal = op["node"],
-                  let data = try? JSONEncoder().encode(nodeVal),
-                  let node = try? JSONDecoder().decode(DesignNode.self, from: data) else { return nil }
-            return DesignEditLogic.insertNodes(d, parent: parent, nodes: [node])
-        case "remove_node":
-            return DesignEditLogic.removeNodes(d, ids: [id])
-        case "set_text":
-            guard let text = op["text"]?.stringValue else { return nil }
-            return DesignEditLogic.mapNode(d, id: id) { n in
-                guard n.type == .text else { return n }
-                var m = n; m.paragraphs = DesignEditLogic.withPlainText(n.paragraphs ?? [], text: text); return m
-            }
-        case "move_node":
-            return DesignEditLogic.mapNode(d, id: id) { n in
-                var m = n
-                if let xv = numberValue(op["x"]) { m.x = xv }
-                if let yv = numberValue(op["y"]) { m.y = yv }
-                return m
-            }
-        case "add_sticky":
-            guard let pageId = op["page"]?.stringValue, let text = op["text"]?.stringValue else { return nil }
-            let node = DesignNode(id: id.isEmpty ? DesignSchema.newId(prefix: "n") : id, type: .sticky, x: numberValue(op["x"]) ?? 0, y: numberValue(op["y"]) ?? 0, w: 160, h: 120, stickyText: text, stickyColor: op["color"]?.stringValue ?? "yellow", author: op["author"]?.stringValue)
-            return DesignEditLogic.insertNodes(d, parent: pageId, nodes: [node])
-        default:
-            return nil
-        }
+        return decoded
     }
 
     public static func classify(before: DesignDocument, ops: [[String: JSONValue]], deps: [[Int]]? = nil) -> [DesignReviewChange] {
-        let resolvedDeps = deps ?? dependencies(ops: ops)
-        let after = applyOps(before, ops: ops)
-        func allBoxes(_ doc: DesignDocument) -> [String: (box: DesignBox, page: String)] {
-            var map: [String: (DesignBox, String)] = [:]
-            let eng = DesignLayoutEngine(design: doc)
-            for p in doc.pages {
-                let laid = eng.layoutPage(p)
-                for (id, b) in laid.boxes { map[id] = (b, p.id) }
-            }
-            return map
+        guard let bj = dsEncodeJSON(before), let oj = dsEncodeJSON(ops) else { return [] }
+        let dsDeps = deps?.map { $0.map(Int32.init) }
+        guard let raw = try? dsReviewClassify(beforeJson: bj, opsJson: oj, deps: dsDeps) else {
+            return []
         }
-        let nowBoxes = allBoxes(before)
-        let afterBoxes = allBoxes(after)
-        return ops.enumerated().map { i, op in
-            let opName = op["op"]?.stringValue ?? "change"
-            let id = op["id"]?.stringValue
-            let (kind, title, target): (DesignReviewChange.Kind, String, String?) = {
-                switch opName {
-                case "add_node":
-                    let nodeObj = op["node"]
-                    let label = nodeObj?["name"]?.stringValue ?? nodeObj?["type"]?.stringValue ?? "layer"
-                    return (.added, "Add \(label)", nodeObj?["id"]?.stringValue)
-                case "remove_node":
-                    let lbl = id.flatMap { DesignEditLogic.find(before, id: $0) }.map { DesignEditLogic.labelOf($0.node) } ?? "layer"
-                    return (.removed, "Remove \u{201C}\(lbl)\u{201D}", id)
-                case "set_text":
-                    let lbl = id.flatMap { DesignEditLogic.find(before, id: $0) }.map { DesignEditLogic.labelOf($0.node) } ?? "text"
-                    return (.changed, "Edit text \u{201C}\(lbl)\u{201D}", id)
-                case "add_sticky":
-                    return (.added, "Add sticky note", id)
-                case "connect":
-                    return (.added, "Connect nodes", id ?? op["from"]?.stringValue)
-                default:
-                    let lbl = id.flatMap { DesignEditLogic.find(before, id: $0) }.map { DesignEditLogic.labelOf($0.node) }
-                    return (.changed, lbl.map { "\(opName.replacingOccurrences(of: "_", with: " ").capitalized) \u{201C}\($0)\u{201D}" } ?? opName.replacingOccurrences(of: "_", with: " ").capitalized, id)
-                }
-            }()
-            let loc = target.flatMap { kind == .removed ? (nowBoxes[$0] ?? afterBoxes[$0]) : (afterBoxes[$0] ?? nowBoxes[$0]) }
+        return raw.map { c in
+            let idx = Int(c.id)
+            let kind = DesignReviewChange.Kind(rawValue: c.kind) ?? .changed
             return DesignReviewChange(
-                id: i, op: op, kind: kind, title: title, why: op["why"]?.stringValue ?? "",
-                target: target, page: loc?.page ?? op["page"]?.stringValue, box: loc?.box,
-                needs: i < resolvedDeps.count ? resolvedDeps[i] : []
+                id: idx,
+                op: idx < ops.count ? ops[idx] : [:],
+                kind: kind,
+                title: c.title,
+                why: c.why,
+                target: c.target,
+                page: c.page,
+                box: c.boxRect.map(DesignBox.init),
+                needs: c.needs.map(Int.init)
             )
-        }
-    }
-
-    private static func numberValue(_ v: JSONValue?) -> Double? {
-        switch v {
-        case .double(let d): d
-        case .int(let i): Double(i)
-        default: nil
         }
     }
 }
 
-// MARK: - Prototype Player (parity with web/lib/designs/prototype.ts)
+// MARK: - Prototype Player (backed by rust/vesper-client)
 
 public struct DesignPrototypeScreen: Sendable, Equatable, Identifiable {
     public let id: String
@@ -665,42 +378,44 @@ public struct DesignPrototypePlayer: Sendable, Equatable {
 
 public enum DesignPrototypeLogic: Sendable {
     public static func screens(_ d: DesignDocument) -> [DesignPrototypeScreen] {
-        d.pages.flatMap { p in
-            p.children.filter { $0.type == .frame }.map {
-                DesignPrototypeScreen(id: $0.id, name: $0.name ?? "Frame", pageId: p.id, pageName: p.name)
-            }
+        guard let dj = dsEncodeJSON(d) else { return [] }
+        return dsPrototypeScreens(designJson: dj).map {
+            DesignPrototypeScreen(id: $0.id, name: $0.name, pageId: $0.pageId, pageName: $0.pageName)
         }
     }
 
     public static func screenOf(_ d: DesignDocument, nodeId: String) -> DesignNode? {
-        guard let f = DesignEditLogic.find(d, id: nodeId) else { return nil }
-        return DesignEditLogic.ancestors(d, id: nodeId).last ?? f.node
+        guard let dj = dsEncodeJSON(d),
+              let nj = dsPrototypeScreenOf(designJson: dj, nodeId: nodeId) else {
+            return nil
+        }
+        return dsDecodeJSON(DesignNode.self, from: nj)
     }
 
     public static func startScreen(_ d: DesignDocument, wanted: String?, pageId: String?) -> DesignPrototypeScreen? {
-        let all = screens(d)
-        if let wanted, let exact = all.first(where: { $0.id == wanted }) { return exact }
-        if let wanted, let owner = screenOf(d, nodeId: wanted), let hit = all.first(where: { $0.id == owner.id }) { return hit }
-        if let pageId, let hit = all.first(where: { $0.pageId == pageId }) { return hit }
-        return all.first
+        guard let dj = dsEncodeJSON(d),
+              let s = dsPrototypeStartScreen(designJson: dj, wanted: wanted, pageId: pageId) else {
+            return nil
+        }
+        return DesignPrototypeScreen(id: s.id, name: s.name, pageId: s.pageId, pageName: s.pageName)
     }
 
     public static func hotspotsOf(_ d: DesignDocument, frameId: String) -> [DesignLink] {
-        let frameIds = Set(screens(d).map(\.id))
-        return d.links.filter { l in
-            frameIds.contains(l.to) && screenOf(d, nodeId: l.from)?.id == frameId
+        guard let dj = dsEncodeJSON(d),
+              let json = try? dsPrototypeHotspotsOf(designJson: dj, frameId: frameId),
+              let links = dsDecodeJSON([DesignLink].self, from: json) else {
+            return []
         }
+        return links
     }
 
     public static func addLink(in d: DesignDocument, from: String) -> (design: DesignDocument, id: String)? {
-        let all = screens(d)
-        let own = screenOf(d, nodeId: from)?.id
-        let to = all.first(where: { $0.id != own }) ?? all.first
-        guard let to else { return nil }
-        let id = DesignSchema.newId(prefix: "k")
-        var out = d
-        out.links.append(DesignLink(id: id, from: from, to: to.id, trigger: "click", transition: "dissolve", durationMs: 300))
-        return (out, id)
+        guard let dj = dsEncodeJSON(d),
+              let res = dsPrototypeAddLink(designJson: dj, from: from),
+              let decoded = dsDecodeJSON(DesignDocument.self, from: res.designJson) else {
+            return nil
+        }
+        return (decoded, res.id)
     }
 }
 
@@ -720,73 +435,12 @@ public enum DesignInspectTarget: String, Sendable, CaseIterable {
 
 public enum DesignInspectLogic: Sendable {
     public static func generateCode(design: DesignDocument, node: DesignNode, box: DesignBox, target: DesignInspectTarget) -> String {
-        let eng = DesignLayoutEngine(design: design)
-        let name = DesignEditLogic.labelOf(node)
-        let cls = name.lowercased().replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        let compName = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
-
-        var cssLines: [String] = [
-            "width: \(DesignSchema.round2(box.w))px;",
-            "height: \(DesignSchema.round2(box.h))px;",
-        ]
-        var twClasses: [String] = [
-            "w-[\(Int(box.w.rounded()))px]",
-            "h-[\(Int(box.h.rounded()))px]",
-        ]
-        if let al = node.autoLayout {
-            cssLines.append("display: flex;")
-            cssLines.append("flex-direction: \(al.direction == "horizontal" ? "row" : "column");")
-            twClasses.append("flex")
-            twClasses.append(al.direction == "horizontal" ? "flex-row" : "flex-col")
-            if let gap = al.gap, gap > 0 {
-                cssLines.append("gap: \(Int(gap))px;")
-                twClasses.append("gap-[\(Int(gap))px]")
-            }
-            if let p = al.padding, p.count == 4, p.contains(where: { $0 > 0 }) {
-                cssLines.append("padding: \(Int(p[0]))px \(Int(p[1]))px \(Int(p[2]))px \(Int(p[3]))px;")
-                twClasses.append("pt-[\(Int(p[0]))px] pr-[\(Int(p[1]))px] pb-[\(Int(p[2]))px] pl-[\(Int(p[3]))px]")
-            }
+        guard let dj = dsEncodeJSON(design),
+              let nj = dsEncodeJSON(node),
+              let code = try? dsInspectGenerateCode(designJson: dj, nodeJson: nj, b: box.dsBox, target: target.rawValue) else {
+            return ""
         }
-        if let fill = node.fill {
-            switch fill {
-            case .color(let c):
-                let val = c.hasPrefix("$") ? "var(--\(c.dropFirst()))" : (eng.resolveColor(c, mode: design.mode) ?? c)
-                cssLines.append("background: \(val);")
-                twClasses.append("bg-[\(val)]")
-            case .gradient(let g):
-                let s0 = g.stops.first ?? "#FFFFFF"
-                let s1 = g.stops.dropFirst().first ?? s0
-                cssLines.append("background: linear-gradient(\(Int(g.angle))deg, \(s0), \(s1));")
-            }
-        }
-        if let stroke = node.stroke {
-            let sw = Int((node.strokeWidth ?? 1).rounded())
-            let val = stroke.hasPrefix("$") ? "var(--\(stroke.dropFirst()))" : stroke
-            cssLines.append("border: \(sw)px solid \(val);")
-            twClasses.append("border border-[\(val)]")
-        }
-        if let r = node.radius, r > 0 {
-            cssLines.append("border-radius: \(Int(r))px;")
-            twClasses.append("rounded-[\(Int(r))px]")
-        }
-        if node.type == .text, let r0 = node.paragraphs?.first?.runs.first {
-            cssLines.append("font-family: Inter, sans-serif;")
-            cssLines.append("font-size: \(Int(r0.size))px;")
-            cssLines.append("font-weight: \(r0.effectiveWeight);")
-            twClasses.append("text-[\(Int(r0.size))px]")
-        }
-
-        switch target {
-        case .css:
-            return ".\(cls.isEmpty ? "node" : cls) {\n" + cssLines.map { "  \($0)" }.joined(separator: "\n") + "\n}"
-        case .tailwind:
-            let content = node.type == .text ? DesignEditLogic.plainText(node.paragraphs ?? []) : ""
-            return "<div class=\"\(twClasses.joined(separator: " "))\">\(content)</div>"
-        case .react:
-            let fnName = compName.isEmpty ? "DesignNode" : compName
-            let content = node.type == .text ? DesignEditLogic.plainText(node.paragraphs ?? []) : ""
-            return "export function \(fnName)() {\n  return (\n    <div className=\"\(twClasses.joined(separator: " "))\">\(content)</div>\n  );\n}"
-        }
+        return code
     }
 }
 
@@ -821,69 +475,8 @@ public enum DesignExporters {
         return data as Data
     }
 
-    /// Exports ops within `box` to a clean standalone SVG document.
+    /// Exports ops within `box` to a clean standalone SVG document (backed by rust/vesper-client).
     public static func exportSVG(box: DesignBox, ops: [DesignDrawOp], background: String?) -> String {
-        func esc(_ s: String) -> String {
-            s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
-        }
-        var defs: [String] = []
-        var body: [String] = []
-        var gradCount = 0
-        var clipCount = 0
-
-        if let bg = background {
-            body.append("<rect x=\"\(box.x)\" y=\"\(box.y)\" width=\"\(box.w)\" height=\"\(box.h)\" fill=\"\(bg)\"/>")
-        }
-
-        func paintAttr(_ fill: DesignResolvedPaint?) -> String {
-            guard let fill else { return "none" }
-            switch fill {
-            case .color(let c): return c
-            case .gradient(let angle, let s0, let s1):
-                gradCount += 1
-                let gid = "g\(gradCount)"
-                let rad = angle * .pi / 180
-                let x1 = 0.5 - cos(rad) / 2, y1 = 0.5 - sin(rad) / 2
-                let x2 = 0.5 + cos(rad) / 2, y2 = 0.5 + sin(rad) / 2
-                defs.append("<linearGradient id=\"\(gid)\" x1=\"\(x1)\" y1=\"\(y1)\" x2=\"\(x2)\" y2=\"\(y2)\"><stop offset=\"0\" stop-color=\"\(s0)\"/><stop offset=\"1\" stop-color=\"\(s1)\"/></linearGradient>")
-                return "url(#\(gid))"
-            }
-        }
-
-        for op in ops {
-            switch op {
-            case .clip(let x, let y, let w, let h, let r):
-                clipCount += 1
-                let cid = "c\(clipCount)"
-                defs.append("<clipPath id=\"\(cid)\"><rect x=\"\(x)\" y=\"\(y)\" width=\"\(w)\" height=\"\(h)\" rx=\"\(r)\"/></clipPath>")
-                body.append("<g clip-path=\"url(#\(cid))\">")
-            case .unclip, .unrotate:
-                body.append("</g>")
-            case .rotate(let deg, let cx, let cy):
-                body.append("<g transform=\"rotate(\(deg) \(cx) \(cy))\">")
-            case .rect(let x, let y, let w, let h, let r, let fill, let stroke, let sw, let dash, let op, _):
-                let st = stroke.map { " stroke=\"\($0)\" stroke-width=\"\(sw)\"" } ?? ""
-                let da = dash.isEmpty ? "" : " stroke-dasharray=\"\(dash.map { String($0) }.joined(separator: " "))\""
-                body.append("<rect x=\"\(x)\" y=\"\(y)\" width=\"\(w)\" height=\"\(h)\" rx=\"\(r)\" fill=\"\(paintAttr(fill))\"\(st)\(da) opacity=\"\(op)\"/>")
-            case .ellipse(let x, let y, let w, let h, let fill, let stroke, let sw, _, let op, _):
-                let st = stroke.map { " stroke=\"\($0)\" stroke-width=\"\(sw)\"" } ?? ""
-                body.append("<ellipse cx=\"\(x + w / 2)\" cy=\"\(y + h / 2)\" rx=\"\(w / 2)\" ry=\"\(h / 2)\" fill=\"\(paintAttr(fill))\"\(st) opacity=\"\(op)\"/>")
-            case .path(let d, _, let fill, let stroke, let sw, _, _, _, let op, _):
-                let st = stroke.map { " stroke=\"\($0)\" stroke-width=\"\(sw)\"" } ?? ""
-                body.append("<path d=\"\(esc(d))\" fill=\"\(paintAttr(fill))\"\(st) opacity=\"\(op)\"/>")
-            case .polyline(let pts, let stroke, let sw, _, _, let op, _):
-                let pStr = pts.map { "\($0.x),\($0.y)" }.joined(separator: " ")
-                body.append("<polyline points=\"\(pStr)\" fill=\"none\" stroke=\"\(stroke)\" stroke-width=\"\(sw)\" opacity=\"\(op)\"/>")
-            case .text(let x, let y, let text, let wt, let it, let sz, let fill, let op, _):
-                body.append("<text x=\"\(x)\" y=\"\(y)\" font-family=\"Inter, sans-serif\" font-size=\"\(sz)\" font-weight=\"\(wt)\" font-style=\"\(it ? "italic" : "normal")\" fill=\"\(fill)\" opacity=\"\(op)\">\(esc(text))</text>")
-            case .image:
-                break
-            }
-        }
-        let defsBlock = defs.isEmpty ? "" : "<defs>\(defs.joined())</defs>"
-        return """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="\(box.x) \(box.y) \(box.w) \(box.h)" width="\(box.w)" height="\(box.h)">\(defsBlock)\(body.joined())</svg>
-        """
+        dsExportSvg(b: box.dsBox, ops: ops.map(\.dsOp), background: background)
     }
 }
