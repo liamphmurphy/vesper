@@ -27,6 +27,22 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
+func TestBuildAppMuxForwardsCLIAuthVerify(t *testing.T) {
+	var forwarded string
+	apiHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded = r.URL.Path
+		w.WriteHeader(http.StatusOK)
+	})
+	mux := buildAppMux(apiHandler, nil)
+
+	req := httptest.NewRequest(http.MethodGet, httpapi.CLIAuthVerifyPrefix+"abc123", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || forwarded != httpapi.CLIAuthVerifyPrefix+"abc123" {
+		t.Fatalf("GET %s = %d (forwarded=%q), want 200", req.URL.Path, rec.Code, forwarded)
+	}
+}
+
 func TestAppSecurityRequirements(t *testing.T) {
 	t.Setenv("SECRETS_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	t.Setenv("VESPER_NO_SIGNIN", "1")

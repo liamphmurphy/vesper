@@ -52,6 +52,8 @@
 (() => {
   const root = document.getElementById("root");
   const params = new URLSearchParams(location.search);
+  const rawNext = params.get("next") || "";
+  const nextPath = rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "/";
   const linkFailed = params.get("error") === "invalid";
   const makeHelp = 'Run <code>make signin</code> where Vesper runs and open the link it prints. Each link works once and keeps this browser signed in for a year.';
 
@@ -64,7 +66,7 @@
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error("status"))))
     .then((status) => {
       if (status.signed_in) {
-        location.assign("/");
+        location.assign(nextPath);
         return;
       }
       if (status.claimed && !status.password_set) {
@@ -100,7 +102,7 @@
             body: JSON.stringify(data),
           });
           if (res.ok) {
-            location.assign("/");
+            location.assign(nextPath);
             return;
           }
           const body = await res.json().catch(() => ({}));
