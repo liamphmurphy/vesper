@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import VesperClient
 
 /// Visual archetype used by streaming rich-block placeholders to draw a kind-appropriate
 /// blueprint skeleton before the finished visual mounts.
@@ -115,226 +116,36 @@ public struct StreamingMarkdownDisplay: Sendable, Equatable {
 /// visualization fences (`chart`, `diff`, `mermaid`, `app`, etc.) render as a stable placeholder
 /// until their closing delimiter arrives.
 public enum ChatStreamingMarkdownLogic {
-    public static let richFenceLanguages: Set<String> = Set([
-        "chart", "stats", "diff", "compare", "timeline", "waterfall", "tree", "compare-images",
-        "graph", "plot", "map", "datatable", "data-table", "code-group", "kv", "json-tree",
-        "http", "tabs", "details", "choices", "recommend", "gallery", "product",
-        "workflow-run", "mermaid", "svg-image", "svg-steps", "app", "html-app", "canvas",
-        "pdf", "research-plan", "mockup", "math", "base", "sheet-range", "sheet-chart",
-    ] + ChatRichBlockKind.fenceTags)
+    public static let richFenceLanguages: Set<String> = Set(rbStreamingRichFenceLanguages())
 
     /// Trailing metadata fences stripped server-side before saving. Held back silently while
     /// streaming (no placeholder card, no raw fence flash) and stripped once closed.
     public static let silentFenceLanguages: Set<String> = ["followups"]
 
     public static func prepareForDisplay(_ raw: String) -> StreamingMarkdownDisplay {
-        guard !raw.isEmpty else { return StreamingMarkdownDisplay() }
-        let lines = raw.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var visibleLines: [String] = []
-        var openFenceChar: Character?
-        var openFenceLen = 0
-        var openFenceLineIndex = 0
-        var openFenceVisibleStart = 0
-        var openFenceLang = ""
-        var openFenceRest = ""
-        var strippedSilentFence = false
-
-        for (idx, line) in lines.enumerated() {
-            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-            if let first = trimmed.first, first == "`" || first == "~" {
-                let runLen = trimmed.prefix(while: { $0 == first }).count
-                if runLen >= 3 {
-                    let rest = trimmed.dropFirst(runLen).trimmingCharacters(in: .whitespaces)
-                    if let activeChar = openFenceChar {
-                        if first == activeChar && runLen >= openFenceLen && rest.isEmpty {
-                            let wasSilent = silentFenceLanguages.contains(openFenceLang)
-                            if wasSilent {
-                                strippedSilentFence = true
-                            } else {
-                                visibleLines.append(line)
-                            }
-                            openFenceChar = nil
-                            openFenceLen = 0
-                            openFenceLang = ""
-                            openFenceRest = ""
-                            continue
-                        }
-                    } else if !(first == "`" && rest.contains("`")) {
-                        let lang = rest.split(whereSeparator: { $0.isWhitespace }).first.map { String($0).lowercased() } ?? ""
-                        openFenceChar = first
-                        openFenceLen = runLen
-                        openFenceLineIndex = idx
-                        openFenceVisibleStart = visibleLines.count
-                        openFenceRest = rest
-                        openFenceLang = lang
-                        if !silentFenceLanguages.contains(lang) {
-                            visibleLines.append(line)
-                        }
-                        continue
-                    }
-                }
-            }
-            if openFenceChar == nil || !silentFenceLanguages.contains(openFenceLang) {
-                visibleLines.append(line)
-            }
-        }
-
-        // No 3+ char fence is open. Still hold back a trailing 1–2 backtick/tilde line (before
-        // newline) so the opening delimiter of an incoming rich or silent fence never flashes ticks.
-        guard let activeChar = openFenceChar else {
-            if !raw.hasSuffix("\n"), let lastLine = visibleLines.last, isPartialFenceDelimiterOnly(lastLine) {
-                let prefix = trimmedPrefix(lines: visibleLines, before: visibleLines.count - 1)
-                return StreamingMarkdownDisplay(markdown: prefix, pendingRichBlock: nil)
-            }
-            if strippedSilentFence {
-                let cleaned = trimmedPrefix(lines: visibleLines, before: visibleLines.count)
-                return StreamingMarkdownDisplay(markdown: cleaned, pendingRichBlock: nil)
-            }
-            return StreamingMarkdownDisplay(markdown: raw, pendingRichBlock: nil)
-        }
-
-        if silentFenceLanguages.contains(openFenceLang) {
-            let prefix = trimmedPrefix(lines: visibleLines, before: openFenceVisibleStart)
-            return StreamingMarkdownDisplay(markdown: prefix, pendingRichBlock: nil)
-        }
-
-        if richFenceLanguages.contains(openFenceLang) {
-            let prefix = trimmedPrefix(lines: visibleLines, before: openFenceVisibleStart)
-            let bodyLines: ArraySlice<String> = (openFenceLineIndex + 1 < lines.count)
-                ? lines[(openFenceLineIndex + 1)...]
-                : []
-            let pending = inspectPendingRichBlock(kind: openFenceLang, bodyLines: bodyLines)
-            return StreamingMarkdownDisplay(markdown: prefix, pendingRichBlock: pending)
-        }
-
-        // Still streaming the fence opener line itself (no newline yet): hold it back while empty
-        // or while the partial info tag could still complete into a rich or silent fence (e.g. ```c,
-        // ```fo, ```mer). Regular languages like ```swift fall through immediately once unambiguous.
-        let isUnfinishedOpenerLine = openFenceLineIndex == lines.count - 1 && !raw.hasSuffix("\n")
-        if isUnfinishedOpenerLine {
-            let singleToken = !openFenceRest.contains(where: { $0.isWhitespace })
-            if openFenceLang.isEmpty || (singleToken && isPotentialRichFencePrefix(openFenceLang)) {
-                let prefix = trimmedPrefix(lines: visibleLines, before: openFenceVisibleStart)
-                return StreamingMarkdownDisplay(markdown: prefix, pendingRichBlock: nil)
-            }
-        }
-
-        // Regular code block: auto-close so syntax highlighting streams cleanly line by line.
-        let base = strippedSilentFence ? visibleLines.joined(separator: "\n") : raw
-        let closing = String(repeating: activeChar, count: openFenceLen)
-        let suffix = base.hasSuffix("\n") ? closing : "\n" + closing
-        return StreamingMarkdownDisplay(markdown: base + suffix, pendingRichBlock: nil)
-    }
-
-    /// True when a standalone trailing line contains only 1–2 fence characters (`\` or `~`) plus
-    /// optional leading indentation — e.g. the first tokens of an incoming ```` ```chart ```` line.
-    private static func isPartialFenceDelimiterOnly(_ line: String) -> Bool {
-        let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-        guard let first = trimmed.first, first == "`" || first == "~" else { return false }
-        let runLen = trimmed.prefix(while: { $0 == first }).count
-        return runLen >= 1 && runLen < 3 && runLen == trimmed.count
-    }
-
-    private static func isPotentialRichFencePrefix(_ partialLang: String) -> Bool {
-        guard !partialLang.isEmpty else { return true }
-        return richFenceLanguages.contains { $0.hasPrefix(partialLang) }
-            || silentFenceLanguages.contains { $0.hasPrefix(partialLang) }
-    }
-
-    private static func trimmedPrefix(lines: [String], before index: Int) -> String {
-        guard index > 0 else { return "" }
-        return lines[..<index]
-            .joined(separator: "\n")
-            .replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        mapDisplay(rbStreamingPrepareForDisplay(raw: raw))
     }
 
     public static func canonicalKind(for kind: String) -> String {
-        switch kind.lowercased() {
-        case "data-table": return "datatable"
-        case "waterfall": return "timeline"
-        case "html-app": return "app"
-        default: return kind.lowercased()
-        }
+        rbStreamingCanonicalKind(kind: kind)
     }
 
     public static func visualCategory(for kind: String) -> StreamingRichBlockVisualCategory {
-        switch canonicalKind(for: kind) {
-        case "chart", "plot", "sheet-chart", "flame", "gauge":
-            return .chart
-        case "graph", "mermaid", "tree", "svg-image", "svg-steps":
-            return .diagram
-        case "datatable", "compare", "kv", "json-tree", "http", "base", "sheet-range",
-             "positions", "decision", "initiative", "statblock":
-            return .table
-        case "stats", "estimate":
-            return .stats
-        case "timeline", "cron", "week", "itinerary":
-            return .timeline
-        case "map":
-            return .map
-        case "gallery", "product", "compare-images", "recommend", "pdf", "mockup",
-             "palette", "annotate":
-            return .media
-        case "diff", "code-group", "app", "math",
-             "run", "stacktrace", "changeset", "logs", "code-tour":
-            return .code
-        default:
-            return .generic
-        }
+        mapVisualCategory(rbStreamingVisualCategory(kind: kind))
     }
 
     /// Stable target height in points for the streaming placeholder card so the transcript
     /// avoids jarring scroll jumps when the finished visual mounts.
     public static func preferredPlaceholderHeight(for kind: String) -> Double {
-        switch visualCategory(for: kind) {
-        case .chart, .diagram, .map:
-            return 228
-        case .table, .timeline, .code:
-            return 196
-        case .stats, .media, .generic:
-            return 154
-        }
+        rbStreamingPreferredPlaceholderHeight(kind: kind)
     }
 
     public static func badgeLabel(for kind: String) -> String {
-        switch canonicalKind(for: kind) {
-        case "datatable": return "TABLE"
-        case "code-group": return "CODE"
-        case "json-tree": return "JSON"
-        case "compare-images": return "COMPARE"
-        case "svg-image", "svg-steps": return "SVG"
-        case "workflow-run": return "WORKFLOW"
-        case "research-plan": return "PLAN"
-        case "sheet-range": return "SHEET"
-        case "sheet-chart": return "CHART"
-        default: return kind.uppercased()
-        }
+        rbStreamingBadgeLabel(kind: kind)
     }
 
     public static func placeholderLabel(for kind: String) -> String {
-        switch canonicalKind(for: kind) {
-        case "chart", "sheet-chart": return "Rendering chart…"
-        case "stats": return "Building metrics…"
-        case "diff": return "Preparing diff…"
-        case "compare": return "Building comparison…"
-        case "timeline": return "Building timeline…"
-        case "tree": return "Building tree…"
-        case "graph", "mermaid": return "Drawing diagram…"
-        case "plot": return "Plotting function…"
-        case "map": return "Preparing map…"
-        case "datatable", "sheet-range", "base": return "Formatting table…"
-        case "code-group": return "Preparing code tabs…"
-        case "kv", "json-tree", "http": return "Formatting inspector block…"
-        case "app": return "Building interactive app…"
-        case "svg-image", "svg-steps": return "Drawing illustration…"
-        case "choices": return "Preparing options…"
-        case "gallery", "product": return "Preparing cards…"
-        case "mockup": return "Rendering mockup…"
-        case "math": return "Typesetting math…"
-        default:
-            if let rich = ChatRichBlockKind(rawValue: kind.lowercased()) { return rich.placeholderLabel }
-            return "Preparing \(kind)…"
-        }
+        rbStreamingPlaceholderLabel(kind: kind)
     }
 
     /// Incrementally peeks structural metadata (title, subtype, byte/line counts, and progressive
@@ -343,298 +154,40 @@ public enum ChatStreamingMarkdownLogic {
         kind: String,
         bodyLines: ArraySlice<String>
     ) -> StreamingPendingRichBlock {
-        let rawBody = bodyLines.joined(separator: "\n")
-        let nonEmptyLineCount = bodyLines.reduce(0) { count, line in
-            line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? count : count + 1
-        }
-        let canonical = canonicalKind(for: kind)
-        let title = extractTitle(from: rawBody, canonicalKind: canonical)
-        let subtype = extractSubtype(from: rawBody, canonicalKind: canonical)
-        let chips = buildChips(
-            canonicalKind: canonical,
-            body: rawBody,
-            title: title,
-            subtype: subtype,
-            nonEmptyLines: nonEmptyLineCount
-        )
-        return StreamingPendingRichBlock(
-            kind: kind,
-            title: title,
-            subtype: subtype,
-            byteCount: rawBody.utf8.count,
-            lineCount: nonEmptyLineCount,
-            chips: chips,
-            rawBody: rawBody
+        mapPending(rbStreamingInspectPendingRichBlock(kind: kind, rawBody: bodyLines.joined(separator: "\n")))
+    }
+
+    private static func mapDisplay(_ raw: RbStreamingMarkdownDisplay) -> StreamingMarkdownDisplay {
+        StreamingMarkdownDisplay(
+            markdown: raw.markdown,
+            pendingRichBlock: raw.pendingRichBlock.map(mapPending)
         )
     }
 
-    private static func extractTitle(from body: String, canonicalKind: String) -> String? {
-        guard !body.isEmpty else { return nil }
-        if canonicalKind == "mermaid" {
-            for rawLine in body.split(separator: "\n") {
-                let line = rawLine.trimmingCharacters(in: .whitespaces)
-                if let range = line.range(of: "%%") {
-                    let comment = line[range.upperBound...].trimmingCharacters(in: .whitespaces)
-                    if comment.lowercased().hasPrefix("title:") {
-                        let candidate = comment.dropFirst(6).trimmingCharacters(in: .whitespaces)
-                        if !candidate.isEmpty { return candidate }
-                    }
-                } else if line.lowercased().hasPrefix("title ") {
-                    let candidate = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
-                    if !candidate.isEmpty { return candidate }
-                }
-            }
-            return nil
-        }
-        if let jsonTitle = extractJSONStringValue(forKey: "title", in: body), !jsonTitle.isEmpty {
-            return jsonTitle
-        }
-        if canonicalKind == "details",
-           let summary = extractJSONStringValue(forKey: "summary", in: body), !summary.isEmpty {
-            return summary
-        }
-        if canonicalKind == "http",
-           let url = extractJSONStringValue(forKey: "url", in: body), !url.isEmpty {
-            return url
-        }
-        if canonicalKind == "base" || canonicalKind == "kv" {
-            for rawLine in body.split(separator: "\n") {
-                let line = rawLine.trimmingCharacters(in: .whitespaces)
-                if line.lowercased().hasPrefix("title:") {
-                    let val = line.dropFirst(6).trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\"'")))
-                    if !val.isEmpty { return val }
-                }
-            }
-        }
-        return nil
+    private static func mapPending(_ raw: RbStreamingPendingRichBlock) -> StreamingPendingRichBlock {
+        StreamingPendingRichBlock(
+            kind: raw.kind,
+            title: raw.title,
+            subtype: raw.subtype,
+            byteCount: Int(raw.byteCount),
+            lineCount: Int(raw.lineCount),
+            chips: raw.chips.map { StreamingRichBlockChip(id: $0.id, label: $0.label, isParsed: $0.isParsed) },
+            rawBody: raw.rawBody
+        )
     }
 
-    private static func extractSubtype(from body: String, canonicalKind: String) -> String? {
-        guard !body.isEmpty else { return nil }
-        if canonicalKind == "mermaid" {
-            let keywords = [
-                "flowchart", "sequenceDiagram", "stateDiagram-v2", "stateDiagram",
-                "classDiagram", "erDiagram", "xychart-beta", "graph",
-            ]
-            for rawLine in body.split(separator: "\n") {
-                let line = rawLine.trimmingCharacters(in: .whitespaces)
-                if line.isEmpty || line.hasPrefix("%%") { continue }
-                for kw in keywords where line.hasPrefix(kw) {
-                    return kw
-                }
-                break
-            }
-            return nil
+    private static func mapVisualCategory(_ raw: RbStreamingVisualCategory) -> StreamingRichBlockVisualCategory {
+        switch raw {
+        case .chart: return .chart
+        case .diagram: return .diagram
+        case .table: return .table
+        case .stats: return .stats
+        case .timeline: return .timeline
+        case .map: return .map
+        case .media: return .media
+        case .code: return .code
+        case .generic: return .generic
         }
-        if canonicalKind == "chart" {
-            return extractJSONStringValue(forKey: "type", in: body)
-        }
-        if canonicalKind == "diff" {
-            return extractJSONStringValue(forKey: "mode", in: body)
-                ?? extractJSONStringValue(forKey: "language", in: body)
-        }
-        if canonicalKind == "http" {
-            return extractJSONStringValue(forKey: "method", in: body)
-        }
-        return nil
-    }
-
-    private static func buildChips(
-        canonicalKind: String,
-        body: String,
-        title: String?,
-        subtype: String?,
-        nonEmptyLines: Int
-    ) -> [StreamingRichBlockChip] {
-        switch canonicalKind {
-        case "chart":
-            let hasCategories = containsJSONKey("categories", in: body)
-                || containsJSONKey("nodes", in: body)
-                || containsJSONKey("xLabels", in: body)
-                || containsJSONKey("days", in: body)
-                || containsJSONKey("items", in: body)
-            let hasSeries = containsJSONKey("series", in: body)
-                || containsJSONKey("values", in: body)
-                || containsJSONKey("links", in: body)
-                || containsJSONKey("matrix", in: body)
-            let dataLabel: String = {
-                switch subtype?.lowercased() {
-                case "sankey": return "nodes"
-                case "waterfall": return "items"
-                case "heatmap": return "axes"
-                case "calendar-heatmap": return "days"
-                default: return "categories"
-                }
-            }()
-            let seriesLabel: String = {
-                switch subtype?.lowercased() {
-                case "sankey": return "links"
-                case "histogram", "sparkline": return "values"
-                case "heatmap": return "matrix"
-                default: return "series"
-                }
-            }()
-            return [
-                StreamingRichBlockChip(id: "type", label: subtype.map { "type: \($0)" } ?? "type", isParsed: subtype != nil),
-                StreamingRichBlockChip(id: "title", label: "title", isParsed: title != nil),
-                StreamingRichBlockChip(id: "data", label: dataLabel, isParsed: hasCategories),
-                StreamingRichBlockChip(id: "series", label: seriesLabel, isParsed: hasSeries),
-            ]
-        case "graph":
-            let hasNodes = containsJSONKey("nodes", in: body)
-            let hasEdges = containsJSONKey("edges", in: body)
-            let nodeCount = countOccurrences(of: "\"id\"", in: body)
-            let edgeCount = countOccurrences(of: "\"from\"", in: body)
-            return [
-                StreamingRichBlockChip(id: "title", label: "title", isParsed: title != nil),
-                StreamingRichBlockChip(id: "nodes", label: nodeCount > 0 ? "nodes (\(nodeCount))" : "nodes", isParsed: hasNodes),
-                StreamingRichBlockChip(id: "edges", label: edgeCount > 0 ? "edges (\(edgeCount))" : "edges", isParsed: hasEdges),
-            ]
-        case "mermaid":
-            let hasConnections = body.contains("-->") || body.contains("->>") || body.contains("->") || body.contains("---")
-            let hasSteps = nonEmptyLines >= 2
-            return [
-                StreamingRichBlockChip(id: "diagram", label: subtype ?? "diagram", isParsed: subtype != nil),
-                StreamingRichBlockChip(id: "nodes", label: hasSteps ? "steps (\(max(1, nonEmptyLines - 1)))" : "steps", isParsed: hasSteps),
-                StreamingRichBlockChip(id: "edges", label: "connections", isParsed: hasConnections),
-            ]
-        case "stats":
-            let hasItems = containsJSONKey("items", in: body)
-            let count = countOccurrences(of: "\"value\"", in: body)
-            return [
-                StreamingRichBlockChip(id: "title", label: "title", isParsed: title != nil),
-                StreamingRichBlockChip(id: "items", label: count > 0 ? "metrics (\(count))" : "metrics", isParsed: hasItems && count > 0),
-                StreamingRichBlockChip(id: "deltas", label: "deltas", isParsed: containsJSONKey("delta", in: body)),
-            ]
-        case "datatable":
-            let hasColumns = containsJSONKey("columns", in: body)
-            let hasRows = containsJSONKey("rows", in: body)
-            let colCount = countOccurrences(of: "\"key\"", in: body)
-            return [
-                StreamingRichBlockChip(id: "title", label: "title", isParsed: title != nil),
-                StreamingRichBlockChip(id: "columns", label: colCount > 0 ? "columns (\(colCount))" : "columns", isParsed: hasColumns),
-                StreamingRichBlockChip(id: "rows", label: "rows", isParsed: hasRows),
-            ]
-        case "timeline":
-            let hasItems = containsJSONKey("items", in: body)
-            let count = countOccurrences(of: "\"label\"", in: body)
-            return [
-                StreamingRichBlockChip(id: "title", label: "title", isParsed: title != nil),
-                StreamingRichBlockChip(id: "items", label: count > 0 ? "items (\(count))" : "items", isParsed: hasItems && count > 0),
-                StreamingRichBlockChip(id: "dates", label: "schedule", isParsed: containsJSONKey("start", in: body) || containsJSONKey("at", in: body)),
-            ]
-        case "compare":
-            let hasOptions = containsJSONKey("options", in: body)
-            let hasCriteria = containsJSONKey("criteria", in: body)
-            return [
-                StreamingRichBlockChip(id: "title", label: "title", isParsed: title != nil),
-                StreamingRichBlockChip(id: "options", label: "options", isParsed: hasOptions),
-                StreamingRichBlockChip(id: "criteria", label: "criteria", isParsed: hasCriteria),
-            ]
-        case "map":
-            let hasPins = containsJSONKey("pins", in: body)
-            let pinCount = countOccurrences(of: "\"lat\"", in: body)
-            return [
-                StreamingRichBlockChip(id: "title", label: "title", isParsed: title != nil),
-                StreamingRichBlockChip(id: "pins", label: pinCount > 0 ? "pins (\(pinCount))" : "pins", isParsed: hasPins && pinCount > 0),
-                StreamingRichBlockChip(id: "routes", label: "routes", isParsed: containsJSONKey("routes", in: body)),
-            ]
-        case "plot":
-            let hasDomain = containsJSONKey("xDomain", in: body)
-            let hasFunctions = containsJSONKey("functions", in: body)
-            let fnCount = countOccurrences(of: "\"expr\"", in: body)
-            return [
-                StreamingRichBlockChip(id: "title", label: "title", isParsed: title != nil),
-                StreamingRichBlockChip(id: "domain", label: "domain", isParsed: hasDomain),
-                StreamingRichBlockChip(id: "functions", label: fnCount > 0 ? "functions (\(fnCount))" : "functions", isParsed: hasFunctions),
-            ]
-        case "app":
-            let lower = body.lowercased()
-            return [
-                StreamingRichBlockChip(id: "markup", label: "markup", isParsed: lower.contains("<html") || lower.contains("<body") || lower.contains("<div")),
-                StreamingRichBlockChip(id: "styles", label: "styles", isParsed: lower.contains("<style")),
-                StreamingRichBlockChip(id: "script", label: "script", isParsed: lower.contains("<script")),
-            ]
-        case "svg-image", "svg-steps":
-            let lower = body.lowercased()
-            return [
-                StreamingRichBlockChip(id: "canvas", label: "svg", isParsed: lower.contains("<svg")),
-                StreamingRichBlockChip(id: "shapes", label: "shapes", isParsed: lower.contains("<path") || lower.contains("<rect") || lower.contains("<circle") || lower.contains("<g")),
-                StreamingRichBlockChip(id: "labels", label: "labels", isParsed: lower.contains("<text")),
-            ]
-        default:
-            return [
-                StreamingRichBlockChip(id: "title", label: title != nil ? "title" : "header", isParsed: title != nil || nonEmptyLines >= 1),
-                StreamingRichBlockChip(id: "spec", label: nonEmptyLines > 0 ? "\(nonEmptyLines) lines" : "spec", isParsed: nonEmptyLines > 0),
-            ]
-        }
-    }
-
-    private static func containsJSONKey(_ key: String, in text: String) -> Bool {
-        text.contains("\"\(key)\"")
-    }
-
-    private static func countOccurrences(of needle: String, in haystack: String) -> Int {
-        guard !needle.isEmpty, !haystack.isEmpty else { return 0 }
-        var count = 0
-        var searchStart = haystack.startIndex
-        while let range = haystack.range(of: needle, range: searchStart..<haystack.endIndex) {
-            count += 1
-            searchStart = range.upperBound
-        }
-        return count
-    }
-
-    /// Extracts the first complete JSON string literal value for `"key": "..."`, unescaping common
-    /// sequences without allocating regexes or failing on incomplete JSON tails.
-    private static func extractJSONStringValue(forKey key: String, in text: String) -> String? {
-        let needle = "\"\(key)\""
-        var searchStart = text.startIndex
-        while let keyRange = text.range(of: needle, range: searchStart..<text.endIndex) {
-            var idx = keyRange.upperBound
-            while idx < text.endIndex && text[idx].isWhitespace {
-                idx = text.index(after: idx)
-            }
-            guard idx < text.endIndex, text[idx] == ":" else {
-                searchStart = keyRange.upperBound
-                continue
-            }
-            idx = text.index(after: idx)
-            while idx < text.endIndex && text[idx].isWhitespace {
-                idx = text.index(after: idx)
-            }
-            guard idx < text.endIndex, text[idx] == "\"" else {
-                searchStart = keyRange.upperBound
-                continue
-            }
-            idx = text.index(after: idx)
-            var out = ""
-            var escaped = false
-            while idx < text.endIndex {
-                let ch = text[idx]
-                if escaped {
-                    switch ch {
-                    case "\"": out.append("\"")
-                    case "\\": out.append("\\")
-                    case "/": out.append("/")
-                    case "n": out.append(" ")
-                    case "t": out.append(" ")
-                    default: out.append(ch)
-                    }
-                    escaped = false
-                } else if ch == "\\" {
-                    escaped = true
-                } else if ch == "\"" {
-                    return out.trimmingCharacters(in: .whitespacesAndNewlines)
-                } else {
-                    out.append(ch)
-                }
-                idx = text.index(after: idx)
-            }
-            // Value string is still streaming (unclosed quote); wait until the closing quote arrives.
-            return nil
-        }
-        return nil
     }
 }
 
