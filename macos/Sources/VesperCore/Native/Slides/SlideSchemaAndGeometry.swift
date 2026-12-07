@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import VesperClient
 
 // MARK: - Slides Schema (parity with server/internal/deck and web/lib/slides/schema.ts)
 
@@ -779,272 +780,90 @@ public struct SlideDeck: Codable, Sendable, Equatable, Hashable {
 // MARK: - Schema Helpers, Built-in Themes & Layout Placeholders
 
 public enum SlideSchema: Sendable {
-    public static let themeOrder: [String] = [
-        "light", "dark", "paper", "contrast", "dusk", "ocean", "forest", "sunset", "mono", "blueprint"
-    ]
+    public static let themeOrder: [String] = slThemeOrder()
 
-    public static let builtInThemes: [String: SlideTheme] = [
-        "light": SlideTheme(name: "Light", fonts: .init(heading: .sans, body: .sans), colors: .init(background: "#FFFFFF", text: "#1F2328", heading: "#111418", accent: "#3B6FE0", accent2: "#E8A33D", muted: "#5F6673", surface: "#F3F5F9")),
-        "dark": SlideTheme(name: "Dark", fonts: .init(heading: .sans, body: .sans), colors: .init(background: "#14151A", text: "#E6E7EB", heading: "#FFFFFF", accent: "#8B9CFF", accent2: "#F2B35E", muted: "#9AA0AE", surface: "#1F2129")),
-        "paper": SlideTheme(name: "Paper", fonts: .init(heading: .serif, body: .serif), colors: .init(background: "#FBF8F1", text: "#2B2723", heading: "#1A1612", accent: "#A2462E", accent2: "#3F6B5C", muted: "#655D53", surface: "#F1EBDD")),
-        "contrast": SlideTheme(name: "Contrast", fonts: .init(heading: .sans, body: .serif), colors: .init(background: "#FFFFFF", text: "#000000", heading: "#000000", accent: "#D7263D", accent2: "#1B998B", muted: "#4A4A4A", surface: "#F0F0F0")),
-        "dusk": SlideTheme(name: "Dusk", fonts: .init(heading: .sans, body: .sans), colors: .init(background: "#1B1830", text: "#E4E0F5", heading: "#FFFFFF", accent: "#B79CFF", accent2: "#F4A261", muted: "#A9A3C4", surface: "#262240")),
-        "ocean": SlideTheme(name: "Ocean", fonts: .init(heading: .sans, body: .sans), colors: .init(background: "#0B2540", text: "#D6E4F0", heading: "#FFFFFF", accent: "#4CC9F0", accent2: "#FFD166", muted: "#9DB4CB", surface: "#13355A")),
-        "forest": SlideTheme(name: "Forest", fonts: .init(heading: .serif, body: .sans), colors: .init(background: "#F3F6EF", text: "#1E2A20", heading: "#14301B", accent: "#2F6B3A", accent2: "#B5651D", muted: "#56635A", surface: "#E3EADC")),
-        "sunset": SlideTheme(name: "Sunset", fonts: .init(heading: .sans, body: .sans), colors: .init(background: "#FFF4EC", text: "#3A1F2B", heading: "#5A1A33", accent: "#D1495B", accent2: "#7B4FA0", muted: "#7A5560", surface: "#FBE3D3")),
-        "mono": SlideTheme(name: "Mono", fonts: .init(heading: .mono, body: .sans), colors: .init(background: "#FAFAFA", text: "#1A1A1A", heading: "#000000", accent: "#111111", accent2: "#777777", muted: "#5C5C5C", surface: "#EDEDED")),
-        "blueprint": SlideTheme(name: "Blueprint", fonts: .init(heading: .mono, body: .sans), colors: .init(background: "#123A6B", text: "#E8F1FB", heading: "#FFFFFF", accent: "#9BD1FF", accent2: "#FFE08A", muted: "#B4CBE6", surface: "#1B4A82")),
-    ]
+    public static let builtInThemes: [String: SlideTheme] = slBuiltInThemes().mapValues(SlideTheme.init(sl:))
 
     public static func newId(prefix: String) -> String {
-        let alphabet = Array("abcdefghijklmnopqrstuvwxyz234567")
-        var chars = ""
-        chars.reserveCapacity(10)
-        for _ in 0..<10 {
-            chars.append(alphabet[Int.random(in: 0..<32)])
-        }
-        return "\(prefix)_\(chars)"
+        slNewId(prefix: prefix)
     }
 
     public static func parseDeck(_ json: String) throws -> SlideDeck {
-        try JSONDecoder().decode(SlideDeck.self, from: Data(json.utf8))
+        let canonical = try slParseDeckJson(json: json)
+        return try JSONDecoder().decode(SlideDeck.self, from: Data(canonical.utf8))
     }
 
     public static func encodeDeck(_ deck: SlideDeck) throws -> String {
-        let enc = JSONEncoder()
-        let data = try enc.encode(deck)
-        return String(decoding: data, as: UTF8.self)
+        let data = try JSONEncoder().encode(deck)
+        let raw = String(decoding: data, as: UTF8.self)
+        return try slParseDeckJson(json: raw)
     }
 
     public static func resolveColor(_ theme: SlideTheme, _ ref: String?, fallback: SlideThemeColorKey = .text) -> String {
-        let v = ref ?? fallback.rawValue
-        if v.hasPrefix("#") { return v.uppercased() }
-        if let key = SlideThemeColorKey(rawValue: v) { return theme.colors[key].uppercased() }
-        return theme.colors[fallback].uppercased()
+        slResolveColor(theme: theme.slValue, colorRef: ref, fallback: fallback.slValue)
     }
 
     public static func resolvePaint(_ theme: SlideTheme, _ fill: SlideFill?, fallback: SlideThemeColorKey = .text) -> SlideResolvedPaint {
-        guard let fill else { return .solid(resolveColor(theme, nil, fallback: fallback)) }
-        switch fill {
-        case .solid(let s):
-            return .solid(resolveColor(theme, s, fallback: fallback))
-        case .gradient(let g):
-            let s0 = resolveColor(theme, g.stops.first, fallback: fallback)
-            let s1 = resolveColor(theme, g.stops.dropFirst().first ?? g.stops.first, fallback: fallback)
-            return .gradient(angle: g.angle, start: s0, end: s1)
-        }
+        SlideResolvedPaint(sl: slResolvePaint(theme: theme.slValue, fill: fill?.slValue, fallback: fallback.slValue))
     }
 
     public static func slotOf(_ theme: SlideTheme, font: String?) -> SlideFontSlot {
-        guard let font else { return theme.fonts.body }
-        switch font {
-        case "heading": return theme.fonts.heading
-        case "body": return theme.fonts.body
-        default: return SlideFontSlot(rawValue: font) ?? theme.fonts.body
-        }
+        SlideFontSlot(sl: slSlotOf(theme: theme.slValue, font: font))
     }
 
     public static func gradientLine(angle: Double, x: Double, y: Double, w: Double, h: Double) -> (x1: Double, y1: Double, x2: Double, y2: Double) {
-        let rad = angle * .pi / 180
-        let dx = cos(rad)
-        let dy = sin(rad)
-        let half = (abs(w * dx) + abs(h * dy)) / 2
-        let cx = x + w / 2
-        let cy = y + h / 2
-        return (cx - dx * half, cy - dy * half, cx + dx * half, cy + dy * half)
+        let g = slGradientLine(angle: angle, x: x, y: y, w: w, h: h)
+        return (g.x1, g.y1, g.x2, g.y2)
     }
 
     public static func placeholders(for layout: SlideLayoutKind, title: String = "") -> [SlideElement] {
-        func heading(_ text: String, size: Double, frame: SlideFrame, valign: String, align: String? = nil) -> SlideElement {
-            .text(SlideTextElement(
-                id: newId(prefix: "e"),
-                frame: frame,
-                placeholder: "title",
-                paragraphs: [SlideParagraph(runs: [SlideRun(text: text, size: size, bold: true, color: "heading", font: "heading")], align: align)],
-                valign: valign
-            ))
-        }
-        func body(_ role: String, frame: SlideFrame) -> SlideElement {
-            .text(SlideTextElement(
-                id: newId(prefix: "e"),
-                frame: frame,
-                placeholder: role,
-                paragraphs: [SlideParagraph(runs: [SlideRun(text: "", size: 44, color: "text", font: "body")], bullet: "disc")],
-                valign: "top"
-            ))
-        }
-        func imageSlot(_ frame: SlideFrame) -> SlideElement {
-            .text(SlideTextElement(
-                id: newId(prefix: "e"),
-                frame: frame,
-                placeholder: "image",
-                paragraphs: [SlideParagraph(runs: [SlideRun(text: "", size: 40, color: "muted", font: "body")])],
-                valign: "middle"
-            ))
-        }
-
-        switch layout {
-        case .title:
-            return [
-                heading(title.isEmpty ? "Title" : title, size: 112, frame: .init(x: 160, y: 300, w: 1600, h: 280), valign: "bottom"),
-                .text(SlideTextElement(id: newId(prefix: "e"), frame: .init(x: 160, y: 600, w: 1600, h: 120), placeholder: "subtitle", paragraphs: [SlideParagraph(runs: [SlideRun(text: "", size: 44, color: "muted", font: "body")])], valign: "top")),
-            ]
-        case .titleBody:
-            return [
-                heading("", size: 80, frame: .init(x: 120, y: 80, w: 1680, h: 160), valign: "middle"),
-                body("body", frame: .init(x: 120, y: 280, w: 1680, h: 700)),
-            ]
-        case .twoColumn:
-            return [
-                heading("", size: 80, frame: .init(x: 120, y: 80, w: 1680, h: 160), valign: "middle"),
-                body("body", frame: .init(x: 120, y: 280, w: 810, h: 700)),
-                body("body2", frame: .init(x: 990, y: 280, w: 810, h: 700)),
-            ]
-        case .imageRight:
-            return [
-                heading("", size: 72, frame: .init(x: 120, y: 120, w: 800, h: 300), valign: "top"),
-                .text(SlideTextElement(id: newId(prefix: "e"), frame: .init(x: 120, y: 460, w: 800, h: 480), placeholder: "body", paragraphs: [SlideParagraph(runs: [SlideRun(text: "", size: 40, color: "text", font: "body")])], valign: "top")),
-                imageSlot(.init(x: 1000, y: 120, w: 800, h: 840)),
-            ]
-        case .section:
-            return [heading("", size: 128, frame: .init(x: 160, y: 380, w: 1600, h: 320), valign: "middle", align: "center")]
-        case .quote:
-            return [
-                .text(SlideTextElement(id: newId(prefix: "e"), frame: .init(x: 200, y: 220, w: 1520, h: 480), placeholder: "body", paragraphs: [SlideParagraph(runs: [SlideRun(text: "", size: 72, italic: true, color: "heading", font: "heading")])], valign: "bottom")),
-                .text(SlideTextElement(id: newId(prefix: "e"), frame: .init(x: 200, y: 740, w: 1520, h: 100), placeholder: "subtitle", paragraphs: [SlideParagraph(runs: [SlideRun(text: "", size: 44, color: "muted", font: "body")])], valign: "top")),
-            ]
-        case .bigNumber:
-            return [
-                heading("", size: 280, frame: .init(x: 160, y: 220, w: 1600, h: 420), valign: "bottom", align: "center"),
-                .text(SlideTextElement(id: newId(prefix: "e"), frame: .init(x: 160, y: 680, w: 1600, h: 160), placeholder: "subtitle", paragraphs: [SlideParagraph(runs: [SlideRun(text: "", size: 56, color: "muted", font: "body")], align: "center")], valign: "top")),
-            ]
-        case .threeColumn:
-            return [
-                heading("", size: 80, frame: .init(x: 120, y: 80, w: 1680, h: 160), valign: "middle"),
-                body("body", frame: .init(x: 120, y: 280, w: 520, h: 700)),
-                body("body2", frame: .init(x: 700, y: 280, w: 520, h: 700)),
-                body("body3", frame: .init(x: 1280, y: 280, w: 520, h: 700)),
-            ]
-        case .comparison:
-            let lbl = { (role: String, x: Double) in
-                SlideElement.text(SlideTextElement(id: newId(prefix: "e"), frame: .init(x: x, y: 280, w: 810, h: 90), placeholder: role, paragraphs: [SlideParagraph(runs: [SlideRun(text: "", size: 52, bold: true, color: "accent", font: "heading")])], valign: "middle"))
-            }
-            return [
-                heading("", size: 80, frame: .init(x: 120, y: 80, w: 1680, h: 160), valign: "middle"),
-                lbl("label", 120),
-                lbl("label2", 990),
-                body("body", frame: .init(x: 120, y: 390, w: 810, h: 590)),
-                body("body2", frame: .init(x: 990, y: 390, w: 810, h: 590)),
-            ]
-        case .imageFull:
-            return [
-                imageSlot(.init(x: 0, y: 0, w: 1920, h: 1080)),
-                .text(SlideTextElement(id: newId(prefix: "e"), frame: .init(x: 120, y: 780, w: 1680, h: 200), placeholder: "title", paragraphs: [SlideParagraph(runs: [SlideRun(text: "", size: 96, bold: true, color: "#FFFFFF", font: "heading")])], valign: "bottom")),
-            ]
-        case .imageLeft:
-            return [
-                imageSlot(.init(x: 120, y: 120, w: 800, h: 840)),
-                heading("", size: 72, frame: .init(x: 1000, y: 120, w: 800, h: 300), valign: "top"),
-                .text(SlideTextElement(id: newId(prefix: "e"), frame: .init(x: 1000, y: 460, w: 800, h: 480), placeholder: "body", paragraphs: [SlideParagraph(runs: [SlideRun(text: "", size: 40, color: "text", font: "body")])], valign: "top")),
-            ]
-        case .agenda:
-            return [
-                heading("", size: 80, frame: .init(x: 120, y: 80, w: 1680, h: 160), valign: "middle"),
-                .text(SlideTextElement(id: newId(prefix: "e"), frame: .init(x: 120, y: 280, w: 1680, h: 700), placeholder: "body", paragraphs: [SlideParagraph(runs: [SlideRun(text: "", size: 52, color: "text", font: "body")], bullet: "number")], valign: "top")),
-            ]
-        case .closing:
-            return [
-                heading(title.isEmpty ? "Thank you" : title, size: 128, frame: .init(x: 160, y: 300, w: 1600, h: 280), valign: "bottom", align: "center"),
-                .text(SlideTextElement(id: newId(prefix: "e"), frame: .init(x: 160, y: 620, w: 1600, h: 140), placeholder: "subtitle", paragraphs: [SlideParagraph(runs: [SlideRun(text: "", size: 44, color: "muted", font: "body")], align: "center")], valign: "top")),
-            ]
-        case .blank:
+        guard let json = try? slPlaceholdersJson(layout: layout.slValue, title: title),
+              let decoded = try? JSONDecoder().decode([SlideElement].self, from: Data(json.utf8)) else {
             return []
         }
+        return decoded
     }
 
     public static func newSlide(layout: SlideLayoutKind) -> Slide {
-        Slide(id: newId(prefix: "s"), layout: layout, elements: placeholders(for: layout))
+        guard let json = try? slNewSlideJson(layout: layout.slValue),
+              let decoded = try? JSONDecoder().decode(Slide.self, from: Data(json.utf8)) else {
+            return Slide(id: newId(prefix: "s"), layout: layout, elements: [])
+        }
+        return decoded
     }
 
     public static func relayout(_ slide: Slide, to layout: SlideLayoutKind) -> Slide {
-        let fresh = placeholders(for: layout)
-        var used = Set<String>()
-        let wantsImage = fresh.contains { $0.placeholder == "image" }
-        let keep = wantsImage ? slide.elements : slide.elements.filter { !$0.isImageSlot }
-        var elements: [SlideElement] = keep.map { el in
-            guard let role = el.placeholder,
-                  let target = fresh.first(where: { $0.placeholder == role && !used.contains(role) }) else {
-                return el
-            }
-            used.insert(role)
-            var moved = el
-            moved.frame = target.frame
-            return moved
+        guard let inJson = SlideRustBridge.encodeJSON(slide),
+              let outJson = try? slRelayoutJson(slideJson: inJson, layout: layout.slValue),
+              let decoded = SlideRustBridge.decodeJSON(Slide.self, from: outJson) else {
+            var out = slide
+            out.layout = layout
+            return out
         }
-        for f in fresh {
-            if let role = f.placeholder, !used.contains(role) {
-                elements.append(f)
-                used.insert(role)
-            }
-        }
-        var out = slide
-        out.layout = layout
-        out.elements = elements
-        return out
+        return decoded
     }
 
     public static func slideTitle(_ slide: Slide) -> String {
-        let all = slide.elements.flatMap { el -> [SlideElement] in
-            if case .group(let g) = el { return g.elements }
-            return [el]
+        guard let inJson = SlideRustBridge.encodeJSON(slide),
+              let title = try? slSlideTitle(slideJson: inJson) else {
+            return "Untitled slide"
         }
-        let target = all.first(where: { $0.placeholder == "title" }) ?? all.first(where: { $0.textBox != nil })
-        let raw = target?.plainText.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return raw.isEmpty ? "Untitled slide" : raw
+        return title
     }
 
     public static func contrastRatio(_ a: String, _ b: String) -> Double {
-        let la = luminance(a)
-        let lb = luminance(b)
-        let hi = max(la, lb)
-        let lo = min(la, lb)
-        return (hi + 0.05) / (lo + 0.05)
+        slContrastRatio(a: a, b: b)
     }
 
     public static func contrastIssues(in theme: SlideTheme) -> [(fg: SlideThemeColorKey, bg: SlideThemeColorKey, ratio: Double)] {
-        var out: [(SlideThemeColorKey, SlideThemeColorKey, Double)] = []
-        for fg in [SlideThemeColorKey.text, .heading, .muted] {
-            for bg in [SlideThemeColorKey.background, .surface] {
-                let r = contrastRatio(theme.colors[fg], theme.colors[bg])
-                if r < 4.5 { out.append((fg, bg, r)) }
-            }
+        slContrastIssues(theme: theme.slValue).map {
+            (SlideThemeColorKey(sl: $0.fg), SlideThemeColorKey(sl: $0.bg), $0.ratio)
         }
-        return out
-    }
-
-    private static func luminance(_ hex: String) -> Double {
-        let (r, g, b, _) = parseHexRGBA(hex)
-        func lin(_ c: Double) -> Double { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
-        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
     }
 
     public static func parseHexRGBA(_ hex: String) -> (r: Double, g: Double, b: Double, a: Double) {
-        let s = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        guard s.count == 6 || s.count == 8, let val = UInt64(s, radix: 16) else { return (0, 0, 0, 1) }
-        if s.count == 8 {
-            return (
-                Double((val >> 24) & 0xFF) / 255.0,
-                Double((val >> 16) & 0xFF) / 255.0,
-                Double((val >> 8) & 0xFF) / 255.0,
-                Double(val & 0xFF) / 255.0
-            )
-        }
-        return (
-            Double((val >> 16) & 0xFF) / 255.0,
-            Double((val >> 8) & 0xFF) / 255.0,
-            Double(val & 0xFF) / 255.0,
-            1.0
-        )
+        let c = slParseHexRgba(hex: hex)
+        return (c.r, c.g, c.b, c.a)
     }
 }
 
@@ -1063,244 +882,8 @@ public struct SlideShapeGeom: Sendable, Equatable {
 }
 
 public enum SlideShapeGeometry: Sendable {
-    private static let kappa = 0.5522847498
-    private static let deg = Double.pi / 180.0
-
-    private static func pos(_ v: Double, _ a: Double, _ b: Double) -> Double { v > 0 ? a : b }
-    private static func pin(_ lo: Double, _ v: Double, _ hi: Double) -> Double { max(lo, min(v, hi)) }
-
-    private static func poly(_ pts: [(Double, Double)]) -> [SlidePathSeg] {
-        guard let first = pts.first else { return [] }
-        var segs: [SlidePathSeg] = [.move(first.0, first.1)]
-        for p in pts.dropFirst() { segs.append(.line(p.0, p.1)) }
-        segs.append(.close)
-        return segs
-    }
-
-    private static func corner(_ x0: Double, _ y0: Double, _ cx: Double, _ cy: Double, _ x1: Double, _ y1: Double) -> SlidePathSeg {
-        .curve(
-            x0 + kappa * (cx - x0), y0 + kappa * (cy - y0),
-            x1 + kappa * (cx - x1), y1 + kappa * (cy - y1),
-            x1, y1
-        )
-    }
-
-    private static func ellipseSegs(cx: Double, cy: Double, rx: Double, ry: Double, reverse: Bool = false) -> [SlidePathSeg] {
-        let pts: [(Double, Double)] = reverse
-            ? [(cx + rx, cy), (cx, cy - ry), (cx - rx, cy), (cx, cy + ry), (cx + rx, cy)]
-            : [(cx + rx, cy), (cx, cy + ry), (cx - rx, cy), (cx, cy - ry), (cx + rx, cy)]
-        var segs: [SlidePathSeg] = [.move(pts[0].0, pts[0].1)]
-        for i in 0..<4 {
-            let (x0, y0) = pts[i]
-            let (x1, y1) = pts[i + 1]
-            let c = x0 == cx ? (x1, y0) : (x0, y1)
-            segs.append(corner(x0, y0, c.0, c.1, x1, y1))
-        }
-        segs.append(.close)
-        return segs
-    }
-
-    private static func wedge(w: Double, h: Double, adj1: Double = -20833, adj2: Double = 62500) -> (x1: Double, x2: Double, y1: Double, y2: Double, xl: Double, yl: Double, xt: Double, yt: Double, xr: Double, yr: Double, xb: Double, yb: Double) {
-        let dxPos = (w * adj1) / 100000
-        let dyPos = (h * adj2) / 100000
-        let xPos = w / 2 + dxPos
-        let yPos = h / 2 + dyPos
-        let dq = w == 0 ? 0 : (dxPos * h) / w
-        let dz = abs(dyPos) - abs(dq)
-        let x1 = (w * pos(dxPos, 7, 2)) / 12
-        let x2 = (w * pos(dxPos, 10, 5)) / 12
-        let y1 = (h * pos(dyPos, 7, 2)) / 12
-        let y2 = (h * pos(dyPos, 10, 5)) / 12
-        return (
-            x1, x2, y1, y2,
-            pos(dz, 0, pos(dxPos, 0, xPos)), pos(dz, y1, pos(dxPos, y1, yPos)),
-            pos(dz, pos(dyPos, x1, xPos), x1), pos(dz, pos(dyPos, 0, yPos), 0),
-            pos(dz, w, pos(dxPos, xPos, w)), pos(dz, y1, pos(dxPos, yPos, y1)),
-            pos(dz, pos(dyPos, xPos, x1), x1), pos(dz, pos(dyPos, yPos, h), h)
-        )
-    }
-
     public static func geometry(for shape: SlideShapeKind, in f: SlideFrame, radius: Double = 24) -> SlideShapeGeom {
-        let w = max(0.001, f.w)
-        let h = max(0.001, f.h)
-        let ss = min(w, h)
-        let hc = w / 2
-        let vc = h / 2
-        let local: (segs: [SlidePathSeg], text: (Double, Double, Double, Double))
-
-        switch shape {
-        case .rect:
-            local = (poly([(0, 0), (w, 0), (w, h), (0, h)]), (0, 0, w, h))
-        case .roundRect:
-            let r = min(radius, w / 2, h / 2)
-            local = ([
-                .move(r, 0), .line(w - r, 0), corner(w - r, 0, w, 0, w, r),
-                .line(w, h - r), corner(w, h - r, w, h, w - r, h),
-                .line(r, h), corner(r, h, 0, h, 0, h - r),
-                .line(0, r), corner(0, r, 0, 0, r, 0), .close
-            ], (0, 0, w, h))
-        case .ellipse:
-            local = (ellipseSegs(cx: hc, cy: vc, rx: hc, ry: vc), (0, 0, w, h))
-        case .triangle:
-            local = (poly([(hc, 0), (w, h), (0, h)]), (w / 4, vc, 3 * w / 4, h))
-        case .rtTriangle:
-            local = (poly([(0, h), (0, 0), (w, h)]), (w / 12, 7 * h / 12, 7 * w / 12, 11 * h / 12))
-        case .diamond:
-            local = (poly([(0, vc), (hc, 0), (w, vc), (hc, h)]), (w / 4, h / 4, 3 * w / 4, 3 * h / 4))
-        case .pentagon:
-            let swd2 = hc * 105146 / 100000
-            let shd2 = vc * 110557 / 100000
-            let svc = vc * 110557 / 100000
-            let dx1 = swd2 * cos(18 * deg)
-            let dx2 = swd2 * cos(54 * deg)
-            let y1 = svc - shd2 * sin(18 * deg)
-            let y2 = svc + shd2 * sin(54 * deg)
-            let it = (y1 * dx2) / dx1
-            local = (poly([(hc - dx1, y1), (hc, 0), (hc + dx1, y1), (hc + dx2, y2), (hc - dx2, y2)]), (hc - dx2, it, hc + dx2, y2))
-        case .hexagon:
-            let maxAdj = 50000 * w / ss
-            let a = pin(0, 25000, maxAdj)
-            let shd2 = vc * 115470 / 100000
-            let x1 = ss * a / 100000
-            let dy1 = shd2 * sin(60 * deg)
-            let q1 = -maxAdj / 2
-            let q2 = a + q1
-            let q3 = pos(q2, 4, 2)
-            let q4 = pos(q2, 3, 2)
-            let q5 = pos(q2, q1, 0)
-            let q8 = q3 - ((a + q5) / q1) * q4
-            let il = w * q8 / 24
-            let it = h * q8 / 24
-            local = (poly([(0, vc), (x1, vc - dy1), (w - x1, vc - dy1), (w, vc), (w - x1, vc + dy1), (x1, vc + dy1)]), (il, it, w - il, h - it))
-        case .octagon:
-            let x1 = ss * 29289 / 100000
-            let il = x1 / 2
-            local = (poly([(0, x1), (x1, 0), (w - x1, 0), (w, x1), (w, h - x1), (w - x1, h), (x1, h), (0, h - x1)]), (il, il, w - il, h - il))
-        case .rightArrow:
-            let a2 = pin(0, 50000, 100000 * w / ss)
-            let dx1 = ss * a2 / 100000
-            let x1 = w - dx1
-            let dy1 = h / 4
-            let y1 = vc - dy1
-            let y2 = vc + dy1
-            let x2 = x1 + (y1 * dx1) / vc
-            local = (poly([(0, y1), (x1, y1), (x1, 0), (w, vc), (x1, h), (x1, y2), (0, y2)]), (0, y1, x2, y2))
-        case .leftArrow:
-            let a2 = pin(0, 50000, 100000 * w / ss)
-            let dx2 = ss * a2 / 100000
-            let x2 = dx2
-            let dy1 = h / 4
-            let y1 = vc - dy1
-            let y2 = vc + dy1
-            let x1 = x2 - (y1 * dx2) / vc
-            local = (poly([(0, vc), (x2, 0), (x2, y1), (w, y1), (w, y2), (x2, y2), (x2, h)]), (x1, y1, w, y2))
-        case .upArrow:
-            let a2 = pin(0, 50000, 100000 * h / ss)
-            let dy2 = ss * a2 / 100000
-            let y2 = dy2
-            let dx1 = w / 4
-            let x1 = hc - dx1
-            let x2 = hc + dx1
-            let y1 = y2 - (x1 * dy2) / hc
-            local = (poly([(0, y2), (hc, 0), (w, y2), (x2, y2), (x2, h), (x1, h), (x1, y2)]), (x1, y1, x2, h))
-        case .downArrow:
-            let a2 = pin(0, 50000, 100000 * h / ss)
-            let dy1 = ss * a2 / 100000
-            let y1 = h - dy1
-            let dx1 = w / 4
-            let x1 = hc - dx1
-            let x2 = hc + dx1
-            let y2 = y1 + (x1 * dy1) / hc
-            local = (poly([(0, y1), (x1, y1), (x1, 0), (x2, 0), (x2, y1), (w, y1), (hc, h)]), (x1, 0, x2, y2))
-        case .chevron:
-            let a = pin(0, 50000, 100000 * w / ss)
-            let x1 = ss * a / 100000
-            let x2 = w - x1
-            let dx = x2 - x1
-            local = (poly([(0, 0), (x2, 0), (w, vc), (x2, h), (0, h), (x1, vc)]), (pos(dx, x1, 0), 0, pos(dx, x2, w), h))
-        case .homePlate:
-            let a = pin(0, 50000, 100000 * w / ss)
-            let x1 = w - ss * a / 100000
-            local = (poly([(0, 0), (x1, 0), (w, vc), (x1, h), (0, h)]), (0, 0, (x1 + w) / 2, h))
-        case .wedgeRectCallout:
-            let t = wedge(w: w, h: h)
-            local = (poly([
-                (0, 0), (t.x1, 0), (t.xt, t.yt), (t.x2, 0), (w, 0),
-                (w, t.y1), (t.xr, t.yr), (w, t.y2), (w, h),
-                (t.x2, h), (t.xb, t.yb), (t.x1, h), (0, h),
-                (0, t.y2), (t.xl, t.yl), (0, t.y1)
-            ]), (0, 0, w, h))
-        case .wedgeRoundRectCallout:
-            let t = wedge(w: w, h: h)
-            let u1 = ss * 16667 / 100000
-            let u2 = w - u1
-            let v2 = h - u1
-            let il = u1 * 29289 / 100000
-            local = ([
-                .move(0, u1), corner(0, u1, 0, 0, u1, 0),
-                .line(t.x1, 0), .line(t.xt, t.yt), .line(t.x2, 0), .line(u2, 0), corner(u2, 0, w, 0, w, u1),
-                .line(w, t.y1), .line(t.xr, t.yr), .line(w, t.y2), .line(w, v2), corner(w, v2, w, h, u2, h),
-                .line(t.x2, h), .line(t.xb, t.yb), .line(t.x1, h), .line(u1, h), corner(u1, h, 0, h, 0, v2),
-                .line(0, t.y2), .line(t.xl, t.yl), .line(0, t.y1), .close
-            ], (il, il, w - il, h - il))
-        case .star5:
-            let a = 19098.0
-            let swd2 = hc * 105146 / 100000
-            let shd2 = vc * 110557 / 100000
-            let svc = vc * 110557 / 100000
-            let dx1 = swd2 * cos(18 * deg)
-            let dx2 = swd2 * cos(54 * deg)
-            let y1 = svc - shd2 * sin(18 * deg)
-            let y2 = svc + shd2 * sin(54 * deg)
-            let iwd2 = swd2 * a / 50000
-            let ihd2 = shd2 * a / 50000
-            let sdx1 = iwd2 * cos(18 * deg)
-            let sdx2 = iwd2 * cos(54 * deg)
-            let sy1 = svc - ihd2 * sin(54 * deg)
-            let sy2 = svc + ihd2 * sin(18 * deg)
-            let sy3 = svc + ihd2
-            local = (poly([
-                (hc - dx1, y1), (hc - sdx2, sy1), (hc, 0), (hc + sdx2, sy1), (hc + dx1, y1),
-                (hc + sdx1, sy2), (hc + dx2, y2), (hc, sy3), (hc - dx2, y2), (hc - sdx1, sy2)
-            ]), (hc - sdx1, sy1, hc + sdx1, sy3))
-        case .plus:
-            let x1 = ss / 4
-            let x2 = w - x1
-            let y2 = h - x1
-            let d = w - h
-            local = (poly([
-                (0, x1), (x1, x1), (x1, 0), (x2, 0), (x2, x1), (w, x1),
-                (w, y2), (x2, y2), (x2, h), (x1, h), (x1, y2), (0, y2)
-            ]), (pos(d, 0, x1), pos(d, x1, 0), pos(d, w, x2), pos(d, y2, h)))
-        case .donut:
-            let dr = ss / 4
-            let idx = hc * cos(45 * deg)
-            let idy = vc * sin(45 * deg)
-            local = (ellipseSegs(cx: hc, cy: vc, rx: hc, ry: vc) + ellipseSegs(cx: hc, cy: vc, rx: hc - dr, ry: vc - dr, reverse: true), (hc - idx, vc - idy, hc + idx, vc + idy))
-        case .heart:
-            let dx1 = w * 49 / 48
-            let dx2 = w * 10 / 48
-            let y1 = -h / 3
-            let hd4 = h / 4
-            local = ([
-                .move(hc, hd4),
-                .curve(hc + dx2, y1, hc + dx1, hd4, hc, h),
-                .curve(hc - dx1, hd4, hc - dx2, y1, hc, hd4),
-                .close
-            ], (w / 6, hd4, 5 * w / 6, 2 * h / 3))
-        }
-
-        let translated = local.segs.map { seg -> SlidePathSeg in
-            switch seg {
-            case .move(let x, let y): .move(x + f.x, y + f.y)
-            case .line(let x, let y): .line(x + f.x, y + f.y)
-            case .curve(let x1, let y1, let x2, let y2, let x, let y):
-                .curve(x1 + f.x, y1 + f.y, x2 + f.x, y2 + f.y, x + f.x, y + f.y)
-            case .close: .close
-            }
-        }
-        let (l, t, r, b) = local.text
-        return SlideShapeGeom(segs: translated, text: SlideFrame(x: f.x + l, y: f.y + t, w: r - l, h: b - t))
+        SlideShapeGeom(sl: slShapeGeometry(shape: shape.slValue, frame: f.slValue, radius: radius))
     }
 
     public static func cgPath(from segs: [SlidePathSeg]) -> CGPath {
@@ -1318,18 +901,318 @@ public enum SlideShapeGeometry: Sendable {
     }
 
     public static func svgPath(from segs: [SlidePathSeg]) -> String {
-        func f(_ v: Double) -> String {
-            let r = (v * 100).rounded() / 100
-            return r == r.rounded() ? String(Int(r)) : String(r)
+        slSvgPath(segs: segs.map(\.slValue))
+    }
+}
+
+// MARK: - Rust FFI Bridge Helpers (internal to VesperCore)
+
+enum SlideRustBridge {
+    static func encodeJSON<T: Encodable>(_ value: T) -> String? {
+        guard let data = try? JSONEncoder().encode(value) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func decodeJSON<T: Decodable>(_ type: T.Type, from json: String) -> T? {
+        try? JSONDecoder().decode(type, from: Data(json.utf8))
+    }
+
+    private static func finite(_ v: Double, fallback: Double = 0) -> Double {
+        v.isFinite ? v : fallback
+    }
+
+    private static func finiteOpt(_ v: Double?) -> Double? {
+        guard let v else { return nil }
+        return v.isFinite ? v : 0
+    }
+
+    private static func sanitizeFrame(_ f: SlideFrame) -> SlideFrame {
+        SlideFrame(x: finite(f.x), y: finite(f.y), w: finite(f.w), h: finite(f.h))
+    }
+
+    private static func sanitizeFill(_ fill: SlideFill?) -> SlideFill? {
+        guard let fill else { return nil }
+        switch fill {
+        case .solid: return fill
+        case .gradient(var g):
+            g.angle = finite(g.angle, fallback: 90)
+            return .gradient(g)
         }
-        return segs.map { seg in
-            switch seg {
-            case .move(let x, let y): "M\(f(x)) \(f(y))"
-            case .line(let x, let y): "L\(f(x)) \(f(y))"
-            case .curve(let x1, let y1, let x2, let y2, let x, let y):
-                "C\(f(x1)) \(f(y1)) \(f(x2)) \(f(y2)) \(f(x)) \(f(y))"
-            case .close: "Z"
+    }
+
+    private static func sanitizeParagraphs(_ paragraphs: [SlideParagraph]) -> [SlideParagraph] {
+        paragraphs.map { p in
+            var copy = p
+            copy.spaceBefore = finiteOpt(p.spaceBefore)
+            copy.lineSpacing = finiteOpt(p.lineSpacing)
+            copy.runs = p.runs.map { r in
+                var rc = r
+                rc.size = finite(r.size, fallback: 44)
+                return rc
             }
-        }.joined()
+            return copy
+        }
+    }
+
+    private static func sanitizeTextBox(_ tb: SlideTextBox?) -> SlideTextBox? {
+        guard var tb else { return nil }
+        tb.paragraphs = sanitizeParagraphs(tb.paragraphs)
+        return tb
+    }
+
+    static func sanitizeElement(_ el: SlideElement) -> SlideElement {
+        switch el {
+        case .text(var t):
+            t.frame = sanitizeFrame(t.frame)
+            t.rotation = finiteOpt(t.rotation)
+            t.paragraphs = sanitizeParagraphs(t.paragraphs)
+            return .text(t)
+        case .shape(var s):
+            s.frame = sanitizeFrame(s.frame)
+            s.rotation = finiteOpt(s.rotation)
+            s.fill = sanitizeFill(s.fill)
+            s.fillOpacity = finiteOpt(s.fillOpacity)
+            s.strokeWidth = finiteOpt(s.strokeWidth)
+            s.strokeOpacity = finiteOpt(s.strokeOpacity)
+            s.radius = finiteOpt(s.radius)
+            s.text = sanitizeTextBox(s.text)
+            return .shape(s)
+        case .line(var l):
+            l.frame = sanitizeFrame(l.frame)
+            l.rotation = finiteOpt(l.rotation)
+            l.strokeWidth = finite(l.strokeWidth, fallback: 6)
+            l.strokeOpacity = finiteOpt(l.strokeOpacity)
+            return .line(l)
+        case .image(var img):
+            img.frame = sanitizeFrame(img.frame)
+            img.rotation = finiteOpt(img.rotation)
+            img.opacity = finiteOpt(img.opacity)
+            if let c = img.crop {
+                img.crop = SlideCrop(l: finite(c.l), t: finite(c.t), r: finite(c.r), b: finite(c.b))
+            }
+            return .image(img)
+        case .group(var g):
+            g.frame = sanitizeFrame(g.frame)
+            g.rotation = finiteOpt(g.rotation)
+            g.elements = g.elements.map(sanitizeElement)
+            return .group(g)
+        }
+    }
+
+    static func sanitizeSlide(_ slide: Slide) -> Slide {
+        var copy = slide
+        if let bg = copy.background, let clean = sanitizeFill(bg.color) {
+            copy.background = SlideBackground(color: clean)
+        }
+        copy.elements = copy.elements.map(sanitizeElement)
+        return copy
+    }
+
+    static func sanitizeDeck(_ deck: SlideDeck) -> SlideDeck {
+        var copy = deck
+        copy.size = SlideDeckSize(
+            w: finite(deck.size.w, fallback: SlideConstants.width),
+            h: finite(deck.size.h, fallback: SlideConstants.height)
+        )
+        copy.slides = copy.slides.map(sanitizeSlide)
+        return copy
+    }
+
+    static func encodeSafeDeckJSON(_ deck: SlideDeck) -> String? {
+        encodeJSON(deck) ?? encodeJSON(sanitizeDeck(deck))
+    }
+
+    static func encodeSafeSlideJSON(_ slide: Slide) -> String? {
+        encodeJSON(slide) ?? encodeJSON(sanitizeSlide(slide))
+    }
+}
+
+extension SlideFontSlot {
+    var slValue: SlFontSlot {
+        switch self {
+        case .sans: .sans
+        case .serif: .serif
+        case .mono: .mono
+        }
+    }
+
+    init(sl: SlFontSlot) {
+        switch sl {
+        case .sans: self = .sans
+        case .serif: self = .serif
+        case .mono: self = .mono
+        }
+    }
+}
+
+extension SlideThemeColorKey {
+    var slValue: SlThemeColorKey {
+        switch self {
+        case .background: .background
+        case .text: .text
+        case .heading: .heading
+        case .accent: .accent
+        case .accent2: .accent2
+        case .muted: .muted
+        case .surface: .surface
+        }
+    }
+
+    init(sl: SlThemeColorKey) {
+        switch sl {
+        case .background: self = .background
+        case .text: self = .text
+        case .heading: self = .heading
+        case .accent: self = .accent
+        case .accent2: self = .accent2
+        case .muted: self = .muted
+        case .surface: self = .surface
+        }
+    }
+}
+
+extension SlideGradient {
+    var slValue: SlGradient {
+        SlGradient(kind: type, angle: angle, stops: stops)
+    }
+}
+
+extension SlideFill {
+    var slValue: SlFill {
+        switch self {
+        case .solid(let s): .solid(color: s)
+        case .gradient(let g): .gradient(gradient: g.slValue)
+        }
+    }
+}
+
+extension SlideResolvedPaint {
+    init(sl: SlResolvedPaint) {
+        switch sl {
+        case .solid(let color): self = .solid(color)
+        case .gradient(let angle, let start, let end): self = .gradient(angle: angle, start: start, end: end)
+        }
+    }
+}
+
+extension SlideFrame {
+    var slValue: SlFrame { SlFrame(x: x, y: y, w: w, h: h) }
+    init(sl: SlFrame) { self.init(x: sl.x, y: sl.y, w: sl.w, h: sl.h) }
+}
+
+extension SlideCrop {
+    var slValue: SlCrop { SlCrop(l: l, t: t, r: r, b: b) }
+}
+
+extension SlideShapeKind {
+    var slValue: SlShapeKind {
+        switch self {
+        case .rect: .rect
+        case .roundRect: .roundRect
+        case .ellipse: .ellipse
+        case .triangle: .triangle
+        case .rtTriangle: .rtTriangle
+        case .diamond: .diamond
+        case .pentagon: .pentagon
+        case .hexagon: .hexagon
+        case .octagon: .octagon
+        case .rightArrow: .rightArrow
+        case .leftArrow: .leftArrow
+        case .upArrow: .upArrow
+        case .downArrow: .downArrow
+        case .chevron: .chevron
+        case .homePlate: .homePlate
+        case .wedgeRectCallout: .wedgeRectCallout
+        case .wedgeRoundRectCallout: .wedgeRoundRectCallout
+        case .star5: .star5
+        case .plus: .plus
+        case .donut: .donut
+        case .heart: .heart
+        }
+    }
+}
+
+extension SlideLayoutKind {
+    var slValue: SlLayoutKind {
+        switch self {
+        case .title: .title
+        case .titleBody: .titleBody
+        case .twoColumn: .twoColumn
+        case .imageRight: .imageRight
+        case .section: .section
+        case .blank: .blank
+        case .quote: .quote
+        case .bigNumber: .bigNumber
+        case .threeColumn: .threeColumn
+        case .comparison: .comparison
+        case .imageFull: .imageFull
+        case .imageLeft: .imageLeft
+        case .agenda: .agenda
+        case .closing: .closing
+        }
+    }
+}
+
+extension SlideThemeFonts {
+    var slValue: SlThemeFonts { SlThemeFonts(heading: heading.slValue, body: body.slValue) }
+    init(sl: SlThemeFonts) { self.init(heading: SlideFontSlot(sl: sl.heading), body: SlideFontSlot(sl: sl.body)) }
+}
+
+extension SlideThemeColors {
+    var slValue: SlThemeColors {
+        SlThemeColors(
+            background: background,
+            text: text,
+            heading: heading,
+            accent: accent,
+            accent2: accent2,
+            muted: muted,
+            surface: surface
+        )
+    }
+
+    init(sl: SlThemeColors) {
+        self.init(
+            background: sl.background,
+            text: sl.text,
+            heading: sl.heading,
+            accent: sl.accent,
+            accent2: sl.accent2,
+            muted: sl.muted,
+            surface: sl.surface
+        )
+    }
+}
+
+extension SlideTheme {
+    var slValue: SlTheme { SlTheme(name: name, fonts: fonts.slValue, colors: colors.slValue) }
+    init(sl: SlTheme) { self.init(name: sl.name, fonts: SlideThemeFonts(sl: sl.fonts), colors: SlideThemeColors(sl: sl.colors)) }
+}
+
+extension SlidePathSeg {
+    var slValue: SlPathSeg {
+        switch self {
+        case .move(let x, let y): .move(x: x, y: y)
+        case .line(let x, let y): .line(x: x, y: y)
+        case .curve(let x1, let y1, let x2, let y2, let x, let y):
+            .curve(x1: x1, y1: y1, x2: x2, y2: y2, x: x, y: y)
+        case .close: .close
+        }
+    }
+
+    init(sl: SlPathSeg) {
+        switch sl {
+        case .move(let x, let y): self = .move(x, y)
+        case .line(let x, let y): self = .line(x, y)
+        case .curve(let x1, let y1, let x2, let y2, let x, let y):
+            self = .curve(x1, y1, x2, y2, x, y)
+        case .close: self = .close
+        }
+    }
+}
+
+extension SlideShapeGeom {
+    init(sl: SlShapeGeom) {
+        self.init(segs: sl.segs.map(SlidePathSeg.init(sl:)), text: SlideFrame(sl: sl.text))
     }
 }
