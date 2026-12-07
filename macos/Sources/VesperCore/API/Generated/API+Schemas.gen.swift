@@ -16113,6 +16113,7 @@ extension API {
         public var startedAt: Swift.String?
         public var status: Status
         public var totalCount: Swift.Int
+        public var workflowsModified: Swift.Bool?
 
         public struct Status: APIStringEnum {
             public let rawValue: Swift.String
@@ -16151,7 +16152,8 @@ extension API {
             skippedCount: Swift.Int,
             startedAt: Swift.String? = nil,
             status: Status,
-            totalCount: Swift.Int
+            totalCount: Swift.Int,
+            workflowsModified: Swift.Bool? = nil
         ) {
             self.blockAutoPush = blockAutoPush
             self.branch = branch
@@ -16180,6 +16182,7 @@ extension API {
             self.startedAt = startedAt
             self.status = status
             self.totalCount = totalCount
+            self.workflowsModified = workflowsModified
         }
 
         enum CodingKeys: Swift.String, CodingKey {
@@ -16210,6 +16213,7 @@ extension API {
             case startedAt = "started_at"
             case status
             case totalCount = "total_count"
+            case workflowsModified = "workflows_modified"
         }
 
         public init(from decoder: any Decoder) throws {
@@ -16241,6 +16245,7 @@ extension API {
             self.startedAt = try c.decodeIfPresent(Swift.String.self, forKey: .startedAt)
             self.status = try c.decode(Status.self, forKey: .status)
             self.totalCount = try c.decode(Swift.Int.self, forKey: .totalCount)
+            self.workflowsModified = try c.decodeIfPresent(Swift.Bool.self, forKey: .workflowsModified)
         }
 
         public func encode(to encoder: any Encoder) throws {
@@ -16272,6 +16277,7 @@ extension API {
             try c.encodeIfPresent(startedAt, forKey: .startedAt)
             try c.encode(status, forKey: .status)
             try c.encode(totalCount, forKey: .totalCount)
+            try c.encodeIfPresent(workflowsModified, forKey: .workflowsModified)
         }
     }
 
