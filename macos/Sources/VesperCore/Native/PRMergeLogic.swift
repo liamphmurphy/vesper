@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Whether a pull request can be merged from the PR Workbench, and how its CI reads.
 /// GitHub stays the authority: this only explains its `mergeable_state` and keeps the
@@ -19,100 +20,159 @@ public enum PRMergeLogic {
         }
     }
 
-    public static func readiness(_ pr: PRDetail) -> Readiness {
-        if pr.merged || pr.state == "merged" {
-            return Readiness(canMerge: false, headline: "Merged", tone: "done")
-        }
-        if pr.state == "closed" {
-            return Readiness(canMerge: false, headline: "Closed", detail: "Reopen it on GitHub to merge.", tone: "neutral")
-        }
-        if pr.draft || pr.state == "draft" {
-            return Readiness(canMerge: false, headline: "Draft", detail: "Mark it ready for review on GitHub first.", tone: "neutral")
-        }
-        if pr.viewerCanMerge == false {
-            return Readiness(canMerge: false, headline: "No write access", detail: "Your GitHub token can't merge into \(pr.repository).", tone: "neutral")
-        }
+    private struct CISummaryWire: Encodable {
+        let state: String
+        let failing: Int
+        let pending: Int
+    }
 
-        let ci = pr.ci
-        switch pr.mergeableState.lowercased() {
-        case "dirty":
-            return Readiness(canMerge: false, headline: "Conflicts", detail: "\(pr.headRef) conflicts with \(pr.baseRef). Resolve them first.", tone: "blocked")
-        case "behind":
-            return Readiness(canMerge: false, headline: "Behind \(pr.baseRef)", detail: "Branch protection wants it up to date. Update the branch first.", tone: "blocked")
-        case "blocked":
-            let why = ci.state == "failing" ? "Required checks are failing." :
-                ci.state == "pending" ? "Required checks are still running." :
-                "Branch protection needs more (an approving review or required checks)."
-            return Readiness(canMerge: false, headline: "Blocked", detail: why, tone: ci.state == "pending" ? "human" : "blocked")
-        case "unstable":
-            let detail = ci.failing > 0
-                ? "\(ci.failing) \(ci.failing == 1 ? "check is" : "checks are") failing, but none are required."
-                : "Some checks haven't passed, but none are required."
-            return Readiness(canMerge: true, headline: "Mergeable, CI not green", detail: detail, tone: "human")
-        case "clean", "has_hooks":
-            if ci.state == "pending" {
-                return Readiness(canMerge: true, headline: "Mergeable, CI running", detail: "\(ci.pending) still running.", tone: "human")
-            }
-            return Readiness(canMerge: true, headline: "Ready to merge", detail: ci.state == "passing" ? "All checks passed." : "", tone: "done")
-        default:
-            // GitHub works mergeability out lazily; until it has, let GitHub decide on merge.
-            return Readiness(canMerge: true, headline: "Checking mergeability", detail: "GitHub is still working out whether this merges cleanly.", tone: "neutral")
+    private struct MergePRReq: Encodable {
+        let merged: Bool
+        let state: String
+        let draft: Bool
+        let viewerCanMerge: Bool?
+        let repository: String
+        let headRef: String
+        let baseRef: String
+        let mergeableState: String
+        let mergeMethods: [String]
+        let ci: CISummaryWire
+    }
+
+    private struct ReadinessResp: Decodable {
+        let canMerge: Bool
+        let headline: String
+        let detail: String
+        let tone: String
+    }
+
+    private struct MethodsReq: Encodable {
+        let mergeMethods: [String]
+    }
+
+    private struct MethodsResp: Decodable {
+        let methods: [String]
+    }
+
+    private struct DefaultMethodReq: Encodable {
+        let mergeMethods: [String]
+        let lastUsed: String
+    }
+
+    private struct ChosenMethodReq: Encodable {
+        let mergeMethods: [String]
+        let picked: String?
+        let lastUsed: String
+    }
+
+    private struct StringResp: Decodable {
+        let value: String
+    }
+
+    private struct CheckRunWire: Encodable {
+        let status: String
+        let conclusion: String
+    }
+
+    private struct BlockingFirstReq: Encodable {
+        let runs: [CheckRunWire]
+    }
+
+    private struct IndicesResp: Decodable {
+        let indices: [Int]
+    }
+
+    private struct ValueReq: Encodable {
+        let value: String
+    }
+
+    private struct CIHeadlineResp: Decodable {
+        let label: String
+        let symbol: String
+        let tone: String
+    }
+
+    private struct ShouldPollReq: Encodable {
+        let state: String
+        let ciState: String
+        let mergeableState: String
+    }
+
+    private struct BoolResp: Decodable {
+        let value: Bool
+    }
+
+    public static func readiness(_ pr: PRDetail) -> Readiness {
+        let req = MergePRReq(
+            merged: pr.merged,
+            state: pr.state,
+            draft: pr.draft,
+            viewerCanMerge: pr.viewerCanMerge,
+            repository: pr.repository,
+            headRef: pr.headRef,
+            baseRef: pr.baseRef,
+            mergeableState: pr.mergeableState,
+            mergeMethods: pr.mergeMethods,
+            ci: CISummaryWire(state: pr.ci.state, failing: pr.ci.failing, pending: pr.ci.pending)
+        )
+        let json = enPrCall(op: "merge.readiness", inputJson: RustBridge.encode(req))
+        if let resp = RustBridge.decode(ReadinessResp.self, from: json) {
+            return Readiness(canMerge: resp.canMerge, headline: resp.headline, detail: resp.detail, tone: resp.tone)
         }
+        return Readiness(canMerge: true, headline: "Checking mergeability", detail: "", tone: "neutral")
     }
 
     /// The merge methods to offer: the repository's when GitHub said, else all three.
     public static func methods(_ pr: PRDetail) -> [String] {
-        pr.mergeMethods.isEmpty ? ["squash", "merge", "rebase"] : pr.mergeMethods
+        let json = enPrCall(op: "merge.methods", inputJson: RustBridge.encode(MethodsReq(mergeMethods: pr.mergeMethods)))
+        return RustBridge.decode(MethodsResp.self, from: json)?.methods ?? ["squash", "merge", "rebase"]
     }
 
     /// The method to preselect: the last one used if it's still allowed, else the repository's first.
     public static func defaultMethod(_ pr: PRDetail, lastUsed: String) -> String {
-        let offered = methods(pr)
-        return offered.contains(lastUsed) ? lastUsed : (offered.first ?? "squash")
+        let req = DefaultMethodReq(mergeMethods: pr.mergeMethods, lastUsed: lastUsed)
+        let json = enPrCall(op: "merge.default_method", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(StringResp.self, from: json)?.value ?? "squash"
     }
 
     /// The method the panel shows: the one picked if the repo still allows it, else the default.
     public static func chosenMethod(_ pr: PRDetail, picked: String?, lastUsed: String) -> String {
-        if let picked, methods(pr).contains(picked) { return picked }
-        return defaultMethod(pr, lastUsed: lastUsed)
+        let req = ChosenMethodReq(mergeMethods: pr.mergeMethods, picked: picked, lastUsed: lastUsed)
+        let json = enPrCall(op: "merge.chosen_method", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(StringResp.self, from: json)?.value ?? "squash"
     }
 
     /// Check runs ordered failing, then running, then the rest, so what blocks a merge is on top.
     public static func blockingFirst(_ runs: [PRCheckRun]) -> [PRCheckRun] {
-        func rank(_ run: PRCheckRun) -> Int {
-            if run.status.lowercased() != "completed" { return 1 }
-            let conclusion = run.conclusion.lowercased()
-            return PRWorkbenchLogic.isCheckFailure(conclusion) || conclusion == "cancelled" ? 0 : 2
+        let req = BlockingFirstReq(runs: runs.map { CheckRunWire(status: $0.status, conclusion: $0.conclusion) })
+        let json = enPrCall(op: "merge.blocking_first", inputJson: RustBridge.encode(req))
+        guard let indices = RustBridge.decode(IndicesResp.self, from: json)?.indices else {
+            return runs
         }
-        return runs.enumerated()
-            .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
-            .map(\.element)
+        return indices.compactMap { $0 < runs.count ? runs[$0] : nil }
     }
 
     public static func methodLabel(_ method: String) -> String {
-        switch method {
-        case "squash": "Squash and merge"
-        case "rebase": "Rebase and merge"
-        default: "Create a merge commit"
-        }
+        let json = enPrCall(op: "merge.method_label", inputJson: RustBridge.encode(ValueReq(value: method)))
+        return RustBridge.decode(StringResp.self, from: json)?.value ?? "Create a merge commit"
     }
 
     /// The header's CI button: a short label, an SF Symbol and a pill tone.
     public static func ciHeadline(_ ci: PRCISummary) -> (label: String, symbol: String, tone: String) {
-        switch ci.state {
-        case "failing": ("\(ci.failing) failing", "xmark.octagon.fill", "blocked")
-        case "pending": ("\(ci.pending) running", "clock", "review")
-        case "passing": ("Checks pass", "checkmark.circle.fill", "done")
-        default: ("Checks", "checklist", "neutral")
+        let req = CISummaryWire(state: ci.state, failing: ci.failing, pending: ci.pending)
+        let json = enPrCall(op: "merge.ci_headline", inputJson: RustBridge.encode(req))
+        if let resp = RustBridge.decode(CIHeadlineResp.self, from: json) {
+            return (resp.label, resp.symbol, resp.tone)
         }
+        return ("Checks", "checklist", "neutral")
     }
 
     /// Whether the detail is still changing on GitHub's side (CI running, mergeability
     /// unknown) and so worth refetching while the person has it open.
     public static func shouldPoll(_ pr: PRDetail) -> Bool {
-        guard pr.state == "open" || pr.state == "draft" else { return false }
-        if pr.ci.state == "pending" { return true }
-        return pr.state == "open" && (pr.mergeableState.isEmpty || pr.mergeableState.lowercased() == "unknown")
+        let req = ShouldPollReq(state: pr.state, ciState: pr.ci.state, mergeableState: pr.mergeableState)
+        let json = enPrCall(op: "merge.should_poll", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(BoolResp.self, from: json)?.value ?? false
     }
 
     /// How long to wait between refetches while `shouldPoll`.

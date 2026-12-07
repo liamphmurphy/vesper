@@ -1,7 +1,109 @@
 import Foundation
+import VesperClient
 
 /// Pure logic for the native Chat Code Review inspector (`chat.code`), matching `web/lib/code-review.ts`.
 public enum ChatCodeReviewLogic {
+    private struct FlattenHunkWire: Encodable {
+        let rowKinds: [String]
+    }
+
+    private struct FlattenHunksReq: Encodable {
+        let hunks: [FlattenHunkWire]
+    }
+
+    private struct FlattenedItemWire: Decodable {
+        let kind: String
+        let hunkIndex: Int
+        let rowIndex: Int?
+        let tokenIndex: Int?
+    }
+
+    private struct FlattenHunksResp: Decodable {
+        let items: [FlattenedItemWire]
+    }
+
+    private struct FingerprintReq: Encodable {
+        let text: String?
+    }
+
+    private struct FingerprintResp: Decodable {
+        let fingerprint: UInt64
+    }
+
+    private struct CommentKeyReq: Encodable {
+        let path: String
+        let line: Int
+        let side: String
+    }
+
+    private struct ValueReq: Encodable {
+        let value: String
+    }
+
+    private struct StringResp: Decodable {
+        let value: String
+    }
+
+    private struct FileStatsWire: Encodable {
+        let additions: Int
+        let deletions: Int
+    }
+
+    private struct TotalsReq: Encodable {
+        let files: [FileStatsWire]
+    }
+
+    private struct TotalsResp: Decodable {
+        let additions: Int
+        let deletions: Int
+    }
+
+    private struct GroupedFilesReq: Encodable {
+        let paths: [String]
+    }
+
+    private struct FileGroupWire: Decodable {
+        let dir: String
+        let indices: [Int]
+    }
+
+    private struct GroupedFilesResp: Decodable {
+        let groups: [FileGroupWire]
+    }
+
+    private struct LineCommentWire: Encodable {
+        let path: String
+        let line: Int
+        let side: String
+        let code: String
+        let body: String
+    }
+
+    private struct ReviewMessageReq: Encodable {
+        let comments: [LineCommentWire]
+        let branch: String?
+    }
+
+    private struct TurnMessageWire: Encodable {
+        let role: String
+        let changeRepos: [String?]
+    }
+
+    private struct LastTurnChangesReq: Encodable {
+        let messages: [TurnMessageWire]
+        let reviewRepo: String?
+        let primaryRepo: String?
+    }
+
+    private struct LastTurnChangesResp: Decodable {
+        let messageIndex: Int?
+        let changeIndices: [Int]
+    }
+
+    private struct FormatBytesReq: Encodable {
+        let bytes: Int
+    }
+
     public enum Mode: String, CaseIterable, Sendable, Identifiable {
         case branch
         case turn
@@ -59,100 +161,75 @@ public enum ChatCodeReviewLogic {
     /// Flattens parsed hunks into a single virtualizable sequence with precomputed Shiki line indices
     /// so SwiftUI's `LazyVStack` only materializes visible diff rows.
     public static func flattenHunks(_ hunks: [RunFilesLogic.DiffHunk]) -> [DiffDisplayItem] {
-        var items: [DiffDisplayItem] = []
-        items.reserveCapacity(hunks.reduce(0) { $0 + 1 + $1.rows.count })
-        for hunk in hunks {
-            items.append(.hunkHeader(hunkId: hunk.id, header: hunk.header))
-            var tokenIndex = 0
-            for row in hunk.rows {
-                if row.kind != .hunk && row.kind != .meta {
-                    items.append(.row(hunkId: hunk.id, row: row, tokenIndex: tokenIndex))
-                    tokenIndex += 1
-                } else {
-                    items.append(.row(hunkId: hunk.id, row: row, tokenIndex: nil))
-                }
-            }
+        let req = FlattenHunksReq(hunks: hunks.map { FlattenHunkWire(rowKinds: $0.rows.map(\.kind.rawValue)) })
+        let json = enPrCall(op: "code_review.flatten_hunks", inputJson: RustBridge.encode(req))
+        guard let items = RustBridge.decode(FlattenHunksResp.self, from: json)?.items else {
+            return []
         }
-        return items
+        return items.compactMap { item in
+            guard item.hunkIndex < hunks.count else { return nil }
+            let hunk = hunks[item.hunkIndex]
+            if item.kind == "header" {
+                return .hunkHeader(hunkId: hunk.id, header: hunk.header)
+            }
+            guard let rowIndex = item.rowIndex, rowIndex < hunk.rows.count else { return nil }
+            return .row(hunkId: hunk.id, row: hunk.rows[rowIndex], tokenIndex: item.tokenIndex)
+        }
     }
 
     /// Fast deterministic FNV-1a 64-bit fingerprint for keying parsed hunk & highlight caches.
     public static func contentFingerprint(_ text: String?) -> UInt64 {
-        guard let text else { return 0 }
-        var hash: UInt64 = 14695981039346656037
-        for byte in text.utf8 {
-            hash ^= UInt64(byte)
-            hash &*= 1099511628211
-        }
-        return hash
+        let json = enPrCall(op: "code_review.content_fingerprint", inputJson: RustBridge.encode(FingerprintReq(text: text)))
+        return RustBridge.decode(FingerprintResp.self, from: json)?.fingerprint ?? 0
     }
 
     public static func commentKey(path: String, line: Int, side: CommentSide) -> String {
-        "\(side.rawValue):\(path):\(line)"
+        let req = CommentKeyReq(path: path, line: line, side: side.rawValue)
+        let json = enPrCall(op: "code_review.comment_key", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(StringResp.self, from: json)?.value ?? "\(side.rawValue):\(path):\(line)"
     }
 
     public static func repoName(_ url: String) -> String {
-        var out = url
-        if out.hasPrefix("https://github.com/") {
-            out = String(out.dropFirst("https://github.com/".count))
-        } else if out.hasPrefix("git@github.com:") {
-            out = String(out.dropFirst("git@github.com:".count))
-        }
-        if out.hasSuffix(".git") {
-            out = String(out.dropLast(4))
-        }
-        return out
+        let json = enPrCall(op: "code_review.repo_name", inputJson: RustBridge.encode(ValueReq(value: url)))
+        return RustBridge.decode(StringResp.self, from: json)?.value ?? url
     }
 
     public static func baseName(_ path: String) -> String {
-        guard let slash = path.lastIndex(of: "/") else { return path }
-        return String(path[path.index(after: slash)...])
+        let json = enPrCall(op: "code_review.base_name", inputJson: RustBridge.encode(ValueReq(value: path)))
+        return RustBridge.decode(StringResp.self, from: json)?.value ?? path
     }
 
     public static func totals(for files: [API.ChatCodeChange]) -> (additions: Int, deletions: Int) {
-        files.reduce(into: (0, 0)) { acc, file in
-            acc.0 += file.additions
-            acc.1 += file.deletions
+        let req = TotalsReq(files: files.map { FileStatsWire(additions: $0.additions, deletions: $0.deletions) })
+        let json = enPrCall(op: "code_review.totals", inputJson: RustBridge.encode(req))
+        guard let resp = RustBridge.decode(TotalsResp.self, from: json) else {
+            return (0, 0)
         }
+        return (resp.additions, resp.deletions)
     }
 
     public static func groupedFiles(_ files: [API.ChatCodeChange]) -> [FileGroup] {
-        var byDir: [String: [API.ChatCodeChange]] = [:]
-        for file in files {
-            let dir: String
-            if let slash = file.path.lastIndex(of: "/") {
-                dir = String(file.path[..<slash])
-            } else {
-                dir = ""
-            }
-            byDir[dir, default: []].append(file)
+        let req = GroupedFilesReq(paths: files.map(\.path))
+        let json = enPrCall(op: "code_review.grouped_files", inputJson: RustBridge.encode(req))
+        guard let groups = RustBridge.decode(GroupedFilesResp.self, from: json)?.groups else {
+            return []
         }
-        return byDir.keys.sorted().map { dir in
-            FileGroup(dir: dir, files: (byDir[dir] ?? []).sorted { $0.path < $1.path })
+        return groups.map { g in
+            FileGroup(dir: g.dir, files: g.indices.compactMap { $0 < files.count ? files[$0] : nil })
         }
     }
 
     /// Formats pending line comments into a single review message anchored to `file:line`,
     /// matching `web/lib/code-review.ts:reviewMessage`.
     public static func reviewMessage(comments: [LineComment], branch: String?) -> String {
-        let kept = comments.filter { !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !kept.isEmpty else { return "" }
-        let sorted = kept.sorted { a, b in
-            if a.path != b.path { return a.path < b.path }
-            return a.line < b.line
-        }
-        let parts: [String] = sorted.map { c in
-            let whereStr = "`\(c.path):\(c.line)`\(c.side == .old ? " (removed line)" : "")"
-            let trimmedCode = c.code.trimmingCharacters(in: .whitespacesAndNewlines)
-            let quote = trimmedCode.isEmpty ? "" : "\n  > \(String(trimmedCode.prefix(200)))"
-            let indentedBody = c.body
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "\n", with: "\n  ")
-            return "- \(whereStr)\(quote)\n  \(indentedBody)"
-        }
-        let n = kept.count
-        let subject = branch.map { !($0.isEmpty) ? "`\($0)`" : "your changes" } ?? "your changes"
-        return "Review of \(subject) (\(n) \(n == 1 ? "comment" : "comments")). Please address each:\n\n\(parts.joined(separator: "\n"))"
+        let req = ReviewMessageReq(
+            comments: comments.map {
+                LineCommentWire(path: $0.path, line: $0.line, side: $0.side.rawValue, code: $0.code, body: $0.body)
+            },
+            branch: branch
+        )
+        let json = enPrCall(op: "code_review.review_message", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(StringResp.self, from: json)?.value ?? ""
     }
 
     public static func lastTurnChanges(
@@ -160,27 +237,27 @@ public enum ChatCodeReviewLogic {
         review: API.CodeReview?,
         primaryRepo: String?
     ) -> [API.ChatCodeChange] {
-        guard let last = messages.last(where: { $0.role == .assistant && !($0.codeChanges ?? []).isEmpty }),
-              let changes = last.codeChanges else {
-            return []
-        }
-        guard let review else { return changes }
-        return changes.filter { change in
-            if let repo = change.repository, !repo.isEmpty {
-                return repo == review.repository
-            }
-            return review.repository == primaryRepo
-        }
+        let req = LastTurnChangesReq(
+            messages: messages.map { msg in
+                TurnMessageWire(
+                    role: msg.role.rawValue,
+                    changeRepos: (msg.codeChanges ?? []).map(\.repository)
+                )
+            },
+            reviewRepo: review?.repository,
+            primaryRepo: primaryRepo
+        )
+        let json = enPrCall(op: "code_review.last_turn_changes", inputJson: RustBridge.encode(req))
+        guard let resp = RustBridge.decode(LastTurnChangesResp.self, from: json),
+              let msgIdx = resp.messageIndex,
+              msgIdx < messages.count,
+              let changes = messages[msgIdx].codeChanges
+        else { return [] }
+        return resp.changeIndices.compactMap { $0 < changes.count ? changes[$0] : nil }
     }
 
     public static func formatBytes(_ bytes: Int) -> String {
-        if bytes <= 0 { return "0 B" }
-        if bytes < 1024 { return "\(bytes) B" }
-        if bytes < 1024 * 1024 {
-            let kb = Double(bytes) / 1024.0
-            let s = String(format: "%.1f", kb)
-            return "\(s.hasSuffix(".0") ? String(s.dropLast(2)) : s) KB"
-        }
-        return String(format: "%.1f MB", Double(bytes) / (1024.0 * 1024.0))
+        let json = enPrCall(op: "code_review.format_bytes", inputJson: RustBridge.encode(FormatBytesReq(bytes: bytes)))
+        return RustBridge.decode(StringResp.self, from: json)?.value ?? "0 B"
     }
 }
