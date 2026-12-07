@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// A block drawn once off-screen: a one-page PDF (vector, so it stays sharp at any zoom) and its size
 /// in points. `svg` is the self-contained SVG Save to Library sends, for diagrams; `ascent` is how far
@@ -50,18 +51,33 @@ public final class EmbedLRUCache<Key: Hashable & Sendable, Value: Sendable>: @un
     public func insert(_ value: Value, for key: Key, cost: Int = 0) {
         lock.lock()
         defer { lock.unlock() }
-        guard cost <= costLimit else { return }
-        if let old = entries[key] {
-            totalCost -= old.cost
-            order.removeAll { $0 == key }
+        var keyByToken: [String: Key] = [:]
+        var tokenByKey: [Key: String] = [:]
+        var planEntries: [EmLruEntry] = []
+        for (idx, k) in order.enumerated() {
+            let tok = String(idx)
+            keyByToken[tok] = k
+            tokenByKey[k] = tok
+            planEntries.append(EmLruEntry(key: tok, cost: Int64(entries[k]?.cost ?? 0)))
         }
+        let targetTok = tokenByKey[key] ?? "new"
+        keyByToken[targetTok] = key
+        let plan = emLruPlanInsert(
+            entries: planEntries,
+            countLimit: Int64(countLimit),
+            costLimit: Int64(costLimit),
+            key: targetTok,
+            cost: Int64(cost)
+        )
+        guard plan.accepted else { return }
         entries[key] = (value, cost)
-        order.append(key)
-        totalCost += cost
-        while entries.count > countLimit || totalCost > costLimit, let oldest = order.first {
-            order.removeFirst()
-            totalCost -= entries.removeValue(forKey: oldest)?.cost ?? 0
+        for evictedTok in plan.evictedKeys {
+            if let k = keyByToken[evictedTok] {
+                entries.removeValue(forKey: k)
+            }
         }
+        order = plan.nextOrder.compactMap { keyByToken[$0] }
+        totalCost = Int(plan.totalCost)
     }
 
     public func removeValue(for key: Key) {
@@ -149,22 +165,45 @@ public struct EmbedPoolLedger<Owner: Hashable & Sendable>: Sendable {
     /// A view for `owner`: its own, an idle one, a new one while under capacity, or the least recently
     /// used owner's.
     public mutating func acquire(_ owner: Owner) -> Acquisition {
-        clock += 1
-        defer { lastUse[owner] = clock }
-        if let held = slot(of: owner) { return .existing(held) }
-        if let idle = slots.firstIndex(where: { $0 == nil }) {
-            slots[idle] = owner
-            return .reuse(idle)
+        var ownerByToken: [String: Owner] = [:]
+        var tokenByOwner: [Owner: String] = [:]
+        func token(for o: Owner) -> String {
+            if let t = tokenByOwner[o] { return t }
+            let t = String(ownerByToken.count)
+            ownerByToken[t] = o
+            tokenByOwner[o] = t
+            return t
         }
-        if slots.count < capacity {
-            slots.append(owner)
-            return .create(slots.count - 1)
+        let emSlots = slots.map { $0.map(token(for:)) }
+        var luOwners: [String] = []
+        var luTicks: [UInt64] = []
+        for (o, tick) in lastUse {
+            luOwners.append(token(for: o))
+            luTicks.append(tick)
         }
-        let victim = liveOwners[0]
-        let at = slot(of: victim)!
-        slots[at] = owner
-        lastUse[victim] = nil
-        return .evict(at, previous: victim)
+        let targetTok = token(for: owner)
+        let res = emPoolAcquire(
+            state: EmPoolState(
+                capacity: Int64(capacity),
+                slots: emSlots,
+                lastUseOwners: luOwners,
+                lastUseTicks: luTicks,
+                clock: clock
+            ),
+            owner: targetTok
+        )
+        clock = res.state.clock
+        slots = res.state.slots.map { $0.flatMap { ownerByToken[$0] } }
+        lastUse = [:]
+        for (tok, tick) in zip(res.state.lastUseOwners, res.state.lastUseTicks) {
+            if let o = ownerByToken[tok] { lastUse[o] = tick }
+        }
+        switch res.acquisition {
+        case .existing(let s): return .existing(Int(s))
+        case .reuse(let s): return .reuse(Int(s))
+        case .create(let s): return .create(Int(s))
+        case .evict(let s, let prevTok): return .evict(Int(s), previous: ownerByToken[prevTok]!)
+        }
     }
 
     /// Marks the owner's view as just used, so it's the last to be evicted.
