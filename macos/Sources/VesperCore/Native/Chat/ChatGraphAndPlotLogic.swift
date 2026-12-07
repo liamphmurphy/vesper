@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import VesperClient
 
 // MARK: - Relationship Graph Block (LAZYAGENTS-326)
 
@@ -71,69 +72,19 @@ public struct ChatGraphSpec: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "graph"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/graphs/graph.rs`); the layout below stays here.
     public static func parse(_ code: String) -> Result<ChatGraphSpec, ChatVisualizationError> {
-        guard let data = code.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              case .object(let obj) = root
-        else {
-            return .failure(ChatVisualizationError("This graph block isn't valid JSON."))
-        }
-
-        guard let rawNodes = obj["nodes"]?.arrayVal, !rawNodes.isEmpty, rawNodes.count <= maxNodes else {
-            return .failure(ChatVisualizationError("A graph block needs 1 to \(maxNodes) nodes."))
-        }
-
-        var nodes: [ChatGraphNode] = []
-        var nodeIDs: Set<String> = []
-        var groups: [String] = []
-        for (idx, raw) in rawNodes.enumerated() {
-            guard let n = raw.objectVal,
-                  let id = n["id"]?.trimmedString
-            else {
-                return .failure(ChatVisualizationError("Graph node \(idx + 1) needs an id."))
-            }
-            let label = n["label"]?.trimmedString ?? id
-            let group = n["group"]?.trimmedString
-            if let group, !groups.contains(group) { groups.append(group) }
-            let size = max(0.6, min(2.4, n["size"]?.doubleVal ?? 1.0))
-            if nodeIDs.insert(id).inserted {
-                nodes.append(ChatGraphNode(id: id, label: label, group: group, size: size))
-            }
-        }
-
-        var edges: [ChatGraphEdge] = []
-        if let rawEdges = obj["edges"]?.arrayVal {
-            if rawEdges.count > maxEdges {
-                return .failure(ChatVisualizationError("A graph block supports at most \(maxEdges) edges."))
-            }
-            for (idx, raw) in rawEdges.enumerated() {
-                guard let e = raw.objectVal,
-                      let from = e["from"]?.trimmedString ?? e["source"]?.trimmedString,
-                      let to = e["to"]?.trimmedString ?? e["target"]?.trimmedString
-                else {
-                    return .failure(ChatVisualizationError("Graph edge \(idx + 1) needs 'from' and 'to' node ids."))
-                }
-                guard nodeIDs.contains(from), nodeIDs.contains(to) else {
-                    return .failure(ChatVisualizationError("Graph edge \(idx + 1) references an unknown node (\(from) → \(to))."))
-                }
-                let directed = e["directed"]?.boolVal ?? (obj["directed"]?.boolVal ?? false)
-                edges.append(ChatGraphEdge(
-                    id: idx,
-                    from: from,
-                    to: to,
-                    label: e["label"]?.trimmedString,
-                    directed: directed
-                ))
-            }
-        }
-
-        return .success(ChatGraphSpec(
-            title: obj["title"]?.trimmedString,
-            subtitle: obj["subtitle"]?.trimmedString,
-            nodes: nodes,
-            edges: edges,
-            groups: groups
-        ))
+        RustRichBlock.parse({ try parseRbGraph(source: code) }, map: { graph in
+            ChatGraphSpec(
+                title: graph.title,
+                subtitle: graph.subtitle,
+                nodes: graph.nodes.map { ChatGraphNode(id: $0.id, label: $0.label, group: $0.group, size: $0.size) },
+                edges: graph.edges.map {
+                    ChatGraphEdge(id: Int($0.id), from: $0.from, to: $0.to, label: $0.label, directed: $0.directed)
+                },
+                groups: graph.groups
+            )
+        })
     }
 
     public func neighbors(of nodeID: String) -> Set<String> {
@@ -352,277 +303,43 @@ public enum MathBinaryOp: String, Sendable, Equatable, Hashable {
     case pow = "^"
 }
 
-/// Safe pure-Swift recursive-descent mathematical expression parser. Never executes JavaScript.
+/// Safe recursive-descent math expression parser, in the Rust core
+/// (`rich_blocks/graphs/math.rs`). It only builds a tree and never executes anything; the tree is
+/// evaluated here, per sample, by `MathAST.evaluate`.
 public enum MathExpressionParser {
-    private static let knownFunctions: Set<String> = [
-        "sin", "cos", "tan", "asin", "acos", "atan",
-        "sinh", "cosh", "tanh", "sqrt", "abs", "ln", "log", "log10", "log2",
-        "exp", "floor", "ceil", "round", "sign", "min", "max",
-    ]
-    private static let binaryFunctions: Set<String> = ["min", "max"]
-
-    private enum Token: Equatable {
-        case number(Double)
-        case ident(String)
-        case op(Character)
-        case lparen
-        case rparen
-        case comma
-    }
-
     public static func parse(_ source: String) -> Result<MathAST, ChatVisualizationError> {
-        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return .failure(ChatVisualizationError("Expression is empty."))
-        }
-        guard trimmed.count <= 256 else {
-            return .failure(ChatVisualizationError("Expression is too long."))
-        }
-        // Reject obvious non-math/JS syntax characters early
-        for ch in trimmed {
-            if ch == ";" || ch == "{" || ch == "}" || ch == "[" || ch == "]" || ch == "=" || ch == "\"" || ch == "'" || ch == "`" {
-                return .failure(ChatVisualizationError("Unsupported character '\(ch)' in math expression."))
-            }
-        }
-
-        let tokens: [Token]
-        switch tokenize(trimmed) {
-        case .success(let t): tokens = t
-        case .failure(let e): return .failure(e)
-        }
-        guard !tokens.isEmpty else {
-            return .failure(ChatVisualizationError("Expression is empty."))
-        }
-
-        var parser = Parser(tokens: tokens)
-        switch parser.parseExpression() {
-        case .failure(let e):
-            return .failure(e)
-        case .success(let ast):
-            if parser.index < tokens.count {
-                return .failure(ChatVisualizationError("Unexpected token near end of expression."))
-            }
-            return .success(ast)
-        }
+        RustRichBlock.parse({ try parseRbMathExpression(source: source) }, map: ast(from:))
     }
 
-    private static func tokenize(_ s: String) -> Result<[Token], ChatVisualizationError> {
-        let chars = Array(s)
-        var out: [Token] = []
-        var i = 0
-        while i < chars.count {
-            let ch = chars[i]
-            if ch.isWhitespace { i += 1; continue }
-            if ch.isNumber || (ch == "." && i + 1 < chars.count && chars[i + 1].isNumber) {
-                var num = ""
-                var hasDot = false
-                while i < chars.count && (chars[i].isNumber || (!hasDot && chars[i] == ".")) {
-                    if chars[i] == "." { hasDot = true }
-                    num.append(chars[i])
-                    i += 1
-                }
-                if i < chars.count && (chars[i] == "e" || chars[i] == "E") {
-                    let save = i
-                    var expPart = String(chars[i])
-                    i += 1
-                    if i < chars.count && (chars[i] == "+" || chars[i] == "-") {
-                        expPart.append(chars[i]); i += 1
-                    }
-                    var digits = 0
-                    while i < chars.count && chars[i].isNumber {
-                        expPart.append(chars[i]); i += 1; digits += 1
-                    }
-                    if digits > 0 { num += expPart } else { i = save }
-                }
-                guard let val = Double(num), val.isFinite else {
-                    return .failure(ChatVisualizationError("Invalid number '\(num)'."))
-                }
-                out.append(.number(val))
-                continue
-            }
-            if ch.isLetter || ch == "_" || ch == "π" {
-                var ident = ""
-                while i < chars.count && (chars[i].isLetter || chars[i].isNumber || chars[i] == "_" || chars[i] == "π") {
-                    ident.append(chars[i])
-                    i += 1
-                }
-                out.append(.ident(ident))
-                continue
-            }
-            switch ch {
-            case "+", "-", "*", "/", "^":
-                out.append(.op(ch)); i += 1
-            case "(":
-                out.append(.lparen); i += 1
-            case ")":
-                out.append(.rparen); i += 1
-            case ",":
-                out.append(.comma); i += 1
-            default:
-                return .failure(ChatVisualizationError("Unexpected character '\(ch)'."))
+    /// Rebuilds the recursive tree from the Rust arena. A node's children always come before it
+    /// in the arena, so one pass in order has every child built when its parent needs it.
+    static func ast(from expr: RbMathExpression) -> MathAST {
+        var built: [MathAST] = []
+        built.reserveCapacity(expr.nodes.count)
+        for node in expr.nodes {
+            switch node {
+            case .number(let value):
+                built.append(.number(value))
+            case .variable(let name):
+                built.append(.variable(name))
+            case .unaryMinus(let operand):
+                built.append(.unaryMinus(built[Int(operand)]))
+            case .binary(let op, let lhs, let rhs):
+                built.append(.binary(op: binaryOp(op), built[Int(lhs)], built[Int(rhs)]))
+            case .call(let name, let args):
+                built.append(.call(name: name, args: args.map { built[Int($0)] }))
             }
         }
-        return .success(out)
+        return built[Int(expr.root)]
     }
 
-    private struct Parser {
-        let tokens: [Token]
-        var index = 0
-        var depth = 0
-
-        mutating func parseExpression() -> Result<MathAST, ChatVisualizationError> {
-            parseAdditive()
-        }
-
-        mutating func parseAdditive() -> Result<MathAST, ChatVisualizationError> {
-            guard case .success(var left) = parseMultiplicative() else {
-                return parseMultiplicativeError()
-            }
-            while index < tokens.count {
-                if case .op(let ch) = tokens[index], ch == "+" || ch == "-" {
-                    index += 1
-                    switch parseMultiplicative() {
-                    case .success(let right):
-                        left = .binary(op: ch == "+" ? .add : .sub, left, right)
-                    case .failure(let e):
-                        return .failure(e)
-                    }
-                } else {
-                    break
-                }
-            }
-            return .success(left)
-        }
-
-        private mutating func parseMultiplicativeError() -> Result<MathAST, ChatVisualizationError> {
-            .failure(ChatVisualizationError("Invalid expression syntax."))
-        }
-
-        mutating func parseMultiplicative() -> Result<MathAST, ChatVisualizationError> {
-            switch parseUnary() {
-            case .failure(let e): return .failure(e)
-            case .success(var left):
-                while index < tokens.count {
-                    if case .op(let ch) = tokens[index], ch == "*" || ch == "/" {
-                        index += 1
-                        switch parseUnary() {
-                        case .success(let right):
-                            left = .binary(op: ch == "*" ? .mul : .div, left, right)
-                        case .failure(let e):
-                            return .failure(e)
-                        }
-                    } else if canStartImplicitFactor(tokens[index]) {
-                        switch parseUnary() {
-                        case .success(let right):
-                            left = .binary(op: .mul, left, right)
-                        case .failure(let e):
-                            return .failure(e)
-                        }
-                    } else {
-                        break
-                    }
-                }
-                return .success(left)
-            }
-        }
-
-        private func canStartImplicitFactor(_ token: Token) -> Bool {
-            switch token {
-            case .ident, .lparen: return true
-            default: return false
-            }
-        }
-
-        mutating func parseUnary() -> Result<MathAST, ChatVisualizationError> {
-            guard index < tokens.count else {
-                return .failure(ChatVisualizationError("Unexpected end of expression."))
-            }
-            if case .op("-") = tokens[index] {
-                index += 1
-                return parseUnary().map { .unaryMinus($0) }
-            }
-            if case .op("+") = tokens[index] {
-                index += 1
-                return parseUnary()
-            }
-            return parsePower()
-        }
-
-        mutating func parsePower() -> Result<MathAST, ChatVisualizationError> {
-            switch parsePrimary() {
-            case .failure(let e): return .failure(e)
-            case .success(let base):
-                if index < tokens.count, case .op("^") = tokens[index] {
-                    index += 1
-                    // Right-associative: 2^3^2 == 2^(3^2)
-                    return parseUnary().map { .binary(op: .pow, base, $0) }
-                }
-                return .success(base)
-            }
-        }
-
-        mutating func parsePrimary() -> Result<MathAST, ChatVisualizationError> {
-            guard index < tokens.count else {
-                return .failure(ChatVisualizationError("Expected a value or variable."))
-            }
-            depth += 1
-            defer { depth -= 1 }
-            if depth > 48 {
-                return .failure(ChatVisualizationError("Expression nesting too deep."))
-            }
-            let tok = tokens[index]
-            switch tok {
-            case .number(let val):
-                index += 1
-                return .success(.number(val))
-            case .ident(let name):
-                index += 1
-                if index < tokens.count, tokens[index] == .lparen {
-                    let lower = name.lowercased()
-                    guard knownFunctions.contains(lower) else {
-                        return .failure(ChatVisualizationError("Unknown function '\(name)'."))
-                    }
-                    index += 1
-                    var args: [MathAST] = []
-                    if index < tokens.count, tokens[index] == .rparen {
-                        return .failure(ChatVisualizationError("Function '\(name)' requires an argument."))
-                    }
-                    while true {
-                        switch parseExpression() {
-                        case .failure(let e): return .failure(e)
-                        case .success(let arg): args.append(arg)
-                        }
-                        if index < tokens.count, tokens[index] == .comma {
-                            index += 1
-                            continue
-                        }
-                        break
-                    }
-                    guard index < tokens.count, tokens[index] == .rparen else {
-                        return .failure(ChatVisualizationError("Missing closing ')' after '\(name)('."))
-                    }
-                    index += 1
-                    let expectedArgs = binaryFunctions.contains(lower) ? 2 : 1
-                    guard args.count == expectedArgs else {
-                        return .failure(ChatVisualizationError("Function '\(name)' expects \(expectedArgs) argument(s)."))
-                    }
-                    return .success(.call(name: lower, args: args))
-                }
-                return .success(.variable(name))
-            case .lparen:
-                index += 1
-                switch parseExpression() {
-                case .failure(let e): return .failure(e)
-                case .success(let expr):
-                    guard index < tokens.count, tokens[index] == .rparen else {
-                        return .failure(ChatVisualizationError("Missing closing ')'."))
-                    }
-                    index += 1
-                    return .success(expr)
-                }
-            default:
-                return .failure(ChatVisualizationError("Unexpected operator in expression."))
-            }
+    private static func binaryOp(_ op: RbMathBinaryOp) -> MathBinaryOp {
+        switch op {
+        case .add: return .add
+        case .sub: return .sub
+        case .mul: return .mul
+        case .div: return .div
+        case .pow: return .pow
         }
     }
 }
@@ -694,90 +411,29 @@ public struct ChatPlotSpec: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "plot"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/graphs/plot.rs`), expressions included.
     public static func parse(_ code: String) -> Result<ChatPlotSpec, ChatVisualizationError> {
-        guard let data = code.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              case .object(let obj) = root
-        else {
-            return .failure(ChatVisualizationError("This plot block isn't valid JSON."))
-        }
-
-        guard let rawFuncs = obj["functions"]?.arrayVal, !rawFuncs.isEmpty, rawFuncs.count <= 8 else {
-            return .failure(ChatVisualizationError("A plot block needs 1 to 8 functions."))
-        }
-
-        var xMin = -6.0
-        var xMax = 6.0
-        if let dom = obj["xDomain"]?.arrayVal ?? obj["domain"]?.arrayVal,
-           dom.count == 2,
-           let lo = dom[0].doubleVal,
-           let hi = dom[1].doubleVal,
-           hi > lo {
-            xMin = lo; xMax = hi
-        }
-
-        var yMin: Double?
-        var yMax: Double?
-        if let dom = obj["yDomain"]?.arrayVal,
-           dom.count == 2,
-           let lo = dom[0].doubleVal,
-           let hi = dom[1].doubleVal,
-           hi > lo {
-            yMin = lo; yMax = hi
-        }
-
-        var functions: [ChatPlotFunction] = []
-        for (idx, raw) in rawFuncs.enumerated() {
-            let expr: String
-            let label: String
-            if let str = raw.trimmedString {
-                expr = str
-                label = str
-            } else if let fObj = raw.objectVal, let e = fObj["expr"]?.trimmedString ?? fObj["expression"]?.trimmedString {
-                expr = e
-                label = fObj["label"]?.trimmedString ?? e
-            } else {
-                return .failure(ChatVisualizationError("Function \(idx + 1) needs an 'expr' string."))
-            }
-            switch MathExpressionParser.parse(expr) {
-            case .success(let ast):
-                functions.append(ChatPlotFunction(id: idx, expr: expr, label: label, ast: ast, error: nil))
-            case .failure(let err):
-                // Preserve per-function error so other valid functions still render!
-                functions.append(ChatPlotFunction(id: idx, expr: expr, label: label, ast: nil, error: err.message))
-            }
-        }
-
-        // If every single function is invalid, fail the block so invalid-spec fallback triggers cleanly.
-        if functions.allSatisfy({ $0.ast == nil }) {
-            let firstErr = functions.first?.error ?? "No valid mathematical functions."
-            return .failure(ChatVisualizationError(firstErr))
-        }
-
-        var parameters: [ChatPlotParameter] = []
-        if let rawParams = obj["parameters"]?.arrayVal {
-            for raw in rawParams {
-                guard let pObj = raw.objectVal,
-                      let name = pObj["name"]?.trimmedString
-                else { continue }
-                let lo = pObj["min"]?.doubleVal ?? -5.0
-                let hi = pObj["max"]?.doubleVal ?? 5.0
-                guard hi > lo else { continue }
-                let initial = min(hi, max(lo, pObj["value"]?.doubleVal ?? (lo + hi) / 2))
-                let step = max(0.001, pObj["step"]?.doubleVal ?? ((hi - lo) / 100))
-                parameters.append(ChatPlotParameter(name: name, value: initial, min: lo, max: hi, step: step))
-            }
-        }
-
-        return .success(ChatPlotSpec(
-            title: obj["title"]?.trimmedString,
-            subtitle: obj["subtitle"]?.trimmedString,
-            xMin: xMin,
-            xMax: xMax,
-            yMin: yMin,
-            yMax: yMax,
-            functions: functions,
-            parameters: parameters
-        ))
+        RustRichBlock.parse({ try parseRbPlot(source: code) }, map: { plot in
+            ChatPlotSpec(
+                title: plot.title,
+                subtitle: plot.subtitle,
+                xMin: plot.xMin,
+                xMax: plot.xMax,
+                yMin: plot.yMin,
+                yMax: plot.yMax,
+                functions: plot.functions.map {
+                    ChatPlotFunction(
+                        id: Int($0.id),
+                        expr: $0.expr,
+                        label: $0.label,
+                        ast: $0.ast.map(MathExpressionParser.ast(from:)),
+                        error: $0.error
+                    )
+                },
+                parameters: plot.parameters.map {
+                    ChatPlotParameter(name: $0.name, value: $0.value, min: $0.min, max: $0.max, step: $0.step)
+                }
+            )
+        })
     }
 }
