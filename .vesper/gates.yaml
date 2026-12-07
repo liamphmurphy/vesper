@@ -24,18 +24,21 @@ commands:
     - name: macOS Swift build
       run: |
         if [ "${VESPER_MACOS:-}" = "1" ]; then
-          mac make -C macos build
+          scripts/mac-rust-ffi.sh && mac make -C macos build
         else
           echo "skipping macOS build (VESPER_MACOS not set)"
         fi
       when_changed:
         - "macos/**"
         - "api/openapi.yaml"
+        - "rust/vesper-client/**"
+        - "rust/Cargo.lock"
+        - "scripts/build-rust-apple.sh"
       timeout_seconds: 900
     - name: iOS Simulator build
       run: |
         if [ "${VESPER_MACOS:-}" = "1" ]; then
-          mac make build-ios
+          scripts/mac-rust-ffi.sh && mac make build-ios
         else
           echo "skipping iOS build (VESPER_MACOS not set)"
         fi
@@ -43,6 +46,9 @@ commands:
         - "ios/**"
         - "macos/Sources/VesperCore/**"
         - "api/openapi.yaml"
+        - "rust/vesper-client/**"
+        - "rust/Cargo.lock"
+        - "scripts/build-rust-apple.sh"
       timeout_seconds: 900
 
   lint:
@@ -57,6 +63,11 @@ commands:
         - "macos/**"
         - "ios/**"
       timeout_seconds: 60
+    - name: Rust fmt & clippy
+      run: make lint-rust
+      when_changed:
+        - "rust/**"
+      timeout_seconds: 600
     - name: Vendor-agnostic tooling lint
       run: make lint-vendor-agnostic
       when_changed:
@@ -73,6 +84,12 @@ commands:
         - "server/**"
         - "api/openapi.yaml"
       timeout_seconds: 1200
+    - name: Rust tests
+      run: make test-rust
+      when_changed:
+        - "rust/**"
+        - "protocol/markdown/**"
+      timeout_seconds: 900
     - name: Design worker tests
       run: make test-worker
       when_changed:
@@ -81,13 +98,16 @@ commands:
     - name: Changed macOS Swift tests
       run: |
         if [ "${VESPER_MACOS:-}" = "1" ]; then
-          mac make test-mac-changed
+          scripts/mac-rust-ffi.sh && mac make test-mac-changed
         else
           echo "skipping macOS tests (VESPER_MACOS not set)"
         fi
       when_changed:
         - "macos/**"
         - "api/openapi.yaml"
+        - "rust/vesper-client/**"
+        - "rust/Cargo.lock"
+        - "scripts/build-rust-apple.sh"
       timeout_seconds: 900
 
   codegen:
@@ -202,6 +222,7 @@ forbidden_patterns:
 
 test_globs:
   - "server/**/*_test.go"
+  - "rust/**/tests.rs"
   - "macos/Tests/**/*.swift"
   - "design-worker/lib/*.test.mjs"
 

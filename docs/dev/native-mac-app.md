@@ -535,9 +535,11 @@ native screens (ticket descriptions, chat messages, Learn, Knowledge previews); 
 `anchors` the document headings, `chat` ChatMarkdown (ticket keys and `citations` link, code blocks get
 the header, Shiki and the fold of `code-fence.tsx`).
 
-- **Parsing** (VesperCore `Markdown/`): `MarkdownSource` ports the web's rewrites (wiki links,
-  ticket keys, citations) and marks `$$` math; `MarkdownParser` parses with cmark-gfm, vendored in
-  `macos/Vendor/cmark-gfm` (no SwiftPM dependency); `MarkdownRenderer` builds the attributed text
+- **Parsing**: `MarkdownParser` (VesperCore `Markdown/`) calls the Rust client core
+  (`rust/vesper-client`, `markdown` module, linked as `VesperClientFFI.xcframework`), which ports
+  the web's rewrites (wiki links, ticket keys, citations), marks `$$` math and parses GFM with
+  comrak, then maps the records onto `MarkdownDocument`. `MarkdownSource` keeps the link and fence
+  helpers the renderer shares with the web. `MarkdownRenderer` builds the attributed text
   with the theme tokens, and `MarkdownDecoration` describes the boxes, rules and quote bars a TextKit 2
   layout fragment draws behind each paragraph.
 - **Code colours**: Shiki with the JavaScript regex engine, the web's themes and languages, in

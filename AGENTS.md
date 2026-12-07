@@ -72,6 +72,48 @@ dir from an agent run. CI and the playground run it headless instead:
 it. The dev database for `make dev` is `make dev-infra` (a local Postgres 17
 from the app's bundle).
 
+## Rust client core (`rust/vesper-client`)
+
+Portable client logic moves out of `macos/Sources/VesperCore` into the Rust
+crate `rust/vesper-client`, step by step
+(Knowledge: *Architecture/VesperCore to Rust migration plan*). The Mac app and
+the iPhone companion link it as `VesperClientFFI.xcframework` through the
+`VesperClient` Swift target. Markdown parsing lives there now.
+
+- **What goes where.** Anything whose inputs are bytes, JSON, SSE events or user
+  intents and whose outputs are typed models, ASTs or diffs goes in
+  `rust/vesper-client`, and new portable engines start there. AppKit/SwiftUI
+  views, WebKit, CoreGraphics drawing and Apple entitlements (Keychain, Touch
+  ID, notifications) stay in Swift. `server/` stays Go.
+- **Coarse FFI only.** Export deep modules behind a few calls (one parse in, one
+  tree out). Don't cross FFI per field or per keystroke.
+- **Proc macros only.** `#[uniffi::export]`, `uniffi::Record`, `uniffi::Enum`;
+  no `.udl` files and no hand-written mirror types. Generated bindings are
+  build output (git-ignored), never committed.
+- **No callbacks under a lock.** Exports are synchronous pure transforms or
+  one-way async calls Swift awaits. Never call into Swift (a callback
+  interface, a `@MainActor` closure) while holding a Rust lock.
+- **Swift adapters stay thin.** VesperCore maps the Rust records onto its Swift
+  models (`Markdown/MarkdownParser.swift`) so views don't change. Name Rust
+  types so they don't collide with VesperCore's (`MdDocument` vs
+  `MarkdownDocument`).
+- **Build.** `scripts/build-rust-apple.sh` (`make build-rust-apple`) builds the
+  three Apple static libraries (macOS, iOS, iOS Simulator; arm64) and the
+  Swift bindings into `macos/staged/rust-ffi`. Every `swift build`/`swift test`
+  entry point (`make -C macos build|test`, `make test-mac-changed`,
+  `make build-ios`, `build-app.sh`) runs it first; it skips in about a second
+  when nothing it hashes changed. A bare `swift build` in a fresh checkout fails
+  until it has run once.
+- **Agent runs.** The macOS VM has no Rust and no network. Cross-compile on
+  Linux and hand the result over before any `mac` build or test:
+  `scripts/mac-rust-ffi.sh && mac make -C macos build`. Run it again after
+  changing `rust/vesper-client`.
+- **Tests.** `make test-rust` runs `cargo test` (seconds, on Linux) and
+  `make lint-rust` runs fmt and clippy. Test parsers against the shared
+  fixtures in `protocol/` (`markdown/tests.rs` checks every
+  `protocol/markdown` fixture). The Swift suites still cover the FFI path end to
+  end.
+
 ## Export and import (adding tables and buckets)
 
 `vesper export` / `vesper import` (`server/internal/transfer`) move a whole

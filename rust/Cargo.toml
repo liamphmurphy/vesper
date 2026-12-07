@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "vesper-sandbox",
     "vesper-codegraph",
+    "vesper-client",
 ]
 
 [workspace.package]
