@@ -323,6 +323,10 @@ type prGateExecInput struct {
 	// Policy is then the reduced policy and SkippedGateIDs the gates it left out.
 	SkipReason     string
 	SkippedGateIDs []string
+
+	// WorkflowsModified is the staging push's own finding that the commits
+	// change .github/workflows/, on top of what Files shows.
+	WorkflowsModified bool
 }
 
 // startPRGatesWorker claims queued pr_gate_jobs (infer_repo_gates, run_pr_gates)
@@ -546,14 +550,17 @@ func (r *Runner) runInTurnPRGates(ctx context.Context, c runCtx, userID uuid.UUI
 
 // evaluatePushGates runs the speaker persona's configured PR quality gates
 // independently during push staging (both sandbox and host-git paths).
-// Returns nil raw JSON when no gates are enabled and neither internal storage
-// nor .vesper/gates.yaml modification was triggered.
+// Returns nil raw JSON when no gates are enabled and neither internal storage,
+// .vesper/gates.yaml modification nor a workflow change was triggered.
+// workflowsChanged is the staging push's own finding that a commit touches
+// .github/workflows/ (the diff in changes is checked too, so either suffices).
 func (r *Runner) evaluatePushGates(
 	ctx context.Context,
 	c runCtx,
 	req store.PushRequest,
 	dir, baseBranch, baseSHA, headSHA, token string,
 	changes []CodeChange,
+	workflowsChanged bool,
 	readBaseFile func(ctx context.Context, relPath string) ([]byte, bool),
 	listBasePaths func(ctx context.Context) []string,
 ) []byte {
@@ -574,8 +581,9 @@ func (r *Runner) evaluatePushGates(
 	for _, f := range diffFiles {
 		changedPaths = append(changedPaths, f.Path)
 	}
+	workflowsChanged = workflowsChanged || prgates.DiffModifiesWorkflows(changedPaths)
 	if !policy.AnyEnabled() {
-		return r.evaluateOffPresetPushGates(ctx, req, policy, personaName, diffFiles, changedPaths)
+		return r.evaluateOffPresetPushGates(ctx, req, policy, personaName, diffFiles, changedPaths, workflowsChanged)
 	}
 
 	// request_push records the person's request to skip the gates on the
@@ -613,6 +621,8 @@ func (r *Runner) evaluatePushGates(
 		},
 		SkipReason:     skipReason,
 		SkippedGateIDs: skippedIDs,
+
+		WorkflowsModified: workflowsChanged,
 	})
 	raw, err := json.Marshal(report)
 	if err != nil {
@@ -621,7 +631,7 @@ func (r *Runner) evaluatePushGates(
 	return raw
 }
 
-func (r *Runner) evaluateOffPresetPushGates(ctx context.Context, req store.PushRequest, policy prgates.Policy, personaName string, diffFiles []prgates.DiffFile, changedPaths []string) []byte {
+func (r *Runner) evaluateOffPresetPushGates(ctx context.Context, req store.PushRequest, policy prgates.Policy, personaName string, diffFiles []prgates.DiffFile, changedPaths []string, workflowsChanged bool) []byte {
 	repoStorage := prgates.StorageUnset
 	if req.UserID != uuid.Nil && req.RepoUrl != "" {
 		if pol, err := r.q().GetRepositoryPushPolicy(ctx, store.GetRepositoryPushPolicyParams{UserID: req.UserID, RepoUrl: req.RepoUrl}); err == nil {
@@ -630,11 +640,12 @@ func (r *Runner) evaluateOffPresetPushGates(ctx context.Context, req store.PushR
 	}
 	violation := prgates.CheckGateStoragePolicy(repoStorage, diffFiles)
 	modified := prgates.DiffModifiesGatesConfig(changedPaths)
-	if violation == nil && !modified {
+	if violation == nil && !modified && !workflowsChanged {
 		return nil
 	}
 	report := prgates.NewPendingReport(policy, personaName, req.RepoUrl, req.Branch)
 	report.ConfigModified = modified
+	report.WorkflowsModified = workflowsChanged
 	if violation != nil {
 		report.ConfigSource = prgates.SourceRepoSettings
 		report.SetCheck(*violation)
@@ -662,15 +673,16 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	if in.SkipReason != "" {
 		report.MarkGatesSkipped(in.SkipReason, in.SkippedGateIDs)
 	}
+	changedPaths := make([]string, 0, len(in.Files))
+	for _, f := range in.Files {
+		changedPaths = append(changedPaths, f.Path)
+	}
+	report.WorkflowsModified = in.WorkflowsModified || prgates.DiffModifiesWorkflows(changedPaths)
 	if !in.Policy.AnyEnabled() {
 		report.Recount(true)
 		return report
 	}
 
-	changedPaths := make([]string, 0, len(in.Files))
-	for _, f := range in.Files {
-		changedPaths = append(changedPaths, f.Path)
-	}
 	report.ConfigModified = prgates.DiffModifiesGatesConfig(changedPaths)
 
 	// Resolve 3-tier repo config:
@@ -913,9 +925,10 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	needTier2 := in.Policy.Build || in.Policy.Lint || in.Policy.Tests || in.Policy.CodegenSync || in.Policy.NoUnwiredExports
 
 	// Back up committed work as a draft PR BEFORE slow Tier 2 checks start on
-	// auto-push repos (never if secrets/forbidden patterns failed or gates.yaml
-	// was modified/violated) so no work is lost if gates stall, crash, or fail.
-	if needTier2 && repoAutoPush && !report.ConfigModified && storageViolation == nil && personas.ValidWorkBranch(in.Branch) && commitRe.MatchString(in.HeadSHA) {
+	// auto-push repos (never if secrets/forbidden patterns failed, gates.yaml
+	// was modified/violated, or workflows changed: a draft PR's branch would run
+	// them unreviewed) so no work is lost if gates stall, crash, or fail.
+	if needTier2 && repoAutoPush && !report.ConfigModified && !report.WorkflowsModified && storageViolation == nil && personas.ValidWorkBranch(in.Branch) && commitRe.MatchString(in.HeadSHA) {
 		if !secretsChecked {
 			secretsFailed = prgates.CheckSecretsAndPatterns(resolved.Config, in.Files).Status == prgates.StatusFailed
 			secretsChecked = true
@@ -2089,14 +2102,14 @@ func (r *Runner) backupDraftPRBeforeTier2(ctx context.Context, c runCtx, in prGa
 	if !in.Staging {
 		var err error
 		baseBranch, tempRef, err = r.pushBranchObjectsForDraftBackup(ctx, c, in.Dir, in.Branch, httpsURL, token)
-		if err != nil {
-			r.Log.Warn("draft backup bundle push failed", "branch", in.Branch, "err", err)
-			return
-		}
 		if tempRef != "" {
 			defer func() {
 				_ = gh.DeleteRef(context.WithoutCancel(ctx), owner, name, tempRef)
 			}()
+		}
+		if err != nil {
+			r.Log.Warn("draft backup bundle push failed", "branch", in.Branch, "err", err)
+			return
 		}
 		if baseBranch == "" {
 			if existing, perr := gh.OpenPullRequest(ctx, owner, name, in.Branch); perr == nil && existing != nil && existing.Base.Ref != "" {
@@ -2179,6 +2192,9 @@ func (r *Runner) pushBranchObjectsForDraftBackup(ctx context.Context, c runCtx, 
 		if err != nil {
 			return "", "", fmt.Errorf("push draft bundle: %s", PushErrorDetail(out, err))
 		}
+		if strings.Contains(out, workflowsMarker) {
+			return "", staging, errDraftWorkflows
+		}
 		return markerValue(out, stagedMarker), staging, nil
 	}
 
@@ -2187,8 +2203,15 @@ func (r *Runner) pushBranchObjectsForDraftBackup(ctx context.Context, c runCtx, 
 	if err != nil {
 		return "", "", fmt.Errorf("push draft bundle: %s", PushErrorDetail(redactedOut, err))
 	}
+	if strings.Contains(out, workflowsMarker) {
+		return "", staging, errDraftWorkflows
+	}
 	return markerValue(out, stagedMarker), staging, nil
 }
+
+// errDraftWorkflows stops a draft backup whose commits change
+// .github/workflows/: its branch would run them before the person approves.
+var errDraftWorkflows = errors.New("changes .github/workflows/, so it waits for approval instead of a draft backup")
 
 // pushRequestSkipReason returns the person's request to skip the gates
 // recorded on a push request's gate report, or "" when they weren't skipped.
@@ -2215,7 +2238,8 @@ func gateReportBlocksAutoShip(raw []byte) bool {
 		return false
 	}
 	// Skipped gates never auto-ship: the person approves the push on the card.
-	if rep.ConfigModified || rep.GatesSkipped {
+	// Neither do workflow changes, which run on GitHub once the branch exists.
+	if rep.ConfigModified || rep.GatesSkipped || rep.WorkflowsModified {
 		return true
 	}
 	return rep.Status == prgates.StatusFailed && rep.BlockAutoPush

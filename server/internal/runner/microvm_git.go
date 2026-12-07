@@ -221,7 +221,7 @@ func (r *Runner) stageOnHost(ctx context.Context, c runCtx, req store.PushReques
 		displayFiles = []CodeChange{}
 		allFiles = []CodeChange{}
 	}
-	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, allFiles, func(bctx context.Context, relPath string) ([]byte, bool) {
+	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, allFiles, strings.Contains(out, workflowsMarker), func(bctx context.Context, relPath string) ([]byte, bool) {
 		b, _, code, gerr := hostGitCmd(bctx, hostBare, prGateMaxFileBytes, "show", base+":"+relPath)
 		if gerr != nil || code != 0 {
 			return nil, false
