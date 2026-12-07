@@ -193,6 +193,7 @@ public enum ChatStreamingMarkdownLogic {
 
 /// Live streaming state for one chat's currently writing turn.
 /// Kept per-chat so token arrival in chat A only redraws chat A's live bubble.
+/// State transitions live in the Rust core (`store/chat_stream/stream_store.rs`).
 @MainActor
 @Observable
 public final class ChatStreamingTurn {
@@ -236,57 +237,33 @@ public final class ChatStreamingTurn {
         self.throttleInterval = throttleInterval
     }
 
-    func apply(_ delta: ChatDeltaPayload, now: Date) {
-        let turnChanged = !delta.turnId.isEmpty && delta.turnId != turnId
-        if !turnChanged && delta.seq > 0 && delta.seq <= lastSeq {
-            return
-        }
-        if delta.reset || turnChanged {
-            if turnChanged {
-                closedSegments = []
-                hasAnyText = false
-            } else {
-                let closing = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !closing.isEmpty {
-                    closedSegments.append(closing)
-                }
-            }
-            rawText = ""
-            isDraftingProse = false
-            isDone = false
-            runId = delta.runId
-            turnId = delta.turnId
-            segmentStartedAt = nil
-            segmentGeneration &+= 1
-            if turnChanged {
-                lastSeq = 0
-            }
-        }
-        if delta.seq > 0 {
-            lastSeq = delta.seq
-        }
-        let wasEmpty = rawText.isEmpty
-        if !delta.delta.isEmpty {
-            if segmentStartedAt == nil {
-                segmentStartedAt = now
-            }
-            rawText.append(delta.delta)
-            if !hasAnyText && !delta.delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                hasAnyText = true
-            }
-            if !isDraftingProse && (rawText.count >= ChatLiveCaptionLogic.draftingRibbonThreshold || rawText.contains("\n\n")) {
-                isDraftingProse = true
-            }
-        }
-        if delta.done {
-            isDone = true
-        }
-        rawTextRevision &+= 1
-        updatedAt = now
+    func apply(snapshot: CsTurnSnapshot, shouldFlushNow: Bool) {
+        if runId != snapshot.runId { runId = snapshot.runId }
+        if turnId != snapshot.turnId { turnId = snapshot.turnId }
+        if isDone != snapshot.isDone { isDone = snapshot.isDone }
+        updatedAt = Date(timeIntervalSince1970: snapshot.updatedAtEpoch)
+        let nextStarted = snapshot.segmentStartedAtEpoch.map { Date(timeIntervalSince1970: $0) }
+        if segmentStartedAt != nextStarted { segmentStartedAt = nextStarted }
+        let nextGen = Int(snapshot.segmentGeneration)
+        if segmentGeneration != nextGen { segmentGeneration = nextGen }
+        rawTextRevision = snapshot.rawTextRevision
+        if closedSegments != snapshot.closedSegments { closedSegments = snapshot.closedSegments }
+        if hasAnyText != snapshot.hasAnyText { hasAnyText = snapshot.hasAnyText }
+        if isDraftingProse != snapshot.isDraftingProse { isDraftingProse = snapshot.isDraftingProse }
+        rawText = snapshot.rawText
+        lastSeq = Int(snapshot.lastSeq)
 
-        // Flush immediately on resets/clears, first chunk, completion, or when throttling is disabled (tests).
-        if delta.reset || wasEmpty || delta.done || throttleInterval == .zero {
-            flushNow()
+        if shouldFlushNow {
+            pendingFlush?.cancel()
+            pendingFlush = nil
+            if let prepared = snapshot.display {
+                let next = Self.mapDisplay(prepared)
+                if display != next {
+                    display = next
+                }
+            } else {
+                flushNow()
+            }
         } else if pendingFlush == nil {
             let interval = throttleInterval
             pendingFlush = Task { [weak self] in
@@ -310,37 +287,43 @@ public final class ChatStreamingTurn {
         pendingFlush?.cancel()
         pendingFlush = nil
     }
+
+    private static func mapDisplay(_ raw: RbStreamingMarkdownDisplay) -> StreamingMarkdownDisplay {
+        StreamingMarkdownDisplay(
+            markdown: raw.markdown,
+            pendingRichBlock: raw.pendingRichBlock.map { pending in
+                StreamingPendingRichBlock(
+                    kind: pending.kind,
+                    title: pending.title,
+                    subtype: pending.subtype,
+                    byteCount: Int(pending.byteCount),
+                    lineCount: Int(pending.lineCount),
+                    chips: pending.chips.map {
+                        StreamingRichBlockChip(id: $0.id, label: $0.label, isParsed: $0.isParsed)
+                    },
+                    rawBody: pending.rawBody
+                )
+            }
+        )
+    }
 }
 
 /// App-wide ephemeral store for live `chat.delta` token streams and pushed `run.event` frames.
+/// Thin `@MainActor @Observable` shell backed by `CsStreamStore` (`store/chat_stream/stream_store.rs`).
 @MainActor
 @Observable
 public final class ChatStreamStore {
-    private struct StreamedReplyRecord {
-        let runId: String
-        let turnId: String
-        let trimmedText: String
-    }
-
     public private(set) var streams: [String: ChatStreamingTurn] = [:]
     public private(set) var ephemeralRunEvents: [String: [ChatRunEvent]] = [:]
 
+    @ObservationIgnored private let core = CsStreamStore()
     @ObservationIgnored private let throttleInterval: Duration
     @ObservationIgnored private let now: () -> Date
-    @ObservationIgnored private var nextSyntheticSeq = 1_000_000
-    @ObservationIgnored private var completedTurnIds: Set<String> = []
-    @ObservationIgnored private var completedTurnOrder: [String] = []
-    @ObservationIgnored private var lastStreamedReplies: [String: StreamedReplyRecord] = [:]
-    @ObservationIgnored private var streamOrder: [String] = []
-    @ObservationIgnored private var ephemeralRunOrder: [String] = []
-    @ObservationIgnored private var lastStreamedReplyOrder: [String] = []
-    private static let maxEphemeralEventsPerRun = 500
-    private static let maxCompletedTurnIds = 128
     static let maxTrackedStreams = 64
     static let maxTrackedEphemeralRuns = 32
     static let maxTrackedStreamedReplies = 64
 
-    var lastStreamedReplyCount: Int { lastStreamedReplies.count }
+    var lastStreamedReplyCount: Int { Int(core.lastStreamedReplyCount()) }
 
     public init(
         throttleInterval: Duration = .milliseconds(33),
@@ -369,116 +352,25 @@ public final class ChatStreamStore {
         if persisted.isEmpty {
             return pushed
         }
-        var persistedCounts: [String: Int] = [:]
-        persistedCounts.reserveCapacity(persisted.count)
-        var lastPersistedEpoch: TimeInterval = 0
-        var lastPersistedPRGateEpoch: TimeInterval = 0
-        for ev in persisted {
-            persistedCounts[Self.eventDedupKey(ev), default: 0] += 1
-            let ep = APIDate.epoch(ev.at)
-            if ep > lastPersistedEpoch {
-                lastPersistedEpoch = ep
-            }
-            if Self.isPRGateLifecycle(ev), ep > lastPersistedPRGateEpoch {
-                lastPersistedPRGateEpoch = ep
+        let persistedInputs = persisted.map { ev in
+            CsRunEventInput(
+                seq: Int64(ev.seq),
+                eventType: ev.type,
+                at: ev.at,
+                payloadJson: Self.encodePayload(ev.payload)
+            )
+        }
+        let indices = core.mergedEventIndices(persisted: persistedInputs, runId: runId)
+        if indices.isEmpty { return persisted }
+        var merged = persisted
+        merged.reserveCapacity(persisted.count + indices.count)
+        for idx in indices {
+            let i = Int(idx)
+            if i < pushed.count {
+                merged.append(pushed[i])
             }
         }
-        var newer: [ChatRunEvent] = []
-        for ev in pushed {
-            let key = Self.eventDedupKey(ev)
-            if let remaining = persistedCounts[key], remaining > 0 {
-                persistedCounts[key] = remaining - 1
-                continue
-            }
-            let ep = APIDate.epoch(ev.at)
-            if Self.isEphemeralPRGateProgress(ev) {
-                // Only apply an ephemeral progress frame if no persisted pr_gates
-                // transition (check_done / finished) landed at or after it.
-                if lastPersistedPRGateEpoch > 0 && ep > 0 && ep <= lastPersistedPRGateEpoch {
-                    continue
-                }
-                newer.append(ev)
-                continue
-            }
-            if lastPersistedEpoch > 0 && ep > 0 && ep < lastPersistedEpoch - 0.25 {
-                continue
-            }
-            newer.append(ev)
-        }
-        if newer.isEmpty { return persisted }
-        return persisted + newer
-    }
-
-    private static func isPRGateLifecycle(_ ev: ChatRunEvent) -> Bool {
-        ev.type == "lifecycle" && ev.payload["state"]?.stringValue == "pr_gates"
-    }
-
-    private static func isEphemeralPRGateProgress(_ ev: ChatRunEvent) -> Bool {
-        isPRGateLifecycle(ev) && ev.payload["phase"]?.stringValue == "progress"
-    }
-
-    private static func eventDedupKey(_ ev: ChatRunEvent) -> String {
-        let p = ev.payload
-        let subId = p["subagent_id"]?.stringValue ?? ""
-        switch ev.type {
-        case "tool_call", "tool_result":
-            let id = p["id"]?.stringValue ?? ""
-            let tool = p["tool"]?.stringValue ?? ""
-            return "\(ev.type)|\(subId)|\(id)|\(tool)"
-        case "message":
-            let role = p["role"]?.stringValue ?? ""
-            let kind = p["kind"]?.stringValue ?? ""
-            let text = (p["text"]?.stringValue ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .prefix(200)
-            return "message|\(subId)|\(role)|\(kind)|\(text)"
-        case "lifecycle":
-            let state = p["state"]?.stringValue ?? ""
-            let phase = p["phase"]?.stringValue ?? ""
-            let status = p["status"]?.stringValue ?? ""
-            let detail = (p["detail"]?.stringValue ?? "").prefix(120)
-            return "lifecycle|\(subId)|\(state)|\(phase)|\(status)|\(detail)"
-        default:
-            return "\(ev.type)|\(subId)|\(canonicalPayloadKey(p))"
-        }
-    }
-
-    private static func canonicalPayloadKey(_ payload: [String: JSONValue]) -> String {
-        guard !payload.isEmpty else { return "" }
-        var out = ""
-        for k in payload.keys.sorted() {
-            if !out.isEmpty { out.append(";") }
-            out.append(k)
-            out.append("=")
-            if let v = payload[k] {
-                out.append(canonicalJSONValue(v, depth: 0))
-            }
-            if out.count >= 256 {
-                return String(out.prefix(256))
-            }
-        }
-        return out
-    }
-
-    private static func canonicalJSONValue(_ value: JSONValue, depth: Int) -> String {
-        switch value {
-        case .null: return "null"
-        case .bool(let b): return b ? "true" : "false"
-        case .int(let n): return "\(n)"
-        case .double(let d): return "\(d)"
-        case .string(let s):
-            return String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
-        case .array(let arr):
-            guard depth < 2 else { return "[\(arr.count)]" }
-            let inner = arr.prefix(6).map { canonicalJSONValue($0, depth: depth + 1) }.joined(separator: ",")
-            return "[\(arr.count):\(inner)]"
-        case .object(let obj):
-            guard depth < 2 else { return "{\(obj.count)}" }
-            let inner = obj.keys.sorted().prefix(6).map { k in
-                "\(k):\(obj[k].map { canonicalJSONValue($0, depth: depth + 1) } ?? "null")"
-            }.joined(separator: ",")
-            return "{\(inner)}"
-        }
+        return merged
     }
 
     public func handle(_ event: ServerEvent) {
@@ -487,80 +379,74 @@ public final class ChatStreamStore {
             return
         }
         if let delta = event.chatDelta {
-            if !delta.turnId.isEmpty && completedTurnIds.contains(delta.turnId) {
-                return
+            let result = core.applyDelta(
+                delta: CsDeltaInput(
+                    chatId: delta.chatId,
+                    runId: delta.runId,
+                    turnId: delta.turnId,
+                    seq: Int64(delta.seq),
+                    delta: delta.delta,
+                    reset: delta.reset,
+                    done: delta.done
+                ),
+                nowEpoch: now().timeIntervalSince1970,
+                forceFlush: throttleInterval == .zero
+            )
+            for evictedChatId in result.evictedChatIds {
+                if let evictedTurn = streams.removeValue(forKey: evictedChatId) {
+                    evictedTurn.cancel()
+                }
             }
+            guard result.applied, let snapshot = result.turn else { return }
             let turn: ChatStreamingTurn
             if let existing = streams[delta.chatId] {
                 turn = existing
             } else {
                 turn = ChatStreamingTurn(
                     chatId: delta.chatId,
-                    runId: delta.runId,
-                    turnId: delta.turnId,
+                    runId: snapshot.runId,
+                    turnId: snapshot.turnId,
                     throttleInterval: throttleInterval
                 )
                 streams[delta.chatId] = turn
             }
-            Self.touchLRU(delta.chatId, in: &streamOrder)
-            while streamOrder.count > Self.maxTrackedStreams {
-                let evictedChatId = streamOrder.removeFirst()
-                if let evictedTurn = streams.removeValue(forKey: evictedChatId) {
-                    evictedTurn.cancel()
-                }
-            }
-            turn.apply(delta, now: now())
-            let trimmed = turn.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                lastStreamedReplies[delta.chatId] = StreamedReplyRecord(
-                    runId: turn.runId,
-                    turnId: turn.turnId,
-                    trimmedText: trimmed
-                )
-                Self.touchLRU(delta.chatId, in: &lastStreamedReplyOrder)
-                while lastStreamedReplyOrder.count > Self.maxTrackedStreamedReplies {
-                    let evictedChatId = lastStreamedReplyOrder.removeFirst()
-                    lastStreamedReplies.removeValue(forKey: evictedChatId)
-                }
-            } else if delta.reset && delta.delta.isEmpty {
-                // Tool-start reset cleared an opening line before the final reply; drop any
-                // saved fingerprint for this turn so an unstreamed final reply isn't misclassified.
-                if let prev = lastStreamedReplies[delta.chatId],
-                   prev.turnId == delta.turnId || delta.turnId.isEmpty {
-                    lastStreamedReplies.removeValue(forKey: delta.chatId)
-                    Self.removeLRU(delta.chatId, from: &lastStreamedReplyOrder)
-                }
-            }
+            turn.apply(snapshot: snapshot, shouldFlushNow: result.shouldFlushNow)
             return
         }
         if let push = event.runEvent {
-            if Self.isTerminalRunLifecycle(push),
-               !streams.values.contains(where: { $0.runId == push.runId }) {
-                ephemeralRunEvents.removeValue(forKey: push.runId)
-                Self.removeLRU(push.runId, from: &ephemeralRunOrder)
-                return
-            }
-            nextSyntheticSeq += 1
-            let ev = ChatRunEvent(
-                seq: nextSyntheticSeq,
-                type: push.eventType,
-                at: push.at,
-                payload: push.payload
+            let result = core.applyRunEvent(
+                push: CsRunEventPushInput(
+                    runId: push.runId,
+                    chatId: push.chatId,
+                    eventType: push.eventType,
+                    at: push.at,
+                    payloadJson: Self.encodePayload(push.payload)
+                )
             )
-            var list = ephemeralRunEvents[push.runId] ?? []
-            if Self.isEphemeralPRGateProgress(ev) {
-                // Coalesce consecutive ephemeral PR gate progress ticks so a long build
-                // never blows through maxEphemeralEventsPerRun and evicts earlier events.
-                list.removeAll(where: Self.isEphemeralPRGateProgress)
+            switch result.action {
+            case .pruned:
+                ephemeralRunEvents.removeValue(forKey: push.runId)
+            case .appended(let syntheticSeq, let coalescedPrGateProgress, let trimmedPrefixCount):
+                var list = ephemeralRunEvents[push.runId] ?? []
+                if coalescedPrGateProgress {
+                    list.removeAll { ev in
+                        ev.type == "lifecycle"
+                            && ev.payload["state"]?.stringValue == "pr_gates"
+                            && ev.payload["phase"]?.stringValue == "progress"
+                    }
+                }
+                list.append(ChatRunEvent(
+                    seq: Int(syntheticSeq),
+                    type: push.eventType,
+                    at: push.at,
+                    payload: push.payload
+                ))
+                if trimmedPrefixCount > 0 {
+                    list.removeFirst(min(Int(trimmedPrefixCount), list.count))
+                }
+                ephemeralRunEvents[push.runId] = list
             }
-            list.append(ev)
-            if list.count > Self.maxEphemeralEventsPerRun {
-                list.removeFirst(list.count - Self.maxEphemeralEventsPerRun)
-            }
-            ephemeralRunEvents[push.runId] = list
-            Self.touchLRU(push.runId, in: &ephemeralRunOrder)
-            while ephemeralRunOrder.count > Self.maxTrackedEphemeralRuns {
-                let evictedRunId = ephemeralRunOrder.removeFirst()
+            for evictedRunId in result.evictedRunIds {
                 ephemeralRunEvents.removeValue(forKey: evictedRunId)
             }
         }
@@ -569,38 +455,32 @@ public final class ChatStreamStore {
     /// Clears any lingering previous-turn buffer and streamed-reply record when the person
     /// starts a fresh turn (send/edit/regenerate) on `chatId`.
     public func beginNewTurn(chatId: String) {
-        clear(chatId: chatId, markCompleted: true)
-        lastStreamedReplies.removeValue(forKey: chatId)
-        Self.removeLRU(chatId, from: &lastStreamedReplyOrder)
+        _ = core.beginNewTurn(chatId: chatId)
+        if let existing = streams.removeValue(forKey: chatId) {
+            existing.cancel()
+        }
     }
 
     /// True when `message` was already streamed live via `chat.delta` for `chatId`, so callers
     /// (such as `ChatCompanion`) don't replay the finished reply word-by-word a second time.
     public func wasStreamed(chatId: String, message: API.ChatMessage) -> Bool {
-        guard message.role == .assistant else { return false }
-        let persisted = message.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !persisted.isEmpty else { return false }
-        if let active = streams[chatId] {
-            let runMatches = active.runId.isEmpty || (message.runId ?? "").isEmpty || active.runId == message.runId
-            if runMatches && Self.matchesStreamedText(active.rawText, persisted: persisted) {
-                return true
-            }
-        }
-        if let record = lastStreamedReplies[chatId] {
-            let runMatches = record.runId.isEmpty || (message.runId ?? "").isEmpty || record.runId == message.runId
-            if runMatches && Self.matchesStreamedText(record.trimmedText, persisted: persisted) {
-                return true
-            }
-        }
-        return false
+        core.wasStreamed(
+            chatId: chatId,
+            role: message.role.rawValue,
+            runId: message.runId,
+            bodyMd: message.bodyMd
+        )
     }
 
     /// True when the active stream for `chatId` is already represented in `messages` (or belongs
     /// to a different run), allowing the transcript to swap from live to persisted on the exact
     /// same frame with zero blank gap and zero duplicate rendering.
     public func isSuperseded(chatId: String, runId: String?, messages: [API.ChatMessage]) -> Bool {
-        guard let turn = streams[chatId] else { return true }
-        return isSupersededByMessages(turn: turn, runId: runId, messages: messages)
+        core.isSuperseded(
+            chatId: chatId,
+            runId: runId,
+            messages: Self.mapMessages(messages)
+        )
     }
 
     /// Whether the transcript should keep rendering the live turn row across an idle transition
@@ -617,11 +497,13 @@ public final class ChatStreamStore {
         streamSuperseded: Bool,
         messagesAuthoritative: Bool
     ) -> Bool {
-        if isRunning { return true }
-        if hasActiveStream {
-            return !streamSuperseded && !messagesAuthoritative
-        }
-        return wasShowingLiveTurn && !messagesAuthoritative
+        csShouldKeepLiveTurnMounted(
+            isRunning: isRunning,
+            wasShowingLiveTurn: wasShowingLiveTurn,
+            hasActiveStream: hasActiveStream,
+            streamSuperseded: streamSuperseded,
+            messagesAuthoritative: messagesAuthoritative
+        )
     }
 
     /// Drops a chat's streaming buffer once the turn stops running and its persisted message list
@@ -637,146 +519,48 @@ public final class ChatStreamStore {
         isAuthoritative: Bool = true,
         messagesAuthoritative: Bool = true
     ) {
-        if !isRunning {
-            if let existing = streams[chatId] {
-                if isSupersededByMessages(turn: existing, runId: runId, messages: messages) {
-                    clear(chatId: chatId, markCompleted: true)
-                } else if messagesAuthoritative && (isAuthoritative || existing.isDone) {
-                    clear(chatId: chatId, markCompleted: true)
-                }
-            }
-            if isAuthoritative && messagesAuthoritative, let runId {
-                ephemeralRunEvents.removeValue(forKey: runId)
-                Self.removeLRU(runId, from: &ephemeralRunOrder)
-            }
-            return
+        let result = core.reconcile(
+            chatId: chatId,
+            runId: runId,
+            isRunning: isRunning,
+            messages: Self.mapMessages(messages),
+            isAuthoritative: isAuthoritative,
+            messagesAuthoritative: messagesAuthoritative
+        )
+        if result.clearedStream, let existing = streams.removeValue(forKey: chatId) {
+            existing.cancel()
         }
-        guard let turn = streams[chatId] else { return }
-        if isSupersededByMessages(turn: turn, runId: runId, messages: messages) {
-            clear(chatId: chatId, markCompleted: true)
-        }
-    }
-
-    private func isSupersededByMessages(turn: ChatStreamingTurn, runId: String?, messages: [API.ChatMessage]) -> Bool {
-        if let runId, !runId.isEmpty, !turn.runId.isEmpty, turn.runId != runId {
-            return true
-        }
-        guard let last = messages.last else { return false }
-        let trimmedStream = turn.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if last.role == .user {
-            // Only treat a trailing user message as superseding a completed stream when that
-            // stream's reply is already persisted before the newer user message (e.g. a new turn
-            // started after a previous one finished in the background). Never wipe a turn that
-            // just received `chat.delta(done: true)` while waiting for its own persisted reply
-            // row to arrive after the triggering user message.
-            guard turn.isDone else { return false }
-            if let prevAssistant = messages.last(where: { $0.role == .assistant }) {
-                let matchesRun = turn.runId.isEmpty || (prevAssistant.runId ?? "").isEmpty || prevAssistant.runId == turn.runId
-                if matchesRun && Self.matchesStreamedText(turn.rawText, persisted: prevAssistant.bodyMd) {
-                    return true
-                }
-            }
-            return false
-        }
-        if last.role == .assistant {
-            let matchesRun = turn.runId.isEmpty || (last.runId ?? "").isEmpty || last.runId == turn.runId
-            if matchesRun {
-                if turn.isDone && trimmedStream.isEmpty {
-                    return true
-                }
-                if Self.matchesStreamedText(turn.rawText, persisted: last.bodyMd) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    private static func matchesStreamedText(_ rawText: String, persisted: String) -> Bool {
-        let persistedTrimmed = persisted.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawTrimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if matchesPersistedReply(streamed: rawTrimmed, persisted: persistedTrimmed) {
-            return true
-        }
-        // Server strips trailing silent fences (such as ```followups) before persisting. Compare
-        // against the prepared display markdown so short replies with followups still match.
-        let visible = ChatStreamingMarkdownLogic.prepareForDisplay(rawText)
-            .markdown
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return visible != rawTrimmed && matchesPersistedReply(streamed: visible, persisted: persistedTrimmed)
-    }
-
-    private static func matchesPersistedReply(streamed: String, persisted: String) -> Bool {
-        guard !streamed.isEmpty, !persisted.isEmpty else { return false }
-        if streamed == persisted { return true }
-        let minLen = min(streamed.count, persisted.count)
-        if persisted.hasPrefix(streamed) && (streamed.count >= 32 || streamed.count * 2 >= persisted.count) {
-            return true
-        }
-        if streamed.hasPrefix(persisted) && (persisted.count >= 32 || persisted.count * 2 >= streamed.count) {
-            return true
-        }
-        if minLen >= 64 && streamed.prefix(64) == persisted.prefix(64) {
-            return true
-        }
-        return false
-    }
-
-    private func markTurnCompleted(_ turnId: String) {
-        guard !turnId.isEmpty, completedTurnIds.insert(turnId).inserted else { return }
-        completedTurnOrder.append(turnId)
-        if completedTurnOrder.count > Self.maxCompletedTurnIds {
-            let evicted = completedTurnOrder.removeFirst()
-            completedTurnIds.remove(evicted)
+        if let clearedRunId = result.clearedEphemeralRunId {
+            ephemeralRunEvents.removeValue(forKey: clearedRunId)
         }
     }
 
     public func clear(chatId: String) {
-        clear(chatId: chatId, markCompleted: false)
-    }
-
-    private static func isTerminalRunLifecycle(_ push: RunEventPushPayload) -> Bool {
-        guard push.eventType == "lifecycle" else { return false }
-        if let subId = push.payload["subagent_id"]?.stringValue, !subId.isEmpty {
-            return false
-        }
-        guard let state = push.payload["state"]?.stringValue else { return false }
-        return state == "completed" || state == "failed" || state == "cancelled"
-    }
-
-    private static func touchLRU(_ key: String, in order: inout [String]) {
-        if let idx = order.firstIndex(of: key) {
-            if idx == order.count - 1 { return }
-            order.remove(at: idx)
-        }
-        order.append(key)
-    }
-
-    private static func removeLRU(_ key: String, from order: inout [String]) {
-        if let idx = order.firstIndex(of: key) {
-            order.remove(at: idx)
-        }
-    }
-
-    private func clear(chatId: String, markCompleted: Bool) {
-        Self.removeLRU(chatId, from: &streamOrder)
+        _ = core.clear(chatId: chatId)
         if let existing = streams.removeValue(forKey: chatId) {
             existing.cancel()
-            if markCompleted {
-                markTurnCompleted(existing.turnId)
-            }
         }
     }
 
     public func clearAll() {
+        core.clearAll()
         for turn in streams.values { turn.cancel() }
         streams.removeAll()
         ephemeralRunEvents.removeAll()
-        completedTurnIds.removeAll()
-        completedTurnOrder.removeAll()
-        lastStreamedReplies.removeAll()
-        streamOrder.removeAll()
-        ephemeralRunOrder.removeAll()
-        lastStreamedReplyOrder.removeAll()
+    }
+
+    private static func mapMessages(_ messages: [API.ChatMessage]) -> [CsMessageRef] {
+        messages.map {
+            CsMessageRef(role: $0.role.rawValue, runId: $0.runId, bodyMd: $0.bodyMd)
+        }
+    }
+
+    private static func encodePayload(_ payload: [String: JSONValue]) -> String {
+        guard !payload.isEmpty else { return "{}" }
+        guard let data = try? JSONEncoder().encode(payload),
+              let str = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return str
     }
 }
