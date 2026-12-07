@@ -12,6 +12,45 @@ import (
 	"github.com/google/uuid"
 )
 
+const changeOwnerPassword = `-- name: ChangeOwnerPassword :one
+UPDATE users
+SET login = $1, password_hash = $2, password_set_at = now()
+WHERE id = $3 AND password_set_at IS NOT NULL
+RETURNING id, workspace_id, name, email, initials, role_title, avatar_color, password_hash, created_at, updated_at, avatar_key, avatar_content_type, extra_emails, login, password_set_at, claimed_at, onboarded_at
+`
+
+type ChangeOwnerPasswordParams struct {
+	Login        *string
+	PasswordHash string
+	ID           uuid.UUID
+}
+
+// Replaces the login and password of an owner who already has one.
+func (q *Queries) ChangeOwnerPassword(ctx context.Context, arg ChangeOwnerPasswordParams) (User, error) {
+	row := q.db.QueryRow(ctx, changeOwnerPassword, arg.Login, arg.PasswordHash, arg.ID)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Email,
+		&i.Initials,
+		&i.RoleTitle,
+		&i.AvatarColor,
+		&i.PasswordHash,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.AvatarKey,
+		&i.AvatarContentType,
+		&i.ExtraEmails,
+		&i.Login,
+		&i.PasswordSetAt,
+		&i.ClaimedAt,
+		&i.OnboardedAt,
+	)
+	return i, err
+}
+
 const countBrowserSessions = `-- name: CountBrowserSessions :one
 SELECT count(*) FROM browser_sessions WHERE expires_at > now()
 `
@@ -48,6 +87,15 @@ type CreateBrowserSignInCodeParams struct {
 
 func (q *Queries) CreateBrowserSignInCode(ctx context.Context, arg CreateBrowserSignInCodeParams) error {
 	_, err := q.db.Exec(ctx, createBrowserSignInCode, arg.CodeHash, arg.ExpiresAt)
+	return err
+}
+
+const deleteBrowserSessionsExcept = `-- name: DeleteBrowserSessionsExcept :exec
+DELETE FROM browser_sessions WHERE token_hash <> $1
+`
+
+func (q *Queries) DeleteBrowserSessionsExcept(ctx context.Context, tokenHash []byte) error {
+	_, err := q.db.Exec(ctx, deleteBrowserSessionsExcept, tokenHash)
 	return err
 }
 
@@ -105,7 +153,7 @@ type SetOwnerPasswordParams struct {
 
 // Sets the owner's login and password. Unclaimed, anyone may (first-run
 // setup); claimed but passwordless, only a signed-in browser may. Once a
-// password is set this matches nothing: changing it is a separate path.
+// password is set this matches nothing: ChangeOwnerPassword changes it.
 func (q *Queries) SetOwnerPassword(ctx context.Context, arg SetOwnerPasswordParams) (User, error) {
 	row := q.db.QueryRow(ctx, setOwnerPassword,
 		arg.Login,

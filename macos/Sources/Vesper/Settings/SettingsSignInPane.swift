@@ -9,6 +9,7 @@ struct SettingsSignInPane: View {
     @State private var loadError: String?
     @State private var loginText = ""
     @State private var passwordText = ""
+    @State private var confirmText = ""
     @State private var fieldError: (field: OwnerAuthField?, message: String)?
     @State private var submitting = false
     @State private var savedNotice: String?
@@ -45,52 +46,60 @@ struct SettingsSignInPane: View {
                         Spacer()
                         Button("Refresh") { Task { await refresh() } }
                     }
+                    if let login = status.login {
+                        LabeledContent("Username") {
+                            Text(login).font(.callout.monospaced()).textSelection(.enabled)
+                        }
+                    }
                     Text(status.passwordSet
-                         ? "Other browsers sign in at /signin with your owner username and password, or with a temporary sign-in link from `make signin`."
+                         ? "Other browsers sign in at /sign-in with your owner username and password."
                          : "Set an owner username and password below so another browser can sign in.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
 
-                SettingsCard(status.passwordSet ? "Password recovery" : "Set owner password") {
+                SettingsCard(status.passwordSet ? "Change username & password" : "Set owner password") {
                     if let savedNotice {
                         SettingsBanner(tone: .done, title: savedNotice)
                     }
-                    if status.passwordSet {
-                        Text("Your owner password is already configured on this instance. To replace a forgotten password or recover access from a terminal, run:")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        HStack {
-                            Text("make signin")
-                                .font(.callout.monospaced())
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
-                            Button("Copy") { SettingsFilePanels.copyToPasteboard("make signin") }
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField("Username (letters, digits, . _ @ -)", text: $loginText)
+                            .textFieldStyle(.roundedBorder)
+                        if let err = fieldError, err.field == .login {
+                            Text(err.message).font(.caption).foregroundStyle(.red)
                         }
-                    } else {
-                        VStack(alignment: .leading, spacing: 10) {
-                            TextField("Username (letters, digits, . _ @ -)", text: $loginText)
+                        SecureField(status.passwordSet ? "New password (8 to 256 characters)" : "Password (8 to 256 characters)", text: $passwordText)
+                            .textFieldStyle(.roundedBorder)
+                        if let err = fieldError, err.field == .password {
+                            Text(err.message).font(.caption).foregroundStyle(.red)
+                        }
+                        if status.passwordSet {
+                            SecureField("Confirm new password", text: $confirmText)
                                 .textFieldStyle(.roundedBorder)
-                            if let err = fieldError, err.field == .login {
-                                Text(err.message).font(.caption).foregroundStyle(.red)
+                            if !confirmText.isEmpty, confirmText != passwordText, fieldError?.message == nil {
+                                Text("Passwords don't match.").font(.caption).foregroundStyle(.red)
                             }
-                            SecureField("Password (8 to 256 characters)", text: $passwordText)
-                                .textFieldStyle(.roundedBorder)
-                            if let err = fieldError, err.field == .password {
-                                Text(err.message).font(.caption).foregroundStyle(.red)
+                        }
+                        if let err = fieldError, err.field == nil {
+                            Text(err.message).font(.caption).foregroundStyle(.red)
+                        }
+                        if status.passwordSet {
+                            Text("Other signed-in browsers will be signed out.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Spacer()
+                            Button(submitting ? "Saving…" : (status.passwordSet ? "Change Password" : "Set Username & Password")) {
+                                submit(change: status.passwordSet)
                             }
-                            if let err = fieldError, err.field == nil {
-                                Text(err.message).font(.caption).foregroundStyle(.red)
-                            }
-                            HStack {
-                                Spacer()
-                                Button(submitting ? "Saving…" : "Set Username & Password") {
-                                    submitSetup()
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(submitting || loginText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passwordText.isEmpty)
-                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(
+                                submitting
+                                    || loginText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    || passwordText.isEmpty
+                                    || (status.passwordSet && confirmText.isEmpty)
+                            )
                         }
                     }
                 }
@@ -110,27 +119,39 @@ struct SettingsSignInPane: View {
         loadError = nil
         defer { loading = false }
         do {
-            status = try await OwnerAuthAPI.status(using: client)
+            let fetched = try await OwnerAuthAPI.status(using: client)
+            status = fetched
+            if loginText.isEmpty, let login = fetched.login { loginText = login }
         } catch {
             loadError = settingsErrorText(error)
         }
     }
 
-    private func submitSetup() {
+    private func submit(change: Bool) {
         guard let client = aux.client() else { return }
         fieldError = nil
         savedNotice = nil
+        if change, confirmText != passwordText {
+            fieldError = (nil, "Passwords don't match.")
+            return
+        }
         submitting = true
         let login = loginText
         let pw = passwordText
         Task {
             defer { submitting = false }
-            let result = await OwnerAuthAPI.setup(login: login, password: pw, using: client)
+            let result = change
+                ? await OwnerAuthAPI.changePassword(login: login, password: pw, using: client)
+                : await OwnerAuthAPI.setup(login: login, password: pw, using: client)
             switch result {
             case .success(let updated):
                 status = updated
                 passwordText = ""
-                savedNotice = "Owner password saved."
+                confirmText = ""
+                if let login = updated.login { loginText = login }
+                savedNotice = change
+                    ? "Username and password updated. Other browsers were signed out."
+                    : "Owner password saved."
             case .failure(let message, let field):
                 fieldError = (field, message)
             }

@@ -75,7 +75,7 @@ func TestFirstRunSetupClaimsTheInstanceOnce(t *testing.T) {
 	if rec := getWithCookie(h, "/api/v1/bootstrap", cookie); rec.Code != http.StatusOK {
 		t.Fatalf("after setup: GET /bootstrap = %d", rec.Code)
 	}
-	if got := readStatus(t, h, cookie); got != (authStatus{Claimed: true, PasswordSet: true, SignedIn: true}) {
+	if got := readStatus(t, h, cookie); got != (authStatus{Claimed: true, PasswordSet: true, SignedIn: true, Login: "liam"}) {
 		t.Errorf("after setup status = %+v", got)
 	}
 
@@ -204,5 +204,77 @@ func TestLoginThrottlesGuesses(t *testing.T) {
 	rec := postJSON(h, AuthLoginPath, ownerCreds, nil)
 	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" || sessionCookie(rec) != nil {
 		t.Errorf("after %d failures, the right password = %d (Retry-After %q), want 429 and no session", maxLoginFailures, rec.Code, rec.Header().Get("Retry-After"))
+	}
+}
+
+// The status route serves signed-out callers, so it names the owner only to a
+// signed-in one.
+func TestStatusShowsLoginOnlyWhenSignedIn(t *testing.T) {
+	t.Parallel()
+	_, h := newSignedInServer(t)
+	rec := postJSON(h, AuthSetupPath, ownerCreds, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("setup = %d %s", rec.Code, rec.Body)
+	}
+	if got := readStatus(t, h, nil); got.Login != "" || strings.Contains(getWithCookie(h, AuthStatusPath, nil).Body.String(), "login") {
+		t.Errorf("signed-out status = %+v, want no login", got)
+	}
+	if got := readStatus(t, h, sessionCookie(rec)); got.Login != "liam" {
+		t.Errorf("signed-in status login = %q, want liam", got.Login)
+	}
+}
+
+func TestChangePassword(t *testing.T) {
+	t.Parallel()
+	q, h := newSignedInServer(t)
+	const next = `{"login":"Ada","password":"new battery staple"}`
+
+	if rec := postJSON(h, AuthPasswordPath, next, nil); !wantsBrowserSession(rec) {
+		t.Errorf("change signed out = %d %s, want 401", rec.Code, rec.Body)
+	}
+	// Signed in, but no password has been set yet.
+	cookie := signIn(t, q, h)
+	if rec := postJSON(h, AuthPasswordPath, next, cookie); rec.Code != http.StatusConflict {
+		t.Errorf("change before setup = %d %s, want 409", rec.Code, rec.Body)
+	}
+
+	if rec := postJSON(h, AuthSetupPath, ownerCreds, cookie); rec.Code != http.StatusOK {
+		t.Fatalf("setup = %d %s", rec.Code, rec.Body)
+	}
+	other := signIn(t, q, h)
+
+	rec := postJSON(h, AuthPasswordPath, `{"login":"ada","password":"short"}`, cookie)
+	var e struct{ Field string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &e)
+	if rec.Code != http.StatusBadRequest || e.Field != "password" {
+		t.Errorf("short password = %d field %q, want 400 on password", rec.Code, e.Field)
+	}
+
+	rec = postJSON(h, AuthPasswordPath, next, cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("change = %d %s", rec.Code, rec.Body)
+	}
+	var got authStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got != (authStatus{Claimed: true, PasswordSet: true, SignedIn: true, Login: "ada"}) {
+		t.Errorf("change response = %+v (%v)", got, err)
+	}
+	if rec := postJSON(h, AuthLoginPath, ownerCreds, nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("old credentials after change = %d, want 401", rec.Code)
+	}
+	if rec := postJSON(h, AuthLoginPath, next, nil); rec.Code != http.StatusOK {
+		t.Errorf("new credentials after change = %d, want 200", rec.Code)
+	}
+	if !readStatus(t, h, cookie).SignedIn {
+		t.Error("the caller's own session was revoked")
+	}
+	if readStatus(t, h, other).SignedIn {
+		t.Error("another browser's session survived the password change")
+	}
+}
+
+func TestChangePasswordRefusedForCompanionTokens(t *testing.T) {
+	t.Parallel()
+	if !companionRouteBlocked(http.MethodPost, AuthPasswordPath) {
+		t.Errorf("companion tokens may call %s", AuthPasswordPath)
 	}
 }

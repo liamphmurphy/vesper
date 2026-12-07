@@ -303,6 +303,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+AuthStatusPath, s.authStatus)
 	mux.HandleFunc("POST "+AuthSetupPath, s.authSetup)
 	mux.HandleFunc("POST "+AuthLoginPath, s.authLogin)
+	mux.HandleFunc("POST "+AuthPasswordPath, s.authPassword)
 	return requestLog(s.Log, s.signedIn(s.localUser(mux)))
 }
 
