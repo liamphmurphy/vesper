@@ -365,60 +365,6 @@ public struct InstallTemplateResponse: Codable, Sendable, Equatable {
     public var trigger: WorkflowTrigger
 }
 
-private struct AutoRouteReq: Encodable { let route: String; let id: String? }
-private struct AutoPathResp: Decodable { let path: String }
-private struct AutoKindReq: Encodable { let kind: String }
-private struct AutoOptKindReq: Encodable { let kind: String? }
-private struct AutoOptOpReq: Encodable { let op: String? }
-private struct AutoStatusReq: Encodable { let status: String }
-private struct AutoLabelResp: Decodable { let label: String }
-private struct AutoPayloadResp: Decodable { let json: String }
-private struct AutoEventStatusResp: Decodable { let label: String; let tone: String; let icon: String }
-private struct AutoFieldSpecDec: Decodable {
-    let key: String
-    let label: String
-    let placeholder: String
-    let multiline: Bool
-}
-private struct AutoTriggerKindDec: Decodable {
-    let kind: String
-    let label: String
-    let shortLabel: String
-    let icon: String
-    let summary: String
-    let untrusted: Bool
-    let filterFields: [AutoFieldSpecDec]
-}
-private struct AutoActionKindDec: Decodable {
-    let kind: String
-    let label: String
-    let icon: String
-    let summary: String
-    let approvalGated: Bool
-    let paramFields: [AutoFieldSpecDec]
-}
-private struct AutoActionMetaWrap: Decodable { let meta: AutoActionKindDec? }
-private struct AutoConditionOpDec: Decodable {
-    let op: String
-    let label: String
-    let needsField: Bool
-    let fieldLabel: String
-    let fieldPlaceholder: String
-    let valueLabel: String
-    let valuePlaceholder: String
-}
-private struct AutoToolScopeDec: Decodable {
-    let scope: String
-    let label: String
-    let icon: String
-}
-private struct AutoCatalogResp: Decodable {
-    let eventTriggerKinds: [AutoTriggerKindDec]
-    let actionKinds: [AutoActionKindDec]
-    let conditionOps: [AutoConditionOpDec]
-    let toolScopes: [AutoToolScopeDec]
-}
-
 // MARK: - API Request Builders
 
 public enum AutomationsAPI {
@@ -428,11 +374,7 @@ public enum AutomationsAPI {
     )
 
     private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
-        let json = peAgentsCall(
-            op: "automations.route_path",
-            inputJson: RustBridge.encode(AutoRouteReq(route: route, id: id))
-        )
-        return RustBridge.decode(AutoPathResp.self, from: json)?.path ?? fallback
+        peAutoRoutePath(route: route, id: id) ?? fallback
     }
 
     public static func listTriggers() -> APIRequest<WorkflowTriggersResponse> {
@@ -547,11 +489,11 @@ public enum AutomationsCatalog {
         public let icon: String
     }
 
-    private static func mapField(_ f: AutoFieldSpecDec) -> FieldSpec {
+    private static func mapField(_ f: PeAutoFieldSpec) -> FieldSpec {
         FieldSpec(key: f.key, label: f.label, placeholder: f.placeholder, multiline: f.multiline)
     }
 
-    private static func mapTrigger(_ t: AutoTriggerKindDec) -> TriggerKindMeta {
+    private static func mapTrigger(_ t: PeAutoTriggerKindMeta) -> TriggerKindMeta {
         TriggerKindMeta(
             kind: t.kind,
             label: t.label,
@@ -563,7 +505,7 @@ public enum AutomationsCatalog {
         )
     }
 
-    private static func mapAction(_ a: AutoActionKindDec) -> ActionKindMeta {
+    private static func mapAction(_ a: PeAutoActionKindMeta) -> ActionKindMeta {
         ActionKindMeta(
             kind: a.kind,
             label: a.label,
@@ -580,10 +522,7 @@ public enum AutomationsCatalog {
         conditions: [ConditionOpMeta],
         scopes: [ToolScopeMeta]
     ) = {
-        let json = peAgentsCall(op: "automations.catalog", inputJson: "{}")
-        guard let decoded = RustBridge.decode(AutoCatalogResp.self, from: json) else {
-            return ([], [], [], [])
-        }
+        let decoded = peAutoCatalog()
         return (
             decoded.eventTriggerKinds.map(mapTrigger),
             decoded.actionKinds.map(mapAction),
@@ -607,39 +546,29 @@ public enum AutomationsCatalog {
     public static var eventTriggerKinds: [TriggerKindMeta] { loadedCatalog.triggers }
 
     public static func triggerMeta(for kind: String) -> TriggerKindMeta {
-        let json = peAgentsCall(op: "automations.trigger_meta", inputJson: RustBridge.encode(AutoKindReq(kind: kind)))
-        if let decoded = RustBridge.decode(AutoTriggerKindDec.self, from: json) {
-            return mapTrigger(decoded)
-        }
-        return TriggerKindMeta(kind: "chat", label: "Chat Message", shortLabel: "Chat", icon: "bubble.left", summary: "Started from a chat message or /workflow.", untrusted: false, filterFields: [])
+        mapTrigger(peAutoTriggerMeta(kind: kind))
     }
 
     public static var actionKinds: [ActionKindMeta] { loadedCatalog.actions }
 
     public static func actionMeta(for kind: String?) -> ActionKindMeta? {
-        let json = peAgentsCall(op: "automations.action_meta", inputJson: RustBridge.encode(AutoOptKindReq(kind: kind)))
-        return RustBridge.decode(AutoActionMetaWrap.self, from: json)?.meta.map(mapAction)
+        peAutoActionMeta(kind: kind).map(mapAction)
     }
 
     public static var conditionOps: [ConditionOpMeta] { loadedCatalog.conditions }
 
     public static func conditionOpLabel(_ op: String?) -> String {
-        let json = peAgentsCall(op: "automations.condition_op_label", inputJson: RustBridge.encode(AutoOptOpReq(op: op)))
-        return RustBridge.decode(AutoLabelResp.self, from: json)?.label ?? (op ?? "contains")
+        peAutoConditionOpLabel(op: op)
     }
 
     public static var toolScopes: [ToolScopeMeta] { loadedCatalog.scopes }
 
     public static func eventStatusMeta(_ status: String) -> (label: String, tone: String, icon: String) {
-        let json = peAgentsCall(op: "automations.event_status_meta", inputJson: RustBridge.encode(AutoStatusReq(status: status)))
-        if let decoded = RustBridge.decode(AutoEventStatusResp.self, from: json) {
-            return (decoded.label, decoded.tone, decoded.icon)
-        }
-        return (status.capitalized, "neutral", "circle")
+        let meta = peAutoEventStatusMeta(status: status)
+        return (meta.label, meta.tone, meta.icon)
     }
 
     public static func defaultSamplePayloadJSON(for kind: String) -> String {
-        let json = peAgentsCall(op: "automations.sample_payload", inputJson: RustBridge.encode(AutoKindReq(kind: kind)))
-        return RustBridge.decode(AutoPayloadResp.self, from: json)?.json ?? "{}"
+        peAutoSamplePayloadJson(kind: kind)
     }
 }

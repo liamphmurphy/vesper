@@ -1,60 +1,6 @@
 import Foundation
 import VesperClient
 
-private enum MailClientRustBridge {
-    struct EffectiveDisplayNameReq: Encodable {
-        let displayName: String
-        let fallbackEmail: String
-    }
-
-    struct ProviderReq: Encodable {
-        let provider: String
-    }
-
-    struct FolderIdReq: Encodable {
-        let folderId: String?
-        let accountId: String?
-        let name: String
-    }
-
-    struct FollowupKindReq: Encodable {
-        let kind: String
-    }
-
-    struct FollowupStatusReq: Encodable {
-        let status: String
-        let kind: String
-    }
-
-    struct FollowupOverdueReq: Encodable {
-        let status: String
-        let dueAt: String
-        let nowEpochSecs: Double
-    }
-
-    struct SenderDisplayReq: Encodable {
-        let fromName: String
-        let fromEmail: String
-    }
-
-    struct UnsubscribeReq: Encodable {
-        let url: String
-        let postHeader: String
-    }
-
-    struct IsoReq: Encodable {
-        let epochSecs: Int64
-    }
-
-    struct TextRes: Decodable {
-        let text: String
-    }
-
-    struct BoolRes: Decodable {
-        let value: Bool
-    }
-}
-
 // MARK: - Provider Presets & Multi-Account Models
 
 /// Default IMAP/SMTP/CardDAV connection preset for a mail provider.
@@ -164,21 +110,11 @@ public struct MailAccountSummary: Codable, Sendable, Equatable, Hashable, Identi
     public var updatedAt: String
 
     public var effectiveDisplayName: String {
-        let json = peCommsCall(
-            op: "mail.effective_display_name",
-            inputJson: RustBridge.encode(
-                MailClientRustBridge.EffectiveDisplayNameReq(displayName: displayName, fallbackEmail: email)
-            )
-        )
-        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? email
+        peMailEffectiveDisplayName(displayName: displayName, fallbackEmail: email)
     }
 
     public var providerLabel: String {
-        let json = peCommsCall(
-            op: "mail.provider_label",
-            inputJson: RustBridge.encode(MailClientRustBridge.ProviderReq(provider: provider))
-        )
-        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? "IMAP"
+        peMailProviderLabel(provider: provider)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -538,13 +474,7 @@ public struct MailSyncResult: Codable, Sendable, Equatable, Hashable {
 /// One synced (or default fallback) mailbox folder.
 public struct MailFolderSummary: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String {
-        let json = peCommsCall(
-            op: "mail.folder_id",
-            inputJson: RustBridge.encode(
-                MailClientRustBridge.FolderIdReq(folderId: folderId, accountId: accountId, name: name)
-            )
-        )
-        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? "\(accountId ?? "default"):\(name)"
+        peMailFolderId(folderId: folderId, accountId: accountId, name: name)
     }
     public var folderId: String?
     public var accountId: String?
@@ -643,52 +573,25 @@ public struct MailFollowup: Codable, Sendable, Equatable, Hashable, Identifiable
     public var isSnooze: Bool { kind.lowercased() == "snooze" }
 
     public var displayCounterparty: String {
-        let json = peCommsCall(
-            op: "mail.effective_display_name",
-            inputJson: RustBridge.encode(
-                MailClientRustBridge.EffectiveDisplayNameReq(
-                    displayName: counterpartyName,
-                    fallbackEmail: counterpartyEmail
-                )
-            )
-        )
-        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? counterpartyEmail
+        peMailEffectiveDisplayName(displayName: counterpartyName, fallbackEmail: counterpartyEmail)
     }
 
     public var kindLabel: String {
-        let json = peCommsCall(
-            op: "mail.followup_kind_label",
-            inputJson: RustBridge.encode(MailClientRustBridge.FollowupKindReq(kind: kind))
-        )
-        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? "Snoozed"
+        peMailFollowupKindLabel(kind: kind)
     }
 
     public var statusLabel: String {
-        let json = peCommsCall(
-            op: "mail.followup_status_label",
-            inputJson: RustBridge.encode(MailClientRustBridge.FollowupStatusReq(status: status, kind: kind))
-        )
-        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? status
+        peMailFollowupStatusLabel(status: status, kind: kind)
     }
 
     public var statusTone: String {
-        let json = peCommsCall(
-            op: "mail.followup_status_tone",
-            inputJson: RustBridge.encode(MailClientRustBridge.FollowupStatusReq(status: status, kind: kind))
-        )
-        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? "neutral"
+        peMailFollowupStatusTone(status: status, kind: kind)
     }
 
     public func isOverdue(now: Date = Date()) -> Bool {
         let nowSecs = now.timeIntervalSince1970
         let safeNow = nowSecs.isFinite ? nowSecs : 0
-        let json = peCommsCall(
-            op: "mail.followup_is_overdue",
-            inputJson: RustBridge.encode(
-                MailClientRustBridge.FollowupOverdueReq(status: status, dueAt: dueAt, nowEpochSecs: safeNow)
-            )
-        )
-        return RustBridge.decode(MailClientRustBridge.BoolRes.self, from: json)?.value ?? false
+        return peMailFollowupIsOverdue(status: status, dueAt: dueAt, nowEpochSecs: safeNow)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -893,23 +796,11 @@ public struct MailMessageItem: Codable, Sendable, Equatable, Hashable, Identifia
     public var activeFollowup: MailFollowup?
 
     public var senderDisplayName: String {
-        let json = peCommsCall(
-            op: "mail.sender_display_name",
-            inputJson: RustBridge.encode(
-                MailClientRustBridge.SenderDisplayReq(fromName: fromName, fromEmail: fromEmail)
-            )
-        )
-        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? "Unknown sender"
+        peMailSenderDisplayName(fromName: fromName, fromEmail: fromEmail)
     }
 
     public var hasOneClickUnsubscribe: Bool {
-        let json = peCommsCall(
-            op: "mail.has_one_click_unsubscribe",
-            inputJson: RustBridge.encode(
-                MailClientRustBridge.UnsubscribeReq(url: listUnsubscribeUrl, postHeader: listUnsubscribePost)
-            )
-        )
-        return RustBridge.decode(MailClientRustBridge.BoolRes.self, from: json)?.value ?? false
+        peMailHasOneClickUnsubscribe(url: listUnsubscribeUrl, postHeader: listUnsubscribePost)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1142,13 +1033,7 @@ public struct MailNewsletterGroup: Codable, Sendable, Equatable, Hashable, Ident
     public var messages: [MailMessageItem]
 
     public var displayName: String {
-        let json = peCommsCall(
-            op: "mail.effective_display_name",
-            inputJson: RustBridge.encode(
-                MailClientRustBridge.EffectiveDisplayNameReq(displayName: senderName, fallbackEmail: senderEmail)
-            )
-        )
-        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? senderEmail
+        peMailEffectiveDisplayName(displayName: senderName, fallbackEmail: senderEmail)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1312,11 +1197,7 @@ public enum MailClientDate: Sendable {
     public static func iso8601String(from date: Date) -> String {
         let secs = date.timeIntervalSince1970
         let epochSecs: Int64 = secs.isFinite ? Int64(floor(secs)) : 0
-        let json = peCommsCall(
-            op: "mail.iso8601_string",
-            inputJson: RustBridge.encode(MailClientRustBridge.IsoReq(epochSecs: epochSecs))
-        )
-        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? ""
+        return peMailIso8601String(epochSecs: epochSecs)
     }
 }
 

@@ -1191,6 +1191,16 @@ pub fn en_tl_db_sort_row_indices(
     indices.into_iter().map(|i| i as i64).collect()
 }
 
+#[uniffi::export]
+pub fn en_api_db_path(
+    route: String,
+    id: Option<String>,
+    schema: Option<String>,
+    table: Option<String>,
+) -> Option<String> {
+    api_path(&route, id.as_deref(), schema.as_deref(), table.as_deref()).ok()
+}
+
 // MARK: - Wire DTOs & Dispatch
 
 #[derive(Deserialize)]

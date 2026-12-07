@@ -1054,6 +1054,11 @@ pub fn en_tl_cg_pr_workbench_href() -> String {
     pr_workbench_href().to_string()
 }
 
+#[uniffi::export]
+pub fn en_api_codegraph_path(route: String, id: Option<String>) -> Option<String> {
+    api_path(&route, id.as_deref()).ok()
+}
+
 // MARK: - Wire DTOs & Dispatch
 
 #[derive(Deserialize)]

@@ -1,9 +1,6 @@
 import Foundation
 import VesperClient
 
-private struct MessagingRouteReq: Encodable { let route: String }
-private struct MessagingPathResp: Decodable { let path: String }
-
 public struct MessagingBridgeConfig: Codable, Sendable, Equatable {
     public var workspaceId: String?
     public var enabled: Bool
@@ -109,11 +106,7 @@ public struct MessagingBridgeTestResponse: Codable, Sendable, Equatable {
 
 public enum MessagingBridgeAPI {
     private static func routePath(_ route: String, fallback: String) -> String {
-        let json = peAgentsCall(
-            op: "messaging.route_path",
-            inputJson: RustBridge.encode(MessagingRouteReq(route: route))
-        )
-        return RustBridge.decode(MessagingPathResp.self, from: json)?.path ?? fallback
+        peMsgRoutePath(route: route) ?? fallback
     }
 
     public static func getConfig() -> APIRequest<MessagingBridgeConfigResponse> {

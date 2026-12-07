@@ -468,22 +468,6 @@ public struct SetLocalOnlyBody: Codable, Sendable, Equatable {
     }
 }
 
-private struct LMRouteReq: Encodable { let route: String; let id: String? }
-private struct LMPathResp: Decodable { let path: String }
-private struct LMKindReq: Encodable { let kind: String }
-private struct LMURLResp: Decodable { let url: String }
-private struct LMLabelResp: Decodable { let label: String }
-private struct LMStatusReq: Encodable { let lastStatus: String }
-private struct LMToneResp: Decodable { let tone: String }
-private struct LMProviderSummaryItem: Encodable { let enabled: Bool; let lastStatus: String }
-private struct LMSummaryReq: Encodable {
-    let providers: [LMProviderSummaryItem]
-    let modelCount: Int
-    let autoFallback: Bool
-    let backgroundTasksLocal: Bool
-}
-private struct LMSummaryResp: Decodable { let summary: String }
-
 // MARK: - API Request Builders
 
 public enum LocalModelsAPI {
@@ -493,11 +477,7 @@ public enum LocalModelsAPI {
     )
 
     private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
-        let json = peAgentsCall(
-            op: "local_models.route_path",
-            inputJson: RustBridge.encode(LMRouteReq(route: route, id: id))
-        )
-        return RustBridge.decode(LMPathResp.self, from: json)?.path ?? fallback
+        peLlmRoutePath(route: route, id: id) ?? fallback
     }
 
     /// GET /api/v1/local-models/providers
@@ -627,11 +607,7 @@ public enum LocalModelsAPI {
 
 public enum LocalModelsLogic: Sendable {
     public static func defaultBaseURL(for kind: LocalModelProviderKind) -> String {
-        let json = peAgentsCall(
-            op: "local_models.default_base_url",
-            inputJson: RustBridge.encode(LMKindReq(kind: kind.rawValue))
-        )
-        return RustBridge.decode(LMURLResp.self, from: json)?.url ?? "http://127.0.0.1:11434/v1"
+        peLlmDefaultBaseUrl(kind: kind.rawValue)
     }
 
     public static func kindLabel(_ kind: LocalModelProviderKind) -> String {
@@ -639,29 +615,21 @@ public enum LocalModelsLogic: Sendable {
     }
 
     public static func kindLabel(rawKind: String) -> String {
-        let json = peAgentsCall(
-            op: "local_models.kind_label",
-            inputJson: RustBridge.encode(LMKindReq(kind: rawKind))
-        )
-        return RustBridge.decode(LMLabelResp.self, from: json)?.label ?? (rawKind.isEmpty ? "Local" : rawKind)
+        peLlmKindLabel(rawKind: rawKind)
     }
 
     public static func statusTone(for provider: LocalModelProvider) -> String {
-        let json = peAgentsCall(
-            op: "local_models.status_tone",
-            inputJson: RustBridge.encode(LMStatusReq(lastStatus: provider.lastStatus))
-        )
-        return RustBridge.decode(LMToneResp.self, from: json)?.tone ?? "muted"
+        peLlmStatusTone(lastStatus: provider.lastStatus)
     }
 
     public static func summaryLine(status: LocalModelsStatusResponse) -> String {
-        let req = LMSummaryReq(
-            providers: status.providers.map { LMProviderSummaryItem(enabled: $0.enabled, lastStatus: $0.lastStatus) },
-            modelCount: status.models.count,
+        peLlmSummaryLine(
+            providers: status.providers.map {
+                PeLlmProviderSummaryInput(enabled: $0.enabled, lastStatus: $0.lastStatus)
+            },
+            modelCount: Int64(status.models.count),
             autoFallback: status.autoFallback,
             backgroundTasksLocal: status.backgroundTasksLocal
         )
-        let json = peAgentsCall(op: "local_models.summary_line", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(LMSummaryResp.self, from: json)?.summary ?? "No local model providers configured."
     }
 }

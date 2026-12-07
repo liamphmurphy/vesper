@@ -1,41 +1,6 @@
 import Foundation
 import VesperClient
 
-private struct PRAPIThreadIdReq: Encodable {
-    let threadNodeId: String
-    let rootId: Int64
-    let path: String
-    let line: Int
-    let side: String
-}
-
-private struct PRAPIIdResp: Decodable {
-    let id: String
-}
-
-private struct PRAPIRoutePathReq: Encodable {
-    let route: String
-    let owner: String?
-    let repo: String?
-    let number: Int?
-    let checkId: Int64?
-    let id: String?
-}
-
-private struct PRAPIPathResp: Decodable {
-    let path: String
-}
-
-private struct PRAPIDetailInvalidationReq: Encodable {
-    let owner: String
-    let repo: String
-    let number: Int
-}
-
-private struct PRAPIPrefixesResp: Decodable {
-    let prefixes: [[String]]
-}
-
 // MARK: - Pull Request Feed & Detail Models
 
 /// One open pull request shown in the PR Review Workbench queue.
@@ -637,9 +602,7 @@ public struct PRReviewCommentItem: Codable, Sendable, Equatable, Hashable, Ident
 /// One GitHub review conversation thread anchored to a file line.
 public struct PRReviewThreadItem: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String {
-        let req = PRAPIThreadIdReq(threadNodeId: threadNodeId, rootId: rootId, path: path, line: line, side: side)
-        let json = enPrCall(op: "api.thread_item_id", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(PRAPIIdResp.self, from: json)?.id ?? "\(path):\(line):\(side)"
+        enApiPrThreadItemId(threadNodeId: threadNodeId, rootId: rootId, path: path, line: Int64(line), side: side)
     }
 
     public var threadNodeId: String
@@ -1853,19 +1816,18 @@ public enum PRWorkbenchAPI {
         checkId: Int64? = nil,
         id: String? = nil
     ) -> String {
-        let req = PRAPIRoutePathReq(route: route, owner: owner, repo: repo, number: number, checkId: checkId, id: id)
-        let json = enPrCall(op: "api.route_path", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(PRAPIPathResp.self, from: json)?.path ?? "/github/prs"
+        enApiPrRoutePath(
+            route: route,
+            owner: owner,
+            repo: repo,
+            number: number.map(Int64.init),
+            checkId: checkId,
+            id: id
+        ) ?? "/github/prs"
     }
 
     public static func detailInvalidation(owner: String, repo: String, number: Int) -> QueryInvalidation {
-        let req = PRAPIDetailInvalidationReq(owner: owner, repo: repo, number: number)
-        let json = enPrCall(op: "api.detail_invalidation_prefixes", inputJson: RustBridge.encode(req))
-        let prefixes = RustBridge.decode(PRAPIPrefixesResp.self, from: json)?.prefixes ?? [
-            ["github", "prs", owner, repo, String(number)],
-            ["github", "prs"],
-        ]
-        return QueryInvalidation(prefixes: prefixes)
+        QueryInvalidation(prefixes: enApiPrDetailInvalidationPrefixes(owner: owner, repo: repo, number: Int64(number)))
     }
 
     /// 1. `GET /api/v1/github/prs`

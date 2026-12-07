@@ -1020,18 +1020,8 @@ public struct HttpImportInput: Codable, Sendable, Equatable {
 
 /// Typed endpoints for `/api/v1/http/...` (which live outside `api/openapi.yaml`).
 public enum HttpClientAPI {
-    private struct PathReq: Encodable {
-        let route: String
-        let id: String?
-    }
-
-    private struct PathResp: Decodable {
-        let path: String
-    }
-
     private static func rustPath(_ route: String, id: String? = nil, fallback: String) -> String {
-        let json = enToolsCall(op: "http.api_path", inputJson: RustBridge.encode(PathReq(route: route, id: id)))
-        return RustBridge.decode(PathResp.self, from: json)?.path ?? fallback
+        enApiHttpPath(route: route, id: id) ?? fallback
     }
 
     public static func listWorkspaces() -> APIRequest<HttpWorkspaceList> {

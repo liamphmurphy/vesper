@@ -833,6 +833,451 @@ struct TextRes {
     text: String,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalSplitOccurrence {
+    pub base_id: String,
+    pub occurrence_start_epoch: Option<i64>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalGroupEventInput {
+    pub start_at: String,
+    pub all_day: bool,
+    pub title: String,
+    pub tz_offset_secs: i64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalDayGroup {
+    pub day_key: String,
+    pub indices: Vec<u32>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalDayKeyParts {
+    pub year: i64,
+    pub month: u32,
+    pub day: u32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalKnownEventInput {
+    pub calendar_name: String,
+    pub calendar_color: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalKnownSourceInput {
+    pub kind: String,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalKnownCalendar {
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalReminderInput {
+    pub due_at: Option<String>,
+    pub priority: i64,
+    pub completed: bool,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalReminderPartition {
+    pub overdue: Vec<u32>,
+    pub today: Vec<u32>,
+    pub upcoming: Vec<u32>,
+    pub no_due: Vec<u32>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalProposalPayload {
+    pub title: Option<String>,
+    pub start_at: Option<String>,
+    pub end_at: Option<String>,
+    pub all_day: Option<bool>,
+    pub location: Option<String>,
+    pub calendar_name: Option<String>,
+    pub list_name: Option<String>,
+    pub due_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalProposalSummary {
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalProposalDetails {
+    pub title: String,
+    pub kind_label: String,
+    pub date_time_text: Option<String>,
+    pub calendar_name: Option<String>,
+    pub location: Option<String>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+    pub is_all_day: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalDateRange {
+    pub start_epoch: f64,
+    pub end_epoch: f64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalUpdateBodyInput {
+    pub title: String,
+    pub calendar_name: String,
+    pub calendar_color: String,
+    pub location: String,
+    pub location_title: String,
+    pub location_lat: Option<f64>,
+    pub location_lng: Option<f64>,
+    pub url: String,
+    pub notes: String,
+    pub all_day: bool,
+    pub start_epoch: f64,
+    pub end_epoch: f64,
+    pub timezone: String,
+    pub fallback_timezone: String,
+    pub original_had_coords: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeCalUpdateBody {
+    pub calendar_name: String,
+    pub calendar_color: String,
+    pub title: String,
+    pub notes: String,
+    pub location: String,
+    pub location_title: String,
+    pub location_lat: Option<f64>,
+    pub location_lng: Option<f64>,
+    pub clear_coords: Option<bool>,
+    pub url: String,
+    pub start_at: String,
+    pub end_at: String,
+    pub all_day: bool,
+    pub timezone: String,
+}
+
+fn proposal_payload_to_map(p: PeCalProposalPayload) -> Map<String, Value> {
+    let mut map = Map::new();
+    if let Some(v) = p.title {
+        map.insert("title".to_string(), Value::String(v));
+    }
+    if let Some(v) = p.start_at {
+        map.insert("start_at".to_string(), Value::String(v));
+    }
+    if let Some(v) = p.end_at {
+        map.insert("end_at".to_string(), Value::String(v));
+    }
+    if let Some(v) = p.all_day {
+        map.insert("all_day".to_string(), Value::Bool(v));
+    }
+    if let Some(v) = p.location {
+        map.insert("location".to_string(), Value::String(v));
+    }
+    if let Some(v) = p.calendar_name {
+        map.insert("calendar_name".to_string(), Value::String(v));
+    }
+    if let Some(v) = p.list_name {
+        map.insert("list_name".to_string(), Value::String(v));
+    }
+    if let Some(v) = p.due_at {
+        map.insert("due_at".to_string(), Value::String(v));
+    }
+    if let Some(v) = p.notes {
+        map.insert("notes".to_string(), Value::String(v));
+    }
+    map
+}
+
+fn usize_vec_to_u32(v: Vec<usize>) -> Vec<u32> {
+    v.into_iter()
+        .filter_map(|i| u32::try_from(i).ok())
+        .collect()
+}
+
+#[uniffi::export]
+pub fn pe_cal_split_occurrence_external_id(external_id: String) -> PeCalSplitOccurrence {
+    let res = split_occurrence_external_id(&external_id);
+    PeCalSplitOccurrence {
+        base_id: res.base_id,
+        occurrence_start_epoch: res.occurrence_start_epoch,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_cal_iso_string(epoch_secs: i64) -> String {
+    format_iso8601_utc(epoch_secs)
+}
+
+#[uniffi::export]
+pub fn pe_cal_format_time_range(
+    start_iso: String,
+    end_iso: String,
+    all_day: bool,
+    start_tz_offset_secs: i64,
+    end_tz_offset_secs: i64,
+) -> String {
+    format_time_range(
+        &start_iso,
+        &end_iso,
+        all_day,
+        start_tz_offset_secs,
+        end_tz_offset_secs,
+    )
+}
+
+#[uniffi::export]
+pub fn pe_cal_group_events_by_day(events: Vec<PeCalGroupEventInput>) -> Vec<PeCalDayGroup> {
+    let inputs: Vec<GroupEventInput> = events
+        .into_iter()
+        .map(|e| GroupEventInput {
+            start_at: e.start_at,
+            all_day: e.all_day,
+            title: e.title,
+            tz_offset_secs: e.tz_offset_secs,
+        })
+        .collect();
+    group_events_by_day(&inputs)
+        .into_iter()
+        .map(|g| PeCalDayGroup {
+            day_key: g.day_key,
+            indices: usize_vec_to_u32(g.indices),
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn pe_cal_format_day_header(
+    day_key: String,
+    now_epoch_secs: i64,
+    now_tz_offset_secs: i64,
+) -> String {
+    format_day_header(&day_key, now_epoch_secs, now_tz_offset_secs)
+}
+
+#[uniffi::export]
+pub fn pe_cal_parse_day_key(day_key: String) -> Option<PeCalDayKeyParts> {
+    parse_day_key(&day_key).map(|(year, month, day)| PeCalDayKeyParts { year, month, day })
+}
+
+#[uniffi::export]
+pub fn pe_cal_known_calendars(
+    events: Vec<PeCalKnownEventInput>,
+    sources: Vec<PeCalKnownSourceInput>,
+) -> Vec<PeCalKnownCalendar> {
+    let evs: Vec<KnownCalendarEventInput> = events
+        .into_iter()
+        .map(|e| KnownCalendarEventInput {
+            calendar_name: e.calendar_name,
+            calendar_color: e.calendar_color,
+        })
+        .collect();
+    let srcs: Vec<KnownCalendarSourceInput> = sources
+        .into_iter()
+        .map(|s| KnownCalendarSourceInput {
+            kind: s.kind,
+            name: s.name,
+            color: s.color,
+        })
+        .collect();
+    known_calendars(&evs, &srcs)
+        .into_iter()
+        .map(|c| PeCalKnownCalendar {
+            name: c.name,
+            color: c.color,
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn pe_cal_partition_reminders(
+    reminders: Vec<PeCalReminderInput>,
+    now_epoch: f64,
+    start_of_tomorrow_epoch: f64,
+) -> PeCalReminderPartition {
+    let rems: Vec<ReminderPartitionInput> = reminders
+        .into_iter()
+        .map(|r| ReminderPartitionInput {
+            due_at: r.due_at,
+            priority: r.priority,
+            completed: r.completed,
+            title: r.title,
+        })
+        .collect();
+    let res = partition_reminders(&rems, now_epoch, start_of_tomorrow_epoch);
+    PeCalReminderPartition {
+        overdue: usize_vec_to_u32(res.overdue),
+        today: usize_vec_to_u32(res.today),
+        upcoming: usize_vec_to_u32(res.upcoming),
+        no_due: usize_vec_to_u32(res.no_due),
+    }
+}
+
+#[uniffi::export]
+pub fn pe_cal_proposal_summary(
+    kind: String,
+    payload: PeCalProposalPayload,
+    reason: String,
+    start_tz_offset_secs: i64,
+    end_tz_offset_secs: i64,
+    due_tz_offset_secs: i64,
+) -> PeCalProposalSummary {
+    let map = proposal_payload_to_map(payload);
+    let res = proposal_summary(
+        &kind,
+        &map,
+        &reason,
+        start_tz_offset_secs,
+        end_tz_offset_secs,
+        due_tz_offset_secs,
+    );
+    PeCalProposalSummary {
+        title: res.title,
+        detail: res.detail,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_cal_proposal_kind_label(kind: String) -> String {
+    proposal_kind_label(&kind)
+}
+
+#[uniffi::export]
+pub fn pe_cal_proposal_details(
+    kind: String,
+    payload: PeCalProposalPayload,
+    reason: String,
+    start_tz_offset_secs: i64,
+    end_tz_offset_secs: i64,
+    due_tz_offset_secs: i64,
+) -> PeCalProposalDetails {
+    let map = proposal_payload_to_map(payload);
+    let res = proposal_details(
+        &kind,
+        &map,
+        &reason,
+        start_tz_offset_secs,
+        end_tz_offset_secs,
+        due_tz_offset_secs,
+    );
+    PeCalProposalDetails {
+        title: res.title,
+        kind_label: res.kind_label,
+        date_time_text: res.date_time_text,
+        calendar_name: res.calendar_name,
+        location: res.location,
+        notes: res.notes,
+        reason: res.reason,
+        is_all_day: res.is_all_day,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_cal_adjusted_end_date(
+    old_start_epoch: f64,
+    new_start_epoch: f64,
+    current_end_epoch: f64,
+    all_day: bool,
+) -> f64 {
+    adjusted_end_date(old_start_epoch, new_start_epoch, current_end_epoch, all_day)
+}
+
+#[uniffi::export]
+pub fn pe_cal_default_time_range(
+    is_same_day: bool,
+    now_hour_base_epoch: f64,
+    now_minute: i64,
+    now_second: i64,
+    anchor_nine_am_epoch: f64,
+) -> PeCalDateRange {
+    let res = default_time_range(
+        is_same_day,
+        now_hour_base_epoch,
+        now_minute,
+        now_second,
+        anchor_nine_am_epoch,
+    );
+    PeCalDateRange {
+        start_epoch: res.start_epoch,
+        end_epoch: res.end_epoch,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_cal_normalize_all_day_toggle(
+    all_day: bool,
+    start_epoch: f64,
+    end_epoch: f64,
+    day_start_epoch: f64,
+    next_day_epoch: f64,
+    end_day_start_epoch: f64,
+    nine_am_epoch: f64,
+) -> PeCalDateRange {
+    let res = normalize_all_day_toggle(
+        all_day,
+        start_epoch,
+        end_epoch,
+        day_start_epoch,
+        next_day_epoch,
+        end_day_start_epoch,
+        nine_am_epoch,
+    );
+    PeCalDateRange {
+        start_epoch: res.start_epoch,
+        end_epoch: res.end_epoch,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_cal_make_update_body(input: PeCalUpdateBodyInput) -> PeCalUpdateBody {
+    let req = MakeUpdateBodyReq {
+        title: input.title,
+        calendar_name: input.calendar_name,
+        calendar_color: input.calendar_color,
+        location: input.location,
+        location_title: input.location_title,
+        location_lat: input.location_lat,
+        location_lng: input.location_lng,
+        url: input.url,
+        notes: input.notes,
+        all_day: input.all_day,
+        start_epoch: input.start_epoch,
+        end_epoch: input.end_epoch,
+        timezone: input.timezone,
+        fallback_timezone: input.fallback_timezone,
+        original_had_coords: input.original_had_coords,
+    };
+    let res = make_update_body(&req);
+    PeCalUpdateBody {
+        calendar_name: res.calendar_name,
+        calendar_color: res.calendar_color,
+        title: res.title,
+        notes: res.notes,
+        location: res.location,
+        location_title: res.location_title,
+        location_lat: res.location_lat,
+        location_lng: res.location_lng,
+        clear_coords: res.clear_coords,
+        url: res.url,
+        start_at: res.start_at,
+        end_at: res.end_at,
+        all_day: res.all_day,
+        timezone: res.timezone,
+    }
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "calendar.split_occurrence_external_id" => {

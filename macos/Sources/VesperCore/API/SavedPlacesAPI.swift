@@ -154,95 +154,48 @@ public extension CalendarAPI {
 /// Pure matching and display helpers for saved places (Home, Work, stays, favorites)
 /// used by Calendar event location autocomplete and Map & Places search.
 public enum SavedPlaceMatcher: Sendable {
-    private struct KindReq: Encodable { let kind: String }
-    private struct PlaceInput: Encodable {
-        let label: String
-        let kind: String
-        let locationTitle: String
-        let address: String
-    }
-    private struct PlacesReq: Encodable { let places: [PlaceInput] }
-    private struct ExactMatchReq: Encodable {
-        let query: String
-        let places: [PlaceInput]
-    }
-    private struct MatchingReq: Encodable {
-        let query: String
-        let places: [PlaceInput]
-        let limit: Int64
-    }
-    private struct IntRes: Decodable { let value: Int }
-    private struct TextRes: Decodable { let text: String }
-    private struct IndicesRes: Decodable { let indices: [Int] }
-    private struct IndexRes: Decodable { let index: Int? }
-
-    private static func wirePlaces(_ places: [SavedPlace]) -> [PlaceInput] {
+    private static func wirePlaces(_ places: [SavedPlace]) -> [PePlaceItem] {
         places.map {
-            PlaceInput(label: $0.label, kind: $0.kind, locationTitle: $0.locationTitle, address: $0.address)
+            PePlaceItem(label: $0.label, kind: $0.kind, locationTitle: $0.locationTitle, address: $0.address)
         }
     }
 
     public static func kindPriority(_ kind: String) -> Int {
-        let json = peCommsCall(
-            op: "places.kind_priority",
-            inputJson: RustBridge.encode(KindReq(kind: kind))
-        )
-        return RustBridge.decode(IntRes.self, from: json)?.value ?? 3
+        Int(pePlaceKindPriority(kind: kind))
     }
 
     public static func kindLabel(_ kind: String) -> String {
-        let json = peCommsCall(
-            op: "places.kind_label",
-            inputJson: RustBridge.encode(KindReq(kind: kind))
-        )
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? "Favorite"
+        pePlaceKindLabel(kind: kind)
     }
 
     public static func kindSymbol(_ kind: String) -> String {
-        let json = peCommsCall(
-            op: "places.kind_symbol",
-            inputJson: RustBridge.encode(KindReq(kind: kind))
-        )
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? "star.fill"
+        pePlaceKindSymbol(kind: kind)
     }
 
     /// Returns saved places ordered for quick-pick chips (Home, Work, Stays, Favorites).
     public static func sortedForQuickPick(_ places: [SavedPlace]) -> [SavedPlace] {
-        let json = peCommsCall(
-            op: "places.sort_quick_pick",
-            inputJson: RustBridge.encode(PlacesReq(places: wirePlaces(places)))
-        )
-        guard let indices = RustBridge.decode(IndicesRes.self, from: json)?.indices else {
-            return places
+        pePlaceSortQuickPick(places: wirePlaces(places)).compactMap {
+            let idx = Int($0)
+            return places.indices.contains(idx) ? places[idx] : nil
         }
-        return indices.compactMap { places.indices.contains($0) ? places[$0] : nil }
     }
 
     /// Resolves an exact saved-place alias or label (e.g. `"Home"`, `"my home"`, `"Work"`,
     /// or an exact favorite label / title / address).
     public static func exactMatch(for rawQuery: String, in places: [SavedPlace]) -> SavedPlace? {
-        let json = peCommsCall(
-            op: "places.exact_match",
-            inputJson: RustBridge.encode(ExactMatchReq(query: rawQuery, places: wirePlaces(places)))
-        )
-        guard let idx = RustBridge.decode(IndexRes.self, from: json)?.index,
-              places.indices.contains(idx)
-        else { return nil }
-        return places[idx]
+        guard let rawIdx = pePlaceExactMatch(query: rawQuery, places: wirePlaces(places)) else {
+            return nil
+        }
+        let idx = Int(rawIdx)
+        return places.indices.contains(idx) ? places[idx] : nil
     }
 
     /// Returns saved places matching `rawQuery` (by label, kind alias, locationTitle, or address),
     /// ranked with exact matches first, then prefix matches, then substring matches.
     public static func matching(query rawQuery: String, in places: [SavedPlace], limit: Int = 5) -> [SavedPlace] {
-        let json = peCommsCall(
-            op: "places.matching",
-            inputJson: RustBridge.encode(
-                MatchingReq(query: rawQuery, places: wirePlaces(places), limit: Int64(limit))
-            )
-        )
-        guard let indices = RustBridge.decode(IndicesRes.self, from: json)?.indices else {
-            return []
+        pePlaceMatching(query: rawQuery, places: wirePlaces(places), limit: Int64(limit)).compactMap {
+            let idx = Int($0)
+            return places.indices.contains(idx) ? places[idx] : nil
         }
-        return indices.compactMap { places.indices.contains($0) ? places[$0] : nil }
     }
 }

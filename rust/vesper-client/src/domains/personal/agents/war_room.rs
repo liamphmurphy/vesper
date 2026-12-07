@@ -1464,6 +1464,16 @@ pub fn pe_wr_default_commit_draft(
     }
 }
 
+#[uniffi::export]
+pub fn pe_wr_api_route_path(route: String, id: Option<String>) -> Option<String> {
+    api_route_path(&route, id.as_deref()).ok()
+}
+
+#[uniffi::export]
+pub fn pe_wr_api_normalize_status_query(status: Option<String>) -> Option<String> {
+    non_empty_trimmed(status.as_deref())
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "war_room.phase_meta" => {

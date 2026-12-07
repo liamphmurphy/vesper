@@ -3,6 +3,45 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeShChartTypeMeta {
+    pub canonical: String,
+    pub label: String,
+    pub sf_symbol: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeShEmbedSpec {
+    pub workbook_id: String,
+    pub sheet: Option<String>,
+    pub range: Option<String>,
+    pub chart_id: Option<String>,
+    pub title: Option<String>,
+    pub height: Option<f64>,
+}
+
+#[uniffi::export]
+pub fn pe_sh_chart_type_meta(chart_type: String) -> PeShChartTypeMeta {
+    let (canonical, label, sf_symbol) = chart_type_meta(&chart_type);
+    PeShChartTypeMeta {
+        canonical: canonical.to_string(),
+        label: label.to_string(),
+        sf_symbol: sf_symbol.to_string(),
+    }
+}
+
+#[uniffi::export]
+pub fn pe_sh_parse_embed_spec(raw: String) -> Option<PeShEmbedSpec> {
+    parse_embed_spec(&raw).map(|s| PeShEmbedSpec {
+        workbook_id: s.workbook_id,
+        sheet: s.sheet,
+        range: s.range,
+        chart_id: s.chart_id,
+        title: s.title,
+        height: s.height,
+    })
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "data.chart_type_meta" => {

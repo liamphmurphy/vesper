@@ -1,9 +1,6 @@
 import Foundation
 import VesperClient
 
-private struct CheckpointRouteReq: Encodable { let route: String; let id: String? }
-private struct CheckpointPathResp: Decodable { let path: String }
-
 public struct TurnCheckpoint: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let workspaceId: String
@@ -72,11 +69,7 @@ public struct RollbackExecuteResponse: Codable, Sendable, Equatable {
 
 public enum TurnCheckpointsAPI {
     private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
-        let json = peAgentsCall(
-            op: "checkpoints.route_path",
-            inputJson: RustBridge.encode(CheckpointRouteReq(route: route, id: id))
-        )
-        return RustBridge.decode(CheckpointPathResp.self, from: json)?.path ?? fallback
+        peCkptRoutePath(route: route, id: id) ?? fallback
     }
 
     public static func list(chatId: String) -> APIRequest<TurnCheckpointListResponse> {

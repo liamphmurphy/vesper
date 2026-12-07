@@ -513,47 +513,9 @@ public struct SemanticReindexResponse: Codable, Sendable, Equatable {
     }
 }
 
-private struct SearchRouteReq: Encodable { let route: String; let id: String? }
-private struct SearchPathResp: Decodable { let path: String }
-private struct SearchKindsReq: Encodable { let kinds: [String] }
-private struct SearchSectionDec: Decodable { let id: String; let title: String; let icon: String; let indices: [Int] }
-private struct SearchSectionsResp: Decodable { let sections: [SearchSectionDec] }
-private struct SearchValueReq: Encodable { let value: String }
-private struct SearchNameResp: Decodable { let name: String }
-private struct SearchIconResp: Decodable { let icon: String }
-private struct SearchScoreReq: Encodable { let score: Double? }
-private struct SearchBadgeResp: Decodable { let badge: String }
-private struct SearchPrefOverrideDTO: Codable {
-    let kind: String
-    let chatScoped: Bool?
-}
-private struct SearchPinStateReq: Encodable {
-    let itemPinned: Bool
-    let itemPinScope: String?
-    let prefOverride: SearchPrefOverrideDTO?
-}
-private struct SearchPinStateResp: Decodable {
-    let isPinned: Bool
-    let isMuted: Bool
-    let pinScopeLabel: String?
-    let overrideAfterClearing: SearchPrefOverrideDTO?
-}
-private struct SearchClearScopesReq: Encodable {
-    let itemPinScope: String?
-    let prefOverride: SearchPrefOverrideDTO?
-    let chatId: String
-}
-private struct SearchClearScopesResp: Decodable {
-    let scopes: [String?]
-}
-
 public enum SemanticSearchAPI {
     private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
-        let json = peAgentsCall(
-            op: "search.route_path",
-            inputJson: RustBridge.encode(SearchRouteReq(route: route, id: id))
-        )
-        return RustBridge.decode(SearchPathResp.self, from: json)?.path ?? fallback
+        peSrchRoutePath(route: route, id: id) ?? fallback
     }
 
     public static func related(
@@ -677,36 +639,29 @@ public enum RelatedContextLogic {
     }
 
     public static func sections(from items: [SemanticRelatedItem]) -> [Section] {
-        let json = peAgentsCall(
-            op: "search.sections",
-            inputJson: RustBridge.encode(SearchKindsReq(kinds: items.map(\.kind)))
-        )
-        guard let resp = RustBridge.decode(SearchSectionsResp.self, from: json) else { return [] }
-        return resp.sections.map { sec in
-            let grouped = sec.indices.compactMap { $0 >= 0 && $0 < items.count ? items[$0] : nil }
+        peSrchGroupSections(kinds: items.map(\.kind)).map { sec in
+            let grouped = sec.indices.compactMap { rawIdx -> SemanticRelatedItem? in
+                let idx = Int(rawIdx)
+                return idx >= 0 && idx < items.count ? items[idx] : nil
+            }
             return Section(id: sec.id, title: sec.title, icon: sec.icon, items: grouped)
         }
     }
 
     public static func kindDisplayName(_ kind: String) -> String {
-        let json = peAgentsCall(op: "search.kind_display_name", inputJson: RustBridge.encode(SearchValueReq(value: kind)))
-        return RustBridge.decode(SearchNameResp.self, from: json)?.name ?? kind.capitalized
+        peSrchKindDisplayName(kind: kind)
     }
 
     public static func kindIcon(_ kind: String) -> String {
-        let json = peAgentsCall(op: "search.kind_icon", inputJson: RustBridge.encode(SearchValueReq(value: kind)))
-        return RustBridge.decode(SearchIconResp.self, from: json)?.icon ?? "sparkles"
+        peSrchKindIcon(kind: kind)
     }
 
     public static func similarityBadge(_ score: Double) -> String {
-        let safe: Double? = score.isFinite ? score : nil
-        let json = peAgentsCall(op: "search.similarity_badge", inputJson: RustBridge.encode(SearchScoreReq(score: safe)))
-        return RustBridge.decode(SearchBadgeResp.self, from: json)?.badge ?? "0%"
+        peSrchSimilarityBadge(score: score)
     }
 
     public static func modelDisplayName(_ model: String) -> String {
-        let json = peAgentsCall(op: "search.model_display_name", inputJson: RustBridge.encode(SearchValueReq(value: model)))
-        return RustBridge.decode(SearchNameResp.self, from: json)?.name ?? model
+        peSrchModelDisplayName(model: model)
     }
 
     /// Local UI override state for a recalled-context pill after the person pins,
@@ -719,22 +674,21 @@ public enum RelatedContextLogic {
         case cleared
     }
 
-    private static func encodeOverride(_ override: RecalledContextPrefOverride?) -> SearchPrefOverrideDTO? {
+    private static func encodeOverride(_ override: RecalledContextPrefOverride?) -> PeSrchPrefOverride? {
         switch override {
-        case .pinned(let chatScoped): return SearchPrefOverrideDTO(kind: "pinned", chatScoped: chatScoped)
-        case .muted(let chatScoped): return SearchPrefOverrideDTO(kind: "muted", chatScoped: chatScoped)
-        case .cleared: return SearchPrefOverrideDTO(kind: "cleared", chatScoped: nil)
+        case .pinned(let chatScoped): return .pinned(chatScoped: chatScoped)
+        case .muted(let chatScoped): return .muted(chatScoped: chatScoped)
+        case .cleared: return .cleared
         case nil: return nil
         }
     }
 
-    private static func decodeOverride(_ dto: SearchPrefOverrideDTO?) -> RecalledContextPrefOverride? {
-        guard let dto else { return nil }
-        switch dto.kind {
-        case "pinned": return .pinned(chatScoped: dto.chatScoped ?? false)
-        case "muted": return .muted(chatScoped: dto.chatScoped ?? false)
-        case "cleared": return .cleared
-        default: return nil
+    private static func decodeOverride(_ value: PeSrchPrefOverride?) -> RecalledContextPrefOverride? {
+        switch value {
+        case .pinned(let chatScoped): return .pinned(chatScoped: chatScoped)
+        case .muted(let chatScoped): return .muted(chatScoped: chatScoped)
+        case .cleared: return .cleared
+        case nil: return nil
         }
     }
 
@@ -742,19 +696,11 @@ public enum RelatedContextLogic {
         itemPinned: Bool,
         itemPinScope: String?,
         override: RecalledContextPrefOverride?
-    ) -> SearchPinStateResp {
-        let json = peAgentsCall(
-            op: "search.pin_state",
-            inputJson: RustBridge.encode(SearchPinStateReq(
-                itemPinned: itemPinned,
-                itemPinScope: itemPinScope,
-                prefOverride: encodeOverride(override)
-            ))
-        )
-        return RustBridge.decode(
-            SearchPinStateResp.self,
-            from: json,
-            fallback: SearchPinStateResp(isPinned: itemPinned, isMuted: false, pinScopeLabel: nil, overrideAfterClearing: SearchPrefOverrideDTO(kind: "cleared", chatScoped: nil))
+    ) -> PeSrchPinState {
+        peSrchPinState(
+            itemPinned: itemPinned,
+            itemPinScope: itemPinScope,
+            prefOverride: encodeOverride(override)
         )
     }
 
@@ -784,15 +730,11 @@ public enum RelatedContextLogic {
         override: RecalledContextPrefOverride?,
         chatId: String
     ) -> [String?] {
-        let json = peAgentsCall(
-            op: "search.clear_chat_scopes",
-            inputJson: RustBridge.encode(SearchClearScopesReq(
-                itemPinScope: item.pinScope,
-                prefOverride: encodeOverride(override),
-                chatId: chatId
-            ))
+        peSrchClearChatScopes(
+            itemPinScope: item.pinScope,
+            prefOverride: encodeOverride(override),
+            chatId: chatId
         )
-        return RustBridge.decode(SearchClearScopesResp.self, from: json)?.scopes ?? []
     }
 
     /// Returns the local override to store after `clearChatScopes` succeeds.

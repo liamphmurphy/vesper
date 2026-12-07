@@ -379,6 +379,206 @@ pub fn build_api_path(input: &BuildPathInput) -> Option<String> {
     Some(path)
 }
 
+// MARK: - Typed UniFFI exports
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KnApiEmbedClassifyInput {
+    pub ref_val: String,
+    pub kind: String,
+    pub title: Option<String>,
+    pub markdown: Option<String>,
+    pub url: Option<String>,
+    pub content_type: Option<String>,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KnApiEmbedClassification {
+    pub is_image: bool,
+    pub is_video: bool,
+    pub is_audio: bool,
+    pub is_pdf: bool,
+    pub is_file: bool,
+    pub has_inline_preview: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KnApiPendingChange {
+    pub state: Option<String>,
+    pub index: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KnApiEmbed {
+    pub ref_val: String,
+    pub kind: String,
+    pub title: Option<String>,
+    pub markdown: Option<String>,
+    pub url: Option<String>,
+    pub content_type: Option<String>,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KnApiListPagesQueryInput {
+    pub q: Option<String>,
+    pub tag: Option<String>,
+    pub folder: Option<String>,
+    pub audience: Option<String>,
+    pub include_agent: bool,
+    pub orphans: bool,
+    pub unresolved: bool,
+    pub kind: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KnApiQueryItem {
+    pub name: String,
+    pub value: String,
+}
+
+#[uniffi::export]
+pub fn kn_api_normalize_audience(raw: String) -> String {
+    normalize_audience(&raw).to_string()
+}
+
+#[uniffi::export]
+pub fn kn_api_normalize_page_kind(raw: String) -> String {
+    normalize_page_kind(&raw).to_string()
+}
+
+#[uniffi::export]
+pub fn kn_api_classify_embed(input: KnApiEmbedClassifyInput) -> KnApiEmbedClassification {
+    let out = classify_embed(&EmbedClassifyInput {
+        ref_val: input.ref_val,
+        kind: input.kind,
+        title: input.title,
+        markdown: input.markdown,
+        url: input.url,
+        content_type: input.content_type,
+        available: input.available,
+    });
+    KnApiEmbedClassification {
+        is_image: out.is_image,
+        is_video: out.is_video,
+        is_audio: out.is_audio,
+        is_pdf: out.is_pdf,
+        is_file: out.is_file,
+        has_inline_preview: out.has_inline_preview,
+    }
+}
+
+#[uniffi::export]
+pub fn kn_api_pending_change_indices(changes: Vec<KnApiPendingChange>) -> Vec<i64> {
+    changes
+        .iter()
+        .enumerate()
+        .filter_map(|(offset, change)| {
+            let state = change
+                .state
+                .as_deref()
+                .unwrap_or("pending")
+                .to_ascii_lowercase();
+            if state != "pending" {
+                return None;
+            }
+            Some(change.index.unwrap_or(offset as i64))
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn kn_api_attachment_usage_summary(usage_count: i64) -> String {
+    attachment_usage_summary(usage_count)
+}
+
+#[uniffi::export]
+pub fn kn_api_attachment_as_embed(
+    ref_val: String,
+    filename: String,
+    title: String,
+    url: String,
+    content_type: String,
+) -> KnApiEmbed {
+    let wire = attachment_as_embed(&AttachmentEmbedInput {
+        ref_val,
+        filename,
+        title,
+        url,
+        content_type,
+    });
+    KnApiEmbed {
+        ref_val: wire.ref_val,
+        kind: wire.kind,
+        title: wire.title,
+        markdown: wire.markdown,
+        url: wire.url,
+        content_type: wire.content_type,
+        available: wire.available,
+    }
+}
+
+#[uniffi::export]
+pub fn kn_api_uploaded_asset_as_embed(
+    ref_val: String,
+    filename: Option<String>,
+    url: String,
+    content_type: Option<String>,
+) -> KnApiEmbed {
+    let wire = uploaded_asset_as_embed(&UploadedAssetEmbedInput {
+        ref_val,
+        filename,
+        url,
+        content_type,
+    });
+    KnApiEmbed {
+        ref_val: wire.ref_val,
+        kind: wire.kind,
+        title: wire.title,
+        markdown: wire.markdown,
+        url: wire.url,
+        content_type: wire.content_type,
+        available: wire.available,
+    }
+}
+
+#[uniffi::export]
+pub fn kn_api_list_pages_query(input: KnApiListPagesQueryInput) -> Vec<KnApiQueryItem> {
+    build_list_pages_query(&ListPagesQueryInput {
+        q: input.q,
+        tag: input.tag,
+        folder: input.folder,
+        audience: input.audience,
+        include_agent: input.include_agent,
+        orphans: input.orphans,
+        unresolved: input.unresolved,
+        kind: input.kind,
+        limit: input.limit,
+        offset: input.offset,
+    })
+    .into_iter()
+    .map(|item| KnApiQueryItem {
+        name: item.name,
+        value: item.value,
+    })
+    .collect()
+}
+
+#[uniffi::export]
+pub fn kn_api_build_path(
+    route: String,
+    id: Option<String>,
+    version_id: Option<String>,
+) -> Option<String> {
+    build_api_path(&BuildPathInput {
+        route,
+        id,
+        version_id,
+    })
+}
+
 #[derive(Debug, Deserialize)]
 struct RawInput {
     raw: String,

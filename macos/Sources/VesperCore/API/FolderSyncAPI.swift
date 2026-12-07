@@ -1,13 +1,6 @@
 import Foundation
 import VesperClient
 
-private struct FSDisplayPathReq: Encodable { let localPath: String; let homeDir: String }
-private struct FSPathResp: Decodable { let path: String }
-private struct FSValueReq: Encodable { let value: String }
-private struct FSNameResp: Decodable { let name: String }
-private struct FSLabelResp: Decodable { let label: String }
-private struct FSRouteReq: Encodable { let route: String; let id: String? }
-
 /// One mounted local Markdown / Obsidian folder synced two-way with a Knowledge subtree.
 public struct KnowledgeFolderSync: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
@@ -81,35 +74,19 @@ public struct KnowledgeFolderSync: Codable, Sendable, Equatable, Hashable, Ident
     }
 
     public var displayPath: String {
-        let json = peAgentsCall(
-            op: "folder_sync.display_path",
-            inputJson: RustBridge.encode(FSDisplayPathReq(localPath: localPath, homeDir: NSHomeDirectory()))
-        )
-        return RustBridge.decode(FSPathResp.self, from: json)?.path ?? localPath
+        peSyncDisplayPath(localPath: localPath, homeDir: NSHomeDirectory())
     }
 
     public var folderName: String {
-        let json = peAgentsCall(
-            op: "folder_sync.folder_name",
-            inputJson: RustBridge.encode(FSValueReq(value: localPath))
-        )
-        return RustBridge.decode(FSNameResp.self, from: json)?.name ?? localPath
+        peSyncFolderName(localPath: localPath)
     }
 
     public var directionLabel: String {
-        let json = peAgentsCall(
-            op: "folder_sync.direction_label",
-            inputJson: RustBridge.encode(FSValueReq(value: direction))
-        )
-        return RustBridge.decode(FSLabelResp.self, from: json)?.label ?? "Two-Way"
+        peSyncDirectionLabel(direction: direction)
     }
 
     public var policyLabel: String {
-        let json = peAgentsCall(
-            op: "folder_sync.policy_label",
-            inputJson: RustBridge.encode(FSValueReq(value: conflictPolicy))
-        )
-        return RustBridge.decode(FSLabelResp.self, from: json)?.label ?? "Keep both"
+        peSyncPolicyLabel(conflictPolicy: conflictPolicy)
     }
 }
 
@@ -267,11 +244,7 @@ public struct ResolveFolderSyncConflictBody: Encodable, Sendable, Equatable {
 
 public enum FolderSyncAPI {
     private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
-        let json = peAgentsCall(
-            op: "folder_sync.route_path",
-            inputJson: RustBridge.encode(FSRouteReq(route: route, id: id))
-        )
-        return RustBridge.decode(FSPathResp.self, from: json)?.path ?? fallback
+        peSyncRoutePath(route: route, id: id) ?? fallback
     }
 
     public static func list() -> APIRequest<KnowledgeFolderSyncsResponse> {

@@ -376,15 +376,7 @@ public struct BrowserExtensionClient: Sendable {
     }
 
     private static func routePath(_ route: String, id: String? = nil) -> String {
-        struct Req: Encodable {
-            let route: String
-            let id: String?
-        }
-        struct Resp: Decodable {
-            let path: String
-        }
-        let json = brCoreCall(op: "api.extension_route_path", inputJson: RustBridge.encode(Req(route: route, id: id)))
-        return RustBridge.decode(Resp.self, from: json)?.path ?? "/api/v1/browser-extension/\(route)"
+        brApiExtensionRoutePath(route: route, id: id) ?? "/api/v1/browser-extension/\(route)"
     }
 
     public func fetchConfig() async throws -> BrowserExtensionConfig {
@@ -406,10 +398,7 @@ public struct BrowserExtensionClient: Sendable {
     }
 
     public func stopShare(shareId: String, reason: String = "person") async throws -> BrowserShare {
-        struct Req: Encodable { let reason: String }
-        struct Resp: Decodable { let body: String }
-        let json = brCoreCall(op: "api.stop_share_body", inputJson: RustBridge.encode(Req(reason: reason)))
-        let bodyStr = RustBridge.decode(Resp.self, from: json)?.body ?? "{\"reason\":\"person\"}"
+        let bodyStr = brApiStopShareBody(reason: reason)
         return try await perform("POST", "stop_share", id: shareId, body: Data(bodyStr.utf8))
     }
 
@@ -424,10 +413,7 @@ public struct BrowserExtensionClient: Sendable {
     }
 
     public func addNeverShare(host: String) async throws -> BrowserExtensionConfig {
-        struct Req: Encodable { let host: String }
-        struct Resp: Decodable { let body: String }
-        let json = brCoreCall(op: "api.add_never_share_body", inputJson: RustBridge.encode(Req(host: host)))
-        let bodyStr = RustBridge.decode(Resp.self, from: json)?.body ?? "{}"
+        let bodyStr = brApiAddNeverShareBody(host: host)
         return try await perform("POST", "add_never_share", body: Data(bodyStr.utf8))
     }
 

@@ -1,15 +1,8 @@
 import Foundation
 import VesperClient
 
-private struct DoctorRouteReq: Encodable { let route: String }
-private struct DoctorPathResp: Decodable { let path: String }
-
 private func doctorRoutePath(_ route: String, fallback: String) -> String {
-    let json = peAgentsCall(
-        op: "doctor.route_path",
-        inputJson: RustBridge.encode(DoctorRouteReq(route: route))
-    )
-    return RustBridge.decode(DoctorPathResp.self, from: json)?.path ?? fallback
+    peDocRoutePath(route: route) ?? fallback
 }
 
 // MARK: - Doctor / Runtime Health Models

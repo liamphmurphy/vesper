@@ -1171,23 +1171,10 @@ public enum RecordingsAPI {
         APIRequest.delete("/recordings/voiceprints/\(APIPath.escape(id))", template: "/recordings/voiceprints/{id}", decode: .empty)
     }
 
-    private struct AudioURLReq: Encodable {
-        let baseUrl: String
-        let id: String
-    }
-
-    private struct URLRes: Decodable {
-        let url: String
-    }
-
     /// Builds the audio streaming URL `/api/v1/recordings/{id}/audio` against `baseURL`.
     public static func audioURL(baseURL: URL, id: String) -> URL {
-        let json = peCommsCall(
-            op: "recordings.audio_url",
-            inputJson: RustBridge.encode(AudioURLReq(baseUrl: baseURL.absoluteString, id: id))
-        )
-        if let urlStr = RustBridge.decode(URLRes.self, from: json)?.url,
-           let url = URL(string: urlStr) {
+        let urlStr = peRecAudioUrl(baseUrl: baseURL.absoluteString, id: id)
+        if let url = URL(string: urlStr) {
             return url
         }
         let escaped = APIPath.escape(id)
@@ -1198,72 +1185,36 @@ public enum RecordingsAPI {
 // MARK: - Pure Logic Helpers
 
 public enum RecordingsLogic: Sendable {
-    private struct MsReq: Encodable { let ms: Int64 }
-    private struct SegmentInput: Encodable {
-        let id: String
-        let startMs: Int64
-        let endMs: Int64
-        let speaker: String
-        let text: String
-    }
-    private struct SegmentsReq: Encodable { let segments: [SegmentInput] }
-    private struct SummarizeReq: Encodable {
-        let id: String
-        let title: String
-        let sourceKind: String
-        let durationMs: Int64
-        let transcriptText: String
-        let segments: [SegmentInput]
-    }
-    private struct TextRes: Decodable { let text: String }
-    private struct SpeakersRes: Decodable { let speakers: [String] }
-
-    private static func wireSegments(_ segments: [RecordingTranscriptSegment]) -> [SegmentInput] {
+    private static func wireSegments(_ segments: [RecordingTranscriptSegment]) -> [PeRecSegment] {
         segments.map {
-            SegmentInput(id: $0.id, startMs: $0.startMs, endMs: $0.endMs, speaker: $0.speaker, text: $0.text)
+            PeRecSegment(id: $0.id, startMs: $0.startMs, endMs: $0.endMs, speaker: $0.speaker, text: $0.text)
         }
     }
 
     /// Formats a millisecond duration as `MM:SS` or `H:MM:SS` when at least one hour.
     public static func formatDuration(ms: Int64) -> String {
-        let json = peCommsCall(
-            op: "recordings.format_duration",
-            inputJson: RustBridge.encode(MsReq(ms: ms))
-        )
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? "00:00"
+        peRecFormatDuration(ms: ms)
     }
 
     /// Formats a millisecond offset as `[MM:SS]`.
     public static func formatTimestamp(ms: Int64) -> String {
-        let json = peCommsCall(
-            op: "recordings.format_timestamp",
-            inputJson: RustBridge.encode(MsReq(ms: ms))
-        )
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? "[00:00]"
+        peRecFormatTimestamp(ms: ms)
     }
 
     /// Returns unique non-empty speaker labels in first-seen order.
     public static func uniqueSpeakers(in segments: [RecordingTranscriptSegment]) -> [String] {
-        let json = peCommsCall(
-            op: "recordings.unique_speakers",
-            inputJson: RustBridge.encode(SegmentsReq(segments: wireSegments(segments)))
-        )
-        return RustBridge.decode(SpeakersRes.self, from: json)?.speakers ?? []
+        peRecUniqueSpeakers(segments: wireSegments(segments))
     }
 
     /// Sorts transcript segments deterministically by `startMs` and renders `[MM:SS] Speaker: text` lines.
     public static func mergeTranscriptText(segments: [RecordingTranscriptSegment]) -> String {
-        let json = peCommsCall(
-            op: "recordings.merge_transcript",
-            inputJson: RustBridge.encode(SegmentsReq(segments: wireSegments(segments)))
-        )
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? ""
+        peRecMergeTranscript(segments: wireSegments(segments))
     }
 
     /// Builds a structured handoff prompt for asking a Persona in Chat to summarize a recording
     /// and extract structured action items.
     public static func summarizePrompt(for recording: MeetingRecording) -> String {
-        let req = SummarizeReq(
+        peRecSummarizePrompt(
             id: recording.id,
             title: recording.title,
             sourceKind: recording.sourceKind,
@@ -1271,10 +1222,5 @@ public enum RecordingsLogic: Sendable {
             transcriptText: recording.transcriptText,
             segments: wireSegments(recording.segments)
         )
-        let json = peCommsCall(
-            op: "recordings.summarize_prompt",
-            inputJson: RustBridge.encode(req)
-        )
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? ""
     }
 }

@@ -595,36 +595,17 @@ public enum SheetChartType: String, Codable, Sendable, Equatable, Hashable, Case
 
     public var id: String { rawValue }
 
-    private struct ChartTypeMetaReq: Encodable { let chartType: String }
-    private struct ChartTypeMetaRes: Decodable {
-        let canonical: String
-        let label: String
-        let sfSymbol: String
-    }
-
     public var label: String {
-        let json = peSheetsCall(
-            op: "data.chart_type_meta",
-            inputJson: RustBridge.encode(ChartTypeMetaReq(chartType: rawValue))
-        )
-        return RustBridge.decode(ChartTypeMetaRes.self, from: json)?.label ?? "Bar"
+        peShChartTypeMeta(chartType: rawValue).label
     }
 
     public var sfSymbol: String {
-        let json = peSheetsCall(
-            op: "data.chart_type_meta",
-            inputJson: RustBridge.encode(ChartTypeMetaReq(chartType: rawValue))
-        )
-        return RustBridge.decode(ChartTypeMetaRes.self, from: json)?.sfSymbol ?? "chart.bar"
+        peShChartTypeMeta(chartType: rawValue).sfSymbol
     }
 
     public init(from decoder: any Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        let json = peSheetsCall(
-            op: "data.chart_type_meta",
-            inputJson: RustBridge.encode(ChartTypeMetaReq(chartType: raw))
-        )
-        let canonical = RustBridge.decode(ChartTypeMetaRes.self, from: json)?.canonical ?? "bar"
+        let canonical = peShChartTypeMeta(chartType: raw).canonical
         self = SheetChartType(rawValue: canonical) ?? .bar
     }
 }
@@ -1043,23 +1024,8 @@ public struct SheetEmbedSpec: Sendable, Equatable, Hashable {
         self.height = height
     }
 
-    private struct ParseEmbedSpecReq: Encodable { let raw: String }
-    private struct ParseEmbedSpecDTO: Decodable {
-        let workbookId: String
-        let sheet: String?
-        let range: String?
-        let chartId: String?
-        let title: String?
-        let height: Double?
-    }
-    private struct ParseEmbedSpecRes: Decodable { let spec: ParseEmbedSpecDTO? }
-
     public static func parse(_ raw: String) -> SheetEmbedSpec? {
-        let json = peSheetsCall(
-            op: "data.parse_embed_spec",
-            inputJson: RustBridge.encode(ParseEmbedSpecReq(raw: raw))
-        )
-        guard let dto = RustBridge.decode(ParseEmbedSpecRes.self, from: json)?.spec else {
+        guard let dto = peShParseEmbedSpec(raw: raw) else {
             return nil
         }
         return SheetEmbedSpec(

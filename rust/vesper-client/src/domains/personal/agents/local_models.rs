@@ -123,6 +123,54 @@ struct RouteReq {
     id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeLlmProviderSummaryInput {
+    pub enabled: bool,
+    pub last_status: String,
+}
+
+#[uniffi::export]
+pub fn pe_llm_route_path(route: String, id: Option<String>) -> Option<String> {
+    api_route_path(&route, id.as_deref()).ok()
+}
+
+#[uniffi::export]
+pub fn pe_llm_default_base_url(kind: String) -> String {
+    default_base_url(&kind).to_string()
+}
+
+#[uniffi::export]
+pub fn pe_llm_kind_label(raw_kind: String) -> String {
+    kind_label(&raw_kind)
+}
+
+#[uniffi::export]
+pub fn pe_llm_status_tone(last_status: String) -> String {
+    status_tone(&last_status).to_string()
+}
+
+#[uniffi::export]
+pub fn pe_llm_summary_line(
+    providers: Vec<PeLlmProviderSummaryInput>,
+    model_count: i64,
+    auto_fallback: bool,
+    background_tasks_local: bool,
+) -> String {
+    let input = StatusSummaryInput {
+        providers: providers
+            .into_iter()
+            .map(|p| ProviderSummaryInput {
+                enabled: p.enabled,
+                last_status: p.last_status,
+            })
+            .collect(),
+        model_count: model_count.max(0) as usize,
+        auto_fallback,
+        background_tasks_local,
+    };
+    summary_line(&input)
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "local_models.default_base_url" => {

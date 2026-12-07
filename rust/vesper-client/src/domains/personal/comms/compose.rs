@@ -159,6 +159,46 @@ struct UrlRes {
     url: String,
 }
 
+#[uniffi::export]
+pub fn pe_comp_parse_address_list(raw: String) -> Vec<String> {
+    parse_address_list(&raw)
+}
+
+#[uniffi::export]
+pub fn pe_comp_format_address_list(addrs: Vec<String>) -> String {
+    format_address_list(&addrs)
+}
+
+#[uniffi::export]
+pub fn pe_comp_reply_subject(original: String) -> String {
+    reply_subject(&original)
+}
+
+#[uniffi::export]
+pub fn pe_comp_format_attachment_size(bytes: i64) -> String {
+    format_attachment_size(bytes)
+}
+
+#[uniffi::export]
+pub fn pe_comp_draft_status_label(status: String) -> String {
+    draft_status_label(&status)
+}
+
+#[uniffi::export]
+pub fn pe_comp_draft_status_tone(status: String) -> String {
+    draft_status_tone(&status)
+}
+
+#[uniffi::export]
+pub fn pe_comp_attachment_download_url(
+    base_url: String,
+    folder: String,
+    uid: i64,
+    part_id: String,
+) -> String {
+    attachment_download_url(&base_url, &folder, uid, &part_id)
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "compose.parse_address_list" => {

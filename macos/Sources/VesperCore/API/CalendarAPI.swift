@@ -1702,112 +1702,26 @@ public enum CalendarAPI {
 // MARK: - Pure Calendar Logic
 
 public enum CalendarLogic: Sendable {
-    private struct SplitOccReq: Encodable { let externalId: String }
-    private struct SplitOccRes: Decodable {
-        let baseId: String
-        let occurrenceStartEpoch: Int64?
-    }
-    private struct IsoReq: Encodable { let epochSecs: Int64 }
-    private struct TextRes: Decodable { let text: String }
-    private struct FormatTimeRangeReq: Encodable {
-        let startIso: String
-        let endIso: String
-        let allDay: Bool
-        let startTzOffsetSecs: Int64
-        let endTzOffsetSecs: Int64
-    }
-    private struct GroupEventInput: Encodable {
-        let startAt: String
-        let allDay: Bool
-        let title: String
-        let tzOffsetSecs: Int64
-    }
-    private struct GroupEventsReq: Encodable { let events: [GroupEventInput] }
-    private struct DayGroupOut: Decodable {
-        let dayKey: String
-        let indices: [Int]
-    }
-    private struct FormatDayHeaderReq: Encodable {
-        let dayKey: String
-        let nowEpochSecs: Int64
-        let nowTzOffsetSecs: Int64
-    }
-    private struct ParseDayKeyReq: Encodable { let dayKey: String }
-    private struct ParseDayKeyRes: Decodable {
-        let valid: Bool
-        let year: Int?
-        let month: Int?
-        let day: Int?
-    }
-    private struct KnownEventInput: Encodable {
-        let calendarName: String
-        let calendarColor: String
-    }
-    private struct KnownSourceInput: Encodable {
-        let kind: String
-        let name: String
-        let color: String
-    }
-    private struct KnownCalendarsReq: Encodable {
-        let events: [KnownEventInput]
-        let sources: [KnownSourceInput]
-    }
-    private struct KnownCalendarOut: Decodable {
-        let name: String
-        let color: String
-    }
-    private struct ReminderInput: Encodable {
-        let dueAt: String?
-        let priority: Int64
-        let completed: Bool
-        let title: String
-    }
-    private struct PartitionRemindersReq: Encodable {
-        let reminders: [ReminderInput]
-        let nowEpoch: Double
-        let startOfTomorrowEpoch: Double
-    }
-    private struct PartitionRemindersRes: Decodable {
-        let overdue: [Int]
-        let today: [Int]
-        let upcoming: [Int]
-        let noDue: [Int]
-    }
-    private struct KindReq: Encodable { let kind: String }
-    private struct ProposalReq: Encodable {
-        let kind: String
-        let payload: [String: JSONValue]
-        let reason: String
-        let startTzOffsetSecs: Int64
-        let endTzOffsetSecs: Int64
-        let dueTzOffsetSecs: Int64
-    }
-    private struct ProposalSummaryRes: Decodable {
-        let title: String
-        let detail: String
-    }
-    private struct ProposalDetailsRes: Decodable {
-        let title: String
-        let kindLabel: String
-        let dateTimeText: String?
-        let calendarName: String?
-        let location: String?
-        let notes: String?
-        let reason: String?
-        let isAllDay: Bool
+    private static func wireProposalPayload(_ payload: [String: JSONValue]) -> PeCalProposalPayload {
+        let allDay: Bool? = if case .bool(let b) = payload["all_day"] { b } else { nil }
+        return PeCalProposalPayload(
+            title: payload["title"]?.stringValue,
+            startAt: payload["start_at"]?.stringValue,
+            endAt: payload["end_at"]?.stringValue,
+            allDay: allDay,
+            location: payload["location"]?.stringValue,
+            calendarName: payload["calendar_name"]?.stringValue,
+            listName: payload["list_name"]?.stringValue,
+            dueAt: payload["due_at"]?.stringValue,
+            notes: payload["notes"]?.stringValue
+        )
     }
 
     /// Splits the external ID the EventKit bridge gives one occurrence of a repeating event
     /// (`<eventIdentifier>@<start, Unix seconds>`) into the series identifier and the occurrence's
     /// start. A plain identifier has no occurrence start.
     public static func splitOccurrenceExternalId(_ externalId: String) -> (baseId: String, occurrenceStart: Date?) {
-        let json = peCommsCall(
-            op: "calendar.split_occurrence_external_id",
-            inputJson: RustBridge.encode(SplitOccReq(externalId: externalId))
-        )
-        guard let res = RustBridge.decode(SplitOccRes.self, from: json) else {
-            return (externalId, nil)
-        }
+        let res = peCalSplitOccurrenceExternalId(externalId: externalId)
         return (res.baseId, res.occurrenceStartEpoch.map { Date(timeIntervalSince1970: TimeInterval($0)) })
     }
 
@@ -1815,11 +1729,7 @@ public enum CalendarLogic: Sendable {
     public static func isoString(from date: Date) -> String {
         let secs = date.timeIntervalSince1970
         let epochSecs: Int64 = secs.isFinite ? Int64(floor(secs)) : 0
-        let json = peCommsCall(
-            op: "calendar.iso_string",
-            inputJson: RustBridge.encode(IsoReq(epochSecs: epochSecs))
-        )
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? ""
+        return peCalIsoString(epochSecs: epochSecs)
     }
 
     /// Formats an event time range (e.g. `"9:00 AM – 10:30 AM"` or `"All day"`).
@@ -1832,19 +1742,13 @@ public enum CalendarLogic: Sendable {
         let defaultOffset = Int64(timeZone.secondsFromGMT())
         let startOffset = APIDate.parse(startISO).map { Int64(timeZone.secondsFromGMT(for: $0)) } ?? defaultOffset
         let endOffset = APIDate.parse(endISO).map { Int64(timeZone.secondsFromGMT(for: $0)) } ?? defaultOffset
-        let json = peCommsCall(
-            op: "calendar.format_time_range",
-            inputJson: RustBridge.encode(
-                FormatTimeRangeReq(
-                    startIso: startISO,
-                    endIso: endISO,
-                    allDay: allDay,
-                    startTzOffsetSecs: startOffset,
-                    endTzOffsetSecs: endOffset
-                )
-            )
+        return peCalFormatTimeRange(
+            startIso: startISO,
+            endIso: endISO,
+            allDay: allDay,
+            startTzOffsetSecs: startOffset,
+            endTzOffsetSecs: endOffset
         )
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? (startISO.isEmpty ? "—" : startISO)
     }
 
     /// Groups events by local calendar day key (`YYYY-MM-DD`), sorted chronologically.
@@ -1856,16 +1760,12 @@ public enum CalendarLogic: Sendable {
         let defaultOffset = Int64(calendar.timeZone.secondsFromGMT())
         let inputs = events.map { ev in
             let offset = APIDate.parse(ev.startAt).map { Int64(calendar.timeZone.secondsFromGMT(for: $0)) } ?? defaultOffset
-            return GroupEventInput(startAt: ev.startAt, allDay: ev.allDay, title: ev.title, tzOffsetSecs: offset)
+            return PeCalGroupEventInput(startAt: ev.startAt, allDay: ev.allDay, title: ev.title, tzOffsetSecs: offset)
         }
-        let json = peCommsCall(
-            op: "calendar.group_events_by_day",
-            inputJson: RustBridge.encode(GroupEventsReq(events: inputs))
-        )
-        let groups = RustBridge.decode([DayGroupOut].self, from: json, fallback: [])
-        return groups.map { group in
-            let items = group.indices.compactMap { idx in
-                events.indices.contains(idx) ? events[idx] : nil
+        return peCalGroupEventsByDay(events: inputs).map { group in
+            let items = group.indices.compactMap { rawIdx -> CalendarEvent? in
+                let idx = Int(rawIdx)
+                return events.indices.contains(idx) ? events[idx] : nil
             }
             return (dayKey: group.dayKey, events: items)
         }
@@ -1880,28 +1780,13 @@ public enum CalendarLogic: Sendable {
         let nowSecs = now.timeIntervalSince1970
         let epochSecs: Int64 = nowSecs.isFinite ? Int64(floor(nowSecs)) : 0
         let tzOffset = Int64(calendar.timeZone.secondsFromGMT(for: now))
-        let json = peCommsCall(
-            op: "calendar.format_day_header",
-            inputJson: RustBridge.encode(
-                FormatDayHeaderReq(dayKey: dayKey, nowEpochSecs: epochSecs, nowTzOffsetSecs: tzOffset)
-            )
-        )
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? dayKey
+        return peCalFormatDayHeader(dayKey: dayKey, nowEpochSecs: epochSecs, nowTzOffsetSecs: tzOffset)
     }
 
     /// Parses a `YYYY-MM-DD` day key into start-of-day in `calendar`.
     public static func date(fromDayKey dayKey: String, calendar: Calendar = .current) -> Date? {
-        let json = peCommsCall(
-            op: "calendar.parse_day_key",
-            inputJson: RustBridge.encode(ParseDayKeyReq(dayKey: dayKey))
-        )
-        guard let res = RustBridge.decode(ParseDayKeyRes.self, from: json),
-              res.valid,
-              let year = res.year,
-              let month = res.month,
-              let day = res.day
-        else { return nil }
-        return calendar.date(from: DateComponents(year: year, month: month, day: day))
+        guard let parts = peCalParseDayKey(dayKey: dayKey) else { return nil }
+        return calendar.date(from: DateComponents(year: Int(parts.year), month: Int(parts.month), day: Int(parts.day)))
     }
 
     /// Collects distinct `(name, color)` calendars from current events and sources, sorted alphabetically.
@@ -1909,17 +1794,10 @@ public enum CalendarLogic: Sendable {
         from events: [CalendarEvent],
         sources: [CalendarSource] = []
     ) -> [(name: String, color: String)] {
-        let req = KnownCalendarsReq(
-            events: events.map { KnownEventInput(calendarName: $0.calendarName, calendarColor: $0.calendarColor) },
-            sources: sources.map { KnownSourceInput(kind: $0.kind, name: $0.name, color: $0.color) }
-        )
-        let json = peCommsCall(
-            op: "calendar.known_calendars",
-            inputJson: RustBridge.encode(req)
-        )
-        return RustBridge.decode([KnownCalendarOut].self, from: json, fallback: []).map {
-            (name: $0.name, color: $0.color)
-        }
+        peCalKnownCalendars(
+            events: events.map { PeCalKnownEventInput(calendarName: $0.calendarName, calendarColor: $0.calendarColor) },
+            sources: sources.map { PeCalKnownSourceInput(kind: $0.kind, name: $0.name, color: $0.color) }
+        ).map { (name: $0.name, color: $0.color) }
     }
 
     /// Partitions reminders into Overdue, Today, Upcoming, and Anytime (`noDue`).
@@ -1938,22 +1816,18 @@ public enum CalendarLogic: Sendable {
         let nowEpoch = now.timeIntervalSince1970.isFinite ? now.timeIntervalSince1970 : 0
         let tomorrowEpoch = startOfTomorrow.timeIntervalSince1970.isFinite ? startOfTomorrow.timeIntervalSince1970 : nowEpoch + 86_400
 
-        let req = PartitionRemindersReq(
+        let res = peCalPartitionReminders(
             reminders: reminders.map {
-                ReminderInput(dueAt: $0.dueAt, priority: Int64($0.priority), completed: $0.completed, title: $0.title)
+                PeCalReminderInput(dueAt: $0.dueAt, priority: Int64($0.priority), completed: $0.completed, title: $0.title)
             },
             nowEpoch: nowEpoch,
             startOfTomorrowEpoch: tomorrowEpoch
         )
-        let json = peCommsCall(
-            op: "calendar.partition_reminders",
-            inputJson: RustBridge.encode(req)
-        )
-        guard let res = RustBridge.decode(PartitionRemindersRes.self, from: json) else {
-            return ([], [], [], reminders)
-        }
-        let pick: ([Int]) -> [CalendarReminder] = { idxs in
-            idxs.compactMap { reminders.indices.contains($0) ? reminders[$0] : nil }
+        let pick: ([UInt32]) -> [CalendarReminder] = { idxs in
+            idxs.compactMap { rawIdx in
+                let idx = Int(rawIdx)
+                return reminders.indices.contains(idx) ? reminders[idx] : nil
+            }
         }
         return (
             overdue: pick(res.overdue),
@@ -1979,32 +1853,20 @@ public enum CalendarLogic: Sendable {
             .flatMap { APIDate.parse($0) }
             .map { Int64(timeZone.secondsFromGMT(for: $0)) } ?? defaultOffset
 
-        let json = peCommsCall(
-            op: "calendar.proposal_summary",
-            inputJson: RustBridge.encode(
-                ProposalReq(
-                    kind: proposal.kind,
-                    payload: proposal.payload,
-                    reason: proposal.reason,
-                    startTzOffsetSecs: startOffset,
-                    endTzOffsetSecs: endOffset,
-                    dueTzOffsetSecs: dueOffset
-                )
-            )
+        let res = peCalProposalSummary(
+            kind: proposal.kind,
+            payload: wireProposalPayload(proposal.payload),
+            reason: proposal.reason,
+            startTzOffsetSecs: startOffset,
+            endTzOffsetSecs: endOffset,
+            dueTzOffsetSecs: dueOffset
         )
-        if let res = RustBridge.decode(ProposalSummaryRes.self, from: json) {
-            return (title: res.title, detail: res.detail)
-        }
-        return (title: proposalKindLabel(proposal.kind), detail: proposal.reason)
+        return (title: res.title, detail: res.detail)
     }
 
     /// Human-readable short badge label for a calendar proposal kind.
     public static func proposalKindLabel(_ kind: String) -> String {
-        let json = peCommsCall(
-            op: "calendar.proposal_kind_label",
-            inputJson: RustBridge.encode(KindReq(kind: kind))
-        )
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? kind
+        peCalProposalKindLabel(kind: kind)
     }
 
     /// Extracts structured display fields for rendering a calendar proposal in chat cards and review modals.
@@ -2032,32 +1894,24 @@ public enum CalendarLogic: Sendable {
             .flatMap { APIDate.parse($0) }
             .map { Int64(resolvedTZ.secondsFromGMT(for: $0)) } ?? defaultOffset
 
-        let json = peCommsCall(
-            op: "calendar.proposal_details",
-            inputJson: RustBridge.encode(
-                ProposalReq(
-                    kind: proposal.kind,
-                    payload: proposal.payload,
-                    reason: proposal.reason,
-                    startTzOffsetSecs: startOffset,
-                    endTzOffsetSecs: endOffset,
-                    dueTzOffsetSecs: dueOffset
-                )
-            )
+        let res = peCalProposalDetails(
+            kind: proposal.kind,
+            payload: wireProposalPayload(proposal.payload),
+            reason: proposal.reason,
+            startTzOffsetSecs: startOffset,
+            endTzOffsetSecs: endOffset,
+            dueTzOffsetSecs: dueOffset
         )
-        if let res = RustBridge.decode(ProposalDetailsRes.self, from: json) {
-            return CalendarProposalDetails(
-                title: res.title,
-                kindLabel: res.kindLabel,
-                dateTimeText: res.dateTimeText,
-                calendarName: res.calendarName,
-                location: res.location,
-                notes: res.notes,
-                reason: res.reason,
-                isAllDay: res.isAllDay
-            )
-        }
-        return CalendarProposalDetails(title: proposalKindLabel(proposal.kind), kindLabel: proposalKindLabel(proposal.kind))
+        return CalendarProposalDetails(
+            title: res.title,
+            kindLabel: res.kindLabel,
+            dateTimeText: res.dateTimeText,
+            calendarName: res.calendarName,
+            location: res.location,
+            notes: res.notes,
+            reason: res.reason,
+            isAllDay: res.isAllDay
+        )
     }
 }
 
@@ -2147,67 +2001,6 @@ public struct CalendarEventDraft: Sendable, Equatable {
         endDate > startDate ? endDate : startDate.addingTimeInterval(allDay ? 86_400 : 3600)
     }
 
-    private struct AdjustedEndReq: Encodable {
-        let oldStartEpoch: Double
-        let newStartEpoch: Double
-        let currentEndEpoch: Double
-        let allDay: Bool
-    }
-    private struct EpochRes: Decodable { let epoch: Double }
-    private struct DefaultTimeRangeReq: Encodable {
-        let isSameDay: Bool
-        let nowHourBaseEpoch: Double
-        let nowMinute: Int64
-        let nowSecond: Int64
-        let anchorNineAmEpoch: Double
-    }
-    private struct NormalizeAllDayReq: Encodable {
-        let allDay: Bool
-        let startEpoch: Double
-        let endEpoch: Double
-        let dayStartEpoch: Double
-        let nextDayEpoch: Double
-        let endDayStartEpoch: Double
-        let nineAmEpoch: Double
-    }
-    private struct DateRangeRes: Decodable {
-        let startEpoch: Double
-        let endEpoch: Double
-    }
-    private struct MakeUpdateBodyReq: Encodable {
-        let title: String
-        let calendarName: String
-        let calendarColor: String
-        let location: String
-        let locationTitle: String
-        let locationLat: Double?
-        let locationLng: Double?
-        let url: String
-        let notes: String
-        let allDay: Bool
-        let startEpoch: Double
-        let endEpoch: Double
-        let timezone: String
-        let fallbackTimezone: String
-        let originalHadCoords: Bool
-    }
-    private struct MakeUpdateBodyRes: Decodable {
-        let calendarName: String
-        let calendarColor: String
-        let title: String
-        let notes: String
-        let location: String
-        let locationTitle: String
-        let locationLat: Double?
-        let locationLng: Double?
-        let clearCoords: Bool?
-        let url: String
-        let startAt: String
-        let endAt: String
-        let allDay: Bool
-        let timezone: String
-    }
-
     /// Shifts `endDate` forward when the user moves `startDate` to or past `endDate`,
     /// preserving the prior duration (or a sensible minimum).
     public static func adjustedEndDate(oldStart: Date, newStart: Date, currentEnd: Date, allDay: Bool) -> Date {
@@ -2215,16 +2008,8 @@ public struct CalendarEventDraft: Sendable, Equatable {
         let newS = newStart.timeIntervalSince1970
         let curE = currentEnd.timeIntervalSince1970
         guard oldS.isFinite, newS.isFinite, curE.isFinite else { return currentEnd }
-        let json = peCommsCall(
-            op: "calendar.adjusted_end_date",
-            inputJson: RustBridge.encode(
-                AdjustedEndReq(oldStartEpoch: oldS, newStartEpoch: newS, currentEndEpoch: curE, allDay: allDay)
-            )
-        )
-        if let epoch = RustBridge.decode(EpochRes.self, from: json)?.epoch, epoch.isFinite {
-            return Date(timeIntervalSince1970: epoch)
-        }
-        return currentEnd
+        let epoch = peCalAdjustedEndDate(oldStartEpoch: oldS, newStartEpoch: newS, currentEndEpoch: curE, allDay: allDay)
+        return epoch.isFinite ? Date(timeIntervalSince1970: epoch) : currentEnd
     }
 
     /// Computes a clean default start/end range for a newly created event:
@@ -2251,20 +2036,14 @@ public struct CalendarEventDraft: Sendable, Equatable {
 
         let baseEpoch = base.timeIntervalSince1970.isFinite ? base.timeIntervalSince1970 : 0
         let nineAmEpoch = anchorNineAm.timeIntervalSince1970.isFinite ? anchorNineAm.timeIntervalSince1970 : 0
-        let json = peCommsCall(
-            op: "calendar.default_time_range",
-            inputJson: RustBridge.encode(
-                DefaultTimeRangeReq(
-                    isSameDay: isSameDay,
-                    nowHourBaseEpoch: baseEpoch,
-                    nowMinute: Int64(comps.minute ?? 0),
-                    nowSecond: Int64(comps.second ?? 0),
-                    anchorNineAmEpoch: nineAmEpoch
-                )
-            )
+        let res = peCalDefaultTimeRange(
+            isSameDay: isSameDay,
+            nowHourBaseEpoch: baseEpoch,
+            nowMinute: Int64(comps.minute ?? 0),
+            nowSecond: Int64(comps.second ?? 0),
+            anchorNineAmEpoch: nineAmEpoch
         )
-        if let res = RustBridge.decode(DateRangeRes.self, from: json),
-           res.startEpoch.isFinite, res.endEpoch.isFinite {
+        if res.startEpoch.isFinite, res.endEpoch.isFinite {
             return (Date(timeIntervalSince1970: res.startEpoch), Date(timeIntervalSince1970: res.endEpoch))
         }
         return (anchorNineAm, anchorNineAm.addingTimeInterval(3600))
@@ -2294,22 +2073,16 @@ public struct CalendarEventDraft: Sendable, Equatable {
         guard sEpoch.isFinite, eEpoch.isFinite, dStart.isFinite, nDay.isFinite, eDay.isFinite, nAm.isFinite else {
             return (startDate, endDate)
         }
-        let json = peCommsCall(
-            op: "calendar.normalize_all_day_toggle",
-            inputJson: RustBridge.encode(
-                NormalizeAllDayReq(
-                    allDay: allDay,
-                    startEpoch: sEpoch,
-                    endEpoch: eEpoch,
-                    dayStartEpoch: dStart,
-                    nextDayEpoch: nDay,
-                    endDayStartEpoch: eDay,
-                    nineAmEpoch: nAm
-                )
-            )
+        let res = peCalNormalizeAllDayToggle(
+            allDay: allDay,
+            startEpoch: sEpoch,
+            endEpoch: eEpoch,
+            dayStartEpoch: dStart,
+            nextDayEpoch: nDay,
+            endDayStartEpoch: eDay,
+            nineAmEpoch: nAm
         )
-        if let res = RustBridge.decode(DateRangeRes.self, from: json),
-           res.startEpoch.isFinite, res.endEpoch.isFinite {
+        if res.startEpoch.isFinite, res.endEpoch.isFinite {
             return (Date(timeIntervalSince1970: res.startEpoch), Date(timeIntervalSince1970: res.endEpoch))
         }
         return (startDate, endDate)
@@ -2323,45 +2096,40 @@ public struct CalendarEventDraft: Sendable, Equatable {
         let safeLng = locationLng.flatMap { $0.isFinite ? $0 : nil }
         let sEpoch = startDate.timeIntervalSince1970.isFinite ? startDate.timeIntervalSince1970 : 0
         let eEpoch = endDate.timeIntervalSince1970.isFinite ? endDate.timeIntervalSince1970 : sEpoch
-        let req = MakeUpdateBodyReq(
-            title: title,
-            calendarName: calendarName,
-            calendarColor: calendarColor,
-            location: location,
-            locationTitle: locationTitle,
-            locationLat: safeLat,
-            locationLng: safeLng,
-            url: url,
-            notes: notes,
-            allDay: allDay,
-            startEpoch: sEpoch,
-            endEpoch: eEpoch,
-            timezone: timezone,
-            fallbackTimezone: TimeZone.current.identifier,
-            originalHadCoords: original.locationLat != nil || original.locationLng != nil
-        )
-        let json = peCommsCall(
-            op: "calendar.make_update_body",
-            inputJson: RustBridge.encode(req)
-        )
-        if let res = RustBridge.decode(MakeUpdateBodyRes.self, from: json) {
-            return UpdateCalendarEventBody(
-                calendarName: res.calendarName,
-                calendarColor: res.calendarColor,
-                title: res.title,
-                notes: res.notes,
-                location: res.location,
-                locationTitle: res.locationTitle,
-                locationLat: res.locationLat,
-                locationLng: res.locationLng,
-                clearCoords: res.clearCoords,
-                url: res.url,
-                startAt: res.startAt,
-                endAt: res.endAt,
-                allDay: res.allDay,
-                timezone: res.timezone
+        let res = peCalMakeUpdateBody(
+            input: PeCalUpdateBodyInput(
+                title: title,
+                calendarName: calendarName,
+                calendarColor: calendarColor,
+                location: location,
+                locationTitle: locationTitle,
+                locationLat: safeLat,
+                locationLng: safeLng,
+                url: url,
+                notes: notes,
+                allDay: allDay,
+                startEpoch: sEpoch,
+                endEpoch: eEpoch,
+                timezone: timezone,
+                fallbackTimezone: TimeZone.current.identifier,
+                originalHadCoords: original.locationLat != nil || original.locationLng != nil
             )
-        }
-        return UpdateCalendarEventBody(title: trimmedTitle)
+        )
+        return UpdateCalendarEventBody(
+            calendarName: res.calendarName,
+            calendarColor: res.calendarColor,
+            title: res.title,
+            notes: res.notes,
+            location: res.location,
+            locationTitle: res.locationTitle,
+            locationLat: res.locationLat,
+            locationLng: res.locationLng,
+            clearCoords: res.clearCoords,
+            url: res.url,
+            startAt: res.startAt,
+            endAt: res.endAt,
+            allDay: res.allDay,
+            timezone: res.timezone
+        )
     }
 }

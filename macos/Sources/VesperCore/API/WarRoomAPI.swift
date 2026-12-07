@@ -1010,23 +1010,6 @@ public struct RecordWarRoomOutcomeRequest: Codable, Sendable, Equatable {
 
 // MARK: - API Operations
 
-private struct WarRoomRouteReq: Encodable {
-    let route: String
-    let id: String?
-}
-
-private struct WarRoomRouteResp: Decodable {
-    let path: String
-}
-
-private struct WarRoomStatusQueryReq: Encodable {
-    let status: String?
-}
-
-private struct WarRoomStatusQueryResp: Decodable {
-    let status: String?
-}
-
 /// Endpoints for Blind War Room & Calibrated Decision Ledger (`server/internal/httpapi/war_room.go`).
 public enum WarRoomAPI {
     public static let sessionsInvalidation = QueryInvalidation(prefixes: [["war-room", "sessions"]])
@@ -1037,11 +1020,7 @@ public enum WarRoomAPI {
     public static let allInvalidation = QueryInvalidation(prefixes: [["war-room"]])
 
     private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
-        let json = peAgentsCall(
-            op: "war_room.route_path",
-            inputJson: RustBridge.encode(WarRoomRouteReq(route: route, id: id))
-        )
-        return RustBridge.decode(WarRoomRouteResp.self, from: json)?.path ?? fallback
+        peWrApiRoutePath(route: route, id: id) ?? fallback
     }
 
     /// 1. `GET /api/v1/war-room/sessions`
@@ -1084,11 +1063,7 @@ public enum WarRoomAPI {
 
     /// 7. `GET /api/v1/war-room/decisions`
     public static func listDecisions(status: String? = nil) -> APIRequest<WarRoomDecisionListResponse> {
-        let json = peAgentsCall(
-            op: "war_room.normalize_status_query",
-            inputJson: RustBridge.encode(WarRoomStatusQueryReq(status: status))
-        )
-        let statusParam = RustBridge.decode(WarRoomStatusQueryResp.self, from: json)?.status
+        let statusParam = peWrApiNormalizeStatusQuery(status: status)
         return APIRequest.get(routePath("decisions", fallback: "/war-room/decisions"), query: APIQuery.items(("status", statusParam)))
     }
 

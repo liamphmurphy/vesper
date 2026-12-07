@@ -60,6 +60,11 @@ struct BytesReq {
     bytes: i64,
 }
 
+#[uniffi::export]
+pub fn pe_ckpt_route_path(route: String, id: Option<String>) -> Option<String> {
+    api_route_path(&route, id.as_deref()).ok()
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "checkpoints.route_path" => {

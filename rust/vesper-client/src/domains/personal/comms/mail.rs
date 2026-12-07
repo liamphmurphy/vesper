@@ -193,6 +193,65 @@ struct BoolRes {
     value: bool,
 }
 
+#[uniffi::export]
+pub fn pe_mail_effective_display_name(display_name: String, fallback_email: String) -> String {
+    effective_display_name(&display_name, &fallback_email)
+}
+
+#[uniffi::export]
+pub fn pe_mail_provider_label(provider: String) -> String {
+    provider_label(&provider)
+}
+
+#[uniffi::export]
+pub fn pe_mail_folder_id(
+    folder_id: Option<String>,
+    account_id: Option<String>,
+    name: String,
+) -> String {
+    self::folder_id(folder_id.as_deref(), account_id.as_deref(), &name)
+}
+
+#[uniffi::export]
+pub fn pe_mail_followup_kind_label(kind: String) -> String {
+    followup_kind_label(&kind)
+}
+
+#[uniffi::export]
+pub fn pe_mail_followup_status_label(status: String, kind: String) -> String {
+    followup_status_label(&status, &kind)
+}
+
+#[uniffi::export]
+pub fn pe_mail_followup_status_tone(status: String, kind: String) -> String {
+    followup_status_tone(&status, &kind)
+}
+
+#[uniffi::export]
+pub fn pe_mail_followup_is_overdue(status: String, due_at: String, now_epoch_secs: f64) -> bool {
+    let safe_now = if now_epoch_secs.is_finite() {
+        now_epoch_secs
+    } else {
+        0.0
+    };
+    followup_is_overdue(&status, &due_at, safe_now)
+}
+
+#[uniffi::export]
+pub fn pe_mail_sender_display_name(from_name: String, from_email: String) -> String {
+    sender_display_name(&from_name, &from_email)
+}
+
+#[uniffi::export]
+pub fn pe_mail_has_one_click_unsubscribe(url: String, post_header: String) -> bool {
+    has_one_click_unsubscribe(&url, &post_header)
+}
+
+#[uniffi::export]
+pub fn pe_mail_iso8601_string(epoch_secs: i64) -> String {
+    format_iso8601_utc(epoch_secs)
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "mail.effective_display_name" => {

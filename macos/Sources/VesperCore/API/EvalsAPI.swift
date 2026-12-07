@@ -739,31 +739,13 @@ public struct ExecuteEvalRunBody: Codable, Sendable, Equatable {
     }
 }
 
-private struct EvalsRouteReq: Encodable { let route: String; let id: String? }
-private struct EvalsPathResp: Decodable { let path: String }
-private struct EvalsFloatReq: Encodable { let value: Double? }
-private struct EvalsIntReq: Encodable { let ms: Int64 }
-private struct EvalsStrReq: Encodable { let value: String }
-private struct EvalsTextResp: Decodable { let text: String }
-private struct EvalsToneResp: Decodable { let tone: String }
-private struct EvalsLabelResp: Decodable { let label: String }
-private struct EvalsCatalogResp: Decodable {
-    let availableHarnesses: [String]
-    let availableEfforts: [String]
-    let assertionKinds: [String]
-}
-
 // MARK: - API Request Builders
 
 public enum EvalsAPI {
     public static let invalidation = QueryInvalidation(prefixes: [["evals"]])
 
     private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
-        let json = peAgentsCall(
-            op: "evals.route_path",
-            inputJson: RustBridge.encode(EvalsRouteReq(route: route, id: id))
-        )
-        return RustBridge.decode(EvalsPathResp.self, from: json)?.path ?? fallback
+        peEvalRoutePath(route: route, id: id) ?? fallback
     }
 
     // --- Suites ---
@@ -867,14 +849,7 @@ public enum EvalsAPI {
 // MARK: - Pure Logic Helpers
 
 public enum EvalsLogic: Sendable {
-    private static let catalog: EvalsCatalogResp = {
-        let json = peAgentsCall(op: "evals.catalog", inputJson: "{}")
-        return RustBridge.decode(
-            EvalsCatalogResp.self,
-            from: json,
-            fallback: EvalsCatalogResp(availableHarnesses: [], availableEfforts: [], assertionKinds: [])
-        )
-    }()
+    private static let catalog: PeEvalCatalog = peEvalCatalog()
 
     public static var availableHarnesses: [String] { catalog.availableHarnesses }
     public static var availableEfforts: [String] { catalog.availableEfforts }
@@ -882,53 +857,41 @@ public enum EvalsLogic: Sendable {
 
     /// Formats a 0...1 ratio as a percentage with one decimal place (e.g., `0.875 -> "87.5%"`).
     public static func formatPercent(_ ratio: Double) -> String {
-        let safe: Double? = ratio.isFinite ? ratio : nil
-        let json = peAgentsCall(op: "evals.format_percent", inputJson: RustBridge.encode(EvalsFloatReq(value: safe)))
-        return RustBridge.decode(EvalsTextResp.self, from: json)?.text ?? "0.0%"
+        peEvalFormatPercent(ratio: ratio)
     }
 
     /// Formats a signed ratio delta as a percentage with sign (e.g., `+12.5%`, `-5.0%`, `0.0%`).
     public static func formatDeltaPercent(_ delta: Double) -> String {
-        let safe: Double? = delta.isFinite ? delta : nil
-        let json = peAgentsCall(op: "evals.format_delta_percent", inputJson: RustBridge.encode(EvalsFloatReq(value: safe)))
-        return RustBridge.decode(EvalsTextResp.self, from: json)?.text ?? "0.0%"
+        peEvalFormatDeltaPercent(delta: delta)
     }
 
     /// Formats a duration in milliseconds (`420ms` below 1s, `1.42s` at or above 1s).
     public static func formatLatency(ms: Int64) -> String {
-        let json = peAgentsCall(op: "evals.format_latency", inputJson: RustBridge.encode(EvalsIntReq(ms: ms)))
-        return RustBridge.decode(EvalsTextResp.self, from: json)?.text ?? "0ms"
+        peEvalFormatLatency(ms: ms)
     }
 
     /// Formats a signed latency delta in ms/s (e.g. `+120ms`, `-0.45s`, `0ms`).
     public static func formatDeltaLatency(ms: Int64) -> String {
-        let json = peAgentsCall(op: "evals.format_delta_latency", inputJson: RustBridge.encode(EvalsIntReq(ms: ms)))
-        return RustBridge.decode(EvalsTextResp.self, from: json)?.text ?? "0ms"
+        peEvalFormatDeltaLatency(ms: ms)
     }
 
     /// Formats a USD cost with four decimal places (`$0.0000` / `$0.0142`).
     public static func formatCostUSD(_ cost: Double) -> String {
-        let safe: Double? = cost.isFinite ? cost : nil
-        let json = peAgentsCall(op: "evals.format_cost_usd", inputJson: RustBridge.encode(EvalsFloatReq(value: safe)))
-        return RustBridge.decode(EvalsTextResp.self, from: json)?.text ?? "$0.0000"
+        peEvalFormatCostUsd(cost: cost)
     }
 
     /// Formats a signed USD cost delta (`+$0.0042`, `-$0.0010`, `$0.0000`).
     public static func formatDeltaCostUSD(_ delta: Double) -> String {
-        let safe: Double? = delta.isFinite ? delta : nil
-        let json = peAgentsCall(op: "evals.format_delta_cost_usd", inputJson: RustBridge.encode(EvalsFloatReq(value: safe)))
-        return RustBridge.decode(EvalsTextResp.self, from: json)?.text ?? "$0.0000"
+        peEvalFormatDeltaCostUsd(delta: delta)
     }
 
     /// Maps a case comparison status to a semantic UI tone name.
     public static func comparisonTone(for status: String) -> String {
-        let json = peAgentsCall(op: "evals.comparison_tone", inputJson: RustBridge.encode(EvalsStrReq(value: status)))
-        return RustBridge.decode(EvalsToneResp.self, from: json)?.tone ?? "muted"
+        peEvalComparisonTone(status: status)
     }
 
     /// Returns a human-readable label for an assertion kind.
     public static func assertionKindLabel(_ kind: String) -> String {
-        let json = peAgentsCall(op: "evals.assertion_kind_label", inputJson: RustBridge.encode(EvalsStrReq(value: kind)))
-        return RustBridge.decode(EvalsLabelResp.self, from: json)?.label ?? "Assertion"
+        peEvalAssertionKindLabel(kind: kind)
     }
 }

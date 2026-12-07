@@ -2,89 +2,20 @@ import Foundation
 import VesperClient
 
 private enum KnowledgeAPIRust {
-    struct RawReq: Encodable { let raw: String }
-    struct StringResp: Decodable { let value: String }
-    struct UsageCountReq: Encodable { let usage_count: Int }
-    struct PendingChangesReq: Encodable { let changes: [KnowledgePageChange] }
-    struct IndicesResp: Decodable { let indices: [Int] }
-    struct EmbedClassifyReq: Encodable {
-        let ref: String
-        let kind: String
-        let title: String?
-        let markdown: String?
-        let url: String?
-        let content_type: String?
-        let available: Bool
-    }
-    struct EmbedClassifyResp: Decodable {
-        let is_image: Bool
-        let is_video: Bool
-        let is_audio: Bool
-        let is_pdf: Bool
-        let is_file: Bool
-        let has_inline_preview: Bool
-    }
-    struct AttachmentEmbedReq: Encodable {
-        let ref: String
-        let filename: String
-        let title: String
-        let url: String
-        let content_type: String
-    }
-    struct UploadedAssetEmbedReq: Encodable {
-        let ref: String
-        let filename: String?
-        let url: String
-        let content_type: String?
-    }
-    struct ListPagesQueryReq: Encodable {
-        let q: String?
-        let tag: String?
-        let folder: String?
-        let audience: String?
-        let include_agent: Bool
-        let orphans: Bool
-        let unresolved: Bool
-        let kind: String?
-        let limit: Int?
-        let offset: Int?
-    }
-    struct QueryItemResp: Decodable {
-        let name: String
-        let value: String
-    }
-    struct QueryItemsResp: Decodable {
-        let items: [QueryItemResp]
-    }
-    struct BuildPathReq: Encodable {
-        let route: String
-        let id: String?
-        let version_id: String?
-    }
-
-    static func classify(_ embed: KnowledgeEmbed) -> EmbedClassifyResp {
-        let json = knCoreCall(
-            op: "api.embed_classify",
-            inputJson: RustBridge.encode(EmbedClassifyReq(
-                ref: embed.ref,
-                kind: embed.kind,
-                title: embed.title,
-                markdown: embed.markdown,
-                url: embed.url,
-                content_type: embed.contentType,
-                available: embed.available
-            ))
-        )
-        return RustBridge.decode(EmbedClassifyResp.self, from: json)
-            ?? EmbedClassifyResp(is_image: false, is_video: false, is_audio: false, is_pdf: false, is_file: false, has_inline_preview: false)
+    static func classify(_ embed: KnowledgeEmbed) -> KnApiEmbedClassification {
+        knApiClassifyEmbed(input: KnApiEmbedClassifyInput(
+            refVal: embed.ref,
+            kind: embed.kind,
+            title: embed.title,
+            markdown: embed.markdown,
+            url: embed.url,
+            contentType: embed.contentType,
+            available: embed.available
+        ))
     }
 
     static func buildPath(_ route: String, id: String? = nil, versionId: String? = nil) -> String {
-        let json = knCoreCall(
-            op: "api.build_path",
-            inputJson: RustBridge.encode(BuildPathReq(route: route, id: id, version_id: versionId))
-        )
-        return RustBridge.decode(StringResp.self, from: json)?.value ?? "/api/v1/knowledge"
+        knApiBuildPath(route: route, id: id, versionId: versionId) ?? "/api/v1/knowledge"
     }
 }
 
@@ -97,11 +28,7 @@ public enum KnowledgeAudience: String, Codable, Sendable, CaseIterable, Hashable
 
     public init(from decoder: any Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        let json = knCoreCall(
-            op: "api.normalize_audience",
-            inputJson: RustBridge.encode(KnowledgeAPIRust.RawReq(raw: raw))
-        )
-        let normalized = RustBridge.decode(KnowledgeAPIRust.StringResp.self, from: json)?.value ?? "private"
+        let normalized = knApiNormalizeAudience(raw: raw)
         self = KnowledgeAudience(rawValue: normalized) ?? .private
     }
 }
@@ -114,11 +41,7 @@ public enum KnowledgePageKind: String, Codable, Sendable, CaseIterable, Hashable
 
     public init(from decoder: any Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        let json = knCoreCall(
-            op: "api.normalize_page_kind",
-            inputJson: RustBridge.encode(KnowledgeAPIRust.RawReq(raw: raw))
-        )
-        let normalized = RustBridge.decode(KnowledgeAPIRust.StringResp.self, from: json)?.value ?? "document"
+        let normalized = knApiNormalizePageKind(raw: raw)
         self = KnowledgePageKind(rawValue: normalized) ?? .document
     }
 }
@@ -357,32 +280,32 @@ public struct KnowledgeEmbed: Codable, Sendable, Equatable, Hashable {
 
     /// True when this embed represents an image asset or library image with a loadable URL.
     public var isImageEmbed: Bool {
-        KnowledgeAPIRust.classify(self).is_image
+        KnowledgeAPIRust.classify(self).isImage
     }
 
     /// True when this embed represents a video attachment or library video with a loadable URL.
     public var isVideoEmbed: Bool {
-        KnowledgeAPIRust.classify(self).is_video
+        KnowledgeAPIRust.classify(self).isVideo
     }
 
     /// True when this embed represents an audio attachment with a loadable URL.
     public var isAudioEmbed: Bool {
-        KnowledgeAPIRust.classify(self).is_audio
+        KnowledgeAPIRust.classify(self).isAudio
     }
 
     /// True when this embed represents a PDF attachment with a loadable URL.
     public var isPDFEmbed: Bool {
-        KnowledgeAPIRust.classify(self).is_pdf
+        KnowledgeAPIRust.classify(self).isPdf
     }
 
     /// True when this embed represents a generic file attachment with a loadable URL.
     public var isFileEmbed: Bool {
-        KnowledgeAPIRust.classify(self).is_file
+        KnowledgeAPIRust.classify(self).isFile
     }
 
     /// True when the native Knowledge editor renders an inline preview card for this embed.
     public var hasInlinePreview: Bool {
-        KnowledgeAPIRust.classify(self).has_inline_preview
+        KnowledgeAPIRust.classify(self).hasInlinePreview
     }
 }
 
@@ -526,11 +449,9 @@ public struct PendingKnowledgeReview: Codable, Sendable, Equatable, Identifiable
 
     /// Pending changes that still need an accept or reject decision.
     public var pendingChangeIndices: [Int] {
-        let json = knCoreCall(
-            op: "api.pending_change_indices",
-            inputJson: RustBridge.encode(KnowledgeAPIRust.PendingChangesReq(changes: changes))
-        )
-        return RustBridge.decode(KnowledgeAPIRust.IndicesResp.self, from: json)?.indices ?? []
+        knApiPendingChangeIndices(
+            changes: changes.map { KnApiPendingChange(state: $0.state, index: $0.index.map(Int64.init)) }
+        ).map(Int.init)
     }
 }
 
@@ -1105,26 +1026,26 @@ public struct KnowledgeAttachment: Codable, Sendable, Equatable, Hashable, Ident
     public var isOrphaned: Bool { usageCount == 0 }
 
     public var usageSummary: String {
-        let json = knCoreCall(
-            op: "api.attachment_usage_summary",
-            inputJson: RustBridge.encode(KnowledgeAPIRust.UsageCountReq(usage_count: usageCount))
-        )
-        return RustBridge.decode(KnowledgeAPIRust.StringResp.self, from: json)?.value ?? "Orphaned"
+        knApiAttachmentUsageSummary(usageCount: Int64(usageCount))
     }
 
     public func asKnowledgeEmbed() -> KnowledgeEmbed {
-        let json = knCoreCall(
-            op: "api.attachment_as_embed",
-            inputJson: RustBridge.encode(KnowledgeAPIRust.AttachmentEmbedReq(
-                ref: ref,
-                filename: filename,
-                title: title,
-                url: url,
-                content_type: contentType
-            ))
+        let e = knApiAttachmentAsEmbed(
+            refVal: ref,
+            filename: filename,
+            title: title,
+            url: url,
+            contentType: contentType
         )
-        return RustBridge.decode(KnowledgeEmbed.self, from: json)
-            ?? KnowledgeEmbed(ref: "![[\(ref)]]", kind: "file", title: filename.isEmpty ? title : filename, url: url, contentType: contentType, available: true)
+        return KnowledgeEmbed(
+            ref: e.refVal,
+            kind: e.kind,
+            title: e.title,
+            markdown: e.markdown,
+            url: e.url,
+            contentType: e.contentType,
+            available: e.available
+        )
     }
 }
 
@@ -1246,17 +1167,21 @@ public struct KnowledgeUploadedAsset: Codable, Sendable, Equatable, Identifiable
     }
 
     public func asKnowledgeEmbed() -> KnowledgeEmbed {
-        let json = knCoreCall(
-            op: "api.uploaded_asset_as_embed",
-            inputJson: RustBridge.encode(KnowledgeAPIRust.UploadedAssetEmbedReq(
-                ref: ref,
-                filename: filename,
-                url: url,
-                content_type: contentType
-            ))
+        let e = knApiUploadedAssetAsEmbed(
+            refVal: ref,
+            filename: filename,
+            url: url,
+            contentType: contentType
         )
-        return RustBridge.decode(KnowledgeEmbed.self, from: json)
-            ?? KnowledgeEmbed(ref: "![[\(ref)]]", kind: "file", title: filename ?? ref, url: url, contentType: contentType, available: true)
+        return KnowledgeEmbed(
+            ref: e.refVal,
+            kind: e.kind,
+            title: e.title,
+            markdown: e.markdown,
+            url: e.url,
+            contentType: e.contentType,
+            available: e.available
+        )
     }
 }
 
@@ -1338,23 +1263,18 @@ public enum KnowledgeAPI {
         limit: Int? = nil,
         offset: Int? = nil
     ) -> APIRequest<KnowledgePageTable> {
-        let json = knCoreCall(
-            op: "api.list_pages_query",
-            inputJson: RustBridge.encode(KnowledgeAPIRust.ListPagesQueryReq(
-                q: q,
-                tag: tag,
-                folder: folder,
-                audience: audience?.rawValue,
-                include_agent: includeAgent,
-                orphans: orphans,
-                unresolved: unresolved,
-                kind: kind?.rawValue,
-                limit: limit,
-                offset: offset
-            ))
-        )
-        let query = (RustBridge.decode(KnowledgeAPIRust.QueryItemsResp.self, from: json)?.items ?? [])
-            .map { URLQueryItem(name: $0.name, value: $0.value) }
+        let query = knApiListPagesQuery(input: KnApiListPagesQueryInput(
+            q: q,
+            tag: tag,
+            folder: folder,
+            audience: audience?.rawValue,
+            includeAgent: includeAgent,
+            orphans: orphans,
+            unresolved: unresolved,
+            kind: kind?.rawValue,
+            limit: limit.map(Int64.init),
+            offset: offset.map(Int64.init)
+        )).map { URLQueryItem(name: $0.name, value: $0.value) }
         return APIRequest(
             method: "GET",
             template: "/knowledge/pages",

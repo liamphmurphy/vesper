@@ -980,6 +980,11 @@ pub fn en_tl_http_interpolate_preview(
     }
 }
 
+#[uniffi::export]
+pub fn en_api_http_path(route: String, id: Option<String>) -> Option<String> {
+    api_path(&route, id.as_deref()).ok()
+}
+
 // MARK: - Wire DTOs & Dispatch
 
 #[derive(Deserialize)]

@@ -783,17 +783,6 @@ private struct ExportSheetBody: Encodable, Sendable {
 // MARK: - API Request Builders
 
 public enum DBStudioAPI: Sendable {
-    private struct PathReq: Encodable {
-        let route: String
-        let id: String?
-        let schema: String?
-        let table: String?
-    }
-
-    private struct PathResp: Decodable {
-        let path: String
-    }
-
     private static func rustPath(
         _ route: String,
         id: String? = nil,
@@ -801,9 +790,7 @@ public enum DBStudioAPI: Sendable {
         table: String? = nil,
         fallback: String
     ) -> String {
-        let req = PathReq(route: route, id: id, schema: schema, table: table)
-        let json = enToolsCall(op: "db.api_path", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(PathResp.self, from: json)?.path ?? fallback
+        enApiDbPath(route: route, id: id, schema: schema, table: table) ?? fallback
     }
 
     /// GET /api/v1/db-studio/connections

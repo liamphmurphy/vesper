@@ -856,18 +856,8 @@ public struct CodeGraphDefinitionResponse: Codable, Sendable, Equatable, Hashabl
 // MARK: - API Request Builders
 
 public enum CodeGraphAPI: Sendable {
-    private struct PathReq: Encodable {
-        let route: String
-        let id: String?
-    }
-
-    private struct PathResp: Decodable {
-        let path: String
-    }
-
     private static func rustPath(_ route: String, id: String? = nil, fallback: String) -> String {
-        let json = enToolsCall(op: "codegraph.api_path", inputJson: RustBridge.encode(PathReq(route: route, id: id)))
-        return RustBridge.decode(PathResp.self, from: json)?.path ?? fallback
+        enApiCodegraphPath(route: route, id: id) ?? fallback
     }
 
     /// GET /api/v1/codegraph/repos
