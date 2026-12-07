@@ -111,6 +111,16 @@ func RedeemPairingCode(
 		return store.CompanionDevice{}, "", err
 	}
 
+	return MintDeviceToken(ctx, q, userID, deviceName, platform)
+}
+
+// MintDeviceToken creates a new revocable companion/CLI device row and returns its plaintext vcd_ token.
+func MintDeviceToken(
+	ctx context.Context,
+	q *store.Queries,
+	userID uuid.UUID,
+	deviceName, platform string,
+) (store.CompanionDevice, string, error) {
 	deviceName = strings.TrimSpace(deviceName)
 	if deviceName == "" {
 		deviceName = "iPhone"

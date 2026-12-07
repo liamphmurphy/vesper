@@ -40,14 +40,15 @@ func (s *Server) signedIn(next http.Handler) http.Handler {
 			return
 		}
 		if bearer := companionBearerToken(r); bearer != "" {
-			if !s.companionEnabled() {
-				writeError(w, http.StatusForbidden, api.Forbidden, "companion access is disabled", "")
-				return
-			}
 			dev, ok, err := companion.AuthenticateDeviceToken(r.Context(), s.Q, bearer)
 			if err != nil {
 				s.Log.Error("companion device token lookup", "err", err)
 				writeError(w, http.StatusInternalServerError, api.Internal, "internal error", "")
+				return
+			}
+			isCLIDevice := ok && (dev.Platform == "cli" || dev.Platform == "tui")
+			if !isCLIDevice && !s.companionEnabled() {
+				writeError(w, http.StatusForbidden, api.Forbidden, "companion access is disabled", "")
 				return
 			}
 			if !ok {
