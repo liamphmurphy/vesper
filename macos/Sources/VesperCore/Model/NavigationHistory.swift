@@ -1,15 +1,19 @@
 import Foundation
+import VesperClient
 
 /// Per-tab browser-style navigation history for native Vesper tabs.
+/// Backed by the Rust core (`shell/nav/history.rs`).
 public struct NavigationHistory: Sendable, Equatable {
     private var entries: [String]
     private var index: Int
     private let maxEntries: Int
 
     public init(initial path: String, maxEntries: Int = 100) {
-        self.maxEntries = max(1, maxEntries)
-        self.entries = [Self.normalize(path)]
-        self.index = 0
+        let clampedMax = max(1, maxEntries)
+        let state = shNavHistoryNew(initial: path, maxEntries: UInt32(clampedMax))
+        self.maxEntries = Int(state.maxEntries)
+        self.entries = state.entries
+        self.index = Int(state.index)
     }
 
     public var current: String { entries[index] }
@@ -17,52 +21,39 @@ public struct NavigationHistory: Sendable, Equatable {
     public var canGoForward: Bool { index + 1 < entries.count }
     public var count: Int { entries.count }
 
+    private var rustState: ShNavHistoryState {
+        ShNavHistoryState(
+            entries: entries,
+            index: UInt32(max(0, index)),
+            maxEntries: UInt32(max(1, maxEntries))
+        )
+    }
+
     /// Records a navigation to `path`.
     /// - Parameter replace: Overwrites the current entry instead of pushing, used for automatic
     ///   redirects so Back does not return to the redirecting route.
     /// - Returns: `true` if the current entry changed.
     @discardableResult
     public mutating func navigate(to path: String, replace: Bool = false) -> Bool {
-        let normalized = Self.normalize(path)
-        if normalized == entries[index] { return false }
-        if replace {
-            if index > 0 && entries[index - 1] == normalized {
-                entries.remove(at: index)
-                index -= 1
-            } else {
-                entries[index] = normalized
-            }
-            return true
-        }
-        if index + 1 < entries.count {
-            entries.removeSubrange((index + 1)...)
-        }
-        entries.append(normalized)
-        index += 1
-        if entries.count > maxEntries {
-            let overflow = entries.count - maxEntries
-            entries.removeFirst(overflow)
-            index = max(0, index - overflow)
-        }
-        return true
+        let result = shNavHistoryNavigate(state: rustState, path: path, replace: replace)
+        entries = result.state.entries
+        index = Int(result.state.index)
+        return result.changed
     }
 
     /// Moves back one entry and returns its path, or `nil` when already at the start.
     public mutating func goBack() -> String? {
-        guard canGoBack else { return nil }
-        index -= 1
-        return entries[index]
+        let result = shNavHistoryGoBack(state: rustState)
+        entries = result.state.entries
+        index = Int(result.state.index)
+        return result.path
     }
 
     /// Moves forward one entry and returns its path, or `nil` when already at the end.
     public mutating func goForward() -> String? {
-        guard canGoForward else { return nil }
-        index += 1
-        return entries[index]
-    }
-
-    private static func normalize(_ path: String) -> String {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "/" : trimmed
+        let result = shNavHistoryGoForward(state: rustState)
+        entries = result.state.entries
+        index = Int(result.state.index)
+        return result.path
     }
 }

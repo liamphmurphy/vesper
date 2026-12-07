@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// The Learn study view's left sidebar navigator model: the course progress,
 /// optional next-part status/actions, and lessons grouped by unit.
@@ -111,9 +112,12 @@ public enum LearnNav {
         actionError: String? = nil
     ) -> StudyNextPart? {
         let summary = course.summary
-        let building = summary.state != .ready
-        let partZeroBased = building ? summary.part : summary.part + 1
-        guard summary.parts >= 2, !(!building && partZeroBased >= summary.parts) else { return nil }
+        guard let rawPart = shNavLearnNextPartZeroBased(
+            state: summary.state.rawValue,
+            part: Int64(summary.part),
+            parts: Int64(summary.parts)
+        ) else { return nil }
+        let partZeroBased = Int(rawPart)
         let parts = course.outline?.parts ?? []
         let title = partZeroBased >= 0 && partZeroBased < parts.count ? parts[partZeroBased].title : nil
         return StudyNextPart(
@@ -271,19 +275,16 @@ public enum LearnNav {
     }
 
     public static func action(for command: NativeCommand, lessonKeys: Set<String>) -> Action? {
-        switch command {
-        case .navAction(id, backAction, _, _):
-            return .back
-        case .navAction(id, deleteAction, _, _):
-            return .delete
-        case .navActivate(id, let itemId, let newTab):
-            if itemId == planNextItem { return .planNext }
-            if itemId == stopBuildItem { return .stopBuild }
-            if itemId == reviewItem { return .reviewOutline(newTab: newTab) }
-            if lessonKeys.contains(itemId) { return .selectLesson(itemId, newTab: newTab) }
+        guard let raw = shNavLearnRouteStudyCommand(cmd: command.shNavInput, lessonKeys: Array(lessonKeys)) else {
             return nil
-        default:
-            return nil
+        }
+        switch raw {
+        case .back: return .back
+        case .delete: return .delete
+        case .planNext: return .planNext
+        case .stopBuild: return .stopBuild
+        case .reviewOutline(let newTab): return .reviewOutline(newTab: newTab)
+        case .selectLesson(let key, let newTab): return .selectLesson(key, newTab: newTab)
         }
     }
 
@@ -304,11 +305,14 @@ public enum LearnNav {
         error: String? = nil
     ) -> NavModel {
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let needle = trimmed.lowercased()
-        let filtered: [API.CourseSummary] = needle.isEmpty ? courses : courses.filter { c in
-            c.topic.lowercased().contains(needle)
-                || (c.nextLesson?.lowercased().contains(needle) ?? false)
-                || c.buildNote.lowercased().contains(needle)
+        let filtered: [API.CourseSummary] = shNavLearnFilterCourses(
+            courses: courses.map {
+                ShNavLearnCourseFilterInput(topic: $0.topic, nextLesson: $0.nextLesson, buildNote: $0.buildNote)
+            },
+            search: search
+        ).compactMap { idx -> API.CourseSummary? in
+            let i = Int(idx)
+            return i < courses.count ? courses[i] : nil
         }
 
         let sections: [NavSection]
@@ -418,20 +422,13 @@ public enum LearnNav {
     }
 
     public static func coursesAction(for command: NativeCommand) -> CoursesAction? {
-        switch command {
-        case .navAction(coursesNavId, newCourseAction, _, _):
-            return .newCourse
-        case .navAction(coursesNavId, openNewTabMenu, let itemId?, _):
-            return .openCourse(itemId, newTab: true)
-        case .navAction(coursesNavId, copyLinkMenu, let itemId?, _):
-            return .copyLink(itemId)
-        case .navSearch(coursesNavId, coursesSearchId, let value):
-            return .search(value)
-        case .navActivate(coursesNavId, let itemId, let newTab):
-            if itemId == retryCoursesItem { return .retry }
-            return .openCourse(itemId, newTab: newTab)
-        default:
-            return nil
+        guard let raw = shNavLearnRouteCoursesCommand(cmd: command.shNavInput) else { return nil }
+        switch raw {
+        case .newCourse: return .newCourse
+        case .search(let value): return .search(value)
+        case .retry: return .retry
+        case .openCourse(let id, let newTab): return .openCourse(id, newTab: newTab)
+        case .copyLink(let id): return .copyLink(id)
         }
     }
 }

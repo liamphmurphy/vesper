@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 public struct ToastItemModel: Sendable, Equatable, Identifiable {
     public let id: String
@@ -17,9 +18,30 @@ public struct ToastItemModel: Sendable, Equatable, Identifiable {
         self.actionLabel = actionLabel
         self.durationMs = durationMs
     }
+
+    fileprivate var rust: ShNavToastItem {
+        ShNavToastItem(
+            id: id,
+            title: title,
+            description: description,
+            tone: tone.rawValue,
+            actionLabel: actionLabel,
+            durationMs: Int64(durationMs)
+        )
+    }
+
+    fileprivate init(_ raw: ShNavToastItem) {
+        self.id = raw.id
+        self.title = raw.title
+        self.description = raw.description
+        self.tone = ToastTone(rawValue: raw.tone) ?? .neutral
+        self.actionLabel = raw.actionLabel
+        self.durationMs = Int(raw.durationMs)
+    }
 }
 
 /// Pure bounded queue logic for window-level native toast HUD pills.
+/// Backed by the Rust core (`shell/nav/toast_queue.rs`).
 public enum ToastQueueLogic: Sendable {
     public static let maxVisible = 3
 
@@ -29,29 +51,16 @@ public enum ToastQueueLogic: Sendable {
         into existing: [ToastItemModel],
         maxVisible: Int = maxVisible
     ) -> (visible: [ToastItemModel], evicted: [ToastItemModel]) {
-        let limit = max(1, maxVisible)
-        var updated: [ToastItemModel]
-        if let index = existing.firstIndex(where: { $0.id == item.id }) {
-            updated = existing
-            updated[index] = item
-        } else {
-            updated = existing + [item]
-        }
-        var evicted: [ToastItemModel] = []
-        if updated.count > limit {
-            let overflow = updated.count - limit
-            evicted = Array(updated.prefix(overflow))
-            updated.removeFirst(overflow)
-        }
-        return (updated, evicted)
+        let res = shNavToastUpsert(
+            item: item.rust,
+            existing: existing.map(\.rust),
+            maxVisible: Int64(maxVisible)
+        )
+        return (res.visible.map(ToastItemModel.init), res.evicted.map(ToastItemModel.init))
     }
 
     public static func remove(id: String, from existing: [ToastItemModel]) -> (visible: [ToastItemModel], removed: ToastItemModel?) {
-        guard let index = existing.firstIndex(where: { $0.id == id }) else {
-            return (existing, nil)
-        }
-        var next = existing
-        let removed = next.remove(at: index)
-        return (next, removed)
+        let res = shNavToastRemove(id: id, existing: existing.map(\.rust))
+        return (res.visible.map(ToastItemModel.init), res.removed.map(ToastItemModel.init))
     }
 }

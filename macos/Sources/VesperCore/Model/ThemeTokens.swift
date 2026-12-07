@@ -1,6 +1,8 @@
 import Foundation
+import VesperClient
 
 /// A colour as the page wrote it, "#RRGGBB" or "#RRGGBBAA", in 0…1 components.
+/// Backed by the Rust core (`shell/nav/theme_tokens.rs`).
 public struct RGBA: Sendable, Equatable {
     public var red: Double, green: Double, blue: Double, alpha: Double
 
@@ -9,14 +11,11 @@ public struct RGBA: Sendable, Equatable {
     }
 
     public init?(hex: String) {
-        guard hex.hasPrefix("#"), hex.count == 7 || hex.count == 9,
-              let value = UInt64(hex.dropFirst(), radix: 16) else { return nil }
-        let hasAlpha = hex.count == 9
-        let rgb = hasAlpha ? value >> 8 : value
-        red = Double((rgb >> 16) & 0xff) / 255
-        green = Double((rgb >> 8) & 0xff) / 255
-        blue = Double(rgb & 0xff) / 255
-        alpha = hasAlpha ? Double(value & 0xff) / 255 : 1
+        guard let parsed = shNavParseHexRgba(hex: hex) else { return nil }
+        self.red = parsed.red
+        self.green = parsed.green
+        self.blue = parsed.blue
+        self.alpha = parsed.alpha
     }
 }
 
@@ -67,17 +66,8 @@ public struct ThemeTokens: Sendable, Equatable {
 
         /// Size in px at type scale 1, CSS weight, and line-height multiple.
         public var metrics: (size: Double, weight: Int, lineHeight: Double) {
-            switch self {
-            case .display: (26, 600, 1.2)
-            case .title: (19, 600, 1.3)
-            case .heading: (14, 600, 1.45)
-            case .body: (13, 400, 1.45)
-            case .reading: (14, 400, 1.65)
-            case .chat: (15, 400, 1.6)
-            case .small: (12, 400, 1.45)
-            case .micro: (10, 600, 1.2)
-            case .mono: (12, 400, 1.45)
-            }
+            let m = shNavTextStyleMetrics(style: rawValue)
+            return (m.size, Int(m.weight), m.lineHeight)
         }
 
         public var isMonospaced: Bool { self == .mono }
@@ -88,8 +78,7 @@ public struct ThemeTokens: Sendable, Equatable {
 
     /// Extra space between lines, in points, for a style's CSS line-height at the interface text size.
     public func lineSpacing(_ style: TextStyle) -> Double {
-        let size = pointSize(style)
-        return max(0, size * style.metrics.lineHeight - size * 1.2)
+        shNavTextLineSpacing(style: style.rawValue, scale: typeScale)
     }
 
     /// The point size of a style at the current content text size (independent of interface zoom).
@@ -97,7 +86,6 @@ public struct ThemeTokens: Sendable, Equatable {
 
     /// Extra space between lines, in points, for a style's CSS line-height at the content text size.
     public func contentLineSpacing(_ style: TextStyle) -> Double {
-        let size = contentPointSize(style)
-        return max(0, size * style.metrics.lineHeight - size * 1.2)
+        shNavTextLineSpacing(style: style.rawValue, scale: contentScale)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure `NavModel` builder and `NativeCommand` parser for Native Sheets (`/sheets` and `/sheets/:id`).
 public enum SheetsNav: Sendable {
@@ -40,11 +41,14 @@ public enum SheetsNav: Sendable {
         loading: Bool = false
     ) -> NavModel {
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let needle = trimmed.lowercased()
-        let filteredWorkbooks = needle.isEmpty ? workbooks : workbooks.filter { wb in
-            wb.title.lowercased().contains(needle)
-                || wb.description.lowercased().contains(needle)
-                || wb.sheetNames.contains { $0.lowercased().contains(needle) }
+        let filteredWorkbooks = shNavSheetsFilterWorkbooks(
+            workbooks: workbooks.map {
+                ShNavSheetWorkbookFilterInput(title: $0.title, description: $0.description, sheetNames: $0.sheetNames)
+            },
+            search: search
+        ).compactMap { idx -> SheetWorkbookSummary? in
+            let i = Int(idx)
+            return i < workbooks.count ? workbooks[i] : nil
         }
 
         var sections: [NavSection] = []
@@ -136,13 +140,10 @@ public enum SheetsNav: Sendable {
             )
         )
 
-        let selectedId: String? = {
-            if let wb = activeWorkbook, !wb.sheets.isEmpty {
-                let clamped = max(0, min(activeSheetIndex, wb.sheets.count - 1))
-                return "\(sheetPrefix)\(clamped)"
-            }
-            return nil
-        }()
+        let selectedId: String? = shNavSheetsSelectedId(
+            sheetCount: Int64(activeWorkbook?.sheets.count ?? 0),
+            activeSheetIndex: Int64(activeSheetIndex)
+        )
 
         return NavModel(
             id: navId,
@@ -158,43 +159,19 @@ public enum SheetsNav: Sendable {
     }
 
     public static func action(for command: NativeCommand) -> Action? {
-        switch command {
-        case .navAction(navId, newWorkbookActionId, _, _):
-            return .newWorkbook
-        case .navAction(navId, refreshActionId, _, _):
-            return .refresh
-        case .navAction(navId, addSheetActionId, _, _):
-            return .addSheet
-        case .navAction(navId, importCSVActionId, _, _):
-            return .importCSV
-        case .navAction(navId, exportCSVActionId, _, _):
-            return .exportCSV
-        case .navAction(navId, openNewTabMenuId, let itemId?, _):
-            guard itemId.hasPrefix(workbookPrefix) else { return nil }
-            return .openWorkbook(id: String(itemId.dropFirst(workbookPrefix.count)), newTab: true)
-        case .navAction(navId, deleteWorkbookMenuId, let itemId?, _):
-            guard itemId.hasPrefix(workbookPrefix) else { return nil }
-            return .deleteWorkbook(id: String(itemId.dropFirst(workbookPrefix.count)))
-        case .navSearch(navId, searchId, let value):
-            return .search(value)
-        case .navActivate(navId, let itemId, let newTab):
-            if itemId == hubItemId {
-                return .openHub(newTab: newTab)
-            }
-            if itemId.hasPrefix(workbookPrefix) {
-                return .openWorkbook(id: String(itemId.dropFirst(workbookPrefix.count)), newTab: newTab)
-            }
-            if itemId.hasPrefix(sheetPrefix),
-               let idx = Int(itemId.dropFirst(sheetPrefix.count))
-            {
-                return .selectSheet(index: idx)
-            }
-            if itemId.hasPrefix(proposalPrefix) {
-                return .focusProposal(id: String(itemId.dropFirst(proposalPrefix.count)))
-            }
-            return nil
-        default:
-            return nil
+        guard let raw = shNavSheetsRouteCommand(cmd: command.shNavInput) else { return nil }
+        switch raw {
+        case .newWorkbook: return .newWorkbook
+        case .refresh: return .refresh
+        case .addSheet: return .addSheet
+        case .importCsv: return .importCSV
+        case .exportCsv: return .exportCSV
+        case .search(let value): return .search(value)
+        case .openHub(let newTab): return .openHub(newTab: newTab)
+        case .openWorkbook(let id, let newTab): return .openWorkbook(id: id, newTab: newTab)
+        case .deleteWorkbook(let id): return .deleteWorkbook(id: id)
+        case .selectSheet(let index): return .selectSheet(index: Int(index))
+        case .focusProposal(let id): return .focusProposal(id: id)
         }
     }
 }

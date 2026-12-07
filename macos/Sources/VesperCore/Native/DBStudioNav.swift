@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure `NavModel` builder and `NativeCommand` parser for Native Database Studio (`/db-studio`).
 public enum DBStudioNav: Sendable {
@@ -66,19 +67,15 @@ public enum DBStudioNav: Sendable {
         loadingSchema: Bool = false
     ) -> NavModel {
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let needle = trimmed.lowercased()
 
         // Section 1: Connections (builtin -> custom_app -> saved)
-        let orderedConnections = connections.sorted { lhs, rhs in
-            let rank: (DBConnection) -> Int = { c in
-                if c.isBuiltin { return 0 }
-                if c.isCustomApp { return 1 }
-                return 2
+        let orderedConnections = shNavDbStudioOrderConnections(
+            connections: connections.map {
+                ShNavDbConnOrderInput(name: $0.name, isBuiltin: $0.isBuiltin, isCustomApp: $0.isCustomApp)
             }
-            let r1 = rank(lhs)
-            let r2 = rank(rhs)
-            if r1 != r2 { return r1 < r2 }
-            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        ).compactMap { idx -> DBConnection? in
+            let i = Int(idx)
+            return i < connections.count ? connections[i] : nil
         }
 
         let connectionItems: [NavItem] = orderedConnections.map { conn in
@@ -130,10 +127,14 @@ public enum DBStudioNav: Sendable {
         }
 
         // Section 2: Tables & Views
-        let filteredTables = needle.isEmpty ? tables : tables.filter { t in
-            t.name.lowercased().contains(needle)
-                || t.qualifiedName.lowercased().contains(needle)
-                || t.columns.contains { $0.name.lowercased().contains(needle) }
+        let filteredTables = shNavDbStudioFilterTables(
+            tables: tables.map {
+                ShNavDbTableFilterInput(name: $0.name, qualifiedName: $0.qualifiedName, columnNames: $0.columns.map(\.name))
+            },
+            search: search
+        ).compactMap { idx -> DBTableSchema? in
+            let i = Int(idx)
+            return i < tables.count ? tables[i] : nil
         }
 
         let tableItems: [NavItem] = filteredTables.map { table in
@@ -158,10 +159,14 @@ public enum DBStudioNav: Sendable {
         }
 
         // Section 3: Saved Queries
-        let filteredQueries = needle.isEmpty ? savedQueries : savedQueries.filter { q in
-            q.title.lowercased().contains(needle)
-                || q.description.lowercased().contains(needle)
-                || q.sqlText.lowercased().contains(needle)
+        let filteredQueries = shNavDbStudioFilterQueries(
+            queries: savedQueries.map {
+                ShNavDbQueryFilterInput(title: $0.title, description: $0.description, sqlText: $0.sqlText)
+            },
+            search: search
+        ).compactMap { idx -> DBSavedQuery? in
+            let i = Int(idx)
+            return i < savedQueries.count ? savedQueries[i] : nil
         }
 
         let queryItems: [NavItem] = filteredQueries.map { q in
@@ -190,18 +195,12 @@ public enum DBStudioNav: Sendable {
 
         let queriesEmptyText = trimmed.isEmpty ? "No saved queries." : "No matching queries."
 
-        let selectedNavItemId: String? = {
-            if activeTab == .browse, let selectedTableId {
-                return "\(tablePrefix)\(selectedTableId)"
-            }
-            if activeTab == .sql, let selectedQueryId {
-                return "\(queryPrefix)\(selectedQueryId)"
-            }
-            if let selectedTableId, activeTab == .erd {
-                return "\(tablePrefix)\(selectedTableId)"
-            }
-            return selectedConnectionId.map { "\(connectionPrefix)\($0)" }
-        }()
+        let selectedNavItemId: String? = shNavDbStudioSelectedId(
+            activeTab: activeTab.rawValue,
+            selectedConnectionId: selectedConnectionId,
+            selectedTableId: selectedTableId,
+            selectedQueryId: selectedQueryId
+        )
 
         return NavModel(
             id: navId,
@@ -247,46 +246,21 @@ public enum DBStudioNav: Sendable {
     }
 
     public static func action(for command: NativeCommand) -> Action? {
-        switch command {
-        case .navAction(navId, refreshActionId, _, _):
-            return .refresh
-        case .navAction(navId, addConnectionActionId, _, _):
-            return .addConnection
-        case .navAction(navId, testConnectionMenuId, let itemId?, _):
-            guard itemId.hasPrefix(connectionPrefix) else { return nil }
-            return .testConnection(id: String(itemId.dropFirst(connectionPrefix.count)))
-        case .navAction(navId, deleteConnectionMenuId, let itemId?, _):
-            guard itemId.hasPrefix(connectionPrefix) else { return nil }
-            return .deleteConnection(id: String(itemId.dropFirst(connectionPrefix.count)))
-        case .navAction(navId, browseTableMenuId, let itemId?, _):
-            guard itemId.hasPrefix(tablePrefix) else { return nil }
-            return .browseTable(qualifiedName: String(itemId.dropFirst(tablePrefix.count)))
-        case .navAction(navId, generateSelectMenuId, let itemId?, _):
-            guard itemId.hasPrefix(tablePrefix) else { return nil }
-            return .generateSelect(qualifiedName: String(itemId.dropFirst(tablePrefix.count)))
-        case .navAction(navId, copyDDLMenuId, let itemId?, _):
-            guard itemId.hasPrefix(tablePrefix) else { return nil }
-            return .copyDDL(qualifiedName: String(itemId.dropFirst(tablePrefix.count)))
-        case .navAction(navId, deleteQueryMenuId, let itemId?, _):
-            guard itemId.hasPrefix(queryPrefix) else { return nil }
-            return .deleteSavedQuery(id: String(itemId.dropFirst(queryPrefix.count)))
-        case .navPicker(navId, tabPickerId, let value):
-            return StudioTab(rawValue: value).map(Action.selectTab)
-        case .navSearch(navId, searchId, let value):
-            return .search(value)
-        case .navActivate(navId, let itemId, _):
-            if itemId.hasPrefix(connectionPrefix) {
-                return .selectConnection(id: String(itemId.dropFirst(connectionPrefix.count)))
-            }
-            if itemId.hasPrefix(tablePrefix) {
-                return .selectTable(qualifiedName: String(itemId.dropFirst(tablePrefix.count)))
-            }
-            if itemId.hasPrefix(queryPrefix) {
-                return .selectSavedQuery(id: String(itemId.dropFirst(queryPrefix.count)))
-            }
-            return nil
-        default:
-            return nil
+        guard let raw = shNavDbStudioRouteCommand(cmd: command.shNavInput) else { return nil }
+        switch raw {
+        case .refresh: return .refresh
+        case .addConnection: return .addConnection
+        case .search(let value): return .search(value)
+        case .selectTab(let tab): return StudioTab(rawValue: tab).map(Action.selectTab)
+        case .selectConnection(let id): return .selectConnection(id: id)
+        case .testConnection(let id): return .testConnection(id: id)
+        case .deleteConnection(let id): return .deleteConnection(id: id)
+        case .selectTable(let qualifiedName): return .selectTable(qualifiedName: qualifiedName)
+        case .browseTable(let qualifiedName): return .browseTable(qualifiedName: qualifiedName)
+        case .generateSelect(let qualifiedName): return .generateSelect(qualifiedName: qualifiedName)
+        case .copyDdl(let qualifiedName): return .copyDDL(qualifiedName: qualifiedName)
+        case .selectSavedQuery(let id): return .selectSavedQuery(id: id)
+        case .deleteSavedQuery(let id): return .deleteSavedQuery(id: id)
         }
     }
 }

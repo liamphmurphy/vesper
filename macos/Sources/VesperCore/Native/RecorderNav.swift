@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure `NavModel` builder and `NativeCommand` parser for the Local Meeting Recorder (`/recorder`).
 public enum RecorderNav: Sendable {
@@ -109,15 +110,11 @@ public enum RecorderNav: Sendable {
             )
         }
 
-        let navSelectedId: String? = {
-            if isRecording || selectedId == nil {
-                return newRecordingItemId
-            }
-            if let id = selectedId, !isSearching {
-                return "\(recordingPrefix)\(id)"
-            }
-            return nil
-        }()
+        let navSelectedId: String? = shNavRecorderSelectedId(
+            isRecording: isRecording,
+            selectedId: selectedId,
+            isSearching: isSearching
+        )
 
         return NavModel(
             id: navId,
@@ -140,41 +137,20 @@ public enum RecorderNav: Sendable {
     }
 
     private static func iconName(for kind: RecordingSourceKind) -> String {
-        switch kind {
-        case .meeting: return "users"
-        case .voiceMemo: return "mic"
-        case .session: return "sparkles"
-        }
+        shNavRecorderSourceIcon(kind: kind.rawValue)
     }
 
     public static func action(for command: NativeCommand) -> Action? {
-        switch command {
-        case .navAction(navId, toggleRecordActionId, _, _):
-            return .toggleRecord
-        case .navAction(navId, refreshActionId, _, _):
-            return .refresh
-        case .navAction(navId, deleteRecordingMenuId, let itemId?, _):
-            guard itemId.hasPrefix(recordingPrefix) else { return nil }
-            return .deleteRecording(id: String(itemId.dropFirst(recordingPrefix.count)))
-        case .navSearch(navId, searchId, let value):
-            return .search(value)
-        case .navActivate(navId, let itemId, _):
-            if itemId == newRecordingItemId {
-                return .openCapture
-            }
-            if itemId.hasPrefix(recordingPrefix) {
-                return .selectRecording(id: String(itemId.dropFirst(recordingPrefix.count)))
-            }
-            if itemId.hasPrefix(hitPrefix) {
-                let raw = String(itemId.dropFirst(hitPrefix.count))
-                let parts = raw.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
-                guard let recPart = parts.first, !recPart.isEmpty else { return nil }
-                let segPart = parts.count > 1 && !parts[1].isEmpty ? String(parts[1]) : nil
-                return .selectSearchHit(recordingId: String(recPart), segmentId: segPart)
-            }
-            return nil
-        default:
-            return nil
+        guard let raw = shNavRecorderRouteCommand(cmd: command.shNavInput) else { return nil }
+        switch raw {
+        case .toggleRecord: return .toggleRecord
+        case .refresh: return .refresh
+        case .openCapture: return .openCapture
+        case .selectRecording(let id): return .selectRecording(id: id)
+        case .selectSearchHit(let recordingId, let segmentId):
+            return .selectSearchHit(recordingId: recordingId, segmentId: segmentId)
+        case .deleteRecording(let id): return .deleteRecording(id: id)
+        case .search(let value): return .search(value)
         }
     }
 }

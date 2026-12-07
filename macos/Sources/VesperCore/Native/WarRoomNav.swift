@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure `NavModel` builder and `NativeCommand` parser for Blind War Room & Calibrated Decision Ledger (`/war-room`).
 public enum WarRoomNav: Sendable {
@@ -133,7 +134,13 @@ public enum WarRoomNav: Sendable {
                     emptyText: emptySessionsText
                 ),
             ]
-            selectedId = selectedSessionId.map { "\(sessionPrefix)\($0)" }
+            selectedId = shNavWarRoomSelectedId(
+                section: section.rawValue,
+                selectedSessionId: selectedSessionId,
+                selectedDecisionId: selectedDecisionId,
+                decisionVisible: false,
+                ledgerFilter: ledgerFilter.rawValue
+            )
 
         case .ledger:
             let openCount = decisions.filter { $0.status == "open" && !WarRoomLogic.isDecisionDue($0, now: now) }.count
@@ -190,11 +197,16 @@ public enum WarRoomNav: Sendable {
                     emptyText: emptyDecisionsText
                 ),
             ]
-            if let selectedDecisionId, filteredDecisions.contains(where: { $0.id == selectedDecisionId }) {
-                selectedId = "\(decisionPrefix)\(selectedDecisionId)"
-            } else {
-                selectedId = "\(filterPrefix)\(ledgerFilter.rawValue)"
-            }
+            let decisionVisible = selectedDecisionId.map { id in
+                filteredDecisions.contains(where: { $0.id == id })
+            } ?? false
+            selectedId = shNavWarRoomSelectedId(
+                section: section.rawValue,
+                selectedSessionId: selectedSessionId,
+                selectedDecisionId: selectedDecisionId,
+                decisionVisible: decisionVisible,
+                ledgerFilter: ledgerFilter.rawValue
+            )
 
         case .calibration:
             let brierText = WarRoomLogic.brierScoreText(calibration?.brierScore)
@@ -253,7 +265,13 @@ public enum WarRoomNav: Sendable {
                     emptyText: trimmed.isEmpty ? "All decisions are up to date." : "No matching due reviews."
                 ),
             ]
-            selectedId = overviewCalibrationItemId
+            selectedId = shNavWarRoomSelectedId(
+                section: section.rawValue,
+                selectedSessionId: selectedSessionId,
+                selectedDecisionId: selectedDecisionId,
+                decisionVisible: false,
+                ledgerFilter: ledgerFilter.rawValue
+            )
         }
 
         return NavModel(
@@ -279,47 +297,18 @@ public enum WarRoomNav: Sendable {
     }
 
     public static func action(for command: NativeCommand) -> Action? {
-        switch command {
-        case .navAction(navId, refreshActionId, _, _):
-            return .refresh
-        case .navAction(navId, newSessionActionId, _, _):
-            return .newSession
-        case .navAction(navId, rerunSessionMenuId, let itemId?, _):
-            guard itemId.hasPrefix(sessionPrefix) else { return nil }
-            return .rerunSession(id: String(itemId.dropFirst(sessionPrefix.count)))
-        case .navAction(navId, deleteSessionMenuId, let itemId?, _):
-            guard itemId.hasPrefix(sessionPrefix) else { return nil }
-            return .deleteSession(id: String(itemId.dropFirst(sessionPrefix.count)))
-        case .navAction(navId, openKnowledgeMenuId, let itemId?, _):
-            guard itemId.hasPrefix(decisionPrefix) else { return nil }
-            return .openKnowledge(decisionId: String(itemId.dropFirst(decisionPrefix.count)))
-        case .navPicker(navId, sectionPickerId, let value):
-            return Section(rawValue: value).map(Action.selectSection)
-        case .navSearch(navId, searchId, let value):
-            return .search(value)
-        case .navActivate(navId, let itemId, _):
-            if itemId == overviewLedgerItemId {
-                return .selectSection(.ledger)
-            }
-            if itemId == overviewCalibrationItemId {
-                return .selectSection(.calibration)
-            }
-            if itemId == overviewSessionsItemId {
-                return .selectSection(.sessions)
-            }
-            if itemId.hasPrefix(sessionPrefix) {
-                return .selectSession(id: String(itemId.dropFirst(sessionPrefix.count)))
-            }
-            if itemId.hasPrefix(filterPrefix) {
-                let raw = String(itemId.dropFirst(filterPrefix.count))
-                return WarRoomDecisionFilter(rawValue: raw).map(Action.selectLedgerFilter)
-            }
-            if itemId.hasPrefix(decisionPrefix) {
-                return .selectDecision(id: String(itemId.dropFirst(decisionPrefix.count)))
-            }
-            return nil
-        default:
-            return nil
+        guard let raw = shNavWarRoomRouteCommand(cmd: command.shNavInput) else { return nil }
+        switch raw {
+        case .refresh: return .refresh
+        case .newSession: return .newSession
+        case .search(let value): return .search(value)
+        case .selectSection(let sec): return Section(rawValue: sec).map(Action.selectSection)
+        case .selectSession(let id): return .selectSession(id: id)
+        case .rerunSession(let id): return .rerunSession(id: id)
+        case .deleteSession(let id): return .deleteSession(id: id)
+        case .selectLedgerFilter(let filter): return WarRoomDecisionFilter(rawValue: filter).map(Action.selectLedgerFilter)
+        case .selectDecision(let id): return .selectDecision(id: id)
+        case .openKnowledge(let decisionId): return .openKnowledge(decisionId: decisionId)
         }
     }
 }

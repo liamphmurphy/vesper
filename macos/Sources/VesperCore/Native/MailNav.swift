@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure `NavModel` builder and `NativeCommand` parser for Mail & Drafts (`/mail`).
 public enum MailNav: Sendable {
@@ -96,31 +97,9 @@ public enum MailNav: Sendable {
         }
 
         // 2. Mailboxes section (aggregate unseen counts by folder name for All Accounts view)
-        struct FolderAgg {
-            var name: String
-            var unseen: Int
-        }
-        var aggList: [FolderAgg] = []
-        var aggIndex: [String: Int] = [:]
-        for folder in folders {
-            let trimmed = folder.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let key = trimmed.lowercased()
-            if let idx = aggIndex[key] {
-                aggList[idx].unseen += folder.unseenCount
-            } else {
-                aggIndex[key] = aggList.count
-                aggList.append(FolderAgg(name: trimmed, unseen: folder.unseenCount))
-            }
-        }
-        if aggList.isEmpty {
-            aggList = [
-                FolderAgg(name: "INBOX", unseen: 0),
-                FolderAgg(name: "Sent", unseen: 0),
-                FolderAgg(name: "Drafts", unseen: 0),
-                FolderAgg(name: "Archive", unseen: 0),
-            ]
-        }
+        let aggList = shNavMailAggregateFolders(
+            folders: folders.map { ShNavMailFolderAgg(name: $0.name, unseen: Int64($0.unseenCount)) }
+        )
 
         let mailboxItems: [NavItem] = aggList.map { folder in
             let isInbox = folder.name.caseInsensitiveCompare("INBOX") == .orderedSame
@@ -300,70 +279,31 @@ public enum MailNav: Sendable {
     }
 
     private static func mailboxIcon(_ folder: String) -> String {
-        switch folder.lowercased() {
-        case "inbox": return "inbox"
-        case "drafts": return "doc"
-        case "sent", "sent messages", "sent mail": return "send"
-        case "trash", "deleted", "deleted messages": return "trash"
-        case "newsletters": return "bookmark"
-        case "archive": return "folder"
-        default: return "folder"
-        }
+        shNavMailMailboxIcon(folder: folder)
     }
 
     private static func draftStatusIcon(_ status: MailDraftStatus) -> String {
-        switch status {
-        case .pendingApproval: return "clock"
-        case .savedToImap: return "doc"
-        case .sent: return "send"
-        case .rejected: return "x"
-        }
+        shNavMailDraftStatusIcon(status: status.rawValue)
     }
 
     public static func action(for command: NativeCommand) -> Action? {
-        switch command {
-        case .navAction(navId, composeActionId, _, _):
-            return .compose
-        case .navAction(navId, refreshActionId, _, _):
-            return .refresh
-        case .navAction(navId, syncActionId, _, _):
-            return .syncNow
-        case .navAction(navId, settingsActionId, _, _):
-            return .openSettings
-        case .navAction(navId, manageAccountsActionId, _, _):
-            return .manageAccounts
-        case .navActivate(navId, let itemId, _):
-            if itemId == accountItemId {
-                return .openSettings
+        guard let raw = shNavMailRouteCommand(cmd: command.shNavInput) else { return nil }
+        switch raw {
+        case .compose: return .compose
+        case .refresh: return .refresh
+        case .syncNow: return .syncNow
+        case .openSettings: return .openSettings
+        case .selectAccount(let id): return .selectAccount(id)
+        case .manageAccounts: return .manageAccounts
+        case .selectMailbox(let folder): return .select(.mailbox(folder))
+        case .selectRadar: return .select(.radar)
+        case .selectNewsletters: return .select(.newsletters)
+        case .selectScreener: return .select(.screener)
+        case .selectDrafts(let status):
+            if let status {
+                return MailDraftStatus(rawValue: status).map { .select(.drafts($0)) }
             }
-            if itemId == allAccountsItemId {
-                return .selectAccount(nil)
-            }
-            if itemId.hasPrefix(accountPrefix) {
-                return .selectAccount(String(itemId.dropFirst(accountPrefix.count)))
-            }
-            if itemId == radarItemId {
-                return .select(.radar)
-            }
-            if itemId == newslettersItemId {
-                return .select(.newsletters)
-            }
-            if itemId == screenerItemId {
-                return .select(.screener)
-            }
-            if itemId == allDraftsItemId {
-                return .select(.drafts(nil))
-            }
-            if itemId.hasPrefix(mailboxPrefix) {
-                return .select(.mailbox(String(itemId.dropFirst(mailboxPrefix.count))))
-            }
-            if itemId.hasPrefix(draftStatusPrefix) {
-                let raw = String(itemId.dropFirst(draftStatusPrefix.count))
-                return MailDraftStatus(rawValue: raw).map { .select(.drafts($0)) }
-            }
-            return nil
-        default:
-            return nil
+            return .select(.drafts(nil))
         }
     }
 }

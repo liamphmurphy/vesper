@@ -1,8 +1,10 @@
 import Foundation
+import VesperClient
 
 /// Pure model builder, filtering, and action routing for the native macOS right rail.
 /// Swift counterpart of `web/lib/native-shell/models/rail.ts` and `web/lib/github-reviews.ts`
 /// so the native shell owns the rail without needing `AppShell` mounted in a hidden `WKWebView`.
+/// Backed by the Rust core (`shell/nav/rail.rs`).
 public enum RailLogic {
     // MARK: - Item ids
 
@@ -97,24 +99,29 @@ public enum RailLogic {
     /// Builds the top rail items (`dock.tab:<id>`) directly from an `InspectorModel`.
     public static func dockItems(from model: InspectorModel?, poppedOut: Bool = false) -> [RailItem] {
         guard let model, !model.tabs.isEmpty else { return [] }
-        let expanded = model.open || poppedOut
         let activeId = InspectorLogic.activeTab(in: model)?.id
-        return model.tabs.map { tab in
-            let label: String
-            if tab.busy == true {
-                label = "\(tab.label) (working)"
-            } else if tab.unread == true {
-                label = "\(tab.label) (unread)"
-            } else {
-                label = tab.label
-            }
-            return RailItem(
-                id: dockTabPrefix + tab.id,
-                label: label,
+        let inputs = model.tabs.map { tab in
+            ShNavRailDockTabInput(
+                id: tab.id,
+                label: tab.label,
                 icon: tab.icon,
-                badge: tab.unread == true ? AreaBadge(tone: .human) : nil,
-                status: tab.busy == true ? .accent : nil,
-                active: expanded && tab.id == activeId
+                busy: tab.busy == true,
+                unread: tab.unread == true
+            )
+        }
+        return shNavRailDockItems(
+            tabs: inputs,
+            open: model.open,
+            poppedOut: poppedOut,
+            activeTabId: activeId
+        ).map { item in
+            RailItem(
+                id: item.id,
+                label: item.label,
+                icon: item.icon,
+                badge: item.hasUnreadBadge ? AreaBadge(tone: .human) : nil,
+                status: item.isBusyAccent ? .accent : nil,
+                active: item.active
             )
         }
     }
@@ -140,38 +147,28 @@ public enum RailLogic {
     // MARK: - GitHub review requests
 
     public static func dismissMarker(_ updatedAt: String) -> String {
-        updatedAt.isEmpty ? "dismissed" : updatedAt
+        shNavRailDismissMarker(updatedAt: updatedAt)
     }
 
     public static func parseReviewFilterPrefs(_ raw: String?) -> ReviewFilterPrefs {
-        guard let raw, let data = raw.data(using: .utf8),
-              let parsed = try? JSONDecoder().decode(ReviewFilterPrefs.self, from: data) else {
-            return ReviewFilterPrefs()
-        }
-        return parsed
+        let parsed = shNavRailParseReviewFilterPrefs(raw: raw)
+        return ReviewFilterPrefs(direct: parsed.direct, team: parsed.team)
     }
 
     public static func encodeReviewFilterPrefs(_ prefs: ReviewFilterPrefs) -> String? {
-        guard let data = try? JSONEncoder().encode(prefs) else { return nil }
-        return String(data: data, encoding: .utf8)
+        shNavRailEncodeReviewFilterPrefs(prefs: ShNavReviewFilterPrefs(direct: prefs.direct, team: prefs.team))
     }
 
     public static func parseDismissedReviews(_ raw: String?) -> [String: String] {
-        guard let raw, let data = raw.data(using: .utf8),
-              let parsed = try? JSONDecoder().decode([String: String].self, from: data) else {
-            return [:]
-        }
-        return parsed.filter { !$0.key.isEmpty && !$0.value.isEmpty }
+        shNavRailParseDismissedReviews(raw: raw)
     }
 
     public static func encodeDismissedReviews(_ dismissed: [String: String]) -> String? {
-        guard let data = try? JSONEncoder().encode(dismissed) else { return nil }
-        return String(data: data, encoding: .utf8)
+        shNavRailEncodeDismissedReviews(dismissed: dismissed)
     }
 
     public static func isDismissed(_ item: API.GitHubReviewRequest, in dismissed: [String: String]) -> Bool {
-        guard let marker = dismissed[item.id] else { return false }
-        return marker == dismissMarker(item.updatedAt)
+        shNavRailIsDismissed(id: item.id, updatedAt: item.updatedAt, dismissed: dismissed)
     }
 
     public static func excludeDismissed(
@@ -212,13 +209,12 @@ public enum RailLogic {
     }
 
     public static func countReviews(_ items: [API.GitHubReviewRequest]) -> ReviewCounts {
-        var direct = 0
-        var team = 0
-        for item in items {
-            if item.direct { direct += 1 }
-            if item.team { team += 1 }
-        }
-        return ReviewCounts(direct: direct, team: team)
+        let summary = shNavRailSummarizeReviews(
+            items: items.map(rustReviewInput),
+            dismissed: [:],
+            prefs: ShNavReviewFilterPrefs(direct: true, team: true)
+        )
+        return ReviewCounts(direct: Int(summary.counts.direct), team: Int(summary.counts.team))
     }
 
     public static func buildReviewInput(
@@ -228,17 +224,46 @@ public enum RailLogic {
         approved: Int
     ) -> ReviewInput {
         let all = response?.items ?? []
-        let active = excludeDismissed(all, dismissed: dismissed)
-        let visible = filterReviews(active, prefs: prefs)
-        let hidden = filterReviews(all, prefs: prefs).filter { isDismissed($0, in: dismissed) }
+        let summary = shNavRailSummarizeReviews(
+            items: all.map(rustReviewInput),
+            dismissed: dismissed,
+            prefs: ShNavReviewFilterPrefs(direct: prefs.direct, team: prefs.team)
+        )
+        let visible = summary.visibleIndices.compactMap { idx -> API.GitHubReviewRequest? in
+            let i = Int(idx)
+            return i < all.count ? all[i] : nil
+        }
         return ReviewInput(
             configured: response?.configured ?? false,
             requests: visible,
             approved: approved,
             prefs: prefs,
-            counts: countReviews(active),
-            dismissed: hidden.count
+            counts: ReviewCounts(direct: Int(summary.counts.direct), team: Int(summary.counts.team)),
+            dismissed: Int(summary.dismissedCount)
         )
+    }
+
+    private static func rustReviewInput(_ pr: API.GitHubReviewRequest) -> ShNavReviewItemInput {
+        ShNavReviewItemInput(
+            id: pr.id,
+            repository: pr.repository,
+            number: Int64(pr.number),
+            title: pr.title,
+            updatedAt: pr.updatedAt,
+            direct: pr.direct,
+            team: pr.team
+        )
+    }
+
+    private static func swiftBadge(_ raw: ShNavRailBadge?) -> AreaBadge? {
+        guard let raw else { return nil }
+        let tone: Tone? = switch raw.tone {
+        case "human": .human
+        case "accent": .accent
+        case "done": .done
+        default: nil
+        }
+        return AreaBadge(text: raw.text, tone: tone)
     }
 
     // MARK: - Settings attention
@@ -259,30 +284,24 @@ public enum RailLogic {
         unreadUpdates: Int = 0,
         settingsNeedYou: Bool
     ) -> RailModel {
+        let chrome = shNavRailBuildChrome(
+            pathname: pathname,
+            needsYou: Int64(needsYou),
+            unreadUpdates: Int64(unreadUpdates),
+            settingsNeedYou: settingsNeedYou
+        )
         let settings = RailItem(
             id: settingsItemId,
-            label: settingsNeedYou ? "Settings: a setting runs need is missing" : "Settings",
+            label: chrome.settingsLabel,
             icon: "gear",
-            badge: settingsNeedYou ? AreaBadge(tone: .human) : nil,
-            active: isPathActive(pathname, href: "/settings")
+            badge: swiftBadge(chrome.settingsBadge),
+            active: chrome.settingsActive
         )
-        let needsLabel: String
-        let needsBadge: AreaBadge?
-        if needsYou > 0 {
-            needsLabel = "Needs you, \(needsYou) waiting"
-            needsBadge = AreaBadge(text: badgeCount(needsYou), tone: .human)
-        } else if unreadUpdates > 0 {
-            needsLabel = "Updates, \(unreadUpdates) unread"
-            needsBadge = AreaBadge(tone: .accent)
-        } else {
-            needsLabel = "Needs you"
-            needsBadge = nil
-        }
         let needsItem = RailItem(
             id: needsYouItemId,
-            label: needsLabel,
+            label: chrome.needsLabel,
             icon: "inbox",
-            badge: needsBadge,
+            badge: swiftBadge(chrome.needsBadge),
             kind: .needsYou
         )
         let middle: [RailItem] = [reviewItem(review), needsItem]
@@ -290,62 +309,35 @@ public enum RailLogic {
     }
 
     private static func reviewItem(_ r: ReviewInput) -> RailItem {
-        let n = r.requests.count
-        let waiting = r.configured ? n : 0
-        var parts = ["GitHub review requests"]
-        if waiting > 0 { parts.append("\(waiting) waiting") }
-        if r.approved > 0 { parts.append("\(r.approved) of yours approved") }
-
-        var menu: [MenuItem] = []
-        if !r.configured {
-            menu.append(MenuItem(id: prSetupId, label: "Add a GitHub token in Settings…", icon: "gear"))
-        } else {
-            if n == 0 {
-                menu.append(MenuItem(id: "pr.none", label: "No review requests", disabled: true))
+        let pres = shNavRailBuildReviewPresentation(
+            configured: r.configured,
+            visible: r.requests.map(rustReviewInput),
+            counts: ShNavReviewCounts(direct: Int64(r.counts.direct), team: Int64(r.counts.team)),
+            prefs: ShNavReviewFilterPrefs(direct: r.prefs.direct, team: r.prefs.team),
+            dismissedCount: Int64(r.dismissed),
+            approved: Int64(r.approved)
+        )
+        let menu: [MenuItem] = pres.menu.map { item in
+            if item.separator {
+                return MenuItem(id: item.id, separator: true)
             }
-            for pr in r.requests.prefix(maxListedPRs) {
-                menu.append(MenuItem(
-                    id: prOpenPrefix + pr.id,
-                    label: shorten("\(pr.repository) #\(pr.number)  \(pr.title)", max: 64),
-                    icon: "pr"
-                ))
+            let children: [MenuItem]? = item.children.isEmpty ? nil : item.children.map { child in
+                MenuItem(id: child.id, label: child.label, icon: child.icon)
             }
-            if n > maxListedPRs {
-                menu.append(MenuItem(id: "pr.more", label: "\(n - maxListedPRs) more on GitHub", disabled: true))
-            }
-            menu.append(MenuItem(id: "pr.sep", separator: true))
-            menu.append(MenuItem(id: prDirectId, label: "Directly requested (\(r.counts.direct))", checked: r.prefs.direct))
-            menu.append(MenuItem(id: prTeamId, label: "Requested of a team (\(r.counts.team))", checked: r.prefs.team))
-            menu.append(MenuItem(id: "pr.sep2", separator: true))
-            menu.append(MenuItem(id: prRefreshId, label: "Refresh", icon: "refresh"))
-            if n > 0 {
-                menu.append(MenuItem(id: prClearId, label: "Clear all", icon: "x"))
-                menu.append(MenuItem(id: "pr.sep3", separator: true))
-                menu.append(MenuItem(
-                    id: "pr.dismiss",
-                    label: "Dismiss",
-                    children: r.requests.prefix(maxListedPRs).map { pr in
-                        MenuItem(
-                            id: prDismissPrefix + pr.id,
-                            label: shorten("\(pr.repository) #\(pr.number)  \(pr.title)", max: 56),
-                            icon: "x"
-                        )
-                    }
-                ))
-            } else if r.dismissed > 0 {
-                menu.append(MenuItem(id: prRestoreId, label: "Restore dismissed (\(r.dismissed))", icon: "history"))
-            }
+            return MenuItem(
+                id: item.id,
+                label: item.label,
+                icon: item.icon,
+                disabled: item.disabled ? true : nil,
+                checked: item.checked,
+                children: children
+            )
         }
-
-        let badge: AreaBadge? = waiting > 0
-            ? AreaBadge(text: badgeCount(waiting), tone: .accent)
-            : (r.approved > 0 ? AreaBadge(text: badgeCount(r.approved), tone: .done) : nil)
-
         return RailItem(
             id: prItemId,
-            label: parts.joined(separator: ", "),
+            label: pres.label,
             icon: "pr",
-            badge: badge,
+            badge: swiftBadge(pres.badge),
             menu: menu
         )
     }
@@ -357,41 +349,43 @@ public enum RailLogic {
         menuItemId: String?,
         reviewURL: (String) -> String?
     ) -> RailAction? {
-        if let tabId = InspectorLogic.railDockTabId(from: itemId), menuItemId == nil {
-            return .dockTab(tabId)
+        var resolvedURL: String?
+        if itemId == prItemId, let menuItemId, menuItemId.hasPrefix(prOpenPrefix) {
+            let id = String(menuItemId.dropFirst(prOpenPrefix.count))
+            if !id.isEmpty {
+                resolvedURL = reviewURL(id)
+            }
         }
-        switch itemId {
-        case settingsItemId where menuItemId == nil:
-            return .openSettings(nil)
-        case customizationItemId where menuItemId == nil:
-            return .openSettings(.pane(pane: .memory))
-        case needsYouItemId where menuItemId == nil:
-            return .navigate("/inbox")
-        case prItemId:
-            guard let menuItemId else { return nil }
-            if menuItemId == prSetupId { return .openSettings(.pane(pane: .secrets)) }
-            if menuItemId == prRefreshId { return .refreshReviews }
-            if menuItemId == prClearId { return .clearReviews }
-            if menuItemId == prRestoreId { return .restoreReviews }
-            if menuItemId == prDirectId { return .toggleReviewPref(.direct) }
-            if menuItemId == prTeamId { return .toggleReviewPref(.team) }
-            if menuItemId.hasPrefix(prDismissPrefix) {
-                let id = String(menuItemId.dropFirst(prDismissPrefix.count))
-                return id.isEmpty ? nil : .dismissReview(id)
+        guard let raw = shNavRailResolveAction(
+            itemId: itemId,
+            menuItemId: menuItemId,
+            resolvedReviewUrl: resolvedURL
+        ) else { return nil }
+        switch raw {
+        case .dockTab(let tabId):
+            return .dockTab(tabId)
+        case .openSettings(let pane):
+            guard let pane else { return .openSettings(nil) }
+            switch pane {
+            case "memory": return .openSettings(.pane(pane: .memory))
+            case "secrets": return .openSettings(.pane(pane: .secrets))
+            default: return .openSettings(nil)
             }
-            if menuItemId.hasPrefix(prOpenPrefix) {
-                let id = String(menuItemId.dropFirst(prOpenPrefix.count))
-                guard !id.isEmpty, let raw = reviewURL(id),
-                      let url = URL(string: raw),
-                      let scheme = url.scheme?.lowercased(),
-                      scheme == "https" || scheme == "http" else {
-                    return nil
-                }
-                return .openExternalURL(url)
-            }
-            return nil
-        default:
-            return nil
+        case .openExternalUrl(let urlStr):
+            guard let url = URL(string: urlStr) else { return nil }
+            return .openExternalURL(url)
+        case .refreshReviews:
+            return .refreshReviews
+        case .clearReviews:
+            return .clearReviews
+        case .dismissReview(let id):
+            return .dismissReview(id)
+        case .restoreReviews:
+            return .restoreReviews
+        case .toggleReviewPref(let key):
+            return ReviewPrefKey(rawValue: key).map { .toggleReviewPref($0) }
+        case .navigate(let path):
+            return .navigate(path)
         }
     }
 
@@ -399,30 +393,11 @@ public enum RailLogic {
 
     /// Keyboard shortcut hint shown beside a right-rail hover tooltip when a global shortcut exists.
     public static func tooltipHint(for item: RailItem) -> String? {
-        if item.id == settingsItemId {
-            return "⌘,"
-        }
-        if item.id == dockTabPrefix + ChatInspectorLogic.outlineTabId {
-            return "⌘⇧O"
-        }
-        if item.id.hasPrefix(dockTabPrefix),
-           item.active == true || item.id == dockTabPrefix + InspectorLogic.defaultCompanionTabId {
-            return "⌘\\"
-        }
-        return nil
-    }
-
-    private static func badgeCount(_ n: Int) -> String {
-        n > 99 ? "99+" : String(n)
-    }
-
-    private static func shorten(_ s: String, max: Int) -> String {
-        guard s.count > max, max > 1 else { return s }
-        return String(s.prefix(max - 1)) + "…"
-    }
-
-    private static func isPathActive(_ pathname: String, href: String) -> Bool {
-        let cleanPath = pathname.split(separator: "?", maxSplits: 1).first.map(String.init) ?? pathname
-        return cleanPath == href || cleanPath.hasPrefix("\(href)/")
+        shNavRailTooltipHint(
+            itemId: item.id,
+            active: item.active == true,
+            outlineTabId: ChatInspectorLogic.outlineTabId,
+            defaultCompanionTabId: InspectorLogic.defaultCompanionTabId
+        )
     }
 }

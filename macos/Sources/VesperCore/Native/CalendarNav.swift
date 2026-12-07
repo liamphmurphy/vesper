@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure `NavModel` builder and `NativeCommand` parser for Apple Calendar, Reminders & Focus (`/calendar`).
 public enum CalendarNav: Sendable {
@@ -86,15 +87,7 @@ public enum CalendarNav: Sendable {
         now: Date = Date()
     ) -> NavModel {
         let activeEvents = events.filter { $0.status.lowercased() != "cancelled" }
-        var calendarCounts: [String: Int] = [:]
-        for ev in activeEvents {
-            let name = ev.calendarName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = name.isEmpty ? "Calendar" : name
-            calendarCounts[key, default: 0] += 1
-        }
-        let sortedCalendars = calendarCounts.keys.sorted {
-            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
-        }
+        let sortedCalendars = shNavCalendarCountNamed(names: activeEvents.map(\.calendarName), fallback: "Calendar")
 
         var scheduleItems: [NavItem] = [
             NavItem(
@@ -104,14 +97,13 @@ public enum CalendarNav: Sendable {
                 trailing: activeEvents.isEmpty ? nil : "\(activeEvents.count)"
             ),
         ]
-        for calName in sortedCalendars {
-            let count = calendarCounts[calName] ?? 0
+        for entry in sortedCalendars {
             scheduleItems.append(
                 NavItem(
-                    id: "\(calendarPrefix)\(calName)",
-                    title: calName,
+                    id: "\(calendarPrefix)\(entry.name)",
+                    title: entry.name,
                     icon: "calendar",
-                    trailing: count > 0 ? "\(count)" : nil
+                    trailing: entry.count > 0 ? "\(entry.count)" : nil
                 )
             )
         }
@@ -138,15 +130,10 @@ public enum CalendarNav: Sendable {
         let partitioned = CalendarLogic.partitionReminders(openReminders, now: now)
         let overdueCount = partitioned.overdue.count
 
-        var reminderListCounts: [String: Int] = [:]
-        for rem in (showCompletedReminders ? reminders : openReminders) {
-            let name = rem.listName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = name.isEmpty ? "Reminders" : name
-            reminderListCounts[key, default: 0] += 1
-        }
-        let sortedReminderLists = reminderListCounts.keys.sorted {
-            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
-        }
+        let sortedReminderLists = shNavCalendarCountNamed(
+            names: (showCompletedReminders ? reminders : openReminders).map(\.listName),
+            fallback: "Reminders"
+        )
 
         var reminderItems: [NavItem] = [
             NavItem(
@@ -158,14 +145,13 @@ public enum CalendarNav: Sendable {
             ),
         ]
         if sortedReminderLists.count > 1 {
-            for listName in sortedReminderLists {
-                let count = reminderListCounts[listName] ?? 0
+            for entry in sortedReminderLists {
                 reminderItems.append(
                     NavItem(
-                        id: "\(reminderListPrefix)\(listName)",
-                        title: listName,
+                        id: "\(reminderListPrefix)\(entry.name)",
+                        title: entry.name,
                         icon: "list",
-                        trailing: count > 0 ? "\(count)" : nil
+                        trailing: entry.count > 0 ? "\(entry.count)" : nil
                     )
                 )
             }
@@ -201,15 +187,10 @@ public enum CalendarNav: Sendable {
             )
         }
 
-        let selectedId: String? = {
-            if let cal = selectedCalendarName, !cal.isEmpty {
-                return "\(calendarPrefix)\(cal)"
-            }
-            if let list = selectedReminderList, !list.isEmpty {
-                return "\(reminderListPrefix)\(list)"
-            }
-            return allCalendarsItemId
-        }()
+        let selectedId: String? = shNavCalendarSelectedId(
+            selectedCalendarName: selectedCalendarName,
+            selectedReminderList: selectedReminderList
+        )
 
         let newMenu: [MenuItem] = [
             MenuItem(id: newEventMenuId, label: "New Event", icon: "calendar"),
@@ -283,64 +264,22 @@ public enum CalendarNav: Sendable {
     }
 
     public static func action(for command: NativeCommand) -> Action? {
-        switch command {
-        case .navAction(navId, syncActionId, _, _):
-            return .syncApple
-        case .navAction(navId, newMenuActionId, _, let menuId):
-            switch menuId {
-            case newEventMenuId: return .newEvent
-            case newReminderMenuId: return .newReminder
-            case sourcesActionId: return .openSources
-            default: return .newEvent
-            }
-        case .navAction(navId, newEventMenuId, _, _):
-            return .newEvent
-        case .navAction(navId, newReminderMenuId, _, _):
-            return .newReminder
-        case .navAction(navId, sourcesActionId, _, _):
-            return .openSources
-        case .navAction(navId, prevRangeActionId, _, _):
-            return .shiftAnchor(-1)
-        case .navAction(navId, todayActionId, _, _):
-            return .jumpToday
-        case .navAction(navId, nextRangeActionId, _, _):
-            return .shiftAnchor(1)
-        case .navAction(navId, toggleCompletedActionId, _, _):
-            return .toggleCompletedReminders
-        case .navPicker(navId, rangePickerId, let value):
-            return AgendaRange(rawValue: value).map(Action.setRange)
-        case .navFilter(navId, focusFilterId, let value, _):
-            return FocusPreset(rawValue: value).map(Action.setFocus)
-        case .navSearch(navId, searchId, let value):
-            return .search(value)
-        case .navActivate(navId, let itemId, _):
-            if itemId == allCalendarsItemId {
-                return .selectCalendar(nil)
-            }
-            if itemId == freeSlotsItemId {
-                return .toggleFreeSlots
-            }
-            if itemId == proposalsItemId {
-                return .focusProposals
-            }
-            if itemId == allRemindersItemId {
-                return .selectReminderList(nil)
-            }
-            if itemId.hasPrefix(reminderListPrefix) {
-                return .selectReminderList(String(itemId.dropFirst(reminderListPrefix.count)))
-            }
-            if itemId == appleSourceItemId {
-                return .syncApple
-            }
-            if itemId.hasPrefix(sourcePrefix) {
-                return .openSources
-            }
-            if itemId.hasPrefix(calendarPrefix) {
-                return .selectCalendar(String(itemId.dropFirst(calendarPrefix.count)))
-            }
-            return nil
-        default:
-            return nil
+        guard let raw = shNavCalendarRouteCommand(cmd: command.shNavInput) else { return nil }
+        switch raw {
+        case .syncApple: return .syncApple
+        case .newEvent: return .newEvent
+        case .newReminder: return .newReminder
+        case .openSources: return .openSources
+        case .setRange(let range): return AgendaRange(rawValue: range).map(Action.setRange)
+        case .shiftAnchor(let delta): return .shiftAnchor(Int(delta))
+        case .jumpToday: return .jumpToday
+        case .setFocus(let preset): return FocusPreset(rawValue: preset).map(Action.setFocus)
+        case .search(let value): return .search(value)
+        case .selectCalendar(let name): return .selectCalendar(name)
+        case .toggleFreeSlots: return .toggleFreeSlots
+        case .focusProposals: return .focusProposals
+        case .selectReminderList(let name): return .selectReminderList(name)
+        case .toggleCompletedReminders: return .toggleCompletedReminders
         }
     }
 }

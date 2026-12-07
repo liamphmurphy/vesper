@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// One group in the sidebar's Apps menu.
 public struct AppsMenuSection: Equatable, Sendable {
@@ -10,7 +11,32 @@ public struct AppsMenuSection: Equatable, Sendable {
 
 /// Pure visibility and ancestor lookup for `NavModel` trees, shared by the native sidebar's
 /// selection binding, scroll-to-selection target, and stale-override cleanup.
+/// Backed by the Rust core (`shell/nav/sidebar_tree.rs`).
 public enum SidebarTree {
+    private static func flatten(_ nav: NavModel) -> (sections: [ShNavSidebarSection], nodes: [ShNavSidebarNode]) {
+        var nodes: [ShNavSidebarNode] = []
+
+        func encode(_ item: NavItem) -> UInt32 {
+            let childIndices = (item.children ?? []).map(encode)
+            let idx = UInt32(nodes.count)
+            nodes.append(ShNavSidebarNode(
+                id: item.id,
+                expanded: item.expanded ?? false,
+                children: childIndices
+            ))
+            return idx
+        }
+
+        let sections = nav.sections.map { section in
+            ShNavSidebarSection(
+                id: section.id,
+                collapsed: section.collapsed ?? false,
+                roots: section.items.map(encode)
+            )
+        }
+        return (sections, nodes)
+    }
+
     /// True when `id` exists in `nav` and both its containing section and every ancestor folder
     /// are currently expanded (taking local overrides into account).
     public static func isVisible(
@@ -19,53 +45,37 @@ public enum SidebarTree {
         expandedOverrides: [String: Bool] = [:],
         collapsedOverrides: [String: Bool] = [:]
     ) -> Bool {
-        func walk(_ items: [NavItem]) -> Bool {
-            for item in items {
-                if item.id == id { return true }
-                if let children = item.children, !children.isEmpty,
-                   expandedOverrides[item.id] ?? item.expanded ?? false,
-                   walk(children) {
-                    return true
-                }
-            }
-            return false
-        }
-        for section in nav.sections {
-            if collapsedOverrides[section.id] ?? section.collapsed ?? false { continue }
-            if walk(section.items) { return true }
-        }
-        return false
+        let (sections, nodes) = flatten(nav)
+        return shNavSidebarIsVisible(
+            targetId: id,
+            sections: sections,
+            nodes: nodes,
+            expandedOverrides: expandedOverrides,
+            collapsedOverrides: collapsedOverrides
+        )
     }
 
     /// The section id and ancestor folder item ids that wrap `id`, or `nil` when `id` isn't in `nav`.
     public static func path(to id: String, in nav: NavModel) -> (sectionId: String, ancestors: [String])? {
-        func walk(_ items: [NavItem], trail: [String]) -> [String]? {
-            for item in items {
-                if item.id == id { return trail }
-                if let children = item.children, !children.isEmpty,
-                   let found = walk(children, trail: trail + [item.id]) {
-                    return found
-                }
-            }
+        let (sections, nodes) = flatten(nav)
+        guard let result = shNavSidebarPath(targetId: id, sections: sections, nodes: nodes) else {
             return nil
         }
-        for section in nav.sections {
-            if let ancestors = walk(section.items, trail: []) {
-                return (section.id, ancestors)
-            }
-        }
-        return nil
+        return (result.sectionId, result.ancestors)
     }
 
     /// The Apps menu's groups, in order: the person's own apps (ids `app:…`), then the tools (`tool:…`).
     /// The page sends them as one flat list; an empty group is left out rather than shown as a bare header.
     public static func appsMenuSections(_ apps: [ShellApp]) -> [AppsMenuSection] {
-        let yours = apps.filter { $0.id.hasPrefix("app:") }
-        let tools = apps.filter { !$0.id.hasPrefix("app:") }
-        var sections: [AppsMenuSection] = []
-        if !yours.isEmpty { sections.append(AppsMenuSection(title: "Your apps", apps: yours)) }
-        if !tools.isEmpty { sections.append(AppsMenuSection(title: "Tools", apps: tools)) }
-        return sections
+        shNavSidebarAppsMenuGroups(appIds: apps.map(\.id)).map { group in
+            AppsMenuSection(
+                title: group.title,
+                apps: group.indices.compactMap { idx in
+                    let i = Int(idx)
+                    return i < apps.count ? apps[i] : nil
+                }
+            )
+        }
     }
 
     public enum AreaClickOutcome: Equatable, Sendable {
@@ -82,8 +92,15 @@ public enum SidebarTree {
         hasApps: Bool = false,
         commandClick: Bool
     ) -> AreaClickOutcome {
-        if commandClick { return .openInNewTab(href) }
-        if isAppsButton && hasApps { return .showAppsMenu }
-        return .navigate(href)
+        switch shNavSidebarAreaClick(
+            href: href,
+            isAppsButton: isAppsButton,
+            hasApps: hasApps,
+            commandClick: commandClick
+        ) {
+        case .navigate(let h): .navigate(h)
+        case .openInNewTab(let h): .openInNewTab(h)
+        case .showAppsMenu: .showAppsMenu
+        }
     }
 }

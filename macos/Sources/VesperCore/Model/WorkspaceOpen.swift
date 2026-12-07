@@ -1,8 +1,10 @@
 import Foundation
+import VesperClient
 
 // Port of desktop/src/workspace-open.ts. Open a run's or chat's host-folder workspace in Finder, a
 // terminal or an editor. The folder comes from the web page, so it's only opened when it resolves
 // inside a runner's host workspaces directory.
+// Pure path containment and command-building logic is backed by Rust (`shell/nav/workspace_open.rs`).
 
 public enum OpenTarget: String, Sendable, CaseIterable { case finder, terminal, editor }
 
@@ -12,28 +14,10 @@ public struct OpenCommand: Sendable, Equatable {
 }
 
 public enum WorkspaceOpen {
-    private static func normalize(_ path: String) -> String {
-        // Collapses "." / ".." / duplicate slashes lexically, as path.normalize does.
-        var out: [Substring] = []
-        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
-            if part == "." { continue }
-            if part == ".." { if !out.isEmpty { out.removeLast() }; continue }
-            out.append(part)
-        }
-        return "/" + out.joined(separator: "/")
-    }
-
     /// Whether `realDir` (already realpath'd) is strictly inside one of the (realpath'd) workspace
     /// roots. The roots themselves don't count.
     public static func isInsideRoots(_ realDir: String, roots: [String]) -> Bool {
-        guard realDir.hasPrefix("/") else { return false }
-        let dir = normalize(realDir)
-        return roots.contains { root in
-            guard root.hasPrefix("/") else { return false }
-            var r = normalize(root)
-            while r.hasSuffix("/") { r.removeLast() }
-            return dir.hasPrefix("\(r)/") && dir.count > r.count + 1
-        }
+        shNavWorkspaceIsInsideRoots(realDir: realDir, roots: roots)
     }
 
     /// `realpath(3)` of a folder that exists, or nil.
@@ -54,11 +38,11 @@ public enum WorkspaceOpen {
 
     /// Escapes a string for an AppleScript double-quoted literal.
     public static func appleScriptString(_ s: String) -> String {
-        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        shNavAppleScriptString(input: s)
     }
 
     public static func shQuote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        shNavShQuote(input: s)
     }
 
     /// The process to run for a target. Finder is nil (the caller opens the folder with NSWorkspace).
@@ -67,24 +51,18 @@ public enum WorkspaceOpen {
     /// validated as plain words.
     public static func openCommand(_ target: OpenTarget, dir: String, workspaces ws: NativeSettings.Workspaces) throws -> OpenCommand? {
         guard dir.hasPrefix("/") else { throw WorkspaceOpenError.relativePath }
-        switch target {
-        case .finder:
-            return nil
-        case .terminal:
-            let app = isValidAppName(ws.terminalApp) ? ws.terminalApp : "Terminal"
-            return OpenCommand(file: "/usr/bin/open", args: ["-a", app, dir])
-        case .editor:
-            if ws.editor.kind == .app {
-                let app = isValidAppName(ws.editor.app) ? ws.editor.app : "Visual Studio Code"
-                return OpenCommand(file: "/usr/bin/open", args: ["-a", app, dir])
-            }
-            let command = isValidTerminalCommand(ws.editor.command) ? ws.editor.command : "nvim"
-            let line = "cd \(shQuote(dir)) && \(command) ."
-            return OpenCommand(
-                file: "/usr/bin/osascript",
-                args: ["-e", "tell application \"Terminal\" to do script \(appleScriptString(line))", "-e", "tell application \"Terminal\" to activate"]
-            )
-        }
+        let raw = shNavWorkspaceOpenCommand(
+            target: target.rawValue,
+            dir: dir,
+            terminalApp: ws.terminalApp,
+            terminalAppValid: isValidAppName(ws.terminalApp),
+            editorIsApp: ws.editor.kind == .app,
+            editorApp: ws.editor.app,
+            editorAppValid: isValidAppName(ws.editor.app),
+            editorCommand: ws.editor.command,
+            editorCommandValid: isValidTerminalCommand(ws.editor.command)
+        )
+        return raw.map { OpenCommand(file: $0.file, args: $0.args) }
     }
 }
 

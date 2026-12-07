@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Toolbar and chrome projection for `/http` (decoupled from SwiftUI views so macOS chrome stays separate from domain logic).
 public enum HttpClientChrome {
@@ -10,21 +11,25 @@ public enum HttpClientChrome {
     public static let authEnvToggleId = "http.authEnv"
     public static let refreshId = "http.refresh"
 
-    public static func workspaceItemId(_ id: String) -> String { "ws:\(id)" }
-
-    public static func parseWorkspaceItemId(_ raw: String) -> String? {
-        guard raw.hasPrefix("ws:") else { return nil }
-        let id = String(raw.dropFirst(3))
-        return id.isEmpty ? nil : id
+    public static func workspaceItemId(_ id: String) -> String {
+        shNavHttpWorkspaceItemId(id: id)
     }
 
-    public static func environmentItemId(_ id: String?) -> String { "env:\(id ?? "")" }
+    public static func parseWorkspaceItemId(_ raw: String) -> String? {
+        shNavHttpParseWorkspaceItemId(raw: raw)
+    }
+
+    public static func environmentItemId(_ id: String?) -> String {
+        shNavHttpEnvironmentItemId(id: id)
+    }
 
     /// Returns `.some(nil)` for `"env:"` (clear environment), `.some(id)` for `"env:<id>"`, or `nil` for unrelated items.
     public static func parseEnvironmentItemId(_ raw: String) -> String?? {
-        guard raw.hasPrefix("env:") else { return nil }
-        let id = String(raw.dropFirst(4))
-        return .some(id.isEmpty ? nil : id)
+        switch shNavHttpParseEnvironmentItemId(raw: raw) {
+        case .notAnEnvItem: return nil
+        case .clearEnvironment: return .some(nil)
+        case .environment(let id): return .some(id)
+        }
     }
 
     public static func toolbarItems(

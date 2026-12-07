@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure `NavModel` builder and `NativeCommand` parser for the Visual CodeGraph Explorer (`/codegraph`).
 public enum CodeGraphNav: Sendable {
@@ -66,16 +67,12 @@ public enum CodeGraphNav: Sendable {
         // Section 1: Repositories
         let repoItems: [NavItem] = repos.map { repo in
             let isSelected = repo.id == selectedRepoId
-            let branchLabel = repo.currentBranch.isEmpty ? repo.defaultBranch : repo.currentBranch
-            let shortCommit = repo.commit.isEmpty ? "" : String(repo.commit.prefix(7))
-            let subtitle: String? = {
-                switch (branchLabel.isEmpty, shortCommit.isEmpty) {
-                case (false, false): return "\(branchLabel) · \(shortCommit)"
-                case (false, true): return branchLabel
-                case (true, false): return shortCommit
-                case (true, true): return repo.localPath
-                }
-            }()
+            let subtitle: String? = shNavCodegraphRepoSubtitle(
+                currentBranch: repo.currentBranch,
+                defaultBranch: repo.defaultBranch,
+                commit: repo.commit,
+                localPath: repo.localPath
+            )
             let trailing = repo.symbolCount > 0 ? "\(repo.symbolCount)" : nil
             let menu: [MenuItem]? = repo.isWatched
                 ? [MenuItem(id: removeRepoMenuId, label: "Remove Repo\u{2026}", icon: "trash", destructive: true)]
@@ -106,16 +103,21 @@ public enum CodeGraphNav: Sendable {
 
         switch mode {
         case .architecture, .symbols:
-            let filtered = packages.filter { node in
-                guard !needle.isEmpty else { return true }
-                return node.name.lowercased().contains(needle)
-                    || node.dir.lowercased().contains(needle)
-                    || node.language.lowercased().contains(needle)
-            }
-            let sorted = filtered.sorted { lhs, rhs in
-                if lhs.inCycle != rhs.inCycle { return lhs.inCycle }
-                if lhs.symbolCount != rhs.symbolCount { return lhs.symbolCount > rhs.symbolCount }
-                return lhs.dir < rhs.dir
+            let sortedIndices = shNavCodegraphFilterSortPackages(
+                packages: packages.map {
+                    ShNavCodeGraphPkgInput(
+                        name: $0.name,
+                        dir: $0.dir,
+                        language: $0.language,
+                        inCycle: $0.inCycle,
+                        symbolCount: Int64($0.symbolCount)
+                    )
+                },
+                search: search
+            )
+            let sorted = sortedIndices.compactMap { idx -> CodeGraphPackageNode? in
+                let i = Int(idx)
+                return i < packages.count ? packages[i] : nil
             }
             let cycleCount = sorted.filter(\.inCycle).count
             let packageItems: [NavItem] = sorted.map { pkg in
@@ -217,19 +219,13 @@ public enum CodeGraphNav: Sendable {
             }
 
         case .dead:
-            let goCount = deadSymbols.filter { $0.language.lowercased() == "go" }.count
-            let swiftCount = deadSymbols.filter { $0.language.lowercased() == "swift" }.count
-            let tsCount = deadSymbols.filter {
-                let l = $0.language.lowercased()
-                return l == "ts" || l == "js" || l == "typescript"
-            }.count
-            let allCount = deadSymbols.count
-
+            let counts = shNavCodegraphDeadCounts(languages: deadSymbols.map(\.language))
+            let allCount = Int(counts.all)
             let rows: [(key: String, label: String, count: Int, icon: String)] = [
                 ("all", "All Languages", allCount, "code"),
-                ("go", "Go", goCount, "code"),
-                ("swift", "Swift", swiftCount, "code"),
-                ("ts", "TypeScript", tsCount, "code"),
+                ("go", "Go", Int(counts.go), "code"),
+                ("swift", "Swift", Int(counts.swift), "code"),
+                ("ts", "TypeScript", Int(counts.ts), "code"),
             ]
             let deadItems: [NavItem] = rows.map { row in
                 NavItem(
@@ -274,62 +270,29 @@ public enum CodeGraphNav: Sendable {
     }
 
     public static func action(for command: NativeCommand) -> Action? {
-        switch command {
-        case .navAction(navId, refreshActionId, _, _):
-            return .refresh
-        case .navAction(navId, addRepoActionId, _, _):
-            return .addRepo
-        case .navAction(navId, removeRepoMenuId, let itemId?, _):
-            guard itemId.hasPrefix(repoPrefix) else { return nil }
-            return .removeRepo(id: String(itemId.dropFirst(repoPrefix.count)))
-        case .navPicker(navId, modePickerId, let value):
-            return Mode(rawValue: value).map(Action.selectMode)
-        case .navSearch(navId, searchId, let value):
-            return .search(value)
-        case .navActivate(navId, let itemId, _):
-            if itemId.hasPrefix(repoPrefix) {
-                return .selectRepo(id: String(itemId.dropFirst(repoPrefix.count)))
-            }
-            if itemId.hasPrefix(packagePrefix) {
-                return .selectPackage(id: String(itemId.dropFirst(packagePrefix.count)))
-            }
-            if itemId == blastBranchDiffId {
-                return .runBlastBranchDiff
-            }
-            if itemId == blastSelectedPackageId {
-                return .runBlastSelectedPackage
-            }
-            if itemId.hasPrefix(blastFilePrefix) {
-                return .selectBlastFile(path: String(itemId.dropFirst(blastFilePrefix.count)))
-            }
-            if itemId.hasPrefix(deadLangPrefix) {
-                let raw = String(itemId.dropFirst(deadLangPrefix.count))
-                return .selectDeadLanguage(raw == "all" ? "" : raw)
-            }
-            return nil
-        default:
-            return nil
+        guard let raw = shNavCodegraphRouteCommand(cmd: command.shNavInput) else { return nil }
+        switch raw {
+        case .refresh: return .refresh
+        case .addRepo: return .addRepo
+        case .selectMode(let mode): return Mode(rawValue: mode).map(Action.selectMode)
+        case .search(let value): return .search(value)
+        case .selectRepo(let id): return .selectRepo(id: id)
+        case .removeRepo(let id): return .removeRepo(id: id)
+        case .selectPackage(let id): return .selectPackage(id: id)
+        case .runBlastBranchDiff: return .runBlastBranchDiff
+        case .runBlastSelectedPackage: return .runBlastSelectedPackage
+        case .selectBlastFile(let path): return .selectBlastFile(path: path)
+        case .selectDeadLanguage(let language): return .selectDeadLanguage(language)
         }
     }
 
     // MARK: - Helpers
 
     private static func languageIcon(_ language: String) -> String {
-        switch language.lowercased() {
-        case "go", "swift", "ts", "js":
-            return "code"
-        default:
-            return "folder"
-        }
+        shNavCodegraphLanguageIcon(language: language)
     }
 
     private static func languageBadgeText(_ language: String) -> String? {
-        switch language.lowercased() {
-        case "go": return "Go"
-        case "swift": return "Swift"
-        case "ts": return "TS"
-        case "js": return "JS"
-        default: return nil
-        }
+        shNavCodegraphLanguageBadge(language: language)
     }
 }
