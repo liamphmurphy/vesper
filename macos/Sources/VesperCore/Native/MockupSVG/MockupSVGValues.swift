@@ -6,135 +6,11 @@ import VesperClient
 /// `rust/vesper-client` (`scenes::mockup_svg::values`). Every parser returns nil for a value
 /// outside the profile.
 enum MockupSVGValues {
-    enum Length: Equatable {
-        case number(Double)
-        case percent(Double)
-
-        init(ms: MsLength) {
-            switch ms {
-            case .number(let v): self = .number(v)
-            case .percent(let p): self = .percent(p)
-            }
-        }
-
-        /// The value in user units; a percentage resolves against `base`.
-        func resolve(_ base: Double) -> Double {
-            switch self {
-            case .number(let v): v
-            case .percent(let p): p / 100 * base
-            }
-        }
-
-        /// The value as a fraction of a bounding box: `0.5` and `50%` are the same.
-        var fraction: Double {
-            switch self {
-            case .number(let v): v
-            case .percent(let p): p / 100
-            }
-        }
-    }
-
-    struct RGBA: Equatable {
-        var r: Double, g: Double, b: Double, a: Double
-
-        static let black = RGBA(r: 0, g: 0, b: 0, a: 1)
-
-        init(r: Double, g: Double, b: Double, a: Double) {
-            self.r = r
-            self.g = g
-            self.b = b
-            self.a = a
-        }
-
-        init(ms: MsRgba) {
-            self.r = ms.r
-            self.g = ms.g
-            self.b = ms.b
-            self.a = ms.a
-        }
-    }
-
-    enum Color: Equatable {
-        case rgba(RGBA)
-        case currentColor
-
-        init(ms: MsColor) {
-            switch ms {
-            case .rgba(let rgba): self = .rgba(RGBA(ms: rgba))
-            case .currentColor: self = .currentColor
-            }
-        }
-    }
-
-    enum Paint: Equatable {
-        case none
-        case color(Color)
-        /// A gradient or pattern; `fallback` paints when the reference can't (`url(#x) #fff`).
-        case url(String, fallback: Fallback?)
-
-        enum Fallback: Equatable {
-            case none
-            case color(Color)
-
-            init(ms: MsPaintFallback) {
-                switch ms {
-                case .none: self = .none
-                case .color(let c): self = .color(Color(ms: c))
-                }
-            }
-        }
-
-        init(ms: MsPaint) {
-            switch ms {
-            case .none: self = .none
-            case .color(let c): self = .color(Color(ms: c))
-            case .url(let id, let fb): self = .url(id, fallback: fb.map(Fallback.init(ms:)))
-            }
-        }
-    }
-
-    struct AspectRatio: Equatable {
-        /// Alignment fractions (0 min, 0.5 mid, 1 max); nil is `none`.
-        var align: (x: Double, y: Double)?
-        var slice: Bool
-
-        static let `default` = AspectRatio(align: (0.5, 0.5), slice: false)
-
-        init(align: (x: Double, y: Double)?, slice: Bool) {
-            self.align = align
-            self.slice = slice
-        }
-
-        init(ms: MsAspectRatio) {
-            if let x = ms.alignX, let y = ms.alignY {
-                self.align = (x, y)
-            } else {
-                self.align = nil
-            }
-            self.slice = ms.slice
-        }
-
-        static func == (l: AspectRatio, r: AspectRatio) -> Bool {
-            l.slice == r.slice && l.align?.x == r.align?.x && l.align?.y == r.align?.y
-        }
-
-        /// Maps `viewBox` into `viewport` (SVG's viewBox-to-viewport transform).
-        func transform(viewBox vb: CGRect, into viewport: CGRect) -> CGAffineTransform {
-            guard vb.width > 0, vb.height > 0 else { return .identity }
-            var sx = viewport.width / vb.width
-            var sy = viewport.height / vb.height
-            var tx = viewport.minX - vb.minX * sx
-            var ty = viewport.minY - vb.minY * sy
-            if let align {
-                let s = slice ? max(sx, sy) : min(sx, sy)
-                sx = s
-                sy = s
-                tx = viewport.minX - vb.minX * s + (viewport.width - vb.width * s) * align.x
-                ty = viewport.minY - vb.minY * s + (viewport.height - vb.height * s) * align.y
-            }
-            return CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: tx, ty: ty)
-        }
-    }
+    typealias Length = MsLength
+    typealias RGBA = MsRgba
+    typealias Color = MsColor
+    typealias Paint = MsPaint
+    typealias AspectRatio = MsAspectRatio
 
     // MARK: Numbers and lengths
 
@@ -143,7 +19,7 @@ enum MockupSVGValues {
     }
 
     static func length(_ raw: String, percent: Bool) -> Length? {
-        msParseLength(raw: raw, percent: percent).map(Length.init(ms:))
+        msParseLength(raw: raw, percent: percent)
     }
 
     static func numberList(_ raw: String) -> [Double]? {
@@ -179,17 +55,17 @@ enum MockupSVGValues {
     }
 
     static func aspectRatio(_ raw: String) -> AspectRatio? {
-        msParseAspectRatio(raw: raw).map(AspectRatio.init(ms:))
+        msParseAspectRatio(raw: raw)
     }
 
     // MARK: Colours and paint
 
     static func color(_ raw: String) -> Color? {
-        msParseColor(raw: raw).map(Color.init(ms:))
+        msParseColor(raw: raw)
     }
 
     static func paint(_ raw: String) -> Paint? {
-        msParsePaint(raw: raw).map(Paint.init(ms:))
+        msParsePaint(raw: raw)
     }
 
     static func reference(_ raw: String) -> String? {
@@ -212,5 +88,72 @@ enum MockupSVGValues {
 
     static func imageData(_ raw: String) -> Data? {
         msParseImageData(raw: raw)
+    }
+}
+
+extension MsLength {
+    static func number(_ v: Double) -> MsLength { .number(value: v) }
+    static func percent(_ p: Double) -> MsLength { .percent(value: p) }
+
+    /// The value in user units; a percentage resolves against `base`.
+    func resolve(_ base: Double) -> Double {
+        switch self {
+        case .number(let v): v
+        case .percent(let p): p / 100 * base
+        }
+    }
+
+    /// The value as a fraction of a bounding box: `0.5` and `50%` are the same.
+    var fraction: Double {
+        switch self {
+        case .number(let v): v
+        case .percent(let p): p / 100
+        }
+    }
+}
+
+extension MsRgba {
+    static let black = MsRgba(r: 0, g: 0, b: 0, a: 1)
+}
+
+extension MsColor {
+    static func rgba(_ v: MsRgba) -> MsColor { .rgba(rgba: v) }
+}
+
+extension MsPaint {
+    typealias Fallback = MsPaintFallback
+
+    static func color(_ c: MsColor) -> MsPaint { .color(color: c) }
+    static func url(_ id: String, fallback: MsPaintFallback?) -> MsPaint { .url(id: id, fallback: fallback) }
+}
+
+extension MsPaintFallback {
+    static func color(_ c: MsColor) -> MsPaintFallback { .color(color: c) }
+}
+
+extension MsAspectRatio {
+    static let `default` = MsAspectRatio(alignX: 0.5, alignY: 0.5, slice: false)
+
+    /// Alignment fractions (0 min, 0.5 mid, 1 max); nil is `none`.
+    var align: (x: Double, y: Double)? {
+        guard let alignX, let alignY else { return nil }
+        return (alignX, alignY)
+    }
+
+    /// Maps `viewBox` into `viewport` (SVG's viewBox-to-viewport transform).
+    func transform(viewBox vb: CGRect, into viewport: CGRect) -> CGAffineTransform {
+        guard vb.width > 0, vb.height > 0 else { return .identity }
+        var sx = viewport.width / vb.width
+        var sy = viewport.height / vb.height
+        var tx = viewport.minX - vb.minX * sx
+        var ty = viewport.minY - vb.minY * sy
+        if let align {
+            let s = slice ? max(sx, sy) : min(sx, sy)
+            sx = s
+            sy = s
+            tx = viewport.minX - vb.minX * s + (viewport.width - vb.width * s) * align.x
+            ty = viewport.minY - vb.minY * s + (viewport.height - vb.height * s) * align.y
+        }
+        return CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: tx, ty: ty)
     }
 }

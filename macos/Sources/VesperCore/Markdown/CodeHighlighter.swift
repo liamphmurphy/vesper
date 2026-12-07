@@ -2,17 +2,7 @@ import Foundation
 import VesperClient
 
 /// One highlighted token with paired colours for the light and dark themes ("#RRGGBB").
-public struct CodeToken: Sendable, Equatable {
-    public var content: String
-    public var light: String?
-    public var dark: String?
-
-    public init(content: String, light: String?, dark: String?) {
-        self.content = content
-        self.light = light
-        self.dark = dark
-    }
-}
+public typealias CodeToken = HlCodeToken
 
 /// Native Rust (`syntect`) syntax highlighter exposed through `VesperClient`, running off the main
 /// thread inside an actor with a bounded LRU cache.
@@ -58,9 +48,7 @@ public actor CodeHighlighter {
         let key = Key(code: code, language: language)
         if let hit = cache[key] { return hit }
         guard let lines = hlHighlightCode(code: code, language: language) else { return nil }
-        let tokens: [[CodeToken]] = lines.map { line in
-            line.tokens.map { t in CodeToken(content: t.content, light: t.light, dark: t.dark) }
-        }
+        let tokens = lines.map(\.tokens)
         remember(key, tokens)
         return tokens
     }

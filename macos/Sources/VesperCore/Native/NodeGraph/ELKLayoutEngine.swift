@@ -2,57 +2,54 @@ import Foundation
 import VesperClient
 
 /// Platform-neutral ELK graph input and layout output types (matching ELK JSON schema).
-public struct ELKPoint: Codable, Sendable, Equatable, Hashable {
-    public var x: Double
-    public var y: Double
+public typealias ELKPoint = ElkPoint
+public typealias ELKPort = ElkPort
+public typealias ELKEdgeSection = ElkEdgeSection
+public typealias ELKEdge = ElkEdge
+public typealias ELKNode = ElkNode
+public typealias ELKGraph = ElkGraph
 
-    public init(x: Double, y: Double) {
-        self.x = x
-        self.y = y
+extension ElkPoint: Encodable, Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case x, y
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            x: try c.decode(Double.self, forKey: .x),
+            y: try c.decode(Double.self, forKey: .y)
+        )
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(x, forKey: .x)
+        try c.encode(y, forKey: .y)
     }
 }
 
-public struct ELKPort: Codable, Sendable, Equatable, Hashable {
-    public var id: String
-    public var x: Double?
-    public var y: Double?
-    public var width: Double?
-    public var height: Double?
-    public var layoutOptions: [String: String]?
-
-    public init(
-        id: String,
-        x: Double? = nil,
-        y: Double? = nil,
-        width: Double? = nil,
-        height: Double? = nil,
-        layoutOptions: [String: String]? = nil
-    ) {
-        self.id = id
-        self.x = x
-        self.y = y
-        self.width = width
-        self.height = height
-        self.layoutOptions = layoutOptions
+extension ElkEdgeSection: Encodable, Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case id, startPoint, endPoint, bendPoints
     }
-}
 
-public struct ELKEdgeSection: Codable, Sendable, Equatable, Hashable {
-    public var id: String?
-    public var startPoint: ELKPoint
-    public var endPoint: ELKPoint
-    public var bendPoints: [ELKPoint]?
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decodeIfPresent(String.self, forKey: .id),
+            startPoint: try c.decode(ElkPoint.self, forKey: .startPoint),
+            endPoint: try c.decode(ElkPoint.self, forKey: .endPoint),
+            bendPoints: try c.decodeIfPresent([ElkPoint].self, forKey: .bendPoints)
+        )
+    }
 
-    public init(
-        id: String? = nil,
-        startPoint: ELKPoint,
-        endPoint: ELKPoint,
-        bendPoints: [ELKPoint]? = nil
-    ) {
-        self.id = id
-        self.startPoint = startPoint
-        self.endPoint = endPoint
-        self.bendPoints = bendPoints
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(id, forKey: .id)
+        try c.encode(startPoint, forKey: .startPoint)
+        try c.encode(endPoint, forKey: .endPoint)
+        try c.encodeIfPresent(bendPoints, forKey: .bendPoints)
     }
 
     /// All points along this section in order: start -> bendPoints -> end.
@@ -64,13 +61,7 @@ public struct ELKEdgeSection: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-public struct ELKEdge: Codable, Sendable, Equatable, Hashable {
-    public var id: String
-    public var sources: [String]
-    public var targets: [String]
-    public var sections: [ELKEdgeSection]?
-    public var layoutOptions: [String: String]?
-
+extension ElkEdge {
     public init(
         id: String,
         sources: [String],
@@ -78,25 +69,18 @@ public struct ELKEdge: Codable, Sendable, Equatable, Hashable {
         sections: [ELKEdgeSection]? = nil,
         layoutOptions: [String: String]? = nil
     ) {
-        self.id = id
-        self.sources = sources
-        self.targets = targets
-        self.sections = sections
-        self.layoutOptions = layoutOptions
+        self.init(
+            id: id,
+            sources: sources,
+            targets: targets,
+            labels: nil,
+            sections: sections,
+            layoutOptions: layoutOptions
+        )
     }
 }
 
-public struct ELKNode: Codable, Sendable, Equatable, Hashable {
-    public var id: String
-    public var x: Double?
-    public var y: Double?
-    public var width: Double
-    public var height: Double
-    public var ports: [ELKPort]?
-    public var children: [ELKNode]?
-    public var edges: [ELKEdge]?
-    public var layoutOptions: [String: String]?
-
+extension ElkNode {
     public init(
         id: String,
         x: Double? = nil,
@@ -108,46 +92,38 @@ public struct ELKNode: Codable, Sendable, Equatable, Hashable {
         edges: [ELKEdge]? = nil,
         layoutOptions: [String: String]? = nil
     ) {
-        self.id = id
-        self.x = x
-        self.y = y
-        self.width = width
-        self.height = height
-        self.ports = ports
-        self.children = children
-        self.edges = edges
-        self.layoutOptions = layoutOptions
+        self.init(
+            id: id,
+            x: x,
+            y: y,
+            width: width,
+            height: height,
+            ports: ports,
+            children: children,
+            edges: edges,
+            labels: nil,
+            layoutOptions: layoutOptions
+        )
     }
 }
 
-public struct ELKGraph: Codable, Sendable, Equatable, Hashable {
-    public var id: String
-    public var x: Double?
-    public var y: Double?
-    public var width: Double?
-    public var height: Double?
-    public var layoutOptions: [String: String]?
-    public var children: [ELKNode]
-    public var edges: [ELKEdge]
-
+extension ElkGraph {
     public init(
         id: String = "root",
-        x: Double? = nil,
-        y: Double? = nil,
-        width: Double? = nil,
-        height: Double? = nil,
         layoutOptions: [String: String]? = ELKGraph.defaultLayeredOptions,
         children: [ELKNode],
         edges: [ELKEdge]
     ) {
-        self.id = id
-        self.x = x
-        self.y = y
-        self.width = width
-        self.height = height
-        self.layoutOptions = layoutOptions
-        self.children = children
-        self.edges = edges
+        self.init(
+            id: id,
+            x: nil,
+            y: nil,
+            width: nil,
+            height: nil,
+            layoutOptions: layoutOptions,
+            children: children,
+            edges: edges
+        )
     }
 
     public static let defaultLayeredOptions: [String: String] = [
@@ -192,36 +168,10 @@ public actor ELKLayoutEngine {
 
     /// Computes node coordinates (`x`, `y`) and routed edge sections for `graph`.
     public func layout(graph: ELKGraph) throws -> ELKGraph {
-        let encoded: String
         do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            let data = try encoder.encode(graph)
-            guard let text = String(data: data, encoding: .utf8) else {
-                throw ELKLayoutError.encodingFailed("UTF-8 conversion failed")
-            }
-            encoded = text
-        } catch let err as ELKLayoutError {
-            throw err
-        } catch {
-            throw ELKLayoutError.encodingFailed(error.localizedDescription)
-        }
-
-        let resolvedJSON: String
-        do {
-            resolvedJSON = try elkLayoutJson(graphJson: encoded)
+            return try elkLayoutGraph(graph: graph)
         } catch {
             throw ELKLayoutError.layoutFailed(error.localizedDescription)
-        }
-
-        guard let data = resolvedJSON.data(using: .utf8) else {
-            throw ELKLayoutError.decodingFailed("UTF-8 conversion failed")
-        }
-
-        do {
-            return try JSONDecoder().decode(ELKGraph.self, from: data)
-        } catch {
-            throw ELKLayoutError.decodingFailed(error.localizedDescription)
         }
     }
 }

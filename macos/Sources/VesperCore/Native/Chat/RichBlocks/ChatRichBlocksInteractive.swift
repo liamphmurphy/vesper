@@ -96,62 +96,40 @@ enum ActDay {
 // MARK: - ask
 
 /// Several questions answered together and sent back as one reply.
-public struct ChatAskSpec: ChatRichBlockSpec {
-    public enum FieldType: String, Sendable, Hashable, CaseIterable {
-        case single, multi, text, longtext, number, slider, date, toggle
+public typealias ChatAskSpec = RbAsk
+
+extension RbAskFieldKind: CaseIterable {
+    public static let allCases: [RbAskFieldKind] = [
+        .single, .multi, .text, .longtext, .number, .slider, .date, .toggle,
+    ]
+}
+
+extension RbAskField: Identifiable {
+    public var type: RbAskFieldKind { kind }
+
+    /// The slider's range: the block's bounds, else 0–100.
+    public var sliderRange: ClosedRange<Double> {
+        let lo = min ?? 0
+        let hi = max ?? Swift.max(lo + 1, 100)
+        return hi > lo ? lo...hi : lo...(lo + 1)
     }
 
-    /// One field's value. Single and multi picks are both `choices`; a number being typed is
-    /// `text` until it parses; a date is yyyy-MM-dd.
-    public enum Answer: Sendable, Hashable {
-        case text(String)
-        case choices([String])
-        case number(Double)
-        case date(String)
-        case toggle(Bool)
+    /// The slider's step, 1 unless the block gives a positive one.
+    public var sliderStep: Double {
+        if let step, step > 0 { return step }
+        return 1
     }
+}
 
-    public struct Field: Sendable, Hashable, Identifiable {
-        public var id: String
-        public var label: String
-        public var type: FieldType
-        public var options: [String]
-        public var defaultAnswer: Answer?
-        public var placeholder: String?
-        public var help: String?
-        public var required: Bool
-        public var min: Double?
-        public var max: Double?
-        public var step: Double?
-
-        /// The slider's range: the block's bounds, else 0–100.
-        public var sliderRange: ClosedRange<Double> {
-            let lo = min ?? 0
-            let hi = max ?? Swift.max(lo + 1, 100)
-            return hi > lo ? lo...hi : lo...(lo + 1)
-        }
-
-        /// The slider's step, 1 unless the block gives a positive one.
-        public var sliderStep: Double {
-            if let step, step > 0 { return step }
-            return 1
-        }
-    }
-
-    public var title: String?
-    public var fields: [Field]
-
-    public init(title: String? = nil, fields: [Field]) {
-        self.title = title
-        self.fields = fields
-    }
+extension RbAsk: ChatRichBlockSpec {
+    public typealias FieldType = RbAskFieldKind
+    public typealias Answer = RbAskAnswer
+    public typealias Field = RbAskField
 
     // MARK: Parsing
 
     public static func parse(_ code: String) -> Result<ChatAskSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbAsk(source: code) }, map: { ask in
-            ChatAskSpec(title: ask.title, fields: ask.fields.map { Field($0) })
-        })
+        RustRichBlock.parse { try parseRbAsk(source: code) }
     }
 
     // MARK: Answers
@@ -313,7 +291,13 @@ public struct ChatAskSpec: ChatRichBlockSpec {
     }
 }
 
-extension ChatAskSpec.Answer {
+extension RbAskAnswer {
+    public static func text(_ value: String) -> Self { .text(value: value) }
+    public static func choices(_ values: [String]) -> Self { .choices(values: values) }
+    public static func number(_ value: Double) -> Self { .number(value: value) }
+    public static func date(_ value: String) -> Self { .date(value: value) }
+    public static func toggle(_ value: Bool) -> Self { .toggle(value: value) }
+
     /// The answer as kept in the card's session state, so a draft survives its row being rebuilt.
     public var json: JSONValue {
         switch self {
@@ -327,94 +311,25 @@ extension ChatAskSpec.Answer {
 
     public init?(json: JSONValue) {
         guard let obj = json.objectVal else { return nil }
-        if case .string(let s)? = obj["text"] { self = .text(s) }
-        else if let arr = obj["choices"]?.arrayVal { self = .choices(arr.compactMap(\.stringValue)) }
-        else if let n = ChatRichBlockJSON.number(obj, "number") { self = .number(n) }
-        else if case .string(let s)? = obj["date"] { self = .date(s) }
-        else if case .bool(let b)? = obj["toggle"] { self = .toggle(b) }
+        if case .string(let s)? = obj["text"] { self = .text(value: s) }
+        else if let arr = obj["choices"]?.arrayVal { self = .choices(values: arr.compactMap(\.stringValue)) }
+        else if let n = ChatRichBlockJSON.number(obj, "number") { self = .number(value: n) }
+        else if case .string(let s)? = obj["date"] { self = .date(value: s) }
+        else if case .bool(let b)? = obj["toggle"] { self = .toggle(value: b) }
         else { return nil }
-    }
-
-    /// A default the Rust parser kept.
-    init(_ rust: RbAskAnswer) {
-        switch rust {
-        case .text(let value): self = .text(value)
-        case .choices(let values): self = .choices(values)
-        case .number(let value): self = .number(value)
-        case .date(let value): self = .date(value)
-        case .toggle(let value): self = .toggle(value)
-        }
-    }
-}
-
-extension ChatAskSpec.Field {
-    init(_ rust: RbAskField) {
-        self.init(
-            id: rust.id,
-            label: rust.label,
-            type: ChatAskSpec.FieldType(rust.kind),
-            options: rust.options,
-            defaultAnswer: rust.defaultAnswer.map { ChatAskSpec.Answer($0) },
-            placeholder: rust.placeholder,
-            help: rust.help,
-            required: rust.required,
-            min: rust.min,
-            max: rust.max,
-            step: rust.step
-        )
-    }
-}
-
-extension ChatAskSpec.FieldType {
-    init(_ rust: RbAskFieldKind) {
-        switch rust {
-        case .single: self = .single
-        case .multi: self = .multi
-        case .text: self = .text
-        case .longtext: self = .longtext
-        case .number: self = .number
-        case .slider: self = .slider
-        case .date: self = .date
-        case .toggle: self = .toggle
-        }
     }
 }
 
 // MARK: - quiz
 
 /// Flashcards rated again/hard/good/easy, logged to FSRS when a card has an id.
-public struct ChatQuizSpec: ChatRichBlockSpec {
-    public struct Card: Sendable, Hashable {
-        public var front: String
-        public var back: String
-        /// The retention card this one reviews; nil for a card that isn't saved yet.
-        public var cardId: String?
+public typealias ChatQuizSpec = RbQuiz
 
-        public init(front: String, back: String, cardId: String? = nil) {
-            self.front = front
-            self.back = back
-            self.cardId = cardId
-        }
-    }
-
-    public var title: String?
-    public var deck: String?
-    public var cards: [Card]
-
-    public init(title: String? = nil, deck: String? = nil, cards: [Card]) {
-        self.title = title
-        self.deck = deck
-        self.cards = cards
-    }
+extension RbQuiz: ChatRichBlockSpec {
+    public typealias Card = RbQuizCard
 
     public static func parse(_ code: String) -> Result<ChatQuizSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbQuiz(source: code) }, map: { quiz in
-            ChatQuizSpec(
-                title: quiz.title,
-                deck: quiz.deck,
-                cards: quiz.cards.map { Card(front: $0.front, back: $0.back, cardId: $0.cardId) }
-            )
-        })
+        RustRichBlock.parse { try parseRbQuiz(source: code) }
     }
 
     /// The deck unsaved cards are added to.
@@ -446,62 +361,30 @@ public struct ChatQuizSpec: ChatRichBlockSpec {
 // MARK: - workout
 
 /// Exercises expanded into sets to tick off, each tick starting a rest timer.
-public struct ChatWorkoutSpec: ChatRichBlockSpec {
-    public struct SetRow: Sendable, Hashable {
-        public var reps: String?
-        public var weight: String?
+public typealias ChatWorkoutSpec = RbWorkout
 
-        public init(reps: String? = nil, weight: String? = nil) {
-            self.reps = reps
-            self.weight = weight
-        }
-    }
+extension RbWorkoutExercise {
+    /// Whether every set is the same, so the header reads "4 × 6–8 @ 135 lb".
+    public var isUniform: Bool { Set(sets).count <= 1 }
+}
 
-    public struct Exercise: Sendable, Hashable {
-        public var name: String
-        /// One row per set: a count expands to that many copies of the exercise's reps and weight.
-        public var sets: [SetRow]
-        public var reps: String?
-        public var weight: String?
-        public var restSeconds: Int?
-        public var note: String?
-
-        /// Whether every set is the same, so the header reads "4 × 6–8 @ 135 lb".
-        public var isUniform: Bool { Set(sets).count <= 1 }
-    }
+extension RbWorkout: ChatRichBlockSpec {
+    public typealias SetRow = RbWorkoutSet
+    public typealias Exercise = RbWorkoutExercise
 
     /// Rest when neither the exercise nor the block sets one.
     public static let defaultRestSeconds = 90
 
-    public var title: String?
-    public var restSeconds: Int?
-    public var exercises: [Exercise]
-
     public static func parse(_ code: String) -> Result<ChatWorkoutSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbWorkout(source: code) }, map: { workout in
-            ChatWorkoutSpec(
-                title: workout.title,
-                restSeconds: workout.restSeconds.map { Int($0) },
-                exercises: workout.exercises.map { exercise in
-                    Exercise(
-                        name: exercise.name,
-                        sets: exercise.sets.map { SetRow(reps: $0.reps, weight: $0.weight) },
-                        reps: exercise.reps,
-                        weight: exercise.weight,
-                        restSeconds: exercise.restSeconds.map { Int($0) },
-                        note: exercise.note
-                    )
-                }
-            )
-        })
+        RustRichBlock.parse { try parseRbWorkout(source: code) }
     }
 
     // MARK: Derived
 
     /// The rest after a set of exercise `index`: its own, else the block's, else 90 seconds.
     public func rest(forExercise index: Int) -> Int {
-        guard exercises.indices.contains(index) else { return restSeconds ?? Self.defaultRestSeconds }
-        return exercises[index].restSeconds ?? restSeconds ?? Self.defaultRestSeconds
+        guard exercises.indices.contains(index) else { return restSeconds.map(Int.init) ?? Self.defaultRestSeconds }
+        return exercises[index].restSeconds.map(Int.init) ?? restSeconds.map(Int.init) ?? Self.defaultRestSeconds
     }
 
     public var totalSets: Int { exercises.reduce(0) { $0 + $1.sets.count } }

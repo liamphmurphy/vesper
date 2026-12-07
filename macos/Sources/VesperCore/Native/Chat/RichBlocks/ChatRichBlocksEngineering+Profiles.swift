@@ -6,17 +6,7 @@ import VesperClient
 /// A profile as an icicle: where time or memory goes, frame by frame.
 public struct ChatFlameSpec: ChatRichBlockSpec {
     /// One frame of the profile tree. After parsing, a frame's value is at least its children's sum.
-    public struct Frame: Sendable, Equatable, Hashable {
-        public var name: String
-        public var value: Double
-        public var children: [Frame]
-
-        public init(name: String, value: Double, children: [Frame] = []) {
-            self.name = name
-            self.value = value
-            self.children = children
-        }
-    }
+    public typealias Frame = RbFlameFrame
 
     /// A frame flattened for drawing. Ids are preorder, so a frame's descendants are the ids
     /// `id + 1 ..< subtreeEnd`.
@@ -67,12 +57,8 @@ public struct ChatFlameSpec: ChatRichBlockSpec {
     public static func parse(_ code: String) -> Result<ChatFlameSpec, ChatVisualizationError> {
         // The parser cuts trees 128 frames deep; `init` raises each frame to its children's sum.
         RustRichBlock.parse({ try parseRbFlame(source: code) }) { (r: RbFlame) in
-            ChatFlameSpec(title: r.title, unit: r.unit, root: frame(r.root))
+            ChatFlameSpec(title: r.title, unit: r.unit, root: r.root)
         }
-    }
-
-    private static func frame(_ f: RbFlameFrame) -> Frame {
-        Frame(name: f.name, value: f.value, children: f.children.map(frame))
     }
 
     /// Raises every frame's value to at least the sum of its children's, bottom up.
@@ -208,46 +194,38 @@ public struct ChatFlameSpec: ChatRichBlockSpec {
 // MARK: - logs
 
 /// Log lines worth scanning by level.
-public struct ChatLogsSpec: ChatRichBlockSpec {
-    public enum Level: String, Sendable, Equatable, Hashable, CaseIterable, Comparable {
-        case trace, debug, info, warn, error, fatal
+public typealias ChatLogsSpec = RbLogs
 
-        public static func < (a: Level, b: Level) -> Bool {
-            allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)!
-        }
+extension RbLogLevel: CaseIterable, Comparable {
+    public static let allCases: [RbLogLevel] = [.trace, .debug, .info, .warn, .error, .fatal]
 
-        /// The badge text.
-        public var label: String { rawValue.uppercased() }
-
-        init(_ level: RbLogLevel) {
-            switch level {
-            case .trace: self = .trace
-            case .debug: self = .debug
-            case .info: self = .info
-            case .warn: self = .warn
-            case .error: self = .error
-            case .fatal: self = .fatal
-            }
+    public var rawValue: String {
+        switch self {
+        case .trace: "trace"
+        case .debug: "debug"
+        case .info: "info"
+        case .warn: "warn"
+        case .error: "error"
+        case .fatal: "fatal"
         }
     }
 
-    public struct Line: Sendable, Equatable, Hashable {
-        public var time: String?
-        public var level: Level?
-        public var source: String?
-        /// The message, with any indented continuation lines (a stack trace) after a newline.
-        public var message: String
-
-        public init(time: String? = nil, level: Level? = nil, source: String? = nil, message: String) {
-            self.time = time
-            self.level = level
-            self.source = source
-            self.message = message
-        }
-
-        /// The key the level filter uses: the level's name, or `ChatLogsSpec.otherKey`.
-        public var filterKey: String { level?.rawValue ?? ChatLogsSpec.otherKey }
+    public static func < (a: RbLogLevel, b: RbLogLevel) -> Bool {
+        allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)!
     }
+
+    /// The badge text.
+    public var label: String { rawValue.uppercased() }
+}
+
+extension RbLogLine {
+    /// The key the level filter uses: the level's name, or `ChatLogsSpec.otherKey`.
+    public var filterKey: String { level?.rawValue ?? ChatLogsSpec.otherKey }
+}
+
+extension RbLogs: ChatRichBlockSpec {
+    public typealias Level = RbLogLevel
+    public typealias Line = RbLogLine
 
     public struct LevelCount: Sendable, Equatable, Hashable {
         /// nil for lines without a level.
@@ -259,14 +237,6 @@ public struct ChatLogsSpec: ChatRichBlockSpec {
 
     /// The filter key for lines without a level.
     public static let otherKey = "other"
-
-    public var title: String?
-    public var lines: [Line]
-
-    public init(title: String? = nil, lines: [Line]) {
-        self.title = title
-        self.lines = lines
-    }
 
     /// Counts for the level chips, most severe first, only the levels that appear.
     public var levelCounts: [LevelCount] {
@@ -306,11 +276,7 @@ public struct ChatLogsSpec: ChatRichBlockSpec {
     // MARK: Parsing
 
     public static func parse(_ code: String) -> Result<ChatLogsSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbLogs(source: code) }) { (r: RbLogs) in
-            ChatLogsSpec(title: r.title, lines: r.lines.map { l in
-                Line(time: l.time, level: l.level.map { Level($0) }, source: l.source, message: l.message)
-            })
-        }
+        RustRichBlock.parse { try parseRbLogs(source: code) }
     }
 
     // MARK: Fallback
@@ -326,24 +292,19 @@ public struct ChatLogsSpec: ChatRichBlockSpec {
 
 // MARK: - code-tour
 
+extension RbCodeTourStep {
+    /// The highlighted lines, numbered as shown (from `startLine`).
+    public var lines: ClosedRange<Int> { Int(firstLine) ... Int(lastLine) }
+
+    /// "line 30" or "lines 27–29".
+    public var rangeText: String {
+        lines.count == 1 ? "line \(lines.lowerBound)" : "lines \(lines.lowerBound)–\(lines.upperBound)"
+    }
+}
+
 /// A piece of code explained one step at a time.
 public struct ChatCodeTourSpec: ChatRichBlockSpec {
-    public struct Step: Sendable, Equatable, Hashable {
-        /// The highlighted lines, numbered as shown (from `startLine`).
-        public var lines: ClosedRange<Int>
-        /// Markdown.
-        public var note: String
-
-        public init(lines: ClosedRange<Int>, note: String) {
-            self.lines = lines
-            self.note = note
-        }
-
-        /// "line 30" or "lines 27–29".
-        public var rangeText: String {
-            lines.count == 1 ? "line \(lines.lowerBound)" : "lines \(lines.lowerBound)–\(lines.upperBound)"
-        }
-    }
+    public typealias Step = RbCodeTourStep
 
     public var title: String?
     public var file: String?
@@ -381,7 +342,7 @@ public struct ChatCodeTourSpec: ChatRichBlockSpec {
                 language: r.language,
                 code: r.code,
                 startLine: Int(r.startLine),
-                steps: r.steps.map { Step(lines: Int($0.firstLine) ... Int($0.lastLine), note: $0.note) }
+                steps: r.steps
             )
         }
     }

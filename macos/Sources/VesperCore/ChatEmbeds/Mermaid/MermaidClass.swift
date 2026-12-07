@@ -4,47 +4,10 @@ import VesperClient
 
 /// Thin Swift adapter over Rust `scenes/embeds/mermaid/class_diagram.rs`.
 struct MermaidClass {
-    struct Member {
-        var text: String
-        var isAbstract = false
-        var isStatic = false
-    }
-
-    struct Box {
-        var id: String
-        var label: String?
-        var generic: String?
-        var annotations: [String] = []
-        var attributes: [Member] = []
-        var methods: [Member] = []
-        var namespace: String?
-    }
-
-    enum End {
-        case none, inheritance, composition, aggregation, arrow, lollipop
-
-        init(_ em: EmClassEnd) {
-            switch em {
-            case .none: self = .none
-            case .inheritance: self = .inheritance
-            case .composition: self = .composition
-            case .aggregation: self = .aggregation
-            case .arrow: self = .arrow
-            case .lollipop: self = .lollipop
-            }
-        }
-    }
-
-    struct Relation {
-        var from: String
-        var to: String
-        var fromEnd: End
-        var toEnd: End
-        var dashed: Bool
-        var fromCardinality: String?
-        var toCardinality: String?
-        var label: String?
-    }
+    typealias Member = EmClassMember
+    typealias Box = EmClassBox
+    typealias End = EmClassEnd
+    typealias Relation = EmClassRelation
 
     var boxes: [String: Box] = [:]
     var relations: [Relation] = []
@@ -52,44 +15,20 @@ struct MermaidClass {
     static func parse(_ doc: MermaidSource) throws(NativeMermaidError) -> MermaidClass {
         let parsed: EmClassParsed
         do {
-            parsed = try emMermaidParseClass(doc: doc.emSource)
+            parsed = try emMermaidParseClass(doc: doc)
         } catch let e as EmMermaidError {
             throw NativeMermaidError(e)
         } catch {
-            throw .syntax(line: doc.headerLine, message: "failed to parse class diagram")
-        }
-        var boxMap: [String: Box] = [:]
-        for b in parsed.boxes {
-            boxMap[b.id] = Box(
-                id: b.id,
-                label: b.label,
-                generic: b.generic,
-                annotations: b.annotations,
-                attributes: b.attributes.map { Member(text: $0.text, isAbstract: $0.isAbstract, isStatic: $0.isStatic) },
-                methods: b.methods.map { Member(text: $0.text, isAbstract: $0.isAbstract, isStatic: $0.isStatic) },
-                namespace: b.namespace
-            )
+            throw .syntax(line: Int(doc.headerLine), message: "failed to parse class diagram")
         }
         return MermaidClass(
-            boxes: boxMap,
-            relations: parsed.relations.map {
-                Relation(
-                    from: $0.from,
-                    to: $0.to,
-                    fromEnd: End($0.fromEnd),
-                    toEnd: End($0.toEnd),
-                    dashed: $0.dashed,
-                    fromCardinality: $0.fromCardinality,
-                    toCardinality: $0.toCardinality,
-                    label: $0.label
-                )
-            }
+            boxes: Dictionary(parsed.boxes.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new }),
+            relations: parsed.relations
         )
     }
 
     static func member(_ raw: String) -> Member {
-        let m = emMermaidClassMember(raw: raw)
-        return Member(text: m.text, isAbstract: m.isAbstract, isStatic: m.isStatic)
+        emMermaidClassMember(raw: raw)
     }
 
     static func cardinalityCandidates(_ text: String, at pts: [CGPoint], atEnd: Bool) -> (lines: [String], rects: [CGRect]) {

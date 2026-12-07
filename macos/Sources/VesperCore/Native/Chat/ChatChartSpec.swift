@@ -26,112 +26,83 @@ public struct ChatChartError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
-public enum ChatChartType: String, Sendable, Equatable, Hashable, Codable, CaseIterable {
-    case bar
-    case stackedBar = "stacked-bar"
-    case line
-    case area
-    case stackedArea = "stacked-area"
-    case scatter
-    case histogram
-    case heatmap
-    case calendarHeatmap = "calendar-heatmap"
-    case radar
-    case sparkline
-    case waterfall
-    case sankey
-}
+public typealias ChatChartType = RbChartType
 
-public struct ChatWaterfallItem: Sendable, Equatable, Hashable, Identifiable {
-    public enum Kind: String, Sendable, Equatable, Hashable {
-        case start
-        case delta
-        case total
+extension RbChartType: CaseIterable {
+    public static var allCases: [RbChartType] {
+        [
+            .bar, .stackedBar, .line, .area, .stackedArea, .scatter,
+            .histogram, .heatmap, .calendarHeatmap, .radar, .sparkline,
+            .waterfall, .sankey,
+        ]
     }
 
-    public let id: Int
-    public let label: String
-    public let value: Double
-    public let kind: Kind
-    public let startY: Double
-    public let endY: Double
+    public var rawValue: String {
+        switch self {
+        case .bar: "bar"
+        case .stackedBar: "stacked-bar"
+        case .line: "line"
+        case .area: "area"
+        case .stackedArea: "stacked-area"
+        case .scatter: "scatter"
+        case .histogram: "histogram"
+        case .heatmap: "heatmap"
+        case .calendarHeatmap: "calendar-heatmap"
+        case .radar: "radar"
+        case .sparkline: "sparkline"
+        case .waterfall: "waterfall"
+        case .sankey: "sankey"
+        }
+    }
+}
+
+public typealias ChatWaterfallItem = RbChartWaterfallItem
+
+extension RbChartWaterfallItem: Identifiable {
+    public typealias Kind = RbChartWaterfallKind
 
     public init(id: Int, label: String, value: Double, kind: Kind, startY: Double, endY: Double) {
-        self.id = id
-        self.label = label
-        self.value = value
-        self.kind = kind
-        self.startY = startY
-        self.endY = endY
+        self.init(id: UInt32(clamping: id), label: label, value: value, kind: kind, startY: startY, endY: endY)
     }
 }
 
-public struct ChatSankeyNode: Sendable, Equatable, Hashable, Identifiable {
-    public let id: String
-    public let label: String
-    public let group: String?
+public typealias ChatSankeyNode = RbChartSankeyNode
 
-    public init(id: String, label: String, group: String? = nil) {
-        self.id = id
-        self.label = label
-        self.group = group
+extension RbChartSankeyNode: Identifiable {
+    public init(id: String, label: String) {
+        self.init(id: id, label: label, group: nil)
     }
 }
 
-public struct ChatSankeyLink: Sendable, Equatable, Hashable, Identifiable {
+public typealias ChatSankeyLink = RbChartSankeyLink
+
+extension RbChartSankeyLink: Identifiable {
     public var id: String { "\(from)->\(to)" }
-    public let from: String
-    public let to: String
-    public let value: Double
+}
 
-    public init(from: String, to: String, value: Double) {
-        self.from = from
-        self.to = to
-        self.value = value
+public typealias ChatSankeyData = RbChartSankeyData
+public typealias ChatChartPoint = RbChartPoint
+public typealias ChatChartSeries = RbChartSeries
+
+extension RbChartSeries {
+    public init(name: String, values: [Double?]) {
+        self.init(name: name, values: values, points: [])
+    }
+
+    public init(name: String, points: [ChatChartPoint]) {
+        self.init(name: name, values: [], points: points)
     }
 }
 
-public struct ChatSankeyData: Sendable, Equatable, Hashable {
-    public let nodes: [ChatSankeyNode]
-    public let links: [ChatSankeyLink]
+public typealias ChatChartAxis = RbChartAxis
 
-    public init(nodes: [ChatSankeyNode], links: [ChatSankeyLink]) {
-        self.nodes = nodes
-        self.links = links
+extension RbChartAxis {
+    public init() {
+        self.init(label: nil, unit: nil)
     }
-}
 
-public struct ChatChartPoint: Sendable, Equatable, Hashable {
-    public var x: Double
-    public var y: Double
-
-    public init(x: Double, y: Double) {
-        self.x = x
-        self.y = y
-    }
-}
-
-public struct ChatChartSeries: Sendable, Equatable, Hashable {
-    public var name: String
-    /// One value per category for bar/stacked-bar/line/area/stacked-area/radar; `nil` marks a gap.
-    public var values: [Double?]
-    /// `(x, y)` pairs for scatter charts.
-    public var points: [ChatChartPoint]
-
-    public init(name: String, values: [Double?] = [], points: [ChatChartPoint] = []) {
-        self.name = name
-        self.values = values
-        self.points = points
-    }
-}
-
-public struct ChatChartAxis: Sendable, Equatable, Hashable {
-    public var label: String?
-    public var unit: String?
-
-    public init(label: String? = nil, unit: String? = nil) {
-        self.label = label
-        self.unit = unit
+    public init(label: String?) {
+        self.init(label: label, unit: nil)
     }
 }
 
@@ -149,32 +120,8 @@ public struct ChatHistogramBin: Sendable, Equatable, Hashable {
     }
 }
 
-public struct ChatHeatmapData: Sendable, Equatable, Hashable {
-    public var xLabels: [String]
-    public var yLabels: [String]
-    /// Row-major (`yLabels.count` rows × `xLabels.count` cols).
-    public var matrix: [[Double?]]
-    public var minValue: Double
-    public var maxValue: Double
-
-    public init(xLabels: [String], yLabels: [String], matrix: [[Double?]], minValue: Double, maxValue: Double) {
-        self.xLabels = xLabels
-        self.yLabels = yLabels
-        self.matrix = matrix
-        self.minValue = minValue
-        self.maxValue = maxValue
-    }
-}
-
-public struct ChatCalendarDay: Sendable, Equatable, Hashable {
-    public var date: String
-    public var value: Double
-
-    public init(date: String, value: Double) {
-        self.date = date
-        self.value = value
-    }
-}
+public typealias ChatHeatmapData = RbChartHeatmapData
+public typealias ChatCalendarDay = RbChartCalendarDay
 
 /// Tabular view of a chart's underlying data (for the Show Table toggle).
 public struct ChatChartTable: Sendable, Equatable {
@@ -263,83 +210,27 @@ public struct ChatChartSpec: Sendable, Equatable, Hashable {
 
     /// Parses and validates a ```chart JSON payload via the Rust core (`rich_blocks/charts/chart.rs`).
     public static func parse(_ code: String) -> Result<ChatChartSpec, ChatChartError> {
-        ChatChartError.parseRust({ try parseRbChart(source: code) }, map: { chart in
+        ChatChartError.parseRust({ try parseRbChart(source: code) }) { chart in
             ChatChartSpec(
-                type: chartType(chart.chartType),
+                type: chart.chartType,
                 title: chart.title,
                 subtitle: chart.subtitle,
-                x: ChatChartAxis(label: chart.x.label, unit: chart.x.unit),
-                y: ChatChartAxis(label: chart.y.label, unit: chart.y.unit),
+                x: chart.x,
+                y: chart.y,
                 categories: chart.categories,
-                series: chart.series.map {
-                    ChatChartSeries(
-                        name: $0.name,
-                        values: $0.values,
-                        points: $0.points.map { ChatChartPoint(x: $0.x, y: $0.y) }
-                    )
-                },
+                series: chart.series,
                 histogramBins: chart.histogramBins.map {
                     ChatHistogramBin(lower: $0.lower, upper: $0.upper, count: Int($0.count), label: $0.label)
                 },
-                heatmap: chart.heatmap.map {
-                    ChatHeatmapData(
-                        xLabels: $0.xLabels,
-                        yLabels: $0.yLabels,
-                        matrix: $0.matrix,
-                        minValue: $0.minValue,
-                        maxValue: $0.maxValue
-                    )
-                },
-                calendarDays: chart.calendarDays.map {
-                    ChatCalendarDay(date: $0.date, value: $0.value)
-                },
+                heatmap: chart.heatmap,
+                calendarDays: chart.calendarDays,
                 radarMax: chart.radarMax,
                 sparklineValues: chart.sparklineValues,
                 sparklineDelta: chart.sparklineDelta,
                 sparklineTone: chart.sparklineTone,
-                waterfallItems: chart.waterfallItems.map {
-                    ChatWaterfallItem(
-                        id: Int($0.id),
-                        label: $0.label,
-                        value: $0.value,
-                        kind: waterfallKind($0.kind),
-                        startY: $0.startY,
-                        endY: $0.endY
-                    )
-                },
-                sankey: chart.sankey.map {
-                    ChatSankeyData(
-                        nodes: $0.nodes.map { ChatSankeyNode(id: $0.id, label: $0.label, group: $0.group) },
-                        links: $0.links.map { ChatSankeyLink(from: $0.from, to: $0.to, value: $0.value) }
-                    )
-                }
+                waterfallItems: chart.waterfallItems,
+                sankey: chart.sankey
             )
-        })
-    }
-
-    private static func chartType(_ kind: RbChartType) -> ChatChartType {
-        switch kind {
-        case .bar: return .bar
-        case .stackedBar: return .stackedBar
-        case .line: return .line
-        case .area: return .area
-        case .stackedArea: return .stackedArea
-        case .scatter: return .scatter
-        case .histogram: return .histogram
-        case .heatmap: return .heatmap
-        case .calendarHeatmap: return .calendarHeatmap
-        case .radar: return .radar
-        case .sparkline: return .sparkline
-        case .waterfall: return .waterfall
-        case .sankey: return .sankey
-        }
-    }
-
-    private static func waterfallKind(_ kind: RbChartWaterfallKind) -> ChatWaterfallItem.Kind {
-        switch kind {
-        case .start: return .start
-        case .delta: return .delta
-        case .total: return .total
         }
     }
 
@@ -580,7 +471,7 @@ public struct ChatStatsSpec: Sendable, Equatable, Hashable {
 
     /// Parses and validates a ```stats JSON payload via the Rust core (`rich_blocks/charts/stats.rs`).
     public static func parse(_ code: String) -> Result<ChatStatsSpec, ChatChartError> {
-        ChatChartError.parseRust({ try parseRbStats(source: code) }, map: { stats in
+        ChatChartError.parseRust({ try parseRbStats(source: code) }) { stats in
             ChatStatsSpec(
                 title: stats.title,
                 subtitle: stats.subtitle,
@@ -596,6 +487,6 @@ public struct ChatStatsSpec: Sendable, Equatable, Hashable {
                     )
                 }
             )
-        })
+        }
     }
 }

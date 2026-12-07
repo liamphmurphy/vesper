@@ -12,17 +12,12 @@ public struct DesignFound: Sendable {
     public var depth: Int
 }
 
-public struct DesignDevicePreset: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let label: String
-    public let w: Double
-    public let h: Double
-}
+public typealias DesignDevicePreset = DsDevicePreset
+
+extension DsDevicePreset: Identifiable {}
 
 public enum DesignEditLogic: Sendable {
-    public static let presets: [DesignDevicePreset] = dsDevicePresets().map {
-        DesignDevicePreset(id: $0.id, label: $0.label, w: $0.w, h: $0.h)
-    }
+    public static let presets: [DesignDevicePreset] = dsDevicePresets()
 
     public static func find(_ d: DesignDocument, id: String) -> DesignFound? {
         guard let dj = dsEncodeJSON(d),
@@ -123,7 +118,7 @@ public enum DesignEditLogic: Sendable {
 
     public static func resizeNode(_ n: DesignNode, to b: DesignBox) -> DesignNode {
         guard let nj = dsEncodeJSON(n),
-              let out = try? dsResizeNode(nodeJson: nj, to: b.dsBox),
+              let out = try? dsResizeNode(nodeJson: nj, to: b),
               let decoded = dsDecodeJSON(DesignNode.self, from: out) else {
             return n
         }
@@ -158,7 +153,7 @@ public enum DesignEditLogic: Sendable {
     }
 
     public static func pathFrom(points: [DesignPt], closed: Bool, name: String = "Path") -> DesignNode? {
-        guard let json = dsPathFromPoints(points: points.map(\.dsPt), closed: closed, name: name) else {
+        guard let json = dsPathFromPoints(points: points, closed: closed, name: name) else {
             return nil
         }
         return dsDecodeJSON(DesignNode.self, from: json)
@@ -210,8 +205,7 @@ public enum DesignEditLogic: Sendable {
 public enum DesignHitTest: Sendable {
     public static func hitPath(page: DesignPage, boxes: [String: DesignBox], x: Double, y: Double, slop: Double = 0) -> [DesignNode] {
         guard let pj = dsEncodeJSON(page) else { return [] }
-        let dsBoxes = boxes.mapValues(\.dsBox)
-        return dsHitPath(pageJson: pj, boxes: dsBoxes, x: x, y: y, slop: slop).compactMap {
+        return dsHitPath(pageJson: pj, boxes: boxes, x: x, y: y, slop: slop).compactMap {
             dsDecodeJSON(DesignNode.self, from: $0)
         }
     }
@@ -329,7 +323,7 @@ public enum DesignReviewLogic: Sendable {
                 why: c.why,
                 target: c.target,
                 page: c.page,
-                box: c.boxRect.map(DesignBox.init),
+                box: c.boxRect,
                 needs: c.needs.map(Int.init)
             )
         }
@@ -338,12 +332,9 @@ public enum DesignReviewLogic: Sendable {
 
 // MARK: - Prototype Player (backed by rust/vesper-client)
 
-public struct DesignPrototypeScreen: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let name: String
-    public let pageId: String
-    public let pageName: String
-}
+public typealias DesignPrototypeScreen = DsPrototypeScreen
+
+extension DsPrototypeScreen: Identifiable {}
 
 public struct DesignPrototypePlayer: Sendable, Equatable {
     public var at: String
@@ -379,9 +370,7 @@ public struct DesignPrototypePlayer: Sendable, Equatable {
 public enum DesignPrototypeLogic: Sendable {
     public static func screens(_ d: DesignDocument) -> [DesignPrototypeScreen] {
         guard let dj = dsEncodeJSON(d) else { return [] }
-        return dsPrototypeScreens(designJson: dj).map {
-            DesignPrototypeScreen(id: $0.id, name: $0.name, pageId: $0.pageId, pageName: $0.pageName)
-        }
+        return dsPrototypeScreens(designJson: dj)
     }
 
     public static func screenOf(_ d: DesignDocument, nodeId: String) -> DesignNode? {
@@ -393,11 +382,8 @@ public enum DesignPrototypeLogic: Sendable {
     }
 
     public static func startScreen(_ d: DesignDocument, wanted: String?, pageId: String?) -> DesignPrototypeScreen? {
-        guard let dj = dsEncodeJSON(d),
-              let s = dsPrototypeStartScreen(designJson: dj, wanted: wanted, pageId: pageId) else {
-            return nil
-        }
-        return DesignPrototypeScreen(id: s.id, name: s.name, pageId: s.pageId, pageName: s.pageName)
+        guard let dj = dsEncodeJSON(d) else { return nil }
+        return dsPrototypeStartScreen(designJson: dj, wanted: wanted, pageId: pageId)
     }
 
     public static func hotspotsOf(_ d: DesignDocument, frameId: String) -> [DesignLink] {
@@ -437,7 +423,7 @@ public enum DesignInspectLogic: Sendable {
     public static func generateCode(design: DesignDocument, node: DesignNode, box: DesignBox, target: DesignInspectTarget) -> String {
         guard let dj = dsEncodeJSON(design),
               let nj = dsEncodeJSON(node),
-              let code = try? dsInspectGenerateCode(designJson: dj, nodeJson: nj, b: box.dsBox, target: target.rawValue) else {
+              let code = try? dsInspectGenerateCode(designJson: dj, nodeJson: nj, b: box, target: target.rawValue) else {
             return ""
         }
         return code
@@ -477,6 +463,6 @@ public enum DesignExporters {
 
     /// Exports ops within `box` to a clean standalone SVG document (backed by rust/vesper-client).
     public static func exportSVG(box: DesignBox, ops: [DesignDrawOp], background: String?) -> String {
-        dsExportSvg(b: box.dsBox, ops: ops.map(\.dsOp), background: background)
+        dsExportSvg(b: box, ops: ops, background: background)
     }
 }

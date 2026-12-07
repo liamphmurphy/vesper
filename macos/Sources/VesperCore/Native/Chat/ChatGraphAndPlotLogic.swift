@@ -4,33 +4,19 @@ import VesperClient
 
 // MARK: - Relationship Graph Block (LAZYAGENTS-326)
 
-public struct ChatGraphNode: Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var label: String
-    public var group: String?
-    public var size: Double
+public typealias ChatGraphNode = RbGraphNode
 
-    public init(id: String, label: String, group: String? = nil, size: Double = 1.0) {
-        self.id = id
-        self.label = label
-        self.group = group
-        self.size = size
+extension RbGraphNode: Identifiable {
+    public init(id: String, label: String) {
+        self.init(id: id, label: label, group: nil, size: 1.0)
     }
 }
 
-public struct ChatGraphEdge: Sendable, Equatable, Hashable, Identifiable {
-    public var id: Int
-    public var from: String
-    public var to: String
-    public var label: String?
-    public var directed: Bool
+public typealias ChatGraphEdge = RbGraphEdge
 
+extension RbGraphEdge: Identifiable {
     public init(id: Int, from: String, to: String, label: String? = nil, directed: Bool = false) {
-        self.id = id
-        self.from = from
-        self.to = to
-        self.label = label
-        self.directed = directed
+        self.init(id: UInt32(clamping: id), from: from, to: to, label: label, directed: directed)
     }
 }
 
@@ -44,28 +30,14 @@ public struct ChatGraphPosition: Sendable, Equatable {
     }
 }
 
-public struct ChatGraphSpec: Sendable, Equatable, Hashable {
+public typealias ChatGraphSpec = RbGraphSpec
+
+extension RbGraphSpec {
     public static let maxNodes = 80
     public static let maxEdges = 250
 
-    public var title: String?
-    public var subtitle: String?
-    public var nodes: [ChatGraphNode]
-    public var edges: [ChatGraphEdge]
-    public var groups: [String]
-
-    public init(
-        title: String? = nil,
-        subtitle: String? = nil,
-        nodes: [ChatGraphNode],
-        edges: [ChatGraphEdge],
-        groups: [String]
-    ) {
-        self.title = title
-        self.subtitle = subtitle
-        self.nodes = nodes
-        self.edges = edges
-        self.groups = groups
+    public init(nodes: [ChatGraphNode], edges: [ChatGraphEdge], groups: [String]) {
+        self.init(title: nil, subtitle: nil, nodes: nodes, edges: edges, groups: groups)
     }
 
     public static func isGraphFence(_ info: String?) -> Bool {
@@ -74,17 +46,7 @@ public struct ChatGraphSpec: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/graphs/graph.rs`); the layout below stays here.
     public static func parse(_ code: String) -> Result<ChatGraphSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbGraph(source: code) }, map: { graph in
-            ChatGraphSpec(
-                title: graph.title,
-                subtitle: graph.subtitle,
-                nodes: graph.nodes.map { ChatGraphNode(id: $0.id, label: $0.label, group: $0.group, size: $0.size) },
-                edges: graph.edges.map {
-                    ChatGraphEdge(id: Int($0.id), from: $0.from, to: $0.to, label: $0.label, directed: $0.directed)
-                },
-                groups: graph.groups
-            )
-        })
+        RustRichBlock.parse({ try parseRbGraph(source: code) }, map: { $0 })
     }
 
     public func neighbors(of nodeID: String) -> Set<String> {
@@ -234,6 +196,8 @@ public struct ChatGraphSpec: Sendable, Equatable, Hashable {
 
 // MARK: - Math Function Plotter (LAZYAGENTS-327)
 
+public typealias MathBinaryOp = RbMathBinaryOp
+
 public indirect enum MathAST: Sendable, Equatable, Hashable {
     case number(Double)
     case variable(String)
@@ -295,14 +259,6 @@ public indirect enum MathAST: Sendable, Equatable, Hashable {
     }
 }
 
-public enum MathBinaryOp: String, Sendable, Equatable, Hashable {
-    case add = "+"
-    case sub = "-"
-    case mul = "*"
-    case div = "/"
-    case pow = "^"
-}
-
 /// Safe recursive-descent math expression parser, in the Rust core
 /// (`rich_blocks/graphs/math.rs`). It only builds a tree and never executes anything; the tree is
 /// evaluated here, per sample, by `MathAST.evaluate`.
@@ -325,22 +281,12 @@ public enum MathExpressionParser {
             case .unaryMinus(let operand):
                 built.append(.unaryMinus(built[Int(operand)]))
             case .binary(let op, let lhs, let rhs):
-                built.append(.binary(op: binaryOp(op), built[Int(lhs)], built[Int(rhs)]))
+                built.append(.binary(op: op, built[Int(lhs)], built[Int(rhs)]))
             case .call(let name, let args):
                 built.append(.call(name: name, args: args.map { built[Int($0)] }))
             }
         }
         return built[Int(expr.root)]
-    }
-
-    private static func binaryOp(_ op: RbMathBinaryOp) -> MathBinaryOp {
-        switch op {
-        case .add: return .add
-        case .sub: return .sub
-        case .mul: return .mul
-        case .div: return .div
-        case .pow: return .pow
-        }
     }
 }
 
@@ -360,21 +306,10 @@ public struct ChatPlotFunction: Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
-public struct ChatPlotParameter: Sendable, Equatable, Hashable, Identifiable {
-    public var id: String { name }
-    public var name: String
-    public var value: Double
-    public var min: Double
-    public var max: Double
-    public var step: Double
+public typealias ChatPlotParameter = RbPlotParameter
 
-    public init(name: String, value: Double, min: Double, max: Double, step: Double) {
-        self.name = name
-        self.value = value
-        self.min = min
-        self.max = max
-        self.step = step
-    }
+extension RbPlotParameter: Identifiable {
+    public var id: String { name }
 }
 
 public struct ChatPlotSpec: Sendable, Equatable, Hashable {
@@ -413,7 +348,7 @@ public struct ChatPlotSpec: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/graphs/plot.rs`), expressions included.
     public static func parse(_ code: String) -> Result<ChatPlotSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbPlot(source: code) }, map: { plot in
+        RustRichBlock.parse({ try parseRbPlot(source: code) }) { plot in
             ChatPlotSpec(
                 title: plot.title,
                 subtitle: plot.subtitle,
@@ -430,10 +365,8 @@ public struct ChatPlotSpec: Sendable, Equatable, Hashable {
                         error: $0.error
                     )
                 },
-                parameters: plot.parameters.map {
-                    ChatPlotParameter(name: $0.name, value: $0.value, min: $0.min, max: $0.max, step: $0.step)
-                }
+                parameters: plot.parameters
             )
-        })
+        }
     }
 }

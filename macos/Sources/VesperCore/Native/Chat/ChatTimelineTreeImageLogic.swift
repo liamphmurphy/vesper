@@ -3,10 +3,7 @@ import VesperClient
 
 // MARK: - Timeline & Waterfall Block (LAZYAGENTS-320)
 
-public enum ChatTimelineAxisMode: String, Sendable, Equatable, Hashable {
-    case date
-    case numeric
-}
+public typealias ChatTimelineAxisMode = RbTimelineAxisMode
 
 public struct ChatTimelineItem: Sendable, Equatable, Hashable, Identifiable {
     public var id: Int
@@ -87,11 +84,11 @@ public struct ChatTimelineSpec: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/comparisons/timeline.rs`).
     public static func parse(_ code: String) -> Result<ChatTimelineSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbTimeline(source: code) }, map: { spec in
+        RustRichBlock.parse({ try parseRbTimeline(source: code) }) { spec in
             ChatTimelineSpec(
                 title: spec.title,
                 subtitle: spec.subtitle,
-                mode: spec.mode == .date ? .date : .numeric,
+                mode: spec.mode,
                 unit: spec.unit,
                 lanes: spec.lanes,
                 items: spec.items.map {
@@ -108,7 +105,7 @@ public struct ChatTimelineSpec: Sendable, Equatable, Hashable {
                 minValue: spec.minValue,
                 maxValue: spec.maxValue
             )
-        })
+        }
     }
 
     /// Generates evenly spaced adaptive ticks formatted from milliseconds/seconds to years.
@@ -221,7 +218,7 @@ public struct ChatTreeSpec: Sendable, Equatable, Hashable {
     /// Parsed by the Rust core (`rich_blocks/comparisons/tree.rs`), rebuilding the recursive
     /// `ChatTreeNode` forest from the flat Rust arena.
     public static func parse(_ code: String, info: String? = nil) -> Result<ChatTreeSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbTree(source: code, info: info) }, map: { spec in
+        RustRichBlock.parse({ try parseRbTree(source: code, info: info) }) { spec in
             func buildNode(_ idx: UInt32) -> ChatTreeNode {
                 let node = spec.nodes[Int(idx)]
                 return ChatTreeNode(
@@ -236,21 +233,17 @@ public struct ChatTreeSpec: Sendable, Equatable, Hashable {
                 title: spec.title,
                 roots: spec.roots.map(buildNode)
             )
-        })
+        }
     }
 }
 
 // MARK: - Before/After Image Comparison Slider (LAZYAGENTS-325)
 
-public struct ChatImageRef: Sendable, Equatable, Hashable {
-    public var raw: String
-    public var primaryPath: String
-    public var fallbackPath: String?
+public typealias ChatImageRef = RbCompareImagesRef
 
-    public init(raw: String, primaryPath: String, fallbackPath: String? = nil) {
-        self.raw = raw
-        self.primaryPath = primaryPath
-        self.fallbackPath = fallbackPath
+extension RbCompareImagesRef {
+    public init(raw: String, primaryPath: String) {
+        self.init(raw: raw, primaryPath: primaryPath, fallbackPath: nil)
     }
 
     public static func resolve(_ raw: String) -> ChatImageRef? {
@@ -281,28 +274,11 @@ public struct ChatImageRef: Sendable, Equatable, Hashable {
     }
 }
 
-public struct ChatCompareImagesSpec: Sendable, Equatable, Hashable {
-    public var title: String?
-    public var subtitle: String?
-    public var before: ChatImageRef
-    public var after: ChatImageRef
-    public var beforeLabel: String
-    public var afterLabel: String
+public typealias ChatCompareImagesSpec = RbCompareImagesSpec
 
-    public init(
-        title: String? = nil,
-        subtitle: String? = nil,
-        before: ChatImageRef,
-        after: ChatImageRef,
-        beforeLabel: String = "Before",
-        afterLabel: String = "After"
-    ) {
-        self.title = title
-        self.subtitle = subtitle
-        self.before = before
-        self.after = after
-        self.beforeLabel = beforeLabel
-        self.afterLabel = afterLabel
+extension RbCompareImagesSpec {
+    public init(before: ChatImageRef, after: ChatImageRef) {
+        self.init(title: nil, subtitle: nil, before: before, after: after, beforeLabel: "Before", afterLabel: "After")
     }
 
     public static func isCompareImagesFence(_ info: String?) -> Bool {
@@ -311,15 +287,6 @@ public struct ChatCompareImagesSpec: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/comparisons/compare_images.rs`).
     public static func parse(_ code: String) -> Result<ChatCompareImagesSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbCompareImages(source: code) }, map: { spec in
-            ChatCompareImagesSpec(
-                title: spec.title,
-                subtitle: spec.subtitle,
-                before: ChatImageRef(raw: spec.before.raw, primaryPath: spec.before.primaryPath, fallbackPath: spec.before.fallbackPath),
-                after: ChatImageRef(raw: spec.after.raw, primaryPath: spec.after.primaryPath, fallbackPath: spec.after.fallbackPath),
-                beforeLabel: spec.beforeLabel,
-                afterLabel: spec.afterLabel
-            )
-        })
+        RustRichBlock.parse({ try parseRbCompareImages(source: code) }, map: { $0 })
     }
 }

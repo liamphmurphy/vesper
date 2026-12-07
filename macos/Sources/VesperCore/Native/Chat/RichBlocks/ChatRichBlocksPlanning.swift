@@ -45,35 +45,25 @@ enum PlanParse {
 // MARK: - estimate
 
 /// A time estimate: one number, or a low–high range.
-public struct ChatEstimateRange: Sendable, Equatable, Hashable {
-    public var low: Double
-    public var high: Double
+public typealias ChatEstimateRange = RbEstimateRange
 
-    public init(low: Double, high: Double) {
-        self.low = min(low, high)
-        self.high = max(low, high)
-    }
-
+extension RbEstimateRange {
     public init(_ value: Double) {
         self.init(low: value, high: value)
-    }
-
-    init(_ rb: RbEstimateRange) {
-        self.init(low: rb.low, high: rb.high)
     }
 }
 
 /// The risk of extra iterations, lowest to highest.
-public enum ChatEstimateRisk: Int, Sendable, Equatable, Hashable, Comparable, CaseIterable {
-    case low
-    case medium
-    case high
+public typealias ChatEstimateRisk = RbEstimateRisk
 
-    init(_ rb: RbEstimateRisk) {
-        switch rb {
-        case .low: self = .low
-        case .medium: self = .medium
-        case .high: self = .high
+extension RbEstimateRisk: Comparable, CaseIterable {
+    public static let allCases: [RbEstimateRisk] = [.low, .medium, .high]
+
+    private var rank: Int {
+        switch self {
+        case .low: 0
+        case .medium: 1
+        case .high: 2
         }
     }
 
@@ -94,36 +84,10 @@ public enum ChatEstimateRisk: Int, Sendable, Equatable, Hashable, Comparable, Ca
         }
     }
 
-    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
 }
 
-public struct ChatEstimateItem: Sendable, Equatable, Hashable {
-    public var task: String
-    public var agentMinutes: ChatEstimateRange?
-    public var reviewMinutes: ChatEstimateRange?
-    public var tokens: Double?
-    public var costUsd: Double?
-    public var risk: ChatEstimateRisk?
-    public var note: String?
-
-    public init(
-        task: String,
-        agentMinutes: ChatEstimateRange? = nil,
-        reviewMinutes: ChatEstimateRange? = nil,
-        tokens: Double? = nil,
-        costUsd: Double? = nil,
-        risk: ChatEstimateRisk? = nil,
-        note: String? = nil
-    ) {
-        self.task = task
-        self.agentMinutes = agentMinutes
-        self.reviewMinutes = reviewMinutes
-        self.tokens = tokens
-        self.costUsd = costUsd
-        self.risk = risk
-        self.note = note
-    }
-}
+public typealias ChatEstimateItem = RbEstimateItem
 
 /// The footer row: each figure summed over the items that give it, nil when none do.
 public struct ChatEstimateTotals: Sendable, Equatable, Hashable {
@@ -152,35 +116,11 @@ public struct ChatEstimateColumns: Sendable, Equatable, Hashable {
     public var review: Bool
 }
 
-public struct ChatEstimateSpec: ChatRichBlockSpec {
-    public var title: String?
-    public var items: [ChatEstimateItem]
-    public var notes: String?
+public typealias ChatEstimateSpec = RbEstimate
 
-    public init(title: String? = nil, items: [ChatEstimateItem], notes: String? = nil) {
-        self.title = title
-        self.items = items
-        self.notes = notes
-    }
-
+extension RbEstimate: ChatRichBlockSpec {
     public static func parse(_ code: String) -> Result<ChatEstimateSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbEstimate(source: code) }) { rb in
-            ChatEstimateSpec(
-                title: rb.title,
-                items: rb.items.map { item in
-                    ChatEstimateItem(
-                        task: item.task,
-                        agentMinutes: item.agentMinutes.map { ChatEstimateRange($0) },
-                        reviewMinutes: item.reviewMinutes.map { ChatEstimateRange($0) },
-                        tokens: item.tokens,
-                        costUsd: item.costUsd,
-                        risk: item.risk.map { ChatEstimateRisk($0) },
-                        note: item.note
-                    )
-                },
-                notes: rb.notes
-            )
-        }
+        RustRichBlock.parse { try parseRbEstimate(source: code) }
     }
 
     // MARK: Derived
@@ -312,71 +252,12 @@ public struct ChatEstimateSpec: ChatRichBlockSpec {
 
 // MARK: - decision
 
-public struct ChatDecisionOption: Sendable, Equatable, Hashable {
-    public var name: String
-    public var chosen: Bool
-    public var pros: [String]
-    public var cons: [String]
+public typealias ChatDecisionOption = RbDecisionOption
+public typealias ChatDecisionSpec = RbDecision
 
-    public init(name: String, chosen: Bool = false, pros: [String] = [], cons: [String] = []) {
-        self.name = name
-        self.chosen = chosen
-        self.pros = pros
-        self.cons = cons
-    }
-}
-
-public struct ChatDecisionSpec: ChatRichBlockSpec {
-    public var title: String?
-    public var question: String?
-    public var options: [ChatDecisionOption]
-    public var rationale: String?
-    /// 1–99, the Decision Ledger's calibration range, so the card, the page and the ledger agree.
-    public var confidence: Int?
-    /// As the block gave it; `reviewDays` is what's used.
-    public var reviewInDays: Int?
-    public var killCriteria: String?
-    /// Where "Save as page only" puts the page; `Decisions/<title>` when nil.
-    public var path: String?
-    /// Trimmed fence body captured by `parse(_:)`, so "Save as page only" preserves the rich block.
-    public var rawSource: String?
-
-    public init(
-        title: String? = nil,
-        question: String? = nil,
-        options: [ChatDecisionOption],
-        rationale: String? = nil,
-        confidence: Int? = nil,
-        reviewInDays: Int? = nil,
-        killCriteria: String? = nil,
-        path: String? = nil,
-        rawSource: String? = nil
-    ) {
-        self.title = title
-        self.question = question
-        self.options = options
-        self.rationale = rationale
-        self.confidence = confidence
-        self.reviewInDays = reviewInDays
-        self.killCriteria = killCriteria
-        self.path = path
-        self.rawSource = rawSource
-    }
-
+extension RbDecision: ChatRichBlockSpec {
     public static func parse(_ code: String) -> Result<ChatDecisionSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbDecision(source: code) }) { rb in
-            ChatDecisionSpec(
-                title: rb.title,
-                question: rb.question,
-                options: rb.options.map { ChatDecisionOption(name: $0.name, chosen: $0.chosen, pros: $0.pros, cons: $0.cons) },
-                rationale: rb.rationale,
-                confidence: rb.confidence.map { Int($0) },
-                reviewInDays: rb.reviewInDays.map { Int($0) },
-                killCriteria: rb.killCriteria,
-                path: rb.path,
-                rawSource: rb.rawSource
-            )
-        }
+        RustRichBlock.parse { try parseRbDecision(source: code) }
     }
 
     // MARK: Derived
@@ -393,7 +274,7 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
 
     /// The review interval the card, the page and the ledger all use: `reviewInDays`, 90 by
     /// default as the ledger does, capped at the ledger's 3650.
-    public var reviewDays: Int { min(3650, max(1, reviewInDays ?? 90)) }
+    public var reviewDays: Int { min(3650, max(1, reviewInDays.map(Int.init) ?? 90)) }
 
     /// "Review in 30 days", "Review tomorrow".
     public var reviewLabel: String {
@@ -433,8 +314,8 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
         if let review = reviewDate(savedOn: savedOn, timeZone: timeZone) {
             lines.append("- **Review by:** \(Self.isoDay(review, timeZone: timeZone))")
         }
-        let fenceSource = (source ?? rawSource)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let fenceSource, !fenceSource.isEmpty {
+        let fenceSource = (source ?? rawSource).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fenceSource.isEmpty {
             lines += ["", KnowledgeRichBlockModel.fencedMarkdown(tag: "decision", body: fenceSource)]
             return lines.joined(separator: "\n")
         }
@@ -463,7 +344,7 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
             "tags": .array([.string("decision")]),
         ]
         if let chosen = chosenOption { props["chosen"] = .string(chosen.name) }
-        if let confidence { props["confidence"] = .int(confidence) }
+        if let confidence { props["confidence"] = .int(Int(confidence)) }
         if let review = reviewDate(savedOn: savedOn, timeZone: timeZone) {
             props["review_date"] = .string(Self.isoDay(review, timeZone: timeZone))
         }
@@ -495,7 +376,7 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
             decisionSummary: summary,
             chosenOption: chosen.name,
             alternatives: alternatives.isEmpty ? nil : alternatives,
-            confidencePct: min(99, max(1, confidence ?? 50)),
+            confidencePct: min(99, max(1, confidence.map(Int.init) ?? 50)),
             killCriteria: killCriteria,
             reviewIntervalDays: reviewDays
         )
@@ -524,12 +405,18 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
 // MARK: - positions
 
 /// The side a stance falls on, for color and the tally; `other` keeps the persona's phrase.
-public enum ChatStanceSide: Int, Sendable, Equatable, Hashable, Comparable {
-    case forSide
-    case against
-    case mixed
-    case neutral
-    case other
+public typealias ChatStanceSide = RbStanceSide
+
+extension RbStanceSide: Comparable {
+    private var rank: Int {
+        switch self {
+        case .forSide: 0
+        case .against: 1
+        case .mixed: 2
+        case .neutral: 3
+        case .other: 4
+        }
+    }
 
     /// The tone name `ChatVizPalette.toneColor` reads.
     public var tone: String {
@@ -542,44 +429,13 @@ public enum ChatStanceSide: Int, Sendable, Equatable, Hashable, Comparable {
         }
     }
 
-    init(_ rb: RbStanceSide) {
-        switch rb {
-        case .forSide: self = .forSide
-        case .against: self = .against
-        case .mixed: self = .mixed
-        case .neutral: self = .neutral
-        case .other: self = .other
-        }
-    }
-
-    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
 }
 
-public struct ChatStance: Sendable, Equatable, Hashable {
-    /// What the pill says: the normalized word, or the persona's own phrase.
-    public var label: String
-    public var side: ChatStanceSide
+public typealias ChatStance = RbStance
+public typealias ChatPosition = RbPosition
 
-    public init(label: String, side: ChatStanceSide) {
-        self.label = label
-        self.side = side
-    }
-
-}
-
-public struct ChatPosition: Sendable, Equatable, Hashable {
-    public var who: String
-    public var stance: ChatStance
-    public var summary: String?
-    public var confidence: Int?
-
-    public init(who: String, stance: ChatStance, summary: String? = nil, confidence: Int? = nil) {
-        self.who = who
-        self.stance = stance
-        self.summary = summary
-        self.confidence = confidence
-    }
-
+extension RbPosition {
     /// Up to two initials for the avatar circle ("Tech Lead" → "TL").
     public var initials: String {
         let words = who.split(whereSeparator: { $0.isWhitespace || $0 == "-" || $0 == "_" })
@@ -595,35 +451,11 @@ public struct ChatPositionsTally: Sendable, Equatable, Hashable {
     public var count: Int
 }
 
-public struct ChatPositionsSpec: ChatRichBlockSpec {
-    public var title: String?
-    public var question: String?
-    public var positions: [ChatPosition]
-    public var verdict: String?
+public typealias ChatPositionsSpec = RbPositions
 
-    public init(title: String? = nil, question: String? = nil, positions: [ChatPosition], verdict: String? = nil) {
-        self.title = title
-        self.question = question
-        self.positions = positions
-        self.verdict = verdict
-    }
-
+extension RbPositions: ChatRichBlockSpec {
     public static func parse(_ code: String) -> Result<ChatPositionsSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbPositions(source: code) }) { rb in
-            ChatPositionsSpec(
-                title: rb.title,
-                question: rb.question,
-                positions: rb.positions.map { position in
-                    ChatPosition(
-                        who: position.who,
-                        stance: ChatStance(label: position.stance.label, side: ChatStanceSide(position.stance.side)),
-                        summary: position.summary,
-                        confidence: position.confidence.map { Int($0) }
-                    )
-                },
-                verdict: rb.verdict
-            )
-        }
+        RustRichBlock.parse { try parseRbPositions(source: code) }
     }
 
     /// Counts per stance: for, against, mixed, neutral, then other phrases in the order they appear.

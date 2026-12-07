@@ -7,24 +7,11 @@ import VesperClient
 // MARK: - palette
 
 /// An sRGB color, with what WCAG needs.
-public struct ChatPaletteRGB: Sendable, Equatable, Hashable {
-    /// Components 0–1.
-    public var red: Double
-    public var green: Double
-    public var blue: Double
+public typealias ChatPaletteRGB = RbPaletteRgb
 
-    public init(red: Double, green: Double, blue: Double) {
-        self.red = red
-        self.green = green
-        self.blue = blue
-    }
-
-    init(_ rb: RbPaletteRgb) {
-        self.init(red: rb.red, green: rb.green, blue: rb.blue)
-    }
-
-    public static let white = ChatPaletteRGB(red: 1, green: 1, blue: 1)
-    public static let black = ChatPaletteRGB(red: 0, green: 0, blue: 0)
+extension RbPaletteRgb {
+    public static let white = RbPaletteRgb(red: 1, green: 1, blue: 1)
+    public static let black = RbPaletteRgb(red: 0, green: 0, blue: 0)
 
     /// "#RRGGBB", uppercase.
     public var hex: String {
@@ -97,19 +84,9 @@ public enum ChatPaletteMode: String, Sendable, Equatable, Hashable, CaseIterable
     public var label: String { self == .light ? "Light" : "Dark" }
 }
 
-public struct ChatPaletteColor: Sendable, Equatable, Hashable {
-    public var name: String?
-    public var role: String?
-    public var light: ChatPaletteRGB
-    public var dark: ChatPaletteRGB?
+public typealias ChatPaletteColor = RbPaletteColor
 
-    public init(name: String? = nil, role: String? = nil, light: ChatPaletteRGB, dark: ChatPaletteRGB? = nil) {
-        self.name = name
-        self.role = role
-        self.light = light
-        self.dark = dark
-    }
-
+extension RbPaletteColor {
     /// The color in a mode: its dark hex in dark mode when it has one, else its light hex.
     public func rgb(_ mode: ChatPaletteMode) -> ChatPaletteRGB {
         mode == .dark ? (dark ?? light) : light
@@ -148,14 +125,7 @@ public struct ChatPaletteSpec: ChatRichBlockSpec {
         RustRichBlock.parse({ try parseRbPalette(source: code) }) { rb in
             ChatPaletteSpec(
                 title: rb.title,
-                colors: rb.colors.map { color in
-                    ChatPaletteColor(
-                        name: color.name,
-                        role: color.role,
-                        light: ChatPaletteRGB(color.light),
-                        dark: color.dark.map { ChatPaletteRGB($0) }
-                    )
-                },
+                colors: rb.colors,
                 pairs: rb.pairs.map { ChatPalettePair(foreground: Int($0.foreground), background: Int($0.background)) }
             )
         }
@@ -203,49 +173,10 @@ public struct ChatPaletteSpec: ChatRichBlockSpec {
 
 // MARK: - gauge
 
-public enum ChatGaugeFormat: String, Sendable, Equatable, Hashable {
-    case number
-    case percent
-    case currency
+public typealias ChatGaugeFormat = RbGaugeFormat
+public typealias ChatGaugeItem = RbGaugeItem
 
-    init(_ rb: RbGaugeFormat) {
-        switch rb {
-        case .number: self = .number
-        case .percent: self = .percent
-        case .currency: self = .currency
-        }
-    }
-}
-
-public struct ChatGaugeItem: Sendable, Equatable, Hashable {
-    public var label: String
-    public var value: Double
-    public var target: Double
-    public var start: Double?
-    public var lowerIsBetter: Bool
-    public var unit: String?
-    public var format: ChatGaugeFormat
-    public var note: String?
-
-    public init(
-        label: String,
-        value: Double,
-        target: Double,
-        start: Double? = nil,
-        lowerIsBetter: Bool = false,
-        unit: String? = nil,
-        format: ChatGaugeFormat = .number,
-        note: String? = nil
-    ) {
-        self.label = label
-        self.value = value
-        self.target = target
-        self.start = start
-        self.lowerIsBetter = lowerIsBetter
-        self.unit = unit
-        self.format = format
-        self.note = note
-    }
+extension RbGaugeItem {
 
     /// How far it has come toward the target, 0–1. Higher-is-better runs from `start` (0 by
     /// default) up to the target; lower-is-better runs from `start` down to it, and without a start
@@ -309,33 +240,11 @@ public struct ChatGaugeItem: Sendable, Equatable, Hashable {
     }
 }
 
-public struct ChatGaugeSpec: ChatRichBlockSpec {
-    public var title: String?
-    public var items: [ChatGaugeItem]
+public typealias ChatGaugeSpec = RbGauge
 
-    public init(title: String? = nil, items: [ChatGaugeItem]) {
-        self.title = title
-        self.items = items
-    }
-
+extension RbGauge: ChatRichBlockSpec {
     public static func parse(_ code: String) -> Result<ChatGaugeSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbGauge(source: code) }) { rb in
-            ChatGaugeSpec(
-                title: rb.title,
-                items: rb.items.map { item in
-                    ChatGaugeItem(
-                        label: item.label,
-                        value: item.value,
-                        target: item.target,
-                        start: item.start,
-                        lowerIsBetter: item.lowerIsBetter,
-                        unit: item.unit,
-                        format: ChatGaugeFormat(item.format),
-                        note: item.note
-                    )
-                }
-            )
-        }
+        RustRichBlock.parse { try parseRbGauge(source: code) }
     }
 
     public var markdownFallback: String {
@@ -352,30 +261,23 @@ public struct ChatGaugeSpec: ChatRichBlockSpec {
 
 // MARK: - annotate
 
-public struct ChatAnnotateMark: Sendable, Equatable, Hashable {
-    /// Fractions of the image's width and height from the top left, clamped to 0–1.
-    public var x: Double
-    public var y: Double
-    /// A box's size as fractions, clipped to the image; nil for a pin.
-    public var w: Double?
-    public var h: Double?
-    public var label: String?
-    public var note: String
+public typealias ChatAnnotateMark = RbAnnotateMark
 
-    public init(x: Double, y: Double, w: Double? = nil, h: Double? = nil, label: String? = nil, note: String) {
+extension RbAnnotateMark {
+    /// Clamps `x`/`y` to `0...1` and clips a box's `w`/`h` to the image.
+    func clamped() -> RbAnnotateMark {
         let cx = min(1, max(0, x))
         let cy = min(1, max(0, y))
-        self.x = cx
-        self.y = cy
+        let cw: Double?
+        let ch: Double?
         if let w, let h, w > 0, h > 0 {
-            self.w = min(w, 1 - cx)
-            self.h = min(h, 1 - cy)
+            cw = min(w, 1 - cx)
+            ch = min(h, 1 - cy)
         } else {
-            self.w = nil
-            self.h = nil
+            cw = nil
+            ch = nil
         }
-        self.label = label
-        self.note = note
+        return RbAnnotateMark(x: cx, y: cy, w: cw, h: ch, label: label, note: note)
     }
 
     /// Whether it's drawn as a box rather than a pin.
@@ -385,26 +287,13 @@ public struct ChatAnnotateMark: Sendable, Equatable, Hashable {
     public func tag(at index: Int) -> String { label ?? "\(index + 1)" }
 }
 
-public struct ChatAnnotateSpec: ChatRichBlockSpec {
-    public var title: String?
-    /// The Library item or attachment id as written.
-    public var image: String
-    public var marks: [ChatAnnotateMark]
+public typealias ChatAnnotateSpec = RbAnnotate
 
-    public init(title: String? = nil, image: String, marks: [ChatAnnotateMark]) {
-        self.title = title
-        self.image = image
-        self.marks = marks
-    }
-
+extension RbAnnotate: ChatRichBlockSpec {
     public static func parse(_ code: String) -> Result<ChatAnnotateSpec, ChatVisualizationError> {
         RustRichBlock.parse({ try parseRbAnnotate(source: code) }) { rb in
-            ChatAnnotateSpec(
-                title: rb.title,
-                image: rb.image,
-                // The initializer clamps each mark to the image; Rust passes them as written.
-                marks: rb.marks.map { ChatAnnotateMark(x: $0.x, y: $0.y, w: $0.w, h: $0.h, label: $0.label, note: $0.note) }
-            )
+            // Rust passes coordinates as written; clamp each mark to the image here.
+            RbAnnotate(title: rb.title, image: rb.image, marks: rb.marks.map { $0.clamped() })
         }
     }
 

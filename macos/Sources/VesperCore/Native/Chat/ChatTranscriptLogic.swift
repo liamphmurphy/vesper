@@ -12,22 +12,11 @@ public enum ChatContextMarker {
     static let all = [knowledge, legacyWork, customApp, maps, scheduledPromptNote]
 }
 
-public struct ChatStrippedContext: Sendable, Equatable, Hashable {
-    public var typedBody: String
-    public var knowledgeContextLines: [String]
-    public var customAppContextLines: [String]
-    public var mapsContextLines: [String]
+public typealias ChatStrippedContext = CsStrippedContext
 
-    public init(
-        typedBody: String,
-        knowledgeContextLines: [String] = [],
-        customAppContextLines: [String] = [],
-        mapsContextLines: [String] = []
-    ) {
-        self.typedBody = typedBody
-        self.knowledgeContextLines = knowledgeContextLines
-        self.customAppContextLines = customAppContextLines
-        self.mapsContextLines = mapsContextLines
+extension CsStrippedContext {
+    public init(typedBody: String) {
+        self.init(typedBody: typedBody, knowledgeContextLines: [], customAppContextLines: [], mapsContextLines: [])
     }
 }
 
@@ -132,7 +121,7 @@ public enum ChatTranscriptLogic {
     /// Splits appended dock context markers (`knowledge-context`, `custom-app-context`, legacy `work-context`)
     /// and internal scheduled prompt notes from the user's typed text.
     public static func stripContext(_ body: String) -> ChatStrippedContext {
-        mapContext(csStripContext(body: body))
+        csStripContext(body: body)
     }
 
     // MARK: Sources Extraction & Citations
@@ -173,7 +162,7 @@ public enum ChatTranscriptLogic {
         let entityRefs = extractSources ? ChatEntityRefExtractor.extract(from: parsed.bodyWithoutSources) : []
         return ParsedChatMessage(
             typedBody: parsed.typedBody,
-            context: mapContext(parsed.context),
+            context: parsed.context,
             segments: mapSegments(parsed.segments),
             sources: parsed.sources.map(mapSource),
             mentions: parsed.mentions,
@@ -213,42 +202,18 @@ public enum ChatTranscriptLogic {
 
     // MARK: Rust Record Mapping
 
-    private static func mapContext(_ raw: CsStrippedContext) -> ChatStrippedContext {
-        ChatStrippedContext(
-            typedBody: raw.typedBody,
-            knowledgeContextLines: raw.knowledgeContextLines,
-            customAppContextLines: raw.customAppContextLines,
-            mapsContextLines: raw.mapsContextLines
-        )
-    }
-
     private static func mapSource(_ raw: CsListedSource) -> ChatListedSource {
-        ChatListedSource(
-            title: raw.title,
-            url: raw.url,
-            number: raw.number.map(Int.init),
-            ref: raw.refName
-        )
+        ChatListedSource(title: raw.title, url: raw.url, number: raw.number.map(Int.init), ref: raw.refName)
     }
 
     private static func mapEmbeddedKind(_ kind: EmBlockKind) -> EmbeddedBlockKind {
         switch kind {
-        case .math: return .math
-        case .mermaid: return .mermaid
-        case .svgImage: return .svgImage
-        case .svgSteps: return .svgSteps
-        case .app: return .app
-        case .mockup: return .mockup
-        }
-    }
-
-    private static func mapCalloutKind(_ kind: RbCalloutKind) -> ChatCalloutKind {
-        switch kind {
-        case .note: return .note
-        case .tip: return .tip
-        case .warning: return .warning
-        case .caveat: return .caveat
-        case .conflict: return .conflict
+        case .math: .math
+        case .mermaid: .mermaid
+        case .svgImage: .svgImage
+        case .svgSteps: .svgSteps
+        case .app: .app
+        case .mockup: .mockup
         }
     }
 
@@ -288,7 +253,7 @@ public enum ChatTranscriptLogic {
                 out.append(.pdf(id: id))
             case .callout(let kind, let rawType, let title, let body, let collapsible, let defaultCollapsed):
                 out.append(.callout(ChatCalloutBlock(
-                    kind: mapCalloutKind(kind),
+                    kind: kind,
                     rawType: rawType,
                     title: title,
                     body: body,
@@ -311,105 +276,55 @@ public enum ChatTranscriptLogic {
         return out
     }
 
+    private static func wrap<Spec>(
+        _ kind: String,
+        _ source: String,
+        _ result: Result<Spec, ChatChartError>,
+        _ make: (Spec) -> ChatMessageSegment
+    ) -> ChatMessageSegment {
+        switch result {
+        case .success(let spec): make(spec)
+        case .failure(let err): .invalidBlock(kind: kind, error: err.message, source: source)
+        }
+    }
+
+    private static func wrap<Spec>(
+        _ kind: String,
+        _ source: String,
+        _ result: Result<Spec, ChatVisualizationError>,
+        _ make: (Spec) -> ChatMessageSegment
+    ) -> ChatMessageSegment {
+        switch result {
+        case .success(let spec): make(spec)
+        case .failure(let err): .invalidBlock(kind: kind, error: err.message, source: source)
+        }
+    }
+
     private static func mapSpecialFence(kind: String, source: String, info: String?) -> ChatMessageSegment? {
         switch kind {
-        case "chart":
-            switch ChatChartSpec.parse(source) {
-            case .success(let spec): return .chart(spec)
-            case .failure(let err): return .invalidBlock(kind: "chart", error: err.message, source: source)
-            }
-        case "stats":
-            switch ChatStatsSpec.parse(source) {
-            case .success(let spec): return .stats(spec)
-            case .failure(let err): return .invalidBlock(kind: "stats", error: err.message, source: source)
-            }
-        case "diff":
-            switch ChatDiffSpec.parse(source, info: info) {
-            case .success(let spec): return .diff(spec)
-            case .failure(let err): return .invalidBlock(kind: "diff", error: err.message, source: source)
-            }
-        case "compare":
-            switch ChatCompareSpec.parse(source) {
-            case .success(let spec): return .compare(spec)
-            case .failure(let err): return .invalidBlock(kind: "compare", error: err.message, source: source)
-            }
-        case "timeline":
-            switch ChatTimelineSpec.parse(source) {
-            case .success(let spec): return .timeline(spec)
-            case .failure(let err): return .invalidBlock(kind: "timeline", error: err.message, source: source)
-            }
-        case "tree":
-            switch ChatTreeSpec.parse(source, info: info) {
-            case .success(let spec): return .tree(spec)
-            case .failure(let err): return .invalidBlock(kind: "tree", error: err.message, source: source)
-            }
-        case "compare-images":
-            switch ChatCompareImagesSpec.parse(source) {
-            case .success(let spec): return .compareImages(spec)
-            case .failure(let err): return .invalidBlock(kind: "compare-images", error: err.message, source: source)
-            }
-        case "graph":
-            switch ChatGraphSpec.parse(source) {
-            case .success(let spec): return .graph(spec)
-            case .failure(let err): return .invalidBlock(kind: "graph", error: err.message, source: source)
-            }
-        case "plot":
-            switch ChatPlotSpec.parse(source) {
-            case .success(let spec): return .plot(spec)
-            case .failure(let err): return .invalidBlock(kind: "plot", error: err.message, source: source)
-            }
-        case "map":
-            switch ChatMapSpec.parse(source) {
-            case .success(let spec): return .map(spec)
-            case .failure(let err): return .invalidBlock(kind: "map", error: err.message, source: source)
-            }
-        case "datatable":
-            switch ChatDataTableSpec.parse(source) {
-            case .success(let spec): return .dataTable(spec)
-            case .failure(let err): return .invalidBlock(kind: "datatable", error: err.message, source: source)
-            }
-        case "code-group":
-            switch ChatCodeGroupSpec.parse(source) {
-            case .success(let spec): return .codeGroup(spec)
-            case .failure(let err): return .invalidBlock(kind: "code-group", error: err.message, source: source)
-            }
-        case "kv":
-            switch ChatKVSpec.parse(source) {
-            case .success(let spec): return .kv(spec)
-            case .failure(let err): return .invalidBlock(kind: "kv", error: err.message, source: source)
-            }
-        case "json-tree":
-            switch ChatJSONTreeSpec.parse(source, info: info) {
-            case .success(let spec): return .jsonTree(spec)
-            case .failure(let err): return .invalidBlock(kind: "json-tree", error: err.message, source: source)
-            }
-        case "http":
-            switch ChatHTTPSpec.parse(source) {
-            case .success(let spec): return .http(spec)
-            case .failure(let err): return .invalidBlock(kind: "http", error: err.message, source: source)
-            }
-        case "tabs":
-            switch ChatTabsSpec.parse(source) {
-            case .success(let spec): return .tabs(spec)
-            case .failure(let err): return .invalidBlock(kind: "tabs", error: err.message, source: source)
-            }
-        case "details":
-            switch ChatDetailsSpec.parse(source, info: info) {
-            case .success(let spec): return .details(spec)
-            case .failure(let err): return .invalidBlock(kind: "details", error: err.message, source: source)
-            }
-        case "choices":
-            return ChatChoicesCard.parse(source).map(ChatMessageSegment.choices)
-        case "gallery":
-            return ChatGallerySpec.parse(source).map(ChatMessageSegment.gallery)
-        case "product":
-            return ChatProductSpec.parse(source).map(ChatMessageSegment.product)
-        case "workflow-run":
-            return ChatWorkflowRunCard.parse(source).map(ChatMessageSegment.workflowRun)
-        case "research-plan":
-            return ChatResearchPlanCard.parse(source).map(ChatMessageSegment.researchPlan)
-        default:
-            return nil
+        case "chart": wrap(kind, source, ChatChartSpec.parse(source), ChatMessageSegment.chart)
+        case "stats": wrap(kind, source, ChatStatsSpec.parse(source), ChatMessageSegment.stats)
+        case "diff": wrap(kind, source, ChatDiffSpec.parse(source, info: info), ChatMessageSegment.diff)
+        case "compare": wrap(kind, source, ChatCompareSpec.parse(source), ChatMessageSegment.compare)
+        case "timeline": wrap(kind, source, ChatTimelineSpec.parse(source), ChatMessageSegment.timeline)
+        case "tree": wrap(kind, source, ChatTreeSpec.parse(source, info: info), ChatMessageSegment.tree)
+        case "compare-images": wrap(kind, source, ChatCompareImagesSpec.parse(source), ChatMessageSegment.compareImages)
+        case "graph": wrap(kind, source, ChatGraphSpec.parse(source), ChatMessageSegment.graph)
+        case "plot": wrap(kind, source, ChatPlotSpec.parse(source), ChatMessageSegment.plot)
+        case "map": wrap(kind, source, ChatMapSpec.parse(source), ChatMessageSegment.map)
+        case "datatable": wrap(kind, source, ChatDataTableSpec.parse(source), ChatMessageSegment.dataTable)
+        case "code-group": wrap(kind, source, ChatCodeGroupSpec.parse(source), ChatMessageSegment.codeGroup)
+        case "kv": wrap(kind, source, ChatKVSpec.parse(source), ChatMessageSegment.kv)
+        case "json-tree": wrap(kind, source, ChatJSONTreeSpec.parse(source, info: info), ChatMessageSegment.jsonTree)
+        case "http": wrap(kind, source, ChatHTTPSpec.parse(source), ChatMessageSegment.http)
+        case "tabs": wrap(kind, source, ChatTabsSpec.parse(source), ChatMessageSegment.tabs)
+        case "details": wrap(kind, source, ChatDetailsSpec.parse(source, info: info), ChatMessageSegment.details)
+        case "choices": ChatChoicesCard.parse(source).map(ChatMessageSegment.choices)
+        case "gallery": ChatGallerySpec.parse(source).map(ChatMessageSegment.gallery)
+        case "product": ChatProductSpec.parse(source).map(ChatMessageSegment.product)
+        case "workflow-run": ChatWorkflowRunCard.parse(source).map(ChatMessageSegment.workflowRun)
+        case "research-plan": ChatResearchPlanCard.parse(source).map(ChatMessageSegment.researchPlan)
+        default: nil
         }
     }
 }
@@ -485,11 +400,7 @@ public final class ChatParsedMessageCache: @unchecked Sendable {
 // MARK: - Transcript Load State & Tail Window
 
 /// Whether `ChatTranscriptView` should show an error, a loading skeleton, or the scroll view.
-public enum ChatTranscriptLoadState: Sendable, Equatable {
-    case error
-    case loading
-    case ready
-}
+public typealias ChatTranscriptLoadState = CsTranscriptLoadState
 
 /// Tail-windowing and load-state rules for the native chat transcript.
 /// Backed by the Rust core (`store/chat_stream/transcript.rs`).
@@ -501,11 +412,7 @@ public enum ChatTranscriptWindow {
     /// Holds the skeleton until the first payload arrives (even before `.task` flips `isFetching`
     /// to true), while allowing an already-loaded empty chat to render normally.
     public static func loadState(hasData: Bool, hasError: Bool, isEmpty: Bool) -> ChatTranscriptLoadState {
-        switch csTranscriptLoadState(hasData: hasData, hasError: hasError, isEmpty: isEmpty) {
-        case .error: return .error
-        case .loading: return .loading
-        case .ready: return .ready
-        }
+        csTranscriptLoadState(hasData: hasData, hasError: hasError, isEmpty: isEmpty)
     }
 
     /// Returns the effective visible count needed to show at least `visibleLimit` trailing messages

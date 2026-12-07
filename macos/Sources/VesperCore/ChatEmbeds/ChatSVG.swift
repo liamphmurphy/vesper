@@ -4,31 +4,14 @@ import VesperClient
 /// The colours every chat visual shares (lib/chat-svg.ts `VizPalette`): agent-written SVGs name them
 /// as `var(--viz-*)`, swapped for real colours before drawing because an image can't see the page's
 /// CSS; Mermaid is themed with them. Read from the page's `--viz-*` tokens like `useVizPalette`.
-public struct VizPalette: Sendable, Equatable, Hashable {
-    public var surface: String
-    public var panel: String
-    public var ink: String
-    public var muted: String
-    public var line: String
-    public var grid: String
-    /// `--viz-1` … `--viz-8`.
-    public var series: [String]
+public typealias VizPalette = EmVizPalette
 
-    public init(surface: String, panel: String, ink: String, muted: String, line: String, grid: String, series: [String]) {
-        self.surface = surface
-        self.panel = panel
-        self.ink = ink
-        self.muted = muted
-        self.line = line
-        self.grid = grid
-        self.series = series
-    }
-
+extension VizPalette {
     /// lib/chat-svg.ts `VIZ_LIGHT`.
-    public static let light = VizPalette(emVizPaletteLight())
+    public static let light = emVizPaletteLight()
 
     /// lib/chat-svg.ts `VIZ_DARK`.
-    public static let dark = VizPalette(emVizPaletteDark())
+    public static let dark = emVizPaletteDark()
 
     /// The page's palette from its tokens, falling back per colour to the mode's defaults.
     public init(theme: ThemeTokens) {
@@ -41,26 +24,14 @@ public struct VizPalette: Sendable, Equatable, Hashable {
         )
     }
 
-    var emValue: EmVizPalette {
-        EmVizPalette(surface: surface, panel: panel, ink: ink, muted: muted, line: line, grid: grid, series: series)
-    }
-
-    init(_ em: EmVizPalette) {
-        self.init(surface: em.surface, panel: em.panel, ink: em.ink, muted: em.muted, line: em.line, grid: em.grid, series: em.series)
-    }
-
     /// A stable string naming these colours, for cache keys.
-    public var fingerprint: String {
-        emVizPaletteFingerprint(palette: emValue)
-    }
+    public var fingerprint: String { emVizPaletteFingerprint(palette: self) }
 
     /// Whether the surface is dark (mermaid-fence.tsx's `darkMode`: white reads better on it than black).
-    public var isDark: Bool { emVizPaletteIsDark(palette: emValue) }
+    public var isDark: Bool { emVizPaletteIsDark(palette: self) }
 
     /// lib/palettes.ts `contrast` (WCAG relative luminance ratio).
-    public static func contrast(_ a: String, _ b: String) -> Double {
-        emVizContrast(a: a, b: b)
-    }
+    public static func contrast(_ a: String, _ b: String) -> Double { emVizContrast(a: a, b: b) }
 }
 
 /// Ports of lib/chat-svg.ts: svg-image and svg-steps fences, themed and split into frames. Keep the
@@ -99,12 +70,12 @@ public enum ChatSVG {
 
     /// `var(--viz-NAME)` swapped for the palette's colour; unknown names stay as written.
     public static func theme(_ source: String, palette: VizPalette) -> String {
-        emSvgTheme(source: source, palette: palette.emValue)
+        emSvgTheme(source: source, palette: palette)
     }
 
     /// A self-contained copy for downloads and the Library, readable wherever it ends up (`exportSvg`).
     public static func export(_ source: String, palette: VizPalette = .light) -> String {
-        emSvgExport(source: source, palette: palette.emValue)
+        emSvgExport(source: source, palette: palette)
     }
 
     // MARK: Step-throughs

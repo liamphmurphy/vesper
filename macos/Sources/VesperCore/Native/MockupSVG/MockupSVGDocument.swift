@@ -27,7 +27,7 @@ public final class MockupSVGDocument: @unchecked Sendable {
     public convenience init(source: String) throws {
         switch msParseDocument(source: source) {
         case .notConforming(let violations):
-            throw NotConforming(violations: violations.map(MockupSVGViolation.init(ms:)))
+            throw NotConforming(violations: violations)
         case .ok(let doc):
             self.init(tree: MockupSVGTree(ms: doc.tree), meta: doc.meta)
         }
@@ -47,7 +47,7 @@ public final class MockupSVGDocument: @unchecked Sendable {
         if let meta {
             vb = CGRect(x: meta.viewBox.x, y: meta.viewBox.y, width: meta.viewBox.width, height: meta.viewBox.height)
             intrinsicSize = CGSize(width: meta.intrinsicWidth, height: meta.intrinsicHeight)
-            aspect = MockupSVGValues.AspectRatio(ms: meta.aspect)
+            aspect = meta.aspect
         } else {
             vb = CGRect(x: 0, y: 0, width: 300, height: 150)
             intrinsicSize = vb.size

@@ -62,9 +62,10 @@ public enum DesignPaint: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-public enum DesignResolvedPaint: Sendable, Equatable, Hashable {
-    case color(String)
-    case gradient(angle: Double, start: String, end: String)
+public typealias DesignResolvedPaint = DsResolvedPaint
+
+public extension DsResolvedPaint {
+    static func color(_ hex: String) -> DsResolvedPaint { .color(hex: hex) }
 }
 
 public struct DesignRun: Codable, Sendable, Equatable, Hashable {
@@ -712,19 +713,8 @@ public enum DesignSchema: Sendable {
 
 // MARK: - Inter Advance Metrics (backed by embedded metrics in rust/vesper-client)
 
-public struct DesignLineDecoMetrics: Codable, Sendable, Equatable {
-    public var pos: Double
-    public var thick: Double
-}
-
-public struct DesignFaceMetrics: Sendable {
-    public let advances: [UInt32: Double]
-    public let missing: Double
-    public let asc: Double
-    public let desc: Double
-    public let underline: DesignLineDecoMetrics
-    public let strike: DesignLineDecoMetrics
-}
+public typealias DesignLineDecoMetrics = DsLineDecoMetrics
+public typealias DesignFaceMetrics = DsFaceMetrics
 
 public enum DesignMetrics: Sendable {
     private static let faceCache = OSAllocatedUnfairLock<[String: DesignFaceMetrics]>(initialState: [:])
@@ -734,15 +724,7 @@ public enum DesignMetrics: Sendable {
         if let cached = faceCache.withLock({ $0[key] }) {
             return cached
         }
-        let raw = dsFaceMetrics(weight: Int32(weight), italic: italic)
-        let metrics = DesignFaceMetrics(
-            advances: raw.advances,
-            missing: raw.missing,
-            asc: raw.asc,
-            desc: raw.desc,
-            underline: DesignLineDecoMetrics(pos: raw.underline.pos, thick: raw.underline.thick),
-            strike: DesignLineDecoMetrics(pos: raw.strike.pos, thick: raw.strike.thick)
-        )
+        let metrics = dsFaceMetrics(weight: Int32(weight), italic: italic)
         faceCache.withLock { $0[key] = metrics }
         return metrics
     }

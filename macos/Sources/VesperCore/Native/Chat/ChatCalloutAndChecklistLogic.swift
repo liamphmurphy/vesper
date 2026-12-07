@@ -3,12 +3,10 @@ import VesperClient
 
 // MARK: - Callout / Admonition Blocks (LAZYAGENTS-322)
 
-public enum ChatCalloutKind: String, Sendable, Equatable, Hashable, CaseIterable {
-    case note
-    case tip
-    case warning
-    case caveat
-    case conflict
+public typealias ChatCalloutKind = RbCalloutKind
+
+extension RbCalloutKind: CaseIterable {
+    public static var allCases: [RbCalloutKind] { [.note, .tip, .warning, .caveat, .conflict] }
 
     public var defaultTitle: String {
         switch self {
@@ -72,7 +70,7 @@ public struct ChatCalloutBlock: Sendable, Equatable, Hashable {
     public static func parseHeader(_ line: String) -> (kind: ChatCalloutKind, rawType: String, title: String, collapsible: Bool, defaultCollapsed: Bool)? {
         guard let header = parseRbCalloutHeader(line: line) else { return nil }
         return (
-            kind: calloutKind(from: header.kind),
+            kind: header.kind,
             rawType: header.rawType,
             title: header.title,
             collapsible: header.collapsible,
@@ -84,16 +82,6 @@ public struct ChatCalloutBlock: Sendable, Equatable, Hashable {
     /// Implemented in the Rust core (`rich_blocks/cards/callout_checklist.rs`).
     public static func stripBlockquotePrefix(_ line: String) -> String? {
         rbStripBlockquotePrefix(line: line)
-    }
-
-    private static func calloutKind(from kind: RbCalloutKind) -> ChatCalloutKind {
-        switch kind {
-        case .note: return .note
-        case .tip: return .tip
-        case .warning: return .warning
-        case .caveat: return .caveat
-        case .conflict: return .conflict
-        }
     }
 }
 

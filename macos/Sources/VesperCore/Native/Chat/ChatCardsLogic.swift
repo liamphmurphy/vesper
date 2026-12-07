@@ -45,27 +45,19 @@ public enum ChatFenceParsers {
 
 // MARK: - Choices Fence (`web/lib/chat-choices.ts`)
 
-public struct ChatChoicesCard: Sendable, Equatable, Hashable {
-    public struct Option: Sendable, Equatable, Hashable {
-        public var label: String
-        public var detail: String
+public typealias ChatChoicesCard = RbChoicesCard
 
-        public init(label: String, detail: String = "") {
-            self.label = label
-            self.detail = detail
-        }
+extension RbChoicesOption {
+    public init(label: String) {
+        self.init(label: label, detail: "")
     }
+}
+
+extension RbChoicesCard {
+    public typealias Option = RbChoicesOption
 
     public static let minOptions = 2
     public static let maxOptions = 6
-
-    public var question: String
-    public var options: [Option]
-
-    public init(question: String, options: [Option]) {
-        self.question = question
-        self.options = options
-    }
 
     public static func isChoicesFence(_ info: String?) -> Bool {
         ChatFenceParsers.firstWord(of: info) == "choices"
@@ -73,11 +65,7 @@ public struct ChatChoicesCard: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/cards/choices.rs`).
     public static func parse(_ code: String) -> ChatChoicesCard? {
-        guard let card = parseRbChoices(source: code) else { return nil }
-        return ChatChoicesCard(
-            question: card.question,
-            options: card.options.map { Option(label: $0.label, detail: $0.detail) }
-        )
+        parseRbChoices(source: code)
     }
 
     public static func choicePrompt(_ label: String) -> String {
@@ -94,17 +82,18 @@ public struct ChatChoicesCard: Sendable, Equatable, Hashable {
 
 // MARK: - Recommend Fence (`web/lib/chat-recommend.ts`)
 
-public struct ChatRecommendCard: Sendable, Equatable, Hashable {
-    public var url: String
-    public var note: String
-    public var youtubeVideoID: String?
-    public var youtubeMomentSeconds: Int?
+public typealias ChatRecommendCard = RbRecommendCard
+
+extension RbRecommendCard {
+    public var youtubeVideoID: String? { youtubeVideoId }
 
     public init(url: String, note: String = "", youtubeVideoID: String? = nil, youtubeMomentSeconds: Int? = nil) {
-        self.url = url
-        self.note = note
-        self.youtubeVideoID = youtubeVideoID
-        self.youtubeMomentSeconds = youtubeMomentSeconds
+        self.init(
+            url: url,
+            note: note,
+            youtubeVideoId: youtubeVideoID,
+            youtubeMomentSeconds: youtubeMomentSeconds.map(Int64.init)
+        )
     }
 
     private static let youtubeHosts: Set<String> = [
@@ -117,13 +106,7 @@ public struct ChatRecommendCard: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/cards/recommend.rs`).
     public static func parse(_ code: String) -> ChatRecommendCard? {
-        guard let card = parseRbRecommend(source: code) else { return nil }
-        return ChatRecommendCard(
-            url: card.url,
-            note: card.note,
-            youtubeVideoID: card.youtubeVideoId,
-            youtubeMomentSeconds: card.youtubeMomentSeconds.map(Int.init)
-        )
+        parseRbRecommend(source: code)
     }
 
     public static func isYouTubeID(_ id: String) -> Bool {
@@ -217,13 +200,13 @@ public struct ChatRecommendCard: Sendable, Equatable, Hashable {
 
 // MARK: - Workflow Run & Research Plan Fences
 
-public struct ChatWorkflowRunCard: Sendable, Equatable, Hashable {
-    public var workflowID: String
-    public var input: String
+public typealias ChatWorkflowRunCard = RbWorkflowRunCard
+
+extension RbWorkflowRunCard {
+    public var workflowID: String { workflowId }
 
     public init(workflowID: String, input: String) {
-        self.workflowID = workflowID
-        self.input = input
+        self.init(workflowId: workflowID, input: input)
     }
 
     public static func isWorkflowRunFence(_ info: String?) -> Bool {
@@ -232,59 +215,64 @@ public struct ChatWorkflowRunCard: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/cards/workflow_run.rs`).
     public static func parse(_ code: String) -> ChatWorkflowRunCard? {
-        guard let card = parseRbWorkflowRun(source: code) else { return nil }
-        return ChatWorkflowRunCard(workflowID: card.workflowId, input: card.input)
+        parseRbWorkflowRun(source: code)
     }
 }
 
-public struct ChatResearchPlanCard: Sendable, Equatable, Hashable {
-    public struct Question: Sendable, Equatable, Hashable {
-        public var label: String
-        public var question: String
+public typealias ChatResearchPlanCard = RbResearchPlanCard
 
-        public init(label: String, question: String) {
-            self.label = label
-            self.question = question
+extension RbResearchPlanLength: CaseIterable {
+    public static var allCases: [RbResearchPlanLength] { [.brief, .standard, .detailed, .inDepth] }
+
+    public var rawValue: String {
+        switch self {
+        case .brief: "brief"
+        case .standard: "standard"
+        case .detailed: "detailed"
+        case .inDepth: "in_depth"
         }
     }
 
-    public enum ReportLength: String, Sendable, Equatable, Hashable, CaseIterable {
-        case brief, standard, detailed
-        case inDepth = "in_depth"
+    public static func parse(_ raw: String) -> RbResearchPlanLength? {
+        let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "-", with: "_")
+            .replacingOccurrences(of: " ", with: "_")
+        return allCases.first { $0.rawValue == norm }
+    }
+}
 
-        public static func parse(_ raw: String) -> ReportLength? {
-            let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-                .replacingOccurrences(of: "-", with: "_")
-                .replacingOccurrences(of: " ", with: "_")
-            return Self(rawValue: norm)
+extension RbResearchPlanTone: CaseIterable {
+    public static var allCases: [RbResearchPlanTone] { [.report, .explainer, .essay, .academic, .news] }
+
+    public var rawValue: String {
+        switch self {
+        case .report: "report"
+        case .explainer: "explainer"
+        case .essay: "essay"
+        case .academic: "academic"
+        case .news: "news"
         }
     }
 
-    public enum ReportTone: String, Sendable, Equatable, Hashable, CaseIterable {
-        case report, explainer, essay, academic, news
-
-        public static func parse(_ raw: String) -> ReportTone? {
-            let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if norm == "news article" { return .news }
-            return Self(rawValue: norm)
-        }
+    public static func parse(_ raw: String) -> RbResearchPlanTone? {
+        let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if norm == "news article" { return .news }
+        return allCases.first { $0.rawValue == norm }
     }
+}
+
+extension RbResearchPlanCard {
+    public typealias Question = RbResearchPlanQuestion
+    public typealias ReportLength = RbResearchPlanLength
+    public typealias ReportTone = RbResearchPlanTone
 
     public static let maxQuestions = 5
     public static let sourceRange = 5...200
     public static let minuteRange = 5...120
 
-    public var title: String
-    public var questions: [Question]
-    public var length: ReportLength?
-    public var tone: ReportTone?
-
-    public init(title: String, questions: [Question], length: ReportLength? = nil, tone: ReportTone? = nil) {
-        self.title = title
-        self.questions = questions
-        self.length = length
-        self.tone = tone
+    public init(title: String, questions: [Question]) {
+        self.init(title: title, questions: questions, length: nil, tone: nil)
     }
 
     public static func isResearchPlanFence(_ info: String?) -> Bool {
@@ -293,32 +281,7 @@ public struct ChatResearchPlanCard: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/cards/research_plan.rs`).
     public static func parse(_ code: String) -> ChatResearchPlanCard? {
-        guard let card = parseRbResearchPlan(source: code) else { return nil }
-        return ChatResearchPlanCard(
-            title: card.title,
-            questions: card.questions.map { Question(label: $0.label, question: $0.question) },
-            length: card.length.map(reportLength(from:)),
-            tone: card.tone.map(reportTone(from:))
-        )
-    }
-
-    private static func reportLength(from length: RbResearchPlanLength) -> ReportLength {
-        switch length {
-        case .brief: return .brief
-        case .standard: return .standard
-        case .detailed: return .detailed
-        case .inDepth: return .inDepth
-        }
-    }
-
-    private static func reportTone(from tone: RbResearchPlanTone) -> ReportTone {
-        switch tone {
-        case .report: return .report
-        case .explainer: return .explainer
-        case .essay: return .essay
-        case .academic: return .academic
-        case .news: return .news
-        }
+        parseRbResearchPlan(source: code)
     }
 
     public func isReady(sources: Int, minutes: Int) -> Bool {
@@ -545,6 +508,10 @@ public enum ChatCardDisplay {
         let m = (s % 3600) / 60
         let ss = String(format: "%02d", s % 60)
         return h > 0 ? "\(h):\(String(format: "%02d", m)):\(ss)" : "\(m):\(ss)"
+    }
+
+    public static func mediaClock(ms: Int64) -> String {
+        mediaClock(ms: Int(ms))
     }
 
     public static func videoPlannedMeta(width: Int, height: Int, fps: Int, durationMs: Int) -> String {

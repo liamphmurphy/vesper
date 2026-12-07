@@ -17,95 +17,53 @@ public protocol ChatRichBlockSpec: Sendable, Equatable, Hashable {
 /// The fence tags drawn as rich blocks. They share one transcript segment (`.richBlock`) so each
 /// platform's exhaustive segment switch handles them in one place, and a new kind is added here,
 /// in `ChatRichBlock`, and in its group's spec and view files.
-public enum ChatRichBlockKind: String, Sendable, CaseIterable, Hashable {
-    // Engineering
-    case run
-    case stacktrace
-    case changeset
-    case flame
-    case logs
-    case cron
-    case codeTour = "code-tour"
-    // Planning and design
-    case estimate
-    case decision
-    case positions
-    case palette
-    case gauge
-    case annotate
-    // Interactive and everyday
-    case ask
-    case quiz
-    case week
-    case workout
-    case recipe
-    case itinerary
-    // Tabletop and story
-    case statblock
-    case initiative
-    case handout
-    case scene
+public typealias ChatRichBlockKind = CcChatRichBlockKind
+
+extension CcChatRichBlockKind: CaseIterable, RawRepresentable {
+    public static let allCases: [CcChatRichBlockKind] = [
+        .run, .stacktrace, .changeset, .flame, .logs, .cron, .codeTour,
+        .estimate, .decision, .positions, .palette, .gauge, .annotate,
+        .ask, .quiz, .week, .workout, .recipe, .itinerary,
+        .statblock, .initiative, .handout, .scene,
+    ]
+
+    public var rawValue: String {
+        switch self {
+        case .run: "run"
+        case .stacktrace: "stacktrace"
+        case .changeset: "changeset"
+        case .flame: "flame"
+        case .logs: "logs"
+        case .cron: "cron"
+        case .codeTour: "code-tour"
+        case .estimate: "estimate"
+        case .decision: "decision"
+        case .positions: "positions"
+        case .palette: "palette"
+        case .gauge: "gauge"
+        case .annotate: "annotate"
+        case .ask: "ask"
+        case .quiz: "quiz"
+        case .week: "week"
+        case .workout: "workout"
+        case .recipe: "recipe"
+        case .itinerary: "itinerary"
+        case .statblock: "statblock"
+        case .initiative: "initiative"
+        case .handout: "handout"
+        case .scene: "scene"
+        }
+    }
+
+    public init?(rawValue: String) {
+        guard let match = Self.allCases.first(where: { $0.rawValue == rawValue }) else { return nil }
+        self = match
+    }
 
     /// The kind for a fence's info string, nil for any other fence. Only the first word counts and
     /// case doesn't, like every other chat fence.
     public static func classify(info: String?) -> ChatRichBlockKind? {
-        ccChatRichBlockClassify(info: info).map(ChatRichBlockKind.init)
-    }
-
-    private var rustKind: CcChatRichBlockKind {
-        switch self {
-        case .run: .run
-        case .stacktrace: .stacktrace
-        case .changeset: .changeset
-        case .flame: .flame
-        case .logs: .logs
-        case .cron: .cron
-        case .codeTour: .codeTour
-        case .estimate: .estimate
-        case .decision: .decision
-        case .positions: .positions
-        case .palette: .palette
-        case .gauge: .gauge
-        case .annotate: .annotate
-        case .ask: .ask
-        case .quiz: .quiz
-        case .week: .week
-        case .workout: .workout
-        case .recipe: .recipe
-        case .itinerary: .itinerary
-        case .statblock: .statblock
-        case .initiative: .initiative
-        case .handout: .handout
-        case .scene: .scene
-        }
-    }
-
-    private init(_ rust: CcChatRichBlockKind) {
-        switch rust {
-        case .run: self = .run
-        case .stacktrace: self = .stacktrace
-        case .changeset: self = .changeset
-        case .flame: self = .flame
-        case .logs: self = .logs
-        case .cron: self = .cron
-        case .codeTour: self = .codeTour
-        case .estimate: self = .estimate
-        case .decision: self = .decision
-        case .positions: self = .positions
-        case .palette: self = .palette
-        case .gauge: self = .gauge
-        case .annotate: self = .annotate
-        case .ask: self = .ask
-        case .quiz: self = .quiz
-        case .week: self = .week
-        case .workout: self = .workout
-        case .recipe: self = .recipe
-        case .itinerary: self = .itinerary
-        case .statblock: self = .statblock
-        case .initiative: self = .initiative
-        case .handout: self = .handout
-        case .scene: self = .scene
-        }
+        ccChatRichBlockClassify(info: info)
     }
 
     /// Every fence tag, for the streaming and outline sets that key on the raw tag.
@@ -113,22 +71,22 @@ public enum ChatRichBlockKind: String, Sendable, CaseIterable, Hashable {
 
     /// The card's fallback title and the outline's noun.
     public var displayName: String {
-        ccChatRichBlockMeta(kind: rustKind).displayName
+        ccChatRichBlockMeta(kind: self).displayName
     }
 
     /// SF Symbol for the card header and the outline row.
     public var symbol: String {
-        ccChatRichBlockMeta(kind: rustKind).symbol
+        ccChatRichBlockMeta(kind: self).symbol
     }
 
     /// Shown in place of the block while its fence is still streaming.
     public var placeholderLabel: String {
-        ccChatRichBlockMeta(kind: rustKind).placeholderLabel
+        ccChatRichBlockMeta(kind: self).placeholderLabel
     }
 
     /// The live status line while a persona writes the block.
     public var status: ChatStatusInfo {
-        let meta = ccChatRichBlockMeta(kind: rustKind)
+        let meta = ccChatRichBlockMeta(kind: self)
         return ChatStatusInfo(
             kind: ActivitySceneKind(rawValue: meta.statusSceneRaw) ?? .thinking,
             phrase: meta.statusPhrase

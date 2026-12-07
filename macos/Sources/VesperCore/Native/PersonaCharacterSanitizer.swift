@@ -49,15 +49,39 @@ public enum CharacterSpeed: String, CaseIterable, Sendable, Equatable, Hashable 
     }
 }
 
-public enum CharacterState: String, CaseIterable, Sendable, Equatable, Hashable {
-    case staticState = "static"
-    case idle
-    case working
-    case thinking
-    case reading
-    case coding
-    case creating
-    case needsYou = "needs_you"
+public typealias CharacterState = ScCharacterState
+
+extension ScCharacterState: CaseIterable, RawRepresentable {
+    public static let allCases: [CharacterState] = [
+        .staticState, .idle, .working, .thinking, .reading, .coding, .creating, .needsYou,
+    ]
+
+    public var rawValue: String {
+        switch self {
+        case .staticState: "static"
+        case .idle: "idle"
+        case .working: "working"
+        case .thinking: "thinking"
+        case .reading: "reading"
+        case .coding: "coding"
+        case .creating: "creating"
+        case .needsYou: "needs_you"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "static": self = .staticState
+        case "idle": self = .idle
+        case "working": self = .working
+        case "thinking": self = .thinking
+        case "reading": self = .reading
+        case "coding": self = .coding
+        case "creating": self = .creating
+        case "needs_you": self = .needsYou
+        default: return nil
+        }
+    }
 
     public static let previewStates: [(state: CharacterState, label: String)] = [
         (.idle, "Idle"),
@@ -198,7 +222,7 @@ public enum PersonaCharacterSanitizer {
     ) -> ResolvedCharacterNodeStyle {
         let style = resolvePersonaCharacterNodeStyle(
             attrs: attrs.map { ScAttr(name: $0.key, value: $0.value) },
-            state: state.sc
+            state: state
         )
         return ResolvedCharacterNodeStyle(
             motion: style.motion.flatMap(CharacterMotion.init(rawValue:)),
@@ -210,7 +234,7 @@ public enum PersonaCharacterSanitizer {
     }
 
     public static func detectCharacterStates(_ svg: String) -> Set<CharacterState> {
-        Set(detectPersonaCharacterStates(svg: svg).map { CharacterState($0) })
+        Set(detectPersonaCharacterStates(svg: svg))
     }
 
     // MARK: - Whitelist Sanitizer (`character: true`)
@@ -248,7 +272,7 @@ public enum PersonaCharacterSanitizer {
         clipped: Bool = false,
         reduceMotion: Bool = false
     ) -> String? {
-        renderPersonaCharacterHtml(svg: svg, color: color, state: state.sc, clipped: clipped, reduceMotion: reduceMotion)
+        renderPersonaCharacterHtml(svg: svg, color: color, state: state, clipped: clipped, reduceMotion: reduceMotion)
     }
 
     private static func isValidHex6(_ s: String) -> Bool {
@@ -257,36 +281,6 @@ public enum PersonaCharacterSanitizer {
             (scalar.value >= 0x30 && scalar.value <= 0x39)
                 || (scalar.value >= 0x41 && scalar.value <= 0x46)
                 || (scalar.value >= 0x61 && scalar.value <= 0x66)
-        }
-    }
-}
-
-// MARK: - Rust records
-
-private extension CharacterState {
-    init(_ s: ScCharacterState) {
-        switch s {
-        case .staticState: self = .staticState
-        case .idle: self = .idle
-        case .working: self = .working
-        case .thinking: self = .thinking
-        case .reading: self = .reading
-        case .coding: self = .coding
-        case .creating: self = .creating
-        case .needsYou: self = .needsYou
-        }
-    }
-
-    var sc: ScCharacterState {
-        switch self {
-        case .staticState: .staticState
-        case .idle: .idle
-        case .working: .working
-        case .thinking: .thinking
-        case .reading: .reading
-        case .coding: .coding
-        case .creating: .creating
-        case .needsYou: .needsYou
         }
     }
 }
