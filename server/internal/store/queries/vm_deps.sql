@@ -15,15 +15,15 @@ RETURNING vm_deps_config;
 
 -- name: CreateVMDependencyRequest :one
 INSERT INTO vm_dependency_requests (
-  workspace_id, user_id, chat_id, run_id, persona_id,
-  kind, packages, capability, flake_ref, repo_key, reason,
+  workspace_id, user_id, chat_id, run_id, persona_id, space_id,
+  kind, packages, remove_packages, replace_packages, capability, flake_ref, repo_key, reason,
   state, decision_scope, progress, decided_at
 )
 VALUES (
-  $1, $2, $3, $4, $5,
-  $6, $7, $8, $9, $10, $11,
-  $12, $13, COALESCE(sqlc.arg(progress)::jsonb, '{}'::jsonb),
-  CASE WHEN $12 <> 'pending' THEN now() ELSE NULL END
+  $1, $2, $3, $4, $5, $6,
+  $7, COALESCE(sqlc.arg(packages)::text[], '{}'), COALESCE(sqlc.arg(remove_packages)::text[], '{}'), $8, $9, $10, $11, $12,
+  $13, $14, COALESCE(sqlc.arg(progress)::jsonb, '{}'::jsonb),
+  CASE WHEN $13 <> 'pending' THEN now() ELSE NULL END
 )
 RETURNING *;
 
@@ -47,7 +47,14 @@ WHERE chat_id = $1 AND state = 'pending';
 -- name: DecideVMDependencyRequest :one
 UPDATE vm_dependency_requests
 SET state = $2, decision_scope = $3, decided_at = now(),
-    completed_at = CASE WHEN $2 IN ('denied', 'expired') THEN now() ELSE completed_at END
+    completed_at = CASE WHEN $2 IN ('denied', 'expired', 'installed') THEN now() ELSE completed_at END
+WHERE id = $1 AND workspace_id = $4 AND user_id = $5 AND state = 'pending'
+RETURNING *;
+
+-- name: CompleteVMDependencyRequest :one
+UPDATE vm_dependency_requests
+SET state = $2, decision_scope = $3, progress = sqlc.arg(progress)::jsonb,
+    decided_at = now(), completed_at = now()
 WHERE id = $1 AND workspace_id = $4 AND user_id = $5 AND state = 'pending'
 RETURNING *;
 

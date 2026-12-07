@@ -486,19 +486,22 @@ private struct InboxVMDepApprovalPane: View {
         let loading = entry.map { $0.data == nil && $0.error == nil } ?? false
         let live = InboxLogic.isOpen(item) && reqId != nil && (entry?.data == nil || req?.state == .pending)
         let isCap = req?.kind == .capability
+        let isSpaceProposal = req?.kind == .spacePackages
 
         Group {
             if loading {
                 SkeletonBar(height: 120)
             } else {
-                PaneSection(label: isCap ? "MicroVM runtime capability" : "MicroVM Nix packages") {
+                PaneSection(label: isCap ? "MicroVM runtime capability" : (isSpaceProposal ? "Space Nix packages" : "MicroVM Nix packages")) {
                     VStack(alignment: .leading, spacing: 8) {
                         if let persona = req?.persona {
                             HStack(spacing: 6) {
                                 WorkPersonaAvatarView(id: persona.id, handle: nil, name: persona.name, size: 18)
                                 Text(isCap
                                     ? "\(persona.name) wants to enable \(VMDepsDisplay.capabilityLabel(req?.capability ?? ""))"
-                                    : "\(persona.name) wants to install Nix packages")
+                                    : (isSpaceProposal
+                                        ? "\(persona.name) proposes Space Nix packages" + (req?.spaceName.map { " for \($0)" } ?? "")
+                                        : "\(persona.name) wants to install Nix packages"))
                                     .font(.system(size: theme.pointSize(.small), weight: .medium))
                                     .foregroundStyle(theme.palette.secondaryText)
                             }
@@ -528,10 +531,25 @@ private struct InboxVMDepApprovalPane: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface), in: RoundedRectangle(cornerRadius: 6))
                             } else {
+                                if isSpaceProposal && req.replacePackages == true {
+                                    Text("Replaces existing Space VM package list")
+                                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                                        .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
+                                }
                                 FlowLayout(spacing: 6) {
                                     ForEach(req.packages, id: \.self) { pkg in
-                                        Text(pkg)
+                                        Text(isSpaceProposal ? "+ \(pkg)" : pkg)
                                             .font(.system(size: theme.pointSize(.mono), weight: .medium, design: .monospaced))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface), in: RoundedRectangle(cornerRadius: 6))
+                                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.palette.border))
+                                    }
+                                    ForEach(req.removePackages ?? [], id: \.self) { pkg in
+                                        Text("- \(pkg)")
+                                            .font(.system(size: theme.pointSize(.mono), weight: .medium, design: .monospaced))
+                                            .foregroundStyle(theme.palette.secondaryText)
+                                            .strikethrough()
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 4)
                                             .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface), in: RoundedRectangle(cornerRadius: 6))
@@ -570,7 +588,19 @@ private struct InboxVMDepApprovalPane: View {
                             }
                             Button { send(.chat, id: reqId, isCapability: true) } label: { HStack(spacing: 6) { Text("Allow for chat"); KeyCap(key: "A") } }
                                 .buttonStyle(.vesper(.approve)).disabled(decide.busy)
+                        } else if isSpaceProposal {
+                            Button { send(.space, id: reqId, isCapability: false) } label: {
+                                HStack(spacing: 6) {
+                                    Text(req?.spaceName.map { "Save to \($0)" } ?? "Save to space")
+                                    KeyCap(key: "A")
+                                }
+                            }
+                            .buttonStyle(.vesper(.approve)).disabled(decide.busy)
                         } else {
+                            if req?.spaceId != nil {
+                                Button(req?.spaceName.map { "Allow for \($0)" } ?? "Allow for space") { send(.space, id: reqId, isCapability: false) }
+                                    .buttonStyle(.vesper(.approveOutline)).disabled(decide.busy)
+                            }
                             if let repo = req?.repoKey, !repo.isEmpty {
                                 Button("Allow for repo") { send(.repo, id: reqId, isCapability: false) }
                                     .buttonStyle(.vesper(.approveOutline)).disabled(decide.busy)
@@ -583,7 +613,9 @@ private struct InboxVMDepApprovalPane: View {
                     }
                     PaneHint(text: isCap
                         ? "Enabling a microVM capability applies immediately inside the sandboxed VM and requires Touch ID when enabled."
-                        : "Packages install from Vesper\u{2019}s pinned nixpkgs revision through the host pull-through Nix binary cache.")
+                        : (isSpaceProposal
+                            ? "Approved packages are saved to this Space and pre-installed in every future microVM using Vesper\u{2019}s pinned nixpkgs revision."
+                            : "Packages install from Vesper\u{2019}s pinned nixpkgs revision through the host pull-through Nix binary cache."))
                 } else {
                     HStack(spacing: 8) {
                         Spacer()
@@ -597,9 +629,14 @@ private struct InboxVMDepApprovalPane: View {
         .task(id: chatId) {
             if let chatId { context.store.load(API.listChatVMDependencies(id: chatId)) }
         }
-        .onChange(of: "\(req?.id ?? "")|\(live)|\(isCap)", initial: true) { _, _ in
+        .onChange(of: "\(req?.id ?? "")|\(live)|\(isCap)|\(isSpaceProposal)", initial: true) { _, _ in
             actions.register(InboxPaneActions(
-                approve: live ? { if let reqId { send(isCap ? .chat : .once, id: reqId, isCapability: isCap) } } : nil,
+                approve: live ? {
+                    if let reqId {
+                        let defaultDecision: API.VMDependencyDecisionKind = isCap ? .chat : (isSpaceProposal ? .space : .once)
+                        send(defaultDecision, id: reqId, isCapability: isCap)
+                    }
+                } : nil,
                 deny: live ? { if let reqId { send(.deny, id: reqId, isCapability: isCap) } } : nil,
                 done: { actions.markDone([item.id]) }
             ))
@@ -614,7 +651,7 @@ private struct InboxVMDepApprovalPane: View {
                     throw APIError.http(status: 403, message: "Touch ID wasn\u{2019}t confirmed.")
                 }
             }
-            try await mutateItem(context.store, request, resources: ["chats", "vm-deps", "personas", "test-environments", "bootstrap"])
+            try await mutateItem(context.store, request, resources: ["chats", "chat-spaces", "spaces", "vm-deps", "personas", "test-environments", "bootstrap"])
         }) { actions.sent(item.id) }
     }
 }

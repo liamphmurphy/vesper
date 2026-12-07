@@ -639,6 +639,7 @@ type ChatSpace struct {
 	CoordinatorDefaultTier        string
 	CoordinatorThreadBudgetTokens *int64
 	CoordinatorMaxParallel        int32
+	VmDeps                        json.RawMessage
 }
 
 type ChatSpaceKnowledgeLink struct {
@@ -2988,24 +2989,27 @@ type UserSecretProposal struct {
 }
 
 type VmDependencyRequest struct {
-	ID            uuid.UUID
-	WorkspaceID   uuid.UUID
-	UserID        uuid.UUID
-	ChatID        uuid.UUID
-	RunID         *uuid.UUID
-	PersonaID     *uuid.UUID
-	Kind          string
-	Packages      []string
-	Capability    string
-	FlakeRef      string
-	RepoKey       string
-	Reason        string
-	State         string
-	DecisionScope string
-	Progress      json.RawMessage
-	CreatedAt     time.Time
-	DecidedAt     *time.Time
-	CompletedAt   *time.Time
+	ID              uuid.UUID
+	WorkspaceID     uuid.UUID
+	UserID          uuid.UUID
+	ChatID          uuid.UUID
+	RunID           *uuid.UUID
+	PersonaID       *uuid.UUID
+	Kind            string
+	Packages        []string
+	Capability      string
+	FlakeRef        string
+	RepoKey         string
+	Reason          string
+	State           string
+	DecisionScope   string
+	Progress        json.RawMessage
+	CreatedAt       time.Time
+	DecidedAt       *time.Time
+	CompletedAt     *time.Time
+	SpaceID         *uuid.UUID
+	RemovePackages  []string
+	ReplacePackages bool
 }
 
 type WarRoomEntry struct {

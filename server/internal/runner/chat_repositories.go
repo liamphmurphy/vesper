@@ -8,6 +8,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/harness"
 	"github.com/liamphmurphy/vesper/server/internal/prgates"
 	"github.com/liamphmurphy/vesper/server/internal/store"
+	"github.com/liamphmurphy/vesper/server/internal/testenv"
 	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
 )
 
@@ -89,34 +90,46 @@ func (r *Runner) chatRepositoryBranches(ctx context.Context, c runCtx) map[strin
 }
 func (r *Runner) chatTestEnvironmentScript(ctx context.Context, c runCtx) string {
 	chat, err := r.q().ChatSessionForRun(ctx, &c.run.ID)
-	if err != nil || chat.RepoUrl == nil {
-		return ""
-	}
-	repos, err := r.q().ChatRepositories(ctx, chat.ID)
 	if err != nil {
 		return ""
 	}
-	for _, repo := range repos {
-		if repo.RepoUrl == *chat.RepoUrl {
-			recipe, found := r.loadTestEnv(ctx, c, testEnvRepo(ctx, r.q(), c))
-			vmCfg := r.resolveChatVMDeps(ctx, c)
-			nixScript := ""
-			if vmCfg.persona.NixPolicy != vmdeps.NixPolicyDisabled {
-				if len(vmCfg.persona.PreinstalledPackages) > 0 {
-					installables := make([]string, 0, len(vmCfg.persona.PreinstalledPackages))
-					for _, pkg := range vmCfg.persona.PreinstalledPackages {
-						installables = append(installables, "nixpkgs#"+pkg)
-					}
-					recipe, _ = recipe.AddNixPackages(installables)
-				}
-				nixScript = recipe.NixInstallScript()
-			}
-			infer := ""
-			if !found {
-				infer = testFilesScript()
-			}
-			return "(cd " + shellQuote(repo.Directory) + "\n" + chatDependencySetupScript() + "\n" + nixScript + infer + ")\n"
+	vmCfg := r.resolveChatVMDeps(ctx, c)
+	var preinstall []string
+	if vmCfg.persona.NixPolicy != vmdeps.NixPolicyDisabled {
+		for _, pkg := range vmCfg.space.NixPackages {
+			preinstall = append(preinstall, "nixpkgs#"+pkg)
 		}
+		for _, pkg := range vmCfg.persona.PreinstalledPackages {
+			preinstall = append(preinstall, "nixpkgs#"+pkg)
+		}
+	}
+	if chat.RepoUrl != nil {
+		repos, err := r.q().ChatRepositories(ctx, chat.ID)
+		if err != nil {
+			return ""
+		}
+		for _, repo := range repos {
+			if repo.RepoUrl == *chat.RepoUrl {
+				recipe, found := r.loadTestEnv(ctx, c, testEnvRepo(ctx, r.q(), c))
+				nixScript := ""
+				if vmCfg.persona.NixPolicy != vmdeps.NixPolicyDisabled {
+					if len(preinstall) > 0 {
+						recipe, _ = recipe.AddNixPackages(preinstall)
+					}
+					nixScript = recipe.NixInstallScript()
+				}
+				infer := ""
+				if !found {
+					infer = testFilesScript()
+				}
+				return "(cd " + shellQuote(repo.Directory) + "\n" + chatDependencySetupScript() + "\n" + nixScript + infer + ")\n"
+			}
+		}
+	}
+	if len(preinstall) > 0 {
+		var recipe testenv.Recipe
+		recipe, _ = recipe.AddNixPackages(preinstall)
+		return recipe.NixInstallScript()
 	}
 	return ""
 }

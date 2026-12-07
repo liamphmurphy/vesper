@@ -22,7 +22,7 @@ WHERE id = (
   FOR UPDATE SKIP LOCKED
   LIMIT 1
 )
-RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at
+RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at, space_id, remove_packages, replace_packages
 `
 
 func (q *Queries) ClaimApprovedVMDependencyRequest(ctx context.Context) (VmDependencyRequest, error) {
@@ -47,6 +47,9 @@ func (q *Queries) ClaimApprovedVMDependencyRequest(ctx context.Context) (VmDepen
 		&i.CreatedAt,
 		&i.DecidedAt,
 		&i.CompletedAt,
+		&i.SpaceID,
+		&i.RemovePackages,
+		&i.ReplacePackages,
 	)
 	return i, err
 }
@@ -78,6 +81,59 @@ func (q *Queries) ClaimRunnerCacheJob(ctx context.Context) (RunnerCacheJob, erro
 		&i.Error,
 		&i.CreatedAt,
 		&i.CompletedAt,
+	)
+	return i, err
+}
+
+const completeVMDependencyRequest = `-- name: CompleteVMDependencyRequest :one
+UPDATE vm_dependency_requests
+SET state = $2, decision_scope = $3, progress = $6::jsonb,
+    decided_at = now(), completed_at = now()
+WHERE id = $1 AND workspace_id = $4 AND user_id = $5 AND state = 'pending'
+RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at, space_id, remove_packages, replace_packages
+`
+
+type CompleteVMDependencyRequestParams struct {
+	ID            uuid.UUID
+	State         string
+	DecisionScope string
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	Progress      json.RawMessage
+}
+
+func (q *Queries) CompleteVMDependencyRequest(ctx context.Context, arg CompleteVMDependencyRequestParams) (VmDependencyRequest, error) {
+	row := q.db.QueryRow(ctx, completeVMDependencyRequest,
+		arg.ID,
+		arg.State,
+		arg.DecisionScope,
+		arg.WorkspaceID,
+		arg.UserID,
+		arg.Progress,
+	)
+	var i VmDependencyRequest
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.ChatID,
+		&i.RunID,
+		&i.PersonaID,
+		&i.Kind,
+		&i.Packages,
+		&i.Capability,
+		&i.FlakeRef,
+		&i.RepoKey,
+		&i.Reason,
+		&i.State,
+		&i.DecisionScope,
+		&i.Progress,
+		&i.CreatedAt,
+		&i.DecidedAt,
+		&i.CompletedAt,
+		&i.SpaceID,
+		&i.RemovePackages,
+		&i.ReplacePackages,
 	)
 	return i, err
 }
@@ -132,34 +188,37 @@ func (q *Queries) CreateRunnerCacheJob(ctx context.Context, arg CreateRunnerCach
 
 const createVMDependencyRequest = `-- name: CreateVMDependencyRequest :one
 INSERT INTO vm_dependency_requests (
-  workspace_id, user_id, chat_id, run_id, persona_id,
-  kind, packages, capability, flake_ref, repo_key, reason,
+  workspace_id, user_id, chat_id, run_id, persona_id, space_id,
+  kind, packages, remove_packages, replace_packages, capability, flake_ref, repo_key, reason,
   state, decision_scope, progress, decided_at
 )
 VALUES (
-  $1, $2, $3, $4, $5,
-  $6, $7, $8, $9, $10, $11,
-  $12, $13, COALESCE($14::jsonb, '{}'::jsonb),
-  CASE WHEN $12 <> 'pending' THEN now() ELSE NULL END
+  $1, $2, $3, $4, $5, $6,
+  $7, COALESCE($15::text[], '{}'), COALESCE($16::text[], '{}'), $8, $9, $10, $11, $12,
+  $13, $14, COALESCE($17::jsonb, '{}'::jsonb),
+  CASE WHEN $13 <> 'pending' THEN now() ELSE NULL END
 )
-RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at
+RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at, space_id, remove_packages, replace_packages
 `
 
 type CreateVMDependencyRequestParams struct {
-	WorkspaceID   uuid.UUID
-	UserID        uuid.UUID
-	ChatID        uuid.UUID
-	RunID         *uuid.UUID
-	PersonaID     *uuid.UUID
-	Kind          string
-	Packages      []string
-	Capability    string
-	FlakeRef      string
-	RepoKey       string
-	Reason        string
-	State         string
-	DecisionScope string
-	Progress      json.RawMessage
+	WorkspaceID     uuid.UUID
+	UserID          uuid.UUID
+	ChatID          uuid.UUID
+	RunID           *uuid.UUID
+	PersonaID       *uuid.UUID
+	SpaceID         *uuid.UUID
+	Kind            string
+	ReplacePackages bool
+	Capability      string
+	FlakeRef        string
+	RepoKey         string
+	Reason          string
+	State           string
+	DecisionScope   string
+	Packages        []string
+	RemovePackages  []string
+	Progress        json.RawMessage
 }
 
 func (q *Queries) CreateVMDependencyRequest(ctx context.Context, arg CreateVMDependencyRequestParams) (VmDependencyRequest, error) {
@@ -169,14 +228,17 @@ func (q *Queries) CreateVMDependencyRequest(ctx context.Context, arg CreateVMDep
 		arg.ChatID,
 		arg.RunID,
 		arg.PersonaID,
+		arg.SpaceID,
 		arg.Kind,
-		arg.Packages,
+		arg.ReplacePackages,
 		arg.Capability,
 		arg.FlakeRef,
 		arg.RepoKey,
 		arg.Reason,
 		arg.State,
 		arg.DecisionScope,
+		arg.Packages,
+		arg.RemovePackages,
 		arg.Progress,
 	)
 	var i VmDependencyRequest
@@ -199,6 +261,9 @@ func (q *Queries) CreateVMDependencyRequest(ctx context.Context, arg CreateVMDep
 		&i.CreatedAt,
 		&i.DecidedAt,
 		&i.CompletedAt,
+		&i.SpaceID,
+		&i.RemovePackages,
+		&i.ReplacePackages,
 	)
 	return i, err
 }
@@ -206,9 +271,9 @@ func (q *Queries) CreateVMDependencyRequest(ctx context.Context, arg CreateVMDep
 const decideVMDependencyRequest = `-- name: DecideVMDependencyRequest :one
 UPDATE vm_dependency_requests
 SET state = $2, decision_scope = $3, decided_at = now(),
-    completed_at = CASE WHEN $2 IN ('denied', 'expired') THEN now() ELSE completed_at END
+    completed_at = CASE WHEN $2 IN ('denied', 'expired', 'installed') THEN now() ELSE completed_at END
 WHERE id = $1 AND workspace_id = $4 AND user_id = $5 AND state = 'pending'
-RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at
+RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at, space_id, remove_packages, replace_packages
 `
 
 type DecideVMDependencyRequestParams struct {
@@ -247,6 +312,9 @@ func (q *Queries) DecideVMDependencyRequest(ctx context.Context, arg DecideVMDep
 		&i.CreatedAt,
 		&i.DecidedAt,
 		&i.CompletedAt,
+		&i.SpaceID,
+		&i.RemovePackages,
+		&i.ReplacePackages,
 	)
 	return i, err
 }
@@ -289,7 +357,7 @@ const finishVMDependencyRequest = `-- name: FinishVMDependencyRequest :one
 UPDATE vm_dependency_requests
 SET state = $2, progress = $3::jsonb, completed_at = now()
 WHERE id = $1
-RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at
+RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at, space_id, remove_packages, replace_packages
 `
 
 type FinishVMDependencyRequestParams struct {
@@ -320,12 +388,15 @@ func (q *Queries) FinishVMDependencyRequest(ctx context.Context, arg FinishVMDep
 		&i.CreatedAt,
 		&i.DecidedAt,
 		&i.CompletedAt,
+		&i.SpaceID,
+		&i.RemovePackages,
+		&i.ReplacePackages,
 	)
 	return i, err
 }
 
 const getVMDependencyRequest = `-- name: GetVMDependencyRequest :one
-SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at FROM vm_dependency_requests WHERE id = $1
+SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at, space_id, remove_packages, replace_packages FROM vm_dependency_requests WHERE id = $1
 `
 
 func (q *Queries) GetVMDependencyRequest(ctx context.Context, id uuid.UUID) (VmDependencyRequest, error) {
@@ -350,12 +421,15 @@ func (q *Queries) GetVMDependencyRequest(ctx context.Context, id uuid.UUID) (VmD
 		&i.CreatedAt,
 		&i.DecidedAt,
 		&i.CompletedAt,
+		&i.SpaceID,
+		&i.RemovePackages,
+		&i.ReplacePackages,
 	)
 	return i, err
 }
 
 const getVMDependencyRequestForUser = `-- name: GetVMDependencyRequestForUser :one
-SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at FROM vm_dependency_requests
+SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at, space_id, remove_packages, replace_packages FROM vm_dependency_requests
 WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 `
 
@@ -387,6 +461,9 @@ func (q *Queries) GetVMDependencyRequestForUser(ctx context.Context, arg GetVMDe
 		&i.CreatedAt,
 		&i.DecidedAt,
 		&i.CompletedAt,
+		&i.SpaceID,
+		&i.RemovePackages,
+		&i.ReplacePackages,
 	)
 	return i, err
 }
@@ -426,7 +503,7 @@ func (q *Queries) HasChatVMGrant(ctx context.Context, arg HasChatVMGrantParams) 
 }
 
 const listChatVMDependencyRequests = `-- name: ListChatVMDependencyRequests :many
-SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at FROM vm_dependency_requests
+SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at, space_id, remove_packages, replace_packages FROM vm_dependency_requests
 WHERE chat_id = $1
 ORDER BY created_at DESC, id DESC
 LIMIT 30
@@ -460,6 +537,9 @@ func (q *Queries) ListChatVMDependencyRequests(ctx context.Context, chatID uuid.
 			&i.CreatedAt,
 			&i.DecidedAt,
 			&i.CompletedAt,
+			&i.SpaceID,
+			&i.RemovePackages,
+			&i.ReplacePackages,
 		); err != nil {
 			return nil, err
 		}

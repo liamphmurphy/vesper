@@ -418,6 +418,7 @@ pub fn status_of_tool(raw_tool: &str, input: &Value) -> TaStatusInfo {
         }
         "request_packages" => TaStatusInfo::new("install", "asking to install packages"),
         "list_installed_packages" => TaStatusInfo::new("install", "checking installed packages"),
+        "propose_space_packages" => TaStatusInfo::new("install", "proposing space packages"),
         "get_pr_diff" | "get_pr_review_guide" => {
             TaStatusInfo::new("pull-request", "reviewing a pull request")
         }

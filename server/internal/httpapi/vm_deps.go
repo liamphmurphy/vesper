@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -46,6 +47,22 @@ func fromAPIPersonaVMDeps(in *api.PersonaVMDeps) *vmdeps.PersonaConfig {
 		Mac:                  string(in.Mac),
 		PreinstalledPackages: in.PreinstalledPackages,
 	}
+}
+
+func toAPISpaceVMDeps(raw []byte) *api.SpaceVMDeps {
+	cfg := vmdeps.ParseSpaceConfig(raw)
+	pkgs := cfg.NixPackages
+	if pkgs == nil {
+		pkgs = []string{}
+	}
+	return &api.SpaceVMDeps{NixPackages: pkgs}
+}
+
+func fromAPISpaceVMDeps(in *api.SpaceVMDeps) *vmdeps.SpaceConfig {
+	if in == nil {
+		return nil
+	}
+	return &vmdeps.SpaceConfig{NixPackages: in.NixPackages}
 }
 
 func toAPIVMDependencyRequest(ctx context.Context, s *Server, ws, userID uuid.UUID, r store.VmDependencyRequest) api.VMDependencyRequest {
@@ -114,6 +131,7 @@ func toAPIVMDependencyRequest(ctx context.Context, s *Server, ws, userID uuid.UU
 		Id:            r.ID,
 		ChatId:        r.ChatID,
 		RunId:         r.RunID,
+		SpaceId:       r.SpaceID,
 		Kind:          api.VMDependencyKind(r.Kind),
 		Packages:      pkgs,
 		Capability:    r.Capability,
@@ -126,6 +144,20 @@ func toAPIVMDependencyRequest(ctx context.Context, s *Server, ws, userID uuid.UU
 		CreatedAt:     r.CreatedAt,
 		DecidedAt:     r.DecidedAt,
 		CompletedAt:   r.CompletedAt,
+	}
+	if len(r.RemovePackages) > 0 {
+		rm := append([]string(nil), r.RemovePackages...)
+		out.RemovePackages = &rm
+	}
+	if r.ReplacePackages {
+		rep := true
+		out.ReplacePackages = &rep
+	}
+	if r.SpaceID != nil {
+		if sp, err := s.Q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *r.SpaceID, WorkspaceID: ws, UserID: userID}); err == nil {
+			name := sp.Name
+			out.SpaceName = &name
+		}
 	}
 	if r.Kind == vmdeps.KindCapability && r.Capability != "" {
 		_, notes := vmdeps.CapabilityBoundaryNotes(r.Capability)
@@ -183,12 +215,23 @@ func (s *Server) ListChatVMDependencies(ctx context.Context, req api.ListChatVMD
 	if toolbox == nil {
 		toolbox = []string{}
 	}
+	var spacePkgs *[]string
+	if chat.SpaceID != nil {
+		if sp, serr := s.Q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *chat.SpaceID, WorkspaceID: ws, UserID: u.ID}); serr == nil {
+			pkgs := vmdeps.ParseSpaceConfig(sp.VmDeps).NixPackages
+			if pkgs == nil {
+				pkgs = []string{}
+			}
+			spacePkgs = &pkgs
+		}
+	}
 	return api.ListChatVMDependencies200JSONResponse{
-		Requests: reqs,
-		Grants:   grants,
-		FlakeRef: wsCfg.FlakeRef(),
-		ShortRev: wsCfg.ShortRev(),
-		Toolbox:  toolbox,
+		Requests:      reqs,
+		Grants:        grants,
+		FlakeRef:      wsCfg.FlakeRef(),
+		ShortRev:      wsCfg.ShortRev(),
+		Toolbox:       toolbox,
+		SpacePackages: spacePkgs,
 	}, nil
 }
 
@@ -219,8 +262,18 @@ func (s *Server) DecideVMDependencyRequest(ctx context.Context, req api.DecideVM
 	} else {
 		switch cur.Kind {
 		case vmdeps.KindNixPackages:
-			if decision != vmdeps.ScopeOnce && decision != vmdeps.ScopeRepo && decision != vmdeps.ScopeAlways {
-				return nil, apperr.Invalid("decision", "must be once, repo, always, or deny for Nix packages")
+			if decision != vmdeps.ScopeOnce && decision != vmdeps.ScopeRepo && decision != vmdeps.ScopeSpace && decision != vmdeps.ScopeAlways {
+				return nil, apperr.Invalid("decision", "must be once, repo, space, always, or deny for Nix packages")
+			}
+			if decision == vmdeps.ScopeSpace && cur.SpaceID == nil {
+				return nil, apperr.Invalid("decision", "this chat is not in a space")
+			}
+		case vmdeps.KindSpacePackages:
+			if decision != vmdeps.ScopeSpace {
+				return nil, apperr.Invalid("decision", "must be space or deny for space package proposals")
+			}
+			if cur.SpaceID == nil {
+				return nil, apperr.Invalid("decision", "this proposal is not associated with a space")
 			}
 		case vmdeps.KindCapability:
 			if decision != vmdeps.ScopeChat && decision != vmdeps.ScopePersona && decision != vmdeps.ScopeOnce {
@@ -232,6 +285,77 @@ func (s *Server) DecideVMDependencyRequest(ctx context.Context, req api.DecideVM
 	var updated store.VmDependencyRequest
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
+		if cur.Kind == vmdeps.KindSpacePackages && nextState != vmdeps.StateDenied {
+			sp, serr := q.GetChatSpace(ctx, store.GetChatSpaceParams{
+				ID:          *cur.SpaceID,
+				WorkspaceID: ws,
+				UserID:      u.ID,
+			})
+			if errors.Is(serr, pgx.ErrNoRows) {
+				return apperr.ErrNotFound
+			}
+			if serr != nil {
+				return serr
+			}
+			spaceCfg := vmdeps.ParseSpaceConfig(sp.VmDeps)
+			nextCfg, newlyAdded, _, perr := spaceCfg.ApplyPatch(cur.Packages, cur.RemovePackages, cur.ReplacePackages)
+			if perr != nil {
+				return perr
+			}
+			rawCfg, merr := json.Marshal(nextCfg)
+			if merr != nil {
+				return merr
+			}
+			if _, uerr := q.SetChatSpaceVMDeps(ctx, store.SetChatSpaceVMDepsParams{
+				ID:          sp.ID,
+				WorkspaceID: ws,
+				UserID:      u.ID,
+				VmDeps:      rawCfg,
+			}); uerr != nil {
+				return uerr
+			}
+			if len(newlyAdded) > 0 {
+				rawWsCfg, werr := q.GetWorkspaceVMDepsConfig(ctx, ws)
+				if werr != nil {
+					return werr
+				}
+				wsCfg := vmdeps.ParseWorkspaceConfig(rawWsCfg)
+				flakeRef := cur.FlakeRef
+				if flakeRef == "" {
+					flakeRef = wsCfg.FlakeRef()
+				}
+				if _, jerr := q.CreateRunnerCacheJob(ctx, store.CreateRunnerCacheJobParams{
+					WorkspaceID: ws,
+					Op:          "prewarm_package",
+					Target:      strings.Join(newlyAdded, ","),
+					FlakeRef:    flakeRef,
+				}); jerr != nil {
+					return jerr
+				}
+			}
+			msg := fmt.Sprintf("Saved %d package(s) to %s", len(nextCfg.NixPackages), sp.Name)
+			if len(nextCfg.NixPackages) == 0 {
+				msg = fmt.Sprintf("Cleared VM packages for %s", sp.Name)
+			}
+			progBytes, merr := json.Marshal(vmdeps.RequestProgress{Message: msg})
+			if merr != nil {
+				return merr
+			}
+			var cerr error
+			updated, cerr = q.CompleteVMDependencyRequest(ctx, store.CompleteVMDependencyRequestParams{
+				ID:            req.Id,
+				State:         vmdeps.StateInstalled,
+				DecisionScope: decision,
+				Progress:      progBytes,
+				WorkspaceID:   ws,
+				UserID:        u.ID,
+			})
+			if errors.Is(cerr, pgx.ErrNoRows) {
+				return apperr.Conflict("this request is no longer waiting")
+			}
+			return cerr
+		}
+
 		var derr error
 		updated, derr = q.DecideVMDependencyRequest(ctx, store.DecideVMDependencyRequestParams{
 			ID:            req.Id,
@@ -252,6 +376,38 @@ func (s *Server) DecideVMDependencyRequest(ctx context.Context, req api.DecideVM
 
 		switch updated.Kind {
 		case vmdeps.KindNixPackages:
+			if decision == vmdeps.ScopeSpace && updated.SpaceID != nil {
+				sp, serr := q.GetChatSpace(ctx, store.GetChatSpaceParams{
+					ID:          *updated.SpaceID,
+					WorkspaceID: ws,
+					UserID:      u.ID,
+				})
+				if errors.Is(serr, pgx.ErrNoRows) {
+					return apperr.ErrNotFound
+				}
+				if serr != nil {
+					return serr
+				}
+				spaceCfg := vmdeps.ParseSpaceConfig(sp.VmDeps)
+				nextCfg, added, aerr := spaceCfg.AddPackages(updated.Packages)
+				if aerr != nil {
+					return aerr
+				}
+				if len(added) > 0 {
+					b, merr := json.Marshal(nextCfg)
+					if merr != nil {
+						return merr
+					}
+					if _, uerr := q.SetChatSpaceVMDeps(ctx, store.SetChatSpaceVMDepsParams{
+						ID:          sp.ID,
+						WorkspaceID: ws,
+						UserID:      u.ID,
+						VmDeps:      b,
+					}); uerr != nil {
+						return uerr
+					}
+				}
+			}
 			if decision == vmdeps.ScopeRepo && strings.TrimSpace(updated.RepoKey) != "" {
 				var rec testenv.Recipe
 				row, terr := q.LockTestEnvironment(ctx, store.LockTestEnvironmentParams{WorkspaceID: ws, Repo: updated.RepoKey})

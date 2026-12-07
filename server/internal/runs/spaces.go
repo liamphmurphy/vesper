@@ -2,6 +2,7 @@ package runs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/store"
+	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
 )
 
 // Spaces group a person's chats around a topic. A space's instructions and
@@ -103,6 +105,7 @@ type SpaceInput struct {
 	CoordinatorThreadBudgetTokens          *int64
 	ClearCoordinatorThreadBudget           bool
 	CoordinatorMaxParallel                 *int
+	VMDeps                                 *vmdeps.SpaceConfig
 	// Then runs in CreateSpace's transaction once the space exists, so
 	// a failure there leaves no space behind.
 	Then func(q *store.Queries, sp store.ChatSpace) error
@@ -113,6 +116,7 @@ type spaceFields struct {
 	name, description, color, instructions *string
 	persona                                *uuid.UUID
 	connectors                             []uuid.UUID
+	vmDeps                                 []byte
 }
 
 func (s *Service) checkSpace(ctx context.Context, q *store.Queries, ws, user uuid.UUID, in SpaceInput) (spaceFields, error) {
@@ -177,6 +181,17 @@ func (s *Service) checkSpace(ctx context.Context, q *store.Queries, ws, user uui
 	if in.CoordinatorMaxParallel != nil && (*in.CoordinatorMaxParallel < 1 || *in.CoordinatorMaxParallel > MaxCoordinatorMaxParallel) {
 		return f, apperr.Invalid("coordinator_max_parallel", "must be between 1 and %d", MaxCoordinatorMaxParallel)
 	}
+	if in.VMDeps != nil {
+		clean, err := vmdeps.NormalizeSpaceConfig(*in.VMDeps)
+		if err != nil {
+			return f, err
+		}
+		raw, err := json.Marshal(clean)
+		if err != nil {
+			return f, err
+		}
+		f.vmDeps = raw
+	}
 	return f, nil
 }
 
@@ -199,7 +214,7 @@ func (s *Service) CreateSpace(ctx context.Context, ws, user uuid.UUID, in SpaceI
 			return err
 		}
 		arg := store.CreateChatSpaceParams{WorkspaceID: ws, UserID: user, Name: *f.name, Color: SpaceColors[0], PersonaID: f.persona,
-			ConnectorIds: f.connectors, SpaceMemory: in.SpaceMemory == nil || *in.SpaceMemory}
+			ConnectorIds: f.connectors, SpaceMemory: in.SpaceMemory == nil || *in.SpaceMemory, VmDeps: f.vmDeps}
 		if arg.ConnectorIds == nil {
 			arg.ConnectorIds = []uuid.UUID{}
 		}
@@ -237,7 +252,7 @@ func (s *Service) UpdateSpace(ctx context.Context, ws, user, id uuid.UUID, in Sp
 		}
 		out, err = q.UpdateChatSpace(ctx, store.UpdateChatSpaceParams{ID: id, WorkspaceID: ws, UserID: user, Name: f.name, Description: f.description, Color: f.color,
 			Instructions: f.instructions, PersonaID: f.persona, ClearPersona: in.ClearPersona,
-			ConnectorIds: f.connectors, SpaceMemory: in.SpaceMemory})
+			ConnectorIds: f.connectors, SpaceMemory: in.SpaceMemory, VmDeps: f.vmDeps})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.ErrNotFound
 		}
@@ -420,6 +435,10 @@ func SpaceSectionWithContext(sp *store.ChatSpace, files []SpaceFile, live SpaceL
 			}
 		}
 		b.WriteString("\n")
+	}
+	if spaceVMDeps := vmdeps.ParseSpaceConfig(sp.VmDeps); len(spaceVMDeps.NixPackages) > 0 {
+		b.WriteString("### Space VM packages\n\n")
+		fmt.Fprintf(&b, "Every microVM in this space pre-installs these pinned Nix packages: `%s`. Use `propose_space_packages` if the space needs additional or updated toolchain packages.\n\n", strings.Join(spaceVMDeps.NixPackages, "`, `"))
 	}
 	if len(live.KnowledgeLinks) > 0 {
 		b.WriteString("### Space Knowledge\n\nLive Knowledge linked to this space (read on demand with list_pages, search_knowledge, or read_page):\n")

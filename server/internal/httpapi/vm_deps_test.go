@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/liamphmurphy/vesper/server/internal/agents"
+	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
@@ -18,6 +19,7 @@ func TestVMDepsWorkspaceConfigToolboxAndPrune(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s, h := newServer(t)
+	s.Runs = &runs.Service{Pool: s.Pool}
 	if _, err := seed.Run(ctx, s.Pool, seed.Options{Demo: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -123,6 +125,7 @@ func TestVMDepsPinRefreshAndRollback(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s, h := newServer(t)
+	s.Runs = &runs.Service{Pool: s.Pool}
 	if _, err := seed.Run(ctx, s.Pool, seed.Options{Demo: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -208,6 +211,7 @@ func TestPersonaVMDepsAndChatApprovalDecisions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s, h := newServer(t)
+	s.Runs = &runs.Service{Pool: s.Pool}
 	if _, err := seed.Run(ctx, s.Pool, seed.Options{Demo: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -330,6 +334,142 @@ func TestPersonaVMDepsAndChatApprovalDecisions(t *testing.T) {
 	rec = sendJSON(h, "GET", "/api/v1/chats/"+chatID.String()+"/vm-dependencies", "")
 	if rec.Code != http.StatusOK || !containsAll(rec.Body.String(), `"vm:docker"`, `"rustc"`) {
 		t.Fatalf("GET chat vm-dependencies: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSpaceVMDepsCRUDAndApprovalCards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, h := newServer(t)
+	s.Runs = &runs.Service{Pool: s.Pool}
+	if _, err := seed.Run(ctx, s.Pool, seed.Options{Demo: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Create a Space with initial vm_deps.nix_packages (normalized & deduplicated).
+	rec := sendJSON(h, "POST", "/api/v1/chat-spaces", `{"name":"Rust Lab","vm_deps":{"nix_packages":["nixpkgs#rustc","cargo","rustc"]}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /spaces: %d %s", rec.Code, rec.Body)
+	}
+	var created struct {
+		ID     string `json:"id"`
+		VMDeps struct {
+			NixPackages []string `json:"nix_packages"`
+		} `json:"vm_deps"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if len(created.VMDeps.NixPackages) != 2 || created.VMDeps.NixPackages[0] != "cargo" || created.VMDeps.NixPackages[1] != "rustc" {
+		t.Fatalf("unexpected created space vm_deps: %+v", created.VMDeps)
+	}
+	spaceID := uuid.MustParse(created.ID)
+
+	// 2. PATCH /chat-spaces/{id} updates vm_deps and rejects invalid attrs.
+	rec = sendJSON(h, "PATCH", "/api/v1/chat-spaces/"+created.ID, `{"vm_deps":{"nix_packages":["rustc","../bad"]}}`)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid space vm_deps = %d, want 422", rec.Code)
+	}
+
+	me, err := s.Q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assistant, err := agents.EnsureAssistant(ctx, s.Q, me.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatRow, err := s.Q.CreateChatSession(ctx, store.CreateChatSessionParams{
+		WorkspaceID: me.WorkspaceID,
+		Title:       "Space Packages Chat",
+		CreatedBy:   me.ID,
+		AgentID:     assistant.ID,
+		Harness:     "local",
+		Model:       "test",
+		SpaceID:     &spaceID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Pending space_packages proposal: approve with decision="space" updates chat_spaces.vm_deps
+	// immediately as installed and queues a prewarm_package cache job.
+	propReq, err := s.Q.CreateVMDependencyRequest(ctx, store.CreateVMDependencyRequestParams{
+		WorkspaceID:    me.WorkspaceID,
+		UserID:         me.ID,
+		ChatID:         chatRow.ID,
+		SpaceID:        &spaceID,
+		Kind:           vmdeps.KindSpacePackages,
+		Packages:       []string{"pkg-config"},
+		RemovePackages: []string{"cargo"},
+		FlakeRef:       "github:NixOS/nixpkgs/" + vmdeps.DefaultNixpkgsRev,
+		Reason:         "Detected pkg-config in build.rs",
+		State:          vmdeps.StatePending,
+		Progress:       []byte(`{}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec = sendJSON(h, "POST", "/api/v1/vm-dependency-requests/"+propReq.ID.String()+"/decide", `{"decision":"space"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("decide space_packages: %d %s", rec.Code, rec.Body)
+	}
+	if !containsAll(rec.Body.String(), `"state":"installed"`, `"decision_scope":"space"`, `"space_name":"Rust Lab"`) {
+		t.Fatalf("expected immediate installed space_packages receipt, got %s", rec.Body.String())
+	}
+
+	spRow, err := s.Q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: spaceID, WorkspaceID: me.WorkspaceID, UserID: me.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotCfg := vmdeps.ParseSpaceConfig(spRow.VmDeps)
+	if len(gotCfg.NixPackages) != 2 || gotCfg.NixPackages[0] != "pkg-config" || gotCfg.NixPackages[1] != "rustc" {
+		t.Fatalf("space vm_deps after proposal approve = %v, want [pkg-config rustc]", gotCfg.NixPackages)
+	}
+
+	jobs, err := s.Q.ListRecentRunnerCacheJobs(ctx, me.WorkspaceID)
+	if err != nil || len(jobs) == 0 || jobs[0].Op != "prewarm_package" || jobs[0].Target != "pkg-config" {
+		t.Fatalf("expected queued prewarm_package job for pkg-config, err=%v jobs=%+v", err, jobs)
+	}
+
+	// 4. Pending nix_packages request approved with decision="space" persists to chat_spaces.vm_deps
+	// while keeping state="approved" for runner materialization.
+	pkgReq, err := s.Q.CreateVMDependencyRequest(ctx, store.CreateVMDependencyRequestParams{
+		WorkspaceID: me.WorkspaceID,
+		UserID:      me.ID,
+		ChatID:      chatRow.ID,
+		SpaceID:     &spaceID,
+		Kind:        vmdeps.KindNixPackages,
+		Packages:    []string{"go"},
+		FlakeRef:    "github:NixOS/nixpkgs/" + vmdeps.DefaultNixpkgsRev,
+		Reason:      "Run go test",
+		State:       vmdeps.StatePending,
+		Progress:    []byte(`{}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = sendJSON(h, "POST", "/api/v1/vm-dependency-requests/"+pkgReq.ID.String()+"/decide", `{"decision":"space"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("decide nix_packages space: %d %s", rec.Code, rec.Body)
+	}
+	if !containsAll(rec.Body.String(), `"state":"approved"`, `"decision_scope":"space"`) {
+		t.Fatalf("expected approved nix_packages for runner claim, got %s", rec.Body.String())
+	}
+	spRow, err = s.Q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: spaceID, WorkspaceID: me.WorkspaceID, UserID: me.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotCfg = vmdeps.ParseSpaceConfig(spRow.VmDeps)
+	if len(gotCfg.NixPackages) != 3 || gotCfg.NixPackages[0] != "go" || gotCfg.NixPackages[1] != "pkg-config" || gotCfg.NixPackages[2] != "rustc" {
+		t.Fatalf("space vm_deps after nix_packages space approve = %v, want [go pkg-config rustc]", gotCfg.NixPackages)
+	}
+
+	// 5. Chat vm-dependencies response includes space_packages.
+	rec = sendJSON(h, "GET", "/api/v1/chats/"+chatRow.ID.String()+"/vm-dependencies", "")
+	if rec.Code != http.StatusOK || !containsAll(rec.Body.String(), `"space_packages":["go","pkg-config","rustc"]`) {
+		t.Fatalf("expected space_packages in chat vm-dependencies response, got %d %s", rec.Code, rec.Body.String())
 	}
 }
 

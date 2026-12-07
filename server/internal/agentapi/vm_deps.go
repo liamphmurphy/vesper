@@ -33,7 +33,15 @@ type RequestPackagesIn struct {
 	Packages   []string `json:"packages,omitempty" jsonschema:"Pinned nixpkgs attribute names to install into this microVM (e.g. [\"rustc\", \"cargo\", \"ffmpeg\"]). Omit when requesting a runtime capability."`
 	Capability string   `json:"capability,omitempty" jsonschema:"Optional runtime capability to enable instead of Nix packages: vm:docker, vm:unfree, or vm:mac."`
 	Reason     string   `json:"reason" jsonschema:"One short sentence explaining to the person why these packages or capability are needed (at most 500 characters)."`
-	Scope      string   `json:"scope,omitempty" jsonschema:"Optional scope hint for the person: once (default), repo, always (for Nix packages), or chat, persona (for capabilities). The person always makes the final choice."`
+	Scope      string   `json:"scope,omitempty" jsonschema:"Optional scope hint for the person: once (default), repo, space, always (for Nix packages), or chat, persona (for capabilities). The person always makes the final choice."`
+}
+
+type ProposeSpacePackagesIn struct {
+	Packages []string `json:"packages,omitempty" jsonschema:"Pinned nixpkgs attribute names to add to the Space (or the full list when replace is true), e.g. [\"rustc\", \"cargo\", \"pkg-config\"]."`
+	Remove   []string `json:"remove,omitempty" jsonschema:"Optional pinned nixpkgs attribute names to remove from the Space."`
+	Replace  bool     `json:"replace,omitempty" jsonschema:"When true, replace the Space's Nix package list with packages instead of merging. Defaults to false (merge)."`
+	Space    string   `json:"space,omitempty" jsonschema:"Optional Space name or UUID. Defaults to this chat's Space."`
+	Reason   string   `json:"reason" jsonschema:"One short sentence explaining why these packages belong in the Space (e.g. detected Cargo.toml and go.mod), at most 500 characters."`
 }
 
 type InstalledPackageEntry struct {
@@ -48,6 +56,8 @@ type ListInstalledPackagesOut struct {
 	PersonaPolicy      vmdeps.PersonaConfig    `json:"persona_policy"`
 	PinnedNixpkgs      map[string]string       `json:"pinned_nixpkgs"`
 	ApprovedToolbox    []string                `json:"approved_toolbox"`
+	SpacePackages      []string                `json:"space_packages,omitempty"`
+	SpaceName          string                  `json:"space_name,omitempty"`
 	RepoPackages       []string                `json:"repo_packages,omitempty"`
 	RepoKey            string                  `json:"repo_key,omitempty"`
 	PendingRequests    []map[string]any        `json:"pending_requests,omitempty"`
@@ -59,6 +69,9 @@ type chatVMDepsContext struct {
 	ws         uuid.UUID
 	wsCfg      vmdeps.WorkspaceConfig
 	personaCfg vmdeps.PersonaConfig
+	spaceID    *uuid.UUID
+	spaceName  string
+	spaceCfg   vmdeps.SpaceConfig
 	repoKey    string
 	repoPkgs   []string
 	grants     []store.ChatVmGrant
@@ -145,12 +158,31 @@ func loadChatVMDepsContext(ctx context.Context, d Deps, c agents.Caller) (*chatV
 		}
 	}
 
+	spaceCfg := vmdeps.DefaultSpaceConfig()
+	var spaceName string
+	if chat.SpaceID != nil {
+		sp, serr := d.Q.GetChatSpace(ctx, store.GetChatSpaceParams{
+			ID:          *chat.SpaceID,
+			WorkspaceID: ws,
+			UserID:      s.UserID,
+		})
+		if serr == nil {
+			spaceName = sp.Name
+			spaceCfg = vmdeps.ParseSpaceConfig(sp.VmDeps)
+		} else if !errors.Is(serr, pgx.ErrNoRows) {
+			return nil, serr
+		}
+	}
+
 	return &chatVMDepsContext{
 		scope:      s,
 		chat:       chat,
 		ws:         ws,
 		wsCfg:      wsCfg,
 		personaCfg: personaCfg,
+		spaceID:    chat.SpaceID,
+		spaceName:  spaceName,
+		spaceCfg:   spaceCfg,
 		repoKey:    repoKey,
 		repoPkgs:   repoPkgs,
 		grants:     grants,
@@ -222,6 +254,8 @@ func listInstalledPackagesTool(ctx context.Context, d Deps, c agents.Caller, _ E
 		PersonaPolicy:      info.personaCfg,
 		PinnedNixpkgs:      pinned,
 		ApprovedToolbox:    info.wsCfg.ApprovedToolbox,
+		SpacePackages:      info.spaceCfg.NixPackages,
+		SpaceName:          info.spaceName,
 		RepoPackages:       info.repoPkgs,
 		RepoKey:            info.repoKey,
 		PendingRequests:    pending,
@@ -290,6 +324,7 @@ func requestCapability(ctx context.Context, d Deps, c agents.Caller, info *chatV
 		ChatID:        info.scope.ChatID,
 		RunID:         c.RunID,
 		PersonaID:     info.scope.PersonaID,
+		SpaceID:       info.spaceID,
 		Kind:          vmdeps.KindCapability,
 		Packages:      []string{},
 		Capability:    capName,
@@ -339,7 +374,9 @@ func requestNixPackages(ctx context.Context, d Deps, c agents.Caller, info *chat
 		autoScope = vmdeps.ScopeAuto
 	case allInAllowedSets(missing, info.wsCfg.ApprovedToolbox, info.personaCfg.PreinstalledPackages):
 		autoScope = vmdeps.ScopeToolbox
-	case allInAllowedSets(missing, info.wsCfg.ApprovedToolbox, info.personaCfg.PreinstalledPackages, info.repoPkgs):
+	case allInAllowedSets(missing, info.wsCfg.ApprovedToolbox, info.personaCfg.PreinstalledPackages, info.spaceCfg.NixPackages):
+		autoScope = vmdeps.ScopeSpace
+	case allInAllowedSets(missing, info.wsCfg.ApprovedToolbox, info.personaCfg.PreinstalledPackages, info.spaceCfg.NixPackages, info.repoPkgs):
 		autoScope = vmdeps.ScopeRepo
 	}
 
@@ -351,6 +388,7 @@ func requestNixPackages(ctx context.Context, d Deps, c agents.Caller, info *chat
 			ChatID:        info.scope.ChatID,
 			RunID:         c.RunID,
 			PersonaID:     info.scope.PersonaID,
+			SpaceID:       info.spaceID,
 			Kind:          vmdeps.KindNixPackages,
 			Packages:      missing,
 			Capability:    "",
@@ -381,6 +419,7 @@ func requestNixPackages(ctx context.Context, d Deps, c agents.Caller, info *chat
 		ChatID:        info.scope.ChatID,
 		RunID:         c.RunID,
 		PersonaID:     info.scope.PersonaID,
+		SpaceID:       info.spaceID,
 		Kind:          vmdeps.KindNixPackages,
 		Packages:      missing,
 		Capability:    "",
@@ -399,6 +438,141 @@ func requestNixPackages(ctx context.Context, d Deps, c agents.Caller, info *chat
 	}
 
 	return awaitVMDependencyOutcome(ctx, d, req.ID, info.scope.ChatID, true)
+}
+
+func proposeSpacePackagesTool(ctx context.Context, d Deps, c agents.Caller, in ProposeSpacePackagesIn) (any, error) {
+	info, err := loadChatVMDepsContext(ctx, d, c)
+	if err != nil {
+		return nil, err
+	}
+
+	reason := strings.TrimSpace(in.Reason)
+	if reason == "" {
+		return nil, apperr.Invalid("reason", "explain briefly why these packages belong in the space")
+	}
+	if len(reason) > 500 {
+		reason = reason[:500]
+	}
+
+	addPkgs, err := vmdeps.NormalizeNixPackageList(in.Packages, vmdeps.MaxSpacePackages)
+	if err != nil {
+		return nil, err
+	}
+	removePkgs, err := vmdeps.NormalizeNixPackageList(in.Remove, vmdeps.MaxSpacePackages)
+	if err != nil {
+		return nil, err
+	}
+	if len(addPkgs) == 0 && len(removePkgs) == 0 && !in.Replace {
+		return nil, apperr.Invalid("packages", "provide at least one nixpkgs attribute to add or remove, or set replace=true")
+	}
+
+	targetSpace, err := resolveTargetSpaceForVMDeps(ctx, d, info, in.Space)
+	if err != nil {
+		return nil, err
+	}
+	currentCfg := vmdeps.ParseSpaceConfig(targetSpace.VmDeps)
+	nextCfg, _, changed, err := currentCfg.ApplyPatch(addPkgs, removePkgs, in.Replace)
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return map[string]any{
+			"status":           "no_changes",
+			"space_id":         targetSpace.ID,
+			"space_name":       targetSpace.Name,
+			"current_packages": currentCfg.NixPackages,
+			"message":          fmt.Sprintf("Space %q already has the exact requested Nix packages configured.", targetSpace.Name),
+		}, nil
+	}
+
+	pendingCount, err := d.Q.CountPendingChatVMDependencyRequests(ctx, info.scope.ChatID)
+	if err != nil {
+		return nil, err
+	}
+	if pendingCount >= maxPendingChatVMDepRequests {
+		return nil, apperr.Conflict("too many pending dependency approvals in this chat; wait for the person to decide")
+	}
+
+	store0 := context.WithoutCancel(ctx)
+	spaceID := targetSpace.ID
+	req, err := d.Q.CreateVMDependencyRequest(store0, store.CreateVMDependencyRequestParams{
+		WorkspaceID:     info.ws,
+		UserID:          info.scope.UserID,
+		ChatID:          info.scope.ChatID,
+		RunID:           c.RunID,
+		PersonaID:       info.scope.PersonaID,
+		SpaceID:         &spaceID,
+		Kind:            vmdeps.KindSpacePackages,
+		Packages:        addPkgs,
+		RemovePackages:  removePkgs,
+		ReplacePackages: in.Replace,
+		Capability:      "",
+		FlakeRef:        info.wsCfg.FlakeRef(),
+		RepoKey:         info.repoKey,
+		Reason:          reason,
+		State:           vmdeps.StatePending,
+		DecisionScope:   "",
+		Progress:        []byte(`{}`),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := runs.SyncCoordinatorChildState(store0, d.Q, info.scope.ChatID); err != nil {
+		slog.Warn("sync coordinator child state on space package proposal", "chat_id", info.scope.ChatID, "err", err)
+	}
+
+	return map[string]any{
+		"request_id":        req.ID,
+		"state":             req.State,
+		"space_id":          targetSpace.ID,
+		"space_name":        targetSpace.Name,
+		"flake_ref":         info.wsCfg.FlakeRef(),
+		"current_packages":  currentCfg.NixPackages,
+		"proposed_packages": nextCfg.NixPackages,
+		"tell_the_person":   fmt.Sprintf("Proposed Space Nix package changes for %s. The person sees an interactive approval card in chat with Save to space and Decline; nothing changes until they approve.", targetSpace.Name),
+	}, nil
+}
+
+func resolveTargetSpaceForVMDeps(ctx context.Context, d Deps, info *chatVMDepsContext, ref string) (store.ChatSpace, error) {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		if info.spaceID == nil {
+			return store.ChatSpace{}, apperr.Invalid("space", "this chat is not in a Space; pass a space name or UUID")
+		}
+		sp, err := d.Q.GetChatSpace(ctx, store.GetChatSpaceParams{
+			ID:          *info.spaceID,
+			WorkspaceID: info.ws,
+			UserID:      info.scope.UserID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return store.ChatSpace{}, apperr.ErrNotFound
+		}
+		return sp, err
+	}
+	if id, err := uuid.Parse(trimmed); err == nil {
+		sp, err := d.Q.GetChatSpace(ctx, store.GetChatSpaceParams{
+			ID:          id,
+			WorkspaceID: info.ws,
+			UserID:      info.scope.UserID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return store.ChatSpace{}, apperr.Invalid("space", "unknown space %q", trimmed)
+		}
+		return sp, err
+	}
+	spaces, err := d.Q.ListChatSpaces(ctx, store.ListChatSpacesParams{
+		WorkspaceID: info.ws,
+		UserID:      info.scope.UserID,
+	})
+	if err != nil {
+		return store.ChatSpace{}, err
+	}
+	for _, sp := range spaces {
+		if strings.EqualFold(sp.Name, trimmed) {
+			return sp, nil
+		}
+	}
+	return store.ChatSpace{}, apperr.Invalid("space", "unknown space %q", trimmed)
 }
 
 func allInAllowedSets(pkgs []string, sets ...[]string) bool {

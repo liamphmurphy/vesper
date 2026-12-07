@@ -20,6 +20,7 @@ import (
 type resolvedChatVMDeps struct {
 	workspace vmdeps.WorkspaceConfig
 	persona   vmdeps.PersonaConfig
+	space     vmdeps.SpaceConfig
 	hasChat   bool
 	chatID    uuid.UUID
 	grants    map[string]bool // "capability:<name>" or "nix_package:<attr>"
@@ -40,6 +41,7 @@ func (r *Runner) resolveChatVMDeps(ctx context.Context, c runCtx) resolvedChatVM
 	out := resolvedChatVMDeps{
 		workspace: vmdeps.DefaultWorkspaceConfig(),
 		persona:   vmdeps.DefaultPersonaConfig(true),
+		space:     vmdeps.DefaultSpaceConfig(),
 		grants:    map[string]bool{},
 	}
 	if rawCfg, err := r.q().GetWorkspaceVMDepsConfig(ctx, c.run.WorkspaceID); err == nil {
@@ -64,6 +66,11 @@ func (r *Runner) resolveChatVMDeps(ctx context.Context, c runCtx) resolvedChatVM
 			UserID:      chat.CreatedBy,
 		}); perr == nil {
 			out.persona = vmdeps.ParsePersonaConfig(p.VmDeps, p.CanCode)
+		}
+	}
+	if chat.SpaceID != nil {
+		if sp, serr := r.q().GetChatSpaceByID(ctx, *chat.SpaceID); serr == nil {
+			out.space = vmdeps.ParseSpaceConfig(sp.VmDeps)
 		}
 	}
 	if rows, gerr := r.q().ListChatVMGrants(ctx, chat.ID); gerr == nil {

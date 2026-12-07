@@ -12,8 +12,8 @@ ON CONFLICT (workspace_id, user_id, app) WHERE app IS NOT NULL DO UPDATE SET upd
 RETURNING *;
 
 -- name: CreateChatSpace :one
-INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory)
-VALUES (@workspace_id, @user_id, @name, @description, @color, @instructions, sqlc.narg(persona_id), @connector_ids::uuid[], @space_memory)
+INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, vm_deps)
+VALUES (@workspace_id, @user_id, @name, @description, @color, @instructions, sqlc.narg(persona_id), @connector_ids::uuid[], @space_memory, COALESCE(sqlc.narg(vm_deps)::jsonb, '{}'::jsonb))
 RETURNING *;
 
 -- name: GetChatSpace :one
@@ -42,8 +42,15 @@ UPDATE chat_spaces SET
   persona_id = CASE WHEN @clear_persona::bool THEN NULL ELSE coalesce(sqlc.narg(persona_id), persona_id) END,
   connector_ids = coalesce(sqlc.narg(connector_ids)::uuid[], connector_ids),
   space_memory = coalesce(sqlc.narg(space_memory), space_memory),
+  vm_deps = coalesce(sqlc.narg(vm_deps)::jsonb, vm_deps),
   updated_at = now()
 WHERE id = @id AND workspace_id = @workspace_id AND user_id = @user_id
+RETURNING *;
+
+-- name: SetChatSpaceVMDeps :one
+UPDATE chat_spaces
+SET vm_deps = sqlc.arg(vm_deps)::jsonb, updated_at = now()
+WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND user_id = sqlc.arg(user_id)
 RETURNING *;
 
 -- name: DeleteChatSpace :many
