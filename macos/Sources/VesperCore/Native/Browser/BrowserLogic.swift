@@ -1,104 +1,47 @@
 import Foundation
+import VesperClient
 
 // MARK: - Omnibox & URL Resolution
 
 public enum BrowserURLResolver {
-    /// Allowed schemes for user-typed URLs in the omnibox.
-    private static let allowedSchemes: Set<String> = ["http", "https"]
-
     /// Turns raw omnibox text into a navigable URL: either a direct web address or a search query.
     /// Rejects dangerous schemes (`javascript:`, `file:`, `data:`) by treating them as plain search
     /// terms or returning nil when empty.
     public static func resolve(_ raw: String, searchEngine: BrowserSearchEngine = .duckDuckGo) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        // Explicit scheme check: allow http/https directly; block javascript:/file:/data: execution.
-        if let schemeRange = trimmed.range(of: "://") {
-            let scheme = String(trimmed[..<schemeRange.lowerBound]).lowercased()
-            if allowedSchemes.contains(scheme),
-               let url = URL(string: trimmed),
-               let host = url.host,
-               !host.isEmpty
-            {
-                return url
-            }
-            return searchEngine.searchURL(for: trimmed)
+        struct Req: Encodable {
+            let raw: String
+            let searchEngine: String
         }
-
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("javascript:") || lower.hasPrefix("data:") || lower.hasPrefix("file:") || lower.hasPrefix("about:") {
-            return searchEngine.searchURL(for: trimmed)
-        }
-
-        // Spaces mean a search query.
-        if trimmed.contains(where: \.isWhitespace) {
-            return searchEngine.searchURL(for: trimmed)
-        }
-
-        // localhost or loopback IP (with optional port/path): default to http.
-        if isLocalHostLike(trimmed) {
-            return URL(string: "http://" + trimmed)
-        }
-
-        // Bare domain (contains a dot, valid host segment before first slash/query/fragment): default to https.
-        if looksLikeDomain(trimmed), let url = URL(string: "https://" + trimmed), let host = url.host, !host.isEmpty {
-            return url
-        }
-
-        return searchEngine.searchURL(for: trimmed)
+        struct Resp: Decodable { let value: String? }
+        let json = brCoreCall(
+            op: "logic.resolve_url",
+            inputJson: RustBridge.encode(Req(raw: raw, searchEngine: searchEngine.rawValue))
+        )
+        guard let str = RustBridge.decode(Resp.self, from: json)?.value else { return nil }
+        return URL(string: str)
     }
 
     public static func isWebURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), allowedSchemes.contains(scheme) else { return false }
-        return !(url.host?.isEmpty ?? true)
+        struct Req: Encodable { let value: String }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(op: "logic.is_web_url", inputJson: RustBridge.encode(Req(value: url.absoluteString)))
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 
     /// Compact host label without `www.` for tabs, subtitles, and history rows.
     public static func displayHost(for urlString: String) -> String {
-        guard let url = URL(string: urlString), let host = url.host, !host.isEmpty else { return "" }
-        let cleaned = host.lowercased().hasPrefix("www.") ? String(host.dropFirst(4)) : host
-        if let port = url.port {
-            return "\(cleaned):\(port)"
-        }
-        return cleaned
+        struct Req: Encodable { let value: String }
+        struct Resp: Decodable { let value: String }
+        let json = brCoreCall(op: "logic.display_host", inputJson: RustBridge.encode(Req(value: urlString)))
+        return RustBridge.decode(Resp.self, from: json)?.value ?? ""
     }
 
     /// Human-readable short address for unfocused omnibox display.
     public static func displayAddress(for urlString: String) -> String {
-        guard let url = URL(string: urlString), let host = url.host, !host.isEmpty else { return urlString }
-        let cleanHost = displayHost(for: urlString)
-        let path = url.path == "/" ? "" : url.path
-        return cleanHost + path
-    }
-
-    private static func isLocalHostLike(_ value: String) -> Bool {
-        let hostPart = value.split(separator: "/", maxSplits: 1).first.map(String.init) ?? value
-        let lower = hostPart.lowercased()
-        if lower == "localhost" || lower.hasPrefix("localhost:") { return true }
-        if lower.hasPrefix("127.0.0.1") || lower.hasPrefix("[::1]") { return true }
-        // Private RFC1918 IPv4 with optional port (e.g. 192.168.1.10:8080, 10.0.0.5:3000)
-        let bareHost = hostPart.split(separator: ":", maxSplits: 1).first.map(String.init) ?? hostPart
-        let octets = bareHost.split(separator: ".")
-        if octets.count == 4, octets.allSatisfy({ UInt8($0) != nil }) {
-            return true
-        }
-        return false
-    }
-
-    private static func looksLikeDomain(_ value: String) -> Bool {
-        let authority = value
-            .split(separator: "/", maxSplits: 1).first
-            .flatMap { $0.split(separator: "?", maxSplits: 1).first }
-            .flatMap { $0.split(separator: "#", maxSplits: 1).first }
-            .map(String.init) ?? value
-        guard !authority.contains("@") else { return false }
-        let host = authority.split(separator: ":", maxSplits: 1).first.map(String.init) ?? authority
-        guard host.contains("."), !host.hasPrefix("."), !host.hasSuffix("."), !host.contains("..") else { return false }
-        let labels = host.split(separator: ".")
-        guard labels.count >= 2, let tld = labels.last, tld.count >= 2, tld.allSatisfy(\.isLetter) else { return false }
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-"))
-        return host.unicodeScalars.allSatisfy { allowed.contains($0) }
+        struct Req: Encodable { let value: String }
+        struct Resp: Decodable { let value: String }
+        let json = brCoreCall(op: "logic.display_address", inputJson: RustBridge.encode(Req(value: urlString)))
+        return RustBridge.decode(Resp.self, from: json)?.value ?? urlString
     }
 }
 
@@ -114,7 +57,7 @@ public struct BrowserNeverShareLists: Codable, Sendable, Equatable {
     }
 }
 
-public struct BrowserPageShareCheck: Sendable, Equatable {
+public struct BrowserPageShareCheck: Codable, Sendable, Equatable {
     public var ok: Bool
     public var host: String?
     public var isUserBlocked: Bool
@@ -128,7 +71,7 @@ public struct BrowserPageShareCheck: Sendable, Equatable {
     }
 }
 
-public struct BrowserSiteAction: Sendable, Equatable, Identifiable {
+public struct BrowserSiteAction: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var label: String
     public var personaId: String?
@@ -145,26 +88,17 @@ public struct BrowserSiteAction: Sendable, Equatable, Identifiable {
 public enum BrowserPageGuard {
     /// Lower case, no "www.", no port, no trailing dot; nil for non-hosts.
     public static func normalizeHost(_ raw: String) -> String? {
-        var host = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !host.isEmpty else { return nil }
-        if host.contains("://") {
-            guard let parsed = URL(string: host), let h = parsed.host else { return nil }
-            host = h.lowercased()
-        } else if let colon = host.lastIndex(of: ":"),
-                  host[host.index(after: colon)...].allSatisfy(\.isNumber)
-        {
-            host = String(host[..<colon])
-        }
-        if host.hasPrefix("www.") { host.removeFirst(4) }
-        while host.hasSuffix(".") { host.removeLast() }
-        guard !host.isEmpty, host.count <= 253 else { return nil }
-        let forbidden = CharacterSet(charactersIn: "/?#@\\").union(.whitespacesAndNewlines)
-        guard host.rangeOfCharacter(from: forbidden) == nil else { return nil }
-        return host
+        struct Req: Encodable { let value: String }
+        struct Resp: Decodable { let value: String? }
+        let json = brCoreCall(op: "logic.normalize_host", inputJson: RustBridge.encode(Req(value: raw)))
+        return RustBridge.decode(Resp.self, from: json)?.value
     }
 
     public static func isCovered(_ host: String, by entry: String) -> Bool {
-        host == entry || host.hasSuffix("." + entry)
+        struct Req: Encodable { let a: String; let b: String }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(op: "logic.is_covered", inputJson: RustBridge.encode(Req(a: host, b: entry)))
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 
     /// Mirrors `server/internal/browserext` rules so the UI
@@ -174,132 +108,53 @@ public enum BrowserPageGuard {
         isPrivate: Bool,
         neverShare: BrowserNeverShareLists
     ) -> BrowserPageShareCheck {
-        if isPrivate {
-            return BrowserPageShareCheck(ok: false, reason: "Private tabs are never shared.")
+        struct Req: Encodable {
+            let url: String
+            let isPrivate: Bool
+            let neverShare: BrowserNeverShareLists
         }
-        guard let url = URL(string: urlString) else {
-            return BrowserPageShareCheck(ok: false, reason: "This isn't a web page.")
-        }
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            return BrowserPageShareCheck(ok: false, reason: "Only web pages can be shared.")
-        }
-        if url.user != nil || url.password != nil {
-            return BrowserPageShareCheck(ok: false, reason: "Addresses with a password in them are never shared.")
-        }
-        guard let rawHost = url.host, let host = normalizeHost(rawHost) else {
-            return BrowserPageShareCheck(ok: false, reason: "This isn't a web page.")
-        }
-        if neverShare.builtin.contains(where: { isCovered(host, by: $0) }) {
-            return BrowserPageShareCheck(
-                ok: false,
-                host: host,
-                reason: "\(host) is on Vesper's never-share list (passwords, sign-in and payments)."
-            )
-        }
-        if neverShare.mine.contains(where: { isCovered(host, by: $0) }) {
-            return BrowserPageShareCheck(
-                ok: false,
-                host: host,
-                isUserBlocked: true,
-                reason: "You set \(host) to never share."
-            )
-        }
-        return BrowserPageShareCheck(ok: true, host: host)
+        let json = brCoreCall(
+            op: "logic.shareable_page",
+            inputJson: RustBridge.encode(Req(url: urlString, isPrivate: isPrivate, neverShare: neverShare))
+        )
+        return RustBridge.decode(BrowserPageShareCheck.self, from: json)
+            ?? BrowserPageShareCheck(ok: false, reason: "This isn't a web page.")
     }
 
     /// Equal ignoring `#fragment`, used for `until: "page"` shares.
     public static func samePage(_ a: String, _ b: String) -> Bool {
-        guard var ca = URLComponents(string: a), var cb = URLComponents(string: b) else { return false }
-        ca.fragment = nil
-        cb.fragment = nil
-        return ca.string == cb.string
+        struct Req: Encodable { let a: String; let b: String }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(op: "logic.same_page", inputJson: RustBridge.encode(Req(a: a, b: b)))
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 
     /// Replaces 13–19 digit sequences passing the Luhn check with `[card number removed]`.
     public static func redactCardNumbers(_ text: String) -> String {
-        guard !text.isEmpty else { return text }
-        let pattern = #"(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
-        let ns = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return text }
-
-        var result = text
-        for match in matches.reversed() {
-            guard let range = Range(match.range, in: result) else { continue }
-            let candidate = String(result[range])
-            let digits = candidate.filter(\.isNumber)
-            if passesLuhn(digits) {
-                result.replaceSubrange(range, with: "[card number removed]")
-            }
-        }
-        return result
+        struct Req: Encodable { let value: String }
+        struct Resp: Decodable { let value: String }
+        let json = brCoreCall(op: "logic.redact_card_numbers", inputJson: RustBridge.encode(Req(value: text)))
+        return RustBridge.decode(Resp.self, from: json)?.value ?? text
     }
 
     public static func passesLuhn(_ digits: String) -> Bool {
-        guard (13...19).contains(digits.count) else { return false }
-        var sum = 0
-        for (i, ch) in digits.reversed().enumerated() {
-            guard let raw = ch.wholeNumberValue else { return false }
-            var d = raw
-            if i % 2 == 1 {
-                d *= 2
-                if d > 9 { d -= 9 }
-            }
-            sum += d
-        }
-        return sum % 10 == 0
+        struct Req: Encodable { let value: String }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(op: "logic.passes_luhn", inputJson: RustBridge.encode(Req(value: digits)))
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 
     /// Context-aware one-click persona actions (GitHub PRs/issues, YouTube videos).
     public static func siteActions(url urlString: String, personas: [BrowserExtensionPersona]) -> [BrowserSiteAction] {
-        guard let url = URL(string: urlString), let rawHost = url.host else { return [] }
-        let host = rawHost.lowercased().hasPrefix("www.") ? String(rawHost.dropFirst(4)).lowercased() : rawHost.lowercased()
-        let fallback = personas.first(where: \.isDefault) ?? personas.first
-        var out: [BrowserSiteAction] = []
-
-        if host == "github.com" {
-            let parts = url.path.split(separator: "/").map(String.init)
-            if parts.count >= 4, (parts[2] == "pull" || parts[2] == "issues"), Int(parts[3]) != nil {
-                if parts[2] == "pull" {
-                    let reviewer = personas.first { $0.name.trimmingCharacters(in: .whitespaces).lowercased() == "code reviewer" }
-                    out.append(BrowserSiteAction(
-                        id: "review-pr",
-                        label: reviewer.map { "Review with \($0.name)" } ?? "Review this pull request",
-                        personaId: (reviewer ?? fallback)?.id,
-                        prompt: "Review this pull request: read it on GitHub, then give me your findings, most severe first."
-                    ))
-                    out.append(BrowserSiteAction(
-                        id: "ticket-from-pr",
-                        label: "Make a ticket from this",
-                        personaId: fallback?.id,
-                        prompt: "Make a Vesper ticket from this pull request: a clear title, what it changes and acceptance criteria. Ask me which project if it isn't clear."
-                    ))
-                } else {
-                    out.append(BrowserSiteAction(
-                        id: "ticket-from-issue",
-                        label: "Make a ticket from this",
-                        personaId: fallback?.id,
-                        prompt: "Make a Vesper ticket from this GitHub issue: a clear title, the problem and acceptance criteria. Ask me which project if it isn't clear."
-                    ))
-                }
-            }
+        struct Req: Encodable {
+            let url: String
+            let personas: [BrowserExtensionPersona]
         }
-
-        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let isYouTubeWatch = (host == "youtube.com" || host == "m.youtube.com")
-            && url.path == "/watch"
-            && (comps?.queryItems?.contains(where: { $0.name == "v" && !($0.value ?? "").isEmpty }) == true)
-        let isYouTuBe = host == "youtu.be" && url.path.count > 1
-        if isYouTubeWatch || isYouTuBe {
-            out.append(BrowserSiteAction(
-                id: "video-notes",
-                label: "Take notes on this video",
-                personaId: fallback?.id,
-                prompt: "Take notes on this video: read its transcript with get_video_transcript, then save the notes as a Knowledge source note for it."
-            ))
-        }
-        return out
+        let json = brCoreCall(
+            op: "logic.site_actions",
+            inputJson: RustBridge.encode(Req(url: urlString, personas: personas))
+        )
+        return RustBridge.decode([BrowserSiteAction].self, from: json) ?? []
     }
 }
 
@@ -331,32 +186,49 @@ public struct BrowserOmniboxSuggestion: Sendable, Equatable, Identifiable {
 }
 
 public enum BrowserTabListLogic {
+    private struct DisplayOrderReq: Encodable { let pinnedFlags: [Bool] }
+    private struct IndicesResp: Decodable { let indices: [Int] }
+
     /// Orders pinned tabs first, then regular tabs, preserving relative order inside each group.
     /// This matches the sidebar layout and makes `⌘⌃1`–`⌘⌃9` predictable.
     public static func displayOrder<T>(_ tabs: [T], isPinned: (T) -> Bool) -> [T] {
-        let pinned = tabs.filter(isPinned)
-        let unpinned = tabs.filter { !isPinned($0) }
-        return pinned + unpinned
+        let json = brCoreCall(
+            op: "logic.tab_display_order",
+            inputJson: RustBridge.encode(DisplayOrderReq(pinnedFlags: tabs.map(isPinned)))
+        )
+        guard let indices = RustBridge.decode(IndicesResp.self, from: json)?.indices else { return tabs }
+        return indices.compactMap { $0 < tabs.count ? tabs[$0] : nil }
     }
 
     /// 1..8 selects that 1-based position; 9 selects the last tab (matching Safari & Vesper window tabs).
     public static func indexForNumberedShortcut(_ number: Int, count: Int) -> Int? {
-        guard count > 0, (1...9).contains(number) else { return nil }
-        if number == 9 { return count - 1 }
-        let idx = number - 1
-        return idx < count ? idx : nil
+        struct Req: Encodable { let number: Int; let count: Int }
+        struct Resp: Decodable { let value: Int? }
+        let json = brCoreCall(
+            op: "logic.index_for_numbered_shortcut",
+            inputJson: RustBridge.encode(Req(number: number, count: count))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value
     }
 
     public static func nextIndex(after current: Int?, count: Int) -> Int? {
-        guard count > 0 else { return nil }
-        guard let current, (0..<count).contains(current) else { return 0 }
-        return (current + 1) % count
+        struct Req: Encodable { let current: Int?; let count: Int }
+        struct Resp: Decodable { let value: Int? }
+        let json = brCoreCall(
+            op: "logic.next_index",
+            inputJson: RustBridge.encode(Req(current: current, count: count))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value
     }
 
     public static func previousIndex(before current: Int?, count: Int) -> Int? {
-        guard count > 0 else { return nil }
-        guard let current, (0..<count).contains(current) else { return count - 1 }
-        return (current - 1 + count) % count
+        struct Req: Encodable { let current: Int?; let count: Int }
+        struct Resp: Decodable { let value: Int? }
+        let json = brCoreCall(
+            op: "logic.previous_index",
+            inputJson: RustBridge.encode(Req(current: current, count: count))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value
     }
 
     /// Upserts a history entry at the top of the list, incrementing visitCount and capping size.
@@ -367,24 +239,51 @@ public enum BrowserTabListLogic {
         in history: [BrowserHistoryEntry],
         limit: Int = BrowserStorage.maxHistoryEntries
     ) -> [BrowserHistoryEntry] {
-        guard let parsed = URL(string: url), BrowserURLResolver.isWebURL(parsed) else { return history }
-        let cleanedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalTitle = cleanedTitle.isEmpty ? BrowserURLResolver.displayHost(for: url) : cleanedTitle
-
-        var updated = history
-        if let idx = updated.firstIndex(where: { $0.url == url }) {
-            var existing = updated.remove(at: idx)
-            existing.title = finalTitle
-            existing.visitedAt = date
-            existing.visitCount += 1
-            updated.insert(existing, at: 0)
-        } else {
-            updated.insert(BrowserHistoryEntry(url: url, title: finalTitle, visitedAt: date, visitCount: 1), at: 0)
+        struct WireEntry: Codable {
+            let id: String
+            let url: String
+            let title: String
+            let visitedAt: Double
+            let visitCount: Int
         }
-        if updated.count > limit {
-            updated = Array(updated.prefix(limit))
+        struct Req: Encodable {
+            let url: String
+            let title: String
+            let visitedAt: Double
+            let newId: String
+            let history: [WireEntry]
+            let limit: Int
         }
-        return updated
+        let wireHistory = history.map {
+            WireEntry(
+                id: $0.id,
+                url: $0.url,
+                title: $0.title,
+                visitedAt: $0.visitedAt.timeIntervalSince1970,
+                visitCount: $0.visitCount
+            )
+        }
+        let json = brCoreCall(
+            op: "logic.record_visit",
+            inputJson: RustBridge.encode(Req(
+                url: url,
+                title: title,
+                visitedAt: date.timeIntervalSince1970,
+                newId: UUID().uuidString.lowercased(),
+                history: wireHistory,
+                limit: limit
+            ))
+        )
+        guard let decoded = RustBridge.decode([WireEntry].self, from: json) else { return history }
+        return decoded.map {
+            BrowserHistoryEntry(
+                id: $0.id,
+                url: $0.url,
+                title: $0.title,
+                visitedAt: Date(timeIntervalSince1970: $0.visitedAt),
+                visitCount: $0.visitCount
+            )
+        }
     }
 
     /// Ranks matching open tabs, bookmarks, saved links, and history entries for the omnibox dropdown.
@@ -396,67 +295,49 @@ public enum BrowserTabListLogic {
         history: [BrowserHistoryEntry],
         limit: Int = 8
     ) -> [BrowserOmniboxSuggestion] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !needle.isEmpty else { return [] }
-
-        var results: [BrowserOmniboxSuggestion] = []
-        var seenURLs = Set<String>()
-
-        func matches(_ title: String, _ url: String) -> Bool {
-            title.lowercased().contains(needle) || url.lowercased().contains(needle)
+        struct TabWire: Encodable { let id: String; let url: String; let title: String }
+        struct BookmarkWire: Encodable { let id: String; let url: String; let title: String }
+        struct SavedWire: Encodable { let id: String; let title: String; let url: String; let site: String? }
+        struct HistWire: Encodable { let id: String; let url: String; let title: String }
+        struct Req: Encodable {
+            let query: String
+            let openTabs: [TabWire]
+            let bookmarks: [BookmarkWire]
+            let savedLinks: [SavedWire]
+            let history: [HistWire]
+            let limit: Int
         }
-
-        for tab in openTabs where !tab.url.isEmpty && matches(tab.title, tab.url) {
-            results.append(BrowserOmniboxSuggestion(
-                id: "tab:\(tab.id.uuidString)",
-                kind: .openTab,
-                title: tab.title.isEmpty ? BrowserURLResolver.displayHost(for: tab.url) : tab.title,
-                url: tab.url,
-                subtitle: "Switch to tab · \(BrowserURLResolver.displayHost(for: tab.url))",
-                tabId: tab.id
+        struct SuggestionWire: Decodable {
+            let id: String
+            let kind: String
+            let title: String
+            let url: String
+            let subtitle: String
+            let tabId: String?
+        }
+        let json = brCoreCall(
+            op: "logic.suggestions",
+            inputJson: RustBridge.encode(Req(
+                query: query,
+                openTabs: openTabs.map { TabWire(id: $0.id.uuidString, url: $0.url, title: $0.title) },
+                bookmarks: bookmarks.map { BookmarkWire(id: $0.id, url: $0.url, title: $0.title) },
+                savedLinks: savedLinks.map { SavedWire(id: $0.id, title: $0.title, url: $0.url, site: $0.site) },
+                history: history.map { HistWire(id: $0.id, url: $0.url, title: $0.title) },
+                limit: limit
             ))
-            seenURLs.insert(tab.url)
-            if results.count >= limit { return results }
+        )
+        guard let items = RustBridge.decode([SuggestionWire].self, from: json) else { return [] }
+        return items.compactMap { item in
+            guard let kind = BrowserOmniboxSuggestion.Kind(rawValue: item.kind) else { return nil }
+            return BrowserOmniboxSuggestion(
+                id: item.id,
+                kind: kind,
+                title: item.title,
+                url: item.url,
+                subtitle: item.subtitle,
+                tabId: item.tabId.flatMap(UUID.init(uuidString:))
+            )
         }
-
-        for bm in bookmarks where !seenURLs.contains(bm.url) && matches(bm.title, bm.url) {
-            results.append(BrowserOmniboxSuggestion(
-                id: "bm:\(bm.id)",
-                kind: .bookmark,
-                title: bm.title,
-                url: bm.url,
-                subtitle: "Bookmark · \(BrowserURLResolver.displayHost(for: bm.url))"
-            ))
-            seenURLs.insert(bm.url)
-            if results.count >= limit { return results }
-        }
-
-        for link in savedLinks where !seenURLs.contains(link.url) && matches(link.title, link.url) {
-            let host = link.site?.isEmpty == false ? link.site! : BrowserURLResolver.displayHost(for: link.url)
-            results.append(BrowserOmniboxSuggestion(
-                id: "saved:\(link.id)",
-                kind: .savedLink,
-                title: link.title,
-                url: link.url,
-                subtitle: "Saved link · \(host)"
-            ))
-            seenURLs.insert(link.url)
-            if results.count >= limit { return results }
-        }
-
-        for entry in history where !seenURLs.contains(entry.url) && matches(entry.title, entry.url) {
-            results.append(BrowserOmniboxSuggestion(
-                id: "hist:\(entry.id)",
-                kind: .history,
-                title: entry.title,
-                url: entry.url,
-                subtitle: BrowserURLResolver.displayHost(for: entry.url)
-            ))
-            seenURLs.insert(entry.url)
-            if results.count >= limit { return results }
-        }
-
-        return results
     }
 }
 
@@ -528,46 +409,64 @@ public enum BrowserContentBlockerRules {
     ]
 
     /// Builds a valid Safari/WebKit `WKContentRuleList` JSON payload.
-    /// Any host in `disabledHosts` (plus its subdomains) is exempted via `unless-top-url`.
+    /// Any host in `disabledHosts` (plus its subdomains) is exempted via `unless-domain`.
     public static func ruleListJSON(disabledHosts: [String] = []) -> String {
-        let escapedHosts = blockedDomains
-            .map { $0.replacingOccurrences(of: ".", with: "\\.") }
-            .joined(separator: "|")
-        let urlFilter = "^https?://([^/]+\\.)?(\(escapedHosts))([/:?]|$)"
-
-        var trigger: [String: Any] = [
-            "url-filter": urlFilter,
-            "load-type": ["third-party"],
-        ]
-
-        let normalizedExclusions = disabledHosts.compactMap { BrowserPageGuard.normalizeHost($0) }
-        if !normalizedExclusions.isEmpty {
-            trigger["unless-domain"] = normalizedExclusions.map { "*\($0)" }
-        }
-
-        let rules: [[String: Any]] = [
-            [
-                "trigger": trigger,
-                "action": ["type": "block"],
-            ]
-        ]
-
-        guard let data = try? JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys]),
-              let json = String(data: data, encoding: .utf8)
-        else {
-            return "[]"
-        }
-        return json
+        struct Req: Encodable { let disabledHosts: [String] }
+        struct Resp: Decodable { let value: String }
+        let json = brCoreCall(
+            op: "logic.content_blocker_rule_list_json",
+            inputJson: RustBridge.encode(Req(disabledHosts: disabledHosts))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? "[]"
     }
 
     public static func isAdBlockActive(globalEnabled: Bool, host: String?, disabledHosts: [String]) -> Bool {
-        guard globalEnabled else { return false }
-        guard let host, let normalized = BrowserPageGuard.normalizeHost(host) else { return true }
-        return !disabledHosts.contains(where: { BrowserPageGuard.isCovered(normalized, by: $0) })
+        struct Req: Encodable {
+            let globalEnabled: Bool
+            let host: String?
+            let disabledHosts: [String]
+        }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(
+            op: "logic.is_ad_block_active",
+            inputJson: RustBridge.encode(Req(globalEnabled: globalEnabled, host: host, disabledHosts: disabledHosts))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 }
 
-// MARK: - Screenshot / Clip Markdown Helpers
+// MARK: - Screenshot / Clip Markdown & Readability Helpers
+
+public struct BrowserReadableArticle: Codable, Sendable, Equatable {
+    public var title: String
+    public var byline: String?
+    public var excerpt: String?
+    public var textContent: String
+    public var markdown: String
+    public var wordCount: Int
+    public var readingMinutes: Int
+    public var url: String
+
+    public init(
+        title: String = "",
+        byline: String? = nil,
+        excerpt: String? = nil,
+        textContent: String = "",
+        markdown: String = "",
+        wordCount: Int = 0,
+        readingMinutes: Int = 0,
+        url: String = ""
+    ) {
+        self.title = title
+        self.byline = byline
+        self.excerpt = excerpt
+        self.textContent = textContent
+        self.markdown = markdown
+        self.wordCount = wordCount
+        self.readingMinutes = readingMinutes
+        self.url = url
+    }
+}
 
 public enum BrowserKnowledgeFormatter {
     /// Builds the Markdown body for a Knowledge clipping note containing a captured page screenshot.
@@ -577,35 +476,47 @@ public enum BrowserKnowledgeFormatter {
         assetRef: String,
         caption: String? = nil
     ) -> String {
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        var lines: [String] = []
-        if !cleanTitle.isEmpty {
-            lines.append("Captured from [\(cleanTitle)](\(url))")
-        } else if !url.isEmpty {
-            lines.append("Captured from <\(url)>")
+        struct Req: Encodable {
+            let title: String
+            let url: String
+            let assetRef: String
+            let caption: String?
         }
-        if let caption = caption?.trimmingCharacters(in: .whitespacesAndNewlines), !caption.isEmpty {
-            lines.append("")
-            lines.append(caption)
-        }
-        lines.append("")
-        lines.append(KnowledgeShellLogic.markdownEmbedBlock(for: [assetRef]))
-        return lines.joined(separator: "\n")
+        struct Resp: Decodable { let value: String }
+        let json = brCoreCall(
+            op: "logic.screenshot_note_body",
+            inputJson: RustBridge.encode(Req(title: title, url: url, assetRef: assetRef, caption: caption))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? ""
     }
 
     /// Formats a Markdown blockquote with source link for "Copy Markdown Quote".
     public static func markdownQuote(selection: String, title: String, url: String) -> String {
-        let trimmed = selection.trimmingCharacters(in: .whitespacesAndNewlines)
-        let quoted = trimmed
-            .components(separatedBy: .newlines)
-            .map { "> \($0)" }
-            .joined(separator: "\n")
-        let label = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? BrowserURLResolver.displayHost(for: url)
-            : title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if quoted.isEmpty {
-            return "[\(label)](\(url))"
+        struct Req: Encodable {
+            let selection: String
+            let title: String
+            let url: String
         }
-        return "\(quoted)\n\n— [\(label)](\(url))"
+        struct Resp: Decodable { let value: String }
+        let json = brCoreCall(
+            op: "logic.markdown_quote",
+            inputJson: RustBridge.encode(Req(selection: selection, title: title, url: url))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? ""
+    }
+
+    /// Extracts readable article content, metadata, clean plain text, and markdown from raw HTML
+    /// using the Rust `scraper`-powered readability extractor.
+    public static func extractReadableArticle(html: String, url: String = "") -> BrowserReadableArticle {
+        struct Req: Encodable {
+            let html: String
+            let url: String
+        }
+        let json = brCoreCall(
+            op: "readability.extract_article",
+            inputJson: RustBridge.encode(Req(html: html, url: url))
+        )
+        return RustBridge.decode(BrowserReadableArticle.self, from: json)
+            ?? BrowserReadableArticle(url: url)
     }
 }

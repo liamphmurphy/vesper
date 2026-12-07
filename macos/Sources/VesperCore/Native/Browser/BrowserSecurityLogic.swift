@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Security, Privacy & Proxy Configuration Models
 
@@ -82,9 +83,13 @@ public struct BrowserProxyConfig: Codable, Sendable, Equatable, Hashable {
     public static let none = BrowserProxyConfig()
 
     public var isConfigured: Bool {
-        mode != .none
-            && !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (1...65535).contains(port)
+        struct Req: Encodable { let mode: String; let host: String; let port: Int }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(
+            op: "security.proxy_is_configured",
+            inputJson: RustBridge.encode(Req(mode: mode.rawValue, host: host, port: port))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 
     enum CodingKeys: String, CodingKey {
@@ -225,123 +230,35 @@ public struct BrowserHostSecurityDisplay: Sendable, Equatable {
 }
 
 public enum BrowserIDNGuard {
-    /// Zero-width, format, and bidirectional override scalars used to spoof hostnames.
-    private static func isDangerousControlScalar(_ scalar: Unicode.Scalar) -> Bool {
-        let v = scalar.value
-        return (0x200B...0x200F).contains(v)
-            || (0x202A...0x202E).contains(v)
-            || (0x2060...0x2069).contains(v)
-            || v == 0xFEFF
-            || v == 0x00AD
+    private struct StringReq: Encodable { let value: String }
+    private struct DisplayResp: Decodable {
+        let displayHost: String
+        let isSuspiciousIdn: Bool
+        let warningReason: String?
     }
-
-    private enum ScriptBucket {
-        case latin
-        case cyrillic
-        case greek
-        case otherNonASCII
-        case neutral
-    }
-
-    private static func bucket(for scalar: Unicode.Scalar) -> ScriptBucket {
-        let v = scalar.value
-        if (0x0041...0x005A).contains(v) || (0x0061...0x007A).contains(v)
-            || (0x00C0...0x024F).contains(v) || (0x1E00...0x1EFF).contains(v)
-        {
-            return .latin
-        }
-        if (0x0400...0x052F).contains(v) { return .cyrillic }
-        if (0x0370...0x03FF).contains(v) || (0x1F00...0x1FFF).contains(v) { return .greek }
-        if v < 0x0080 { return .neutral }
-        return .otherNonASCII
-    }
-
-    /// Cyrillic/Greek scalars commonly substituted for ASCII Latin letters in homograph spoofing.
-    private static let latinConfusableScalars: Set<UInt32> = [
-        // Cyrillic lookalikes: а, с, е, і, ј, о, р, ѕ, х, у, ԁ, ԝ
-        0x0430, 0x0441, 0x0435, 0x0456, 0x0458, 0x043E, 0x0440, 0x0455, 0x0445, 0x0443, 0x0501, 0x051D,
-        0x0410, 0x0421, 0x0415, 0x0406, 0x0408, 0x041E, 0x0420, 0x0405, 0x0425, 0x0423,
-        // Greek lookalikes: α, ε, ι, ο, ρ, υ, ν, κ
-        0x03B1, 0x03B5, 0x03B9, 0x03BF, 0x03C1, 0x03C5, 0x03BD, 0x03BA,
-        0x0391, 0x0392, 0x0395, 0x0396, 0x0397, 0x0399, 0x039A, 0x039C, 0x039D, 0x039F, 0x03A1, 0x03A4, 0x03A7,
-    ]
 
     public static func inspect(urlString: String) -> BrowserHostSecurityDisplay {
-        guard let url = URL(string: urlString), let rawHost = url.host, !rawHost.isEmpty else {
+        let json = brCoreCall(op: "security.idn_inspect_url", inputJson: RustBridge.encode(StringReq(value: urlString)))
+        guard let resp = RustBridge.decode(DisplayResp.self, from: json) else {
             return BrowserHostSecurityDisplay(displayHost: "")
         }
-        return inspect(host: rawHost)
+        return BrowserHostSecurityDisplay(
+            displayHost: resp.displayHost,
+            isSuspiciousIDN: resp.isSuspiciousIdn,
+            warningReason: resp.warningReason
+        )
     }
 
     public static func inspect(host rawHost: String) -> BrowserHostSecurityDisplay {
-        let lower = rawHost.lowercased()
-        let display = lower.hasPrefix("www.") ? String(lower.dropFirst(4)) : lower
-        let labels = display.split(separator: ".").map(String.init)
-
-        // 1. Check invisible / bidi-override spoofing characters.
-        if display.unicodeScalars.contains(where: isDangerousControlScalar) {
-            return BrowserHostSecurityDisplay(
-                displayHost: display,
-                isSuspiciousIDN: true,
-                warningReason: "Domain contains hidden or bidirectional control characters."
-            )
+        let json = brCoreCall(op: "security.idn_inspect_host", inputJson: RustBridge.encode(StringReq(value: rawHost)))
+        guard let resp = RustBridge.decode(DisplayResp.self, from: json) else {
+            return BrowserHostSecurityDisplay(displayHost: rawHost.lowercased())
         }
-
-        // 2. Check explicit punycode labels (`xn--`).
-        if labels.contains(where: { $0.hasPrefix("xn--") }) {
-            return BrowserHostSecurityDisplay(
-                displayHost: display,
-                isSuspiciousIDN: true,
-                warningReason: "Internationalized domain shown in punycode (xn--) to prevent lookalike spoofing."
-            )
-        }
-
-        // 3. Check mixed-script labels (e.g. Latin + Cyrillic or Greek) and whole-label lookalikes.
-        for label in labels {
-            var hasLatin = false
-            var hasCyrillic = false
-            var hasGreek = false
-            var nonASCIICount = 0
-            var confusableCount = 0
-
-            for scalar in label.unicodeScalars {
-                switch bucket(for: scalar) {
-                case .latin:
-                    hasLatin = true
-                    if scalar.value >= 0x0080 { nonASCIICount += 1 }
-                case .cyrillic:
-                    hasCyrillic = true
-                    nonASCIICount += 1
-                case .greek:
-                    hasGreek = true
-                    nonASCIICount += 1
-                case .otherNonASCII:
-                    nonASCIICount += 1
-                case .neutral:
-                    break
-                }
-                if latinConfusableScalars.contains(scalar.value) {
-                    confusableCount += 1
-                }
-            }
-
-            if hasLatin && (hasCyrillic || hasGreek) {
-                return BrowserHostSecurityDisplay(
-                    displayHost: display,
-                    isSuspiciousIDN: true,
-                    warningReason: "Domain mixes Latin and Cyrillic/Greek characters (possible homograph spoof)."
-                )
-            }
-            if (hasCyrillic || hasGreek) && nonASCIICount > 0 && confusableCount == nonASCIICount {
-                return BrowserHostSecurityDisplay(
-                    displayHost: display,
-                    isSuspiciousIDN: true,
-                    warningReason: "Domain consists entirely of lookalike Cyrillic/Greek characters."
-                )
-            }
-        }
-
-        return BrowserHostSecurityDisplay(displayHost: display, isSuspiciousIDN: false, warningReason: nil)
+        return BrowserHostSecurityDisplay(
+            displayHost: resp.displayHost,
+            isSuspiciousIDN: resp.isSuspiciousIdn,
+            warningReason: resp.warningReason
+        )
     }
 }
 
@@ -367,26 +284,23 @@ public enum BrowserTrackingParamStripper {
     ]
 
     public static func isTrackingParameter(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        if exactTrackingParams.contains(lower) { return true }
-        return trackingPrefixes.contains(where: { lower.hasPrefix($0) })
+        struct Req: Encodable { let value: String }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(op: "security.is_tracking_parameter", inputJson: RustBridge.encode(Req(value: name)))
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 
     public static func strip(from url: URL) -> (url: URL, removedCount: Int) {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let items = comps.queryItems, !items.isEmpty
+        struct Req: Encodable { let value: String }
+        struct Resp: Decodable { let url: String; let removedCount: Int }
+        let json = brCoreCall(op: "security.strip_tracking_params", inputJson: RustBridge.encode(Req(value: url.absoluteString)))
+        guard let resp = RustBridge.decode(Resp.self, from: json),
+              resp.removedCount > 0,
+              let cleaned = URL(string: resp.url)
         else {
             return (url, 0)
         }
-
-        let kept = items.filter { !isTrackingParameter($0.name) }
-        let removed = items.count - kept.count
-        guard removed > 0 else { return (url, 0) }
-
-        comps.queryItems = kept.isEmpty ? nil : kept
-        guard let cleaned = comps.url else { return (url, 0) }
-        return (cleaned, removed)
+        return (cleaned, resp.removedCount)
     }
 }
 
@@ -394,22 +308,10 @@ public enum BrowserTrackingParamStripper {
 
 public enum BrowserHTTPSGuard {
     public static func isLocalOrPrivateHost(_ rawHost: String) -> Bool {
-        let host = rawHost.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        if host.isEmpty { return false }
-        if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") {
-            return true
-        }
-        if host == "127.0.0.1" || host == "::1" || host == "[::1]" {
-            return true
-        }
-        let octets = host.split(separator: ".").compactMap { UInt8($0) }
-        if octets.count == 4 {
-            if octets[0] == 10 || octets[0] == 127 { return true }
-            if octets[0] == 192 && octets[1] == 168 { return true }
-            if octets[0] == 172 && (16...31).contains(octets[1]) { return true }
-            if octets[0] == 169 && octets[1] == 254 { return true }
-        }
-        return false
+        struct Req: Encodable { let value: String }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(op: "security.is_local_or_private_host", inputJson: RustBridge.encode(Req(value: rawHost)))
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 
     /// Returns an `https://` URL when `httpsOnlyEnabled` is active and `url` is a remote `http://`
@@ -419,23 +321,22 @@ public enum BrowserHTTPSGuard {
         httpsOnlyEnabled: Bool,
         exceptions: [String]
     ) -> URL? {
-        guard httpsOnlyEnabled,
-              url.scheme?.lowercased() == "http",
-              let rawHost = url.host, !rawHost.isEmpty,
-              !isLocalOrPrivateHost(rawHost)
-        else { return nil }
-
-        if let normalized = BrowserPageGuard.normalizeHost(rawHost),
-           exceptions.contains(where: { BrowserPageGuard.isCovered(normalized, by: $0) })
-        {
-            return nil
+        struct Req: Encodable {
+            let url: String
+            let httpsOnlyEnabled: Bool
+            let exceptions: [String]
         }
-
-        var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        comps?.scheme = "https"
-        // Drop explicit port 80 so HTTPS uses 443 cleanly.
-        if comps?.port == 80 { comps?.port = nil }
-        return comps?.url
+        struct Resp: Decodable { let value: String? }
+        let json = brCoreCall(
+            op: "security.upgraded_https_url",
+            inputJson: RustBridge.encode(Req(
+                url: url.absoluteString,
+                httpsOnlyEnabled: httpsOnlyEnabled,
+                exceptions: exceptions
+            ))
+        )
+        guard let upgraded = RustBridge.decode(Resp.self, from: json)?.value else { return nil }
+        return URL(string: upgraded)
     }
 
     /// Blocks web-initiated top-level `data:` navigations (classic originless phishing vector).
@@ -444,8 +345,21 @@ public enum BrowserHTTPSGuard {
         isMainFrame: Bool,
         blockTopLevelData: Bool
     ) -> Bool {
-        guard blockTopLevelData, isMainFrame else { return false }
-        return url.scheme?.lowercased() == "data"
+        struct Req: Encodable {
+            let url: String
+            let isMainFrame: Bool
+            let blockTopLevelData: Bool
+        }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(
+            op: "security.should_block_navigation",
+            inputJson: RustBridge.encode(Req(
+                url: url.absoluteString,
+                isMainFrame: isMainFrame,
+                blockTopLevelData: blockTopLevelData
+            ))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 
     public static func connectionSecurity(
@@ -453,22 +367,31 @@ public enum BrowserHTTPSGuard {
         hasOnlySecureContent: Bool,
         tlsError: String?
     ) -> BrowserConnectionSecurity {
-        if let tlsError, !tlsError.isEmpty {
-            return .tlsError(tlsError)
+        struct Req: Encodable {
+            let urlString: String
+            let hasOnlySecureContent: Bool
+            let tlsError: String?
         }
-        guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased() else {
-            return .internalPage
+        struct Resp: Decodable {
+            let kind: String
+            let tlsError: String?
         }
-        switch scheme {
-        case "https":
-            return hasOnlySecureContent ? .secure : .mixedContent
-        case "http":
-            if let host = url.host, isLocalOrPrivateHost(host) {
-                return .localHTTP
-            }
-            return .insecureHTTP
-        default:
-            return .internalPage
+        let json = brCoreCall(
+            op: "security.connection_security",
+            inputJson: RustBridge.encode(Req(
+                urlString: urlString,
+                hasOnlySecureContent: hasOnlySecureContent,
+                tlsError: tlsError
+            ))
+        )
+        guard let resp = RustBridge.decode(Resp.self, from: json) else { return .internalPage }
+        switch resp.kind {
+        case "secure": return .secure
+        case "mixed_content": return .mixedContent
+        case "local_http": return .localHTTP
+        case "insecure_http": return .insecureHTTP
+        case "tls_error": return .tlsError(resp.tlsError ?? "")
+        default: return .internalPage
         }
     }
 
@@ -478,34 +401,50 @@ public enum BrowserHTTPSGuard {
         enabledHosts: [String],
         disabledHosts: [String]
     ) -> Bool {
-        guard let host = BrowserPageGuard.normalizeHost(urlString) else { return globalEnabled }
-        if globalEnabled {
-            return !disabledHosts.contains(where: { BrowserPageGuard.isCovered(host, by: $0) })
+        struct Req: Encodable {
+            let urlString: String
+            let globalEnabled: Bool
+            let enabledHosts: [String]
+            let disabledHosts: [String]
         }
-        return enabledHosts.contains(where: { BrowserPageGuard.isCovered(host, by: $0) })
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(
+            op: "security.is_lockdown_active",
+            inputJson: RustBridge.encode(Req(
+                urlString: urlString,
+                globalEnabled: globalEnabled,
+                enabledHosts: enabledHosts,
+                disabledHosts: disabledHosts
+            ))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? globalEnabled
     }
 
     public static func isJavaScriptAllowed(
         for urlString: String,
         disabledHosts: [String]
     ) -> Bool {
-        guard let host = BrowserPageGuard.normalizeHost(urlString) else { return true }
-        return !disabledHosts.contains(where: { BrowserPageGuard.isCovered(host, by: $0) })
+        struct Req: Encodable {
+            let urlString: String
+            let disabledHosts: [String]
+        }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(
+            op: "security.is_javascript_allowed",
+            inputJson: RustBridge.encode(Req(urlString: urlString, disabledHosts: disabledHosts))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? true
     }
 
     /// Returns `true` for NSError codes representing TLS/SSL certificate or handshake failures.
     public static func isTLSError(domain: String, code: Int) -> Bool {
-        guard domain == NSURLErrorDomain else { return false }
-        let tlsCodes: Set<Int> = [
-            NSURLErrorSecureConnectionFailed,
-            NSURLErrorServerCertificateHasBadDate,
-            NSURLErrorServerCertificateUntrusted,
-            NSURLErrorServerCertificateHasUnknownRoot,
-            NSURLErrorServerCertificateNotYetValid,
-            NSURLErrorClientCertificateRejected,
-            NSURLErrorClientCertificateRequired,
-        ]
-        return tlsCodes.contains(code)
+        struct Req: Encodable { let domain: String; let code: Int }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(
+            op: "security.is_tls_error",
+            inputJson: RustBridge.encode(Req(domain: domain, code: code))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 }
 
@@ -520,15 +459,17 @@ public enum BrowserDownloadGuard {
     ]
 
     public static func isRiskyFilename(_ filename: String) -> Bool {
-        let ext = (filename as NSString).pathExtension.lowercased()
-        guard !ext.isEmpty else { return false }
-        return riskyExtensions.contains(ext)
+        struct Req: Encodable { let value: String }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(op: "security.is_risky_filename", inputJson: RustBridge.encode(Req(value: filename)))
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 
     public static func riskWarning(for filename: String) -> String? {
-        guard isRiskyFilename(filename) else { return nil }
-        let ext = (filename as NSString).pathExtension.lowercased()
-        return "This file (.\(ext)) can run code or install software on your Mac. macOS Gatekeeper quarantine will be applied."
+        struct Req: Encodable { let value: String }
+        struct Resp: Decodable { let value: String? }
+        let json = brCoreCall(op: "security.risk_warning", inputJson: RustBridge.encode(Req(value: filename)))
+        return RustBridge.decode(Resp.self, from: json)?.value
     }
 }
 
@@ -540,17 +481,16 @@ public enum BrowserUserAgent {
     public static func safariUserAgent(
         osVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
     ) -> String {
-        let safariVersion: String
-        switch osVersion.majorVersion {
-        case 26...:
-            safariVersion = "\(osVersion.majorVersion).\(osVersion.minorVersion)"
-        case 15:
-            safariVersion = "18.\(max(0, osVersion.minorVersion))"
-        case 14:
-            safariVersion = "17.\(max(0, osVersion.minorVersion))"
-        default:
-            safariVersion = "26.0"
-        }
-        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(safariVersion) Safari/605.1.15"
+        struct Req: Encodable { let majorVersion: Int; let minorVersion: Int }
+        struct Resp: Decodable { let value: String }
+        let json = brCoreCall(
+            op: "security.safari_user_agent",
+            inputJson: RustBridge.encode(Req(
+                majorVersion: osVersion.majorVersion,
+                minorVersion: osVersion.minorVersion
+            ))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value
+            ?? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
     }
 }

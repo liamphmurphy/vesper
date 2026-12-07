@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Browser Extension API Models (matches server/internal/httpapi/browser_extension.go)
 
@@ -339,27 +340,14 @@ public struct BrowserExtensionClient: Sendable {
         self.tokenProvider = tokenProvider
     }
 
-    private func perform<T: Decodable>(
-        _ method: String,
-        _ subpath: String,
-        body: Data? = nil,
-        timeout: TimeInterval = 20
-    ) async throws -> T {
-        let data = try await performRaw(method, subpath, body: body, timeout: timeout)
-        do {
-            return try JSONDecoder().decode(T.self, from: data)
-        } catch {
-            throw APIError.decoding("\(error)")
-        }
-    }
-
     private func performRaw(
         _ method: String,
-        _ subpath: String,
+        _ route: String,
+        id: String? = nil,
         body: Data? = nil,
         timeout: TimeInterval = 20
     ) async throws -> Data {
-        let path = "/api/v1/browser-extension/" + subpath
+        let path = Self.routePath(route, id: id)
         let token = try await tokenProvider(false)
         do {
             let client = APIClient(baseURL: baseURL, auth: .bearer(token), transport: transport)
@@ -372,6 +360,33 @@ public struct BrowserExtensionClient: Sendable {
         }
     }
 
+    private func perform<T: Decodable>(
+        _ method: String,
+        _ route: String,
+        id: String? = nil,
+        body: Data? = nil,
+        timeout: TimeInterval = 20
+    ) async throws -> T {
+        let data = try await performRaw(method, route, id: id, body: body, timeout: timeout)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw APIError.decoding("\(error)")
+        }
+    }
+
+    private static func routePath(_ route: String, id: String? = nil) -> String {
+        struct Req: Encodable {
+            let route: String
+            let id: String?
+        }
+        struct Resp: Decodable {
+            let path: String
+        }
+        let json = brCoreCall(op: "api.extension_route_path", inputJson: RustBridge.encode(Req(route: route, id: id)))
+        return RustBridge.decode(Resp.self, from: json)?.path ?? "/api/v1/browser-extension/\(route)"
+    }
+
     public func fetchConfig() async throws -> BrowserExtensionConfig {
         try await perform("GET", "config")
     }
@@ -382,17 +397,20 @@ public struct BrowserExtensionClient: Sendable {
     }
 
     public func getShare(id: String) async throws -> BrowserShare {
-        try await perform("GET", "shares/\(APIPath.escape(id))")
+        try await perform("GET", "get_share", id: id)
     }
 
     public func sendSnapshot(shareId: String, snapshot: BrowserSnapshotPayload) async throws -> BrowserShare {
         let data = try JSONEncoder().encode(snapshot)
-        return try await perform("POST", "shares/\(APIPath.escape(shareId))/snapshot", body: data, timeout: 30)
+        return try await perform("POST", "send_snapshot", id: shareId, body: data, timeout: 30)
     }
 
     public func stopShare(shareId: String, reason: String = "person") async throws -> BrowserShare {
-        let data = try JSONEncoder().encode(["reason": reason])
-        return try await perform("POST", "shares/\(APIPath.escape(shareId))/stop", body: data)
+        struct Req: Encodable { let reason: String }
+        struct Resp: Decodable { let body: String }
+        let json = brCoreCall(op: "api.stop_share_body", inputJson: RustBridge.encode(Req(reason: reason)))
+        let bodyStr = RustBridge.decode(Resp.self, from: json)?.body ?? "{\"reason\":\"person\"}"
+        return try await perform("POST", "stop_share", id: shareId, body: Data(bodyStr.utf8))
     }
 
     public func ask(_ req: BrowserAskRequest) async throws -> BrowserAskResponse {
@@ -406,11 +424,14 @@ public struct BrowserExtensionClient: Sendable {
     }
 
     public func addNeverShare(host: String) async throws -> BrowserExtensionConfig {
-        let data = try JSONEncoder().encode(["host": host])
-        return try await perform("POST", "never-share", body: data)
+        struct Req: Encodable { let host: String }
+        struct Resp: Decodable { let body: String }
+        let json = brCoreCall(op: "api.add_never_share_body", inputJson: RustBridge.encode(Req(host: host)))
+        let bodyStr = RustBridge.decode(Resp.self, from: json)?.body ?? "{}"
+        return try await perform("POST", "add_never_share", body: Data(bodyStr.utf8))
     }
 
     public func removeNeverShare(host: String) async throws -> BrowserExtensionConfig {
-        try await perform("DELETE", "never-share/\(APIPath.escape(host))")
+        try await perform("DELETE", "remove_never_share", id: host)
     }
 }
