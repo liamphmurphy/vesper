@@ -171,6 +171,38 @@ Use `VESPER_CODESIGN_IDENTITY` with a local self-signed certificate so Keychain 
 
 Developing Vesper's Go server headless? `make dev` starts a local Postgres (`make dev-infra`) and the Go API with hot reload (`SEED=true` opts into the Northwind Labs demo dataset), and you can run the native Swift app against it with `make mac-app` or `swift run` in `macos/`. See **[Develop](docs/guide.md#develop)**.
 
+### Terminal client (`vesper-tui`)
+
+`vesper-tui` is a standalone Rust terminal client for macOS and Linux (`tmux` / SSH / NixOS) that connects to a local or Tailscale Vesper server with full chat, coding, MCP activity, push/proposal approvals, engineering rich blocks (`diff`, `run`, `changeset`, `logs`), a Plan/Run Trace drawer, and a vim modal composer (`Ctrl-G` opens `$EDITOR`).
+
+**Install (separate from the `.dmg`):**
+
+```sh
+# Nix flake (macOS & Linux)
+nix run github:liamphmurphy/Vesper#vesper-tui
+
+# From source via Cargo
+cargo install --path rust/vesper-tui
+```
+
+Prebuilt release tarballs (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) are also published to [GitHub Releases](https://github.com/liamphmurphy/Vesper/releases) via [`.github/workflows/tui-release.yml`](.github/workflows/tui-release.yml).
+
+**Sign in & run:**
+
+```sh
+# Single browser-link sign-in wizard (local or remote Tailscale)
+vesper-tui login --url https://<your-host>:8443
+
+# Or redeem a companion pairing code / use a local no-auth dev server
+vesper-tui login --url https://<your-host>:8443 --code <pairing-code>
+vesper-tui --url http://127.0.0.1:8000 --no-auth
+
+# Launch with your saved default profile (~/.config/vesper-tui/config.toml)
+vesper-tui
+```
+
+**Keybindings:** `Ctrl-K` fuzzy Space/Chat switcher (`Ctrl-N` new chat) · `Ctrl-P` persona · `Ctrl-H` harness · `Ctrl-O` repo · `Ctrl-A` approvals & interactive prompts · `Ctrl-B` Plan/Trace drawer (`Tab` switches tabs) · `Ctrl-T` toggle activity feed · `Ctrl-G` edit draft in `$EDITOR` · `y` copy latest reply via OSC 52 · `Ctrl-C` cancel active turn (twice to quit).
+
 ### Current scope
 
 Vesper is currently a single-user **native Apple Silicon macOS application**. All local data lives in `~/Library/Application Support/vesper-desktop`, the embedded server binds exclusively to `127.0.0.1`, and agent runs execute inside hardware-isolated Apple Virtualization microVMs with no host mounts by default. Only run repositories you trust, and read the **[guide](docs/guide.md)** for full operational details.
