@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Searchable Types
 
@@ -164,6 +165,19 @@ public struct CommandPaletteLink: Codable, Sendable, Equatable, Hashable, Identi
         self.kind = kind
         self.status = status
     }
+
+    fileprivate var rust: ShWsCpLink {
+        ShWsCpLink(id: id, title: title, meta: meta, href: href, kind: kind, status: status)
+    }
+
+    fileprivate init(_ raw: ShWsCpLink) {
+        self.id = raw.id
+        self.title = raw.title
+        self.meta = raw.meta
+        self.href = raw.href
+        self.kind = raw.kind
+        self.status = raw.status
+    }
 }
 
 public struct CommandPaletteMessageMatch: Sendable, Equatable, Hashable, Identifiable {
@@ -292,6 +306,9 @@ public struct CommandPaletteRect: Sendable, Equatable {
     public var midX: Double { x + width / 2 }
     public var minY: Double { y }
     public var maxY: Double { y + height }
+
+    fileprivate var rust: ShWsCpRect { ShWsCpRect(x: x, y: y, width: width, height: height) }
+    fileprivate init(_ r: ShWsCpRect) { self.x = r.x; self.y = r.y; self.width = r.width; self.height = r.height }
 }
 
 public enum CommandPaletteLayout {
@@ -302,233 +319,100 @@ public enum CommandPaletteLayout {
     public static let screenMargin: Double = 16
     public static let splitPreviewThreshold: Double = 820
 
-    /// Centers the palette horizontally over the active app window (falling back to the visible
-    /// screen), places it ~12% below the window's top edge (capped at 104pt), and clamps it inside
-    /// `visibleScreen` with a 16pt margin.
     public static func panelFrame(
         preferredWidth: Double = defaultWidth,
         preferredHeight: Double = defaultHeight,
         window: CommandPaletteRect?,
         visibleScreen: CommandPaletteRect
     ) -> CommandPaletteRect {
-        let maxW = max(minWidth, visibleScreen.width - 48)
-        let maxH = max(minHeight, visibleScreen.height - 80)
-        let width = min(preferredWidth, maxW)
-        let height = min(preferredHeight, maxH)
-
-        let anchor = window ?? visibleScreen
-
-        let rawX = anchor.midX - width / 2
-        let topOffset = min(anchor.height * 0.12, 104)
-        let rawY = anchor.maxY - topOffset - height
-
-        let minX = visibleScreen.minX + screenMargin
-        let maxX = max(minX, visibleScreen.maxX - width - screenMargin)
-        let minY = visibleScreen.minY + screenMargin
-        let maxY = max(minY, visibleScreen.maxY - height - screenMargin)
-
-        let x = min(max(rawX, minX), maxX)
-        let y = min(max(rawY, minY), maxY)
-        return CommandPaletteRect(x: floor(x), y: floor(y), width: floor(width), height: floor(height))
+        CommandPaletteRect(shWsCpPanelFrame(
+            preferredWidth: preferredWidth,
+            preferredHeight: preferredHeight,
+            window: window?.rust,
+            visibleScreen: visibleScreen.rust
+        ))
     }
 }
 
 // MARK: - Core Logic
 
+/// Backed by Rust core (`shell/workspace/command_palette.rs`).
 public enum CommandPaletteLogic {
     public static let maxRecent = 8
     public static let perGroupCap = 3
 
-    private static let filterTypeAliases: [String: CommandPaletteType] = [
-        "page": .page, "pages": .page, "note": .page,
-        "chat": .chat, "chats": .chat, "message": .chat,
-        "people": .people, "person": .people, "persona": .people, "agent": .people,
-        "memory": .memory, "memories": .memory,
-        "canvas": .canvas, "canvases": .canvas,
-        "course": .course, "courses": .course, "learn": .course,
-        "space": .space, "spaces": .space, "project": .space,
-        "workflow": .workflow, "workflows": .workflow,
-        "library": .library,
-        "scheduled": .scheduled, "schedule": .scheduled,
-        "artifact": .artifact, "artifacts": .artifact,
-        "app": .app, "apps": .app,
-    ]
-
-    /// Splits `is:page status:done deploy` into filters and search text; unknown tokens remain text.
-    /// A leading `@` filters to people.
     public static func parseFilters(_ query: String) -> CommandPaletteFilters {
-        var out = CommandPaletteFilters()
-        var words: [String] = []
-        var rest = query.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if rest.hasPrefix("@") {
-            out.types.append(.people)
-            rest = String(rest.dropFirst()).trimmingCharacters(in: .whitespaces)
-        }
-
-        for word in rest.split(whereSeparator: \.isWhitespace).map(String.init) {
-            let lower = word.lowercased()
-            if lower.hasPrefix("is:") || lower.hasPrefix("in:") {
-                let value = String(lower.dropFirst(3))
-                if let type = filterTypeAliases[value] {
-                    if !out.types.contains(type) { out.types.append(type) }
-                    out.tokens.append(word)
-                    continue
-                }
-            } else if lower.hasPrefix("status:") {
-                let value = String(lower.dropFirst(7))
-                if !value.isEmpty {
-                    out.status = value
-                    out.tokens.append(word)
-                    continue
-                }
-            }
-            words.append(word)
-        }
-        out.text = words.joined(separator: " ")
-        return out
+        let res = shWsCpParseFilters(query: query)
+        return CommandPaletteFilters(
+            text: res.text,
+            types: res.types.compactMap(CommandPaletteType.init(rawValue:)),
+            status: res.status,
+            tokens: res.tokens
+        )
     }
 
-    /// Removes one filter token from `query`.
     public static func removeToken(_ query: String, token: String) -> String {
-        query
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-            .filter { $0 != token }
-            .joined(separator: " ")
+        shWsCpRemoveToken(query: query, token: token)
     }
 
-    /// Drops `is:` / `in:` tokens and leading `@`/`#` prefixes when the user clicks a type chip.
     public static func stripTypeFilters(from query: String) -> String {
-        var q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if q.hasPrefix("@") || q.hasPrefix("#") {
-            q = String(q.dropFirst()).trimmingCharacters(in: .whitespaces)
-        }
-        let tokens = q.split(whereSeparator: \.isWhitespace).map(String.init)
-        let kept = tokens.filter { word in
-            let lower = word.lowercased()
-            if lower.hasPrefix("is:") || lower.hasPrefix("in:") {
-                let value = String(lower.dropFirst(3))
-                return filterTypeAliases[value] == nil
-            }
-            return true
-        }
-        return kept.joined(separator: " ")
+        shWsCpStripTypeFilters(query: query)
     }
 
-    /// A ticket key typed on its own (`"lazyagents-39"` → `"LAZYAGENTS-39"`), or bare digits in `project`.
     public static func ticketKeyFrom(_ query: String, project: String? = nil) -> String? {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        if let project, !project.isEmpty, text.allSatisfy(\.isNumber) {
-            return "\(project.uppercased())-\(text)"
-        }
-        let parts = text.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 2,
-              let prefix = parts.first, let num = parts.last,
-              let firstChar = prefix.first, firstChar.isLetter,
-              prefix.allSatisfy({ $0.isLetter || $0.isNumber }),
-              !num.isEmpty, num.allSatisfy(\.isNumber)
-        else { return nil }
-        return "\(prefix.uppercased())-\(num)"
+        shWsCpTicketKeyFrom(query: query, project: project)
     }
 
-    /// Splits a Knowledge query into plain text and/or a leading `#tag`.
-    /// Supports both `#dnd` (tag-only) and `#dnd veil` (tag + text).
     public static func parseKnowledgeQuery(_ raw: String) -> (text: String, tag: String) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("#") else { return (trimmed, "") }
-        let afterHash = String(trimmed.dropFirst())
-        let parts = afterHash.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        let tag = parts.first.map(String.init) ?? ""
-        let text = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
-        return (text, tag)
+        let q = shWsCpParseKnowledgeQuery(raw: raw)
+        return (q.text, q.tag)
     }
 
-    /// Display folder for a Knowledge page path (`"Campaign/Sessions/Dawn"` → `"Campaign / Sessions"`).
     public static func knowledgeFolder(_ path: String) -> String {
-        let parts = path.split(separator: "/").map(String.init)
-        guard parts.count > 1 else { return "Top level" }
-        return parts.dropLast().joined(separator: " / ")
+        shWsCpKnowledgeFolder(path: path)
     }
 
     public static func stepChip(_ current: CommandPaletteType?, back: Bool = false) -> CommandPaletteType? {
-        let order: [CommandPaletteType?] = [nil] + CommandPaletteType.chipTypes.map(Optional.some)
-        let idx = order.firstIndex(of: current) ?? 0
-        return order[(idx + (back ? order.count - 1 : 1)) % order.count]
+        shWsCpStepChip(current: current?.rawValue, back: back).flatMap(CommandPaletteType.init(rawValue:))
     }
 
     public static func stepKnowledgeKind(_ current: KnowledgePageKind?, back: Bool = false) -> KnowledgePageKind? {
-        let order: [KnowledgePageKind?] = [nil, .document, .sheet, .deck, .design]
-        let idx = order.firstIndex(of: current) ?? 0
-        return order[(idx + (back ? order.count - 1 : 1)) % order.count]
+        shWsCpStepKnowledgeKind(current: current?.rawValue, back: back).flatMap(KnowledgePageKind.init(rawValue:))
     }
 
     // MARK: - Scope & Page Context
 
-    private static let knowledgePrefixes = ["/knowledge", "/wiki", "/sheets", "/apps/docs", "/apps/slides", "/apps/designs", "/apps/sheets"]
-
-    private static let typeScopePrefixes: [(String, CommandPaletteType)] = [
-        ("/chat", .chat),
-        ("/personas", .people),
-        ("/workflows", .workflow),
-        ("/library", .library),
-        ("/scheduled", .scheduled),
-        ("/learn", .course),
-        ("/spaces", .space),
-        ("/artifacts", .artifact),
-        ("/apps", .app),
-    ]
-
-    private static func matchesPrefix(_ path: String, _ prefix: String) -> Bool {
-        path == prefix || path.hasPrefix(prefix + "/")
-    }
-
     public static func isKnowledgeRoute(_ route: String) -> Bool {
-        route == "/knowledge" || route.hasPrefix("/knowledge/") || route.hasPrefix("/knowledge?") || route.hasPrefix("/wiki/")
+        shWsCpIsKnowledgeRoute(route: route)
     }
 
-    /// Maps menu/keyboard palette shortcuts to either the floating Command Palette or the inline
-    /// Knowledge Quick Switcher (`⌘O` while viewing Knowledge). `⌘K` always opens the floating
-    /// Command Palette regardless of the active route.
     public static func resolveShortcut(_ shortcut: CommandPaletteShortcut, route: String?) -> CommandPaletteShortcutAction {
-        switch shortcut {
-        case .commandPalette, .focusSearch:
-            return .commandPalette(.all)
-        case .scopedCommandPalette:
-            return .commandPalette(.page)
-        case .quickSwitcher:
-            if let route, isKnowledgeRoute(route) {
-                return .knowledgeQuickSwitcher
-            }
-            return .commandPalette(.knowledge)
+        let rawKey: String = switch shortcut {
+        case .commandPalette: "commandPalette"
+        case .quickSwitcher: "quickSwitcher"
+        case .scopedCommandPalette: "scopedCommandPalette"
+        case .focusSearch: "focusSearch"
+        }
+        switch shWsCpResolveShortcut(shortcut: rawKey, route: route) {
+        case .knowledgeQuickSwitcher:
+            return .knowledgeQuickSwitcher
+        case .commandPalette(let scope):
+            return .commandPalette(CommandPaletteScope(rawValue: scope) ?? .all)
         }
     }
 
-    /// Resolves the page-scoped target for `⇧⌘K` given the current route path and optional query string.
     public static func pageScope(path rawPath: String, search: String? = nil) -> CommandPaletteScopeTarget? {
-        let split = rawPath.split(separator: "?", maxSplits: 1)
-        let path = split.first.map(String.init) ?? "/"
-        let queryString = search ?? (split.count > 1 ? String(split[1]) : "")
-        let queryItems = parseQueryItems(queryString)
-
-        if knowledgePrefixes.contains(where: { matchesPrefix(path, $0) }) {
+        switch shWsCpPageScope(rawPath: rawPath, search: search) {
+        case .knowledge:
             return .knowledge
+        case .typeTarget(let targetType, let label):
+            guard let t = CommandPaletteType(rawValue: targetType) else { return nil }
+            return .type(t, label: label)
+        case nil:
+            return nil
         }
-        if matchesPrefix(path, "/settings") {
-            let section = queryItems["section"]
-            if section == "personas" || section == "persona" || queryItems["persona"] != nil {
-                return .type(.people, label: CommandPaletteType.people.label)
-            }
-        }
-        if let hit = typeScopePrefixes.first(where: { matchesPrefix(path, $0.0) }) {
-            return .type(hit.1, label: hit.1.label)
-        }
-        return nil
     }
 
-    /// Resolves a `CommandPaletteRequest`'s scope against the active route.
     public static func resolveScope(request: CommandPaletteRequest) -> CommandPaletteScopeTarget? {
         switch request.scope {
         case .knowledge:
@@ -546,329 +430,133 @@ public enum CommandPaletteLogic {
     }
 
     public static func pageContext(path rawPath: String) -> CommandPalettePageContext? {
-        let path = rawPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawPath
-        if path.hasPrefix("/artifacts/") {
-            let id = String(path.dropFirst("/artifacts/".count))
-            if isUUID(id) { return .artifact(id: id) }
+        switch shWsCpPageContext(rawPath: rawPath) {
+        case .artifact(let id): return .artifact(id: id)
+        case .knowledge(let id): return .knowledge(id: id)
+        case .wiki(let path): return .wiki(path: path)
+        case .customApp(let slug): return .customApp(slug: slug)
+        case nil: return nil
         }
-        if path.hasPrefix("/knowledge/") {
-            let rest = String(path.dropFirst("/knowledge/".count))
-            let firstSeg = rest.split(separator: "/").first.map(String.init) ?? ""
-            if isUUID(firstSeg) { return .knowledge(id: firstSeg) }
-        }
-        if path.hasPrefix("/wiki/") {
-            let rest = String(path.dropFirst("/wiki/".count))
-            if !rest.isEmpty {
-                let decoded = rest.split(separator: "/").map { seg in
-                    String(seg).removingPercentEncoding ?? String(seg)
-                }.joined(separator: "/")
-                return .wiki(path: decoded)
-            }
-        }
-        if path.hasPrefix("/apps/") {
-            let rest = String(path.dropFirst("/apps/".count))
-            let trimmed = rest.hasSuffix("/") ? String(rest.dropLast()) : rest
-            if !trimmed.contains("/") {
-                let slug = trimmed.removingPercentEncoding ?? trimmed
-                if AppsHomeLogic.validateSlug(slug) == nil {
-                    return .customApp(slug: slug)
-                }
-            }
-        }
-        return nil
     }
 
     public static func projectOfKey(_ key: String) -> String {
-        guard let dash = key.lastIndex(of: "-") else { return key }
-        return String(key[..<dash])
+        shWsCpProjectOfKey(key: key)
     }
 
     public static func projectFromRoute(path: String, search: String? = nil) -> String? {
-        let split = path.split(separator: "?", maxSplits: 1)
-        let q = search ?? (split.count > 1 ? String(split[1]) : "")
-        let items = parseQueryItems(q)
-        if let project = items["project"], !project.isEmpty {
-            return project
-        }
-        return nil
+        shWsCpProjectFromRoute(path: path, search: search)
     }
 
-    /// Builds `/chat/<id>?attach=...` query parameters matching `web/lib/chat-context.ts`.
     public static func attachQuery(project: String?, kind: String, idOrKey: String, title: String?) -> String {
-        var items: [URLQueryItem] = []
-        if let project, !project.isEmpty {
-            items.append(URLQueryItem(name: "project", value: project))
-        }
-        items.append(URLQueryItem(name: "attach", value: "\(kind):\(idOrKey)"))
-        if let title, !title.isEmpty {
-            items.append(URLQueryItem(name: "attach_title", value: title))
-        }
-        var comps = URLComponents()
-        comps.queryItems = items
-        return comps.percentEncodedQuery ?? ""
+        shWsCpAttachQuery(project: project, kind: kind, idOrKey: idOrKey, title: title)
     }
 
-    /// URL path for a Knowledge page (`/knowledge/<id>`).
     public static func knowledgePageHref(id: String) -> String {
         "/knowledge/\(id)"
     }
 
     // MARK: - Text Matching & Excerpts
 
-    /// Splits a server snippet containing `«match»` markers into plain and highlighted runs.
     public static func snippetParts(_ snippet: String) -> [CommandPaletteTextPart] {
-        var cleaned = snippet
-        // Replace [[Path|Label]] -> Label and [[Path]] -> Path
-        if let regex = try? NSRegularExpression(pattern: #"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]"#) {
-            cleaned = regex.stringByReplacingMatches(
-                in: cleaned,
-                range: NSRange(cleaned.startIndex..., in: cleaned),
-                withTemplate: "$1"
-            )
-        }
-        cleaned = cleaned.replacingOccurrences(of: "[[", with: "").replacingOccurrences(of: "]]", with: "")
-
-        var out: [CommandPaletteTextPart] = []
-        var idx = cleaned.startIndex
-        while idx < cleaned.endIndex {
-            guard let open = cleaned[idx...].firstIndex(of: "«") else {
-                let tail = String(cleaned[idx...])
-                if !tail.isEmpty { out.append(CommandPaletteTextPart(text: tail, match: false)) }
-                break
-            }
-            if open > idx {
-                out.append(CommandPaletteTextPart(text: String(cleaned[idx..<open]), match: false))
-            }
-            let afterOpen = cleaned.index(after: open)
-            guard let close = cleaned[afterOpen...].firstIndex(of: "»") else {
-                let tail = String(cleaned[open...])
-                if !tail.isEmpty { out.append(CommandPaletteTextPart(text: tail, match: false)) }
-                break
-            }
-            let hit = String(cleaned[afterOpen..<close])
-            if !hit.isEmpty {
-                out.append(CommandPaletteTextPart(text: hit, match: true))
-            }
-            idx = cleaned.index(after: close)
-        }
-        return out
+        shWsCpSnippetParts(snippet: snippet).map { CommandPaletteTextPart(text: $0.text, match: $0.isMatch) }
     }
 
-    /// Splits `text` around case-insensitive occurrences of any word in `query`.
     public static func matchParts(text: String, query: String) -> [CommandPaletteTextPart] {
-        let words = query
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-            .filter { !$0.isEmpty }
-        guard !words.isEmpty, !text.isEmpty else {
-            return text.isEmpty ? [] : [CommandPaletteTextPart(text: text, match: false)]
-        }
-        // Sort longest first so longer words match before shorter prefixes.
-        let escaped = words
-            .sorted { $0.count > $1.count }
-            .map { NSRegularExpression.escapedPattern(for: $0) }
-        let pattern = "(" + escaped.joined(separator: "|") + ")"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return [CommandPaletteTextPart(text: text, match: false)]
-        }
-
-        let nsText = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
-        guard !matches.isEmpty else { return [CommandPaletteTextPart(text: text, match: false)] }
-
-        var parts: [CommandPaletteTextPart] = []
-        var cursor = 0
-        for m in matches {
-            let r = m.range
-            if r.location > cursor {
-                parts.append(CommandPaletteTextPart(text: nsText.substring(with: NSRange(location: cursor, length: r.location - cursor)), match: false))
-            }
-            if r.length > 0 {
-                parts.append(CommandPaletteTextPart(text: nsText.substring(with: r), match: true))
-            }
-            cursor = r.location + r.length
-        }
-        if cursor < nsText.length {
-            parts.append(CommandPaletteTextPart(text: nsText.substring(from: cursor), match: false))
-        }
-        return parts
+        shWsCpMatchParts(text: text, query: query).map { CommandPaletteTextPart(text: $0.text, match: $0.isMatch) }
     }
 
-    /// True when the highlighted words in a server snippet do not appear in the title.
     public static func foundInBody(snippet: String, title: String) -> Bool {
-        let parts = snippetParts(snippet).filter(\.match)
-        guard !parts.isEmpty else { return false }
-        let lowerTitle = title.lowercased()
-        return !parts.contains { lowerTitle.contains($0.text.lowercased()) }
+        shWsCpFoundInBody(snippet: snippet, title: title)
     }
 
-    /// Strips markdown syntax into a single plain-text line truncated to `maxLength`.
     public static func plainExcerpt(_ md: String, max maxLength: Int) -> String {
-        var text = md
-        let replacements: [(String, String)] = [
-            (#"```[\s\S]*?(```|$)"#, " "),
-            (#"!\[[^\]]*\]\([^)]*\)|!\[\[[^\]]*\]\]"#, " "),
-            (#"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]"#, "$1"),
-            (#"\[([^\]]*)\]\([^)]*\)"#, "$1"),
-            (#"^---\n[\s\S]*?\n---\n"#, " "),
-            (#"(?m)^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+"#, ""),
-            (#"[*_`~]+"#, ""),
-            (#"\s+"#, " "),
-        ]
-        for (pattern, template) in replacements {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                text = regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
-            }
-        }
-        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.count > maxLength, maxLength > 1 else { return text }
-        let cutoff = text.index(text.startIndex, offsetBy: maxLength - 1)
-        return String(text[..<cutoff]).trimmingCharacters(in: .whitespaces) + "…"
+        shWsCpPlainExcerpt(md: md, maxLength: Int64(maxLength))
     }
 
-    /// Every whitespace-separated word of `query` appears in `text` (case-insensitive).
     public static func matchesWords(_ text: String, query: String) -> Bool {
-        let hay = text.lowercased()
-        let terms = query.lowercased().split(whereSeparator: \.isWhitespace)
-        return terms.allSatisfy { hay.contains($0) }
+        shWsCpMatchesWords(text: text, query: query)
     }
 
-    /// Every word of `query` prefixes a word of `text`.
     public static func startsWords(_ text: String, query: String) -> Bool {
-        let hay = text.lowercased().split(whereSeparator: \.isWhitespace)
-        let want = query.lowercased().split(whereSeparator: \.isWhitespace)
-        return !want.isEmpty && want.allSatisfy { w in hay.contains { $0.hasPrefix(w) } }
+        shWsCpStartsWords(text: text, query: query)
     }
 
-    /// Ranks personas matching `query`, stripping leading `"chat with"` / `"talk to"`.
     public static func personaMatches<P>(_ personas: [P], name: (P) -> String, query: String) -> [P] {
-        var q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        for prefix in ["chat with ", "talk to ", "chat "] where q.hasPrefix(prefix) {
-            q = String(q.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-            break
+        let indices = shWsCpRankPersonaIndices(names: personas.map(name), query: query)
+        return indices.compactMap { idx in
+            let i = Int(idx)
+            return personas.indices.contains(i) ? personas[i] : nil
         }
-        guard !q.isEmpty else { return [] }
-        let ranked: [(item: P, index: Int, rank: Int)] = personas.enumerated().compactMap { i, p in
-            let n = name(p).lowercased()
-            let r: Int
-            if n == q { r = 0 }
-            else if n.hasPrefix(q) { r = 1 }
-            else if startsWords(n, query: q) { r = 2 }
-            else { return nil }
-            return (p, i, r)
-        }
-        return ranked.sorted { a, b in a.rank != b.rank ? a.rank < b.rank : a.index < b.index }.map(\.item)
     }
 
-    /// Matches apps/tools against `query`, stripping leading `"open"` / `"go to"`.
     public static func appMatches<A>(_ apps: [A], searchable: (A) -> String, query: String) -> [A] {
-        var q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        for prefix in ["open ", "go to "] where q.hasPrefix(prefix) {
-            q = String(q.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-            break
+        let indices = shWsCpFilterAppIndices(searchables: apps.map(searchable), query: query)
+        return indices.compactMap { idx in
+            let i = Int(idx)
+            return apps.indices.contains(i) ? apps[i] : nil
         }
-        guard !q.isEmpty else { return [] }
-        return apps.filter { startsWords("\(searchable($0)) apps", query: q) }
     }
 
     // MARK: - Search Hit Mapping & Ranking
 
     public static func typeOf(_ target: API.LinkTarget) -> CommandPaletteType {
-        switch target.kind {
-        case .chat: .chat
-        case .memory: .memory
-        case .canvas: .canvas
-        case .course: .course
-        case .space: .space
-        case .workflow: .workflow
-        case .library: .library
-        case .scheduled: .scheduled
-        case .agent, .persona: .people
-        default:
-            target.artifactType == .note ? .page : .artifact
-        }
+        let raw = shWsCpTypeOf(kind: target.kind.rawValue, artifactType: target.artifactType?.rawValue)
+        return CommandPaletteType(rawValue: raw) ?? .artifact
     }
 
     public static func typeCounts(_ counts: [String: Int]?) -> [CommandPaletteType: Int] {
         guard let counts else { return [:] }
+        let res = shWsCpTypeCounts(counts: counts.mapValues(Int64.init))
         var out: [CommandPaletteType: Int] = [:]
-        for type in CommandPaletteType.allCases {
-            let n = type.searchKinds.reduce(0) { $0 + (counts[$1] ?? 0) }
-            if n > 0 { out[type] = n }
+        for (k, v) in res {
+            if let t = CommandPaletteType(rawValue: k) {
+                out[t] = Int(v)
+            }
         }
         return out
     }
 
     public static func linkFromTarget(_ target: API.LinkTarget) -> CommandPaletteLink? {
-        guard let href = target.href, !href.isEmpty else { return nil }
-        let type = typeOf(target)
-        let isPage = type == .page
-        let title = (isPage && !(target.path ?? "").isEmpty) ? target.path! : target.title
-        let meta: String
-        if isPage {
-            meta = "page"
-        } else if let displayId = target.displayId, !displayId.isEmpty {
-            meta = displayId
-        } else if let artType = target.artifactType?.rawValue {
-            meta = artType
-        } else if target.kind == .agent || target.kind == .persona {
-            meta = "persona"
-        } else {
-            meta = type.label.lowercased()
-        }
-        return CommandPaletteLink(
-            id: target.id ?? href,
-            title: title,
-            meta: meta,
-            href: href,
-            kind: type.label,
+        shWsCpLinkFromTarget(target: ShWsCpLinkTargetInput(
+            id: target.id,
+            kind: target.kind.rawValue,
+            artifactType: target.artifactType?.rawValue,
+            title: target.title,
+            path: target.path,
+            displayId: target.displayId,
+            href: target.href,
             status: target.status
-        )
+        )).map(CommandPaletteLink.init)
     }
 
-    /// Folds `/search` chat hits into one row per chat with nested matching messages.
     public static func groupChats(_ hits: [API.SearchHit]) -> [CommandPaletteChatMatch] {
-        var order: [String] = []
-        var byId: [String: CommandPaletteChatMatch] = [:]
-
-        for hit in hits {
-            let t = hit.target
-            guard t.kind == .chat, let id = t.id, !id.isEmpty, let href = t.href, !href.isEmpty else { continue }
-            var chat = byId[id] ?? CommandPaletteChatMatch(
-                id: id,
-                title: t.title.isEmpty ? "Untitled chat" : t.title,
-                href: "/chat/\(id)",
-                persona: nil,
-                at: nil,
+        let inputs = hits.map { hit in
+            ShWsCpSearchHitInput(
+                targetId: hit.target.id,
+                targetKind: hit.target.kind.rawValue,
+                targetTitle: hit.target.title,
+                targetHref: hit.target.href,
+                targetAnchor: hit.target.anchor,
                 score: hit.score,
-                titled: false,
-                messages: []
+                snippet: hit.snippet,
+                detail: hit.detail,
+                updatedAt: hit.updatedAt
             )
-            if byId[id] == nil { order.append(id) }
-            chat.score = max(chat.score, hit.score)
-
-            if let anchor = t.anchor, !anchor.isEmpty {
-                chat.messages.append(CommandPaletteMessageMatch(
-                    id: anchor,
-                    href: href,
-                    snippet: hit.snippet,
-                    author: hit.detail ?? "",
-                    at: hit.updatedAt
-                ))
-                if chat.persona == nil, let detail = hit.detail, !detail.isEmpty, detail != "You" {
-                    chat.persona = detail
-                }
-            } else {
-                chat.titled = true
-                chat.href = href
-                if let detail = hit.detail, !detail.isEmpty { chat.persona = detail }
-                if let at = hit.updatedAt { chat.at = at }
-            }
-            if chat.at == nil, let at = hit.updatedAt { chat.at = at }
-            byId[id] = chat
         }
-
-        return order.compactMap { byId[$0] }
+        return shWsCpGroupChats(hits: inputs).map { chat in
+            CommandPaletteChatMatch(
+                id: chat.id,
+                title: chat.title,
+                href: chat.href,
+                persona: chat.persona,
+                at: chat.at,
+                score: chat.score,
+                titled: chat.titled,
+                messages: chat.messages.map {
+                    CommandPaletteMessageMatch(id: $0.id, href: $0.href, snippet: $0.snippet, author: $0.author, at: $0.at)
+                }
+            )
+        }
     }
 
     public static func rankGroups<Item>(
@@ -877,41 +565,37 @@ public enum CommandPaletteLogic {
         cap: Int = perGroupCap,
         counts: [CommandPaletteType: Int] = [:]
     ) -> [CommandPaletteRankedGroup<Item>] {
-        let nonEmpty = groups.enumerated().compactMap { index, group -> (index: Int, best: Double, group: (type: CommandPaletteType, items: [Item]))? in
+        let nonEmpty: [(index: Int, best: Double)] = groups.enumerated().compactMap { index, group in
             guard !group.items.isEmpty else { return nil }
             let best = group.items.map(score).max() ?? 0
-            return (index, best, group)
+            return (index, best)
         }
-        return nonEmpty
-            .sorted { a, b in a.best != b.best ? a.best > b.best : a.index < b.index }
-            .map { entry in
-                let total = max(counts[entry.group.type] ?? 0, entry.group.items.count)
-                let slice = Array(entry.group.items.prefix(cap))
-                return CommandPaletteRankedGroup(
-                    type: entry.group.type,
-                    items: slice,
-                    total: total,
-                    more: max(0, total - slice.count)
-                )
-            }
+        let ordered = shWsCpRankGroupOrder(groups: nonEmpty.map {
+            ShWsCpGroupScoreInput(index: Int64($0.index), bestScore: $0.best)
+        })
+        return ordered.compactMap { idx in
+            let i = Int(idx)
+            guard groups.indices.contains(i) else { return nil }
+            let group = groups[i]
+            let total = max(counts[group.type] ?? 0, group.items.count)
+            let slice = Array(group.items.prefix(cap))
+            return CommandPaletteRankedGroup(
+                type: group.type,
+                items: slice,
+                total: total,
+                more: max(0, total - slice.count)
+            )
+        }
     }
 
     public static func facets(_ values: [String?]) -> [CommandPaletteFacet] {
-        var counts: [String: Int] = [:]
-        for value in values {
-            if let value, !value.isEmpty {
-                counts[value, default: 0] += 1
-            }
-        }
-        return counts
-            .map { CommandPaletteFacet(value: $0.key, count: $0.value) }
-            .sorted { a, b in a.count != b.count ? a.count > b.count : a.value.localizedCompare(b.value) == .orderedAscending }
+        shWsCpFacets(values: values).map { CommandPaletteFacet(value: $0.value, count: Int($0.count)) }
     }
 
     // MARK: - Recents
 
     public static func pushRecent(_ list: [CommandPaletteLink], item: CommandPaletteLink, max maxCount: Int = maxRecent) -> [CommandPaletteLink] {
-        Array(([item] + list.filter { $0.href != item.href }).prefix(maxCount))
+        shWsCpPushRecent(list: list.map(\.rust), item: item.rust, maxCount: Int64(maxCount)).map(CommandPaletteLink.init)
     }
 
     public static func parseRecent(data: Data?) -> [CommandPaletteLink] {
@@ -923,30 +607,7 @@ public enum CommandPaletteLogic {
 
     // MARK: - Contrast Helper
 
-    /// True when pure white text reads better than dark charcoal on `accentHex`.
-    /// macOS system blue (`#0a84ff`, luminance ~0.23) returns `true`, fixing the dark-on-blue
-    /// contrast issue, while very bright yellow/pastel accents (`>= 0.45`) return `false`.
     public static func prefersLightText(onAccentHex hex: String) -> Bool {
-        guard PaletteTokens.isHex(hex) else { return true }
-        let opaque = String(hex.prefix(7))
-        return PaletteTokens.luminance(opaque) < 0.45
-    }
-
-    // MARK: - Private Helpers
-
-    private static func parseQueryItems(_ raw: String) -> [String: String] {
-        let stripped = raw.hasPrefix("?") ? String(raw.dropFirst()) : raw
-        guard !stripped.isEmpty else { return [:] }
-        var comps = URLComponents()
-        comps.percentEncodedQuery = stripped
-        var out: [String: String] = [:]
-        for item in comps.queryItems ?? [] {
-            out[item.name] = item.value ?? ""
-        }
-        return out
-    }
-
-    private static func isUUID(_ s: String) -> Bool {
-        s.count == 36 && UUID(uuidString: s) != nil
+        shWsCpPrefersLightText(hex: hex)
     }
 }

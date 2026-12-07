@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Activity-adaptive lens on the native Vesper Home Screen (/home).
 public enum HomeLens: String, Codable, Sendable, CaseIterable, Equatable, Hashable {
@@ -7,11 +8,7 @@ public enum HomeLens: String, Codable, Sendable, CaseIterable, Equatable, Hashab
     case engineering
 
     public var label: String {
-        switch self {
-        case .all: "All"
-        case .personal: "Personal"
-        case .engineering: "Engineering"
-        }
+        shWsHomeLensLabel(lens: rawValue)
     }
 }
 
@@ -531,11 +528,10 @@ public enum HomeAPI {
     }
 
     public static func dismissCard(id: String) -> APIRequest<HomeDismissResponse> {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        return APIRequest(
+        APIRequest(
             method: "POST",
             template: "/home/cards/{id}/dismiss",
-            path: "/api/v1/home/cards/\(enc)/dismiss",
+            path: shWsHomeDismissCardPath(id: id),
             decode: .json
         )
     }
