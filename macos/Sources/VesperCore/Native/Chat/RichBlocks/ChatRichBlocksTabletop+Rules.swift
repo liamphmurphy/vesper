@@ -22,13 +22,6 @@ public enum TabAbility: String, CaseIterable, Sendable, Codable, Hashable {
         case .cha: "Charisma"
         }
     }
-
-    /// The ability a JSON key or a word names: "dex", "DEX", "Dexterity".
-    public static func named(_ key: String) -> TabAbility? {
-        let lower = key.trimmingCharacters(in: .whitespaces).lowercased()
-        guard lower.count >= 3 else { return nil }
-        return TabAbility(rawValue: String(lower.prefix(3)))
-    }
 }
 
 public enum TabRules {
@@ -46,6 +39,8 @@ public enum TabRules {
 
     /// The ranges numbers from a block are clamped to when parsed, so the card's arithmetic on them
     /// (modifiers, 10 + initiative, healing) can't overflow on a persona's typo or a hostile block.
+    /// The Rust parser (`rich_blocks/tabletop/rules.rs`) clamps to the same; the tracker uses
+    /// them for what the card adds itself.
     public static let scoreRange = 0...99
     public static let bonusRange = -99...99
     public static let armorClassRange = 0...99
@@ -62,27 +57,6 @@ public enum TabRules {
         let parts = t.split(separator: "/")
         if parts.count == 2, let a = Double(parts[0]), let b = Double(parts[1]), b > 0 { return a / b }
         return Double(t)
-    }
-
-    /// A Challenge Rating as a stat block writes it, from a number or text ("0.5", "½" → "1/2").
-    public static func crText(_ value: JSONValue?) -> String? {
-        let raw: String
-        switch value {
-        case .int(let n)?: raw = String(n)
-        case .double(let d)?: raw = String(d)
-        case .string(let s)?: raw = s.trimmingCharacters(in: .whitespaces)
-        default: return nil
-        }
-        let lead = raw.split(whereSeparator: { $0 == " " || $0 == "(" }).first.map(String.init) ?? ""
-        switch lead {
-        case "": return nil
-        case "⅛", "0.125": return "1/8"
-        case "¼", "0.25": return "1/4"
-        case "½", "0.5": return "1/2"
-        default:
-            if let d = Double(lead), d.rounded() == d, abs(d) < 1e15 { return String(Int(d)) }
-            return lead
-        }
     }
 
     /// The Proficiency Bonus a Challenge Rating implies, nil for one outside 0–30.

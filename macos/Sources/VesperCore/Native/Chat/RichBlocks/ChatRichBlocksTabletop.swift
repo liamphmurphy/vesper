@@ -1,9 +1,11 @@
 import Foundation
+import VesperClient
 
 // MARK: - Tabletop and story rich blocks
 //
 // statblock, initiative, handout and scene: the specs personas write for a D&D 2024 table or a
-// story. The rules arithmetic, dice and turn logic live in ChatRichBlocksTabletop+Rules.swift.
+// story. The Rust core parses them (`rust/vesper-client/src/rich_blocks/tabletop`); the rules
+// arithmetic, dice and turn logic the cards use live in ChatRichBlocksTabletop+Rules.swift.
 
 // MARK: - statblock
 
@@ -173,126 +175,20 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
     /// Trimmed fence body captured by `parse(_:)`, so "Save to Knowledge" preserves the rich block.
     public var rawSource: String?
 
+    /// Parses the fence body with the Rust core (`rich_blocks/tabletop/statblock.rs`).
     public static func parse(_ code: String) -> Result<ChatStatblockSpec, ChatVisualizationError> {
-        ChatRichBlockJSON.object(code, kind: .statblock).flatMap { obj in
-            guard let name = ChatRichBlockJSON.string(obj, "name") else {
-                return .failure(ChatVisualizationError("A statblock needs a name."))
-            }
-            let kind = Self.kind(of: obj)
-            var spec = ChatStatblockSpec(
-                title: ChatRichBlockJSON.string(obj, "title") ?? name,
-                kind: kind,
-                name: name,
-                path: ChatRichBlockJSON.string(obj, "path"),
-                rawSource: code.trimmingCharacters(in: .whitespacesAndNewlines)
+        RustRichBlock.parse({ try parseRbStatblock(source: code) }) { r in
+            ChatStatblockSpec(
+                title: r.title,
+                kind: Kind(r.kind),
+                name: r.name,
+                path: r.path,
+                creature: r.creature.map { Creature($0) },
+                spell: r.spell.map { Spell($0) },
+                item: r.item.map { Item($0) },
+                rawSource: r.rawSource
             )
-            switch kind {
-            case .creature: spec.creature = parseCreature(obj)
-            case .spell: spec.spell = parseSpell(obj)
-            case .item: spec.item = parseItem(obj)
-            }
-            return .success(spec)
         }
-    }
-
-    /// The `type`, or a guess from the fields when it's missing or unknown.
-    private static func kind(of obj: [String: JSONValue]) -> Kind {
-        if let raw = ChatRichBlockJSON.string(obj, "type", "kind")?.lowercased(), let k = Kind(rawValue: raw) { return k }
-        if obj["school"] != nil || obj["castingTime"] != nil || obj["higherLevels"] != nil { return .spell }
-        if obj["rarity"] != nil || obj["weapon"] != nil || obj["armor"] != nil || obj["attunement"] != nil { return .item }
-        return .creature
-    }
-
-    private static func parseCreature(_ obj: [String: JSONValue]) -> Creature {
-        let hpText = TabJSON.text(obj["hp"] ?? obj["hitPoints"])
-        var hitDice = ChatRichBlockJSON.string(obj, "hitDice")
-        if hitDice == nil, let hpText, let open = hpText.firstIndex(of: "("), let close = hpText.lastIndex(of: ")"), open < close {
-            hitDice = String(hpText[hpText.index(after: open)..<close]).trimmingCharacters(in: .whitespaces)
-        }
-        var hp = hpText.flatMap(TabRules.leadingInt)
-        if hp == nil { hp = hitDice.flatMap(TabDiceExpression.parse)?.average }
-        let bonus = { (n: Int) in TabRules.clamp(n, to: TabRules.bonusRange) }
-        let cr = TabRules.crText(obj["cr"] ?? obj["challenge"])
-        return Creature(
-            size: ChatRichBlockJSON.string(obj, "size"),
-            creatureType: ChatRichBlockJSON.string(obj, "creatureType"),
-            alignment: ChatRichBlockJSON.string(obj, "alignment"),
-            ac: TabJSON.text(obj["ac"] ?? obj["armorClass"]),
-            initiative: TabJSON.text(obj["initiative"]).flatMap(TabRules.leadingInt).map(bonus),
-            hp: hp.map { TabRules.clamp($0, to: TabRules.hitPointRange) },
-            hitDice: hitDice,
-            speed: TabJSON.speed(obj["speed"]),
-            abilities: TabJSON.abilities(obj["abilities"]),
-            saves: TabJSON.saves(obj["saves"] ?? obj["savingThrows"]),
-            skills: TabJSON.text(obj["skills"], signedNumbers: true),
-            resistances: TabJSON.text(obj["resistances"]),
-            vulnerabilities: TabJSON.text(obj["vulnerabilities"]),
-            immunities: TabJSON.text(obj["immunities"]),
-            senses: TabJSON.text(obj["senses"]),
-            languages: TabJSON.text(obj["languages"]),
-            cr: cr,
-            xp: ChatRichBlockJSON.int(obj, "xp"),
-            pb: TabJSON.text(obj["pb"]).flatMap(TabRules.leadingInt).map(bonus),
-            traits: TabJSON.entries(obj["traits"]),
-            actions: TabJSON.entries(obj["actions"]),
-            bonusActions: TabJSON.entries(obj["bonusActions"]),
-            reactions: TabJSON.entries(obj["reactions"]),
-            legendaryActions: TabJSON.entries(obj["legendaryActions"])
-        )
-    }
-
-    private static func parseSpell(_ obj: [String: JSONValue]) -> Spell {
-        var level = ChatRichBlockJSON.int(obj, "level")
-        if level == nil, let raw = ChatRichBlockJSON.string(obj, "level")?.lowercased() {
-            level = raw.hasPrefix("cantrip") ? 0 : TabRules.leadingInt(raw)
-        }
-        let duration = ChatRichBlockJSON.string(obj, "duration")
-        var classes = ChatRichBlockJSON.strings(obj, "classes")
-        if classes.isEmpty, let line = ChatRichBlockJSON.string(obj, "classes") {
-            classes = line.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        }
-        return Spell(
-            level: level,
-            school: ChatRichBlockJSON.string(obj, "school"),
-            castingTime: ChatRichBlockJSON.string(obj, "castingTime"),
-            range: ChatRichBlockJSON.string(obj, "range"),
-            components: ChatRichBlockJSON.string(obj, "components"),
-            duration: duration,
-            concentration: ChatRichBlockJSON.bool(obj, "concentration") ?? (duration?.lowercased().hasPrefix("concentration") ?? false),
-            ritual: ChatRichBlockJSON.bool(obj, "ritual") ?? false,
-            classes: classes,
-            text: ChatRichBlockJSON.string(obj, "text", "description"),
-            higherLevels: ChatRichBlockJSON.string(obj, "higherLevels")
-        )
-    }
-
-    private static func parseItem(_ obj: [String: JSONValue]) -> Item {
-        var attunement = ChatRichBlockJSON.string(obj, "attunement")
-        if attunement == nil, ChatRichBlockJSON.bool(obj, "attunement") == true { attunement = "Requires attunement" }
-        var weapon: Weapon?
-        if let w = obj["weapon"]?.objectVal {
-            var properties = ChatRichBlockJSON.strings(w, "properties")
-            if properties.isEmpty, let line = ChatRichBlockJSON.string(w, "properties") {
-                properties = line.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            }
-            weapon = Weapon(damage: ChatRichBlockJSON.string(w, "damage"), properties: TabJSON.unique(properties), mastery: ChatRichBlockJSON.string(w, "mastery"))
-        }
-        var armor: Armor?
-        if let a = obj["armor"]?.objectVal {
-            var stealth = ChatRichBlockJSON.string(a, "stealth")
-            if stealth == nil, ChatRichBlockJSON.bool(a, "stealth") == true { stealth = "Disadvantage" }
-            var strength = TabJSON.text(a["strength"])
-            if let s = strength, Int(s) != nil { strength = "Str \(s)" }
-            armor = Armor(ac: TabJSON.text(a["ac"]), strength: strength, stealth: stealth)
-        }
-        return Item(
-            category: ChatRichBlockJSON.string(obj, "category"),
-            rarity: ChatRichBlockJSON.string(obj, "rarity"),
-            attunement: attunement,
-            weapon: weapon,
-            armor: armor,
-            text: ChatRichBlockJSON.string(obj, "text", "description")
-        )
     }
 
     /// The header subtitle: "Creature · CR 3", "Level 2 spell", "Rare item".
@@ -479,56 +375,10 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
     public var round: Int
     public var combatants: [Combatant]
 
+    /// Parses the fence body with the Rust core (`rich_blocks/tabletop/initiative.rs`).
     public static func parse(_ code: String) -> Result<ChatInitiativeSpec, ChatVisualizationError> {
-        ChatRichBlockJSON.object(code, kind: .initiative).flatMap { obj in
-            let rows = ChatRichBlockJSON.objects(obj, "combatants")
-            guard !rows.isEmpty else {
-                return .failure(ChatVisualizationError("An initiative block needs at least one combatant."))
-            }
-            var combatants: [Combatant] = []
-            for row in rows {
-                guard let name = ChatRichBlockJSON.string(row, "name") else { continue }
-                let initiative = TabJSON.text(row["initiative"]).flatMap(TabRules.leadingInt).map { TabRules.clamp($0, to: TabRules.bonusRange) }
-                var bonus = TabJSON.text(row["initiativeBonus"] ?? row["bonus"]).flatMap(TabRules.leadingInt).map { TabRules.clamp($0, to: TabRules.bonusRange) }
-                // A combatant with neither gets rolled with no bonus rather than dropped.
-                if initiative == nil, bonus == nil { bonus = 0 }
-                var hp = ChatRichBlockJSON.int(row, "hp").map { TabRules.clamp($0, to: TabRules.hitPointRange) }
-                var maxHp = ChatRichBlockJSON.int(row, "maxHp").map { TabRules.clamp($0, to: TabRules.hitPointRange) }
-                if hp == nil { hp = maxHp }
-                if let h = hp { maxHp = max(maxHp ?? h, h) }
-                combatants.append(Combatant(
-                    index: combatants.count,
-                    name: name,
-                    initiative: initiative,
-                    initiativeBonus: bonus,
-                    initiativeMode: Self.rollMode(
-                        advantage: ChatRichBlockJSON.bool(row, "advantage") == true,
-                        disadvantage: ChatRichBlockJSON.bool(row, "disadvantage") == true
-                    ),
-                    hp: hp,
-                    maxHp: maxHp,
-                    ac: ChatRichBlockJSON.int(row, "ac").map { TabRules.clamp($0, to: TabRules.armorClassRange) },
-                    side: ChatRichBlockJSON.string(row, "side").flatMap { Side(rawValue: $0.lowercased()) } ?? .neutral,
-                    conditions: TabJSON.unique(ChatRichBlockJSON.strings(row, "conditions").map(TabRules.condition))
-                ))
-            }
-            guard !combatants.isEmpty else {
-                return .failure(ChatVisualizationError("Every initiative combatant needs a name."))
-            }
-            return .success(ChatInitiativeSpec(
-                title: ChatRichBlockJSON.string(obj, "title"),
-                round: TabRules.clamp(ChatRichBlockJSON.int(obj, "round") ?? 1, to: 1...TabRules.hitPointRange.upperBound),
-                combatants: combatants
-            ))
-        }
-    }
-
-    /// Advantage and Disadvantage cancel out, as the 2024 rules have it.
-    static func rollMode(advantage: Bool, disadvantage: Bool) -> TabRollMode {
-        switch (advantage, disadvantage) {
-        case (true, false): .advantage
-        case (false, true): .disadvantage
-        default: .normal
+        RustRichBlock.parse({ try parseRbInitiative(source: code) }) { r in
+            ChatInitiativeSpec(title: r.title, round: Int(r.round), combatants: r.combatants.map { Combatant($0) })
         }
     }
 
@@ -572,22 +422,20 @@ public struct ChatHandoutSpec: ChatRichBlockSpec {
     /// A Library (or chat attachment) id.
     public var image: String?
 
+    /// Parses the fence body with the Rust core (`rich_blocks/tabletop/handout.rs`).
     public static func parse(_ code: String) -> Result<ChatHandoutSpec, ChatVisualizationError> {
-        ChatRichBlockJSON.object(code, kind: .handout).flatMap { obj in
-            guard let body = ChatRichBlockJSON.string(obj, "body", "text") else {
-                return .failure(ChatVisualizationError("A handout needs a body."))
-            }
-            return .success(ChatHandoutSpec(
-                title: ChatRichBlockJSON.string(obj, "title"),
-                style: ChatRichBlockJSON.string(obj, "style").flatMap { Style(rawValue: $0.lowercased()) } ?? .parchment,
-                heading: ChatRichBlockJSON.string(obj, "heading"),
-                subheading: ChatRichBlockJSON.string(obj, "subheading"),
-                body: body,
-                signature: ChatRichBlockJSON.string(obj, "signature"),
-                footer: ChatRichBlockJSON.string(obj, "footer"),
-                reward: TabJSON.text(obj["reward"]),
-                image: ChatRichBlockJSON.string(obj, "image")
-            ))
+        RustRichBlock.parse({ try parseRbHandout(source: code) }) { r in
+            ChatHandoutSpec(
+                title: r.title,
+                style: Style(r.style),
+                heading: r.heading,
+                subheading: r.subheading,
+                body: r.body,
+                signature: r.signature,
+                footer: r.footer,
+                reward: r.reward,
+                image: r.image
+            )
         }
     }
 
@@ -639,87 +487,19 @@ public struct ChatSceneSpec: ChatRichBlockSpec {
     public var setting: String?
     public var beats: [Beat]
 
+    /// Parses the fence body with the Rust core (`rich_blocks/tabletop/scene.rs`): JSON, or raw
+    /// text with one beat per line. "Name: line" (up to three capitalized words, with an optional
+    /// "(direction)") is dialogue, a line in single *asterisks* or _underscores_ is action, "((…))",
+    /// "OOC:" and "> " are asides, a first "Setting:" line sets the scene, and anything else is
+    /// narration.
     public static func parse(_ code: String) -> Result<ChatSceneSpec, ChatVisualizationError> {
-        guard ChatRichBlockJSON.looksLikeJSON(code) else { return parseRaw(code) }
-        return ChatRichBlockJSON.object(code, kind: .scene).flatMap { obj in
-            let beats = ChatRichBlockJSON.objects(obj, "beats").compactMap { row -> Beat? in
-                guard let text = ChatRichBlockJSON.string(row, "text", "line") else { return nil }
-                let raw = ChatRichBlockJSON.string(row, "type")?.lowercased() ?? ""
-                let type: BeatType = switch raw {
-                case "dialog", "speech", "line": .dialogue
-                default: BeatType(rawValue: raw) ?? .narration
-                }
-                return Beat(type: type, text: text, speaker: ChatRichBlockJSON.string(row, "speaker"), direction: ChatRichBlockJSON.string(row, "direction"))
-            }
-            guard !beats.isEmpty else {
-                return .failure(ChatVisualizationError("A scene needs at least one beat with text."))
-            }
-            return .success(ChatSceneSpec(title: ChatRichBlockJSON.string(obj, "title"), setting: ChatRichBlockJSON.string(obj, "setting"), beats: beats))
+        RustRichBlock.parse({ try parseRbScene(source: code) }) { r in
+            ChatSceneSpec(
+                title: r.title,
+                setting: r.setting,
+                beats: r.beats.map { Beat(type: BeatType($0.kind), text: $0.text, speaker: $0.speaker, direction: $0.direction) }
+            )
         }
-    }
-
-    private static let speakerRegex = try! NSRegularExpression(
-        pattern: #"^(?:\*\*)?([A-Z][\w'’.\-]*(?:\s+[A-Z0-9][\w'’.\-]*){0,2})\s*(?:\(([^)]*)\))?\s*(?::\*\*|\*\*:|:(?!\d))\s*(.+)$"#
-    )
-
-    /// The raw text form: one beat per line. "Name: line" (up to three capitalized words, with an
-    /// optional "(direction)") is dialogue, a line in single *asterisks* or _underscores_ is action,
-    /// "((…))", "OOC:" and "> " are asides, a first "Setting:" line sets the scene, and anything
-    /// else is narration.
-    public static func parseRaw(_ code: String) -> Result<ChatSceneSpec, ChatVisualizationError> {
-        var setting: String?
-        var beats: [Beat] = []
-        for (i, rawLine) in code.components(separatedBy: .newlines).map({ $0.trimmingCharacters(in: .whitespaces) }).filter({ !$0.isEmpty }).enumerated() {
-            if i == 0, rawLine.lowercased().hasPrefix("setting:") {
-                let rest = rawLine.dropFirst("setting:".count).trimmingCharacters(in: .whitespaces)
-                if !rest.isEmpty { setting = rest }
-                continue
-            }
-            if let beat = rawBeat(rawLine) { beats.append(beat) }
-        }
-        guard !beats.isEmpty else {
-            return .failure(ChatVisualizationError("A scene needs at least one beat with text."))
-        }
-        return .success(ChatSceneSpec(title: nil, setting: setting, beats: beats))
-    }
-
-    private static func rawBeat(_ line: String) -> Beat? {
-        func clean(_ s: some StringProtocol) -> String? {
-            let t = s.trimmingCharacters(in: .whitespaces)
-            return t.isEmpty ? nil : t
-        }
-        if line.hasPrefix("(("), line.hasSuffix("))"), line.count > 4 {
-            return clean(line.dropFirst(2).dropLast(2)).map { Beat(type: .aside, text: $0) }
-        }
-        if line.uppercased().hasPrefix("OOC:") {
-            return clean(line.dropFirst(4)).map { Beat(type: .aside, text: $0) }
-        }
-        if line.hasPrefix(">") {
-            return clean(line.dropFirst()).map { Beat(type: .aside, text: $0) }
-        }
-        for mark in ["*", "_"] where line.count > 2 && line.hasPrefix(mark) && line.hasSuffix(mark) && !line.hasPrefix(mark + mark) {
-            return clean(line.dropFirst().dropLast()).map { Beat(type: .action, text: $0) }
-        }
-        let ns = line as NSString
-        if let m = speakerRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
-            let speaker = ns.substring(with: m.range(at: 1))
-            let direction = m.range(at: 2).location == NSNotFound ? nil : clean(ns.substring(with: m.range(at: 2)))
-            let spoken = unquote(ns.substring(with: m.range(at: 3)))
-            if !spoken.isEmpty {
-                return Beat(type: .dialogue, text: spoken, speaker: speaker, direction: direction)
-            }
-        }
-        return Beat(type: .narration, text: line)
-    }
-
-    /// A line without the quotes around it; the card adds its own.
-    private static func unquote(_ s: String) -> String {
-        let t = s.trimmingCharacters(in: .whitespaces)
-        let pairs: [(Character, Character)] = [("\"", "\""), ("“", "”"), ("'", "'"), ("‘", "’")]
-        for (open, close) in pairs where t.count >= 2 && t.first == open && t.last == close {
-            return String(t.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
-        }
-        return t
     }
 
     /// The scene as plain text, for Copy text.
@@ -757,110 +537,164 @@ public struct ChatSceneSpec: ChatRichBlockSpec {
     }
 }
 
-// MARK: - Loose JSON readers
+// MARK: - Rust records to the specs
 
-/// Readers for the loose shapes personas write: a number where text is expected, a list or an
-/// object where a line is.
-private enum TabJSON {
-    /// Text from a string, a number, a list ("a, b") or an object ("Perception +4, Stealth +6").
-    static func text(_ value: JSONValue?, signedNumbers: Bool = false) -> String? {
-        switch value {
-        case .string(let s)?:
-            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-            return t.isEmpty ? nil : t
-        case .int(let n)?: return String(n)
-        case .double(let d)?: return d.rounded() == d && abs(d) < 1e15 ? String(Int(d)) : String(d)
-        case .array(let items)?:
-            let parts = items.compactMap { text($0, signedNumbers: signedNumbers) }
-            return parts.isEmpty ? nil : parts.joined(separator: ", ")
-        case .object(let obj)?:
-            let parts = obj.keys.sorted().compactMap { key -> String? in
-                guard let v = obj[key] else { return nil }
-                let label = key.prefix(1).uppercased() + key.dropFirst()
-                if signedNumbers, let n = ChatRichBlockJSON.int(obj, key) { return "\(label) \(TabRules.signed(TabRules.clamp(n, to: TabRules.bonusRange)))" }
-                return text(v).map { "\(label) \($0)" }
-            }
-            return parts.isEmpty ? nil : parts.joined(separator: ", ")
-        default: return nil
+extension ChatStatblockSpec.Kind {
+    fileprivate init(_ kind: RbStatblockKind) {
+        switch kind {
+        case .creature: self = .creature
+        case .spell: self = .spell
+        case .item: self = .item
+        }
+    }
+}
+
+extension TabAbility {
+    fileprivate init(_ ability: RbStatblockAbility) {
+        switch ability {
+        case .str: self = .str
+        case .dex: self = .dex
+        case .con: self = .con
+        case .int: self = .int
+        case .wis: self = .wis
+        case .cha: self = .cha
         }
     }
 
-    /// Speed from "30 ft.", a bare 30, or {"walk": 30, "fly": 60}.
-    static func speed(_ value: JSONValue?) -> String? {
-        switch value {
-        case .int(let n)?: return "\(n) ft."
-        case .object(let obj)?:
-            var parts: [String] = []
-            if let walk = obj["walk"].flatMap({ text($0) }) { parts.append(Int(walk) != nil ? "\(walk) ft." : walk) }
-            for key in obj.keys.sorted() where key != "walk" {
-                guard let v = text(obj[key]) else { continue }
-                parts.append("\(key.capitalized) " + (Int(v) != nil ? "\(v) ft." : v))
-            }
-            return parts.isEmpty ? nil : parts.joined(separator: ", ")
-        default: return text(value)
+    /// The Rust record's list (one value per ability) as the spec's dictionary.
+    fileprivate static func values(_ list: [RbStatblockAbilityValue]) -> [TabAbility: Int] {
+        Dictionary(list.map { (TabAbility($0.ability), Int($0.value)) }, uniquingKeysWith: { _, last in last })
+    }
+}
+
+extension ChatStatblockSpec.Entry {
+    fileprivate init(_ e: RbStatblockEntry) {
+        self.init(name: e.name, text: e.text)
+    }
+}
+
+extension ChatStatblockSpec.Creature {
+    fileprivate init(_ c: RbStatblockCreature) {
+        let entries = { (list: [RbStatblockEntry]) in list.map { ChatStatblockSpec.Entry($0) } }
+        self.init(
+            size: c.size,
+            creatureType: c.creatureType,
+            alignment: c.alignment,
+            ac: c.ac,
+            initiative: c.initiative.map { Int($0) },
+            hp: c.hp.map { Int($0) },
+            hitDice: c.hitDice,
+            speed: c.speed,
+            abilities: TabAbility.values(c.abilities),
+            saves: TabAbility.values(c.saves),
+            skills: c.skills,
+            resistances: c.resistances,
+            vulnerabilities: c.vulnerabilities,
+            immunities: c.immunities,
+            senses: c.senses,
+            languages: c.languages,
+            cr: c.cr,
+            xp: c.xp.map { Int($0) },
+            pb: c.pb.map { Int($0) },
+            traits: entries(c.traits),
+            actions: entries(c.actions),
+            bonusActions: entries(c.bonusActions),
+            reactions: entries(c.reactions),
+            legendaryActions: entries(c.legendaryActions)
+        )
+    }
+}
+
+extension ChatStatblockSpec.Spell {
+    fileprivate init(_ s: RbStatblockSpell) {
+        self.init(
+            level: s.level.map { Int($0) },
+            school: s.school,
+            castingTime: s.castingTime,
+            range: s.range,
+            components: s.components,
+            duration: s.duration,
+            concentration: s.concentration,
+            ritual: s.ritual,
+            classes: s.classes,
+            text: s.text,
+            higherLevels: s.higherLevels
+        )
+    }
+}
+
+extension ChatStatblockSpec.Item {
+    fileprivate init(_ i: RbStatblockItem) {
+        self.init(
+            category: i.category,
+            rarity: i.rarity,
+            attunement: i.attunement,
+            weapon: i.weapon.map { ChatStatblockSpec.Weapon(damage: $0.damage, properties: $0.properties, mastery: $0.mastery) },
+            armor: i.armor.map { ChatStatblockSpec.Armor(ac: $0.ac, strength: $0.strength, stealth: $0.stealth) },
+            text: i.text
+        )
+    }
+}
+
+extension TabRollMode {
+    fileprivate init(_ mode: RbInitiativeRollMode) {
+        switch mode {
+        case .normal: self = .normal
+        case .advantage: self = .advantage
+        case .disadvantage: self = .disadvantage
         }
     }
+}
 
-    /// Ability scores from {"str": 14, …} (any key spelling) or six numbers in order.
-    static func abilities(_ value: JSONValue?) -> [TabAbility: Int] {
-        var out: [TabAbility: Int] = [:]
-        switch value {
-        case .object(let obj)?:
-            for key in obj.keys {
-                if let ability = TabAbility.named(key), let score = text(obj[key]).flatMap(TabRules.leadingInt) {
-                    out[ability] = TabRules.clamp(score, to: TabRules.scoreRange)
-                }
-            }
-        case .array(let items)? where items.count == 6:
-            for (ability, item) in zip(TabAbility.allCases, items) {
-                if let score = text(item).flatMap(TabRules.leadingInt) { out[ability] = TabRules.clamp(score, to: TabRules.scoreRange) }
-            }
-        default: break
+extension ChatInitiativeSpec.Side {
+    fileprivate init(_ side: RbInitiativeSide) {
+        switch side {
+        case .party: self = .party
+        case .ally: self = .ally
+        case .enemy: self = .enemy
+        case .neutral: self = .neutral
         }
-        return out
     }
+}
 
-    private static let saveRegex = try! NSRegularExpression(pattern: #"([A-Za-z]{3,})\s*([+\-−–]\s?\d+)"#)
+extension ChatInitiativeSpec.Combatant {
+    fileprivate init(_ c: RbInitiativeCombatant) {
+        self.init(
+            index: Int(c.index),
+            name: c.name,
+            initiative: c.initiative.map { Int($0) },
+            initiativeBonus: c.initiativeBonus.map { Int($0) },
+            initiativeMode: TabRollMode(c.initiativeMode),
+            hp: c.hp.map { Int($0) },
+            maxHp: c.maxHp.map { Int($0) },
+            ac: c.ac.map { Int($0) },
+            side: ChatInitiativeSpec.Side(c.side),
+            conditions: c.conditions
+        )
+    }
+}
 
-    /// Save bonuses from {"con": 5} or {"con": "+5"}, or a line like "Con +5, Wis +2".
-    static func saves(_ value: JSONValue?) -> [TabAbility: Int] {
-        var out: [TabAbility: Int] = [:]
-        switch value {
-        case .object(let obj)?:
-            for key in obj.keys {
-                if let ability = TabAbility.named(key), let bonus = text(obj[key]).flatMap(TabRules.leadingInt) {
-                    out[ability] = TabRules.clamp(bonus, to: TabRules.bonusRange)
-                }
-            }
-        case .string(let line)?:
-            let ns = line as NSString
-            for m in saveRegex.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
-                if let ability = TabAbility.named(ns.substring(with: m.range(at: 1))),
-                   let bonus = TabRules.leadingInt(ns.substring(with: m.range(at: 2)).replacingOccurrences(of: " ", with: "")) {
-                    out[ability] = TabRules.clamp(bonus, to: TabRules.bonusRange)
-                }
-            }
-        default: break
+extension ChatHandoutSpec.Style {
+    fileprivate init(_ style: RbHandoutStyle) {
+        switch style {
+        case .parchment: self = .parchment
+        case .letter: self = .letter
+        case .wanted: self = .wanted
+        case .newspaper: self = .newspaper
+        case .shard: self = .shard
+        case .note: self = .note
+        case .telegram: self = .telegram
         }
-        return out
     }
+}
 
-    /// The items without case-insensitive repeats, first spelling kept: the cards key chips by
-    /// their text, and removing one condition removes every spelling of it.
-    static func unique(_ items: [String]) -> [String] {
-        var seen: Set<String> = []
-        return items.filter { seen.insert($0.lowercased()).inserted }
-    }
-
-    /// {name, text} entries (or bare strings), skipping any with no text.
-    static func entries(_ value: JSONValue?) -> [ChatStatblockSpec.Entry] {
-        guard let items = value?.arrayVal else { return [] }
-        return items.compactMap { item in
-            if let s = item.trimmedString { return ChatStatblockSpec.Entry(name: nil, text: s) }
-            guard let obj = item.objectVal else { return nil }
-            let name = ChatRichBlockJSON.string(obj, "name")
-            guard let text = ChatRichBlockJSON.string(obj, "text", "desc", "description") ?? name.map({ _ in "" }) else { return nil }
-            return ChatStatblockSpec.Entry(name: name, text: text)
+extension ChatSceneSpec.BeatType {
+    fileprivate init(_ kind: RbSceneBeatKind) {
+        switch kind {
+        case .narration: self = .narration
+        case .dialogue: self = .dialogue
+        case .action: self = .action
+        case .aside: self = .aside
         }
     }
 }
