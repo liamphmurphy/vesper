@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Callout / Admonition Blocks (LAZYAGENTS-322)
 
@@ -67,45 +68,32 @@ public struct ChatCalloutBlock: Sendable, Equatable, Hashable {
 
     /// Parses a callout header line such as `> [!warning]- Careful here`.
     /// Returns nil for ordinary blockquotes.
+    /// Parsed by the Rust core (`rich_blocks/cards/callout_checklist.rs`).
     public static func parseHeader(_ line: String) -> (kind: ChatCalloutKind, rawType: String, title: String, collapsible: Bool, defaultCollapsed: Bool)? {
-        guard let stripped = stripBlockquotePrefix(line) else { return nil }
-        let trimmed = stripped.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("[!") else { return nil }
-        guard let closeBracket = trimmed.firstIndex(of: "]") else { return nil }
-        let typeStart = trimmed.index(trimmed.startIndex, offsetBy: 2)
-        guard typeStart < closeBracket else { return nil }
-        let rawType = String(trimmed[typeStart..<closeBracket]).trimmingCharacters(in: .whitespaces)
-        guard !rawType.isEmpty, rawType.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else {
-            return nil
-        }
-        var rest = trimmed[trimmed.index(after: closeBracket)...]
-        var collapsible = false
-        var defaultCollapsed = false
-        if let first = rest.first, first == "-" || first == "+" {
-            collapsible = true
-            defaultCollapsed = (first == "-")
-            rest = rest.dropFirst()
-        }
-        let customTitle = String(rest).trimmingCharacters(in: .whitespaces)
-        let kind = ChatCalloutKind.from(rawType: rawType)
-        let title = customTitle.isEmpty ? kind.defaultTitle : customTitle
-        return (kind, rawType.lowercased(), title, collapsible, defaultCollapsed)
+        guard let header = parseRbCalloutHeader(line: line) else { return nil }
+        return (
+            kind: calloutKind(from: header.kind),
+            rawType: header.rawType,
+            title: header.title,
+            collapsible: header.collapsible,
+            defaultCollapsed: header.defaultCollapsed
+        )
     }
 
     /// Strips a leading `>` (with optional single following space) from a blockquote line.
+    /// Implemented in the Rust core (`rich_blocks/cards/callout_checklist.rs`).
     public static func stripBlockquotePrefix(_ line: String) -> String? {
-        var idx = line.startIndex
-        var leadingSpaces = 0
-        while idx < line.endIndex && line[idx] == " " && leadingSpaces < 3 {
-            idx = line.index(after: idx)
-            leadingSpaces += 1
+        rbStripBlockquotePrefix(line: line)
+    }
+
+    private static func calloutKind(from kind: RbCalloutKind) -> ChatCalloutKind {
+        switch kind {
+        case .note: return .note
+        case .tip: return .tip
+        case .warning: return .warning
+        case .caveat: return .caveat
+        case .conflict: return .conflict
         }
-        guard idx < line.endIndex, line[idx] == ">" else { return nil }
-        idx = line.index(after: idx)
-        if idx < line.endIndex && line[idx] == " " {
-            idx = line.index(after: idx)
-        }
-        return String(line[idx...])
     }
 }
 
@@ -148,56 +136,9 @@ public struct ChatChecklistBlock: Sendable, Equatable, Hashable {
     }
 
     /// Matches a GFM task-list line such as `- [ ] Do thing`, `  * [x] Done`, `1. [ ] Step`.
+    /// Parsed by the Rust core (`rich_blocks/cards/callout_checklist.rs`).
     public static func parseTaskLine(_ line: String) -> (indentLevel: Int, checked: Bool, text: String)? {
-        var spaces = 0
-        var idx = line.startIndex
-        while idx < line.endIndex {
-            let ch = line[idx]
-            if ch == " " {
-                spaces += 1
-                idx = line.index(after: idx)
-            } else if ch == "\t" {
-                spaces += 2
-                idx = line.index(after: idx)
-            } else {
-                break
-            }
-        }
-        guard idx < line.endIndex else { return nil }
-        let ch = line[idx]
-        if ch == "-" || ch == "*" || ch == "+" {
-            idx = line.index(after: idx)
-        } else if ch.isNumber {
-            while idx < line.endIndex && line[idx].isNumber {
-                idx = line.index(after: idx)
-            }
-            guard idx < line.endIndex && line[idx] == "." else { return nil }
-            idx = line.index(after: idx)
-        } else {
-            return nil
-        }
-
-        // At least one space/tab after bullet or number
-        var hadSpace = false
-        while idx < line.endIndex && (line[idx] == " " || line[idx] == "\t") {
-            hadSpace = true
-            idx = line.index(after: idx)
-        }
-        guard hadSpace else { return nil }
-
-        // Must have `[ ]`, `[x]`, or `[X]` followed by whitespace
-        guard idx < line.endIndex, line[idx] == "[" else { return nil }
-        let markIdx = line.index(after: idx)
-        guard markIdx < line.endIndex else { return nil }
-        let mark = line[markIdx]
-        guard mark == " " || mark == "x" || mark == "X" else { return nil }
-        let closeIdx = line.index(after: markIdx)
-        guard closeIdx < line.endIndex, line[closeIdx] == "]" else { return nil }
-        let afterClose = line.index(after: closeIdx)
-        guard afterClose < line.endIndex, line[afterClose] == " " || line[afterClose] == "\t" else { return nil }
-
-        let text = String(line[afterClose...]).trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return nil }
-        return (indentLevel: min(spaces / 2, 4), checked: mark == "x" || mark == "X", text: text)
+        guard let task = parseRbChecklistTaskLine(line: line) else { return nil }
+        return (indentLevel: Int(task.indentLevel), checked: task.checked, text: task.text)
     }
 }

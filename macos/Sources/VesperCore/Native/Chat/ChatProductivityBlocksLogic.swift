@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Interactive Data Table (LAZYAGENTS-328)
 
@@ -144,146 +145,49 @@ public struct ChatDataTableSpec: Sendable, Equatable, Hashable {
         return ([header] + body).joined(separator: "\n")
     }
 
+    /// Parsed by the Rust core (`rich_blocks/data/datatable.rs`).
     public static func parse(_ code: String) -> Result<ChatDataTableSpec, ChatVisualizationError> {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return .failure(ChatVisualizationError("Data table block is empty."))
-        }
-        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
-            return parseJSON(trimmed)
-        }
-        return parseCSV(trimmed)
+        RustRichBlock.parse({ try parseRbDataTable(source: code) }, map: { table in
+            ChatDataTableSpec(
+                title: table.title,
+                subtitle: table.subtitle,
+                columns: table.columns.map { col in
+                    ChatDataColumn(
+                        key: col.key,
+                        label: col.label,
+                        type: columnType(from: col.columnType),
+                        currencySymbol: col.currencySymbol
+                    )
+                },
+                rows: table.rows.map { row in
+                    var dict: [String: ChatDataCellValue] = [:]
+                    dict.reserveCapacity(row.cells.count)
+                    for cell in row.cells {
+                        dict[cell.key] = cellValue(from: cell.value)
+                    }
+                    return dict
+                }
+            )
+        })
     }
 
-    private static func parseJSON(_ trimmed: String) -> Result<ChatDataTableSpec, ChatVisualizationError> {
-        guard let data = trimmed.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data)
-        else {
-            return .failure(ChatVisualizationError("This datatable block isn't valid JSON."))
+    private static func columnType(from type: RbDataTableColumnType) -> ChatDataColumnType {
+        switch type {
+        case .text: return .text
+        case .number: return .number
+        case .currency: return .currency
+        case .percent: return .percent
+        case .duration: return .duration
+        case .status: return .status
         }
-        let obj = root.objectVal ?? [:]
-        let rawRows: [JSONValue]
-        if let arr = obj["rows"]?.arrayVal {
-            rawRows = arr
-        } else if let arr = root.arrayVal {
-            rawRows = arr
-        } else {
-            rawRows = []
-        }
-
-        var columns: [ChatDataColumn] = []
-        if let rawCols = obj["columns"]?.arrayVal {
-            for (idx, raw) in rawCols.enumerated() {
-                if let name = raw.trimmedString {
-                    columns.append(ChatDataColumn(key: name, label: name))
-                } else if let c = raw.objectVal, let key = c["key"]?.trimmedString ?? c["label"]?.trimmedString {
-                    let label = c["label"]?.trimmedString ?? key
-                    let type = ChatDataColumnType(rawValue: (c["type"]?.trimmedString ?? "text").lowercased()) ?? .text
-                    let sym = c["currency"]?.trimmedString ?? "$"
-                    columns.append(ChatDataColumn(key: key, label: label, type: type, currencySymbol: sym))
-                } else {
-                    return .failure(ChatVisualizationError("Column \(idx + 1) needs a key or label."))
-                }
-            }
-        } else if let firstObj = rawRows.first?.objectVal {
-            for key in firstObj.keys.sorted() {
-                columns.append(ChatDataColumn(key: key, label: key))
-            }
-        }
-
-        guard !columns.isEmpty, columns.count <= 24 else {
-            return .failure(ChatVisualizationError("A datatable needs 1 to 24 columns."))
-        }
-        guard !rawRows.isEmpty, rawRows.count <= 500 else {
-            return .failure(ChatVisualizationError("A datatable needs 1 to 500 rows."))
-        }
-
-        var rows: [[String: ChatDataCellValue]] = []
-        for raw in rawRows {
-            var row: [String: ChatDataCellValue] = [:]
-            if let dict = raw.objectVal {
-                for col in columns {
-                    row[col.key] = cellValue(dict[col.key])
-                }
-            } else if let arr = raw.arrayVal {
-                for (i, col) in columns.enumerated() where i < arr.count {
-                    row[col.key] = cellValue(arr[i])
-                }
-            } else {
-                return .failure(ChatVisualizationError("Each datatable row must be a JSON object or array."))
-            }
-            rows.append(row)
-        }
-
-        return .success(ChatDataTableSpec(
-            title: obj["title"]?.trimmedString,
-            subtitle: obj["subtitle"]?.trimmedString,
-            columns: columns,
-            rows: rows
-        ))
     }
 
-    private static func parseCSV(_ text: String) -> Result<ChatDataTableSpec, ChatVisualizationError> {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-        guard lines.count >= 2 else {
-            return .failure(ChatVisualizationError("CSV datatable needs a header line and at least one data row."))
-        }
-        let headerCells = splitCSVLine(lines[0]).map { $0.trimmingCharacters(in: .whitespaces) }
-        guard headerCells.count >= 2, headerCells.allSatisfy({ !$0.isEmpty }) else {
-            return .failure(ChatVisualizationError("CSV datatable header needs at least 2 named columns."))
-        }
-        let columns = headerCells.map { ChatDataColumn(key: $0, label: $0) }
-        var rows: [[String: ChatDataCellValue]] = []
-        for line in lines.dropFirst().prefix(500) {
-            let vals = splitCSVLine(line)
-            var row: [String: ChatDataCellValue] = [:]
-            for (i, col) in columns.enumerated() {
-                let raw = i < vals.count ? vals[i].trimmingCharacters(in: .whitespaces) : ""
-                if raw.isEmpty {
-                    row[col.key] = .empty
-                } else if let d = Double(raw), d.isFinite {
-                    row[col.key] = .number(d)
-                } else {
-                    row[col.key] = .text(raw)
-                }
-            }
-            rows.append(row)
-        }
-        return .success(ChatDataTableSpec(columns: columns, rows: rows))
-    }
-
-    private static func splitCSVLine(_ line: String) -> [String] {
-        var cells: [String] = []
-        var current = ""
-        var inQuotes = false
-        let chars = Array(line)
-        var i = 0
-        while i < chars.count {
-            let ch = chars[i]
-            if ch == "\"" {
-                if inQuotes && i + 1 < chars.count && chars[i + 1] == "\"" {
-                    current.append("\""); i += 2; continue
-                }
-                inQuotes.toggle(); i += 1; continue
-            }
-            if ch == "," && !inQuotes {
-                cells.append(current); current = ""; i += 1; continue
-            }
-            current.append(ch); i += 1
-        }
-        cells.append(current)
-        return cells
-    }
-
-    private static func cellValue(_ v: JSONValue?) -> ChatDataCellValue {
-        guard let v else { return .empty }
-        switch v {
-        case .string(let s): return s.isEmpty ? .empty : .text(s)
-        case .int(let i): return .number(Double(i))
-        case .double(let d): return d.isFinite ? .number(d) : .empty
+    private static func cellValue(from value: RbDataTableCellValue) -> ChatDataCellValue {
+        switch value {
+        case .text(let s): return .text(s)
+        case .number(let n): return .number(n)
         case .bool(let b): return .bool(b)
-        case .null: return .empty
-        default: return .text(String(describing: v))
+        case .empty: return .empty
         }
     }
 }
@@ -320,30 +224,22 @@ public struct ChatCodeGroupSpec: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "code-group"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/data/code_group.rs`).
     public static func parse(_ code: String) -> Result<ChatCodeGroupSpec, ChatVisualizationError> {
-        guard let data = code.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              case .object(let obj) = root
-        else {
-            return .failure(ChatVisualizationError("This code-group block isn't valid JSON."))
-        }
-        guard let rawTabs = obj["tabs"]?.arrayVal ?? obj["files"]?.arrayVal, !rawTabs.isEmpty, rawTabs.count <= 12 else {
-            return .failure(ChatVisualizationError("A code-group block needs 1 to 12 tabs."))
-        }
-        var tabs: [ChatCodeTab] = []
-        for (idx, raw) in rawTabs.enumerated() {
-            guard let t = raw.objectVal,
-                  let label = t["label"]?.trimmedString ?? t["path"]?.trimmedString ?? t["filename"]?.trimmedString,
-                  let snippet = t["code"]?.stringValue
-            else {
-                return .failure(ChatVisualizationError("Code tab \(idx + 1) needs a label and code string."))
-            }
-            let rawLang = t["language"]?.trimmedString ?? t["lang"]?.trimmedString ?? inferLanguage(from: label)
-            let normalizedLang = rawLang.flatMap { MarkdownSource.language(fromFence: $0) ?? $0.lowercased() }
-            let highlights = parseLineRanges(t["highlight"] ?? t["highlights"])
-            tabs.append(ChatCodeTab(id: idx, label: label, language: normalizedLang, code: snippet, highlightedLines: highlights))
-        }
-        return .success(ChatCodeGroupSpec(title: obj["title"]?.trimmedString, tabs: tabs))
+        RustRichBlock.parse({ try parseRbCodeGroup(source: code) }, map: { group in
+            ChatCodeGroupSpec(
+                title: group.title,
+                tabs: group.tabs.map { tab in
+                    ChatCodeTab(
+                        id: Int(tab.id),
+                        label: tab.label,
+                        language: tab.language,
+                        code: tab.code,
+                        highlightedLines: Set(tab.highlightedLines.map(Int.init))
+                    )
+                }
+            )
+        })
     }
 
     public static func parseLineRanges(_ raw: JSONValue?) -> Set<Int> {
@@ -362,11 +258,6 @@ public struct ChatCodeGroupSpec: Sendable, Equatable, Hashable {
             }
         }
         return out
-    }
-
-    private static func inferLanguage(from filename: String) -> String? {
-        guard let dot = filename.lastIndex(of: ".") else { return nil }
-        return String(filename[filename.index(after: dot)...]).lowercased()
     }
 }
 
@@ -405,82 +296,24 @@ public struct ChatKVSpec: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "kv"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/data/kv.rs`).
     public static func parse(_ code: String) -> Result<ChatKVSpec, ChatVisualizationError> {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return .failure(ChatVisualizationError("KV block is empty."))
-        }
-        if trimmed.hasPrefix("{") {
-            guard let data = trimmed.data(using: .utf8),
-                  let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-                  case .object(let obj) = root
-            else {
-                return .failure(ChatVisualizationError("This kv block isn't valid JSON."))
-            }
-            var items: [ChatKVItem] = []
-            if let rawItems = obj["items"]?.arrayVal {
-                for (idx, raw) in rawItems.enumerated() {
-                    guard let entry = raw.objectVal,
-                          let key = entry["key"]?.trimmedString ?? entry["label"]?.trimmedString,
-                          let val = entry["value"]
-                    else {
-                        return .failure(ChatVisualizationError("KV item \(idx + 1) needs a key and value."))
-                    }
-                    items.append(ChatKVItem(
-                        id: idx,
-                        key: key,
-                        value: stringifyValue(val),
-                        tone: entry["tone"]?.trimmedString,
-                        mono: entry["mono"]?.boolVal ?? false,
-                        section: entry["section"]?.trimmedString
-                    ))
+        RustRichBlock.parse({ try parseRbKv(source: code) }, map: { kv in
+            ChatKVSpec(
+                title: kv.title,
+                subtitle: kv.subtitle,
+                items: kv.items.map { item in
+                    ChatKVItem(
+                        id: Int(item.id),
+                        key: item.key,
+                        value: item.value,
+                        tone: item.tone,
+                        mono: item.mono,
+                        section: item.section
+                    )
                 }
-            } else {
-                // Allow flat object `{ "Host": "localhost", "Port": 5432 }`
-                for (idx, key) in obj.keys.sorted().enumerated() where key != "title" && key != "subtitle" {
-                    if let val = obj[key] {
-                        items.append(ChatKVItem(id: idx, key: key, value: stringifyValue(val)))
-                    }
-                }
-            }
-            guard !items.isEmpty else {
-                return .failure(ChatVisualizationError("KV block needs at least one key-value item."))
-            }
-            return .success(ChatKVSpec(title: obj["title"]?.trimmedString, subtitle: obj["subtitle"]?.trimmedString, items: items))
-        }
-
-        // Plain `Key: Value` text lines with optional `[Section]` headers
-        var items: [ChatKVItem] = []
-        var section: String?
-        for rawLine in trimmed.split(separator: "\n") {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty { continue }
-            if line.hasPrefix("[") && line.hasSuffix("]") && line.count > 2 {
-                section = String(line.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
-                continue
-            }
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let k = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
-            let v = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-            if !k.isEmpty && !v.isEmpty {
-                items.append(ChatKVItem(id: items.count, key: k, value: v, section: section))
-            }
-        }
-        guard !items.isEmpty else {
-            return .failure(ChatVisualizationError("KV block needs JSON items or 'Key: Value' lines."))
-        }
-        return .success(ChatKVSpec(items: items))
-    }
-
-    private static func stringifyValue(_ v: JSONValue) -> String {
-        switch v {
-        case .string(let s): s
-        case .int(let i): String(i)
-        case .double(let d): ChatChartSpec.compactNumber(d)
-        case .bool(let b): b ? "true" : "false"
-        case .null: "null"
-        default: ""
-        }
+            )
+        })
     }
 }
 
@@ -549,6 +382,30 @@ public struct ChatJSONTreeNode: Sendable, Equatable, Hashable, Identifiable {
             return ChatJSONTreeNode(path: path, key: key, kind: .null, scalarDisplay: "null")
         }
     }
+
+    /// Rebuilds the recursive tree from a post-order Rust arena (`RbJsonTree`).
+    static func from(arena: RbJsonTree) -> ChatJSONTreeNode {
+        var built: [ChatJSONTreeNode] = []
+        built.reserveCapacity(arena.nodes.count)
+        for node in arena.nodes {
+            let kind: ChatJSONKind = switch node.kind {
+            case .object: .object
+            case .array: .array
+            case .string: .string
+            case .number: .number
+            case .bool: .bool
+            case .null: .null
+            }
+            built.append(ChatJSONTreeNode(
+                path: node.path,
+                key: node.key,
+                kind: kind,
+                scalarDisplay: node.scalarDisplay,
+                children: node.children.map { built[Int($0)] }
+            ))
+        }
+        return built[Int(arena.root)]
+    }
 }
 
 public struct ChatJSONTreeSpec: Sendable, Equatable, Hashable {
@@ -566,20 +423,15 @@ public struct ChatJSONTreeSpec: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "json-tree"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/data/json_tree.rs`).
     public static func parse(_ code: String, info: String? = nil) -> Result<ChatJSONTreeSpec, ChatVisualizationError> {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let data = trimmed.data(using: .utf8),
-              let val = try? JSONDecoder().decode(JSONValue.self, from: data)
-        else {
-            return .failure(ChatVisualizationError("This json-tree block isn't valid JSON."))
-        }
-        let metaTitle: String? = {
-            let t = (info ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let sp = t.firstIndex(where: \.isWhitespace) else { return nil }
-            let rest = t[sp...].trimmingCharacters(in: .whitespacesAndNewlines)
-            return rest.isEmpty ? nil : rest
-        }()
-        return .success(ChatJSONTreeSpec(title: metaTitle, root: ChatJSONTreeNode.build(from: val), rawSource: trimmed))
+        RustRichBlock.parse({ try parseRbJsonTree(source: code, info: info) }, map: { spec in
+            ChatJSONTreeSpec(
+                title: spec.title,
+                root: ChatJSONTreeNode.from(arena: spec.tree),
+                rawSource: spec.rawSource
+            )
+        })
     }
 }
 
@@ -631,73 +483,26 @@ public struct ChatHTTPSpec: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "http"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/data/http.rs`).
     public static func parse(_ code: String) -> Result<ChatHTTPSpec, ChatVisualizationError> {
-        guard let data = code.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              case .object(let obj) = root
-        else {
-            return .failure(ChatVisualizationError("This http block isn't valid JSON."))
-        }
-        guard let method = obj["method"]?.trimmedString?.uppercased(),
-              let url = obj["url"]?.trimmedString
-        else {
-            return .failure(ChatVisualizationError("An http block needs 'method' and 'url'."))
-        }
-        let status = obj["status"]?.doubleVal.map { Int($0.rounded()) }
-        let durationMs = (obj["durationMs"] ?? obj["duration_ms"])?.doubleVal.map { Int($0.rounded()) }
-        let sizeBytes = (obj["sizeBytes"] ?? obj["size_bytes"])?.doubleVal.map { Int($0.rounded()) }
-
-        var headers: [ChatHTTPHeader] = []
-        if let hObj = obj["headers"]?.objectVal {
-            for k in hObj.keys.sorted() {
-                if let v = hObj[k] {
-                    let s: String = {
-                        switch v {
-                        case .string(let str): return str
-                        case .int(let i): return String(i)
-                        case .double(let d): return ChatChartSpec.compactNumber(d)
-                        case .bool(let b): return b ? "true" : "false"
-                        default: return ""
-                        }
-                    }()
-                    headers.append(ChatHTTPHeader(name: k, value: s))
-                }
-            }
-        }
-
-        var jsonBody: ChatJSONTreeNode?
-        var textBody: String?
-        if let bodyVal = obj["body"] {
-            switch bodyVal {
-            case .object, .array:
-                jsonBody = ChatJSONTreeNode.build(from: bodyVal)
-            case .string(let s):
-                let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                if (trimmed.hasPrefix("{") || trimmed.hasPrefix("[")),
-                   let bd = trimmed.data(using: .utf8),
-                   let parsed = try? JSONDecoder().decode(JSONValue.self, from: bd) {
-                    jsonBody = ChatJSONTreeNode.build(from: parsed)
-                } else {
-                    textBody = s
-                }
-            case .null:
-                break
-            default:
-                textBody = String(describing: bodyVal)
-            }
-        }
-
-        return .success(ChatHTTPSpec(
-            title: obj["title"]?.trimmedString,
-            method: method,
-            url: url,
-            status: status,
-            durationMs: durationMs,
-            sizeBytes: sizeBytes,
-            headers: headers,
-            jsonBody: jsonBody,
-            textBody: textBody
-        ))
+        RustRichBlock.parse({ try parseRbHttp(source: code) }, map: { (http: RbHttpSpec) -> ChatHTTPSpec in
+            let status: Int? = http.status.map { Int($0) }
+            let durationMs: Int? = http.durationMs.map { Int($0) }
+            let sizeBytes: Int? = http.sizeBytes.map { Int($0) }
+            let headers: [ChatHTTPHeader] = http.headers.map { ChatHTTPHeader(name: $0.name, value: $0.value) }
+            let jsonBody: ChatJSONTreeNode? = http.jsonBody.map { ChatJSONTreeNode.from(arena: $0) }
+            return ChatHTTPSpec(
+                title: http.title,
+                method: http.method,
+                url: http.url,
+                status: status,
+                durationMs: durationMs,
+                sizeBytes: sizeBytes,
+                headers: headers,
+                jsonBody: jsonBody,
+                textBody: http.textBody
+            )
+        })
     }
 }
 
@@ -728,26 +533,14 @@ public struct ChatTabsSpec: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "tabs"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/data/tabs.rs`).
     public static func parse(_ code: String) -> Result<ChatTabsSpec, ChatVisualizationError> {
-        guard let data = code.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              case .object(let obj) = root,
-              let rawTabs = obj["tabs"]?.arrayVal,
-              !rawTabs.isEmpty, rawTabs.count <= 10
-        else {
-            return .failure(ChatVisualizationError("A tabs block needs JSON with 1 to 10 tabs."))
-        }
-        var tabs: [ChatMarkdownTab] = []
-        for (idx, raw) in rawTabs.enumerated() {
-            guard let t = raw.objectVal,
-                  let label = t["label"]?.trimmedString ?? t["title"]?.trimmedString,
-                  let body = t["body"]?.stringValue ?? t["content"]?.stringValue
-            else {
-                return .failure(ChatVisualizationError("Tab \(idx + 1) needs a label and markdown body."))
-            }
-            tabs.append(ChatMarkdownTab(id: idx, label: label, body: body))
-        }
-        return .success(ChatTabsSpec(title: obj["title"]?.trimmedString, tabs: tabs))
+        RustRichBlock.parse({ try parseRbTabs(source: code) }, map: { spec in
+            ChatTabsSpec(
+                title: spec.title,
+                tabs: spec.tabs.map { ChatMarkdownTab(id: Int($0.id), label: $0.label, body: $0.body) }
+            )
+        })
     }
 }
 
@@ -766,43 +559,10 @@ public struct ChatDetailsSpec: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "details"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/data/details.rs`).
     public static func parse(_ code: String, info: String? = nil) -> Result<ChatDetailsSpec, ChatVisualizationError> {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return .failure(ChatVisualizationError("Details block is empty."))
-        }
-        if trimmed.hasPrefix("{") {
-            guard let data = trimmed.data(using: .utf8),
-                  let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-                  case .object(let obj) = root,
-                  let summary = obj["summary"]?.trimmedString ?? obj["title"]?.trimmedString,
-                  let body = obj["body"]?.stringValue ?? obj["content"]?.stringValue
-            else {
-                return .failure(ChatVisualizationError("Details JSON needs 'summary' and 'body'."))
-            }
-            return .success(ChatDetailsSpec(summary: summary, body: body, defaultOpen: obj["open"]?.boolVal ?? false))
-        }
-
-        // Fence header summary: ```details Show derivation
-        let metaSummary: String? = {
-            let t = (info ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let sp = t.firstIndex(where: \.isWhitespace) else { return nil }
-            let rest = t[sp...].trimmingCharacters(in: .whitespacesAndNewlines)
-            return rest.isEmpty ? nil : rest
-        }()
-        if let metaSummary {
-            return .success(ChatDetailsSpec(summary: metaSummary, body: trimmed, defaultOpen: false))
-        }
-
-        // First-line summary separated by `---`
-        let parts = trimmed.components(separatedBy: "\n---\n")
-        if parts.count >= 2 {
-            let summary = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-            let body = parts.dropFirst().joined(separator: "\n---\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !summary.isEmpty && !body.isEmpty {
-                return .success(ChatDetailsSpec(summary: summary, body: body, defaultOpen: false))
-            }
-        }
-        return .failure(ChatVisualizationError("Details block needs JSON {\"summary\",\"body\"} or a summary in the fence header."))
+        RustRichBlock.parse({ try parseRbDetails(source: code, info: info) }, map: { det in
+            ChatDetailsSpec(summary: det.summary, body: det.body, defaultOpen: det.defaultOpen)
+        })
     }
 }

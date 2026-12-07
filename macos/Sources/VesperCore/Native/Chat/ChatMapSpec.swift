@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure Swift parser/validator for ```map JSON specs rendered with native MapKit on macOS and iOS.
 public struct ChatMapPin: Sendable, Equatable, Hashable, Identifiable {
@@ -125,92 +126,32 @@ public struct ChatMapSpec: Sendable, Equatable, Hashable {
         return first?.lowercased() == "map"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/charts/map.rs`).
     public static func parse(_ code: String) -> Result<ChatMapSpec, ChatChartError> {
-        guard let data = code.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              case .object(let obj) = root else {
-            return .failure(ChatChartError("This map isn't valid JSON."))
-        }
-
-        func str(_ v: JSONValue?) -> String? {
-            guard let s = v?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
-            return s
-        }
-        func num(_ v: JSONValue?) -> Double? {
-            switch v {
-            case .int(let i): return Double(i)
-            case .double(let d): return d.isFinite ? d : nil
-            default: return nil
-            }
-        }
-        func validLatLon(_ lat: Double, _ lon: Double) -> Bool {
-            lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
-        }
-
-        var pins: [ChatMapPin] = []
-        if case .array(let rawPins) = obj["pins"] {
-            if rawPins.count > Limits.pins {
-                return .failure(ChatChartError("Map supports at most \(Limits.pins) pins."))
-            }
-            for (idx, item) in rawPins.enumerated() {
-                guard case .object(let p) = item,
-                      let lat = num(p["lat"] ?? p["latitude"]),
-                      let lon = num(p["lon"] ?? p["lng"] ?? p["longitude"]),
-                      validLatLon(lat, lon) else { continue }
-                let label = str(p["label"] ?? p["name"] ?? p["title"]) ?? "Pin \(idx + 1)"
-                pins.append(ChatMapPin(
-                    id: "pin-\(idx)",
-                    label: label,
-                    lat: lat,
-                    lon: lon,
-                    detail: str(p["detail"] ?? p["note"] ?? p["description"]),
-                    color: str(p["color"])
-                ))
-            }
-        }
-
-        var routes: [ChatMapRoute] = []
-        if case .array(let rawRoutes) = obj["routes"] {
-            if rawRoutes.count > Limits.routes {
-                return .failure(ChatChartError("Map supports at most \(Limits.routes) routes."))
-            }
-            for (idx, item) in rawRoutes.enumerated() {
-                guard case .object(let r) = item,
-                      case .array(let rawPts) = r["points"] else { continue }
-                var pts: [ChatMapCoord] = []
-                for rawPt in rawPts.prefix(Limits.routePoints) {
-                    if case .array(let pair) = rawPt, pair.count >= 2,
-                       let lat = num(pair[0]), let lon = num(pair[1]),
-                       validLatLon(lat, lon) {
-                        pts.append(ChatMapCoord(lat: lat, lon: lon))
-                    } else if case .object(let po) = rawPt,
-                              let lat = num(po["lat"] ?? po["latitude"]),
-                              let lon = num(po["lon"] ?? po["lng"] ?? po["longitude"]),
-                              validLatLon(lat, lon) {
-                        pts.append(ChatMapCoord(lat: lat, lon: lon))
-                    }
+        ChatChartError.parseRust({ try parseRbMap(source: code) }, map: { map in
+            ChatMapSpec(
+                title: map.title,
+                subtitle: map.subtitle,
+                pins: map.pins.map {
+                    ChatMapPin(
+                        id: $0.id,
+                        label: $0.label,
+                        lat: $0.lat,
+                        lon: $0.lon,
+                        detail: $0.detail,
+                        color: $0.color
+                    )
+                },
+                routes: map.routes.map {
+                    ChatMapRoute(
+                        id: $0.id,
+                        label: $0.label,
+                        points: $0.points.map { ChatMapCoord(lat: $0.lat, lon: $0.lon) },
+                        color: $0.color
+                    )
                 }
-                if pts.count >= 2 {
-                    routes.append(ChatMapRoute(
-                        id: "route-\(idx)",
-                        label: str(r["label"] ?? r["name"]) ?? "Route \(idx + 1)",
-                        points: pts,
-                        color: str(r["color"])
-                    ))
-                }
-            }
-        }
-
-        guard !pins.isEmpty || !routes.isEmpty else {
-            return .failure(ChatChartError("A map needs at least one valid pin (lat, lon) or route (2+ points)."))
-        }
-
-        return .success(ChatMapSpec(
-            title: str(obj["title"]),
-            subtitle: str(obj["subtitle"]),
-            pins: pins,
-            routes: routes
-        ))
+            )
+        })
     }
 }
 
@@ -304,112 +245,41 @@ public struct MapCanvasOverlaySpec: Sendable, Equatable, Hashable {
         self.routes = routes
     }
 
-    /// Parses a single `map` JSON block, accepting coordinate pins/waypoints as well as
-    /// `query`/`address` strings for MapKit geocoding.
+    /// Parses a single `map` JSON block via the Rust core (`rich_blocks/charts/map.rs`),
+    /// accepting coordinate pins/waypoints as well as `query`/`address` strings for MapKit geocoding.
     public static func parse(_ code: String) -> MapCanvasOverlaySpec? {
-        guard let data = code.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              case .object(let obj) = root else {
-            return nil
-        }
-
-        func str(_ v: JSONValue?) -> String? {
-            guard let s = v?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
-            return s
-        }
-        func num(_ v: JSONValue?) -> Double? {
-            switch v {
-            case .int(let i): return Double(i)
-            case .double(let d): return d.isFinite ? d : nil
-            default: return nil
-            }
-        }
-        func validLatLon(_ lat: Double, _ lon: Double) -> Bool {
-            lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
-        }
-
-        var pins: [MapCanvasOverlayPin] = []
-        if case .array(let rawPins) = obj["pins"] {
-            for (idx, item) in rawPins.prefix(ChatMapSpec.Limits.pins).enumerated() {
-                if case .string(let s) = item {
-                    let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { continue }
-                    pins.append(MapCanvasOverlayPin(id: "pin-\(idx)", label: trimmed, query: trimmed))
-                    continue
-                }
-                guard case .object(let p) = item else { continue }
-                let lat = num(p["lat"] ?? p["latitude"])
-                let lon = num(p["lon"] ?? p["lng"] ?? p["longitude"])
-                let hasCoords = lat != nil && lon != nil && validLatLon(lat!, lon!)
-                let query = str(p["query"] ?? p["address"] ?? p["location"])
-                let label = str(p["label"] ?? p["name"] ?? p["title"]) ?? query ?? "Pin \(idx + 1)"
-                let effectiveQuery = hasCoords ? query : (query ?? label)
-                guard hasCoords || (effectiveQuery != nil && !effectiveQuery!.isEmpty) else { continue }
-                pins.append(MapCanvasOverlayPin(
-                    id: "pin-\(idx)",
-                    label: label,
-                    lat: hasCoords ? lat : nil,
-                    lon: hasCoords ? lon : nil,
-                    query: effectiveQuery,
-                    detail: str(p["detail"] ?? p["note"] ?? p["description"]),
-                    color: str(p["color"])
-                ))
-            }
-        }
-
-        var routes: [MapCanvasOverlayRoute] = []
-        if case .array(let rawRoutes) = obj["routes"] {
-            for (idx, item) in rawRoutes.prefix(ChatMapSpec.Limits.routes).enumerated() {
-                guard case .object(let r) = item else { continue }
-                let rawPtsVal = r["points"] ?? r["stops"] ?? r["waypoints"]
-                guard case .array(let rawPts) = rawPtsVal else { continue }
-                var waypoints: [MapCanvasOverlayWaypoint] = []
-                for rawPt in rawPts.prefix(ChatMapSpec.Limits.routePoints) {
-                    if case .array(let pair) = rawPt, pair.count >= 2,
-                       let lat = num(pair[0]), let lon = num(pair[1]),
-                       validLatLon(lat, lon) {
-                        waypoints.append(MapCanvasOverlayWaypoint(lat: lat, lon: lon))
-                    } else if case .string(let s) = rawPt {
-                        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty {
-                            waypoints.append(MapCanvasOverlayWaypoint(label: trimmed, query: trimmed))
-                        }
-                    } else if case .object(let po) = rawPt {
-                        let lat = num(po["lat"] ?? po["latitude"])
-                        let lon = num(po["lon"] ?? po["lng"] ?? po["longitude"])
-                        let hasCoords = lat != nil && lon != nil && validLatLon(lat!, lon!)
-                        let query = str(po["query"] ?? po["address"] ?? po["location"])
-                        let label = str(po["label"] ?? po["name"] ?? po["title"])
-                        let effectiveQuery = hasCoords ? query : (query ?? label)
-                        if hasCoords || effectiveQuery != nil {
-                            waypoints.append(MapCanvasOverlayWaypoint(
-                                label: label ?? query,
-                                lat: hasCoords ? lat : nil,
-                                lon: hasCoords ? lon : nil,
-                                query: effectiveQuery
-                            ))
-                        }
-                    }
-                }
-                if waypoints.count >= 2 {
-                    routes.append(MapCanvasOverlayRoute(
-                        id: "route-\(idx)",
-                        label: str(r["label"] ?? r["name"]) ?? "Route \(idx + 1)",
-                        waypoints: waypoints,
-                        color: str(r["color"]),
-                        transport: str(r["transport"] ?? r["mode"])
-                    ))
-                }
-            }
-        }
-
-        guard !pins.isEmpty || !routes.isEmpty else { return nil }
+        guard let overlay = parseRbMapCanvasOverlay(source: code) else { return nil }
         return MapCanvasOverlaySpec(
-            title: str(obj["title"]),
-            subtitle: str(obj["subtitle"]),
-            transport: str(obj["transport"] ?? obj["mode"]),
-            pins: pins,
-            routes: routes
+            title: overlay.title,
+            subtitle: overlay.subtitle,
+            transport: overlay.transport,
+            pins: overlay.pins.map {
+                MapCanvasOverlayPin(
+                    id: $0.id,
+                    label: $0.label,
+                    lat: $0.lat,
+                    lon: $0.lon,
+                    query: $0.query,
+                    detail: $0.detail,
+                    color: $0.color
+                )
+            },
+            routes: overlay.routes.map {
+                MapCanvasOverlayRoute(
+                    id: $0.id,
+                    label: $0.label,
+                    waypoints: $0.waypoints.map {
+                        MapCanvasOverlayWaypoint(
+                            label: $0.label,
+                            lat: $0.lat,
+                            lon: $0.lon,
+                            query: $0.query
+                        )
+                    },
+                    color: $0.color,
+                    transport: $0.transport
+                )
+            }
         )
     }
 

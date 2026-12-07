@@ -47,6 +47,22 @@ final class ChatGraphAndPlotTests: XCTestCase {
         XCTAssertThrowsError(try MathExpressionParser.parse("eval(x)").get())
     }
 
+    /// The tree rebuilt from the Rust core's node arena keeps its shape, and errors keep their text.
+    func testMathParserRebuildsTreeFromRustArena() throws {
+        XCTAssertEqual(
+            try MathExpressionParser.parse("-2^3^x + max(1, y)").get(),
+            .binary(
+                op: .add,
+                .unaryMinus(.binary(op: .pow, .number(2), .binary(op: .pow, .number(3), .variable("x")))),
+                .call(name: "max", args: [.number(1), .variable("y")])
+            )
+        )
+        XCTAssertEqual(
+            MathExpressionParser.parse("1 + Foo(x)"),
+            .failure(ChatVisualizationError("Unknown function 'Foo'."))
+        )
+    }
+
     func testPlotIsolatesSingleBadExpressionAndRejectsAllBad() throws {
         let mixed = """
         {

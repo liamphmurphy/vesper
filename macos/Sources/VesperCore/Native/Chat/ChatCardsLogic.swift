@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Fence Helpers
 
@@ -40,15 +41,6 @@ public enum ChatFenceParsers {
         let id = code.trimmingCharacters(in: .whitespacesAndNewlines)
         return isUUID(id) ? id.lowercased() : nil
     }
-
-    static func stripBulletPrefix(_ line: String) -> String? {
-        let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-        guard let first = trimmed.first, first == "-" || first == "*" || first == "+" else { return nil }
-        let afterMarker = trimmed.dropFirst()
-        guard let space = afterMarker.first, space == " " || space == "\t" else { return nil }
-        let content = afterMarker.drop(while: { $0 == " " || $0 == "\t" })
-        return content.isEmpty ? nil : String(content)
-    }
 }
 
 // MARK: - Choices Fence (`web/lib/chat-choices.ts`)
@@ -79,27 +71,13 @@ public struct ChatChoicesCard: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "choices"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/cards/choices.rs`).
     public static func parse(_ code: String) -> ChatChoicesCard? {
-        var questionLines: [String] = []
-        var options: [Option] = []
-        for rawLine in code.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(rawLine)
-            if let item = ChatFenceParsers.stripBulletPrefix(line) {
-                let parts = item.split(separator: "|", omittingEmptySubsequences: false)
-                let label = parts.first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
-                let detail = parts.dropFirst().map(String.init).joined(separator: "|").trimmingCharacters(in: .whitespaces)
-                if !label.isEmpty {
-                    options.append(Option(label: label, detail: detail))
-                }
-            } else {
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty && options.isEmpty {
-                    questionLines.append(trimmed)
-                }
-            }
-        }
-        guard options.count >= minOptions && options.count <= maxOptions else { return nil }
-        return ChatChoicesCard(question: questionLines.joined(separator: " "), options: options)
+        guard let card = parseRbChoices(source: code) else { return nil }
+        return ChatChoicesCard(
+            question: card.question,
+            options: card.options.map { Option(label: $0.label, detail: $0.detail) }
+        )
     }
 
     public static func choicePrompt(_ label: String) -> String {
@@ -137,23 +115,15 @@ public struct ChatRecommendCard: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "recommend"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/cards/recommend.rs`).
     public static func parse(_ code: String) -> ChatRecommendCard? {
-        let lines = code.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false)
-        guard let first = lines.first else { return nil }
-        let urlStr = String(first).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsed = URL(string: urlStr),
-              let scheme = parsed.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
-              parsed.host != nil
-        else { return nil }
-
-        let note = lines.dropFirst()
-            .joined(separator: " ")
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-        let videoID = youtubeVideoID(from: urlStr)
-        let moment = youtubeMoment(from: urlStr)?.seconds
-        return ChatRecommendCard(url: urlStr, note: note, youtubeVideoID: videoID, youtubeMomentSeconds: moment)
+        guard let card = parseRbRecommend(source: code) else { return nil }
+        return ChatRecommendCard(
+            url: card.url,
+            note: card.note,
+            youtubeVideoID: card.youtubeVideoId,
+            youtubeMomentSeconds: card.youtubeMomentSeconds.map(Int.init)
+        )
     }
 
     public static func isYouTubeID(_ id: String) -> Bool {
@@ -260,13 +230,10 @@ public struct ChatWorkflowRunCard: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "workflow-run"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/cards/workflow_run.rs`).
     public static func parse(_ code: String) -> ChatWorkflowRunCard? {
-        let lines = code.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false)
-        guard let first = lines.first else { return nil }
-        let id = String(first).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ChatFenceParsers.isUUID(id) else { return nil }
-        let input = lines.dropFirst().map(String.init).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        return ChatWorkflowRunCard(workflowID: id.lowercased(), input: input)
+        guard let card = parseRbWorkflowRun(source: code) else { return nil }
+        return ChatWorkflowRunCard(workflowID: card.workflowId, input: card.input)
     }
 }
 
@@ -324,45 +291,34 @@ public struct ChatResearchPlanCard: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "research-plan"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/cards/research_plan.rs`).
     public static func parse(_ code: String) -> ChatResearchPlanCard? {
-        var title = ""
-        var length: ReportLength?
-        var tone: ReportTone?
-        var questions: [Question] = []
+        guard let card = parseRbResearchPlan(source: code) else { return nil }
+        return ChatResearchPlanCard(
+            title: card.title,
+            questions: card.questions.map { Question(label: $0.label, question: $0.question) },
+            length: card.length.map(reportLength(from:)),
+            tone: card.tone.map(reportTone(from:))
+        )
+    }
 
-        for rawLine in code.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(rawLine)
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !title.isEmpty, let colon = trimmed.firstIndex(of: ":") {
-                let key = trimmed[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                let val = trimmed[trimmed.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                if key == "length", !val.isEmpty {
-                    length = ReportLength.parse(val) ?? length
-                    continue
-                }
-                if key == "tone", !val.isEmpty {
-                    tone = ReportTone.parse(val) ?? tone
-                    continue
-                }
-            }
-            if let bullet = ChatFenceParsers.stripBulletPrefix(line) {
-                let parts = bullet.split(separator: "|", omittingEmptySubsequences: false)
-                let label = parts.first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
-                let rest = parts.dropFirst().map(String.init).joined(separator: "|").trimmingCharacters(in: .whitespaces)
-                if !label.isEmpty {
-                    if !rest.isEmpty {
-                        questions.append(Question(label: label, question: rest))
-                    } else {
-                        questions.append(Question(label: String(label.prefix(40)), question: label))
-                    }
-                }
-            } else if !trimmed.isEmpty && title.isEmpty {
-                title = trimmed
-            }
+    private static func reportLength(from length: RbResearchPlanLength) -> ReportLength {
+        switch length {
+        case .brief: return .brief
+        case .standard: return .standard
+        case .detailed: return .detailed
+        case .inDepth: return .inDepth
         }
+    }
 
-        guard !title.isEmpty, !questions.isEmpty, questions.count <= maxQuestions else { return nil }
-        return ChatResearchPlanCard(title: title, questions: questions, length: length, tone: tone)
+    private static func reportTone(from tone: RbResearchPlanTone) -> ReportTone {
+        switch tone {
+        case .report: return .report
+        case .explainer: return .explainer
+        case .essay: return .essay
+        case .academic: return .academic
+        case .news: return .news
+        }
     }
 
     public func isReady(sources: Int, minutes: Int) -> Bool {

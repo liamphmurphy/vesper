@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Gallery & Product Cards (Web & Article Images)
 
@@ -32,24 +33,15 @@ public struct ChatGallerySpec: Sendable, Equatable {
         return first.lowercased() == "gallery"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/cards/media.rs`).
     public static func parse(_ code: String) -> ChatGallerySpec? {
-        guard let data = code.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let rawItems = obj["items"] as? [[String: Any]] else {
-            return nil
-        }
-        var items: [ChatGalleryItem] = []
-        for entry in rawItems {
-            let image = ChatMediaURL.safeHTTP(entry["image"] as? String)
-            let url = ChatMediaURL.safeHTTP(entry["url"] as? String)
-            guard image != nil || url != nil else { continue }
-            let caption = ChatMediaURL.cleanText((entry["caption"] as? String) ?? (entry["title"] as? String), maxLength: 200)
-            let source = ChatMediaURL.cleanText(entry["source"] as? String, maxLength: 80)
-            items.append(ChatGalleryItem(image: image, url: url, caption: caption, source: source))
-            if items.count >= 12 { break }
-        }
-        guard !items.isEmpty else { return nil }
-        return ChatGallerySpec(title: ChatMediaURL.cleanText(obj["title"] as? String, maxLength: 120), items: items)
+        guard let spec = parseRbGallery(source: code) else { return nil }
+        return ChatGallerySpec(
+            title: spec.title,
+            items: spec.items.map {
+                ChatGalleryItem(image: $0.image, url: $0.url, caption: $0.caption, source: $0.source)
+            }
+        )
     }
 }
 
@@ -100,33 +92,24 @@ public struct ChatProductSpec: Sendable, Equatable {
         return first.lowercased() == "product"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/cards/media.rs`).
     public static func parse(_ code: String) -> ChatProductSpec? {
-        guard let data = code.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let rawItems = obj["items"] as? [[String: Any]] else {
-            return nil
-        }
-        var items: [ChatProductItem] = []
-        for entry in rawItems {
-            guard let name = ChatMediaURL.cleanText((entry["name"] as? String) ?? (entry["title"] as? String), maxLength: 140) else {
-                continue
+        guard let spec = parseRbProduct(source: code) else { return nil }
+        return ChatProductSpec(
+            title: spec.title,
+            items: spec.items.map {
+                ChatProductItem(
+                    name: $0.name,
+                    url: $0.url,
+                    image: $0.image,
+                    price: $0.price,
+                    rating: $0.rating,
+                    badge: $0.badge,
+                    description: $0.description,
+                    specs: $0.specs
+                )
             }
-            let rawSpecs = entry["specs"] as? [Any] ?? []
-            let specs = rawSpecs.compactMap { ChatMediaURL.cleanText($0 as? String, maxLength: 60) }.prefix(8)
-            items.append(ChatProductItem(
-                name: name,
-                url: ChatMediaURL.safeHTTP(entry["url"] as? String),
-                image: ChatMediaURL.safeHTTP(entry["image"] as? String),
-                price: ChatMediaURL.cleanText(entry["price"] as? String, maxLength: 40),
-                rating: ChatMediaURL.cleanText(entry["rating"] as? String, maxLength: 32),
-                badge: ChatMediaURL.cleanText(entry["badge"] as? String, maxLength: 40),
-                description: ChatMediaURL.cleanText(entry["description"] as? String, maxLength: 220),
-                specs: Array(specs)
-            ))
-            if items.count >= 8 { break }
-        }
-        guard !items.isEmpty else { return nil }
-        return ChatProductSpec(title: ChatMediaURL.cleanText(obj["title"] as? String, maxLength: 120), items: items)
+        )
     }
 }
 

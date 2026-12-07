@@ -1,0 +1,20 @@
+//! Chart, stats, and map rich blocks: `chart` (bar, stacked-bar, line, area, stacked-area,
+//! scatter, histogram, heatmap, calendar-heatmap, radar, sparkline, waterfall, sankey), `stats`
+//! (KPI stat tiles), and `map` (inline MapKit cards and live MapCanvas overlay specs).
+
+mod chart;
+mod json;
+mod map;
+mod stats;
+
+pub use chart::{
+    RbChartAxis, RbChartCalendarDay, RbChartHeatmapData, RbChartHistogramBin, RbChartPoint,
+    RbChartSankeyData, RbChartSankeyLink, RbChartSankeyNode, RbChartSeries, RbChartSpec,
+    RbChartType, RbChartWaterfallItem, RbChartWaterfallKind, parse_rb_chart,
+};
+pub use map::{
+    RbMapCanvasOverlayPin, RbMapCanvasOverlayRoute, RbMapCanvasOverlaySpec,
+    RbMapCanvasOverlayWaypoint, RbMapCoord, RbMapPin, RbMapRoute, RbMapSpec, parse_rb_map,
+    parse_rb_map_canvas_overlay,
+};
+pub use stats::{RbStatsSpec, RbStatsTile, parse_rb_stats};

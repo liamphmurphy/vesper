@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Diff Block (LAZYAGENTS-318)
 
@@ -142,45 +143,35 @@ public struct ChatDiffSpec: Sendable, Equatable, Hashable {
     }
 
     /// Parses either a JSON `{before, after, language?, mode?, title?, filename?}` / `{diff, ...}` spec
-    /// or a raw unified diff (`---`/`+++`/`@@` or `+`/`-` lines).
+    /// or a raw unified diff (`---`/`+++`/`@@` or `+`/`-` lines) via the Rust core
+    /// (`rich_blocks/comparisons/diff.rs`).
     public static func parse(_ code: String, info: String? = nil) -> Result<ChatDiffSpec, ChatVisualizationError> {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return .failure(ChatVisualizationError("Diff block is empty."))
-        }
-
-        // Optional language hint in fence meta: ```diff go
-        let metaLang: String? = {
-            let parts = (info ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                .split(whereSeparator: \.isWhitespace)
-            guard parts.count >= 2 else { return nil }
-            return MarkdownSource.language(fromFence: String(parts[1])) ?? String(parts[1]).lowercased()
-        }()
-
-        if trimmed.hasPrefix("{") {
-            guard let data = trimmed.data(using: .utf8),
-                  let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-                  case .object(let obj) = root
-            else {
-                return .failure(ChatVisualizationError("Diff JSON spec isn't valid JSON."))
-            }
-
-            let title = obj["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let filename = obj["filename"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawLang = obj["language"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let language = rawLang.flatMap { $0.isEmpty ? nil : (MarkdownSource.language(fromFence: $0) ?? $0.lowercased()) } ?? metaLang
-            let mode: ChatDiffMode = (obj["mode"]?.stringValue?.lowercased() == "prose") ? .prose : .code
-
-            if let unified = obj["diff"]?.stringValue ?? obj["patch"]?.stringValue {
-                return parseUnified(unified, title: title, filename: filename, language: language, mode: mode)
-            }
-            guard let before = obj["before"]?.stringValue, let after = obj["after"]?.stringValue else {
-                return .failure(ChatVisualizationError("Diff JSON spec needs either before/after strings or a diff string."))
-            }
-            return .success(buildFromPair(before: before, after: after, title: title, filename: filename, language: language, mode: mode))
-        }
-
-        return parseUnified(code, title: nil, filename: nil, language: metaLang, mode: .code)
+        RustRichBlock.parse({ try parseRbDiff(source: code, info: info) }, map: { diff in
+            ChatDiffSpec(
+                title: diff.title,
+                filename: diff.filename,
+                language: diff.language,
+                mode: diff.mode == .prose ? .prose : .code,
+                lines: diff.lines.map { line in
+                    let kind: ChatDiffLineKind = switch line.kind {
+                    case .context: .context
+                    case .added: .added
+                    case .removed: .removed
+                    case .hunkHeader: .hunkHeader
+                    }
+                    return ChatDiffLine(
+                        id: Int(line.id),
+                        kind: kind,
+                        oldLine: line.oldLine.map(Int.init),
+                        newLine: line.newLine.map(Int.init),
+                        text: line.text,
+                        wordSpans: line.wordSpans.map { ChatDiffWordSpan(text: $0.text, changed: $0.changed) }
+                    )
+                },
+                additions: Int(diff.additions),
+                deletions: Int(diff.deletions)
+            )
+        })
     }
 
     public static func buildFromPair(
@@ -206,89 +197,6 @@ public struct ChatDiffSpec: Sendable, Equatable, Hashable {
             additions: adds,
             deletions: dels
         )
-    }
-
-    private static func parseUnified(
-        _ text: String,
-        title: String?,
-        filename: String?,
-        language: String?,
-        mode: ChatDiffMode
-    ) -> Result<ChatDiffSpec, ChatVisualizationError> {
-        let rawLines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var out: [ChatDiffLine] = []
-        var detectedFile = filename
-        var oldNum = 1
-        var newNum = 1
-        var nextID = 0
-        var hasDiffSignal = false
-
-        for line in rawLines {
-            if line.hasPrefix("diff --git ") || line.hasPrefix("index ") {
-                hasDiffSignal = true
-                continue
-            }
-            if line.hasPrefix("--- ") {
-                hasDiffSignal = true
-                continue
-            }
-            if line.hasPrefix("+++ ") {
-                hasDiffSignal = true
-                let candidate = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
-                if detectedFile == nil, candidate != "/dev/null" {
-                    detectedFile = candidate.hasPrefix("b/") ? String(candidate.dropFirst(2)) : candidate
-                }
-                continue
-            }
-            if line.hasPrefix("@@") {
-                hasDiffSignal = true
-                if let parsed = parseHunkHeader(line) {
-                    oldNum = parsed.oldStart
-                    newNum = parsed.newStart
-                }
-                out.append(ChatDiffLine(id: nextID, kind: .hunkHeader, text: line))
-                nextID += 1
-                continue
-            }
-            if line.hasPrefix("+") {
-                hasDiffSignal = true
-                out.append(ChatDiffLine(id: nextID, kind: .added, oldLine: nil, newLine: newNum, text: String(line.dropFirst())))
-                newNum += 1
-                nextID += 1
-            } else if line.hasPrefix("-") {
-                hasDiffSignal = true
-                out.append(ChatDiffLine(id: nextID, kind: .removed, oldLine: oldNum, newLine: nil, text: String(line.dropFirst())))
-                oldNum += 1
-                nextID += 1
-            } else if line.hasPrefix(" ") {
-                out.append(ChatDiffLine(id: nextID, kind: .context, oldLine: oldNum, newLine: newNum, text: String(line.dropFirst())))
-                oldNum += 1
-                newNum += 1
-                nextID += 1
-            } else if !line.isEmpty {
-                out.append(ChatDiffLine(id: nextID, kind: .context, oldLine: oldNum, newLine: newNum, text: line))
-                oldNum += 1
-                newNum += 1
-                nextID += 1
-            }
-        }
-
-        guard hasDiffSignal, !out.isEmpty else {
-            return .failure(ChatVisualizationError("Diff block must contain unified diff lines (+/-, @@) or a JSON before/after spec."))
-        }
-
-        let enriched = enrichWordDiffs(out)
-        let adds = enriched.filter { $0.kind == .added }.count
-        let dels = enriched.filter { $0.kind == .removed }.count
-        return .success(ChatDiffSpec(
-            title: title?.isEmpty == true ? nil : title,
-            filename: detectedFile,
-            language: language,
-            mode: mode,
-            lines: enriched,
-            additions: adds,
-            deletions: dels
-        ))
     }
 
     /// Collapses long unchanged runs (> threshold lines) while keeping `keepContext` lines around edits.
@@ -491,16 +399,6 @@ public struct ChatDiffSpec: Sendable, Equatable, Hashable {
             spans.append(ChatDiffWordSpan(text: text, changed: changed))
         }
     }
-
-    private static func parseHunkHeader(_ line: String) -> (oldStart: Int, newStart: Int)? {
-        // @@ -12,4 +15,6 @@
-        let parts = line.split(separator: " ")
-        guard parts.count >= 3 else { return nil }
-        let oldStr = parts[1].dropFirst().split(separator: ",").first.map(String.init) ?? ""
-        let newStr = parts[2].dropFirst().split(separator: ",").first.map(String.init) ?? ""
-        guard let o = Int(oldStr), let n = Int(newStr) else { return nil }
-        return (o, n)
-    }
 }
 
 // MARK: - Compare / Weighted Decision Matrix (LAZYAGENTS-319)
@@ -598,113 +496,27 @@ public struct ChatCompareSpec: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "compare"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/comparisons/compare.rs`).
     public static func parse(_ code: String) -> Result<ChatCompareSpec, ChatVisualizationError> {
-        guard let data = code.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              case .object(let obj) = root
-        else {
-            return .failure(ChatVisualizationError("This compare block isn't valid JSON."))
-        }
-
-        guard case .array(let rawOptions) = obj["options"], rawOptions.count >= 2, rawOptions.count <= 10 else {
-            return .failure(ChatVisualizationError("A compare block needs 2 to 10 options."))
-        }
-        var options: [ChatCompareMatrixOption] = []
-        var seenOptionIDs: Set<String> = []
-        for (idx, raw) in rawOptions.enumerated() {
-            if case .string(let name) = raw {
-                let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !clean.isEmpty else { return .failure(ChatVisualizationError("Option \(idx + 1) needs a name.")) }
-                let id = clean
-                if seenOptionIDs.insert(id).inserted {
-                    options.append(ChatCompareMatrixOption(id: id, name: clean))
+        RustRichBlock.parse({ try parseRbCompare(source: code) }, map: { spec in
+            ChatCompareSpec(
+                title: spec.title,
+                subtitle: spec.subtitle,
+                options: spec.options.map {
+                    ChatCompareMatrixOption(id: $0.id, name: $0.name, subtitle: $0.subtitle, recommended: $0.recommended)
+                },
+                criteria: spec.criteria.map {
+                    ChatCompareCriterion(
+                        id: Int($0.id),
+                        name: $0.name,
+                        weight: $0.weight,
+                        dealbreaker: $0.dealbreaker,
+                        winner: $0.winner,
+                        values: $0.values,
+                        scores: $0.scores
+                    )
                 }
-            } else if case .object(let dict) = raw {
-                let name = dict["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let id = dict["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? name
-                guard !name.isEmpty, !id.isEmpty else {
-                    return .failure(ChatVisualizationError("Option \(idx + 1) needs a name."))
-                }
-                if seenOptionIDs.insert(id).inserted {
-                    options.append(ChatCompareMatrixOption(
-                        id: id,
-                        name: name,
-                        subtitle: dict["subtitle"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                        recommended: dict["recommended"]?.boolVal ?? false
-                    ))
-                }
-            }
-        }
-        guard options.count >= 2 else {
-            return .failure(ChatVisualizationError("A compare block needs at least 2 distinct options."))
-        }
-
-        guard case .array(let rawCriteria) = obj["criteria"], !rawCriteria.isEmpty, rawCriteria.count <= 40 else {
-            return .failure(ChatVisualizationError("A compare block needs 1 to 40 criteria rows."))
-        }
-
-        var criteria: [ChatCompareCriterion] = []
-        for (idx, raw) in rawCriteria.enumerated() {
-            guard case .object(let dict) = raw,
-                  let name = dict["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !name.isEmpty
-            else {
-                return .failure(ChatVisualizationError("Criterion \(idx + 1) needs a name."))
-            }
-            let weight: Double? = {
-                switch dict["weight"] {
-                case .int(let i): return Double(i)
-                case .double(let d): return d.isFinite ? d : nil
-                default: return nil
-                }
-            }()
-            let dealbreaker = dict["dealbreaker"]?.boolVal ?? false
-            let winner = dict["winner"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-
-            var values: [String: String] = [:]
-            if case .object(let valMap) = dict["values"] {
-                for (k, v) in valMap {
-                    values[k] = stringifyScalar(v)
-                }
-            }
-            var scores: [String: Double] = [:]
-            if case .object(let scoreMap) = dict["scores"] {
-                for (k, v) in scoreMap {
-                    switch v {
-                    case .int(let i): scores[k] = Double(i)
-                    case .double(let d) where d.isFinite: scores[k] = d
-                    default: break
-                    }
-                }
-            }
-
-            criteria.append(ChatCompareCriterion(
-                id: idx,
-                name: name,
-                weight: weight,
-                dealbreaker: dealbreaker,
-                winner: winner?.isEmpty == true ? nil : winner,
-                values: values,
-                scores: scores
-            ))
-        }
-
-        return .success(ChatCompareSpec(
-            title: obj["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-            subtitle: obj["subtitle"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-            options: options,
-            criteria: criteria
-        ))
-    }
-
-    private static func stringifyScalar(_ v: JSONValue) -> String {
-        switch v {
-        case .string(let s): s
-        case .int(let i): String(i)
-        case .double(let d): ChatChartSpec.compactNumber(d)
-        case .bool(let b): b ? "Yes" : "No"
-        case .null: "—"
-        default: ""
-        }
+            )
+        })
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Error returned when a ```chart or ```stats fence cannot be parsed or fails validation.
 public struct ChatChartError: Error, Sendable, Equatable, LocalizedError {
@@ -9,6 +10,20 @@ public struct ChatChartError: Error, Sendable, Equatable, LocalizedError {
     }
 
     public var errorDescription: String? { message }
+
+    /// Runs a Rust chart/stats/map parser and maps `RbError.Invalid` onto `ChatChartError`.
+    static func parseRust<Record, Spec>(
+        _ parser: () throws -> Record,
+        map: (Record) -> Spec
+    ) -> Result<Spec, ChatChartError> {
+        do {
+            return .success(map(try parser()))
+        } catch let RbError.Invalid(message) {
+            return .failure(ChatChartError(message))
+        } catch {
+            return .failure(ChatChartError(error.localizedDescription))
+        }
+    }
 }
 
 public enum ChatChartType: String, Sendable, Equatable, Hashable, Codable, CaseIterable {
@@ -246,171 +261,86 @@ public struct ChatChartSpec: Sendable, Equatable, Hashable {
         return first?.lowercased() == "chart"
     }
 
-    /// Parses and validates a ```chart JSON payload.
+    /// Parses and validates a ```chart JSON payload via the Rust core (`rich_blocks/charts/chart.rs`).
     public static func parse(_ code: String) -> Result<ChatChartSpec, ChatChartError> {
-        guard let data = code.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data)
-        else {
-            return .failure(ChatChartError("This chart isn't valid JSON."))
-        }
+        ChatChartError.parseRust({ try parseRbChart(source: code) }, map: { chart in
+            ChatChartSpec(
+                type: chartType(chart.chartType),
+                title: chart.title,
+                subtitle: chart.subtitle,
+                x: ChatChartAxis(label: chart.x.label, unit: chart.x.unit),
+                y: ChatChartAxis(label: chart.y.label, unit: chart.y.unit),
+                categories: chart.categories,
+                series: chart.series.map {
+                    ChatChartSeries(
+                        name: $0.name,
+                        values: $0.values,
+                        points: $0.points.map { ChatChartPoint(x: $0.x, y: $0.y) }
+                    )
+                },
+                histogramBins: chart.histogramBins.map {
+                    ChatHistogramBin(lower: $0.lower, upper: $0.upper, count: Int($0.count), label: $0.label)
+                },
+                heatmap: chart.heatmap.map {
+                    ChatHeatmapData(
+                        xLabels: $0.xLabels,
+                        yLabels: $0.yLabels,
+                        matrix: $0.matrix,
+                        minValue: $0.minValue,
+                        maxValue: $0.maxValue
+                    )
+                },
+                calendarDays: chart.calendarDays.map {
+                    ChatCalendarDay(date: $0.date, value: $0.value)
+                },
+                radarMax: chart.radarMax,
+                sparklineValues: chart.sparklineValues,
+                sparklineDelta: chart.sparklineDelta,
+                sparklineTone: chart.sparklineTone,
+                waterfallItems: chart.waterfallItems.map {
+                    ChatWaterfallItem(
+                        id: Int($0.id),
+                        label: $0.label,
+                        value: $0.value,
+                        kind: waterfallKind($0.kind),
+                        startY: $0.startY,
+                        endY: $0.endY
+                    )
+                },
+                sankey: chart.sankey.map {
+                    ChatSankeyData(
+                        nodes: $0.nodes.map { ChatSankeyNode(id: $0.id, label: $0.label, group: $0.group) },
+                        links: $0.links.map { ChatSankeyLink(from: $0.from, to: $0.to, value: $0.value) }
+                    )
+                }
+            )
+        })
+    }
 
-        let obj = asObject(root)
-        let rawType = (obj["type"]?.stringValue ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "_", with: "-")
-        guard let type = ChatChartType(rawValue: rawType) else {
-            return .failure(ChatChartError("Unsupported chart type. Expected bar, stacked-bar, line, area, stacked-area, scatter, histogram, heatmap, calendar-heatmap, radar, sparkline, waterfall or sankey."))
-        }
-
-        let title = trimmedText(obj["title"])
-        let subtitle = trimmedText(obj["subtitle"])
-        let xObj = asObject(obj["x"])
-        let yObj = asObject(obj["y"])
-        let xAxis = ChatChartAxis(label: trimmedText(xObj["label"]), unit: trimmedText(xObj["unit"]))
-        let yAxis = ChatChartAxis(label: trimmedText(yObj["label"]), unit: trimmedText(yObj["unit"]))
-
-        switch type {
-        case .histogram:
-            return parseHistogram(obj: obj, title: title, subtitle: subtitle, xAxis: xAxis, yAxis: yAxis)
-        case .heatmap:
-            return parseHeatmap(obj: obj, title: title, subtitle: subtitle, xAxis: xAxis, yAxis: yAxis)
-        case .calendarHeatmap:
-            return parseCalendarHeatmap(obj: obj, title: title, subtitle: subtitle, xAxis: xAxis, yAxis: yAxis)
-        case .sparkline:
-            return parseSparkline(obj: obj, title: title, subtitle: subtitle, xAxis: xAxis, yAxis: yAxis)
-        case .waterfall:
-            return parseWaterfall(obj: obj, title: title, subtitle: subtitle, xAxis: xAxis, yAxis: yAxis)
-        case .sankey:
-            return parseSankey(obj: obj, title: title, subtitle: subtitle, xAxis: xAxis, yAxis: yAxis)
-        case .bar, .stackedBar, .line, .area, .stackedArea, .scatter, .radar:
-            return parseSeriesChart(type: type, obj: obj, title: title, subtitle: subtitle, xAxis: xAxis, yAxis: yAxis)
+    private static func chartType(_ kind: RbChartType) -> ChatChartType {
+        switch kind {
+        case .bar: return .bar
+        case .stackedBar: return .stackedBar
+        case .line: return .line
+        case .area: return .area
+        case .stackedArea: return .stackedArea
+        case .scatter: return .scatter
+        case .histogram: return .histogram
+        case .heatmap: return .heatmap
+        case .calendarHeatmap: return .calendarHeatmap
+        case .radar: return .radar
+        case .sparkline: return .sparkline
+        case .waterfall: return .waterfall
+        case .sankey: return .sankey
         }
     }
 
-    // MARK: - Type-Specific Parsers
-
-    private static func parseSeriesChart(
-        type: ChatChartType,
-        obj: [String: JSONValue],
-        title: String?,
-        subtitle: String?,
-        xAxis: ChatChartAxis,
-        yAxis: ChatChartAxis
-    ) -> Result<ChatChartSpec, ChatChartError> {
-        let rawSeries: [[String: JSONValue]]
-        if case .array(let arr) = obj["series"] {
-            rawSeries = arr.map(asObject)
-        } else {
-            rawSeries = []
+    private static func waterfallKind(_ kind: RbChartWaterfallKind) -> ChatWaterfallItem.Kind {
+        switch kind {
+        case .start: return .start
+        case .delta: return .delta
+        case .total: return .total
         }
-
-        let maxSeries = type == .scatter ? Limits.scatterSeries : Limits.series
-        if rawSeries.isEmpty || rawSeries.count > maxSeries {
-            return .failure(ChatChartError("A \(type.rawValue) chart needs 1 to \(maxSeries) series."))
-        }
-
-        let categories: [String]
-        if case .array(let arr) = obj["categories"] {
-            categories = arr.map(stringifyJSON)
-        } else {
-            categories = []
-        }
-
-        if type == .radar && (categories.count < 3 || categories.count > 12) {
-            return .failure(ChatChartError("A radar chart needs 3 to 12 categories."))
-        } else if type != .scatter && (categories.isEmpty || categories.count > Limits.categories) {
-            return .failure(ChatChartError("A \(type.rawValue) chart needs 1 to \(Limits.categories) categories."))
-        }
-
-        var parsedSeries: [ChatChartSeries] = []
-        parsedSeries.reserveCapacity(rawSeries.count)
-
-        for entry in rawSeries {
-            let name = trimmedText(entry["name"]) ?? ""
-            if name.isEmpty && rawSeries.count > 1 {
-                return .failure(ChatChartError("Each series needs a name."))
-            }
-
-            if type == .scatter {
-                var points: [ChatChartPoint] = []
-                if case .array(let rawPoints) = entry["points"] {
-                    for p in rawPoints {
-                        if case .array(let pair) = p, pair.count == 2,
-                           let px = finiteDouble(pair[0]),
-                           let py = finiteDouble(pair[1]) {
-                            points.append(ChatChartPoint(x: px, y: py))
-                        }
-                    }
-                }
-                if points.isEmpty || points.count > Limits.points {
-                    return .failure(ChatChartError("Each series needs 1 to \(Limits.points) points."))
-                }
-                parsedSeries.append(ChatChartSeries(name: name, values: [], points: points))
-            } else {
-                let rawValues: [JSONValue]
-                if case .array(let arr) = entry["values"] {
-                    rawValues = arr
-                } else {
-                    rawValues = []
-                }
-                let values = rawValues.map(finiteDouble)
-                if values.count != categories.count || values.allSatisfy({ $0 == nil }) {
-                    return .failure(ChatChartError("Series \"\(name)\" needs one value per category."))
-                }
-                parsedSeries.append(ChatChartSeries(name: name, values: values, points: []))
-            }
-        }
-
-        let radarMax = obj["max"].flatMap(finiteDouble)
-        return .success(ChatChartSpec(
-            type: type,
-            title: title,
-            subtitle: subtitle,
-            x: xAxis,
-            y: yAxis,
-            categories: categories,
-            series: parsedSeries,
-            radarMax: radarMax
-        ))
-    }
-
-    private static func parseHistogram(
-        obj: [String: JSONValue],
-        title: String?,
-        subtitle: String?,
-        xAxis: ChatChartAxis,
-        yAxis: ChatChartAxis
-    ) -> Result<ChatChartSpec, ChatChartError> {
-        var rawVals: [Double] = []
-        if case .array(let arr) = obj["values"] {
-            rawVals = arr.compactMap(finiteDouble)
-        } else if case .array(let seriesArr) = obj["series"],
-                  let first = seriesArr.first.map(asObject),
-                  case .array(let arr) = first["values"] {
-            rawVals = arr.compactMap(finiteDouble)
-        }
-        guard !rawVals.isEmpty, rawVals.count <= Limits.histogramValues else {
-            return .failure(ChatChartError("A histogram needs 1 to \(Limits.histogramValues) numeric values."))
-        }
-        let requestedBins: Int
-        if let b = obj["bins"].flatMap(finiteDouble) {
-            // Clamp before converting: "bins" is whatever the agent wrote, and `Int(_:)` traps past Int's range.
-            requestedBins = Int(max(2, min(30, b.rounded())))
-        } else {
-            requestedBins = max(3, min(16, Int(ceil(sqrt(Double(rawVals.count))))))
-        }
-        let lo = rawVals.min() ?? 0
-        let hi = rawVals.max() ?? 0
-        let bins = computeHistogramBins(values: rawVals, binCount: requestedBins, minVal: lo, maxVal: hi)
-        return .success(ChatChartSpec(
-            type: .histogram,
-            title: title,
-            subtitle: subtitle,
-            x: xAxis,
-            y: yAxis,
-            histogramBins: bins
-        ))
     }
 
     public static func computeHistogramBins(values: [Double], binCount: Int, minVal: Double, maxVal: Double) -> [ChatHistogramBin] {
@@ -440,215 +370,6 @@ public struct ChatChartSpec: Sendable, Equatable, Hashable {
                 label: "\(compactNumber(lo))–\(compactNumber(hi))"
             )
         }
-    }
-
-    private static func parseHeatmap(
-        obj: [String: JSONValue],
-        title: String?,
-        subtitle: String?,
-        xAxis: ChatChartAxis,
-        yAxis: ChatChartAxis
-    ) -> Result<ChatChartSpec, ChatChartError> {
-        let xLabels: [String] = {
-            if case .array(let arr) = obj["xLabels"] { return arr.map(stringifyJSON) }
-            if case .array(let arr) = obj["x_labels"] { return arr.map(stringifyJSON) }
-            if case .array(let arr) = obj["columns"] { return arr.map(stringifyJSON) }
-            return []
-        }()
-        let yLabels: [String] = {
-            if case .array(let arr) = obj["yLabels"] { return arr.map(stringifyJSON) }
-            if case .array(let arr) = obj["y_labels"] { return arr.map(stringifyJSON) }
-            if case .array(let arr) = obj["rows"] { return arr.map(stringifyJSON) }
-            return []
-        }()
-        guard !xLabels.isEmpty, xLabels.count <= Limits.heatmapAxis,
-              !yLabels.isEmpty, yLabels.count <= Limits.heatmapAxis
-        else {
-            return .failure(ChatChartError("A heatmap needs 1 to \(Limits.heatmapAxis) xLabels and yLabels."))
-        }
-        guard case .array(let rawRows) = obj["matrix"], rawRows.count == yLabels.count else {
-            return .failure(ChatChartError("A heatmap matrix must have one row per yLabel."))
-        }
-        var matrix: [[Double?]] = []
-        var allNums: [Double] = []
-        for rawRow in rawRows {
-            guard case .array(let cells) = rawRow, cells.count == xLabels.count else {
-                return .failure(ChatChartError("Each heatmap row needs one value per xLabel."))
-            }
-            let parsedRow = cells.map(finiteDouble)
-            allNums.append(contentsOf: parsedRow.compactMap { $0 })
-            matrix.append(parsedRow)
-        }
-        guard let lo = allNums.min(), let hi = allNums.max() else {
-            return .failure(ChatChartError("A heatmap needs at least one numeric cell."))
-        }
-        return .success(ChatChartSpec(
-            type: .heatmap,
-            title: title,
-            subtitle: subtitle,
-            x: xAxis,
-            y: yAxis,
-            heatmap: ChatHeatmapData(xLabels: xLabels, yLabels: yLabels, matrix: matrix, minValue: lo, maxValue: hi)
-        ))
-    }
-
-    private static func parseCalendarHeatmap(
-        obj: [String: JSONValue],
-        title: String?,
-        subtitle: String?,
-        xAxis: ChatChartAxis,
-        yAxis: ChatChartAxis
-    ) -> Result<ChatChartSpec, ChatChartError> {
-        guard case .array(let rawDays) = obj["days"], !rawDays.isEmpty, rawDays.count <= Limits.calendarDays else {
-            return .failure(ChatChartError("A calendar-heatmap needs 1 to \(Limits.calendarDays) day entries."))
-        }
-        var days: [ChatCalendarDay] = []
-        for raw in rawDays {
-            let d = asObject(raw)
-            guard let date = trimmedText(d["date"]), date.count >= 10,
-                  let val = d["value"].flatMap(finiteDouble)
-            else {
-                return .failure(ChatChartError("Each calendar-heatmap day needs a YYYY-MM-DD date and numeric value."))
-            }
-            days.append(ChatCalendarDay(date: String(date.prefix(10)), value: val))
-        }
-        days.sort { $0.date < $1.date }
-        return .success(ChatChartSpec(
-            type: .calendarHeatmap,
-            title: title,
-            subtitle: subtitle,
-            x: xAxis,
-            y: yAxis,
-            calendarDays: days
-        ))
-    }
-
-    private static func parseSparkline(
-        obj: [String: JSONValue],
-        title: String?,
-        subtitle: String?,
-        xAxis: ChatChartAxis,
-        yAxis: ChatChartAxis
-    ) -> Result<ChatChartSpec, ChatChartError> {
-        var vals: [Double] = []
-        if case .array(let arr) = obj["values"] {
-            vals = arr.compactMap(finiteDouble)
-        } else if case .array(let sArr) = obj["series"],
-                  let first = sArr.first.map(asObject),
-                  case .array(let arr) = first["values"] {
-            vals = arr.compactMap(finiteDouble)
-        }
-        guard vals.count >= 2, vals.count <= Limits.points else {
-            return .failure(ChatChartError("A sparkline needs 2 to \(Limits.points) numeric values."))
-        }
-        return .success(ChatChartSpec(
-            type: .sparkline,
-            title: title,
-            subtitle: subtitle,
-            x: xAxis,
-            y: yAxis,
-            sparklineValues: vals,
-            sparklineDelta: trimmedText(obj["delta"]),
-            sparklineTone: trimmedText(obj["tone"])
-        ))
-    }
-
-    private static func parseWaterfall(
-        obj: [String: JSONValue],
-        title: String?,
-        subtitle: String?,
-        xAxis: ChatChartAxis,
-        yAxis: ChatChartAxis
-    ) -> Result<ChatChartSpec, ChatChartError> {
-        guard case .array(let rawItems) = obj["items"], !rawItems.isEmpty, rawItems.count <= Limits.categories else {
-            return .failure(ChatChartError("A waterfall chart needs 1 to \(Limits.categories) items."))
-        }
-        var running = 0.0
-        var items: [ChatWaterfallItem] = []
-        for (idx, raw) in rawItems.enumerated() {
-            let entry = asObject(raw)
-            let label = trimmedText(entry["label"]) ?? "Step \(idx + 1)"
-            let rawKind = (trimmedText(entry["kind"]) ?? (idx == 0 ? "start" : "delta")).lowercased()
-            let kind = ChatWaterfallItem.Kind(rawValue: rawKind) ?? .delta
-            let val = entry["value"].flatMap(finiteDouble)
-            switch kind {
-            case .start:
-                let v = val ?? 0
-                running = v
-                items.append(ChatWaterfallItem(id: idx, label: label, value: v, kind: .start, startY: 0, endY: v))
-            case .total:
-                let v = val ?? running
-                running = v
-                items.append(ChatWaterfallItem(id: idx, label: label, value: v, kind: .total, startY: 0, endY: v))
-            case .delta:
-                guard let v = val else {
-                    return .failure(ChatChartError("Waterfall item “\(label)” needs a numeric value."))
-                }
-                let startY = running
-                running += v
-                items.append(ChatWaterfallItem(id: idx, label: label, value: v, kind: .delta, startY: startY, endY: running))
-            }
-        }
-        return .success(ChatChartSpec(
-            type: .waterfall,
-            title: title,
-            subtitle: subtitle,
-            x: xAxis,
-            y: yAxis,
-            waterfallItems: items
-        ))
-    }
-
-    private static func parseSankey(
-        obj: [String: JSONValue],
-        title: String?,
-        subtitle: String?,
-        xAxis: ChatChartAxis,
-        yAxis: ChatChartAxis
-    ) -> Result<ChatChartSpec, ChatChartError> {
-        guard case .array(let rawLinks) = obj["links"], !rawLinks.isEmpty else {
-            return .failure(ChatChartError("A sankey chart needs at least one link with from, to, and positive value."))
-        }
-        var nodeMap: [String: ChatSankeyNode] = [:]
-        var nodeOrder: [String] = []
-        if case .array(let rawNodes) = obj["nodes"] {
-            for raw in rawNodes.prefix(40) {
-                let n = asObject(raw)
-                guard let id = trimmedText(n["id"]) else { continue }
-                let label = trimmedText(n["label"]) ?? id
-                nodeMap[id] = ChatSankeyNode(id: id, label: label, group: trimmedText(n["group"]))
-                nodeOrder.append(id)
-            }
-        }
-        var links: [ChatSankeyLink] = []
-        for raw in rawLinks.prefix(120) {
-            let l = asObject(raw)
-            guard let from = trimmedText(l["from"] ?? l["source"]),
-                  let to = trimmedText(l["to"] ?? l["target"]),
-                  from != to,
-                  let val = l["value"].flatMap(finiteDouble), val > 0 else { continue }
-            if nodeMap[from] == nil {
-                nodeMap[from] = ChatSankeyNode(id: from, label: from)
-                nodeOrder.append(from)
-            }
-            if nodeMap[to] == nil {
-                nodeMap[to] = ChatSankeyNode(id: to, label: to)
-                nodeOrder.append(to)
-            }
-            links.append(ChatSankeyLink(from: from, to: to, value: val))
-        }
-        guard !links.isEmpty else {
-            return .failure(ChatChartError("Sankey links need valid from, to, and positive value."))
-        }
-        let nodes = nodeOrder.compactMap { nodeMap[$0] }
-        return .success(ChatChartSpec(
-            type: .sankey,
-            title: title,
-            subtitle: subtitle,
-            x: xAxis,
-            y: yAxis,
-            sankey: ChatSankeyData(nodes: nodes, links: links)
-        ))
     }
 
     // MARK: - Ticks & Formatting
@@ -792,41 +513,7 @@ public struct ChatChartSpec: Sendable, Equatable, Hashable {
         }
     }
 
-    // MARK: - Private JSON & Number Helpers
-
-    fileprivate static func asObject(_ value: JSONValue?) -> [String: JSONValue] {
-        if case .object(let dict) = value { return dict }
-        return [:]
-    }
-
-    fileprivate static func trimmedText(_ value: JSONValue?) -> String? {
-        guard let raw = value?.stringValue else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    fileprivate static func finiteDouble(_ value: JSONValue) -> Double? {
-        switch value {
-        case .int(let i):
-            return Double(i)
-        case .double(let d):
-            return d.isFinite ? d : nil
-        default:
-            return nil
-        }
-    }
-
-    fileprivate static func stringifyJSON(_ value: JSONValue) -> String {
-        switch value {
-        case .string(let s): return s
-        case .int(let i): return String(i)
-        case .double(let d): return formatCleanNumber(d)
-        case .bool(let b): return b ? "true" : "false"
-        case .null: return "null"
-        case .array(let a): return a.map(stringifyJSON).joined(separator: ",")
-        case .object: return "[object Object]"
-        }
-    }
+    // MARK: - Private Number Helpers
 
     private static func roundToPrecision(_ value: Double, significantDigits: Int) -> Double {
         guard value != 0, value.isFinite else { return 0 }
@@ -891,60 +578,24 @@ public struct ChatStatsSpec: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "stats"
     }
 
+    /// Parses and validates a ```stats JSON payload via the Rust core (`rich_blocks/charts/stats.rs`).
     public static func parse(_ code: String) -> Result<ChatStatsSpec, ChatChartError> {
-        guard let data = code.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data)
-        else {
-            return .failure(ChatChartError("This stats block isn't valid JSON."))
-        }
-        let obj = ChatChartSpec.asObject(root)
-        let rawItems: [JSONValue]
-        if case .array(let arr) = obj["items"] {
-            rawItems = arr
-        } else if case .array(let arr) = obj["tiles"] {
-            rawItems = arr
-        } else if case .array(let arr) = root {
-            rawItems = arr
-        } else {
-            rawItems = []
-        }
-        guard !rawItems.isEmpty, rawItems.count <= 12 else {
-            return .failure(ChatChartError("A stats block needs 1 to 12 items."))
-        }
-        var tiles: [ChatStatTile] = []
-        for (idx, raw) in rawItems.enumerated() {
-            let item = ChatChartSpec.asObject(raw)
-            guard let label = ChatChartSpec.trimmedText(item["label"]) else {
-                return .failure(ChatChartError("Stat item \(idx + 1) needs a label."))
-            }
-            let valueStr: String
-            if let v = item["value"] {
-                let s = ChatChartSpec.stringifyJSON(v).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !s.isEmpty, s != "null" else {
-                    return .failure(ChatChartError("Stat item \"\(label)\" needs a value."))
+        ChatChartError.parseRust({ try parseRbStats(source: code) }, map: { stats in
+            ChatStatsSpec(
+                title: stats.title,
+                subtitle: stats.subtitle,
+                items: stats.items.map {
+                    ChatStatTile(
+                        id: Int($0.id),
+                        label: $0.label,
+                        value: $0.value,
+                        delta: $0.delta,
+                        tone: $0.tone,
+                        subtitle: $0.subtitle,
+                        sparkline: $0.sparkline
+                    )
                 }
-                valueStr = ChatChartSpec.withUnit(s, unit: ChatChartSpec.trimmedText(item["unit"]))
-            } else {
-                return .failure(ChatChartError("Stat item \"\(label)\" needs a value."))
-            }
-            var spark: [Double] = []
-            if case .array(let sArr) = item["sparkline"] {
-                spark = sArr.compactMap(ChatChartSpec.finiteDouble)
-            }
-            tiles.append(ChatStatTile(
-                id: idx,
-                label: label,
-                value: valueStr,
-                delta: ChatChartSpec.trimmedText(item["delta"]),
-                tone: ChatChartSpec.trimmedText(item["tone"]),
-                subtitle: ChatChartSpec.trimmedText(item["subtitle"]),
-                sparkline: spark
-            ))
-        }
-        return .success(ChatStatsSpec(
-            title: ChatChartSpec.trimmedText(obj["title"]),
-            subtitle: ChatChartSpec.trimmedText(obj["subtitle"]),
-            items: tiles
-        ))
+            )
+        })
     }
 }
