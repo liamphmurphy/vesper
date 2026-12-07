@@ -60,153 +60,11 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(spec.runs[1].output, "all clean")
     }
 
-    func testGoVerboseOutputCountsLeavesAndAttachesEarlierMessages() {
-        let output = """
-        === RUN   TestA
-        --- PASS: TestA (0.00s)
-        === RUN   TestB
-        === RUN   TestB/sub1
-            b_test.go:12: want 1
-                got 2
-        === RUN   TestB/sub2
-        --- FAIL: TestB (0.01s)
-            --- FAIL: TestB/sub1 (0.00s)
-            --- PASS: TestB/sub2 (0.00s)
-        === RUN   TestC
-        --- SKIP: TestC (0.00s)
-        FAIL
-        FAIL\texample.com/pkg\t0.123s
-        """
-        let result = ChatRunSpec.analyze(output: output)
-        XCTAssertEqual(result.summary, ChatRunSpec.Summary(passed: 2, failed: 1, skipped: 1))
-        XCTAssertEqual(result.failures, [ChatRunSpec.Failure(name: "TestB/sub1", message: "want 1\ngot 2", location: "b_test.go:12")])
-        XCTAssertEqual(result.durationMs ?? 0, 123, accuracy: 0.001)
-        XCTAssertNil(result.exitCode, "the exit code is only taken when the output states it")
-    }
-
-    func testXCTestOutputUsesTheExecutedTotals() {
-        let output = """
-        Test Suite 'All tests' started at 2026-12-01 10:00:00.000.
-        Test Case '-[VesperCoreTests.FooTests testA]' started.
-        Test Case '-[VesperCoreTests.FooTests testA]' passed (0.001 seconds).
-        Test Case '-[VesperCoreTests.FooTests testB]' started.
-        /Users/me/Foo/FooTests.swift:42: error: -[VesperCoreTests.FooTests testB] : XCTAssertEqual failed: ("1") is not equal to ("2")
-        Test Case '-[VesperCoreTests.FooTests testB]' failed (0.002 seconds).
-        Executed 12 tests, with 1 test skipped and 1 failure (0 unexpected) in 0.250 (0.260) seconds
-        """
-        let result = ChatRunSpec.analyze(output: output)
-        XCTAssertEqual(result.summary, ChatRunSpec.Summary(passed: 10, failed: 1, skipped: 1))
-        XCTAssertEqual(result.failures, [ChatRunSpec.Failure(name: "FooTests.testB", message: #"XCTAssertEqual failed: ("1") is not equal to ("2")"#, location: "/Users/me/Foo/FooTests.swift:42")])
-        XCTAssertEqual(result.durationMs ?? 0, 250, accuracy: 0.001)
-    }
-
-    func testXCTestCountsFailedTestsNotFailedAssertions() {
-        let output = """
-        Test Case '-[VesperCoreTests.FooTests testA]' passed (0.001 seconds).
-        /Users/me/Foo/FooTests.swift:42: error: -[VesperCoreTests.FooTests testB] : XCTAssertEqual failed: ("1") is not equal to ("2")
-        /Users/me/Foo/FooTests.swift:43: error: -[VesperCoreTests.FooTests testB] : XCTAssertTrue failed
-        Test Case '-[VesperCoreTests.FooTests testB]' failed (0.002 seconds).
-        Executed 12 tests, with 2 failures (0 unexpected) in 0.250 (0.260) seconds
-        """
-        let result = ChatRunSpec.analyze(output: output)
-        XCTAssertEqual(result.summary, ChatRunSpec.Summary(passed: 11, failed: 1), "two assertions failing in one test are one failed test")
-        XCTAssertEqual(result.failures.count, 1)
-
-        let oneTest = """
-        Test Case '-[S t]' failed (0.002 seconds).
-        Executed 1 test, with 3 failures (0 unexpected) in 0.010 (0.010) seconds
-        """
-        XCTAssertEqual(ChatRunSpec.analyze(output: oneTest).summary, ChatRunSpec.Summary(failed: 1))
-
-        // Without per-test lines the failures count is all there is.
-        XCTAssertEqual(ChatRunSpec.analyze(output: "Executed 5 tests, with 2 failures (0 unexpected) in 0.1 (0.1) seconds").summary, ChatRunSpec.Summary(passed: 3, failed: 2))
-    }
-
-    func testPytestSummaryAndShortFailures() {
-        let output = """
-        ============================= test session starts ==============================
-        FAILED tests/test_api.py::test_create - AssertionError: assert 500 == 201
-        ==== 1 failed, 10 passed, 2 skipped in 0.42s ====
-        """
-        let result = ChatRunSpec.analyze(output: output)
-        XCTAssertEqual(result.summary, ChatRunSpec.Summary(passed: 10, failed: 1, skipped: 2))
-        XCTAssertEqual(result.failures, [ChatRunSpec.Failure(name: "test_create", message: "AssertionError: assert 500 == 201", location: "tests/test_api.py")])
-        XCTAssertEqual(result.durationMs ?? 0, 420, accuracy: 0.001)
-    }
-
-    func testPytestTotalsWithNothingPassedOrFailed() {
-        let skipped = ChatRunSpec.analyze(output: "==== 3 skipped in 0.02s ====")
-        XCTAssertEqual(skipped.summary, ChatRunSpec.Summary(skipped: 3))
-        XCTAssertEqual(skipped.summary?.text, "3 skipped")
-        XCTAssertEqual(skipped.durationMs ?? 0, 20, accuracy: 0.001)
-        XCTAssertEqual(ChatRunSpec.analyze(output: "==== 2 xfailed, 1 skipped in 0.10s ====").summary, ChatRunSpec.Summary(skipped: 3))
-    }
-
-    func testJestAndVitestSummaries() {
-        let jest = ChatRunSpec.analyze(output: """
-          ● Parser › handles fences
-
-            expect(received).toBe(expected)
-
-        Tests:       1 failed, 14 passed, 15 total
-        Time:        1.234 s
-        """)
-        XCTAssertEqual(jest.summary, ChatRunSpec.Summary(passed: 14, failed: 1))
-        XCTAssertEqual(jest.failures.map(\.name), ["Parser › handles fences"])
-        XCTAssertEqual(jest.durationMs ?? 0, 1234, accuracy: 0.001)
-
-        let vitest = ChatRunSpec.analyze(output: " Test Files  1 failed (1)\n      Tests  1 failed | 14 passed | 2 skipped (17)\n")
-        XCTAssertEqual(vitest.summary, ChatRunSpec.Summary(passed: 14, failed: 1, skipped: 2))
-    }
-
-    func testCargoSumsEveryTestBinaryAndReadsPanics() {
-        let output = """
-        running 3 tests
-        test parse::ok_case ... ok
-        test parse::bad_case ... FAILED
-        test parse::slow ... ignored
-
-        failures:
-
-        ---- parse::bad_case stdout ----
-        thread 'parse::bad_case' panicked at src/parse.rs:42:9:
-        assertion `left == right` failed
-
-        test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
-
-        running 2 tests
-        test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
-        """
-        let result = ChatRunSpec.analyze(output: output)
-        XCTAssertEqual(result.summary, ChatRunSpec.Summary(passed: 3, failed: 1, skipped: 1))
-        XCTAssertEqual(result.failures, [ChatRunSpec.Failure(name: "parse::bad_case", message: "assertion `left == right` failed", location: "src/parse.rs:42")])
-        XCTAssertEqual(result.durationMs ?? 0, 30, accuracy: 0.001)
-    }
-
     func testRunDurationsReadAsPeopleSayThem() {
         XCTAssertEqual(ChatRunSpec.formatDuration(ms: 850), "850 ms")
         XCTAssertEqual(ChatRunSpec.formatDuration(ms: 2410), "2.41 s")
         XCTAssertEqual(ChatRunSpec.formatDuration(ms: 72_000), "1 m 12 s")
         XCTAssertEqual(ChatRunSpec.formatDuration(ms: 3_840_000), "1 h 4 m")
-    }
-
-    func testRunClampsExtremeNumbersInsteadOfTrapping() throws {
-        for duration in ["1e300", #""inf""#, #""nan""#] {
-            let spec = try ChatRunSpec.parse(#"{"runs":[{"command":"x","durationMs":\#(duration)}]}"#).get()
-            XCTAssertNil(spec.runs[0].durationMs, duration)
-            XCTAssertFalse(spec.markdownFallback.isEmpty)
-        }
-        XCTAssertEqual(try ChatRunSpec.parse(#"{"runs":[{"command":"x","durationMs":1e12}]}"#).get().runs[0].durationText, "277777 h 46 m")
-        XCTAssertEqual(ChatRunSpec.formatDuration(ms: .infinity), "277777 h 46 m")
-
-        let big = try ChatRunSpec.parse(#"{"runs":[{"command":"x","summary":{"passed":9223372036854775807,"failed":1,"skipped":9223372036854775807}}]}"#).get()
-        XCTAssertEqual(big.runs[0].summary, ChatRunSpec.Summary(passed: 1_000_000_000, failed: 1, skipped: 1_000_000_000))
-        XCTAssertEqual(big.runs[0].summary?.total, 2_000_000_001)
-
-        let xctest = ChatRunSpec.analyze(output: "Executed 9223372036854775807 tests, with 9223372036854775807 tests skipped and 9223372036854775807 failures in 99999999999999999999999.5 (1.0) seconds")
-        XCTAssertEqual(xctest.summary, ChatRunSpec.Summary(failed: 1_000_000_000, skipped: 1_000_000_000))
-        XCTAssertNil(xctest.durationMs, "a duration past the limit is dropped")
-        XCTAssertEqual(ChatRunSpec.analyze(output: "test result: ok. 9223372036854775807 passed; 9223372036854775807 failed; 0 ignored").summary?.total, 2_000_000_000)
     }
 
     func testRunErrors() {
@@ -272,36 +130,6 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(spec.frames.map(\.line), [770, 42, 18, 10])
         XCTAssertEqual(spec.frames.map(\.inApp), [false, true, true, true])
         XCTAssertEqual(spec.highlightedFrameIndex, 1)
-    }
-
-    func testStacktraceKeepsRelativeInternalAndGopathCodeInApp() throws {
-        let go = try ChatStacktraceSpec.parse(#"{"frames":[{"function":"runtime.goPanicIndex","file":"/usr/local/go/src/runtime/panic.go","line":115},{"function":"render.parseFence","file":"internal/render/fence.go","line":42}]}"#).get()
-        XCTAssertEqual(go.frames.map(\.inApp), [false, true])
-        XCTAssertEqual(go.highlightedFrameIndex, 1)
-
-        XCTAssertFalse(ChatStacktraceSpec.isLibraryFrame(function: "main.main", file: "/home/me/go/src/github.com/me/app/main.go"))
-        XCTAssertFalse(ChatStacktraceSpec.isLibraryFrame(function: "main.main", file: "/go/src/app/main.go", language: "go"))
-        XCTAssertTrue(ChatStacktraceSpec.isLibraryFrame(function: "fmt.Println", file: "/opt/homebrew/Cellar/go/1.23/libexec/src/fmt/print.go"))
-        XCTAssertTrue(ChatStacktraceSpec.isLibraryFrame(function: "Module._compile", file: "internal/modules/cjs/loader.js", language: "javascript"))
-    }
-
-    func testStacktraceTreatsTrimpathGoStdlibAsLibrary() throws {
-        let source = """
-        panic: boom
-
-        goroutine 7 [running]:
-        runtime.gopanic({0x1234, 0xc0000})
-        \truntime/panic.go:770 +0x132
-        example.com/app/render.parseFence(...)
-        \texample.com/app/render/fence.go:42 +0x1d
-        testing.tRunner(0xc000102000, 0x1)
-        \ttesting/testing.go:1689 +0xfb
-        """
-        let spec = try ChatStacktraceSpec.parse(source).get()
-        XCTAssertEqual(spec.frames.map(\.inApp), [false, true, false])
-        XCTAssertEqual(spec.highlightedFrameIndex, 1)
-        XCTAssertTrue(ChatStacktraceSpec.isLibraryFrame(function: "sync.(*Once).Do", file: "sync/once.go", language: "go"))
-        XCTAssertFalse(ChatStacktraceSpec.isLibraryFrame(function: "runtime.helper", file: "src/runtime.py", language: "python"))
     }
 
     func testStacktraceReadsAPythonTraceback() throws {
@@ -506,12 +334,6 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertFalse(raw.markdownFallback.isEmpty)
     }
 
-    func testChangesetRenameSplitting() {
-        XCTAssertTrue(ChatChangesetSpec.splitRename("src/{ => sub}/a.go", arrow: "=>") == ("src/sub/a.go", "src/a.go"))
-        XCTAssertTrue(ChatChangesetSpec.splitRename("{a => b}/x.md", arrow: "=>") == ("b/x.md", "a/x.md"))
-        XCTAssertTrue(ChatChangesetSpec.splitRename("plain.txt", arrow: "->") == ("plain.txt", nil))
-    }
-
     func testChangesetErrors() {
         XCTAssertEqual(ChatChangesetSpec.parse(#"{"files":[{"status":"added"}]}"#).failureMessage, "A changeset block needs files, each with a path.")
         XCTAssertEqual(ChatChangesetSpec.parse("nothing to see").failureMessage, "A changeset block needs files: paste git status --short, git diff --stat or --numstat output.")
@@ -677,28 +499,6 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(spec.levelCounts.map(\.key), ["error", "warn", "info", "debug", "other"])
         XCTAssertEqual(spec.levelCounts.first?.count, 4)
         XCTAssertEqual(spec.visibleIndices(hidden: ["other", "error"], query: "").count, 4)
-    }
-
-    func testLogsLevelWords() {
-        for (word, level) in [("ERR", ChatLogsSpec.Level.error), ("Warning", .warn), ("CRITICAL", .fatal), ("panic", .fatal), ("TRACE", .trace), ("dbg", .debug), ("Info", .info)] {
-            XCTAssertEqual(ChatLogsSpec.Level.from(word), level, word)
-        }
-        XCTAssertNil(ChatLogsSpec.Level.from("errors"))
-        XCTAssertEqual(ChatLogsSpec.parseLine("[2026-12-01 10:00:00] [FATAL] out of memory").level, .fatal)
-        XCTAssertEqual(ChatLogsSpec.parseLine("[2026-12-01 10:00:00] [FATAL] out of memory").time, "2026-12-01 10:00:00")
-    }
-
-    func testLogsReadPythonDefaultAndTabSeparatedLevels() {
-        let python = ChatLogsSpec.parseLine("WARNING:root:disk almost full")
-        XCTAssertEqual(python.level, .warn)
-        XCTAssertEqual(python.message, "root:disk almost full")
-
-        let zap = ChatLogsSpec.parseLine("2026-12-01T12:00:01.120Z\tERROR\tapi/server.go:42\tpq: connection refused")
-        XCTAssertEqual(zap.time, "2026-12-01T12:00:01.120Z")
-        XCTAssertEqual(zap.level, .error)
-        XCTAssertEqual(zap.message, "api/server.go:42\tpq: connection refused")
-
-        XCTAssertEqual(ChatLogsSpec.parseLine("ERROR: x").message, "x")
     }
 
     func testLogsTreatsJSONLogLinesAsRawText() throws {
@@ -938,16 +738,6 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(spec.startLine, 1_000_000_000)
         XCTAssertEqual(spec.endLine, 1_000_000_001)
         XCTAssertTrue(spec.markdownFallback.contains("1000000001  b"))
-    }
-
-    func testCodeTourLineRanges() {
-        XCTAssertEqual(ChatCodeTourSpec.lineRange(.string("5–8")), 5 ... 8)
-        XCTAssertEqual(ChatCodeTourSpec.lineRange(.string(" 7 ")), 7 ... 7)
-        XCTAssertEqual(ChatCodeTourSpec.lineRange(.array([.int(8), .int(5)])), 5 ... 8)
-        XCTAssertEqual(ChatCodeTourSpec.lineRange(.array([.int(4)])), 4 ... 4)
-        XCTAssertEqual(ChatCodeTourSpec.lineRange(.double(3)), 3 ... 3)
-        XCTAssertNil(ChatCodeTourSpec.lineRange(.string("x")))
-        XCTAssertNil(ChatCodeTourSpec.lineRange(.array([])))
     }
 
     func testCodeTourErrors() {

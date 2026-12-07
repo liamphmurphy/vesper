@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - flame
 
@@ -61,74 +62,17 @@ public struct ChatFlameSpec: ChatRichBlockSpec {
     public var maxDepth: Int { nodes.map(\.depth).max() ?? 0 }
     public var total: Double { root.value }
 
-    /// Deep trees are cut here: deeper frames are never wide enough to read and would only cost
-    /// time drawing.
-    static let maxTreeDepth = 128
-
     // MARK: Parsing
 
     public static func parse(_ code: String) -> Result<ChatFlameSpec, ChatVisualizationError> {
-        if !ChatRichBlockJSON.looksLikeJSON(code) { return parseFolded(code) }
-        switch ChatRichBlockJSON.object(code, kind: .flame) {
-        case .failure(let error): return .failure(error)
-        case .success(let obj):
-            let rootObj = obj["root"]?.objectVal ?? (obj["children"] != nil ? obj : nil)
-            // Normalized first: a root that only has children takes its value from them.
-            guard let rootObj, let root = frame(from: rootObj, depth: 0), normalized(root).value > 0 else {
-                return .failure(ChatVisualizationError("A flame block needs a root frame with a name and a value."))
-            }
-            return .success(ChatFlameSpec(
-                title: ChatRichBlockJSON.string(obj, "title"),
-                unit: ChatRichBlockJSON.string(obj, "unit"),
-                root: root
-            ))
+        // The parser cuts trees 128 frames deep; `init` raises each frame to its children's sum.
+        RustRichBlock.parse({ try parseRbFlame(source: code) }) { (r: RbFlame) in
+            ChatFlameSpec(title: r.title, unit: r.unit, root: frame(r.root))
         }
     }
 
-    private static func frame(from obj: [String: JSONValue], depth: Int) -> Frame? {
-        let children = depth >= maxTreeDepth ? [] : ChatRichBlockJSON.objects(obj, "children").compactMap { frame(from: $0, depth: depth + 1) }
-        let value = ChatRichBlockJSON.number(obj, "value", "total", "samples")
-        guard value != nil || !children.isEmpty else { return nil }
-        let name = ChatRichBlockJSON.string(obj, "name", "function", "frame") ?? "(unnamed)"
-        return Frame(name: name, value: max(0, value ?? 0), children: children)
-    }
-
-    /// Folded stacks (`main;handler;parse 70`, Brendan Gregg's format) merged into one tree under
-    /// an "all" root; a stack that appears twice adds up.
-    private static func parseFolded(_ code: String) -> Result<ChatFlameSpec, ChatVisualizationError> {
-        var names = ["all"]
-        var values = [0.0]
-        var children: [[Int]] = [[]]
-        var childByName: [[String: Int]] = [[:]]
-        for line in EngText.lines(code) {
-            guard let m = line.wholeMatch(of: /\s*(.+?)\s+(\d+(?:\.\d+)?)\s*/), let count = Double(m.2), count > 0 else { continue }
-            let stack = m.1.split(separator: ";").map(EngText.trimmed).filter { !$0.isEmpty }.prefix(maxTreeDepth)
-            guard !stack.isEmpty else { continue }
-            var node = 0
-            values[0] += count
-            for name in stack {
-                if let next = childByName[node][name] {
-                    node = next
-                } else {
-                    names.append(name)
-                    values.append(0)
-                    children.append([])
-                    childByName.append([:])
-                    let id = names.count - 1
-                    children[node].append(id)
-                    childByName[node][name] = id
-                    node = id
-                }
-                values[node] += count
-            }
-        }
-        guard values[0] > 0 else {
-            return .failure(ChatVisualizationError("A flame block needs a root frame, or folded stacks like `main;handler 70`."))
-        }
-        func build(_ id: Int) -> Frame {
-            Frame(name: names[id], value: values[id], children: children[id].map(build))
-        }
-        return .success(ChatFlameSpec(root: build(0)))
+    private static func frame(_ f: RbFlameFrame) -> Frame {
+        Frame(name: f.name, value: f.value, children: f.children.map(frame))
     }
 
     /// Raises every frame's value to at least the sum of its children's, bottom up.
@@ -275,28 +219,14 @@ public struct ChatLogsSpec: ChatRichBlockSpec {
         /// The badge text.
         public var label: String { rawValue.uppercased() }
 
-        /// A level from a word as logs write it (case-insensitive), nil for any other word.
-        public static func from(_ word: some StringProtocol) -> Level? {
-            switch word.lowercased() {
-            case "trace", "trc": .trace
-            case "debug", "dbg": .debug
-            case "info", "inf", "information", "notice": .info
-            case "warn", "warning", "wrn": .warn
-            case "error", "err", "eror": .error
-            case "fatal", "ftl", "panic", "critical", "crit", "emerg", "alert": .fatal
-            default: nil
-            }
-        }
-
-        /// pino/bunyan numeric levels.
-        static func fromNumber(_ number: Double) -> Level? {
-            switch number {
-            case ..<15: .trace
-            case ..<25: .debug
-            case ..<35: .info
-            case ..<45: .warn
-            case ..<55: .error
-            default: .fatal
+        init(_ level: RbLogLevel) {
+            switch level {
+            case .trace: self = .trace
+            case .debug: self = .debug
+            case .info: self = .info
+            case .warn: self = .warn
+            case .error: self = .error
+            case .fatal: self = .fatal
             }
         }
     }
@@ -376,185 +306,11 @@ public struct ChatLogsSpec: ChatRichBlockSpec {
     // MARK: Parsing
 
     public static func parse(_ code: String) -> Result<ChatLogsSpec, ChatVisualizationError> {
-        if !ChatRichBlockJSON.looksLikeJSON(code) || isJSONLines(code) { return parseRaw(code) }
-        switch ChatRichBlockJSON.object(code, kind: .logs) {
-        case .failure(let error): return .failure(error)
-        case .success(let obj):
-            // A single JSON log line is an object too, just without a lines list.
-            if obj["lines"] == nil, obj["msg"] != nil || obj["message"] != nil { return parseRaw(code) }
-            let lines = ChatRichBlockJSON.objects(obj, "lines").compactMap { l -> Line? in
-                guard let message = l["message"]?.stringValue ?? l["msg"]?.stringValue,
-                      !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                else { return nil }
-                return Line(
-                    time: ChatRichBlockJSON.string(l, "time", "ts", "timestamp"),
-                    level: ChatRichBlockJSON.string(l, "level").flatMap { Level.from($0) },
-                    source: ChatRichBlockJSON.string(l, "source", "logger"),
-                    message: message.trimmingCharacters(in: .whitespacesAndNewlines)
-                )
-            }
-            guard !lines.isEmpty else {
-                return .failure(ChatVisualizationError("A logs block needs lines, each with a message."))
-            }
-            return .success(ChatLogsSpec(title: ChatRichBlockJSON.string(obj, "title"), lines: lines))
+        RustRichBlock.parse({ try parseRbLogs(source: code) }) { (r: RbLogs) in
+            ChatLogsSpec(title: r.title, lines: r.lines.map { l in
+                Line(time: l.time, level: l.level.map { Level($0) }, source: l.source, message: l.message)
+            })
         }
-    }
-
-    /// JSON log lines (one object per line) start with `{` too; the block's own JSON has a
-    /// `lines` list, a log line doesn't.
-    private static func isJSONLines(_ code: String) -> Bool {
-        let nonBlank = EngText.lines(code).filter { !EngText.isBlank($0) }
-        guard nonBlank.count > 1, let first = nonBlank.first else { return false }
-        let trimmed = EngText.trimmed(first)
-        return trimmed.hasPrefix("{") && trimmed.hasSuffix("}") && !trimmed.contains("\"lines\"")
-    }
-
-    private static func parseRaw(_ code: String) -> Result<ChatLogsSpec, ChatVisualizationError> {
-        var lines: [Line] = []
-        for raw in EngText.lines(code) where !EngText.isBlank(raw) {
-            if EngText.indent(raw) > 0, !lines.isEmpty {
-                lines[lines.count - 1].message += "\n" + raw.trimmingCharacters(in: .newlines)
-                continue
-            }
-            lines.append(parseLine(EngText.trimmed(raw)))
-        }
-        guard !lines.isEmpty else {
-            return .failure(ChatVisualizationError("A logs block needs at least one line."))
-        }
-        return .success(ChatLogsSpec(lines: lines))
-    }
-
-    /// One log line: a JSON object, logfmt pairs, or text with a leading timestamp and a level
-    /// word among its first tokens.
-    static func parseLine(_ text: String) -> Line {
-        if text.hasPrefix("{"), let line = jsonLine(text) { return line }
-        if text.firstMatch(of: /(?:^|\s)(?:level|lvl|msg)=/) != nil { return logfmtLine(text) }
-        return textLine(text)
-    }
-
-    private static func jsonLine(_ text: String) -> Line? {
-        guard let data = text.data(using: .utf8),
-              case .object(let obj)? = try? JSONDecoder().decode(JSONValue.self, from: data)
-        else { return nil }
-        let messageKeys = ["msg", "message", "@m", "event"]
-        let timeKeys = ["time", "ts", "timestamp", "@timestamp", "@t", "t"]
-        let levelKeys = ["level", "lvl", "severity", "@l", "loglevel"]
-        let sourceKeys = ["source", "logger", "component", "caller", "name", "module"]
-        let level: Level? = levelKeys.lazy.compactMap { key -> Level? in
-            guard let value = obj[key] else { return nil }
-            if let s = value.stringValue { return Level.from(s) }
-            return value.doubleVal.flatMap { Level.fromNumber($0) }
-        }.first
-        let time = timeKeys.lazy.compactMap { key -> String? in
-            guard let value = obj[key] else { return nil }
-            if let s = value.trimmedString { return s }
-            return value.doubleVal.map { $0.formatted(.number.grouping(.never).locale(Locale(identifier: "en_US"))) }
-        }.first
-        let source = sourceKeys.lazy.compactMap { obj[$0]?.trimmedString }.first
-        var message = messageKeys.lazy.compactMap { obj[$0]?.trimmedString }.first ?? ""
-        // Fields beyond the usual ones carry the detail (err, id, path): keep them on the line.
-        let known = Set(messageKeys + timeKeys + levelKeys + sourceKeys)
-        let extras = obj.keys.sorted().filter { !known.contains($0) }.compactMap { key -> String? in
-            guard let value = obj[key] else { return nil }
-            return "\(key)=\(compact(value))"
-        }
-        if !extras.isEmpty { message += (message.isEmpty ? "" : " ") + extras.joined(separator: " ") }
-        return Line(time: time, level: level, source: source, message: message.isEmpty ? text : message)
-    }
-
-    private static func compact(_ value: JSONValue) -> String {
-        switch value {
-        case .string(let s): return s.contains(" ") ? "\"\(s)\"" : s
-        case .int(let n): return String(n)
-        case .double(let d): return String(d)
-        case .bool(let b): return b ? "true" : "false"
-        case .null: return "null"
-        default:
-            guard let data = try? JSONEncoder().encode(value) else { return "" }
-            return String(decoding: data, as: UTF8.self)
-        }
-    }
-
-    /// `time=… level=warn msg="slow turn" turn=41`.
-    private static func logfmtLine(_ text: String) -> Line {
-        var pairs: [(String, String)] = []
-        var loose: [String] = []
-        var i = text.startIndex
-        while i < text.endIndex {
-            while i < text.endIndex, text[i] == " " { i = text.index(after: i) }
-            guard i < text.endIndex else { break }
-            let tokenStart = i
-            while i < text.endIndex, text[i] != " ", text[i] != "=" { i = text.index(after: i) }
-            guard i < text.endIndex, text[i] == "=" else {
-                loose.append(String(text[tokenStart ..< i]))
-                continue
-            }
-            let key = String(text[tokenStart ..< i])
-            i = text.index(after: i)
-            var value = ""
-            if i < text.endIndex, text[i] == "\"" {
-                i = text.index(after: i)
-                while i < text.endIndex, text[i] != "\"" {
-                    if text[i] == "\\", text.index(after: i) < text.endIndex { i = text.index(after: i) }
-                    value.append(text[i])
-                    i = text.index(after: i)
-                }
-                if i < text.endIndex { i = text.index(after: i) }
-            } else {
-                while i < text.endIndex, text[i] != " " {
-                    value.append(text[i])
-                    i = text.index(after: i)
-                }
-            }
-            pairs.append((key, value))
-        }
-        func take(_ keys: [String]) -> String? {
-            guard let index = pairs.firstIndex(where: { keys.contains($0.0) }) else { return nil }
-            let value = pairs.remove(at: index).1
-            return value.isEmpty ? nil : value
-        }
-        let level = take(["level", "lvl", "severity"]).flatMap { Level.from($0) }
-        let time = take(["time", "ts", "timestamp", "t"])
-        let source = take(["source", "logger", "component", "caller", "module"])
-        let msg = take(["msg", "message"])
-        let rest = pairs.map { "\($0.0)=\($0.1.contains(" ") ? "\"\($0.1)\"" : $0.1)" }
-        let message = ([msg].compactMap { $0 } + loose + rest).joined(separator: " ")
-        return Line(time: time, level: level, source: source, message: message.isEmpty ? text : message)
-    }
-
-    /// `2026-12-01T12:00:01Z [ERROR] [api] message`, `12:00:01.120 WARN runner: slow`, `ERROR: x`.
-    private static func textLine(_ text: String) -> Line {
-        var rest = Substring(text)
-        var time: String?
-        if let m = rest.prefixMatch(of: /\[?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?|\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?)\]?(?=\s|$)/) {
-            time = String(m.1)
-            rest = rest[m.range.upperBound...].drop(while: \.isWhitespace)
-        }
-        var level: Level?
-        // The level is a whole word among the first few tokens, bracketed or not. It's cut from
-        // the message only when it reads as a label (first, bracketed or in capitals), so
-        // "connection error occurred" keeps its words. Tokens split on any whitespace (zap
-        // separates with tabs), and a token's label ends at its first colon, so Python's default
-        // `WARNING:root:message` reads too.
-        let tokens = rest.split(maxSplits: 4, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace).prefix(4)
-        for (position, token) in tokens.enumerated() {
-            let label = token.prefix { $0 != ":" }
-            let word = label.trimmingCharacters(in: CharacterSet(charactersIn: "[]()<>|,"))
-            guard let found = Level.from(word) else { continue }
-            level = found
-            if position == 0 || token.hasPrefix("[") || word == word.uppercased() {
-                let after = rest[label.endIndex...].drop { $0 == ":" || $0.isWhitespace }
-                rest = (rest[..<token.startIndex] + after)[...]
-            }
-            break
-        }
-        var source: String?
-        if let m = rest.prefixMatch(of: /\[([^\]\s]+)\]\s*/) {
-            source = String(m.1)
-            rest = rest[m.range.upperBound...]
-        }
-        let message = EngText.trimmed(rest)
-        return Line(time: time, level: level, source: source, message: message.isEmpty ? text : message)
     }
 
     // MARK: Fallback
@@ -618,62 +374,15 @@ public struct ChatCodeTourSpec: ChatRichBlockSpec {
     // MARK: Parsing
 
     public static func parse(_ code: String) -> Result<ChatCodeTourSpec, ChatVisualizationError> {
-        switch ChatRichBlockJSON.object(code, kind: .codeTour) {
-        case .failure(let error): return .failure(error)
-        case .success(let obj):
-            guard let raw = obj["code"]?.stringValue, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return .failure(ChatVisualizationError("A code-tour block needs code."))
-            }
-            var body = raw.replacingOccurrences(of: "\r\n", with: "\n")
-            while body.hasSuffix("\n") { body.removeLast() }
-            let startLine = EngText.clamped(ChatRichBlockJSON.int(obj, "startLine", "start") ?? 1)
-            let endLine = startLine + EngText.lines(body).count - 1
-            let rawSteps = ChatRichBlockJSON.objects(obj, "steps")
-            guard !rawSteps.isEmpty else {
-                return .failure(ChatVisualizationError("A code-tour block needs steps, each with lines and a note."))
-            }
-            let steps = rawSteps.compactMap { s -> Step? in
-                guard let note = ChatRichBlockJSON.string(s, "note", "text"),
-                      let range = s["lines"].flatMap(lineRange) ?? s["line"].flatMap(lineRange),
-                      range.upperBound >= startLine, range.lowerBound <= endLine
-                else { return nil }
-                return Step(lines: max(range.lowerBound, startLine) ... min(range.upperBound, endLine), note: note)
-            }
-            guard !steps.isEmpty else {
-                return .failure(ChatVisualizationError("None of the code-tour steps point at lines \(startLine)–\(endLine) of the code."))
-            }
-            return .success(ChatCodeTourSpec(
-                title: ChatRichBlockJSON.string(obj, "title"),
-                file: ChatRichBlockJSON.string(obj, "file", "path"),
-                language: ChatRichBlockJSON.string(obj, "language", "lang"),
-                code: body,
-                startLine: startLine,
-                steps: steps
-            ))
-        }
-    }
-
-    /// `30`, `"30"`, `"25-26"` (any dash), `[27, 29]` or `[30]`; a reversed range is turned round.
-    static func lineRange(_ value: JSONValue) -> ClosedRange<Int>? {
-        func range(_ a: Int, _ b: Int) -> ClosedRange<Int> { min(a, b) ... max(a, b) }
-        switch value {
-        case .int(let n): return n ... n
-        case .double(let d) where d.rounded() == d && abs(d) < 1e9: return Int(d) ... Int(d)
-        case .string(let s):
-            let t = s.trimmingCharacters(in: .whitespaces)
-            if let n = Int(t) { return n ... n }
-            guard let m = t.wholeMatch(of: /(\d+)\s*(?:-|–|—|\.\.|:)\s*(\d+)/), let a = Int(m.1), let b = Int(m.2) else { return nil }
-            return range(a, b)
-        case .array(let items):
-            let numbers = items.compactMap { item -> Int? in
-                if case .int(let n) = item { return n }
-                if case .double(let d) = item, d.rounded() == d, abs(d) < 1e9 { return Int(d) }
-                if case .string(let s) = item { return Int(s.trimmingCharacters(in: .whitespaces)) }
-                return nil
-            }
-            guard let first = numbers.first else { return nil }
-            return range(first, numbers.count > 1 ? numbers[1] : first)
-        default: return nil
+        RustRichBlock.parse({ try parseRbCodeTour(source: code) }) { (r: RbCodeTour) in
+            ChatCodeTourSpec(
+                title: r.title,
+                file: r.file,
+                language: r.language,
+                code: r.code,
+                startLine: Int(r.startLine),
+                steps: r.steps.map { Step(lines: Int($0.firstLine) ... Int($0.lastLine), note: $0.note) }
+            )
         }
     }
 
