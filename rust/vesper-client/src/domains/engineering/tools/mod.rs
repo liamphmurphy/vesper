@@ -1,8 +1,6 @@
 //! Module root for `domains/engineering/tools`.
 //! Exposes a single coarse JSON FFI entry point `en_tools_call` so UniFFI bindings stay compact.
 
-pub mod codegraph;
-pub mod db_studio;
 pub mod dev_terminal;
 pub mod http_client;
 pub mod run_files;
@@ -10,14 +8,10 @@ pub(crate) mod util;
 pub mod vm_deps;
 
 /// Coarse JSON FFI entry point for all Engineering Tools workbenches
-/// (CodeGraph, DB Studio, HTTP Client, Dev Terminal, VM Deps, and Run Files).
+/// (HTTP Client, Dev Terminal, VM Deps, and Run Files).
 #[uniffi::export]
 pub fn en_tools_call(op: String, input_json: String) -> String {
-    let result = if op.starts_with("codegraph.") {
-        codegraph::dispatch(&op, &input_json)
-    } else if op.starts_with("db.") {
-        db_studio::dispatch(&op, &input_json)
-    } else if op.starts_with("http.") {
+    let result = if op.starts_with("http.") {
         http_client::dispatch(&op, &input_json)
     } else if op.starts_with("terminal.") {
         dev_terminal::dispatch(&op, &input_json)
@@ -41,18 +35,6 @@ mod tests {
 
     #[test]
     fn dispatcher_routes_every_namespace() {
-        let cg = en_tools_call(
-            "codegraph.risk_info".to_string(),
-            r#"{"value":"critical"}"#.to_string(),
-        );
-        assert!(cg.contains("CRITICAL"));
-
-        let db = en_tools_call(
-            "db.format_row_estimate".to_string(),
-            r#"{"value":1200}"#.to_string(),
-        );
-        assert!(db.contains("1.2k"));
-
         let http = en_tools_call(
             "http.default_env_color".to_string(),
             r#"{"value":"prod"}"#.to_string(),

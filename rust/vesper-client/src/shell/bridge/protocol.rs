@@ -229,7 +229,6 @@ pub enum AreaId {
     Spaces,
     Knowledge,
     Library,
-    Browser,
     Apps,
 }
 

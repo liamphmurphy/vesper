@@ -118,23 +118,21 @@ public enum PRWorkbenchLogic: Sendable {
     /// Destination for an external `http(s)` URL clicked inside Vesper.
     public enum ExternalLinkDestination: Equatable, Sendable {
         case prWorkbench(path: String)
-        case vesperBrowser(URL)
         case systemBrowser(URL)
     }
 
     /// Resolves where an external `http(s)` URL should open based on user preferences and modifiers.
     /// Holding Option always opens in the system browser. Otherwise GitHub PR URLs route to the
-    /// PR Review Workbench when enabled, falling back to Vesper's internal Browser or the system browser.
+    /// PR Review Workbench when enabled, falling back to the system browser.
     public static func resolveExternalURL(
         _ url: URL,
         openPRsInWorkbench: Bool,
-        openLinksInBrowser: Bool,
         optionHeld: Bool = false
     ) -> ExternalLinkDestination {
         let resp = enPrWbResolveExternalUrl(
             url: url.absoluteString,
             openPrsInWorkbench: openPRsInWorkbench,
-            openLinksInBrowser: openLinksInBrowser,
+            openLinksInBrowser: false,
             optionHeld: optionHeld
         )
         switch resp.kind {
@@ -143,8 +141,6 @@ public enum PRWorkbenchLogic: Sendable {
                 return .prWorkbench(path: path)
             }
             return .systemBrowser(url)
-        case "vesper_browser":
-            return .vesperBrowser(url)
         default:
             return .systemBrowser(url)
         }

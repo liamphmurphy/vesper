@@ -35,8 +35,6 @@ pub enum CcCompRouteDestination {
     Run { id: String },
     Spaces,
     Space { id: String },
-    Calendar,
-    Maps,
     ActivityWork,
 }
 
@@ -122,8 +120,6 @@ pub fn cc_comp_route_destination(path: String) -> Option<CcCompRouteDestination>
         (Some("spaces"), 2) => Some(CcCompRouteDestination::Space {
             id: parts[1].to_string(),
         }),
-        (Some("calendar"), 1) => Some(CcCompRouteDestination::Calendar),
-        (Some("maps"), 1) => Some(CcCompRouteDestination::Maps),
         (Some("tickets"), 2) | (Some("epics"), 2) => Some(CcCompRouteDestination::ActivityWork),
         _ => None,
     }
@@ -221,14 +217,8 @@ mod tests {
             cc_comp_route_destination(format!("/spaces/{id}")),
             Some(CcCompRouteDestination::Space { id: id.to_string() })
         );
-        assert_eq!(
-            cc_comp_route_destination("/calendar".to_string()),
-            Some(CcCompRouteDestination::Calendar)
-        );
-        assert_eq!(
-            cc_comp_route_destination("/maps".to_string()),
-            Some(CcCompRouteDestination::Maps)
-        );
+        assert_eq!(cc_comp_route_destination("/calendar".to_string()), None);
+        assert_eq!(cc_comp_route_destination("/maps".to_string()), None);
         assert_eq!(
             cc_comp_route_destination("/inbox".to_string()),
             Some(CcCompRouteDestination::Inbox)

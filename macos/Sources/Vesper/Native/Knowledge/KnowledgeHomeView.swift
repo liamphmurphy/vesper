@@ -146,7 +146,6 @@ struct KnowledgeHomeView: View {
         let p = theme.palette
         let items: [(kind: KnowledgePageKind, label: String, plural: String)] = [
             (.document, "Document", "documents"),
-            (.sheet, "Sheet", "sheets"),
             (.deck, "Deck", "decks"),
             (.design, "Design", "designs"),
         ]
@@ -188,7 +187,7 @@ struct KnowledgeHomeView: View {
                     Button {
                         switch item.kind {
                         case .document: controller.createDocument(in: context)
-                        case .sheet: controller.createSheet(in: context)
+                        case .sheet: break
                         case .deck: controller.createDeck(in: context)
                         case .design: controller.createDesign(in: context)
                         }
@@ -633,8 +632,6 @@ struct KnowledgeKindStartView: View {
     let kind: KnowledgePageKind
 
     @State private var docTitle = ""
-    @State private var sheetTitle = ""
-    @State private var sheetDescription = ""
     @State private var deckTitle = ""
     @State private var deckTheme: API.CreateDeckBody.Theme = .light
     @State private var deckFrom = "blank"
@@ -796,7 +793,6 @@ struct KnowledgeKindStartView: View {
                     .foregroundStyle(p.text)
                 Picker("Kinds", selection: kindBinding) {
                     Text("Documents").tag(KnowledgePageKind.document)
-                    Text("Sheets").tag(KnowledgePageKind.sheet)
                     Text("Decks").tag(KnowledgePageKind.deck)
                     Text("Designs").tag(KnowledgePageKind.design)
                 }
@@ -814,33 +810,9 @@ struct KnowledgeKindStartView: View {
     }
 
     private var sheetStarter: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                TextField("Give it a title\u{2026}", text: $sheetTitle)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        controller.createSheet(title: sheetTitle, description: sheetDescription, in: context)
-                    }
-                Button("New sheet") {
-                    controller.createSheet(title: sheetTitle, description: sheetDescription, in: context)
-                }
-                .buttonStyle(.vesper(.primary))
-                .disabled(controller.isWorking)
-            }
-
-            HStack(spacing: 8) {
-                TextField("Description (optional)", text: $sheetDescription)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        controller.createSheet(title: sheetTitle, description: sheetDescription, in: context)
-                    }
-                Button("Blank") {
-                    controller.createSheet(title: sheetTitle, description: sheetDescription, in: context)
-                }
-                .buttonStyle(.vesper())
-                .disabled(controller.isWorking)
-            }
-        }
+        Text("Standalone Sheets has been retired. Existing sheet-range and sheet-chart blocks still render inline inside Knowledge documents.")
+            .vesperText(.small, theme)
+            .foregroundStyle(theme.palette.secondaryText)
     }
 
     private var documentStarter: some View {

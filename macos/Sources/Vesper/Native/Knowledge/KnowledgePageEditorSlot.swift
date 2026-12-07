@@ -4,12 +4,11 @@ import VesperCore
 /// Editor content slot for a Knowledge page.
 ///
 /// Switches on `KnowledgeShellLogic.editorTarget(for:query:)` and renders:
-/// - `.sheet` -> redirects to full-screen `/sheets/<workbookId>`
+/// - `.sheet` -> inline notice (standalone Sheets editor removed; embeds remain read-only)
 /// - `.deck` -> redirects to full-screen `/apps/slides/<canvasId>`
 /// - `.design` -> redirects to full-screen `/apps/designs/<canvasId>`
 /// - standalone PDF page -> native `PDFViewerView`
-/// - Docs (`page.kind == .document` with `page.canvasId != nil`) -> native `DocEditorView(canvasId:embedded: true)`
-/// - Standard Knowledge markdown pages (`page.kind == .document`, `page.canvasId == nil`, non-PDF) -> native `KnowledgeEditorView`
+/// - Knowledge documents (`page.kind == .document`, non-PDF) -> native `KnowledgeEditorView`
 struct KnowledgePageEditorSlot: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -27,8 +26,8 @@ struct KnowledgePageEditorSlot: View {
     var body: some View {
         let target = KnowledgeShellLogic.editorTarget(for: page, query: query)
         switch target {
-        case .sheet(_, let hostedPath):
-            canvasRedirectView(label: "Opening sheet\u{2026}", destination: hostedPath)
+        case .sheet:
+            sheetUnavailableView
         case .deck(_, let hostedPath):
             canvasRedirectView(label: "Opening presentation\u{2026}", destination: hostedPath)
         case .design(_, let hostedPath):
@@ -86,6 +85,25 @@ struct KnowledgePageEditorSlot: View {
             .id(page.id)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    @ViewBuilder
+    private var sheetUnavailableView: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "tablecells")
+                .font(.system(size: 24))
+                .foregroundStyle(theme.palette.tertiaryText)
+            Text(page.title.isEmpty ? "Spreadsheet" : page.title)
+                .vesperText(.heading, theme)
+                .foregroundStyle(theme.palette.text)
+            Text("The standalone Sheets editor is no longer available. Existing sheet-range and sheet-chart blocks still render inline inside Knowledge documents.")
+                .vesperText(.small, theme)
+                .foregroundStyle(theme.palette.secondaryText)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder

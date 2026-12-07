@@ -98,8 +98,7 @@ struct MarkdownView: View {
                                 linkStates: linkStates,
                                 onLink: { target, newTab in
                                     open(target, newTab: newTab, anchor: nil, codeBlocks: codeBlocks)
-                                },
-                                onOpenInSheets: openInSheets
+                                }
                             )
                         case .baseBlock(let spec):
                             InlineBaseBlockView(rawSpec: spec)
@@ -262,35 +261,6 @@ struct MarkdownView: View {
                 context.navigate("/wiki/" + path.components(separatedBy: "/").map(MarkdownSource.encodeURIComponent).joined(separator: "/") + "?edit=1")
             } catch {
                 context.showToast(ToastItemModel(id: "markdown.create.\(target)", title: "Couldn\u{2019}t create \u{201C}\(target)\u{201D}", description: (error as? APIError)?.userMessage, tone: .error))
-            }
-        }
-    }
-
-    /// A table's Open in Sheets: a new workbook holding the table, opened in Sheets.
-    private func openInSheets(_ table: MarkdownTable) {
-        let invalidation = QueryInvalidation(
-            resources: ["sheets", "knowledge", "artifacts"],
-            prefixes: [["sheets"], ["knowledge"], ["artifacts"]]
-        )
-        Task {
-            do {
-                let created = try await context.store.mutate(
-                    SheetsAPI.createWorkbook(title: "Table from chat"),
-                    invalidating: invalidation
-                )
-                let workbook = created.workbook
-                _ = try await context.store.mutate(
-                    SheetsAPI.importCSV(
-                        id: workbook.id,
-                        sheet: workbook.sheets.first?.name ?? "Sheet1",
-                        csv: MarkdownTableExport.csv(table),
-                        baseVersion: workbook.version
-                    ),
-                    invalidating: invalidation
-                )
-                context.navigate("/sheets/\(workbook.id)")
-            } catch {
-                context.showToast(ToastItemModel(id: "markdown.table.sheets", title: "Couldn\u{2019}t open the table in Sheets", description: (error as? APIError)?.userMessage, tone: .error))
             }
         }
     }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::domains::browser::core::url_util::parse_url;
+use super::url_util::parse_url;
 use crate::shell::nav::api_date::sh_nav_parse_rfc3339;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]

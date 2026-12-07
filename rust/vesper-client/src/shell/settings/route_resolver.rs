@@ -37,6 +37,7 @@ fn simple_web_section(s: &str) -> Option<&'static str> {
         "prompt-templates" | "templates" => Some("prompt-templates"),
         "connectors" => Some("connectors"),
         "mail" => Some("mail"),
+        "calendar" | "reminders" => Some("calendar"),
         "messaging-bridge" => Some("messaging-bridge"),
         "local-models" => Some("local-models"),
         "repositories" => Some("repositories"),
@@ -79,6 +80,9 @@ fn filter_keywords_for(pane: &str) -> Option<&'static str> {
             "provider credentials api secrets keys tokens oauth anthropic openai google github ssh pat",
         ),
         "connectors" => Some("mcp servers tools oauth integration"),
+        "calendar" => Some(
+            "calendar reminders caldav eventkit apple sync icloud fastmail nextcloud events schedule",
+        ),
         "messaging-bridge" => {
             Some("messaging bridge imessage signal sms triage allowlist quiet hours alerts mobile")
         }
@@ -120,6 +124,7 @@ const ALL_PANES: &[&str] = &[
     "secrets",
     "connectors",
     "mail",
+    "calendar",
     "messaging-bridge",
     "repositories",
     "workspace",
@@ -496,6 +501,18 @@ mod tests {
                 .persona_id
                 .as_deref(),
             Some("persona-42")
+        );
+        assert_eq!(
+            sh_set_route_resolve("/settings?section=calendar".into())
+                .unwrap()
+                .pane,
+            "calendar"
+        );
+        assert_eq!(
+            sh_set_route_resolve("/settings/calendar".into())
+                .unwrap()
+                .pane,
+            "calendar"
         );
         assert!(sh_set_route_resolve("/agents".into()).is_none());
         assert!(sh_set_route_resolve("/tickets/PAY-1".into()).is_none());

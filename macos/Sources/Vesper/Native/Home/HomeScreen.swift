@@ -216,7 +216,7 @@ struct HomeScreen: View {
 
             if lens == .engineering, let nextChip = HomeLogic.nextEventChip(summary: summary) {
                 Button {
-                    context.navigate("/calendar")
+                    context.navigate("/settings?section=calendar")
                 } label: {
                     HStack(spacing: 5) {
                         Circle()
@@ -579,7 +579,7 @@ struct HomeScreen: View {
                     .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(teal)
                 Spacer()
-                Button("Open Calendar →") { context.navigate("/calendar") }
+                Button("Calendar Settings →") { context.navigate("/settings?section=calendar") }
                     .buttonStyle(.plain)
                     .font(.system(size: 11))
                     .foregroundStyle(p.secondaryText)
@@ -795,7 +795,7 @@ struct HomeScreen: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.tertiaryText)
                 Spacer()
-                Button("Calendar →") { context.navigate("/calendar") }
+                Button("Calendar Settings →") { context.navigate("/settings?section=calendar") }
                     .buttonStyle(.plain)
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.secondaryText)

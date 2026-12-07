@@ -6,6 +6,7 @@ pub mod code_review;
 pub mod diff_reading;
 pub mod guide;
 pub mod merge;
+pub(crate) mod url_util;
 pub mod workbench;
 
 /// Coarse JSON FFI entry point for Engineering PR Workbench & Chat Code Review operations.

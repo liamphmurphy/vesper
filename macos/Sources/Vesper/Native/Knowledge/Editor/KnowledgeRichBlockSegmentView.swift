@@ -1,7 +1,7 @@
 import SwiftUI
 import VesperCore
 
-/// Renders a fenced rich block embedded inside `KnowledgeEditorView` or `DocEditorScreen`
+/// Renders a fenced rich block embedded inside `KnowledgeEditorView`
 /// using the exact same native SwiftUI cards as Chat, paired with an in-place "Edit source"
 /// toggle for plain-text editing and live parse validation.
 struct KnowledgeRichBlockSegmentView: View {

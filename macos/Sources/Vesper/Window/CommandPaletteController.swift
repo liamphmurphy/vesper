@@ -148,68 +148,6 @@ final class CommandPaletteController: NSObject, NSWindowDelegate {
     private func wireModel() {
         model.storeProvider = { [weak self] in self?.aux?.store }
         model.clientProvider = { [weak self] in self?.aux?.client() }
-        model.browserTabsProvider = { [weak self] in
-            self?.aux?.app?.browser.orderedTabs.map(\.record) ?? []
-        }
-        model.browserProfilesProvider = { [weak self] in
-            guard let browser = self?.aux?.app?.browser else { return [] }
-            return browser.profiles.map { (id: $0.id, name: $0.name, isActive: $0.id == browser.activeProfileId) }
-        }
-        model.onSelectBrowserTab = { [weak self] tabId in
-            guard let self, let app = self.aux?.app else { return }
-            app.browser.selectTab(tabId)
-            if let target = self.targetController {
-                if !target.isBrowserActive {
-                    target.content.navigate(path: "/browser")
-                }
-                target.window?.makeKeyAndOrderFront(nil)
-            } else {
-                app.openVesperTab(path: "/browser", nextTo: nil)
-            }
-        }
-        model.onOpenInBrowser = { [weak self] raw in
-            guard let self, let app = self.aux?.app,
-                  let url = BrowserURLResolver.resolve(raw, searchEngine: app.browser.searchEngine)
-            else { return }
-            if let target = self.targetController {
-                target.openInBrowser(url)
-            } else {
-                app.browser.openURL(url, inNewTab: true)
-                app.openVesperTab(path: "/browser", nextTo: nil)
-            }
-        }
-        model.onSwitchBrowserProfile = { [weak self] profileId in
-            guard let self, let app = self.aux?.app else { return }
-            app.browser.switchProfile(to: profileId)
-            if let target = self.targetController, !target.isBrowserActive {
-                target.content.navigate(path: "/browser")
-            }
-        }
-        model.onToggleBrowserSplitView = { [weak self] in
-            guard let self, let app = self.aux?.app else { return }
-            if let target = self.targetController, !target.isBrowserActive {
-                target.content.navigate(path: "/browser")
-            }
-            app.browser.toggleSplitView()
-        }
-        model.onOpenBrowserExtensions = { [weak self] in
-            guard let self, let app = self.aux?.app else { return }
-            if let target = self.targetController, !target.isBrowserActive {
-                target.content.navigate(path: "/browser")
-            }
-            app.browser.triggerExtensionsPopover()
-        }
-        model.onOpenBrowserAutofill = { [weak self] in
-            guard let self, let app = self.aux?.app else { return }
-            if let target = self.targetController, !target.isBrowserActive {
-                target.content.navigate(path: "/browser")
-            }
-            app.browser.triggerAutofillPopover()
-        }
-        model.onUpdateBrowserAdBlockLists = { [weak self] in
-            guard let self, let app = self.aux?.app else { return }
-            Task { await app.browser.refreshAdBlockLists(silent: false) }
-        }
         model.onClose = { [weak self] restoreFocus in
             self?.close(restoreFocus: restoreFocus)
         }

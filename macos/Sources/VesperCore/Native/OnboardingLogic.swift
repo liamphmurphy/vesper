@@ -348,20 +348,6 @@ public enum OnboardingLogic {
             href: "/library"
         ),
         AppTourItem(
-            id: "browser",
-            name: "Browser",
-            icon: "compass",
-            badge: "Web",
-            tagline: "Built-in tabbed browser you can share live with personas",
-            summary: "Read docs, dashboards, and references right inside Vesper—with built-in ad and tracker blocking and one-click tab sharing into any chat.",
-            highlights: [
-                "Native tabs, bookmarks, and content blocking out of the box",
-                "Share your active page directly so a persona sees what you see",
-                "Open links inside Vesper by default, or Option-click for Safari",
-            ],
-            href: "/browser"
-        ),
-        AppTourItem(
             id: "apps",
             name: "Apps & Tools",
             icon: "dashboard",

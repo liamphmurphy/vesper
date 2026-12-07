@@ -435,7 +435,7 @@ struct ChatMapCardView: View {
     @ViewBuilder
     private var directionsControl: some View {
         if spec.pins.count == 1, let pin = spec.pins.first,
-           let url = IOSCalendarStyle.appleMapsDirectionsURL(lat: pin.lat, lng: pin.lon) {
+           let url = AppleMapsHandoff.directionsURL(through: [.init(lat: pin.lat, lng: pin.lon)], mode: nil) {
             Button {
                 openURL(url)
             } label: {
@@ -447,7 +447,7 @@ struct ChatMapCardView: View {
         } else if spec.pins.count > 1 {
             Menu {
                 ForEach(spec.pins) { pin in
-                    if let url = IOSCalendarStyle.appleMapsDirectionsURL(lat: pin.lat, lng: pin.lon) {
+                    if let url = AppleMapsHandoff.directionsURL(through: [.init(lat: pin.lat, lng: pin.lon)], mode: nil) {
                         Button(pin.label) { openURL(url) }
                     }
                 }

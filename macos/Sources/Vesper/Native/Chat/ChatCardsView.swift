@@ -531,10 +531,10 @@ struct ChatContextChipsView: View {
         switch ref.kind {
         case .page: return "/knowledge/\(id)"
         case .recording: return "/recorder?id=\(id)"
-        case .mail: return "/mail?log=\(id)"
-        case .calendar: return "/calendar?event=\(id)"
+        case .mail: return "/settings?section=mail"
+        case .calendar: return "/settings?section=calendar"
         case .annotation: return "/library?annotation=\(id)"
-        case .sheet: return "/sheets/\(id)"
+        case .sheet: return "/knowledge"
         default: return nil
         }
     }

@@ -464,7 +464,7 @@ struct ChatLiveCaptionTests {
     @Test("suppressInlineMaps omits map placeholder while streaming and inline map card after closing")
     func streamingMapFenceSuppressedInMapsApp() async {
         let streams = ChatStreamStore(throttleInterval: .zero)
-        let route = NativeRouteMatch(screen: .maps, path: "/maps", params: [:], query: [:])
+        let route = NativeRouteMatch(screen: .chat, path: "/chat", params: [:], query: [:])
         let context = NativeScreenContext(match: route, store: QueryStore(), chatStreams: streams) { _, _ in }
         let model = ChatLiveCaptionProbeModel()
         var frames: [String: CGRect] = [:]
@@ -604,7 +604,7 @@ struct ChatLiveCaptionTests {
 
         // Map & Places docked chat omits the inline MKMapView card while keeping the prose.
         let mapsContext = NativeScreenContext(
-            match: NativeRouteMatch(screen: .maps, path: "/maps", params: [:], query: [:]),
+            match: NativeRouteMatch(screen: .chat, path: "/chat", params: [:], query: [:]),
             store: store,
             chatStreams: streams
         ) { _, _ in }
