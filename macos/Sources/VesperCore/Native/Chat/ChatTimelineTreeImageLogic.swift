@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Timeline & Waterfall Block (LAZYAGENTS-320)
 
@@ -84,116 +85,30 @@ public struct ChatTimelineSpec: Sendable, Equatable, Hashable {
         return w == "timeline" || w == "waterfall"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/comparisons/timeline.rs`).
     public static func parse(_ code: String) -> Result<ChatTimelineSpec, ChatVisualizationError> {
-        guard let data = code.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              case .object(let obj) = root
-        else {
-            return .failure(ChatVisualizationError("This timeline block isn't valid JSON."))
-        }
-
-        guard let rawItems = obj["items"]?.arrayVal ?? obj["events"]?.arrayVal,
-              !rawItems.isEmpty, rawItems.count <= 200
-        else {
-            return .failure(ChatVisualizationError("A timeline block needs 1 to 200 items."))
-        }
-
-        var declaredLanes: [String] = []
-        if let laneArr = obj["lanes"]?.arrayVal {
-            declaredLanes = laneArr.compactMap(\.trimmedString)
-        }
-
-        var parsedItems: [ChatTimelineItem] = []
-        var sawDate = false
-        var sawNumeric = false
-
-        for (idx, raw) in rawItems.enumerated() {
-            guard let item = raw.objectVal,
-                  let label = item["label"]?.trimmedString ?? item["title"]?.trimmedString
-            else {
-                return .failure(ChatVisualizationError("Timeline item \(idx + 1) needs a label."))
-            }
-            let lane = item["lane"]?.trimmedString ?? item["group"]?.trimmedString ?? "Timeline"
-
-            let startVal: Double
-            let endVal: Double?
-            if let atVal = item["at"] {
-                guard let parsed = parseTimeValue(atVal) else {
-                    return .failure(ChatVisualizationError("Timeline item \"\(label)\" has an invalid 'at' timestamp."))
-                }
-                if parsed.isDate { sawDate = true } else { sawNumeric = true }
-                startVal = parsed.value
-                endVal = nil
-            } else if let sVal = item["start"] {
-                guard let parsedStart = parseTimeValue(sVal) else {
-                    return .failure(ChatVisualizationError("Timeline item \"\(label)\" has an invalid 'start' timestamp."))
-                }
-                if parsedStart.isDate { sawDate = true } else { sawNumeric = true }
-                startVal = parsedStart.value
-                if let eVal = item["end"] {
-                    guard let parsedEnd = parseTimeValue(eVal) else {
-                        return .failure(ChatVisualizationError("Timeline item \"\(label)\" has an invalid 'end' timestamp."))
-                    }
-                    if parsedEnd.isDate { sawDate = true } else { sawNumeric = true }
-                    endVal = max(parsedStart.value, parsedEnd.value)
-                } else if let dur = item["duration"]?.doubleVal ?? item["durationMs"]?.doubleVal {
-                    endVal = parsedStart.value + max(0, dur)
-                } else {
-                    endVal = nil
-                }
-            } else {
-                return .failure(ChatVisualizationError("Timeline item \"\(label)\" needs either 'at' or 'start'."))
-            }
-
-            let annotation: String? = {
-                if let a = item["annotation"]?.trimmedString { return a }
-                if let tok = item["tokens"]?.doubleVal {
-                    return "\(ChatChartSpec.compactNumber(tok)) tok"
-                }
-                if let metric = item["metric"]?.trimmedString { return metric }
-                return nil
-            }()
-
-            parsedItems.append(ChatTimelineItem(
-                id: idx,
-                label: label,
-                lane: lane,
-                start: startVal,
-                end: endVal,
-                annotation: annotation,
-                tone: item["tone"]?.trimmedString
-            ))
-        }
-
-        if sawDate && sawNumeric {
-            return .failure(ChatVisualizationError("Timeline items cannot mix ISO dates and raw numeric offsets."))
-        }
-        let mode: ChatTimelineAxisMode = sawDate ? .date : .numeric
-        let unit = obj["unit"]?.trimmedString ?? (mode == .date ? "date" : "ms")
-
-        var lanes = declaredLanes
-        for item in parsedItems where !lanes.contains(item.lane) {
-            lanes.append(item.lane)
-        }
-
-        let allStarts = parsedItems.map(\.start)
-        let allEnds = parsedItems.map { $0.end ?? $0.start }
-        let minVal = allStarts.min() ?? 0
-        var maxVal = allEnds.max() ?? minVal
-        if maxVal <= minVal {
-            maxVal = minVal + (mode == .date ? 3600 : 100)
-        }
-
-        return .success(ChatTimelineSpec(
-            title: obj["title"]?.trimmedString,
-            subtitle: obj["subtitle"]?.trimmedString,
-            mode: mode,
-            unit: unit,
-            lanes: lanes,
-            items: parsedItems,
-            minValue: minVal,
-            maxValue: maxVal
-        ))
+        RustRichBlock.parse({ try parseRbTimeline(source: code) }, map: { spec in
+            ChatTimelineSpec(
+                title: spec.title,
+                subtitle: spec.subtitle,
+                mode: spec.mode == .date ? .date : .numeric,
+                unit: spec.unit,
+                lanes: spec.lanes,
+                items: spec.items.map {
+                    ChatTimelineItem(
+                        id: Int($0.id),
+                        label: $0.label,
+                        lane: $0.lane,
+                        start: $0.start,
+                        end: $0.end,
+                        annotation: $0.annotation,
+                        tone: $0.tone
+                    )
+                },
+                minValue: spec.minValue,
+                maxValue: spec.maxValue
+            )
+        })
     }
 
     /// Generates evenly spaced adaptive ticks formatted from milliseconds/seconds to years.
@@ -251,38 +166,6 @@ public struct ChatTimelineSpec: Sendable, Equatable, Hashable {
         }
         return fmt.string(from: date)
     }
-
-    private static func parseTimeValue(_ raw: JSONValue) -> (value: Double, isDate: Bool)? {
-        if let d = raw.doubleVal {
-            return (d, false)
-        }
-        guard let str = raw.trimmedString else { return nil }
-        if let num = Double(str), num.isFinite {
-            return (num, false)
-        }
-        // Try ISO8601 full datetime with or without fractional seconds
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = isoFrac.date(from: str) {
-            return (d.timeIntervalSince1970, true)
-        }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        if let d = iso.date(from: str) {
-            return (d.timeIntervalSince1970, true)
-        }
-        let formats = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd", "yyyy-MM", "yyyy"]
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.timeZone = TimeZone(secondsFromGMT: 0)
-        for f in formats {
-            df.dateFormat = f
-            if let d = df.date(from: str) {
-                return (d.timeIntervalSince1970, true)
-            }
-        }
-        return nil
-    }
 }
 
 // MARK: - Collapsible Tree Block (LAZYAGENTS-323)
@@ -335,105 +218,25 @@ public struct ChatTreeSpec: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "tree"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/comparisons/tree.rs`), rebuilding the recursive
+    /// `ChatTreeNode` forest from the flat Rust arena.
     public static func parse(_ code: String, info: String? = nil) -> Result<ChatTreeSpec, ChatVisualizationError> {
-        let rawLines = code.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var entries: [(indent: Int, label: String, annotation: String?, explicitFolder: Bool)] = []
-
-        for raw in rawLines {
-            if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
-            let (indent, cleaned) = parseIndentedLine(raw)
-            guard !cleaned.isEmpty else { continue }
-            let (rawLabel, annotation) = splitAnnotation(cleaned)
-            let explicitFolder = rawLabel.hasSuffix("/")
-            let displayLabel = explicitFolder ? String(rawLabel.dropLast()) : rawLabel
-            guard !displayLabel.isEmpty else { continue }
-            entries.append((indent, displayLabel, annotation, explicitFolder))
-        }
-
-        guard !entries.isEmpty else {
-            return .failure(ChatVisualizationError("Tree block is empty."))
-        }
-
-        // Build nested hierarchy using an indent stack.
-        struct Frame {
-            var indent: Int
-            var node: ChatTreeNode
-        }
-        var stack: [Frame] = []
-        var roots: [ChatTreeNode] = []
-
-        func popTo(indent: Int) {
-            while let top = stack.last, top.indent >= indent {
-                var finished = stack.removeLast().node
-                if !finished.children.isEmpty { finished.isFolder = true }
-                if !stack.isEmpty {
-                    stack[stack.count - 1].node.children.append(finished)
-                } else {
-                    roots.append(finished)
-                }
+        RustRichBlock.parse({ try parseRbTree(source: code, info: info) }, map: { spec in
+            func buildNode(_ idx: UInt32) -> ChatTreeNode {
+                let node = spec.nodes[Int(idx)]
+                return ChatTreeNode(
+                    id: node.id,
+                    label: node.label,
+                    annotation: node.annotation,
+                    isFolder: node.isFolder,
+                    children: node.children.map(buildNode)
+                )
             }
-        }
-
-        for (idx, entry) in entries.enumerated() {
-            popTo(indent: entry.indent)
-            let node = ChatTreeNode(
-                id: "n\(idx)",
-                label: entry.label,
-                annotation: entry.annotation,
-                isFolder: entry.explicitFolder,
-                children: []
+            return ChatTreeSpec(
+                title: spec.title,
+                roots: spec.roots.map(buildNode)
             )
-            stack.append(Frame(indent: entry.indent, node: node))
-        }
-        popTo(indent: -1)
-
-        // Optional title from fence info string: ```tree Project Layout
-        let metaTitle: String? = {
-            let trimmed = (info ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let space = trimmed.firstIndex(where: \.isWhitespace) else { return nil }
-            let rest = trimmed[space...].trimmingCharacters(in: .whitespacesAndNewlines)
-            return rest.isEmpty ? nil : rest
-        }()
-
-        return .success(ChatTreeSpec(title: metaTitle, roots: roots))
-    }
-
-    private static func parseIndentedLine(_ raw: String) -> (indent: Int, content: String) {
-        var indent = 0
-        var idx = raw.startIndex
-        while idx < raw.endIndex {
-            let ch = raw[idx]
-            if ch == " " {
-                indent += 1
-                idx = raw.index(after: idx)
-            } else if ch == "\t" {
-                indent += 2
-                idx = raw.index(after: idx)
-            } else if ch == "│" || ch == "├" || ch == "└" || ch == "─" {
-                indent += 1
-                idx = raw.index(after: idx)
-            } else {
-                break
-            }
-        }
-        var rest = String(raw[idx...]).trimmingCharacters(in: .whitespaces)
-        if rest.hasPrefix("- ") || rest.hasPrefix("* ") {
-            rest = String(rest.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-        }
-        return (indent, rest)
-    }
-
-    private static func splitAnnotation(_ text: String) -> (String, String?) {
-        for sep in [" — ", " -- ", " | ", " # "] {
-            if let range = text.range(of: sep) {
-                let lhs = String(text[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-                let rhs = String(text[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-                if !lhs.isEmpty && !rhs.isEmpty {
-                    return (lhs, rhs)
-                }
-            }
-        }
-        return (text, nil)
+        })
     }
 }
 
@@ -506,26 +309,17 @@ public struct ChatCompareImagesSpec: Sendable, Equatable, Hashable {
         ChatFenceParsers.firstWord(of: info) == "compare-images"
     }
 
+    /// Parsed by the Rust core (`rich_blocks/comparisons/compare_images.rs`).
     public static func parse(_ code: String) -> Result<ChatCompareImagesSpec, ChatVisualizationError> {
-        guard let data = code.data(using: .utf8),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              case .object(let obj) = root
-        else {
-            return .failure(ChatVisualizationError("This compare-images block isn't valid JSON."))
-        }
-        guard let beforeRaw = obj["before"]?.trimmedString, let beforeRef = ChatImageRef.resolve(beforeRaw) else {
-            return .failure(ChatVisualizationError("compare-images needs a valid 'before' image reference (Library item ID, attachment ID, or /api/v1/ path)."))
-        }
-        guard let afterRaw = obj["after"]?.trimmedString, let afterRef = ChatImageRef.resolve(afterRaw) else {
-            return .failure(ChatVisualizationError("compare-images needs a valid 'after' image reference (Library item ID, attachment ID, or /api/v1/ path)."))
-        }
-        return .success(ChatCompareImagesSpec(
-            title: obj["title"]?.trimmedString,
-            subtitle: obj["subtitle"]?.trimmedString,
-            before: beforeRef,
-            after: afterRef,
-            beforeLabel: obj["beforeLabel"]?.trimmedString ?? obj["before_label"]?.trimmedString ?? "Before",
-            afterLabel: obj["afterLabel"]?.trimmedString ?? obj["after_label"]?.trimmedString ?? "After"
-        ))
+        RustRichBlock.parse({ try parseRbCompareImages(source: code) }, map: { spec in
+            ChatCompareImagesSpec(
+                title: spec.title,
+                subtitle: spec.subtitle,
+                before: ChatImageRef(raw: spec.before.raw, primaryPath: spec.before.primaryPath, fallbackPath: spec.before.fallbackPath),
+                after: ChatImageRef(raw: spec.after.raw, primaryPath: spec.after.primaryPath, fallbackPath: spec.after.fallbackPath),
+                beforeLabel: spec.beforeLabel,
+                afterLabel: spec.afterLabel
+            )
+        })
     }
 }
