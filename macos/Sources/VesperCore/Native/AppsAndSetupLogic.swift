@@ -1,8 +1,10 @@
 import Foundation
+import VesperClient
 
 /// Pure logic shared by Custom Apps and Home's tool list: starter templates, slugs, icons,
 /// tool tiers, legacy route redirects (`/apps`, `/apps/docs|slides|designs`, `/sheets`),
 /// `/` landing resolution, and `/setup` onboarding checks.
+/// Backed by Rust core (`shell/workspace/apps_and_setup.rs`).
 public enum AppsHomeLogic {
     public struct StarterSpec: Sendable, Equatable, Identifiable {
         public let template: API.NewCustomApp.Template
@@ -46,26 +48,15 @@ public enum AppsHomeLogic {
     ]
 
     public static func resolveIcon(_ icon: String?) -> String {
-        if let icon, icons.contains(icon) { return icon }
-        return "dashboard"
+        shWsAppsResolveIcon(icon: icon)
     }
 
     public static func slugify(_ name: String) -> String {
-        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let replaced = lower.replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
-        let trimmed = replaced.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        return String(trimmed.prefix(48)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        shWsAppsSlugify(name: name)
     }
 
     public static func validateSlug(_ slug: String) -> String? {
-        let s = slug.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard s.range(of: #"^[a-z0-9][a-z0-9-]{0,47}$"#, options: .regularExpression) != nil else {
-            return "Use 1\u{2013}48 lowercase letters, digits, or hyphens starting with a letter or digit."
-        }
-        if reservedSlugs.contains(s) {
-            return "\"\(s)\" is a reserved Vesper route."
-        }
-        return nil
+        shWsAppsValidateSlug(slug: slug)
     }
 
     public static func formatBytes(_ bytes: Int) -> String {
@@ -75,14 +66,7 @@ public enum AppsHomeLogic {
     /// Where a retired route now lives. `/apps` was the Custom Apps hub; its apps, tools and
     /// "New app" action moved into Home's sidebar, so old links land there.
     public static func legacyRedirectPath(for path: String) -> String? {
-        switch path {
-        case "/apps": return "/home"
-        case "/apps/docs": return "/knowledge?kind=document"
-        case "/apps/slides": return "/knowledge?kind=deck"
-        case "/apps/designs": return "/knowledge?kind=design"
-        case "/sheets", "/apps/sheets": return "/knowledge?kind=sheet"
-        default: return nil
-        }
+        shWsAppsLegacyRedirectPath(path: path)
     }
 
     // MARK: - Tools
@@ -109,32 +93,18 @@ public enum AppsHomeLogic {
             self.icon = icon
             self.tier = tier
         }
+
+        fileprivate init(_ raw: ShWsToolEntry) {
+            self.href = raw.href
+            self.label = raw.label
+            self.icon = raw.icon
+            self.tier = ToolTier(rawValue: raw.tier) ?? .secondary
+        }
     }
 
     public static func toolEntries(devWorkspaceEnabled: Bool, includeSecondary: Bool = true) -> [ToolEntry] {
-        var tools: [ToolEntry] = [
-            ToolEntry(href: "/mission", label: "Mission Control", icon: "dashboard", tier: .core),
-            ToolEntry(href: "/war-room", label: "War Room", icon: "scale", tier: .secondary),
-            ToolEntry(href: "/prs", label: "PR Review Workbench", icon: "git", tier: .secondary),
-            ToolEntry(href: "/codegraph", label: "CodeGraph", icon: "graph", tier: .secondary),
-            ToolEntry(href: "/db-studio", label: "Database Studio", icon: "database", tier: .secondary),
-            ToolEntry(href: "/calendar", label: "Calendar & Reminders", icon: "calendar", tier: .core),
-            ToolEntry(href: "/recorder", label: "Meeting Recorder", icon: "mic", tier: .secondary),
-            ToolEntry(href: "/mail", label: "Mail & Drafts", icon: "mail", tier: .core),
-            ToolEntry(href: "/workflows", label: "Workflows", icon: "graph", tier: .core),
-            ToolEntry(href: "/scheduled", label: "Scheduled", icon: "clock", tier: .secondary),
-            ToolEntry(href: "/learn", label: "Learn", icon: "learn", tier: .secondary),
-            ToolEntry(href: "/evals", label: "Eval Lab", icon: "compare", tier: .secondary),
-            ToolEntry(href: "/reports", label: "Reports", icon: "dollar", tier: .secondary),
-            ToolEntry(href: "/http", label: "HTTP Client", icon: "plug", tier: .secondary),
-        ]
-        if devWorkspaceEnabled {
-            tools.append(ToolEntry(href: "/dev", label: "Dev workspace", icon: "terminal", tier: .secondary))
-        }
-        if includeSecondary {
-            return tools
-        }
-        return tools.filter { $0.tier == .core }
+        shWsAppsToolEntries(devWorkspaceEnabled: devWorkspaceEnabled, includeSecondary: includeSecondary)
+            .map(ToolEntry.init)
     }
 
     public static func secondaryToolEntries(devWorkspaceEnabled: Bool) -> [ToolEntry] {
@@ -147,28 +117,19 @@ public enum AppsHomeLogic {
         showAllSecondary: Bool,
         optedInHrefs: Set<String> = []
     ) -> [ToolEntry] {
-        let secondary = secondaryToolEntries(devWorkspaceEnabled: devWorkspaceEnabled)
-        if showAllSecondary {
-            return secondary
-        }
-        guard !optedInHrefs.isEmpty else { return [] }
-        return secondary.filter { optedInHrefs.contains($0.href) }
+        shWsAppsVisibleSecondaryTools(
+            devWorkspaceEnabled: devWorkspaceEnabled,
+            showAllSecondary: showAllSecondary,
+            optedInHrefs: Array(optedInHrefs)
+        ).map(ToolEntry.init)
     }
 
     public static func decodePinnedToolHrefs(_ raw: String) -> Set<String> {
-        Set(
-            raw.split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-        )
+        Set(shWsAppsDecodePinnedToolHrefs(raw: raw))
     }
 
     public static func encodePinnedToolHrefs(_ hrefs: Set<String>) -> String {
-        hrefs
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .sorted()
-            .joined(separator: ",")
+        shWsAppsEncodePinnedToolHrefs(hrefs: Array(hrefs))
     }
 }
 
@@ -178,25 +139,14 @@ public enum LandingLogic {
     }
 
     public static func needsProfileSetup(name: String, email: String) -> Bool {
-        let lowerEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return name.trimmingCharacters(in: .whitespacesAndNewlines) == "Local user"
-            || lowerEmail == "me@localhost"
-            || lowerEmail == "me@localhost.com"
+        shWsLandingNeedsProfileSetup(name: name, email: email)
     }
 
     public static func mostUsedPersona(personas: [API.Persona], fallback: String?) -> String? {
-        var best: API.Persona?
-        var bestDate: Date = .distantPast
-        for p in personas where p.chatCount >= 1 {
-            let used = p.lastUsedAt.flatMap { APIDate.parse($0) } ?? .distantPast
-            if best == nil
-                || p.chatCount > best!.chatCount
-                || (p.chatCount == best!.chatCount && used > bestDate) {
-                best = p
-                bestDate = used
-            }
+        let inputs = personas.map {
+            ShWsLandingPersonaInput(id: $0.id, chatCount: Int64($0.chatCount), lastUsedAt: $0.lastUsedAt)
         }
-        return best?.id ?? fallback
+        return shWsLandingMostUsedPersona(personas: inputs, fallback: fallback)
     }
 
     public static func landingPath(
@@ -205,16 +155,14 @@ public enum LandingLogic {
         defaultPersonaId: String?,
         preferChat: Bool = false
     ) -> String {
-        if needsWizard(me: me) {
-            return "/chat?new"
+        let inputs = personas.map {
+            ShWsLandingPersonaInput(id: $0.id, chatCount: Int64($0.chatCount), lastUsedAt: $0.lastUsedAt)
         }
-        if !preferChat {
-            return "/home"
-        }
-        if let persona = mostUsedPersona(personas: personas, fallback: defaultPersonaId),
-           let encoded = persona.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            return "/chat?new&persona=\(encoded)"
-        }
-        return "/chat?new"
+        return shWsLandingPath(
+            needsWizard: needsWizard(me: me),
+            personas: inputs,
+            defaultPersonaId: defaultPersonaId,
+            preferChat: preferChat
+        )
     }
 }

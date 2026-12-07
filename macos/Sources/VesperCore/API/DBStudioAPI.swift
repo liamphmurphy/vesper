@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Models
 
@@ -782,29 +783,62 @@ private struct ExportSheetBody: Encodable, Sendable {
 // MARK: - API Request Builders
 
 public enum DBStudioAPI: Sendable {
+    private struct PathReq: Encodable {
+        let route: String
+        let id: String?
+        let schema: String?
+        let table: String?
+    }
+
+    private struct PathResp: Decodable {
+        let path: String
+    }
+
+    private static func rustPath(
+        _ route: String,
+        id: String? = nil,
+        schema: String? = nil,
+        table: String? = nil,
+        fallback: String
+    ) -> String {
+        let req = PathReq(route: route, id: id, schema: schema, table: table)
+        let json = enToolsCall(op: "db.api_path", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(PathResp.self, from: json)?.path ?? fallback
+    }
+
     /// GET /api/v1/db-studio/connections
     public static func listConnections() -> APIRequest<DBConnectionsResponse> {
-        .get("/db-studio/connections")
+        .get(rustPath("connections", fallback: "/db-studio/connections"))
     }
 
     /// POST /api/v1/db-studio/connections
     public static func createConnection(_ input: DBCreateConnectionInput) -> APIRequest<DBConnection> {
-        .post("/db-studio/connections", body: .json(input))
+        .post(rustPath("connections", fallback: "/db-studio/connections"), body: .json(input))
     }
 
     /// DELETE /api/v1/db-studio/connections/{id} (204 No Content)
     public static func deleteConnection(id: String) -> APIRequest<APIEmpty> {
-        .delete("/db-studio/connections/\(APIPath.escape(id))", template: "/db-studio/connections/{id}", decode: .empty)
+        .delete(
+            rustPath("delete_connection", id: id, fallback: "/db-studio/connections/\(APIPath.escape(id))"),
+            template: "/db-studio/connections/{id}",
+            decode: .empty
+        )
     }
 
     /// POST /api/v1/db-studio/connections/{id}/test
     public static func testConnection(id: String) -> APIRequest<DBConnectionTestResult> {
-        .post("/db-studio/connections/\(APIPath.escape(id))/test", template: "/db-studio/connections/{id}/test")
+        .post(
+            rustPath("test_connection", id: id, fallback: "/db-studio/connections/\(APIPath.escape(id))/test"),
+            template: "/db-studio/connections/{id}/test"
+        )
     }
 
     /// GET /api/v1/db-studio/connections/{id}/schema
     public static func inspectSchema(connectionId: String) -> APIRequest<DBSchemaGraph> {
-        .get("/db-studio/connections/\(APIPath.escape(connectionId))/schema", template: "/db-studio/connections/{id}/schema")
+        .get(
+            rustPath("inspect_schema", id: connectionId, fallback: "/db-studio/connections/\(APIPath.escape(connectionId))/schema"),
+            template: "/db-studio/connections/{id}/schema"
+        )
     }
 
     /// GET /api/v1/db-studio/connections/{id}/tables/{schema}/{table}/rows
@@ -818,8 +852,15 @@ public enum DBStudioAPI: Sendable {
         sortDir: String? = nil
     ) -> APIRequest<DBQueryResult> {
         let safeSchema = schema.isEmpty ? "main" : schema
+        let path = rustPath(
+            "browse_table",
+            id: connectionId,
+            schema: schema,
+            table: table,
+            fallback: "/db-studio/connections/\(APIPath.escape(connectionId))/tables/\(APIPath.escape(safeSchema))/\(APIPath.escape(table))/rows"
+        )
         return .get(
-            "/db-studio/connections/\(APIPath.escape(connectionId))/tables/\(APIPath.escape(safeSchema))/\(APIPath.escape(table))/rows",
+            path,
             template: "/db-studio/connections/{id}/tables/{schema}/{table}/rows",
             query: APIQuery.items(
                 ("limit", limit),
@@ -839,7 +880,7 @@ public enum DBStudioAPI: Sendable {
         timeoutMs: Int = 10000
     ) -> APIRequest<DBQueryResult> {
         .post(
-            "/db-studio/connections/\(APIPath.escape(connectionId))/query",
+            rustPath("run_query", id: connectionId, fallback: "/db-studio/connections/\(APIPath.escape(connectionId))/query"),
             template: "/db-studio/connections/{id}/query",
             body: .json(RunQueryBody(sql: sql, readOnly: readOnly, maxRows: maxRows, timeoutMs: timeoutMs))
         )
@@ -852,7 +893,7 @@ public enum DBStudioAPI: Sendable {
         analyze: Bool = true
     ) -> APIRequest<DBExplainPlan> {
         .post(
-            "/db-studio/connections/\(APIPath.escape(connectionId))/explain",
+            rustPath("explain_query", id: connectionId, fallback: "/db-studio/connections/\(APIPath.escape(connectionId))/explain"),
             template: "/db-studio/connections/{id}/explain",
             body: .json(ExplainQueryBody(sql: sql, analyze: analyze))
         )
@@ -867,7 +908,7 @@ public enum DBStudioAPI: Sendable {
         rows: [[AnyJSONValue]]? = nil
     ) -> APIRequest<DBExportSheetResponse> {
         .post(
-            "/db-studio/connections/\(APIPath.escape(connectionId))/export-sheet",
+            rustPath("export_sheet", id: connectionId, fallback: "/db-studio/connections/\(APIPath.escape(connectionId))/export-sheet"),
             template: "/db-studio/connections/{id}/export-sheet",
             body: .json(ExportSheetBody(title: title, sql: sql, columns: columns, rows: rows))
         )
@@ -875,18 +916,25 @@ public enum DBStudioAPI: Sendable {
 
     /// GET /api/v1/db-studio/queries?connection_key=...
     public static func listSavedQueries(connectionKey: String? = nil) -> APIRequest<DBSavedQueriesResponse> {
-        .get("/db-studio/queries", query: APIQuery.items(
-            ("connection_key", connectionKey.flatMap { $0.isEmpty ? nil : $0 })
-        ))
+        .get(
+            rustPath("saved_queries", fallback: "/db-studio/queries"),
+            query: APIQuery.items(
+                ("connection_key", connectionKey.flatMap { $0.isEmpty ? nil : $0 })
+            )
+        )
     }
 
     /// POST /api/v1/db-studio/queries
     public static func saveQuery(_ input: DBSaveQueryInput) -> APIRequest<DBSavedQuery> {
-        .post("/db-studio/queries", body: .json(input))
+        .post(rustPath("saved_queries", fallback: "/db-studio/queries"), body: .json(input))
     }
 
     /// DELETE /api/v1/db-studio/queries/{id} (204 No Content)
     public static func deleteSavedQuery(id: String) -> APIRequest<APIEmpty> {
-        .delete("/db-studio/queries/\(APIPath.escape(id))", template: "/db-studio/queries/{id}", decode: .empty)
+        .delete(
+            rustPath("delete_saved_query", id: id, fallback: "/db-studio/queries/\(APIPath.escape(id))"),
+            template: "/db-studio/queries/{id}",
+            decode: .empty
+        )
     }
 }

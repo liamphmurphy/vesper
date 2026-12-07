@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Table Types
 
@@ -28,8 +29,9 @@ public struct TableCellCoordinate: Sendable, Equatable, Hashable, Comparable {
 
 // MARK: - Markdown Table Model
 
-/// Pure Foundation model for an embedded GFM pipe table with exact source-range tracking,
+/// Model for an embedded GFM pipe table with exact source-range tracking,
 /// grid editing, navigation, column resizing, Edit-as-Markdown round-trip, and Tiptap-compatible serialization.
+/// Backed by the Rust client core (`domains/knowledge/editor/table.rs`).
 public struct MarkdownTableModel: Sendable, Equatable, Hashable, Identifiable {
     public static let defaultColumnWidth: Double = 160
     public static let minColumnWidth: Double = 48
@@ -86,6 +88,100 @@ public struct MarkdownTableModel: Sendable, Equatable, Hashable, Identifiable {
         self.isEditingRawMarkdown = isEditingRawMarkdown
     }
 
+    // MARK: Rust DTOs
+
+    struct RangeDTO: Codable {
+        let location: Int
+        let length: Int
+
+        init(_ r: NSRange) {
+            self.location = max(0, r.location)
+            self.length = max(0, r.length)
+        }
+
+        var nsRange: NSRange { NSRange(location: location, length: length) }
+    }
+
+    struct CoordDTO: Codable {
+        let row: Int
+        let column: Int
+
+        init(_ c: TableCellCoordinate) {
+            self.row = max(0, c.row)
+            self.column = max(0, c.column)
+        }
+
+        var model: TableCellCoordinate { TableCellCoordinate(row: row, column: column) }
+    }
+
+    struct TableDTO: Codable {
+        let id: String
+        let source_range: RangeDTO
+        let utf8_byte_start: Int
+        let utf8_byte_end: Int
+        let original_raw_text: String
+        let is_dirty: Bool
+        let line_ending: String
+        let headers: [String]
+        let rows: [[String]]
+        let alignments: [String]
+        let column_widths: [Double]
+        let is_editing_raw_markdown: Bool
+
+        init(_ t: MarkdownTableModel) {
+            self.id = t.id
+            self.source_range = RangeDTO(t.sourceRange)
+            self.utf8_byte_start = t.utf8ByteRange.lowerBound
+            self.utf8_byte_end = t.utf8ByteRange.upperBound
+            self.original_raw_text = t.originalRawText
+            self.is_dirty = t.isDirty
+            self.line_ending = t.lineEnding
+            self.headers = t.headers
+            self.rows = t.rows
+            self.alignments = t.alignments.map(\.rawValue)
+            self.column_widths = t.columnWidths
+            self.is_editing_raw_markdown = t.isEditingRawMarkdown
+        }
+
+        var model: MarkdownTableModel {
+            MarkdownTableModel(
+                id: id,
+                sourceRange: source_range.nsRange,
+                utf8ByteRange: utf8_byte_start..<utf8_byte_end,
+                originalRawText: original_raw_text,
+                isDirty: is_dirty,
+                lineEnding: line_ending,
+                headers: headers,
+                rows: rows,
+                alignments: alignments.map { MarkdownTableAlignment(rawValue: $0) ?? .none },
+                columnWidths: column_widths,
+                isEditingRawMarkdown: is_editing_raw_markdown
+            )
+        }
+    }
+
+    private struct BoolTableDTO: Decodable {
+        let changed: Bool
+        let table: TableDTO
+    }
+
+    private struct TabNavDTO: Decodable {
+        let table: TableDTO
+        let next: CoordDTO
+    }
+
+    private mutating func apply(_ dto: TableDTO) {
+        self.sourceRange = dto.source_range.nsRange
+        self.utf8ByteRange = dto.utf8_byte_start..<dto.utf8_byte_end
+        self.isDirty = dto.is_dirty
+        self.lineEnding = dto.line_ending
+        self.headers = dto.headers
+        self.rows = dto.rows
+        self.alignments = dto.alignments.map { MarkdownTableAlignment(rawValue: $0) ?? .none }
+        self.columnWidths = dto.column_widths
+        self.isEditingRawMarkdown = dto.is_editing_raw_markdown
+    }
+
     // MARK: Cell Access & Editing
 
     public func isValidCoordinate(_ coord: TableCellCoordinate) -> Bool {
@@ -102,14 +198,14 @@ public struct MarkdownTableModel: Sendable, Equatable, Hashable, Identifiable {
 
     public mutating func setCellText(_ text: String, at coord: TableCellCoordinate) {
         guard isValidCoordinate(coord) else { return }
-        if coord.row == 0 {
-            guard headers[coord.column] != text else { return }
-            headers[coord.column] = text
-        } else {
-            guard rows[coord.row - 1][coord.column] != text else { return }
-            rows[coord.row - 1][coord.column] = text
+        struct Req: Encodable { let table: TableDTO; let text: String; let coord: CoordDTO }
+        let json = knEditorCall(
+            op: "table.set_cell_text",
+            inputJson: RustBridge.encode(Req(table: TableDTO(self), text: text, coord: CoordDTO(coord)))
+        )
+        if let dto = RustBridge.decode(TableDTO.self, from: json) {
+            apply(dto)
         }
-        isDirty = true
     }
 
     // MARK: Tab / Shift-Tab Navigation
@@ -118,57 +214,46 @@ public struct MarkdownTableModel: Sendable, Equatable, Hashable, Identifiable {
     /// appends a new empty body row, marks the table dirty, and moves to its first cell.
     @discardableResult
     public mutating func navigateTab(from coord: TableCellCoordinate, backwards: Bool = false) -> TableCellCoordinate {
-        guard columnCount > 0 else { return TableCellCoordinate(row: 0, column: 0) }
-        let clampedRow = max(0, min(coord.row, totalRowCount - 1))
-        let clampedCol = max(0, min(coord.column, columnCount - 1))
-
-        if backwards {
-            if clampedCol > 0 {
-                return TableCellCoordinate(row: clampedRow, column: clampedCol - 1)
-            }
-            if clampedRow > 0 {
-                return TableCellCoordinate(row: clampedRow - 1, column: columnCount - 1)
-            }
-            return TableCellCoordinate(row: 0, column: 0)
-        } else {
-            if clampedCol + 1 < columnCount {
-                return TableCellCoordinate(row: clampedRow, column: clampedCol + 1)
-            }
-            if clampedRow + 1 < totalRowCount {
-                return TableCellCoordinate(row: clampedRow + 1, column: 0)
-            }
-            // Last cell of last row -> append a new row.
-            addRow()
-            return TableCellCoordinate(row: totalRowCount - 1, column: 0)
+        struct Req: Encodable { let table: TableDTO; let coord: CoordDTO; let backwards: Bool }
+        let clampedCoord = TableCellCoordinate(row: max(0, coord.row), column: max(0, coord.column))
+        let json = knEditorCall(
+            op: "table.navigate_tab",
+            inputJson: RustBridge.encode(Req(table: TableDTO(self), coord: CoordDTO(clampedCoord), backwards: backwards))
+        )
+        if let dto = RustBridge.decode(TabNavDTO.self, from: json) {
+            apply(dto.table)
+            return dto.next.model
         }
+        return TableCellCoordinate(row: 0, column: 0)
     }
 
     // MARK: Row & Column Mutations
 
     /// Inserts a body row at `bodyIndex` (or appends at the end if `nil`).
     public mutating func addRow(at bodyIndex: Int? = nil, cells: [String]? = nil) {
-        let normalized: [String]
-        if let cells {
-            if cells.count >= columnCount {
-                normalized = Array(cells.prefix(columnCount))
-            } else {
-                normalized = cells + Array(repeating: "", count: columnCount - cells.count)
-            }
-        } else {
-            normalized = Array(repeating: "", count: columnCount)
+        struct Req: Encodable { let table: TableDTO; let body_index: Int?; let cells: [String]? }
+        let clampedIndex = bodyIndex.map { max(0, $0) }
+        let json = knEditorCall(
+            op: "table.add_row",
+            inputJson: RustBridge.encode(Req(table: TableDTO(self), body_index: clampedIndex, cells: cells))
+        )
+        if let dto = RustBridge.decode(TableDTO.self, from: json) {
+            apply(dto)
         }
-        let targetIndex = max(0, min(bodyIndex ?? rows.count, rows.count))
-        rows.insert(normalized, at: targetIndex)
-        isDirty = true
     }
 
     /// Removes the body row at `bodyIndex` (0-based into `rows`).
     @discardableResult
     public mutating func removeRow(at bodyIndex: Int) -> Bool {
-        guard bodyIndex >= 0 && bodyIndex < rows.count else { return false }
-        rows.remove(at: bodyIndex)
-        isDirty = true
-        return true
+        guard bodyIndex >= 0 else { return false }
+        struct Req: Encodable { let table: TableDTO; let body_index: Int }
+        let json = knEditorCall(
+            op: "table.remove_row",
+            inputJson: RustBridge.encode(Req(table: TableDTO(self), body_index: bodyIndex))
+        )
+        guard let dto = RustBridge.decode(BoolTableDTO.self, from: json) else { return false }
+        apply(dto.table)
+        return dto.changed
     }
 
     /// Inserts a column at `index` (or appends at the end if `nil`).
@@ -178,46 +263,67 @@ public struct MarkdownTableModel: Sendable, Equatable, Hashable, Identifiable {
         alignment: MarkdownTableAlignment = .none,
         width: Double = defaultColumnWidth
     ) {
-        let targetIndex = max(0, min(index ?? columnCount, columnCount))
-        headers.insert(header, at: targetIndex)
-        alignments.insert(alignment, at: targetIndex)
-        columnWidths.insert(Self.clampWidth(width), at: targetIndex)
-        for r in rows.indices {
-            rows[r].insert("", at: targetIndex)
+        struct Req: Encodable {
+            let table: TableDTO
+            let index: Int?
+            let header: String
+            let alignment: String
+            let width: Double
         }
-        isDirty = true
+        let clampedIndex = index.map { max(0, $0) }
+        let json = knEditorCall(
+            op: "table.add_column",
+            inputJson: RustBridge.encode(Req(
+                table: TableDTO(self),
+                index: clampedIndex,
+                header: header,
+                alignment: alignment.rawValue,
+                width: width
+            ))
+        )
+        if let dto = RustBridge.decode(TableDTO.self, from: json) {
+            apply(dto)
+        }
     }
 
     /// Removes the column at `index` if more than one column exists.
     @discardableResult
     public mutating func removeColumn(at index: Int) -> Bool {
-        guard columnCount > 1, index >= 0 && index < columnCount else { return false }
-        headers.remove(at: index)
-        alignments.remove(at: index)
-        columnWidths.remove(at: index)
-        for r in rows.indices {
-            rows[r].remove(at: index)
-        }
-        isDirty = true
-        return true
+        guard index >= 0 else { return false }
+        struct Req: Encodable { let table: TableDTO; let index: Int }
+        let json = knEditorCall(
+            op: "table.remove_column",
+            inputJson: RustBridge.encode(Req(table: TableDTO(self), index: index))
+        )
+        guard let dto = RustBridge.decode(BoolTableDTO.self, from: json) else { return false }
+        apply(dto.table)
+        return dto.changed
     }
 
     /// Sets the GFM alignment for column `index`.
     public mutating func setAlignment(_ alignment: MarkdownTableAlignment, forColumn index: Int) {
-        guard index >= 0 && index < alignments.count else { return }
-        guard alignments[index] != alignment else { return }
-        alignments[index] = alignment
-        isDirty = true
+        guard index >= 0 else { return }
+        struct Req: Encodable { let table: TableDTO; let alignment: String; let index: Int }
+        let json = knEditorCall(
+            op: "table.set_alignment",
+            inputJson: RustBridge.encode(Req(table: TableDTO(self), alignment: alignment.rawValue, index: index))
+        )
+        if let dto = RustBridge.decode(TableDTO.self, from: json) {
+            apply(dto)
+        }
     }
 
     /// Resizes the visual width of column `index`, clamped to `[minColumnWidth, maxColumnWidth]`.
     public mutating func resizeColumn(at index: Int, width: Double) {
-        guard index >= 0 && index < columnWidths.count else { return }
-        columnWidths[index] = Self.clampWidth(width)
-    }
-
-    private static func clampWidth(_ width: Double) -> Double {
-        max(minColumnWidth, min(width, maxColumnWidth))
+        guard index >= 0 else { return }
+        struct Req: Encodable { let table: TableDTO; let index: Int; let width: Double }
+        let json = knEditorCall(
+            op: "table.resize_column",
+            inputJson: RustBridge.encode(Req(table: TableDTO(self), index: index, width: width))
+        )
+        if let dto = RustBridge.decode(TableDTO.self, from: json) {
+            apply(dto)
+        }
     }
 
     // MARK: Edit as Markdown Round-Trip
@@ -231,24 +337,16 @@ public struct MarkdownTableModel: Sendable, Equatable, Hashable, Identifiable {
     /// Returns `false` and leaves the table unchanged if `raw` is not a valid GFM table.
     @discardableResult
     public mutating func applyRawMarkdown(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .newlines)
-        let parsed = Self.parseTables(in: trimmed)
-        guard parsed.count == 1, let first = parsed.first, first.originalRawText == trimmed else {
-            return false
+        struct Req: Encodable { let table: TableDTO; let raw: String }
+        let json = knEditorCall(
+            op: "table.apply_raw_markdown",
+            inputJson: RustBridge.encode(Req(table: TableDTO(self), raw: raw))
+        )
+        guard let dto = RustBridge.decode(BoolTableDTO.self, from: json) else { return false }
+        if dto.changed {
+            apply(dto.table)
         }
-        headers = first.headers
-        rows = first.rows
-        alignments = first.alignments
-        lineEnding = first.lineEnding
-        if columnWidths.count < headers.count {
-            columnWidths.append(contentsOf: Array(repeating: Self.defaultColumnWidth, count: headers.count - columnWidths.count))
-        } else if columnWidths.count > headers.count {
-            columnWidths = Array(columnWidths.prefix(headers.count))
-        }
-        if trimmed != originalRawText {
-            isDirty = true
-        }
-        return true
+        return dto.changed
     }
 
     // MARK: Tiptap-Compatible Serialization
@@ -263,298 +361,31 @@ public struct MarkdownTableModel: Sendable, Equatable, Hashable, Identifiable {
     /// Serializes with the exact column padding of `@tiptap/extension-table` (`renderTableToMarkdown`):
     /// `| col1 | col2 |` padded to each column's max width with a minimum width of 3 for separators.
     public func serializeTiptapFormatted() -> String {
-        guard columnCount > 0 else { return "" }
-
-        let escapedHeaders = headers.map(Self.escapeCellForSerialization)
-        let escapedRows = rows.map { row in
-            (0..<columnCount).map { col in
-                Self.escapeCellForSerialization(col < row.count ? row[col] : "")
-            }
+        struct Req: Encodable {
+            let headers: [String]
+            let rows: [[String]]
+            let alignments: [String]
+            let line_ending: String
         }
-
-        var colWidths = Array(repeating: 3, count: columnCount)
-        for col in 0..<columnCount {
-            colWidths[col] = max(colWidths[col], escapedHeaders[col].count)
-        }
-        for row in escapedRows {
-            for col in 0..<columnCount {
-                colWidths[col] = max(colWidths[col], row[col].count)
-            }
-        }
-
-        func pad(_ text: String, to width: Int) -> String {
-            let deficit = max(0, width - text.count)
-            return deficit == 0 ? text : text + String(repeating: " ", count: deficit)
-        }
-
-        var lines: [String] = []
-        let headerLine = "| " + (0..<columnCount).map { pad(escapedHeaders[$0], to: colWidths[$0]) }.joined(separator: " | ") + " |"
-        lines.append(headerLine)
-
-        let sepLine = "| " + (0..<columnCount).map { col -> String in
-            let dashes = String(repeating: "-", count: max(3, colWidths[col]))
-            switch alignments[col] {
-            case .left: return ":\(dashes)"
-            case .right: return "\(dashes):"
-            case .center: return ":\(dashes):"
-            case .none: return dashes
-            }
-        }.joined(separator: " | ") + " |"
-        lines.append(sepLine)
-
-        for row in escapedRows {
-            let bodyLine = "| " + (0..<columnCount).map { pad(row[$0], to: colWidths[$0]) }.joined(separator: " | ") + " |"
-            lines.append(bodyLine)
-        }
-
-        return lines.joined(separator: lineEnding)
-    }
-
-    private static func escapeCellForSerialization(_ raw: String) -> String {
-        // Match @tiptap/extension-table: newlines become <br>, unescaped pipes become \|.
-        let withBreaks = raw.replacingOccurrences(
-            of: "[ \\t]*\\r?\\n[ \\t]*",
-            with: "<br>",
-            options: .regularExpression
+        let json = knEditorCall(
+            op: "table.serialize_tiptap_formatted",
+            inputJson: RustBridge.encode(Req(
+                headers: headers,
+                rows: rows,
+                alignments: alignments.map(\.rawValue),
+                line_ending: lineEnding
+            ))
         )
-        var out = ""
-        var prevBackslash = false
-        for ch in withBreaks {
-            if ch == "|" && !prevBackslash {
-                out.append("\\|")
-                prevBackslash = false
-            } else {
-                out.append(ch)
-                prevBackslash = (ch == "\\") && !prevBackslash
-            }
-        }
-        return out
+        return RustBridge.decode(String.self, from: json, fallback: "")
     }
 
     // MARK: GFM Pipe Table Parser
 
-    private static let fenceRegex = try! NSRegularExpression(pattern: "^ {0,3}(`{3,}|~{3,})(.*)$")
-    private static let delimiterCellRegex = try! NSRegularExpression(pattern: "^:?-{1,}:?$")
-
     /// Scans `markdown` for all GFM pipe tables outside YAML frontmatter and fenced code blocks.
     public static func parseTables(in markdown: String) -> [MarkdownTableModel] {
-        let lines = KnowledgeMarkdownSyntax.splitLines(markdown)
-        guard lines.count >= 2 else { return [] }
-
-        let ns = markdown as NSString
-        var tables: [MarkdownTableModel] = []
-        var lineIndex = 0
-
-        // Skip YAML frontmatter on line 0.
-        if let first = lines.first, first.text == "---" {
-            var idx = 1
-            while idx < lines.count {
-                if lines[idx].text == "---" || lines[idx].text == "..." {
-                    lineIndex = idx + 1
-                    break
-                }
-                idx += 1
-            }
-        }
-
-        var openFenceChar: Character?
-        var openFenceLength = 0
-
-        while lineIndex < lines.count {
-            let line = lines[lineIndex]
-            let lineNS = line.text as NSString
-            if let f = fenceRegex.firstMatch(in: line.text, range: NSRange(location: 0, length: lineNS.length)) {
-                let marker = lineNS.substring(with: f.range(at: 1))
-                let info = lineNS.substring(with: f.range(at: 2)).trimmingCharacters(in: .whitespaces)
-                if let cur = openFenceChar {
-                    if marker.first == cur && marker.count >= openFenceLength && info.isEmpty {
-                        openFenceChar = nil
-                        openFenceLength = 0
-                    }
-                } else {
-                    openFenceChar = marker.first
-                    openFenceLength = marker.count
-                }
-                lineIndex += 1
-                continue
-            }
-
-            if openFenceChar != nil {
-                lineIndex += 1
-                continue
-            }
-
-            // Check if `lineIndex` and `lineIndex + 1` form a GFM table header + delimiter row.
-            if lineIndex + 1 < lines.count,
-               containsUnescapedPipe(line.text),
-               containsUnescapedPipe(lines[lineIndex + 1].text),
-               let headerCells = splitPipeRow(line.text),
-               let alignments = parseDelimiterRow(lines[lineIndex + 1].text, expectedColumns: headerCells.count) {
-                var bodyRows: [[String]] = []
-                var lastRowIndex = lineIndex + 1
-                var scanIdx = lineIndex + 2
-
-                while scanIdx < lines.count {
-                    let candidate = lines[scanIdx].text
-                    if isTableTerminator(candidate) || !containsUnescapedPipe(candidate) {
-                        break
-                    }
-                    guard let rowCells = splitPipeRow(candidate) else { break }
-                    let normalized: [String]
-                    if rowCells.count >= headerCells.count {
-                        normalized = Array(rowCells.prefix(headerCells.count))
-                    } else {
-                        normalized = rowCells + Array(repeating: "", count: headerCells.count - rowCells.count)
-                    }
-                    bodyRows.append(normalized)
-                    lastRowIndex = scanIdx
-                    scanIdx += 1
-                }
-
-                let startUTF16 = lines[lineIndex].utf16Offset
-                let endUTF16 = lines[lastRowIndex].utf16Offset + lines[lastRowIndex].contentUTF16Length
-                let sourceRange = NSRange(location: startUTF16, length: endUTF16 - startUTF16)
-                let rawText = ns.substring(with: sourceRange)
-                let utf8Range = computeUTF8Range(for: sourceRange, in: markdown)
-                let lineEnding = rawText.contains("\r\n") ? "\r\n" : "\n"
-
-                tables.append(MarkdownTableModel(
-                    id: "table-\(tables.count)-\(startUTF16)",
-                    sourceRange: sourceRange,
-                    utf8ByteRange: utf8Range,
-                    originalRawText: rawText,
-                    isDirty: false,
-                    lineEnding: lineEnding,
-                    headers: headerCells,
-                    rows: bodyRows,
-                    alignments: alignments
-                ))
-
-                lineIndex = lastRowIndex + 1
-                continue
-            }
-
-            lineIndex += 1
-        }
-
-        return tables
-    }
-
-    private static func computeUTF8Range(for nsRange: NSRange, in text: String) -> Range<Int> {
-        guard let swiftRange = Range(nsRange, in: text) else { return 0..<0 }
-        let start = text.utf8.distance(from: text.startIndex, to: swiftRange.lowerBound)
-        let end = text.utf8.distance(from: text.startIndex, to: swiftRange.upperBound)
-        return start..<end
-    }
-
-    private static func isTableTerminator(_ line: String) -> Bool {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty { return true }
-        if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { return true }
-        if trimmed.hasPrefix("#") || trimmed.hasPrefix(">") { return true }
-        return false
-    }
-
-    private static func containsUnescapedPipe(_ line: String) -> Bool {
-        var inCode = false
-        var prevBackslash = false
-        for ch in line {
-            if ch == "`" && !prevBackslash {
-                inCode.toggle()
-            } else if ch == "|" && !inCode && !prevBackslash {
-                return true
-            }
-            prevBackslash = (ch == "\\") && !prevBackslash
-        }
-        return false
-    }
-
-    private static func splitPipeRow(_ line: String) -> [String]? {
-        var trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return nil }
-
-        if trimmed.hasPrefix("|") {
-            trimmed.removeFirst()
-        }
-        // Strip trailing unescaped pipe.
-        if trimmed.hasSuffix("|") && !hasUnescapedTrailingBackslash(beforeLastCharOf: trimmed) {
-            trimmed.removeLast()
-        }
-
-        var cells: [String] = []
-        var current = ""
-        var inCode = false
-        var idx = trimmed.startIndex
-
-        while idx < trimmed.endIndex {
-            let ch = trimmed[idx]
-            if ch == "\\" {
-                let next = trimmed.index(after: idx)
-                if next < trimmed.endIndex && trimmed[next] == "|" && !inCode {
-                    current.append("|")
-                    idx = trimmed.index(after: next)
-                    continue
-                }
-                current.append(ch)
-                idx = next
-                continue
-            }
-            if ch == "`" {
-                inCode.toggle()
-                current.append(ch)
-                idx = trimmed.index(after: idx)
-                continue
-            }
-            if ch == "|" && !inCode {
-                cells.append(current.trimmingCharacters(in: .whitespaces))
-                current = ""
-                idx = trimmed.index(after: idx)
-                continue
-            }
-            current.append(ch)
-            idx = trimmed.index(after: idx)
-        }
-        cells.append(current.trimmingCharacters(in: .whitespaces))
-        return cells.isEmpty ? nil : cells
-    }
-
-    private static func hasUnescapedTrailingBackslash(beforeLastCharOf s: String) -> Bool {
-        guard s.count >= 2 else { return false }
-        var count = 0
-        var idx = s.index(before: s.index(before: s.endIndex))
-        while true {
-            if s[idx] == "\\" {
-                count += 1
-            } else {
-                break
-            }
-            if idx == s.startIndex { break }
-            idx = s.index(before: idx)
-        }
-        return count % 2 == 1
-    }
-
-    private static func parseDelimiterRow(_ line: String, expectedColumns: Int) -> [MarkdownTableAlignment]? {
-        guard let cells = splitPipeRow(line), cells.count == expectedColumns else { return nil }
-        var alignments: [MarkdownTableAlignment] = []
-        alignments.reserveCapacity(cells.count)
-        for cell in cells {
-            let ns = cell as NSString
-            guard delimiterCellRegex.firstMatch(in: cell, range: NSRange(location: 0, length: ns.length)) != nil else {
-                return nil
-            }
-            let left = cell.hasPrefix(":")
-            let right = cell.hasSuffix(":")
-            if left && right {
-                alignments.append(.center)
-            } else if left {
-                alignments.append(.left)
-            } else if right {
-                alignments.append(.right)
-            } else {
-                alignments.append(.none)
-            }
-        }
-        return alignments
+        struct Req: Encodable { let markdown: String }
+        let json = knEditorCall(op: "table.parse_tables", inputJson: RustBridge.encode(Req(markdown: markdown)))
+        let dtos = RustBridge.decode([TableDTO].self, from: json, fallback: [])
+        return dtos.map(\.model)
     }
 }

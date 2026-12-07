@@ -1,9 +1,18 @@
 import Foundation
+import VesperClient
 
 public enum ChatContextMeterTone: Sendable, Equatable {
     case neutral
     case warning
     case danger
+
+    fileprivate init(_ rust: CcChatContextMeterTone) {
+        switch rust {
+        case .neutral: self = .neutral
+        case .warning: self = .warning
+        case .danger: self = .danger
+        }
+    }
 }
 
 public struct ChatRolloverPreset: Sendable, Equatable, Identifiable {
@@ -16,6 +25,10 @@ public struct ChatRolloverPreset: Sendable, Equatable, Identifiable {
         self.id = id
         self.label = label
         self.value = value
+    }
+
+    fileprivate init(_ rust: CcChatRolloverPreset) {
+        self.init(id: rust.id, label: rust.label, value: rust.value.map(Int.init))
     }
 }
 
@@ -36,14 +49,28 @@ public enum ChatContextBreakdownCategory: String, CaseIterable, Sendable, Equata
 
     public var id: String { rawValue }
 
-    public var label: String {
+    fileprivate var rust: CcChatContextBreakdownCategory {
         switch self {
-        case .systemPersona: "System & Persona"
-        case .memory: "Memory"
-        case .spaceKnowledge: "Space & Knowledge"
-        case .attachmentsTools: "Files & Tools"
-        case .conversation: "Conversation"
+        case .systemPersona: .systemPersona
+        case .memory: .memory
+        case .spaceKnowledge: .spaceKnowledge
+        case .attachmentsTools: .attachmentsTools
+        case .conversation: .conversation
         }
+    }
+
+    fileprivate init(_ rust: CcChatContextBreakdownCategory) {
+        switch rust {
+        case .systemPersona: self = .systemPersona
+        case .memory: self = .memory
+        case .spaceKnowledge: self = .spaceKnowledge
+        case .attachmentsTools: self = .attachmentsTools
+        case .conversation: self = .conversation
+        }
+    }
+
+    public var label: String {
+        ccChatContextBreakdownCategoryLabel(category: rust)
     }
 }
 
@@ -78,80 +105,43 @@ public enum ChatContextMeterLogic {
         modePresets(effectiveDefault: defaultAutoRolloverTokens)
 
     public static func defaultPresetLabel(effectiveDefault: Int?) -> String {
-        let eff = effectiveDefault ?? defaultAutoRolloverTokens
-        if eff <= 0 {
-            return "Default (Off)"
-        }
-        return "Default (\(formatTokens(eff)))"
+        ccChatContextDefaultPresetLabel(effectiveDefault: effectiveDefault.map(Int64.init))
     }
 
     public static func modePresets(effectiveDefault: Int?) -> [ChatRolloverPreset] {
-        [
-            ChatRolloverPreset(id: "default", label: defaultPresetLabel(effectiveDefault: effectiveDefault), value: nil),
-            ChatRolloverPreset(id: "off", label: "Off", value: 0),
-        ]
+        ccChatContextModePresets(effectiveDefault: effectiveDefault.map(Int64.init))
+            .map(ChatRolloverPreset.init)
     }
 
     public static let presets: [ChatRolloverPreset] =
         [modePresets[0]] + tokenPresets + [modePresets[1]]
 
     public static func clampedSliderTokens(_ count: Int) -> Int {
-        let clamped = min(maxAutoRolloverTokens, max(minAutoRolloverTokens, count))
-        let stepped = Int((Double(clamped) / Double(sliderStepTokens)).rounded()) * sliderStepTokens
-        return min(maxAutoRolloverTokens, max(minAutoRolloverTokens, stepped))
+        Int(ccChatContextClampedSliderTokens(count: Int64(count)))
     }
 
     public static func initialSliderTokens(autoRolloverTokens: Int?, effectiveLimit: Int?) -> Int {
-        if let explicit = autoRolloverTokens, explicit > 0 {
-            return clampedSliderTokens(explicit)
-        }
-        if let effective = effectiveLimit, effective > 0 {
-            return clampedSliderTokens(effective)
-        }
-        return clampedSliderTokens(defaultAutoRolloverTokens)
+        Int(ccChatContextInitialSliderTokens(
+            autoRolloverTokens: autoRolloverTokens.map(Int64.init),
+            effectiveLimit: effectiveLimit.map(Int64.init)
+        ))
     }
 
     public static func formatTokens(_ count: Int) -> String {
-        let n = max(0, count)
-        if n < 1000 { return "\(n)" }
-        if n < 100_000 {
-            let tenths = (Double(n) / 100.0).rounded() / 10.0
-            if tenths.truncatingRemainder(dividingBy: 1) == 0 {
-                return "\(Int(tenths))k"
-            }
-            return String(format: "%.1fk", tenths)
-        }
-        let thousands = Int((Double(n) / 1000.0).rounded())
-        if thousands >= 1000 {
-            let tenths = (Double(n) / 100_000.0).rounded() / 10.0
-            if tenths.truncatingRemainder(dividingBy: 1) == 0 {
-                return "\(Int(tenths))M"
-            }
-            return String(format: "%.1fM", tenths)
-        }
-        return "\(thousands)k"
+        ccChatContextFormatTokens(count: Int64(count))
     }
 
     public static func state(contextTokens: Int?, effectiveLimit: Int?) -> ChatContextMeterState {
-        let tokens = max(0, contextTokens ?? 0)
-        let limit = max(0, effectiveLimit ?? 0)
-        guard limit > 0 else {
-            return ChatContextMeterState(
-                tokens: tokens,
-                limit: 0,
-                ratio: 0,
-                tone: .neutral,
-                label: tokens > 0 ? "\(formatTokens(tokens)) tok" : "Auto-compact off"
-            )
-        }
-        let ratio = min(1.0, Double(tokens) / Double(limit))
-        let tone: ChatContextMeterTone = ratio >= 0.9 ? .danger : ratio >= 0.75 ? .warning : .neutral
+        let rust = ccChatContextMeterState(
+            contextTokens: contextTokens.map(Int64.init),
+            effectiveLimit: effectiveLimit.map(Int64.init)
+        )
         return ChatContextMeterState(
-            tokens: tokens,
-            limit: limit,
-            ratio: ratio,
-            tone: tone,
-            label: "\(formatTokens(tokens)) / \(formatTokens(limit))"
+            tokens: Int(rust.tokens),
+            limit: Int(rust.limit),
+            ratio: rust.ratio,
+            tone: ChatContextMeterTone(rust.tone),
+            label: rust.label
         )
     }
 
@@ -164,66 +154,25 @@ public enum ChatContextMeterLogic {
         hasPersona: Bool,
         isTemporary: Bool
     ) -> [ChatContextBreakdownSlice] {
-        let total = max(0, contextTokens ?? 0)
-        guard total > 0 else { return [] }
-
-        var conversationChars = 0
-        var knowledgeRefCount = 0
-        var attachmentBytes = 0
-        for msg in messages {
-            let stripped = ChatTranscriptLogic.stripContext(msg.bodyMd)
-            conversationChars += stripped.typedBody.count
-            knowledgeRefCount += (msg.contextRefs?.count ?? 0) + stripped.knowledgeContextLines.count + stripped.customAppContextLines.count
-            for att in msg.attachments ?? [] {
-                attachmentBytes += max(0, att.sizeBytes)
-            }
+        let inputs = messages.map { msg in
+            CcChatContextBreakdownMessageInput(
+                bodyMd: msg.bodyMd,
+                contextRefCount: Int64(msg.contextRefs?.count ?? 0),
+                attachmentSizeBytes: (msg.attachments ?? []).map { Int64($0.sizeBytes) }
+            )
         }
-
-        // Baseline estimates (tokens ≈ chars / 4), normalized cleanly to sum to `total`.
-        let rawSystem = hasPersona ? 2_400 : 1_600
-        let rawMemory = isTemporary ? 0 : (hasPersona ? 1_800 : 1_200)
-        let rawSpace = (hasSpace ? 1_200 : 0) + knowledgeRefCount * 450
-        let rawConversation = max(0, conversationChars / 4)
-        let rawAttachments = attachmentBytes > 0 ? max(400, min(24_000, attachmentBytes / 8)) : 0
-
-        let knownSum = rawSystem + rawMemory + rawSpace + rawConversation + rawAttachments
-        var buckets: [(ChatContextBreakdownCategory, Int)] = []
-        if knownSum <= total {
-            let toolOverhead = total - knownSum
-            buckets = [
-                (.systemPersona, rawSystem),
-                (.memory, rawMemory),
-                (.spaceKnowledge, rawSpace),
-                (.attachmentsTools, rawAttachments + toolOverhead),
-                (.conversation, rawConversation),
-            ]
-        } else {
-            let scale = Double(total) / Double(max(1, knownSum))
-            var assigned = 0
-            let rawPairs: [(ChatContextBreakdownCategory, Int)] = [
-                (.systemPersona, rawSystem),
-                (.memory, rawMemory),
-                (.spaceKnowledge, rawSpace),
-                (.attachmentsTools, rawAttachments),
-                (.conversation, rawConversation),
-            ]
-            for (idx, pair) in rawPairs.enumerated() {
-                if pair.1 == 0 { continue }
-                let val: Int
-                if idx == rawPairs.count - 1 {
-                    val = max(0, total - assigned)
-                } else {
-                    val = max(1, Int((Double(pair.1) * scale).rounded()))
-                }
-                assigned += val
-                buckets.append((pair.0, val))
-            }
-        }
-
-        let nonZero = buckets.filter { $0.1 > 0 }
-        let denom = Double(max(1, nonZero.reduce(0) { $0 + $1.1 }))
-        return nonZero.map { cat, tok in
-            ChatContextBreakdownSlice(category: cat, tokens: tok, share: Double(tok) / denom)
+        return ccChatContextBreakdown(
+            contextTokens: contextTokens.map(Int64.init),
+            messages: inputs,
+            hasSpace: hasSpace,
+            hasPersona: hasPersona,
+            isTemporary: isTemporary
+        ).map {
+            ChatContextBreakdownSlice(
+                category: ChatContextBreakdownCategory($0.category),
+                tokens: Int($0.tokens),
+                share: $0.share
+            )
         }
     }
 }
@@ -233,25 +182,18 @@ public enum ChatReplyFoldingLogic {
     public static let lineThreshold = 42
 
     public static func lineCount(_ bodyMd: String) -> Int {
-        guard !bodyMd.isEmpty else { return 0 }
-        var count = 1
-        for ch in bodyMd where ch == "\n" { count += 1 }
-        return count
+        Int(ccChatReplyFoldingLineCount(bodyMd: bodyMd))
     }
 
     public static func isFoldableReply(_ bodyMd: String) -> Bool {
-        if bodyMd.count >= charThreshold { return true }
-        return lineCount(bodyMd) >= lineThreshold
+        ccChatReplyFoldingIsFoldable(bodyMd: bodyMd)
     }
 
     public static func collapsedPreview(_ bodyMd: String, maxLines: Int = 5, maxChars: Int = 420) -> String {
-        let lines = bodyMd
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .split(separator: "\n")
-            .map { String($0).trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        let head = lines.prefix(maxLines).joined(separator: "\n")
-        if head.count <= maxChars { return head }
-        return String(head.prefix(maxChars - 1)).trimmingCharacters(in: .whitespaces) + "\u{2026}"
+        ccChatReplyFoldingCollapsedPreview(
+            bodyMd: bodyMd,
+            maxLines: Int64(maxLines),
+            maxChars: Int64(maxChars)
+        )
     }
 }

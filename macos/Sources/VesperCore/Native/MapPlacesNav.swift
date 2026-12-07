@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure `NavModel` builder and `NativeCommand` parser for Map & Places (`/maps`),
 /// populating Vesper's shared left main navigation rail.
@@ -100,14 +101,15 @@ public enum MapPlacesNav: Sendable {
             MenuItem(id: addSavedActionId, label: "Save Favorite Place", icon: "pin"),
         ]
 
-        let anchorIcon: String = {
-            switch anchor.source {
-            case .home: return "home"
-            case .datedStay, .calendarLodging: return "bed"
-            case .currentLocation: return "location"
-            case .firstStopOutOfTown, .firstStopNoHome: return "pin"
-            }
-        }()
+        let anchorSourceKey: String = switch anchor.source {
+        case .home: "home"
+        case .datedStay: "datedStay"
+        case .calendarLodging: "calendarLodging"
+        case .currentLocation: "currentLocation"
+        case .firstStopOutOfTown: "firstStopOutOfTown"
+        case .firstStopNoHome: "firstStopNoHome"
+        }
+        let anchorIcon = shNavMapsAnchorIcon(source: anchorSourceKey)
 
         let anchorItems: [NavItem] = [
             NavItem(
@@ -176,9 +178,10 @@ public enum MapPlacesNav: Sendable {
             ),
         ]
 
-        let routeBadge: NavBadge? = totalDriveMinutes > 0
-            ? NavBadge(text: "\(totalDriveMinutes)m \u{00B7} \(String(format: "%.1f mi", totalDriveMiles))", tone: .accent)
-            : nil
+        let routeBadge: NavBadge? = shNavMapsRouteBadgeText(
+            totalDriveMinutes: Int64(totalDriveMinutes),
+            totalDriveMiles: totalDriveMiles
+        ).map { NavBadge(text: $0, tone: .accent) }
 
         var sections: [NavSection] = [
             NavSection(
@@ -211,14 +214,7 @@ public enum MapPlacesNav: Sendable {
         ]
 
         let placeItems: [NavItem] = savedPlaces.map { place in
-            let icon: String = {
-                switch place.kind {
-                case "home": return "home"
-                case "stay": return "bed"
-                case "work": return "briefcase"
-                default: return "star"
-                }
-            }()
+            let icon = shNavMapsSavedPlaceIcon(kind: place.kind)
             let subtitle = place.address.isEmpty ? place.locationTitle : place.address
             return NavItem(
                 id: "\(savedPlacePrefix)\(place.id)",
@@ -266,54 +262,18 @@ public enum MapPlacesNav: Sendable {
     }
 
     public static func action(for command: NativeCommand) -> Action? {
-        switch command {
-        case .navAction(navId, addMenuActionId, _, let menuId):
-            switch menuId {
-            case addStayActionId: return .addStay
-            case addSavedActionId: return .addSavedPlace
-            default: return .setHome
-            }
-        case .navAction(navId, setHomeActionId, _, _):
-            return .setHome
-        case .navAction(navId, addStayActionId, _, _):
-            return .addStay
-        case .navAction(navId, addSavedActionId, _, _):
-            return .addSavedPlace
-        case .navAction(navId, openAppleMapsActionId, _, _):
-            return .openAppleMaps
-        case .navAction(navId, prevDayActionId, _, _):
-            return .shiftDay(-1)
-        case .navAction(navId, todayActionId, _, _):
-            return .jumpToday
-        case .navAction(navId, nextDayActionId, _, _):
-            return .shiftDay(1)
-        case .navPicker(navId, transportPickerId, let value):
-            return TransportMode(rawValue: value).map(Action.setTransport)
-        case .navActivate(navId, let itemId, _):
-            switch itemId {
-            case anchorItemId:
-                return .setHome
-            case appleMapsItemId:
-                return .openAppleMaps
-            case layerCalendarItemId:
-                return .toggleLayer(.calendar)
-            case layerRoutesItemId:
-                return .toggleLayer(.routes)
-            case layerSavedItemId:
-                return .toggleLayer(.saved)
-            case layerExplorationItemId:
-                return .toggleLayer(.exploration)
-            default:
-                if itemId.hasPrefix(stopPrefix) {
-                    return .focusStop(String(itemId.dropFirst(stopPrefix.count)))
-                }
-                if itemId.hasPrefix(savedPlacePrefix) {
-                    return .focusSavedPlace(String(itemId.dropFirst(savedPlacePrefix.count)))
-                }
-                return nil
-            }
-        default:
-            return nil
+        guard let raw = shNavMapsRouteCommand(cmd: command.shNavInput) else { return nil }
+        switch raw {
+        case .setHome: return .setHome
+        case .addStay: return .addStay
+        case .addSavedPlace: return .addSavedPlace
+        case .openAppleMaps: return .openAppleMaps
+        case .shiftDay(let delta): return .shiftDay(Int(delta))
+        case .jumpToday: return .jumpToday
+        case .setTransport(let mode): return TransportMode(rawValue: mode).map(Action.setTransport)
+        case .toggleLayer(let layer): return Layer(rawValue: layer).map(Action.toggleLayer)
+        case .focusStop(let id): return .focusStop(id)
+        case .focusSavedPlace(let id): return .focusSavedPlace(id)
         }
     }
 }

@@ -1,28 +1,29 @@
 import Foundation
+import VesperClient
 
 /// Origin checks for the page bridge: scheme, host and port must match the Vesper server's.
 /// 127.0.0.1, localhost and ::1 are treated as the same host (as routing.ts).
 public enum BridgeOrigin {
     public static func defaultPort(forScheme scheme: String) -> Int {
-        scheme.lowercased() == "https" ? 443 : 80
+        Int(shBrDefaultPort(scheme: scheme))
     }
 
     /// Lowercases and folds loopback names together.
     public static func normalizedHost(_ host: String) -> String {
-        var h = host.lowercased()
-        if h.hasPrefix("[") && h.hasSuffix("]") { h = String(h.dropFirst().dropLast()) }
-        if h == "127.0.0.1" || h == "::1" { return "localhost" }
-        return h
+        shBrNormalizedHost(host: host)
     }
 
     /// `port` 0 or nil means the scheme's default (WKSecurityOrigin reports 0 for it).
     public static func matches(scheme: String, host: String, port: Int?, base: URL) -> Bool {
-        guard let baseScheme = base.scheme?.lowercased(), let baseHost = base.host else { return false }
-        guard scheme.lowercased() == baseScheme else { return false }
-        guard normalizedHost(host) == normalizedHost(baseHost) else { return false }
-        let basePort = base.port ?? defaultPort(forScheme: baseScheme)
-        let p = (port == nil || port == 0) ? defaultPort(forScheme: scheme) : port!
-        return p == basePort
+        guard let baseScheme = base.scheme, let baseHost = base.host else { return false }
+        return shBrOriginMatches(
+            scheme: scheme,
+            host: host,
+            port: port.map(Int64.init),
+            baseScheme: baseScheme,
+            baseHost: baseHost,
+            basePort: base.port.map(Int64.init)
+        )
     }
 
     public static func matches(url: URL, base: URL) -> Bool {

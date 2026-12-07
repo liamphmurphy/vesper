@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Trigger & Candidate Models
 
@@ -84,15 +85,133 @@ public struct KnowledgeCompletionInsertion: Sendable, Equatable, Hashable {
 
 // MARK: - Completion Logic
 
-/// Pure Foundation port of `web/lib/knowledge-completion.ts` for `[[`, `![[`, and `#` triggers.
+/// Rust-backed port of `web/lib/knowledge-completion.ts` for `[[`, `![[`, and `#` triggers
+/// (`domains/knowledge/editor/completion.rs`).
 public enum KnowledgeCompletionLogic: Sendable {
-    private static let maxQueryLength = 200
-    private static let escapedTrailingBackslashesRegex = compile("(?:^|[^\\\\])(?:\\\\\\\\)*\\\\$")
-    private static let closingBracketsRegex = compile("^[^\\[\\]\\n]*\\]\\]")
-    private static let trailingTagCharsRegex = compile("^[\\p{L}\\p{N}_/-]*")
+    private struct RangeDTO: Codable {
+        let location: Int
+        let length: Int
 
-    private static func compile(_ pattern: String) -> NSRegularExpression {
-        try! NSRegularExpression(pattern: pattern, options: [])
+        init(_ r: NSRange) {
+            self.location = max(0, r.location)
+            self.length = max(0, r.length)
+        }
+
+        var nsRange: NSRange { NSRange(location: location, length: length) }
+    }
+
+    private struct TriggerKindDTO: Codable {
+        let type: String
+        let target: String?
+        let uses_hash_prefix: Bool?
+
+        init(_ kind: KnowledgeCompletionTriggerKind) {
+            switch kind {
+            case .page:
+                self.type = "page"; self.target = nil; self.uses_hash_prefix = nil
+            case .heading(let target):
+                self.type = "heading"; self.target = target; self.uses_hash_prefix = nil
+            case .blockID(let target, let usesHashPrefix):
+                self.type = "blockId"; self.target = target; self.uses_hash_prefix = usesHashPrefix
+            case .embed:
+                self.type = "embed"; self.target = nil; self.uses_hash_prefix = nil
+            case .tag:
+                self.type = "tag"; self.target = nil; self.uses_hash_prefix = nil
+            }
+        }
+
+        var model: KnowledgeCompletionTriggerKind? {
+            switch type {
+            case "page": return .page
+            case "heading": return .heading(target: target ?? "")
+            case "blockId": return .blockID(target: target ?? "", usesHashPrefix: uses_hash_prefix ?? false)
+            case "embed": return .embed
+            case "tag": return .tag
+            default: return nil
+            }
+        }
+    }
+
+    private struct TriggerDTO: Codable {
+        let kind: TriggerKindDTO
+        let query: String
+        let replacement_range: RangeDTO
+
+        init(_ t: KnowledgeCompletionTrigger) {
+            self.kind = TriggerKindDTO(t.kind)
+            self.query = t.query
+            self.replacement_range = RangeDTO(t.replacementRange)
+        }
+
+        var model: KnowledgeCompletionTrigger? {
+            guard let kindModel = kind.model else { return nil }
+            return KnowledgeCompletionTrigger(
+                kind: kindModel,
+                query: query,
+                replacementRange: replacement_range.nsRange
+            )
+        }
+    }
+
+    private struct CandidateDTO: Codable {
+        let kind: String
+        let title: String
+        let insert_ref: String
+        let detail: String
+        let symbol_name: String?
+
+        init(_ c: KnowledgeCompletionCandidate) {
+            switch c.kind {
+            case .page: self.kind = "page"
+            case .heading: self.kind = "heading"
+            case .blockID: self.kind = "blockId"
+            case .embed: self.kind = "embed"
+            case .tag: self.kind = "tag"
+            }
+            self.title = c.title
+            self.insert_ref = c.insertRef
+            self.detail = c.detail
+            self.symbol_name = c.symbolName
+        }
+
+        var model: KnowledgeCompletionCandidate? {
+            let k: KnowledgeCompletionCandidateKind
+            switch kind {
+            case "page": k = .page
+            case "heading": k = .heading
+            case "blockId": k = .blockID
+            case "embed": k = .embed
+            case "tag": k = .tag
+            default: return nil
+            }
+            return KnowledgeCompletionCandidate(
+                kind: k,
+                title: title,
+                insertRef: insert_ref,
+                detail: detail,
+                symbolName: symbol_name
+            )
+        }
+    }
+
+    private struct InsertionDTO: Codable {
+        let replacement_range: RangeDTO
+        let inserted_text: String
+        let new_caret_utf16: Int
+
+        init(_ i: KnowledgeCompletionInsertion) {
+            self.replacement_range = RangeDTO(i.replacementRange)
+            self.inserted_text = i.insertedText
+            self.new_caret_utf16 = i.newCaretUTF16
+        }
+
+        var model: KnowledgeCompletionInsertion {
+            KnowledgeCompletionInsertion(
+                replacementRange: replacement_range.nsRange,
+                insertedText: inserted_text,
+                newCaretUTF16: new_caret_utf16
+            )
+        }
     }
 
     // MARK: Trigger Detection
@@ -100,167 +219,16 @@ public enum KnowledgeCompletionLogic: Sendable {
     /// Detects an active `[[`, `![[`, or `#` completion trigger at `caretUTF16` (collapsed selection).
     /// Returns `nil` inside fenced code, frontmatter, inline code, escaped brackets, triple brackets, or link aliases.
     public static func matchTrigger(in text: String, caretUTF16: Int) -> KnowledgeCompletionTrigger? {
-        let ns = text as NSString
-        guard caretUTF16 >= 0, caretUTF16 <= ns.length else { return nil }
-
-        // Find current line bounds around `caretUTF16` and test trigger syntax first so ordinary
-        // prose keystrokes never scan the document for fences/frontmatter.
-        let lineStart = findLineStart(in: ns, before: caretUTF16)
-        let lineEnd = findLineEnd(in: ns, from: caretUTF16)
-        let before = ns.substring(with: NSRange(location: lineStart, length: caretUTF16 - lineStart))
-        let after = ns.substring(with: NSRange(location: caretUTF16, length: lineEnd - caretUTF16))
-
-        let matched: KnowledgeCompletionTrigger?
-        if let linkTrigger = matchBracketTrigger(
-            before: before,
-            after: after,
-            lineStart: lineStart,
-            caretUTF16: caretUTF16
-        ) {
-            matched = linkTrigger
-        } else {
-            matched = matchTagTrigger(
-                before: before,
-                after: after,
-                lineStart: lineStart,
-                caretUTF16: caretUTF16
-            )
+        guard caretUTF16 >= 0 else { return nil }
+        struct Req: Encodable {
+            let text: String
+            let caret_utf16: Int
         }
-
-        guard let matched else { return nil }
-        if KnowledgeMarkdownSyntax.isInsideCodeOrFrontmatter(utf16Offset: caretUTF16, in: text) {
-            return nil
-        }
-        return matched
-    }
-
-    private static func matchBracketTrigger(
-        before: String,
-        after: String,
-        lineStart: Int,
-        caretUTF16: Int
-    ) -> KnowledgeCompletionTrigger? {
-        let beforeNS = before as NSString
-        let openRange = beforeNS.range(of: "[[", options: .backwards)
-        guard openRange.location != NSNotFound else { return nil }
-
-        let at = openRange.location
-        // Reject triple bracket `[[[` or escaped `\[[` (odd trailing backslashes before `[[`).
-        if at > 0 && beforeNS.character(at: at - 1) == 0x5B { // '['
-            return nil
-        }
-        let prefixBeforeOpen = beforeNS.substring(to: at)
-        if escapedTrailingBackslashesRegex.firstMatch(
-            in: prefixBeforeOpen,
-            range: NSRange(location: 0, length: (prefixBeforeOpen as NSString).length)
-        ) != nil {
-            return nil
-        }
-
-        let inner = beforeNS.substring(from: at + 2)
-        // Port of web/lib/knowledge-completion.ts: disallow brackets, newlines, alias '|', object replacement char.
-        if (inner as NSString).length > maxQueryLength { return nil }
-        for scalar in inner.unicodeScalars {
-            if scalar == "[" || scalar == "]" || scalar == "\n" || scalar == "|" || scalar == "\u{FFFC}" {
-                return nil
-            }
-        }
-
-        let isEmbed = at > 0 && beforeNS.character(at: at - 1) == 0x21 // '!'
-        let startUTF16 = lineStart + at - (isEmbed ? 1 : 0)
-
-        // Include any existing closing `]]` on the same line after the caret.
-        let afterNS = after as NSString
-        let closingLen: Int
-        if let m = closingBracketsRegex.firstMatch(in: after, range: NSRange(location: 0, length: afterNS.length)) {
-            closingLen = m.range.length
-        } else {
-            closingLen = 0
-        }
-        let replacementRange = NSRange(location: startUTF16, length: (caretUTF16 - startUTF16) + closingLen)
-
-        if isEmbed {
-            return KnowledgeCompletionTrigger(kind: .embed, query: inner, replacementRange: replacementRange)
-        }
-
-        if let hashCaret = inner.range(of: "#^") {
-            let target = String(inner[..<hashCaret.lowerBound])
-            let query = String(inner[hashCaret.upperBound...])
-            return KnowledgeCompletionTrigger(
-                kind: .blockID(target: target, usesHashPrefix: true),
-                query: query,
-                replacementRange: replacementRange
-            )
-        }
-        if let caret = inner.firstIndex(of: "^") {
-            let target = String(inner[..<caret])
-            let query = String(inner[inner.index(after: caret)...])
-            return KnowledgeCompletionTrigger(
-                kind: .blockID(target: target, usesHashPrefix: false),
-                query: query,
-                replacementRange: replacementRange
-            )
-        }
-        if let hash = inner.firstIndex(of: "#") {
-            let target = String(inner[..<hash])
-            let query = String(inner[inner.index(after: hash)...])
-            return KnowledgeCompletionTrigger(
-                kind: .heading(target: target),
-                query: query,
-                replacementRange: replacementRange
-            )
-        }
-
-        return KnowledgeCompletionTrigger(kind: .page, query: inner, replacementRange: replacementRange)
-    }
-
-    private static func matchTagTrigger(
-        before: String,
-        after: String,
-        lineStart: Int,
-        caretUTF16: Int
-    ) -> KnowledgeCompletionTrigger? {
-        let beforeNS = before as NSString
-        guard beforeNS.length > 0 else { return nil }
-
-        // Walk backwards across valid tag characters to locate `#`.
-        var idx = beforeNS.length
-        while idx > 0 {
-            let ch = beforeNS.character(at: idx - 1)
-            if isTagBodyUTF16Unit(ch) {
-                idx -= 1
-            } else {
-                break
-            }
-        }
-        guard idx > 0, beforeNS.character(at: idx - 1) == 0x23 else { // '#'
-            return nil
-        }
-
-        let hashPos = idx - 1
-        // Match `(?<![\w/#])#`: character before `#` must not be word char, `/`, or `#`.
-        if hashPos > 0 {
-            let prev = beforeNS.character(at: hashPos - 1)
-            if isWordOrSlashOrHash(prev) {
-                return nil
-            }
-        }
-
-        let query = beforeNS.substring(from: idx)
-        guard (query as NSString).length <= maxQueryLength else { return nil }
-
-        // Consume any trailing tag characters after the caret so replacement is clean.
-        let afterNS = after as NSString
-        let trailingLen: Int
-        if let m = trailingTagCharsRegex.firstMatch(in: after, range: NSRange(location: 0, length: afterNS.length)) {
-            trailingLen = m.range.length
-        } else {
-            trailingLen = 0
-        }
-
-        let startUTF16 = lineStart + hashPos
-        let replacementRange = NSRange(location: startUTF16, length: (caretUTF16 - startUTF16) + trailingLen)
-        return KnowledgeCompletionTrigger(kind: .tag, query: query, replacementRange: replacementRange)
+        let json = knEditorCall(
+            op: "completion.match_trigger",
+            inputJson: RustBridge.encode(Req(text: text, caret_utf16: caretUTF16))
+        )
+        return RustBridge.decode(TriggerDTO?.self, from: json, fallback: nil)?.model
     }
 
     // MARK: Ranking & Filtering
@@ -271,102 +239,22 @@ public enum KnowledgeCompletionLogic: Sendable {
         for trigger: KnowledgeCompletionTrigger,
         limit: Int? = nil
     ) -> [KnowledgeCompletionCandidate] {
-        let expectedKind = candidateKind(for: trigger.kind)
-        let query = trigger.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-        let matchingKind = candidates.filter { $0.kind == expectedKind }
-        if query.isEmpty {
-            let sorted = matchingKind.sorted { lhs, rhs in
-                let titleCmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
-                if titleCmp != .orderedSame { return titleCmp == .orderedAscending }
-                return lhs.insertRef.localizedCaseInsensitiveCompare(rhs.insertRef) == .orderedAscending
-            }
-            if let limit, limit >= 0 { return Array(sorted.prefix(limit)) }
-            return sorted
+        struct Req: Encodable {
+            let candidates: [CandidateDTO]
+            let trigger: TriggerDTO
+            let limit: Int?
         }
-
-        var scored: [(candidate: KnowledgeCompletionCandidate, score: Int)] = []
-        for candidate in matchingKind {
-            if let score = matchScore(candidate: candidate, query: query) {
-                scored.append((candidate, score))
-            }
-        }
-
-        scored.sort { lhs, rhs in
-            if lhs.score != rhs.score { return lhs.score > rhs.score }
-            if lhs.candidate.title.count != rhs.candidate.title.count {
-                return lhs.candidate.title.count < rhs.candidate.title.count
-            }
-            let titleCmp = lhs.candidate.title.localizedCaseInsensitiveCompare(rhs.candidate.title)
-            if titleCmp != .orderedSame { return titleCmp == .orderedAscending }
-            return lhs.candidate.insertRef.localizedCaseInsensitiveCompare(rhs.candidate.insertRef) == .orderedAscending
-        }
-
-        let ranked = scored.map(\.candidate)
-        if let limit, limit >= 0 { return Array(ranked.prefix(limit)) }
-        return ranked
-    }
-
-    private static func candidateKind(for triggerKind: KnowledgeCompletionTriggerKind) -> KnowledgeCompletionCandidateKind {
-        switch triggerKind {
-        case .page: return .page
-        case .heading: return .heading
-        case .blockID: return .blockID
-        case .embed: return .embed
-        case .tag: return .tag
-        }
-    }
-
-    private static func matchScore(candidate: KnowledgeCompletionCandidate, query: String) -> Int? {
-        let title = candidate.title.lowercased()
-        let ref = candidate.insertRef.lowercased()
-        let detail = candidate.detail.lowercased()
-        let leaf = ref.components(separatedBy: "/").last ?? ref
-
-        // Typing `![[library:` or `![[library:Harbour` filters to Library embeds and matches against
-        // their display name / filename even when `insertRef` is `library:<uuid>/<name>`.
-        if candidate.kind == .embed, query.hasPrefix("library:") {
-            guard ref.hasPrefix("library:") else { return nil }
-            let subQuery = String(query.dropFirst("library:".count)).trimmingCharacters(in: .whitespaces)
-            if subQuery.isEmpty { return 700 }
-            return scoreFields(title: title, ref: ref, leaf: leaf, detail: detail, query: subQuery)
-        }
-
-        return scoreFields(title: title, ref: ref, leaf: leaf, detail: detail, query: query)
-    }
-
-    private static func scoreFields(
-        title: String,
-        ref: String,
-        leaf: String,
-        detail: String,
-        query: String
-    ) -> Int? {
-        if title == query || ref == query || leaf == query { return 1000 }
-        if title.hasPrefix(query) || leaf.hasPrefix(query) { return 800 }
-        if ref.hasPrefix(query) { return 700 }
-        if hasWordPrefixMatch(in: title, query: query) || hasWordPrefixMatch(in: ref, query: query) { return 600 }
-        if title.contains(query) { return 500 }
-        if ref.contains(query) { return 400 }
-        if !detail.isEmpty && detail.contains(query) { return 250 }
-        if isSubsequence(query, of: title) || isSubsequence(query, of: leaf) { return 200 }
-        return nil
-    }
-
-    private static func hasWordPrefixMatch(in haystack: String, query: String) -> Bool {
-        let separators = CharacterSet.alphanumerics.inverted
-        let parts = haystack.components(separatedBy: separators)
-        return parts.contains { $0.hasPrefix(query) }
-    }
-
-    private static func isSubsequence(_ needle: String, of haystack: String) -> Bool {
-        var needleIdx = needle.startIndex
-        for ch in haystack where needleIdx < needle.endIndex {
-            if ch == needle[needleIdx] {
-                needleIdx = needle.index(after: needleIdx)
-            }
-        }
-        return needleIdx == needle.endIndex
+        let effectiveLimit = limit.flatMap { $0 >= 0 ? $0 : nil }
+        let json = knEditorCall(
+            op: "completion.rank_candidates",
+            inputJson: RustBridge.encode(Req(
+                candidates: candidates.map(CandidateDTO.init),
+                trigger: TriggerDTO(trigger),
+                limit: effectiveLimit
+            ))
+        )
+        let dtos = RustBridge.decode([CandidateDTO].self, from: json, fallback: [])
+        return dtos.compactMap(\.model)
     }
 
     // MARK: Insertion Calculation
@@ -376,75 +264,51 @@ public enum KnowledgeCompletionLogic: Sendable {
         for candidate: KnowledgeCompletionCandidate,
         trigger: KnowledgeCompletionTrigger
     ) -> KnowledgeCompletionInsertion {
-        let text: String
-        switch trigger.kind {
-        case .page:
-            text = "[[\(candidate.insertRef)]]"
-        case .heading(let target):
-            text = "[[\(target)#\(candidate.insertRef)]]"
-        case .blockID(let target, let usesHashPrefix):
-            let cleanID = candidate.insertRef.hasPrefix("^") ? String(candidate.insertRef.dropFirst()) : candidate.insertRef
-            let sep = usesHashPrefix ? "#^" : "^"
-            text = "[[\(target)\(sep)\(cleanID)]]"
-        case .embed:
-            text = "![[\(candidate.insertRef)]]"
-        case .tag:
-            let cleanTag = candidate.insertRef.hasPrefix("#") ? String(candidate.insertRef.dropFirst()) : candidate.insertRef
-            text = "#\(cleanTag)"
+        struct Req: Encodable {
+            let candidate: CandidateDTO
+            let trigger: TriggerDTO
         }
-        let insertedUTF16Len = (text as NSString).length
+        let json = knEditorCall(
+            op: "completion.insertion",
+            inputJson: RustBridge.encode(Req(candidate: CandidateDTO(candidate), trigger: TriggerDTO(trigger)))
+        )
+        if let dto = RustBridge.decode(InsertionDTO.self, from: json) {
+            return dto.model
+        }
         return KnowledgeCompletionInsertion(
             replacementRange: trigger.replacementRange,
-            insertedText: text,
-            newCaretUTF16: trigger.replacementRange.location + insertedUTF16Len
+            insertedText: candidate.insertRef,
+            newCaretUTF16: trigger.replacementRange.location
         )
     }
 
     /// Applies `insertion` to `text` using UTF-16 `NSRange` semantics.
     public static func apply(_ insertion: KnowledgeCompletionInsertion, to text: String) -> String {
-        let ns = text as NSString
-        guard insertion.replacementRange.location >= 0,
-              insertion.replacementRange.location + insertion.replacementRange.length <= ns.length else {
+        guard insertion.replacementRange.location >= 0, insertion.replacementRange.length >= 0 else {
             return text
         }
-        return ns.replacingCharacters(in: insertion.replacementRange, with: insertion.insertedText)
-    }
-
-    // MARK: UTF-16 Helpers
-
-    private static func findLineStart(in ns: NSString, before offset: Int) -> Int {
-        var idx = offset
-        while idx > 0 {
-            if ns.character(at: idx - 1) == 0x0A { // '\n'
-                break
-            }
-            idx -= 1
+        struct Req: Encodable {
+            let insertion: InsertionDTO
+            let text: String
         }
-        return idx
+        let json = knEditorCall(
+            op: "completion.apply_insertion",
+            inputJson: RustBridge.encode(Req(insertion: InsertionDTO(insertion), text: text))
+        )
+        return RustBridge.decode(String.self, from: json, fallback: text)
     }
 
-    private static func findLineEnd(in ns: NSString, from offset: Int) -> Int {
-        var idx = offset
-        while idx < ns.length {
-            let ch = ns.character(at: idx)
-            if ch == 0x0A || ch == 0x0D { // '\n' or '\r'
-                break
-            }
-            idx += 1
+    static func moveSelection(activeIndex: Int, candidateCount: Int, delta: Int) -> Int {
+        struct Req: Encodable {
+            let active_index: Int
+            let candidate_count: Int
+            let delta: Int
         }
-        return idx
-    }
-
-    private static func isTagBodyUTF16Unit(_ unit: unichar) -> Bool {
-        if unit == 0x5F || unit == 0x2F || unit == 0x2D { return true } // '_', '/', '-'
-        guard let scalar = UnicodeScalar(unit) else { return false }
-        return CharacterSet.alphanumerics.contains(scalar)
-    }
-
-    private static func isWordOrSlashOrHash(_ unit: unichar) -> Bool {
-        if unit == 0x5F || unit == 0x2F || unit == 0x23 { return true } // '_', '/', '#'
-        guard let scalar = UnicodeScalar(unit) else { return false }
-        return CharacterSet.alphanumerics.contains(scalar)
+        let json = knEditorCall(
+            op: "completion.move_selection",
+            inputJson: RustBridge.encode(Req(active_index: activeIndex, candidate_count: candidateCount, delta: delta))
+        )
+        return RustBridge.decode(Int.self, from: json, fallback: 0)
     }
 }
 
@@ -508,8 +372,11 @@ public struct KnowledgeCompletionSession: Sendable, Equatable {
 
     public mutating func moveSelection(delta: Int) {
         guard !candidates.isEmpty else { return }
-        let count = candidates.count
-        activeIndex = ((activeIndex + delta) % count + count) % count
+        activeIndex = KnowledgeCompletionLogic.moveSelection(
+            activeIndex: activeIndex,
+            candidateCount: candidates.count,
+            delta: delta
+        )
     }
 
     public mutating func dismiss() {

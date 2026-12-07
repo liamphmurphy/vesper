@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// The iPhone companion's Knowledge tab and its Learn and Library screens: which pages are inbox
 /// captures, how a page body is split and linked for the reader, what a save's response means, how
@@ -10,43 +11,33 @@ public enum CompanionKnowledgeLogic {
         /// Where `POST /knowledge/capture` files a capture (server `Inbox/<title> <id>`).
         public static let inboxFolder = "Inbox"
 
-        /// Properties the reader doesn't list: tags get their own row and `zettel_id` is bookkeeping.
-        private static let hiddenPropertyKeys: Set<String> = ["tags", "zettel_id"]
-
         public static func isInboxCapture(_ path: String) -> Bool {
-            path.hasPrefix(inboxFolder + "/")
+            ccCompKnowledgeIsInboxCapture(path: path)
         }
 
         public static func inboxCaptures(_ rows: [KnowledgePageRow]) -> [KnowledgePageRow] {
-            newestFirst(rows.filter { isInboxCapture($0.path) })
+            ccCompKnowledgeInboxCaptureIndices(rows: rustRows(rows)).map { rows[Int($0)] }
         }
 
         /// The most recently changed pages, leaving out inbox captures (they have their own section).
         public static func recent(_ rows: [KnowledgePageRow], limit: Int = 8) -> [KnowledgePageRow] {
-            Array(newestFirst(rows.filter { !isInboxCapture($0.path) }).prefix(max(0, limit)))
+            ccCompKnowledgeRecentIndices(rows: rustRows(rows), limit: Int64(limit)).map { rows[Int($0)] }
         }
 
         public static func newestFirst(_ rows: [KnowledgePageRow]) -> [KnowledgePageRow] {
-            rows.sorted { lhs, rhs in
-                let l = APIDate.parse(lhs.updatedAt) ?? .distantPast
-                let r = APIDate.parse(rhs.updatedAt) ?? .distantPast
-                if l != r { return l > r }
-                return lhs.id < rhs.id
-            }
+            ccCompKnowledgeNewestFirstIndices(rows: rustRows(rows)).map { rows[Int($0)] }
         }
 
         /// Folders a capture can be filed into: every existing folder except the Inbox itself.
         public static func fileTargets(_ rows: [KnowledgePageRow]) -> [String] {
-            KnowledgeShellLogic.folderPaths(in: KnowledgeShellLogic.buildTree(from: rows))
-                .filter { $0 != inboxFolder && !$0.hasPrefix(inboxFolder + "/") }
-                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            ccCompKnowledgeFileTargets(
+                folderPaths: KnowledgeShellLogic.folderPaths(in: KnowledgeShellLogic.buildTree(from: rows))
+            )
         }
 
         /// The folder typed or picked for "File into folder", or nil when it would leave the page in the Inbox.
         public static func fileFolder(_ raw: String) -> String? {
-            let folder = KnowledgeShellLogic.normalizeFolderPath(raw.trimmingCharacters(in: .whitespacesAndNewlines))
-            guard !folder.isEmpty, folder != inboxFolder, !folder.hasPrefix(inboxFolder + "/") else { return nil }
-            return folder
+            ccCompKnowledgeFileFolder(raw: raw)
         }
 
         /// Today's daily-note date on the phone's calendar; the server would otherwise use UTC's date.
@@ -65,24 +56,15 @@ public enum CompanionKnowledgeLogic {
 
         /// A page's frontmatter as one line per property, sorted by key, without tags and empty values.
         public static func properties(_ properties: [String: JSONValue]) -> [Property] {
-            properties
-                .filter { !hiddenPropertyKeys.contains($0.key) }
-                .compactMap { key, value in
-                    let text = display(value)
-                    return text.isEmpty ? nil : Property(key: key, value: text)
-                }
-                .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+            let json = (try? JSONEncoder().encode(properties)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+            return ccCompKnowledgeFormatPropertiesJson(propertiesJson: json).map {
+                Property(key: $0.key, value: $0.value)
+            }
         }
 
-        static func display(_ value: JSONValue) -> String {
-            switch value {
-            case .null: return ""
-            case .bool(let b): return b ? "Yes" : "No"
-            case .int(let i): return String(i)
-            case .double(let d): return d == d.rounded() && abs(d) < 1e15 ? String(Int(d)) : String(d)
-            case .string(let s): return s.trimmingCharacters(in: .whitespacesAndNewlines)
-            case .array(let items): return items.map(display).filter { !$0.isEmpty }.joined(separator: ", ")
-            case .object(let fields): return fields.isEmpty ? "" : "{…}"
+        fileprivate static func rustRows(_ rows: [KnowledgePageRow]) -> [CcCompKnowledgeRowInput] {
+            rows.map {
+                CcCompKnowledgeRowInput(id: $0.id, title: $0.title, path: $0.path, updatedAt: $0.updatedAt)
             }
         }
     }
@@ -99,31 +81,21 @@ public enum CompanionKnowledgeLogic {
         /// Splits a page body so each `![[…]]` line that embeds a raster image becomes an image block
         /// (SVGs stay links: the phone's image decoder can't draw them). Lines inside code fences are left alone.
         public static func blocks(_ markdown: String, embeds: [KnowledgeEmbed]) -> [Block] {
-            var images: [String: KnowledgeEmbed] = [:]
-            for embed in embeds where embed.isImageEmbed {
-                let svg = (embed.contentType ?? "").lowercased().contains("svg") || embed.ref.lowercased().contains(".svg")
-                if !svg, let url = embed.url, url.hasPrefix("/api/") { images[embed.ref] = embed }
+            let rustEmbeds = embeds.map {
+                CcCompKnowledgeEmbedInput(
+                    embedRef: $0.ref,
+                    isImageEmbed: $0.isImageEmbed,
+                    title: $0.title,
+                    url: $0.url,
+                    contentType: $0.contentType
+                )
             }
-            var blocks: [Block] = []
-            var buffer: [String] = []
-            var inFence = false
-            func flush() {
-                let text = buffer.joined(separator: "\n")
-                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { blocks.append(.markdown(text)) }
-                buffer.removeAll()
-            }
-            for line in markdown.components(separatedBy: "\n") {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { inFence.toggle() }
-                if !inFence, let embed = images[trimmed], let url = embed.url {
-                    flush()
-                    blocks.append(.image(path: url, title: embed.title ?? ""))
-                } else {
-                    buffer.append(line)
+            return ccCompKnowledgeReaderBlocks(markdown: markdown, embeds: rustEmbeds).map { block in
+                switch block {
+                case .markdown(let text): .markdown(text)
+                case .image(let path, let title): .image(path: path, title: title)
                 }
             }
-            flush()
-            return blocks
         }
     }
 
@@ -136,88 +108,21 @@ public enum CompanionKnowledgeLogic {
         /// Rewrites `[[Target]]`, `[[Target|Alias]]` and `![[Target]]` as markdown links the reader can
         /// tap, leaving code fences and inline code untouched.
         public static func linkified(_ markdown: String) -> String {
-            var inFence = false
-            return markdown.components(separatedBy: "\n").map { line -> String in
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                    inFence.toggle()
-                    return line
-                }
-                return inFence ? line : linkifiedLine(line)
-            }.joined(separator: "\n")
-        }
-
-        private static func linkifiedLine(_ line: String) -> String {
-            var out = ""
-            var rest = Substring(line)
-            var inCode = false
-            while !rest.isEmpty {
-                if rest.first == "`" {
-                    inCode.toggle()
-                    out.append("`")
-                    rest = rest.dropFirst()
-                    continue
-                }
-                if !inCode, let link = leadingWikilink(rest) {
-                    out += link.markdown
-                    rest = rest.dropFirst(link.length)
-                    continue
-                }
-                out.append(rest.first!)
-                rest = rest.dropFirst()
-            }
-            return out
-        }
-
-        private static func leadingWikilink(_ text: Substring) -> (markdown: String, length: Int)? {
-            let embed = text.hasPrefix("![[")
-            guard embed || text.hasPrefix("[[") else { return nil }
-            let open = embed ? 3 : 2
-            let body = text.dropFirst(open)
-            guard let close = body.range(of: "]]") else { return nil }
-            let inner = String(body[..<close.lowerBound])
-            guard !inner.isEmpty, !inner.contains("\n"), !inner.contains("[") else { return nil }
-            let parts = inner.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-            let target = parts[0].trimmingCharacters(in: .whitespaces)
-            guard !target.isEmpty else { return nil }
-            let alias = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
-            let label = alias.isEmpty ? target : alias
-            let encoded = target.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? target
-            let length = open + inner.count + 2
-            return ("[\(escapeLabel(label))](\(scheme):\(encoded))", length)
-        }
-
-        private static func escapeLabel(_ label: String) -> String {
-            var out = ""
-            for ch in label {
-                if "[]\\*_`".contains(ch) { out.append("\\") }
-                out.append(ch)
-            }
-            return out
+            ccCompKnowledgeLinkified(markdown: markdown)
         }
 
         /// The link target a tapped reader link carries, or nil for an ordinary URL.
         public static func target(from url: URL) -> String? {
-            guard url.scheme == scheme else { return nil }
-            let raw = String(url.absoluteString.dropFirst(scheme.count + 1))
-            let target = raw.removingPercentEncoding ?? raw
-            return target.isEmpty ? nil : target
+            ccCompKnowledgeWikilinkTarget(url: url.absoluteString)
         }
 
         /// The page a link target names, matched like the desktop: full path, then a path ending in
         /// the target, then title, ignoring case, a `.md` suffix and any `#heading` or `^block` part.
         public static func resolve(_ target: String, in rows: [KnowledgePageRow]) -> KnowledgePageRow? {
-            var name = target
-            if let cut = name.firstIndex(where: { $0 == "#" || $0 == "^" }) { name = String(name[..<cut]) }
-            name = name.trimmingCharacters(in: .whitespaces)
-            if name.lowercased().hasSuffix(".md") { name = String(name.dropLast(3)) }
-            let wanted = name.lowercased()
-            guard !wanted.isEmpty else { return nil }
-
-            if let hit = rows.first(where: { $0.path.lowercased() == wanted }) { return hit }
-            let suffixHits = rows.filter { $0.path.lowercased().hasSuffix("/" + wanted) }
-            if let hit = suffixHits.min(by: { $0.path.count < $1.path.count }) { return hit }
-            return rows.first { $0.title.lowercased() == wanted }
+            guard let idx = ccCompKnowledgeResolveWikilink(target: target, rows: Pages.rustRows(rows)) else {
+                return nil
+            }
+            return rows[Int(idx)]
         }
     }
 
@@ -234,30 +139,28 @@ public enum CompanionKnowledgeLogic {
         }
 
         public static func result(sentBody: String, page: KnowledgePage) -> SaveResult {
-            let normalize = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
-            if normalize(page.bodyMd ?? "") == normalize(sentBody) { return .saved }
-            return page.reviews.isEmpty ? .notApplied : .suggested
+            switch ccCompKnowledgeSaveResult(sentBody: sentBody, pageBody: page.bodyMd, hasReviews: !page.reviews.isEmpty) {
+            case .saved: .saved
+            case .suggested: .suggested
+            case .notApplied: .notApplied
+            }
         }
 
         /// Why a save failed, worded for the phone. The server refuses a stale base version and a
         /// paused page with 409.
         public static func failureMessage(_ error: Error) -> String {
             guard let apiError = error as? APIError else { return error.localizedDescription }
-            if case .http(409, let message) = apiError {
-                let lower = message.lowercased()
-                if lower.contains("changed since") {
-                    return "This page changed since you opened it. Your text is kept: copy it, reload the page, then edit again."
-                }
-                if lower.contains("paused") {
-                    return "Edits are paused on this page. Unpause it in Vesper on your Mac to save."
-                }
+            if case .http(let status, let message) = apiError,
+               let custom = ccCompKnowledgeFailureMessage(httpStatus: Int64(status), message: message)
+            {
+                return custom
             }
             return apiError.userMessage
         }
 
         public static func isConflict(_ error: Error) -> Bool {
-            if case .http(409, let message)? = error as? APIError {
-                return message.lowercased().contains("changed since")
+            if case .http(let status, let message)? = error as? APIError {
+                return ccCompKnowledgeIsConflict(httpStatus: Int64(status), message: message)
             }
             return false
         }
@@ -268,24 +171,20 @@ public enum CompanionKnowledgeLogic {
     public enum Cards {
         /// Decks that hold cards, by name, for the deck filter.
         public static func decks(_ stats: RetentionStats) -> [RetentionDeckSummary] {
-            stats.decks
-                .filter { $0.total > 0 && !$0.name.isEmpty }
-                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            let indices = ccCompKnowledgeFilterDeckIndices(decks: rustDecks(stats.decks))
+            return indices.map { stats.decks[Int($0)] }
         }
 
         /// Cards due now across every deck, or in one deck.
         public static func dueCount(_ stats: RetentionStats, deck: String?) -> Int {
-            guard let deck else { return stats.dueNow }
-            return stats.decks.first { $0.name == deck }?.due ?? 0
+            Int(ccCompKnowledgeDueCount(dueNow: Int64(stats.dueNow), decks: rustDecks(stats.decks), deck: deck))
         }
 
         /// The queue once a card is rated: the card leaves it, even when "Again" brings it back
         /// minutes later (the next fetch picks it up then).
         public static func afterReview(_ queue: [RetentionQueueItem], cardId: String) -> [RetentionQueueItem] {
-            guard let index = queue.firstIndex(where: { $0.card.id == cardId }) else { return queue }
-            var next = queue
-            next.remove(at: index)
-            return next
+            let indices = ccCompKnowledgeAfterReviewIndices(cardIds: queue.map(\.card.id), cardId: cardId)
+            return indices.map { queue[Int($0)] }
         }
 
         /// The counts after one review, so the header drops without waiting for a refetch.
@@ -301,7 +200,15 @@ public enum CompanionKnowledgeLogic {
 
         /// Time spent on a card for FSRS stats, capped so a phone left on a card doesn't skew them.
         public static func durationMs(shownAt: Date, ratedAt: Date, cap: TimeInterval = 300) -> Int {
-            Int((min(max(0, ratedAt.timeIntervalSince(shownAt)), cap) * 1000).rounded())
+            Int(ccCompKnowledgeReviewDurationMs(
+                shownEpochSecs: shownAt.timeIntervalSince1970,
+                ratedEpochSecs: ratedAt.timeIntervalSince1970,
+                capSecs: cap
+            ))
+        }
+
+        private static func rustDecks(_ decks: [RetentionDeckSummary]) -> [CcCompDeckSummaryInput] {
+            decks.map { CcCompDeckSummaryInput(name: $0.name, total: Int64($0.total), due: Int64($0.due)) }
         }
     }
 
@@ -313,66 +220,58 @@ public enum CompanionKnowledgeLogic {
 
             public var id: String { rawValue }
 
-            public var label: String {
+            private var rust: CcCompLibraryFilter {
                 switch self {
-                case .all: "All"
-                case .images: "Images"
-                case .links: "Links"
-                case .videos: "Videos"
-                case .audio: "Audio"
-                case .files: "Files"
-                case .documents: "Documents"
-                case .diagrams: "Diagrams"
-                case .exports: "Exports"
+                case .all: .all
+                case .images: .images
+                case .links: .links
+                case .videos: .videos
+                case .audio: .audio
+                case .files: .files
+                case .documents: .documents
+                case .diagrams: .diagrams
+                case .exports: .exports
                 }
+            }
+
+            public var label: String {
+                ccCompKnowledgeLibraryFilterLabel(filter: rust)
             }
 
             /// The `kind` the list endpoint filters by; nil lists everything.
             public var kind: API.LibraryItemKind? {
-                switch self {
-                case .all: nil
-                case .images: .image
-                case .links: .link
-                case .videos: .video
-                case .audio: .audio
-                case .files: .file
-                case .documents: .document
-                case .diagrams: .diagram
-                case .exports: .export
-                }
+                ccCompKnowledgeLibraryFilterKind(filter: rust).map(API.LibraryItemKind.init(rawValue:))
             }
         }
 
         /// Appends a fetched page of items, dropping any already listed (items shift between pages
         /// when something new arrives while scrolling).
         public static func merged(_ existing: [API.LibraryItem], _ page: [API.LibraryItem]) -> [API.LibraryItem] {
-            var seen = Set(existing.map(\.id))
-            return existing + page.filter { seen.insert($0.id).inserted }
+            let newIndices = ccCompKnowledgeLibraryMergedNewIndices(
+                existingIds: existing.map(\.id),
+                pageIds: page.map(\.id)
+            )
+            return existing + newIndices.map { page[Int($0)] }
         }
 
         /// Items whose title, filename or site contains the search text.
         public static func matching(_ items: [API.LibraryItem], search: String) -> [API.LibraryItem] {
-            let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !query.isEmpty else { return items }
-            return items.filter { item in
-                [item.title, item.filename, item.site ?? ""].contains {
-                    $0.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-                }
-            }
+            let indices = ccCompKnowledgeLibraryMatchingIndices(
+                items: items.map { CcCompLibraryItemInput(title: $0.title, filename: $0.filename, site: $0.site) },
+                search: search
+            )
+            return indices.map { items[Int($0)] }
         }
 
         /// Raster images open in the phone's image viewer; SVG diagrams and everything else are
         /// downloaded and shown with Quick Look.
         public static func opensAsImage(_ item: API.LibraryItem) -> Bool {
-            let type = item.contentType.lowercased()
-            return type.hasPrefix("image/") && !type.contains("svg")
+            ccCompKnowledgeLibraryOpensAsImage(contentType: item.contentType)
         }
 
         /// The web address a saved link opens, when it's an http(s) URL.
         public static func linkURL(_ item: API.LibraryItem) -> URL? {
-            guard let raw = item.url, let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https" else { return nil }
-            return url
+            ccCompKnowledgeLibraryLinkUrl(url: item.url).flatMap(URL.init(string:))
         }
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // Mirror of desktop/src/settings.ts. The same `native` object in config.json, the same defaults and
 // the same repair rules. Anything that reaches outside the app (an update check, a login item, a
@@ -6,10 +7,7 @@ import Foundation
 
 public enum NotificationKind {
     /// Inbox kinds the app can alert on, in the order Settings lists them.
-    public static let all = [
-        "approval", "question", "blocked", "stalled", "pr_ci_failed", "pr_review_comments", "mockup", "planning", "review", "workflow_gate",
-        "connector_approval", "secret_approval", "vm_dep_approval", "scheduled", "merged", "pr_approved",
-    ]
+    public static let all = shSetNotificationKindsAll()
 }
 
 /// Approval surfaces Touch ID can guard.
@@ -200,110 +198,54 @@ public struct NativeSettings: Sendable, Codable, Equatable {
 
 public func isValidClockTime(_ value: Any?) -> Bool {
     guard let s = value as? String else { return false }
-    return s.range(of: #"^([01][0-9]|2[0-3]):([0-5][0-9])\z"#, options: .regularExpression) != nil
+    return shSetIsValidClockTime(value: s)
 }
 
 /// An app name for `open -a`: letters, digits, spaces and a little punctuation.
 public func isValidAppName(_ value: Any?) -> Bool {
-    guard let s = value as? String, !s.isEmpty, s.trimmingCharacters(in: .whitespaces) == s else { return false }
-    return s.range(of: #"^[\p{L}\p{N} ._&+()'-]{1,64}\z"#, options: .regularExpression) != nil
+    guard let s = value as? String else { return false }
+    return shSetIsValidAppName(value: s)
 }
 
 /// A command for "Open in editor" run in Terminal: a program and plain arguments. No quotes, `$`,
 /// backtick, `;`, `|`, `&` or redirects, so it can't become more than one command.
 public func isValidTerminalCommand(_ value: Any?) -> Bool {
-    guard let s = value as? String, s.utf16.count <= 100 else { return false }
-    return s.range(of: #"^[A-Za-z0-9._/=+-]+( [A-Za-z0-9._/=+-]+)*\z"#, options: .regularExpression) != nil
+    guard let s = value as? String else { return false }
+    return shSetIsValidTerminalCommand(value: s)
 }
 
 /// An absolute folder path, or "" for none.
 public func normalizeFolder(_ value: Any?, fallback: String) -> String {
-    if let s = value as? String, s.isEmpty { return "" }
-    guard let s = value as? String, s.hasPrefix("/"), s.utf16.count <= 1024,
-          !s.unicodeScalars.contains(where: { $0.value <= 0x1f })
-    else { return fallback }
-    var trimmed = s
-    while trimmed.hasSuffix("/") { trimmed.removeLast() }
-    return trimmed.isEmpty ? "/" : trimmed
+    guard let s = value as? String else { return fallback }
+    return shSetNormalizeFolder(value: s, fallback: fallback)
 }
 
 /// An absolute CA certificate file path (no colons, since RUNNER_EXTRA_CA_FILE is colon-separated).
 public func normalizeCaFilePath(_ value: Any?) -> String? {
-    guard let s = value as? String, !s.isEmpty, !s.contains(":") else { return nil }
-    let normalized = normalizeFolder(s, fallback: "")
-    return normalized.isEmpty ? nil : normalized
+    guard let s = value as? String else { return nil }
+    return shSetNormalizeCaFilePath(value: s)
 }
 
 /// Normalizes a list of absolute CA certificate file paths, deduplicating in order.
 public func normalizeCaFilePaths(_ value: Any?, fallback: [String]) -> [String] {
     guard let list = value as? [Any] else { return fallback }
-    var out: [String] = []
-    for item in list {
-        guard let path = normalizeCaFilePath(item), !out.contains(path) else { continue }
-        out.append(path)
-        if out.count >= 32 { break }
-    }
-    return out
+    return shSetNormalizeCaFilePaths(values: list.compactMap { $0 as? String })
 }
 
 /// Only https feeds (or http on loopback, for testing) are accepted.
 public func normalizeFeedURL(_ value: Any?, fallback: String) -> String {
-    guard let s = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty,
-          let url = URL(string: s), let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased()
-    else { return fallback }
-    let loopback = host == "localhost" || host == "127.0.0.1"
-    if scheme == "https" || (scheme == "http" && loopback) { return url.absoluteString }
-    return fallback
+    guard let s = value as? String else { return fallback }
+    return shSetNormalizeFeedUrl(value: s, fallback: fallback)
 }
 
 // MARK: - Normalisation
 
-private typealias Obj = [String: Any]
-
-private func obj(_ value: Any?) -> Obj { value as? Obj ?? [:] }
-
-private func isBool(_ value: Any) -> Bool {
-    guard let n = value as? NSNumber else { return false }
-    return CFGetTypeID(n) == CFBooleanGetTypeID()
-}
-
-private func bool(_ value: Any?, _ fallback: Bool) -> Bool {
-    guard let v = value, isBool(v), let b = v as? Bool else { return fallback }
-    return b
-}
-
-/// JavaScript's `Number(value)`, for the cases a settings file or patch can contain.
-private func jsNumber(_ value: Any?) -> Double? {
-    switch value {
-    case nil: return nil
-    case is NSNull: return 0
-    case let v? where isBool(v): return (v as? Bool) == true ? 1 : 0
-    case let n as NSNumber: return n.doubleValue
-    case let s as String:
-        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? 0 : Double(t)
-    default: return nil
-    }
-}
-
-private func intIn(_ value: Any?, _ lo: Int, _ hi: Int, _ fallback: Int) -> Int {
-    guard let n = jsNumber(value), n.isFinite, n == n.rounded(), n >= Double(lo), n <= Double(hi) else { return fallback }
-    return Int(n)
-}
-
-private func boolMap(_ keys: [String], _ value: Any?, _ fallback: [String: Bool]) -> [String: Bool] {
-    let src = obj(value)
-    return Dictionary(uniqueKeysWithValues: keys.map { ($0, bool(src[$0], fallback[$0] ?? true)) })
-}
-
-private func shortcutString(_ value: Any?, _ fallback: String) -> String {
-    guard let s = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return fallback }
-    return String(s.prefix(64))
-}
-
-private func oneOf<T: RawRepresentable>(_ value: Any?, _ fallback: T) -> T where T.RawValue == String {
-    if let s = value as? String, let v = T(rawValue: s) { return v }
-    return fallback
+private func encodeJSONString(_ raw: Any?) -> String {
+    guard let raw, JSONSerialization.isValidJSONObject(raw),
+          let data = try? JSONSerialization.data(withJSONObject: raw),
+          let str = String(data: data, encoding: .utf8)
+    else { return "null" }
+    return str
 }
 
 extension NativeSettings {
@@ -311,105 +253,12 @@ extension NativeSettings {
     /// complete, valid one. Unknown keys are dropped; invalid values fall back to `base` (the
     /// defaults, or the current settings when applying a patch).
     public static func normalize(_ raw: Any?, base: NativeSettings = NativeSettings()) -> NativeSettings {
-        let src = obj(raw)
-        let tray = obj(src["tray"]), login = obj(src["login"]), notif = obj(src["notifications"])
-        let quiet = obj(notif["quietHours"]), qc = obj(src["quickCapture"]), deep = obj(src["deepLinks"])
-        let power = obj(src["power"]), stack = obj(src["stack"]), files = obj(src["files"])
-        let touch = obj(src["touchId"]), updates = obj(src["updates"]), shot = obj(src["screenshot"])
-        let showHide = obj(src["showHide"]), dock = obj(src["dock"]), backups = obj(src["backups"])
-        let tabs = obj(src["tabs"])
-        let exp = obj(backups["export"]), wsp = obj(src["workspaces"]), editor = obj(wsp["editor"])
-
-        var out = NativeSettings()
-        out.tray.enabled = bool(tray["enabled"], base.tray.enabled)
-        out.tray.onLastWindowClose = oneOf(tray["onLastWindowClose"], base.tray.onLastWindowClose)
-        out.tray.showCount = bool(tray["showCount"], base.tray.showCount)
-
-        out.login.openAtLogin = bool(login["openAtLogin"], base.login.openAtLogin)
-        out.login.startHidden = bool(login["startHidden"], base.login.startHidden)
-
-        out.notifications = NotificationPolicy(
-            enabled: bool(notif["enabled"], base.notifications.enabled),
-            kinds: boolMap(NotificationKind.all, notif["kinds"], base.notifications.kinds),
-            actions: bool(notif["actions"], base.notifications.actions),
-            groupByWork: bool(notif["groupByWork"], base.notifications.groupByWork),
-            runFinished: bool(notif["runFinished"], base.notifications.runFinished),
-            sound: bool(notif["sound"], base.notifications.sound),
-            quietHours: QuietHours(
-                enabled: bool(quiet["enabled"], base.notifications.quietHours.enabled),
-                start: isValidClockTime(quiet["start"]) ? quiet["start"] as! String : base.notifications.quietHours.start,
-                end: isValidClockTime(quiet["end"]) ? quiet["end"] as! String : base.notifications.quietHours.end
-            )
-        )
-
-        out.quickCapture.enabled = bool(qc["enabled"], base.quickCapture.enabled)
-        out.quickCapture.shortcut = shortcutString(qc["shortcut"], base.quickCapture.shortcut)
-        out.screenshot.enabled = bool(shot["enabled"], base.screenshot.enabled)
-        out.screenshot.shortcut = shortcutString(shot["shortcut"], base.screenshot.shortcut)
-        out.showHide.enabled = bool(showHide["enabled"], base.showHide.enabled)
-        out.showHide.shortcut = shortcutString(showHide["shortcut"], base.showHide.shortcut)
-
-        out.dock.menu = bool(dock["menu"], base.dock.menu)
-        out.dock.progress = bool(dock["progress"], base.dock.progress)
-
-        out.backups.excludeFromTimeMachine = bool(backups["excludeFromTimeMachine"], base.backups.excludeFromTimeMachine)
-        out.backups.export.enabled = bool(exp["enabled"], base.backups.export.enabled)
-        out.backups.export.folder = normalizeFolder(exp["folder"], fallback: base.backups.export.folder)
-        out.backups.export.everyHours = intIn(exp["everyHours"], 1, 24 * 7, base.backups.export.everyHours)
-        out.backups.export.keep = intIn(exp["keep"], 1, 100, base.backups.export.keep)
-
-        out.workspaces.terminalApp = isValidAppName(wsp["terminalApp"]) ? wsp["terminalApp"] as! String : base.workspaces.terminalApp
-        out.workspaces.editor.kind = oneOf(editor["kind"], base.workspaces.editor.kind)
-        out.workspaces.editor.command = isValidTerminalCommand(editor["command"]) ? editor["command"] as! String : base.workspaces.editor.command
-        out.workspaces.editor.app = isValidAppName(editor["app"]) ? editor["app"] as! String : base.workspaces.editor.app
-
-        out.deepLinks.enabled = bool(deep["enabled"], base.deepLinks.enabled)
-        out.deepLinks.openGitHubPRsInWorkbench = bool(deep["openGitHubPRsInWorkbench"], base.deepLinks.openGitHubPRsInWorkbench)
-
-        out.power.preventSleepWhileRunning = bool(power["preventSleepWhileRunning"], base.power.preventSleepWhileRunning)
-        out.power.onSleep = oneOf(power["onSleep"], base.power.onSleep)
-        out.power.warnOnBattery = bool(power["warnOnBattery"], base.power.warnOnBattery)
-        out.power.confirmQuitWithActiveRuns = bool(power["confirmQuitWithActiveRuns"], base.power.confirmQuitWithActiveRuns)
-        out.power.easeOffWhenHot = bool(power["easeOffWhenHot"], base.power.easeOffWhenHot)
-
-        out.stack.autoRestart = bool(stack["autoRestart"], base.stack.autoRestart)
-        if let minDisk = jsNumber(stack["minFreeDiskGb"]), minDisk.isFinite, minDisk >= 1, minDisk <= 1000 {
-            out.stack.minFreeDiskGb = Int(minDisk.rounded())
-        } else {
-            out.stack.minFreeDiskGb = base.stack.minFreeDiskGb
-        }
-        out.stack.runnerSlots = intIn(stack["runnerSlots"], 1, 32, base.stack.runnerSlots)
-        out.stack.companionEnabled = bool(stack["companionEnabled"], base.stack.companionEnabled)
-        out.stack.companionPort = intIn(stack["companionPort"], 1024, 65535, base.stack.companionPort)
-        if let list = stack["extraCaFiles"] {
-            out.stack.extraCaFiles = normalizeCaFilePaths(list, fallback: base.stack.extraCaFiles)
-        } else if let legacy = stack["extraCaFile"] {
-            if let s = legacy as? String, s.isEmpty {
-                out.stack.extraCaFiles = []
-            } else if let path = normalizeCaFilePath(legacy) {
-                out.stack.extraCaFiles = [path]
-            } else {
-                out.stack.extraCaFiles = base.stack.extraCaFiles
-            }
-        } else {
-            out.stack.extraCaFiles = base.stack.extraCaFiles
-        }
-
-        out.files.dockDrop = bool(files["dockDrop"], base.files.dockDrop)
-
-        out.touchId.enabled = bool(touch["enabled"], base.touchId.enabled)
-        out.touchId.scopes = boolMap(TouchIdScope.allCases.map(\.rawValue), touch["scopes"], base.touchId.scopes)
-
-        out.updates.checkEnabled = bool(updates["checkEnabled"], base.updates.checkEnabled)
-        out.updates.feedUrl = normalizeFeedURL(updates["feedUrl"], fallback: base.updates.feedUrl)
-
-        out.tabs.layout = oneOf(tabs["layout"], base.tabs.layout)
-        if src["appearance"] is [String: Any] {
-            out.appearance = AppearancePreference.normalize(src["appearance"], base: base.appearance ?? .macOSDefault)
-        } else {
-            out.appearance = base.appearance
-        }
-        return out
+        let baseJSON = (try? JSONEncoder().encode(base)).flatMap { String(data: $0, encoding: .utf8) }
+        let normalized = shSetNormalizeNativeSettingsJson(rawJson: encodeJSONString(raw), baseJson: baseJSON)
+        guard let data = normalized.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(NativeSettings.self, from: data)
+        else { return base }
+        return decoded
     }
 
     /// The settings as a JSON object (what is written under `native`).
@@ -422,25 +271,12 @@ extension NativeSettings {
 
     /// Applies a partial patch (a JSON object, as from the Settings window) on top of these settings.
     public func applying(patch: Any?) -> NativeSettings {
-        NativeSettings.normalize(Self.deepMerge(jsonObject(), obj(patch)), base: self)
-    }
-
-    private static func deepMerge(_ base: [String: Any], _ patch: [String: Any], path: [String] = []) -> [String: Any] {
-        var out = base
-        for (k, v) in patch {
-            if k == "__proto__" || k == "constructor" || k == "prototype" { continue }
-            if let nested = v as? [String: Any] {
-                let nextPath = path + [k]
-                // Override color dictionaries replace existing keys wholesale so clearing an override works via patch.
-                if nextPath == ["appearance", "custom", "dark"] || nextPath == ["appearance", "custom", "light"] {
-                    out[k] = nested
-                } else {
-                    out[k] = deepMerge(out[k] as? [String: Any] ?? [:], nested, path: nextPath)
-                }
-            } else {
-                out[k] = v
-            }
-        }
-        return out
+        let baseJSON = (try? JSONEncoder().encode(self)).flatMap { String(data: $0, encoding: .utf8) }
+            ?? shSetNativeSettingsDefaultsJson()
+        let patched = shSetApplyNativeSettingsPatchJson(baseJson: baseJSON, patchJson: encodeJSONString(patch))
+        guard let data = patched.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(NativeSettings.self, from: data)
+        else { return self }
+        return decoded
     }
 }

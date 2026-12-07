@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Ad-Block Categories & Subscriptions
 
@@ -259,65 +260,50 @@ public struct BrowserAdBlockConfig: Codable, Sendable, Equatable {
         lastUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .lastUpdatedAt)
     }
 
+    private struct ValidateURLReq: Encodable {
+        let url: String
+    }
+
+    private struct ValidateURLResp: Decodable {
+        let url: String?
+    }
+
     /// Validates a user-supplied custom filter list URL (strictly HTTPS only to prevent local file/SSRF reads).
     public static func validateSubscriptionURL(_ raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let url = URL(string: trimmed),
-              url.scheme?.lowercased() == "https",
-              let host = url.host,
-              !host.isEmpty
-        else { return nil }
-        return url
+        let json = brAdblockCall(
+            op: "config.validate_subscription_url",
+            inputJson: RustBridge.encode(ValidateURLReq(url: raw))
+        )
+        guard let validated = RustBridge.decode(ValidateURLResp.self, from: json)?.url else {
+            return nil
+        }
+        return URL(string: validated)
     }
 }
 
 // MARK: - Bundled Starter List Loader
 
 public enum BrowserAdBlockBundle {
-    /// Loads the offline starter filter list text shipped inside `VesperCore/Resources/adblock/`.
-    /// Mirrors `CodeHighlighter.bundledScript()` so it works across SwiftPM test runs and packaged `Vesper.app`.
-    public static func bundledListText(for category: BrowserAdBlockCategory) -> String {
-        guard let url = bundledListURL(for: category),
-              let text = try? String(contentsOf: url, encoding: .utf8)
-        else { return "" }
-        return text
+    private struct ListTextReq: Encodable {
+        let category: BrowserAdBlockCategory
     }
 
+    private struct ListTextResp: Decodable {
+        let text: String
+    }
+
+    /// Loads the offline starter filter list text embedded directly inside `vesper-client`.
+    public static func bundledListText(for category: BrowserAdBlockCategory) -> String {
+        let json = brAdblockCall(
+            op: "bundle.list_text",
+            inputJson: RustBridge.encode(ListTextReq(category: category))
+        )
+        return RustBridge.decode(ListTextResp.self, from: json, fallback: ListTextResp(text: "")).text
+    }
+
+    /// Starter filter lists are now embedded directly inside `vesper-client` rather than shipped as loose bundle files.
     public static func bundledListURL(for category: BrowserAdBlockCategory) -> URL? {
-        let filename = category.bundledFilename
-        let stem = (filename as NSString).deletingPathExtension
-        let ext = (filename as NSString).pathExtension
-        let bundleName = "Vesper_VesperCore.bundle"
-
-        var dirs: [URL] = [
-            Bundle.main.resourceURL,
-            Bundle.main.bundleURL,
-            Bundle.main.executableURL?.deletingLastPathComponent(),
-        ].compactMap { $0 }
-        dirs += Bundle.allBundles.map { $0.bundleURL.deletingLastPathComponent() }
-
-        for dir in dirs {
-            let bundleURL = dir.appendingPathComponent(bundleName)
-            if let bundle = Bundle(url: bundleURL) {
-                if let url = bundle.url(forResource: stem, withExtension: ext, subdirectory: "adblock") {
-                    return url
-                }
-                if let url = bundle.url(forResource: stem, withExtension: ext) {
-                    return url
-                }
-            }
-            let candidates = [
-                bundleURL.appendingPathComponent("adblock/\(filename)"),
-                bundleURL.appendingPathComponent("Contents/Resources/adblock/\(filename)"),
-            ]
-            for candidate in candidates where FileManager.default.fileExists(atPath: candidate.path) {
-                return candidate
-            }
-        }
-        if let url = Bundle.module.url(forResource: stem, withExtension: ext, subdirectory: "adblock") {
-            return url
-        }
+        _ = category
         return nil
     }
 }

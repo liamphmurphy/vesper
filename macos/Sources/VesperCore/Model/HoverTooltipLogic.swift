@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Screen-coordinate geometry primitives for pure tooltip placement math in `VesperCore`.
 /// Uses macOS screen coordinates where `minY` is the bottom edge and `maxY` is the top edge.
@@ -51,6 +52,7 @@ public enum TooltipPlacement: Sendable, Equatable {
 }
 
 /// Pure positioning and hover-delay policy for floating AppKit hover tooltips.
+/// Backed by the Rust core (`shell/nav/hover_tooltip.rs`).
 public enum HoverTooltipLogic: Sendable {
     /// Delay before showing the first tooltip from a cold hover.
     public static let coldDelayMs = 240
@@ -60,13 +62,10 @@ public enum HoverTooltipLogic: Sendable {
     public static let warmWindowMs = 350
 
     public static func delayMs(isCurrentlyVisible: Bool, elapsedSinceDismissMs: Int?) -> Int {
-        if isCurrentlyVisible {
-            return warmDelayMs
-        }
-        if let elapsed = elapsedSinceDismissMs, elapsed >= 0, elapsed <= warmWindowMs {
-            return warmDelayMs
-        }
-        return coldDelayMs
+        Int(shNavTooltipDelayMs(
+            isCurrentlyVisible: isCurrentlyVisible,
+            elapsedSinceDismissMs: elapsedSinceDismissMs.map(Int64.init)
+        ))
     }
 
     /// Places a tooltip relative to `anchor` in bottom-up screen coordinates, clamping cleanly to
@@ -79,57 +78,18 @@ public enum HoverTooltipLogic: Sendable {
         edgePadding: Double = 6,
         placement: TooltipPlacement = .below
     ) -> TooltipPoint {
-        let minAllowedX = visibleFrame.minX + edgePadding
-        let maxAllowedX = visibleFrame.maxX - edgePadding - tooltipSize.width
-        let minAllowedY = visibleFrame.minY + edgePadding
-        let maxAllowedY = visibleFrame.maxY - edgePadding - tooltipSize.height
-
-        switch placement {
-        case .below:
-            let centeredX = anchor.midX - tooltipSize.width / 2
-            let clampedX: Double
-            if maxAllowedX < minAllowedX {
-                clampedX = minAllowedX
-            } else {
-                clampedX = min(max(centeredX, minAllowedX), maxAllowedX)
-            }
-
-            let belowY = anchor.minY - gap - tooltipSize.height
-            let chosenY: Double
-            if belowY >= minAllowedY {
-                chosenY = belowY
-            } else {
-                let aboveY = anchor.maxY + gap
-                if maxAllowedY < minAllowedY {
-                    chosenY = minAllowedY
-                } else {
-                    chosenY = min(max(aboveY, minAllowedY), maxAllowedY)
-                }
-            }
-            return TooltipPoint(x: clampedX.rounded(), y: chosenY.rounded())
-
-        case .leading:
-            let leadingX = anchor.minX - gap - tooltipSize.width
-            let chosenX: Double
-            if leadingX >= minAllowedX {
-                chosenX = leadingX
-            } else {
-                let trailingX = anchor.maxX + gap
-                if maxAllowedX < minAllowedX {
-                    chosenX = minAllowedX
-                } else {
-                    chosenX = min(max(trailingX, minAllowedX), maxAllowedX)
-                }
-            }
-
-            let centeredY = anchor.midY - tooltipSize.height / 2
-            let clampedY: Double
-            if maxAllowedY < minAllowedY {
-                clampedY = minAllowedY
-            } else {
-                clampedY = min(max(centeredY, minAllowedY), maxAllowedY)
-            }
-            return TooltipPoint(x: chosenX.rounded(), y: clampedY.rounded())
+        let rustPlacement: ShNavTooltipPlacement = switch placement {
+        case .below: .below
+        case .leading: .leading
         }
+        let pt = shNavTooltipOrigin(
+            anchor: ShNavTooltipRect(x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height),
+            tooltipSize: ShNavTooltipSize(width: tooltipSize.width, height: tooltipSize.height),
+            visibleFrame: ShNavTooltipRect(x: visibleFrame.x, y: visibleFrame.y, width: visibleFrame.width, height: visibleFrame.height),
+            gap: gap,
+            edgePadding: edgePadding,
+            placement: rustPlacement
+        )
+        return TooltipPoint(x: pt.x, y: pt.y)
     }
 }

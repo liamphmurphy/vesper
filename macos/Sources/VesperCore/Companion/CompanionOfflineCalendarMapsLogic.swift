@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Agenda window options for the iOS Companion Calendar screen, sliced client-side from the cached
 /// offline events snapshot so navigating days and weeks works with zero network calls.
@@ -8,11 +9,12 @@ public enum CompanionAgendaRange: String, CaseIterable, Sendable, Equatable, Has
     case upcoming
 
     public var label: String {
-        switch self {
-        case .day: return "Day"
-        case .week: return "Week"
-        case .upcoming: return "Upcoming"
+        let rust: CcCompAgendaRange = switch self {
+        case .day: .day
+        case .week: .week
+        case .upcoming: .upcoming
         }
+        return ccCompAgendaRangeLabel(range: rust)
     }
 }
 
@@ -55,31 +57,31 @@ public enum CompanionOfflineCalendarMapsLogic: Sendable {
     /// `QuerySnapshotCache` SQLite key stays stable across relaunches, offline mode, and timezone
     /// changes while traveling.
     public static func offlineEventsWindow(referenceDate: Date = Date()) -> (start: Date, end: Date) {
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
-        let comps = utc.dateComponents([.year, .month], from: referenceDate)
-        let monthStart = utc.date(from: DateComponents(year: comps.year, month: comps.month, day: 1)) ?? referenceDate
-        let start = utc.date(byAdding: .month, value: -1, to: monthStart) ?? monthStart.addingTimeInterval(-31 * 86_400)
-        let end = utc.date(byAdding: .month, value: 3, to: monthStart) ?? monthStart.addingTimeInterval(92 * 86_400)
-        return (start, end)
+        let w = ccCompOfflineEventsWindowUtc(referenceEpochSecs: referenceDate.timeIntervalSince1970)
+        return (
+            Date(timeIntervalSince1970: TimeInterval(w.startEpochSecs)),
+            Date(timeIntervalSince1970: TimeInterval(w.endEpochSecs))
+        )
     }
 
     /// Canonical `GET /calendar/events` request cached in `QueryStore` / `QuerySnapshotCache` for offline Calendar & Maps.
     public static func offlineEventsRequest(referenceDate: Date = Date()) -> APIRequest<CalendarEventListResponse> {
-        let window = offlineEventsWindow(referenceDate: referenceDate)
+        let w = ccCompOfflineEventsWindowUtc(referenceEpochSecs: referenceDate.timeIntervalSince1970)
         return CalendarAPI.listEvents(
-            start: CalendarLogic.isoString(from: window.start),
-            end: CalendarLogic.isoString(from: window.end),
+            start: w.startIso,
+            end: w.endIso,
             limit: offlineEventLimit
         )
     }
 
     /// Fallback request key for the previous month in case the device went offline right before a month boundary.
     public static func previousMonthEventsRequest(referenceDate: Date = Date()) -> APIRequest<CalendarEventListResponse> {
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
-        let prevRef = utc.date(byAdding: .month, value: -1, to: referenceDate) ?? referenceDate.addingTimeInterval(-31 * 86_400)
-        return offlineEventsRequest(referenceDate: prevRef)
+        let w = ccCompPreviousMonthEventsWindowUtc(referenceEpochSecs: referenceDate.timeIntervalSince1970)
+        return CalendarAPI.listEvents(
+            start: w.startIso,
+            end: w.endIso,
+            limit: offlineEventLimit
+        )
     }
 
     /// Canonical `GET /calendar/reminders` request cached for offline use.
@@ -140,27 +142,21 @@ public enum CompanionOfflineCalendarMapsLogic: Sendable {
         overlappingStart windowStart: Date,
         end windowEnd: Date
     ) -> [CalendarEvent] {
-        allEvents
-            .filter { ev in
-                guard let evStart = APIDate.parse(ev.startAt) else { return false }
-                let parsedEnd = APIDate.parse(ev.endAt)
-                let evEnd: Date
-                if let parsedEnd, parsedEnd > evStart {
-                    evEnd = parsedEnd
-                } else {
-                    evEnd = evStart.addingTimeInterval(1)
-                }
-                return evStart < windowEnd && evEnd > windowStart
-            }
-            .sorted { lhs, rhs in
-                if lhs.allDay != rhs.allDay {
-                    return lhs.allDay && !rhs.allDay
-                }
-                let lt = APIDate.epoch(lhs.startAt)
-                let rt = APIDate.epoch(rhs.startAt)
-                if lt != rt { return lt < rt }
-                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-            }
+        let inputs = allEvents.map {
+            CcCompEventSliceInput(
+                id: $0.id,
+                title: $0.title,
+                startAt: $0.startAt,
+                endAt: $0.endAt,
+                allDay: $0.allDay
+            )
+        }
+        let indices = ccCompFilterEventsOverlapping(
+            events: inputs,
+            windowStartEpoch: windowStart.timeIntervalSince1970,
+            windowEndEpoch: windowEnd.timeIntervalSince1970
+        )
+        return indices.map { allEvents[Int($0)] }
     }
 
     // MARK: - Offline Queue Overlay Projections
@@ -244,16 +240,19 @@ public enum CompanionOfflineCalendarMapsLogic: Sendable {
             }
         }
 
-        result.sort { lhs, rhs in
-            let lt = APIDate.epoch(lhs.startAt)
-            let rt = APIDate.epoch(rhs.startAt)
-            if lt != rt { return lt < rt }
-            let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
-            if cmp != .orderedSame { return cmp == .orderedAscending }
-            return lhs.id < rhs.id
-        }
-
-        return OfflineOverlayResult(items: result, pendingIds: pendingIds)
+        let sortedIndices = ccCompSortEventOverlayIndices(
+            events: result.map {
+                CcCompEventSliceInput(
+                    id: $0.id,
+                    title: $0.title,
+                    startAt: $0.startAt,
+                    endAt: $0.endAt,
+                    allDay: $0.allDay
+                )
+            }
+        )
+        let sorted = sortedIndices.map { result[Int($0)] }
+        return OfflineOverlayResult(items: sorted, pendingIds: pendingIds)
     }
 
     /// Projects queued offline reminder creations, edits/completions, and deletions onto cached reminders.
@@ -383,31 +382,34 @@ public enum CompanionOfflineCalendarMapsLogic: Sendable {
         for event: CalendarEvent,
         places: [SavedPlace]
     ) -> ResolvedEventLocation? {
-        if let lat = event.locationLat, let lng = event.locationLng {
-            let title = event.locationTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            let address = event.location.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ResolvedEventLocation(
-                lat: lat,
-                lng: lng,
-                title: title.isEmpty ? (address.isEmpty ? event.title : address) : title,
-                address: address,
-                fromSavedPlace: false
-            )
-        }
         let rawLocation = event.location.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawLocation.isEmpty, !MapAnchorLogic.isVirtualLocation(rawLocation) else {
+        let isVirtual = !rawLocation.isEmpty && MapAnchorLogic.isVirtualLocation(rawLocation)
+        guard let resolved = ccCompResolveEventLocation(
+            eventTitle: event.title,
+            location: event.location,
+            locationTitle: event.locationTitle,
+            locationLat: event.locationLat,
+            locationLng: event.locationLng,
+            isVirtual: isVirtual,
+            places: places.map {
+                CcCompSavedPlaceInput(
+                    label: $0.label,
+                    kind: $0.kind,
+                    locationTitle: $0.locationTitle,
+                    address: $0.address,
+                    lat: $0.lat,
+                    lng: $0.lng
+                )
+            }
+        ) else {
             return nil
         }
-        if let matched = SavedPlaceMatcher.exactMatch(for: rawLocation, in: places) {
-            let title = matched.locationTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ResolvedEventLocation(
-                lat: matched.lat,
-                lng: matched.lng,
-                title: title.isEmpty ? matched.label : title,
-                address: matched.address.isEmpty ? matched.label : matched.address,
-                fromSavedPlace: true
-            )
-        }
-        return nil
+        return ResolvedEventLocation(
+            lat: resolved.lat,
+            lng: resolved.lng,
+            title: resolved.title,
+            address: resolved.address,
+            fromSavedPlace: resolved.fromSavedPlace
+        )
     }
 }

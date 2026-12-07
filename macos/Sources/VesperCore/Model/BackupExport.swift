@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import VesperClient
 
 // Scheduled export and Time Machine exclusion (desktop/src/native.ts "backups"), plus the small
 // app-state.json the Electron app kept beside config.json (last export / update check times).
@@ -14,15 +15,22 @@ public enum AppStateFile {
         var dict = read(dataDirectory: dataDirectory)
         edit(&dict)
         let file = url(dataDirectory: dataDirectory)
-        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]) else { return }
+        guard JSONSerialization.isValidJSONObject(dict),
+              let raw = try? JSONSerialization.data(withJSONObject: dict),
+              let rawStr = String(data: raw, encoding: .utf8),
+              let formatted = shSetAppStateFormatJson(json: rawStr)
+        else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? (data + Data("\n".utf8)).write(to: file, options: .atomic)
+        try? Data(formatted.utf8).write(to: file, options: .atomic)
     }
 
     /// Milliseconds since the epoch stored under `key`, if valid.
     public static func millis(_ dict: [String: Any], _ key: String) -> Double? {
-        guard let n = dict[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
-        return n.doubleValue
+        guard JSONSerialization.isValidJSONObject(dict),
+              let data = try? JSONSerialization.data(withJSONObject: dict),
+              let json = String(data: data, encoding: .utf8)
+        else { return nil }
+        return shSetAppStateMillisJson(json: json, key: key)
     }
 }
 
@@ -45,15 +53,10 @@ public enum BackupExporter {
     }
 
     public static func responseIsEncrypted(_ response: HTTPURLResponse) -> Bool {
-        if let hdr = response.value(forHTTPHeaderField: "X-Vesper-Backup-Encrypted"),
-           hdr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true" {
-            return true
-        }
-        if let cd = response.value(forHTTPHeaderField: "Content-Disposition"),
-           cd.lowercased().contains(".vesper.enc") {
-            return true
-        }
-        return false
+        shSetBackupsResponseIsEncrypted(
+            encryptedHeader: response.value(forHTTPHeaderField: "X-Vesper-Backup-Encrypted"),
+            contentDisposition: response.value(forHTTPHeaderField: "Content-Disposition")
+        )
     }
 
     /// Downloads GET /api/v1/instance/export to a temporary file, sets mode 0600, moves it straight

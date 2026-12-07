@@ -1,8 +1,8 @@
 import Foundation
+import VesperClient
 
 /// The Library's rules: tabs and navigator, uploads, reference images, tile captions and the
-/// Links queue. The Swift port of web/lib/library-ui.ts and the helpers the web Library screen
-/// used (lib/files.ts, lib/chat-video.ts, lib/chat-audio.ts, lib/native-shell/models/library.ts).
+/// Links queue. Core logic delegated to Rust (`domains::knowledge::panels::library`).
 public enum LibraryLogic {
     // MARK: Source, tabs and the sidebar navigator
 
@@ -32,13 +32,57 @@ public enum LibraryLogic {
         Tab(key: "fridge", label: "Fridge", kind: nil),
     ]
 
+    private struct StrReq: Encodable { let text: String }
+    private struct TextRes: Decodable { let text: String }
+    private struct OptTextRes: Decodable { let text: String? }
+    private struct HrefRes: Decodable { let href: String }
+    private struct PathRes: Decodable { let path: String }
+    private struct BoolRes: Decodable { let result: Bool }
+    private struct ErrRes: Decodable { let error: String? }
+    private struct BadgeRes: Decodable { let badge: String? }
+    private struct CaptionRes: Decodable { let caption: String? }
+    private struct IdRes: Decodable { let id: String? }
+    private struct HostRes: Decodable { let host: String }
+    private struct RateRes: Decodable { let rate: Double }
+    private struct TypeRes: Decodable { let type: String }
+    private struct SvgRes: Decodable { let svg: String }
+    private struct ExportAppRes: Decodable { let label: String; let href: String }
+    private struct ProjectDocsHrefReq: Encodable { let docType: String?; let q: String?; let project: String?; let id: String? }
+    private struct CheckUploadReq: Encodable { let name: String; let mimeType: String; let size: Int }
+    private struct RefBadgeReq: Encodable { let reference: String?; let personaId: String?; let personaName: String? }
+    private struct PersonaDTO: Encodable { let id: String; let name: String }
+    private struct RefChoicesReq: Encodable { let reference: String?; let personaId: String?; let personas: [PersonaDTO] }
+    private struct RefChoiceDTO: Decodable { let key: String; let label: String; let role: String; let personaId: String? }
+    private struct BatchesReq: Encodable { let ids: [String]; let maxBatchSize: Int }
+    private struct RemoveItemDTO: Encodable { let kind: String; let source: String? }
+    private struct RemoveConfReq: Encodable { let items: [RemoveItemDTO] }
+    private struct ConfRes: Decodable { let title: String; let body: String? }
+    private struct CountReq: Encodable { let count: Int }
+    private struct FileMetaReq: Encodable { let detail: String?; let sizeBytes: Int }
+    private struct EmbeddableReq: Encodable { let kind: String; let contentType: String? }
+    private struct EmbedRefReq: Encodable { let id: String; let title: String?; let filename: String? }
+    private struct ContentPathReq: Encodable { let id: String; let download: Bool }
+    private struct NumReq: Encodable { let n: Int }
+    private struct AudioFmtReq: Encodable { let contentType: String; let filename: String }
+    private struct WaveBarsReq: Encodable { let peaks: [Int]?; let count: Int }
+    private struct RateReq: Encodable { let rate: Double }
+    private struct ArtifactTitleReq: Encodable { let title: String; let displayId: String? }
+    private struct FileKindReq: Encodable { let contentType: String; let filename: String? }
+    private struct ArtifactMetaReq: Encodable {
+        let contentKind: String; let contentType: String; let filename: String?
+        let sizeBytes: Int; let sections: Int; let artifactType: String
+        let authorType: String; let versionLabel: String?
+    }
+    private struct NameMimeReq: Encodable { let name: String; let mime: String }
+
     /// The tab a `?tab=` names; an unknown or missing one is Images.
     public static func tab(_ key: String?) -> Tab {
         keepsakeTabs.first { $0.key == key } ?? keepsakeTabs[0]
     }
 
     public static func sourceHref(_ source: Source) -> String {
-        source == .yours ? "/library" : "/library?source=projects"
+        let json = knPanelsCall(op: "library.source_href", inputJson: RustBridge.encode(StrReq(text: source.rawValue)))
+        return RustBridge.decode(HrefRes.self, from: json)?.href ?? "/library"
     }
 
     private static func sourcePicker(_ source: Source) -> NavPicker {
@@ -88,14 +132,11 @@ public enum LibraryLogic {
 
     /// `/library?source=projects` with the filters that are set (type "all" and empty values are left out).
     public static func projectDocsHref(type: String?, q: String?, project: String?, id: String?) -> String {
-        var items = [URLQueryItem(name: "source", value: "projects")]
-        if let type, !type.isEmpty, type != "all" { items.append(URLQueryItem(name: "type", value: type)) }
-        if let q, !q.isEmpty { items.append(URLQueryItem(name: "q", value: q)) }
-        if let project, !project.isEmpty { items.append(URLQueryItem(name: "project", value: project)) }
-        if let id, !id.isEmpty { items.append(URLQueryItem(name: "id", value: id)) }
-        var comps = URLComponents()
-        comps.queryItems = items
-        return "/library?" + (comps.percentEncodedQuery ?? "")
+        let json = knPanelsCall(
+            op: "library.project_docs_href",
+            inputJson: RustBridge.encode(ProjectDocsHrefReq(docType: type, q: q, project: project, id: id))
+        )
+        return RustBridge.decode(HrefRes.self, from: json)?.href ?? "/library?source=projects"
     }
 
     // MARK: Uploads
@@ -111,32 +152,39 @@ public enum LibraryLogic {
 
     /// Why a picked file can't be uploaded, or nil (web `checkLibraryUpload`).
     public static func checkUpload(name: String, type: String, size: Int) -> String? {
-        let lower = name.lowercased()
-        if deniedExtensions.contains(where: { lower.hasSuffix($0) }) {
-            return "\(name) isn\u{2019}t kept: executables and disk images aren\u{2019}t allowed."
-        }
-        let pictureExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp"]
-        if pictureExtensions.contains(where: { lower.hasSuffix($0) }), !uploadImageTypes.contains(type) {
-            return "\(name) isn\u{2019}t a PNG, JPEG, GIF or WebP image."
-        }
-        if size <= 0 { return "\(name) is empty." }
-        if size > uploadMaxBytes { return "\(name) is over 25 MB." }
-        return nil
+        let json = knPanelsCall(
+            op: "library.check_upload",
+            inputJson: RustBridge.encode(CheckUploadReq(name: name, mimeType: type, size: size))
+        )
+        return RustBridge.decode(ErrRes.self, from: json)?.error
     }
 
     // MARK: Reference images
 
     /// The badge for a current reference image: "You" or the persona's name; nil when it isn't one.
     public static func referenceBadge(_ item: API.LibraryItem) -> String? {
-        if item.reference == .`self` { return "You" }
-        if item.reference == .persona, item.referencePersonaId != nil { return item.referencePersonaName ?? "Persona" }
-        return nil
+        let json = knPanelsCall(
+            op: "library.reference_badge",
+            inputJson: RustBridge.encode(RefBadgeReq(
+                reference: item.reference?.rawValue,
+                personaId: item.referencePersonaId,
+                personaName: item.referencePersonaName
+            ))
+        )
+        return RustBridge.decode(BadgeRes.self, from: json)?.badge
     }
 
     /// "Your reference" or "Gwen's reference" for the open image; nil when it isn't one.
     public static func referenceCaption(_ item: API.LibraryItem) -> String? {
-        guard let who = referenceBadge(item) else { return nil }
-        return who == "You" ? "Your reference" : "\(who)'s reference"
+        let json = knPanelsCall(
+            op: "library.reference_caption",
+            inputJson: RustBridge.encode(RefBadgeReq(
+                reference: item.reference?.rawValue,
+                personaId: item.referencePersonaId,
+                personaName: item.referencePersonaName
+            ))
+        )
+        return RustBridge.decode(CaptionRes.self, from: json)?.caption
     }
 
     public struct ReferenceChoice: Sendable, Equatable {
@@ -149,34 +197,33 @@ public enum LibraryLogic {
     /// The "Use as reference" menu: the person first, then each persona, leaving out what the item
     /// already stands for.
     public static func referenceChoices(_ item: API.LibraryItem, personas: [(id: String, name: String)]) -> [ReferenceChoice] {
-        var out: [ReferenceChoice] = []
-        if item.reference != .`self` { out.append(ReferenceChoice(key: "self", label: "Use as my reference", role: .`self`, personaId: nil)) }
-        for persona in personas {
-            if item.reference == .persona, item.referencePersonaId == persona.id { continue }
-            out.append(ReferenceChoice(key: "persona:\(persona.id)", label: "Use as \(persona.name)'s reference", role: .persona, personaId: persona.id))
+        let req = RefChoicesReq(
+            reference: item.reference?.rawValue,
+            personaId: item.referencePersonaId,
+            personas: personas.map { PersonaDTO(id: $0.id, name: $0.name) }
+        )
+        let json = knPanelsCall(op: "library.reference_choices", inputJson: RustBridge.encode(req))
+        return RustBridge.decode([RefChoiceDTO].self, from: json, fallback: []).compactMap { dto in
+            let role: API.LibraryReferenceRole = dto.role == "persona" ? .persona : .`self`
+            return ReferenceChoice(key: dto.key, label: dto.label, role: role, personaId: dto.personaId)
         }
-        return out
     }
 
     // MARK: Tiles
 
     /// What the item is called in "Remove this … from your Library?".
     public static func noun(_ kind: API.LibraryItemKind) -> String {
-        switch kind {
-        case .diagram: "diagram"
-        case .video: "video"
-        case .audio: "audio file"
-        case .file: "file"
-        case .export: "export"
-        case .document: "document"
-        case .link: "link"
-        default: "image"
-        }
+        let json = knPanelsCall(op: "library.noun", inputJson: RustBridge.encode(StrReq(text: kind.rawValue)))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "image"
     }
 
     /// The confirmation's explanation: a persona's item stays in its chat.
     public static func removeExplanation(_ item: API.LibraryItem) -> String? {
-        item.source == .upload ? nil : "It stays in its chat while that chat exists."
+        let json = knPanelsCall(
+            op: "library.remove_explanation",
+            inputJson: RustBridge.encode(StrReq(text: item.source?.rawValue ?? ""))
+        )
+        return RustBridge.decode(OptTextRes.self, from: json)?.text
     }
 
     /// The server's per-request cap for `POST /library/bulk-delete`.
@@ -184,45 +231,41 @@ public enum LibraryLogic {
 
     /// Splits IDs into unique, non-empty batches within the bulk-delete request cap.
     public static func bulkDeleteBatches(_ ids: [String], maxBatchSize: Int = bulkDeleteLimit) -> [[String]] {
-        let limit = max(1, maxBatchSize)
-        var seen = Set<String>()
-        let unique = ids.filter { !$0.isEmpty && seen.insert($0).inserted }
-        guard !unique.isEmpty else { return [] }
-        return stride(from: 0, to: unique.count, by: limit).map { start in
-            Array(unique[start..<min(start + limit, unique.count)])
-        }
+        let json = knPanelsCall(
+            op: "library.bulk_delete_batches",
+            inputJson: RustBridge.encode(BatchesReq(ids: ids, maxBatchSize: max(1, maxBatchSize)))
+        )
+        return RustBridge.decode([[String]].self, from: json, fallback: [])
     }
 
     /// Confirmation copy for removing one or more Library items.
     public static func removeConfirmation(_ items: [API.LibraryItem]) -> (title: String, body: String?)? {
-        guard let first = items.first else { return nil }
-        if items.count == 1 {
-            return ("Remove this \(noun(first.kind)) from your Library?", removeExplanation(first))
-        }
-        let body = items.contains { $0.source != .upload }
-            ? "Items from chats stay in their chats while those chats exist."
-            : nil
-        return ("Remove \(items.count) items from your Library?", body)
+        let req = RemoveConfReq(items: items.map { RemoveItemDTO(kind: $0.kind.rawValue, source: $0.source?.rawValue) })
+        let json = knPanelsCall(op: "library.remove_confirmation", inputJson: RustBridge.encode(req))
+        guard let res = RustBridge.decode(ConfRes?.self, from: json) ?? nil else { return nil }
+        return (res.title, res.body)
     }
 
     /// Confirmation copy for deleting one or more Fridge moments.
     public static func deleteMomentsConfirmation(count: Int) -> (title: String, body: String)? {
-        guard count > 0 else { return nil }
-        if count == 1 {
-            return ("Delete this moment?", "Its persona will no longer remember it.")
-        }
-        return ("Delete \(count) moments?", "Their personas will no longer remember them.")
+        let json = knPanelsCall(op: "library.delete_moments_confirmation", inputJson: RustBridge.encode(CountReq(count: count)))
+        guard let res = RustBridge.decode(ConfRes?.self, from: json) ?? nil, let body = res.body else { return nil }
+        return (res.title, body)
     }
 
     /// "PY", "ZIP", "CSV": a file's type as the badge on its tile.
     public static func typeBadge(_ filename: String) -> String {
-        let ext = filename.contains(".") ? String(filename.split(separator: ".", omittingEmptySubsequences: false).last ?? "") : ""
-        return String((ext.isEmpty ? "FILE" : ext).prefix(4)).uppercased()
+        let json = knPanelsCall(op: "library.type_badge", inputJson: RustBridge.encode(StrReq(text: filename)))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "FILE"
     }
 
     /// The one line under a file's name: "112 lines · 4 KB".
     public static func fileMeta(_ item: API.LibraryItem) -> String {
-        [item.detail ?? "", formatBytes(item.sizeBytes)].filter { !$0.isEmpty }.joined(separator: " · ")
+        let json = knPanelsCall(
+            op: "library.file_meta",
+            inputJson: RustBridge.encode(FileMetaReq(detail: item.detail, sizeBytes: item.sizeBytes))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? ""
     }
 
     /// The dialog's caption: "photo.png · 1.2 MB · 0:42 · Oct 30 · Your reference".
@@ -236,63 +279,52 @@ public enum LibraryLogic {
 
     /// The empty state under each kind's tab.
     public static func emptyText(_ kind: API.LibraryItemKind) -> String {
-        switch kind {
-        case .document: "Workflows with an Add to library step save their results here."
-        case .video: "When a persona that can code renders a video in a chat, it\u{2019}s added here once it\u{2019}s finished."
-        case .file: "No files yet. When a persona that can code hands you a file (a script, a zip, a spreadsheet), it\u{2019}s kept here. You can also upload one."
-        case .export: "No exports yet. Export a deck, design or document and choose Save to Library to keep the copy here."
-        case .audio: "When a persona that can code renders audio in a chat, it\u{2019}s added here once it\u{2019}s finished. You can also upload an MP3, WAV, OGG or M4A file, like a voice memo."
-        case .diagram: "When a persona draws an SVG diagram in a chat, choose Save to Library on it to keep it here."
-        default: "When a persona that can generate images makes one in a chat, it\u{2019}s added here. You can also upload your own, like a photo of yourself to use as your reference."
-        }
+        let json = knPanelsCall(op: "library.empty_text", inputJson: RustBridge.encode(StrReq(text: kind.rawValue)))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? ""
     }
 
     /// Where an export's app lives, to link back to its source.
     public static func exportApp(_ kind: API.LibraryExportSource.Kind) -> (label: String, href: String) {
-        switch kind.rawValue {
-        case "slides": ("Slides", "/apps/slides")
-        case "designs": ("Designs", "/apps/designs")
-        default: ("Docs", "/apps/docs")
+        let json = knPanelsCall(op: "library.export_app", inputJson: RustBridge.encode(StrReq(text: kind.rawValue)))
+        if let res = RustBridge.decode(ExportAppRes.self, from: json) {
+            return (res.label, res.href)
         }
+        return ("Docs", "/apps/docs")
     }
 
     /// "edited since", "source deleted" or "up to date".
     public static func exportSourceNote(_ status: API.LibraryExportSource.Status) -> String {
-        switch status.rawValue {
-        case "changed": "edited since"
-        case "deleted": "source deleted"
-        default: "up to date"
-        }
+        let json = knPanelsCall(op: "library.export_source_note", inputJson: RustBridge.encode(StrReq(text: status.rawValue)))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "up to date"
     }
 
     public static func isPDF(_ contentType: String?) -> Bool {
-        (contentType ?? "").split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } == "application/pdf"
+        let json = knPanelsCall(op: "library.is_pdf", inputJson: RustBridge.encode(StrReq(text: contentType ?? "")))
+        return RustBridge.decode(BoolRes.self, from: json)?.result ?? false
     }
 
     /// Whether a Library item can be embedded inline in a Knowledge page via `![[library:...]]`.
     public static func isKnowledgeEmbeddable(_ item: API.LibraryItem) -> Bool {
-        switch item.kind {
-        case .image, .video:
-            return true
-        case .file, .export, .document:
-            return isPDF(item.contentType)
-        default:
-            return false
-        }
+        let json = knPanelsCall(
+            op: "library.is_knowledge_embeddable",
+            inputJson: RustBridge.encode(EmbeddableReq(kind: item.kind.rawValue, contentType: item.contentType))
+        )
+        return RustBridge.decode(BoolRes.self, from: json)?.result ?? false
     }
 
     /// Strips wikilink-breaking characters from a Library item's display name for `library:<id>/<label>`.
     public static func sanitizedEmbedLabel(_ raw: String) -> String {
-        let forbidden = CharacterSet(charactersIn: "[]#|^`/\r\n")
-        let replaced = raw.unicodeScalars.map { forbidden.contains($0) ? " " : String($0) }.joined()
-        return replaced.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let json = knPanelsCall(op: "library.sanitized_embed_label", inputJson: RustBridge.encode(StrReq(text: raw)))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? ""
     }
 
     /// The target inside `![[...]]` for a Library item, e.g. `library:<uuid>/Harbour map`.
     public static func embedRef(id: String, title: String? = nil, filename: String? = nil) -> String {
-        let candidate = (title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? title : filename) ?? ""
-        let clean = sanitizedEmbedLabel(candidate)
-        return clean.isEmpty ? "library:\(id)" : "library:\(id)/\(clean)"
+        let json = knPanelsCall(
+            op: "library.embed_ref",
+            inputJson: RustBridge.encode(EmbedRefReq(id: id, title: title, filename: filename))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "library:\(id)"
     }
 
     public static func embedRef(for item: API.LibraryItem) -> String {
@@ -301,7 +333,11 @@ public enum LibraryLogic {
 
     /// Full Knowledge markdown embed for a Library item, e.g. `![[library:<uuid>/Harbour map]]`.
     public static func embedMarkdown(id: String, title: String? = nil, filename: String? = nil) -> String {
-        "![[\(embedRef(id: id, title: title, filename: filename))]]"
+        let json = knPanelsCall(
+            op: "library.embed_markdown",
+            inputJson: RustBridge.encode(EmbedRefReq(id: id, title: title, filename: filename))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "![[library:\(id)]]"
     }
 
     public static func embedMarkdown(for item: API.LibraryItem) -> String {
@@ -330,84 +366,63 @@ public enum LibraryLogic {
     /// Extracts a Library item UUID from a copied Vesper Library URL, such as
     /// `http://localhost:8000/api/v1/library/<uuid>/content` or `/library?tab=images&item=<uuid>`.
     public static func libraryItemID(fromURL raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              let components = URLComponents(string: trimmed) else {
-            return nil
-        }
-        if let scheme = components.scheme?.lowercased(),
-           scheme != "http" && scheme != "https" && scheme != "vesper" {
-            return nil
-        }
-        let segments = components.path.split(separator: "/").map(String.init)
-        // `/api/v1/library/<uuid>` or `/api/v1/library/<uuid>/content`
-        if segments.count >= 4,
-           segments[0] == "api",
-           segments[1] == "v1",
-           segments[2] == "library",
-           (segments.count == 4 || (segments.count == 5 && segments[4] == "content")),
-           UUID(uuidString: segments[3]) != nil {
-            return segments[3]
-        }
-        // `/library?item=<uuid>` (optionally with `tab=...`)
-        if segments == ["library"],
-           let item = components.queryItems?.first(where: { $0.name == "item" })?.value,
-           UUID(uuidString: item) != nil {
-            return item
-        }
-        return nil
+        let json = knPanelsCall(op: "library.item_id_from_url", inputJson: RustBridge.encode(StrReq(text: raw)))
+        return RustBridge.decode(IdRes.self, from: json)?.id
     }
 
     /// The item's content and its download, as API paths.
     public static func contentPath(_ id: String, download: Bool = false) -> String {
-        "/api/v1/library/\(id)/content" + (download ? "?download=true" : "")
+        let json = knPanelsCall(
+            op: "library.content_path",
+            inputJson: RustBridge.encode(ContentPathReq(id: id, download: download))
+        )
+        return RustBridge.decode(PathRes.self, from: json)?.path ?? "/api/v1/library/\(id)/content"
     }
 
-    public static func posterPath(_ id: String) -> String { "/api/v1/library/\(id)/poster" }
+    public static func posterPath(_ id: String) -> String {
+        let json = knPanelsCall(op: "library.poster_path", inputJson: RustBridge.encode(StrReq(text: id)))
+        return RustBridge.decode(PathRes.self, from: json)?.path ?? "/api/v1/library/\(id)/poster"
+    }
 
     // MARK: Formatting
 
     /// "512 B", "17 KB", "1.2 MB" (web lib/files.ts `formatBytes`).
     public static func formatBytes(_ n: Int) -> String {
-        if n < 1024 { return "\(n) B" }
-        if n < 1024 * 1024 { return "\(Int((Double(n) / 1024).rounded())) KB" }
-        return String(format: "%.1f MB", Double(n) / 1024 / 1024)
+        let json = knPanelsCall(op: "library.format_bytes", inputJson: RustBridge.encode(NumReq(n: n)))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "\(n) B"
     }
 
     /// "0:42", "12:05", "1:02:03" (web lib/chat-video.ts `clock`).
     public static func clock(_ ms: Int) -> String {
-        let s = max(0, ms / 1000)
-        let h = s / 3600, m = (s % 3600) / 60
-        let ss = String(format: "%02d", s % 60)
-        return h > 0 ? "\(h):\(String(format: "%02d", m)):\(ss)" : "\(m):\(ss)"
+        let json = knPanelsCall(op: "library.clock", inputJson: RustBridge.encode(NumReq(n: ms)))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "0:00"
     }
 
     /// "MP3", "WAV": the file's extension, else its MIME subtype (web lib/chat-audio.ts `audioFormat`).
     public static func audioFormat(contentType: String, filename: String) -> String {
-        let ext = filename.split(separator: ".", omittingEmptySubsequences: false).last.map { String($0).uppercased() }
-        if let ext, filename.contains("."), ext.count <= 4 { return ext }
-        return (contentType.hasPrefix("audio/") ? String(contentType.dropFirst(6)) : contentType).uppercased()
+        let json = knPanelsCall(
+            op: "library.audio_format",
+            inputJson: RustBridge.encode(AudioFmtReq(contentType: contentType, filename: filename))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? ""
     }
 
     /// The bars a waveform draws, 0.08…1: the server's peaks resampled to `count`, or a flat line for a
     /// format it can't decode (web lib/chat-audio.ts `waveBars`).
     public static func waveBars(_ peaks: [Int]?, count: Int = 64) -> [Double] {
-        guard let peaks, !peaks.isEmpty, count > 0 else { return Array(repeating: 0.08, count: max(0, count)) }
-        return (0..<count).map { i in
-            let from = i * peaks.count / count
-            let to = max(from + 1, (i + 1) * peaks.count / count)
-            let top = peaks[from..<min(to, peaks.count)].max() ?? 0
-            return max(0.08, Double(top) / 255)
-        }
+        let json = knPanelsCall(
+            op: "library.wave_bars",
+            inputJson: RustBridge.encode(WaveBarsReq(peaks: peaks, count: max(0, count)))
+        )
+        return RustBridge.decode([Double].self, from: json, fallback: Array(repeating: 0.08, count: max(0, count)))
     }
 
     public static let speeds: [Double] = [0.75, 1, 1.25, 1.5, 2]
 
     /// The next playback speed after `rate`, wrapping around.
     public static func nextSpeed(_ rate: Double) -> Double {
-        let i = speeds.firstIndex(of: rate) ?? -1
-        return speeds[(i + 1) % speeds.count]
+        let json = knPanelsCall(op: "library.next_speed", inputJson: RustBridge.encode(RateReq(rate: rate)))
+        return RustBridge.decode(RateRes.self, from: json)?.rate ?? 1
     }
 
     // MARK: Links
@@ -428,58 +443,53 @@ public enum LibraryLogic {
         items.filter { (queue == .done) == isDone($0) }.count
     }
 
-    /// A saved summary as it reads on the card: without its trailing "Sources:" list (a heading whose
-    /// following lines all carry a link) or the [1]-style markers pointing into it (web `summaryText`,
-    /// for the common shape of that list).
+    /// A saved summary as it reads on the card: without its trailing "Sources:" list or `[1]` markers.
     public static func summaryText(_ markdown: String) -> String {
-        var lines = markdown.components(separatedBy: "\n")
-        let heading = #"^\s*(?:#{1,6}\s+)?[*_]*(?:web\s+)?(?:sources?|references?|links?|urls?)(?:\s+(?:i\s+)?(?:used|consulted))?[*_]*\s*:?\s*[*_]*\s*$"#
-        if let start = lines.lastIndex(where: { $0.range(of: heading, options: [.regularExpression, .caseInsensitive]) != nil }) {
-            let rest = lines[(start + 1)...].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-            let body = lines[..<start].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !rest.isEmpty, rest.allSatisfy({ $0.contains("http://") || $0.contains("https://") || $0.contains("[[") }), !body.isEmpty {
-                lines = Array(lines[..<start])
-                while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty || last.range(of: #"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$"#, options: .regularExpression) != nil {
-                    lines.removeLast()
-                }
-            }
-        }
-        return lines.joined(separator: "\n")
-            .replacingOccurrences(of: #" ?\[\d{1,2}\](?![(:])"#, with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let json = knPanelsCall(op: "library.summary_text", inputJson: RustBridge.encode(StrReq(text: markdown)))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? markdown
     }
 
     /// "youtube.com" from a URL, without "www." (web lib/web-search.ts `hostOf`).
     public static func host(_ url: String) -> String {
-        guard let host = URL(string: url)?.host else { return url }
-        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        let json = knPanelsCall(op: "library.host", inputJson: RustBridge.encode(StrReq(text: url)))
+        return RustBridge.decode(HostRes.self, from: json)?.host ?? url
     }
 
     // MARK: Artifacts ("From spaces")
 
     /// "ADR-012 · Postgres partitioning" for numbered types (web `artifactTitle`).
     public static func artifactTitle(title: String, displayId: String?) -> String {
-        if let displayId, !displayId.isEmpty { return "\(displayId) · \(title)" }
-        return title
+        let json = knPanelsCall(
+            op: "library.artifact_title",
+            inputJson: RustBridge.encode(ArtifactTitleReq(title: title, displayId: displayId))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? title
     }
 
     /// "PDF", "PNG" from a content type or filename (web lib/files.ts `fileKind`).
     public static func fileKind(contentType: String, filename: String?) -> String {
-        if let filename, filename.contains("."), let ext = filename.split(separator: ".", omittingEmptySubsequences: false).last, !ext.isEmpty {
-            return ext.uppercased()
-        }
-        let subtype = contentType.split(separator: "/").dropFirst().first.map(String.init) ?? "file"
-        return String(subtype.split(whereSeparator: { $0 == "+" || $0 == ";" }).first ?? "file").uppercased()
+        let json = knPanelsCall(
+            op: "library.file_kind",
+            inputJson: RustBridge.encode(FileKindReq(contentType: contentType, filename: filename))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "FILE"
     }
 
     /// A list row's second line: "v3 · 9 sections", "Generated · 5 sections", "PNG · 17 KB" (web `artifactMeta`).
     public static func artifactMeta(_ a: API.ArtifactSummary) -> String {
         let c = a.content
-        let what = c.kind.rawValue == "file"
-            ? "\(fileKind(contentType: c.contentType, filename: c.filename)) · \(formatBytes(c.sizeBytes))"
-            : "\(c.sections) \(c.sections == 1 ? "section" : "sections")"
-        let version = a.type == .report && a.author.type.rawValue == "agent" ? "Generated" : a.versionLabel
-        return [version ?? "", what].filter { !$0.isEmpty }.joined(separator: " · ")
+        let req = ArtifactMetaReq(
+            contentKind: c.kind.rawValue,
+            contentType: c.contentType,
+            filename: c.filename,
+            sizeBytes: c.sizeBytes,
+            sections: c.sections,
+            artifactType: a.type.rawValue,
+            authorType: a.author.type.rawValue,
+            versionLabel: a.versionLabel
+        )
+        let json = knPanelsCall(op: "library.artifact_meta", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? ""
     }
 
     /// The outline sections a preview lists: H2s when the doc has a single H1 title, else the top level.
@@ -496,60 +506,19 @@ public enum LibraryLogic {
 
     /// The best guess of an artifact's type from its filename; people can change it before uploading.
     public static func guessType(name: String, mime: String) -> API.ArtifactType {
-        let n = name.lowercased()
-        func has(_ pattern: String) -> Bool { n.range(of: pattern, options: .regularExpression) != nil }
-        if has(#"\bprd\b|requirements"#) { return .prd }
-        if has(#"\badr\b|decision"#) { return .adr }
-        if has("report|summary|analysis") { return .report }
-        if mime.hasPrefix("image/") || has(#"\.(fig|sketch|pdf)$"#) { return .design }
-        return .spec
+        let json = knPanelsCall(op: "library.guess_type", inputJson: RustBridge.encode(NameMimeReq(name: name, mime: mime)))
+        let raw = RustBridge.decode(TypeRes.self, from: json)?.type ?? "spec"
+        return API.ArtifactType(rawValue: raw)
     }
 
     public static func isSVGFile(name: String, mime: String) -> Bool {
-        mime == "image/svg+xml" || name.lowercased().hasSuffix(".svg")
+        let json = knPanelsCall(op: "library.is_svg_file", inputJson: RustBridge.encode(NameMimeReq(name: name, mime: mime)))
+        return RustBridge.decode(BoolRes.self, from: json)?.result ?? false
     }
 
     /// A new mockup's starting SVG: a 1280×800 wireframe titled `title` (web lib/mockup.ts `blankWireframe`).
     public static func blankWireframe(title: String) -> String {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let t = escapeXML(trimmed.isEmpty ? "Untitled mockup" : trimmed)
-        func bar(_ x: Int, _ y: Int, _ w: Int) -> String {
-            "    <rect x=\"\(x)\" y=\"\(y)\" width=\"\(w)\" height=\"12\" rx=\"6\" fill=\"#D9DCE3\"/>"
-        }
-        return """
-        <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" font-family="Inter, Helvetica, Arial, sans-serif">
-          <rect width="1280" height="800" fill="#F6F7F9"/>
-          <!-- Header -->
-          <rect width="1280" height="64" fill="#FFFFFF"/>
-          <line x1="0" y1="64" x2="1280" y2="64" stroke="#D9DCE3"/>
-          <text x="24" y="40" font-size="20" font-weight="600" fill="#1F2430">\(t)</text>
-          <rect x="1124" y="18" width="132" height="28" rx="6" fill="#4547C9"/>
-          <!-- Sidebar -->
-          <rect y="65" width="240" height="735" fill="#FFFFFF"/>
-          <line x1="240" y1="65" x2="240" y2="800" stroke="#D9DCE3"/>
-          <g>
-        \(bar(24, 96, 140))
-        \(bar(24, 132, 110))
-        \(bar(24, 168, 150))
-        \(bar(24, 204, 100))
-          </g>
-          <!-- Content -->
-          <rect x="272" y="96" width="420" height="28" rx="6" fill="#C5C9D3"/>
-          <rect x="272" y="156" width="480" height="180" rx="12" fill="#FFFFFF" stroke="#D9DCE3"/>
-          <rect x="776" y="156" width="480" height="180" rx="12" fill="#FFFFFF" stroke="#D9DCE3"/>
-          <rect x="272" y="360" width="984" height="400" rx="12" fill="#FFFFFF" stroke="#D9DCE3"/>
-          <g>
-        \(bar(296, 392, 360))
-        \(bar(296, 432, 520))
-        \(bar(296, 472, 440))
-          </g>
-        </svg>
-
-        """
-    }
-
-    private static func escapeXML(_ s: String) -> String {
-        s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+        let json = knPanelsCall(op: "library.blank_wireframe", inputJson: RustBridge.encode(StrReq(text: title)))
+        return RustBridge.decode(SvgRes.self, from: json)?.svg ?? ""
     }
 }

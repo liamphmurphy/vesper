@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-
+import VesperClient
 
 /// Reads and writes `<dataDir>/config.json` (desktop/src/config.ts). Only `native` and
 /// `playgroundPorts` are interpreted; every other top-level key (serverUrl, localCheckoutPath, …)
@@ -16,20 +16,15 @@ public enum ConfigFile {
     }
 
     public static func normalizePlaygroundPorts(_ raw: Any?) -> [Int] {
-        guard let list = raw as? [Any] else { return defaultPlaygroundPorts }
-        var seen = Set<Int>()
-        var out: [Int] = []
-        for item in list {
-            var n: Double?
-            if let num = item as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
-                n = num.doubleValue
-            } else if let s = item as? String, let d = Double(s.trimmingCharacters(in: .whitespaces)) {
-                n = d
-            }
-            guard let d = n, d == d.rounded(), d >= 1, d <= 65535 else { continue }
-            if seen.insert(Int(d)).inserted { out.append(Int(d)) }
+        let rawJSON: String
+        if let raw, JSONSerialization.isValidJSONObject(raw),
+           let data = try? JSONSerialization.data(withJSONObject: raw),
+           let str = String(data: data, encoding: .utf8) {
+            rawJSON = str
+        } else {
+            rawJSON = "null"
         }
-        return out.isEmpty ? defaultPlaygroundPorts : out
+        return shSetNormalizePlaygroundPortsJson(rawJson: rawJSON).map(Int.init)
     }
 
     public static func loadNative(from url: URL) -> NativeSettings {
@@ -42,13 +37,16 @@ public enum ConfigFile {
 
     /// Replaces `native` (and optionally `playgroundPorts`), keeping every other key. Atomic.
     public static func save(native: NativeSettings, playgroundPorts: [Int]? = nil, to url: URL) throws {
-        var dict = readDictionary(at: url)
-        dict["native"] = native.jsonObject()
-        if let ports = playgroundPorts { dict["playgroundPorts"] = normalizePlaygroundPorts(ports) }
-        let data = try JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys])
+        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? "{}"
+        let nativeJSON = String(data: try JSONEncoder().encode(native), encoding: .utf8) ?? "{}"
+        let merged = shSetConfigMergeJson(
+            existingJson: existing,
+            nativeJson: nativeJSON,
+            playgroundPorts: playgroundPorts?.map(Int64.init)
+        )
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let tmp = url.appendingPathExtension("tmp-\(ProcessInfo.processInfo.processIdentifier)")
-        try (data + Data("\n".utf8)).write(to: tmp, options: .atomic)
+        try Data(merged.utf8).write(to: tmp, options: .atomic)
         if FileManager.default.fileExists(atPath: url.path) {
             _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
         } else {

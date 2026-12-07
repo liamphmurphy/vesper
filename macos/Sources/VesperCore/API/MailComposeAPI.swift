@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Mail Reader & Attachment Models
 
@@ -486,16 +487,35 @@ public enum MailComposeAPI {
         )
     }
 
+    private struct AttachmentURLReq: Encodable {
+        let baseUrl: String
+        let folder: String
+        let uid: Int64
+        let partId: String
+    }
+
+    private struct URLRes: Decodable {
+        let url: String
+    }
+
     /// Direct download URL for an email attachment part.
     public static func attachmentDownloadURL(baseURL: URL, folder: String, uid: Int, partId: String) -> URL {
-        let encodedPath = "/api/v1/mail/messages/\(APIPath.escape(folder))/\(uid)/attachments/\(APIPath.escape(partId))"
-        if var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
-            comps.percentEncodedPath = encodedPath
-            comps.percentEncodedQuery = nil
-            if let url = comps.url {
-                return url
-            }
+        let json = peCommsCall(
+            op: "compose.attachment_download_url",
+            inputJson: RustBridge.encode(
+                AttachmentURLReq(
+                    baseUrl: baseURL.absoluteString,
+                    folder: folder,
+                    uid: Int64(uid),
+                    partId: partId
+                )
+            )
+        )
+        if let urlStr = RustBridge.decode(URLRes.self, from: json)?.url,
+           let url = URL(string: urlStr) {
+            return url
         }
+        let encodedPath = "/api/v1/mail/messages/\(APIPath.escape(folder))/\(uid)/attachments/\(APIPath.escape(partId))"
         return baseURL.appendingPathComponent(encodedPath)
     }
 }
@@ -503,92 +523,64 @@ public enum MailComposeAPI {
 // MARK: - Pure Logic Helpers
 
 public enum MailComposeLogic: Sendable {
+    private struct TextReq: Encodable { let text: String }
+    private struct AddrsReq: Encodable { let addrs: [String] }
+    private struct BytesReq: Encodable { let bytes: Int64 }
+    private struct TextRes: Decodable { let text: String }
+    private struct AddrsRes: Decodable { let addrs: [String] }
+
     /// Splits comma-, semicolon-, or newline-separated email addresses, trims whitespace,
     /// drops empty items, and deduplicates case-insensitively while preserving order.
     public static func parseAddressList(_ raw: String) -> [String] {
-        let separators = CharacterSet(charactersIn: ",;\r\n")
-        var seen = Set<String>()
-        var result: [String] = []
-        for token in raw.components(separatedBy: separators) {
-            let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let key = trimmed.lowercased()
-            if seen.insert(key).inserted {
-                result.append(trimmed)
-            }
-        }
-        return result
+        let json = peCommsCall(
+            op: "compose.parse_address_list",
+            inputJson: RustBridge.encode(TextReq(text: raw))
+        )
+        return RustBridge.decode(AddrsRes.self, from: json)?.addrs ?? []
     }
 
     /// Formats an address array as a clean comma-separated list.
     public static func formatAddressList(_ addrs: [String]) -> String {
-        addrs
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: ", ")
+        let json = peCommsCall(
+            op: "compose.format_address_list",
+            inputJson: RustBridge.encode(AddrsReq(addrs: addrs))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? ""
     }
 
     /// Prefixes a subject with `"Re: "` without duplicating an existing `"Re:"` prefix.
     public static func replySubject(for original: String) -> String {
-        let trimmed = original.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "Re: " }
-        if trimmed.lowercased().hasPrefix("re:") {
-            let remainder = trimmed.dropFirst(3).trimmingCharacters(in: .whitespacesAndNewlines)
-            return remainder.isEmpty ? "Re: " : "Re: \(remainder)"
-        }
-        return "Re: \(trimmed)"
+        let json = peCommsCall(
+            op: "compose.reply_subject",
+            inputJson: RustBridge.encode(TextReq(text: original))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "Re: "
     }
 
     /// Formats an attachment byte count into a human-readable size label (`"0 B"`, `"840 B"`, `"12.5 KB"`, `"3.4 MB"`, `"1.25 GB"`).
     public static func formatAttachmentSize(_ bytes: Int64) -> String {
-        guard bytes > 0 else { return "0 B" }
-        let kb: Double = 1024
-        let mb: Double = kb * 1024
-        let gb: Double = mb * 1024
-        let value = Double(bytes)
-        let posix = Locale(identifier: "en_US_POSIX")
-        if value < kb {
-            return "\(bytes) B"
-        }
-        if value < mb {
-            return String(format: "%.1f KB", locale: posix, value / kb)
-        }
-        if value < gb {
-            return String(format: "%.1f MB", locale: posix, value / mb)
-        }
-        return String(format: "%.2f GB", locale: posix, value / gb)
+        let json = peCommsCall(
+            op: "compose.format_attachment_size",
+            inputJson: RustBridge.encode(BytesReq(bytes: bytes))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "0 B"
     }
 
     /// User-facing status label for a mail draft status string.
     public static func draftStatusLabel(_ status: String) -> String {
-        switch status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case MailDraftStatus.pendingApproval.rawValue:
-            return "Pending Approval"
-        case MailDraftStatus.savedToImap.rawValue:
-            return "Saved to IMAP"
-        case MailDraftStatus.sent.rawValue:
-            return "Sent"
-        case MailDraftStatus.rejected.rawValue:
-            return "Rejected"
-        default:
-            let cleaned = status.trimmingCharacters(in: .whitespacesAndNewlines)
-            return cleaned.isEmpty ? "Unknown" : cleaned.replacingOccurrences(of: "_", with: " ").capitalized
-        }
+        let json = peCommsCall(
+            op: "compose.draft_status_label",
+            inputJson: RustBridge.encode(TextReq(text: status))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "Unknown"
     }
 
     /// `TonePill` tone token (`"human"`, `"review"`, `"done"`, `"blocked"`, `"neutral"`) for a mail draft status.
     public static func draftStatusTone(_ status: String) -> String {
-        switch status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case MailDraftStatus.pendingApproval.rawValue:
-            return "human"
-        case MailDraftStatus.savedToImap.rawValue:
-            return "review"
-        case MailDraftStatus.sent.rawValue:
-            return "done"
-        case MailDraftStatus.rejected.rawValue:
-            return "blocked"
-        default:
-            return "neutral"
-        }
+        let json = peCommsCall(
+            op: "compose.draft_status_tone",
+            inputJson: RustBridge.encode(TextReq(text: status))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "neutral"
     }
 }

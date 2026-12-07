@@ -1,7 +1,8 @@
 import Foundation
+import VesperClient
 
 /// Pure geometry, routing and file-classification rules for `/artifacts/:id` and
-/// `/artifacts/:id/review` (port of `web/lib/mockup-review.ts` and `artifact-screen.tsx`).
+/// `/artifacts/:id/review`. Backed by Rust core (`shell/workspace/artifact_detail.rs`).
 public enum ArtifactDetailLogic {
     public enum MockupZoomMode: String, Sendable, CaseIterable, Equatable {
         case fit
@@ -44,6 +45,9 @@ public enum ArtifactDetailLogic {
             self.width = width
             self.height = height
         }
+
+        fileprivate var rust: ShWsMockupSize { ShWsMockupSize(width: width, height: height) }
+        fileprivate init(_ r: ShWsMockupSize) { self.width = r.width; self.height = r.height }
     }
 
     public struct MockupCamera: Sendable, Equatable {
@@ -56,6 +60,9 @@ public enum ArtifactDetailLogic {
             self.y = y
             self.scale = scale
         }
+
+        fileprivate var rust: ShWsMockupCamera { ShWsMockupCamera(x: x, y: y, scale: scale) }
+        fileprivate init(_ r: ShWsMockupCamera) { self.x = r.x; self.y = r.y; self.scale = r.scale }
     }
 
     public struct MockupFraction: Sendable, Equatable {
@@ -66,6 +73,9 @@ public enum ArtifactDetailLogic {
             self.x = x
             self.y = y
         }
+
+        fileprivate var rust: ShWsMockupFraction { ShWsMockupFraction(x: x, y: y) }
+        fileprivate init(_ r: ShWsMockupFraction) { self.x = r.x; self.y = r.y }
     }
 
     public static let minScale: Double = 0.05
@@ -77,32 +87,23 @@ public enum ArtifactDetailLogic {
 
     /// Wiki pages live at `/wiki/<path>`; `/artifacts/:id` still renders them when `?versions=1`.
     public static func wikiRedirectPath(type: API.ArtifactType, path: String?, showVersions: Bool) -> String? {
-        guard type == .note, let path, !path.isEmpty, !showVersions else { return nil }
-        let encoded = path
-            .split(separator: "/")
-            .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
-            .joined(separator: "/")
-        return "/wiki/\(encoded)"
+        shWsArtifactWikiRedirectPath(artifactType: type.rawValue, path: path, showVersions: showVersions)
     }
 
     public static func contentPath(artifactId: String, versionId: String, download: Bool = false) -> String {
-        let base = "/api/v1/artifacts/\(APIPath.escape(artifactId))/versions/\(APIPath.escape(versionId))/content"
-        return download ? "\(base)?download=1" : base
+        shWsArtifactContentPath(artifactId: artifactId, versionId: versionId, download: download)
     }
 
     public static func isImage(contentType: String) -> Bool {
-        contentType.lowercased().hasPrefix("image/")
+        shWsArtifactIsImage(contentType: contentType)
     }
 
     public static func isInlineVideo(contentType: String) -> Bool {
-        contentType.lowercased() == "video/mp4"
+        shWsArtifactIsInlineVideo(contentType: contentType)
     }
 
     public static func isPDF(contentType: String, filename: String? = nil) -> Bool {
-        let lower = contentType.lowercased()
-        if lower == "application/pdf" || lower.hasPrefix("application/pdf;") { return true }
-        if let filename, filename.lowercased().hasSuffix(".pdf") { return true }
-        return false
+        shWsArtifactIsPdf(contentType: contentType, filename: filename)
     }
 
     /// Picks the default comparison version: chosen if valid, else the version just before `primary`,
@@ -112,128 +113,54 @@ public enum ArtifactDetailLogic {
         versions: [API.ArtifactVersion],
         chosenId: String?
     ) -> API.ArtifactVersion? {
-        let others = versions.filter { $0.id != primary.id }
-        guard !others.isEmpty else { return nil }
-        if let chosenId, let match = others.first(where: { $0.id == chosenId }) {
-            return match
-        }
-        return others.first(where: { $0.seq < primary.seq }) ?? others.first
+        let refs = versions.map { ShWsArtifactVersionRef(id: $0.id, seq: Int64($0.seq)) }
+        guard let targetId = shWsArtifactCompareVersionId(
+            primaryId: primary.id,
+            primarySeq: Int64(primary.seq),
+            versions: refs,
+            chosenId: chosenId
+        ) else { return nil }
+        return versions.first(where: { $0.id == targetId })
     }
 
     // MARK: Mockup SVG geometry
 
     /// Extracts intrinsic dimensions from root `<svg>` width/height or `viewBox`, falling back to 1280×800.
     public static func svgSize(_ source: String) -> MockupSize {
-        guard let tagRange = source.range(of: #"<svg\b[^>]*>"#, options: [.regularExpression, .caseInsensitive]) else {
-            return defaultSize
-        }
-        let tag = String(source[tagRange])
-
-        func attr(_ name: String) -> String? {
-            let pattern = #"\s"# + name + #"\s*=\s*(?:"([^"]*)"|'([^']*)')"#
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-                  let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) else {
-                return nil
-            }
-            for idx in 1...2 {
-                if let r = Range(match.range(at: idx), in: tag) {
-                    return String(tag[r])
-                }
-            }
-            return nil
-        }
-
-        func length(_ raw: String?) -> Double? {
-            guard let raw else { return nil }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.range(of: #"^\d+(?:\.\d+)?(?:\s*px)?$"#, options: [.regularExpression, .caseInsensitive]) != nil else {
-                return nil
-            }
-            let numStr = trimmed.lowercased().replacingOccurrences(of: "px", with: "").trimmingCharacters(in: .whitespaces)
-            guard let val = Double(numStr), val > 0, val.isFinite else { return nil }
-            return val
-        }
-
-        var vbSize: MockupSize?
-        if let vb = attr("viewBox") {
-            let nums = vb
-                .split(whereSeparator: { $0 == "," || $0.isWhitespace })
-                .compactMap { Double($0) }
-            if nums.count == 4, nums.allSatisfy(\.isFinite), nums[2] > 0, nums[3] > 0 {
-                vbSize = MockupSize(width: nums[2], height: nums[3])
-            }
-        }
-
-        let w = length(attr("width"))
-        let h = length(attr("height"))
-        switch (w, h) {
-        case let (.some(width), .some(height)):
-            return MockupSize(width: width, height: height)
-        case let (.some(width), .none):
-            let height = vbSize.map { width * $0.height / $0.width } ?? defaultSize.height
-            return MockupSize(width: width, height: height)
-        case let (.none, .some(height)):
-            let width = vbSize.map { height * $0.width / $0.height } ?? defaultSize.width
-            return MockupSize(width: width, height: height)
-        case (.none, .none):
-            return vbSize ?? defaultSize
-        }
+        MockupSize(shWsArtifactSvgSize(source: source))
     }
 
     public static func clampScale(_ scale: Double) -> Double {
-        min(maxScale, max(minScale, scale))
+        shWsArtifactClampScale(scale: scale)
     }
 
     public static func fitView(drawing: MockupSize, viewport: MockupSize, pad: Double = fitPad) -> MockupCamera {
-        guard drawing.width > 0, drawing.height > 0, viewport.width > 0, viewport.height > 0 else {
-            return MockupCamera(x: 0, y: 0, scale: 1)
-        }
-        let scale = clampScale(min((viewport.width - 2 * pad) / drawing.width, (viewport.height - 2 * pad) / drawing.height))
-        return MockupCamera(
-            x: (viewport.width - drawing.width * scale) / 2,
-            y: (viewport.height - drawing.height * scale) / 2,
-            scale: scale
-        )
+        MockupCamera(shWsArtifactFitView(drawing: drawing.rust, viewport: viewport.rust, pad: pad))
     }
 
     public static func actualView(drawing: MockupSize, viewport: MockupSize, pad: Double = fitPad) -> MockupCamera {
-        func axis(_ d: Double, _ v: Double) -> Double {
-            d <= v - 2 * pad ? (v - d) / 2 : pad
-        }
-        return MockupCamera(x: axis(drawing.width, viewport.width), y: axis(drawing.height, viewport.height), scale: 1)
+        MockupCamera(shWsArtifactActualView(drawing: drawing.rust, viewport: viewport.rust, pad: pad))
     }
 
     public static func zoomAt(_ camera: MockupCamera, factor: Double, px: Double, py: Double) -> MockupCamera {
-        let scale = clampScale(camera.scale * factor)
-        let k = scale / camera.scale
-        return MockupCamera(
-            x: px - (px - camera.x) * k,
-            y: py - (py - camera.y) * k,
-            scale: scale
-        )
+        MockupCamera(shWsArtifactZoomAt(camera: camera.rust, factor: factor, px: px, py: py))
     }
 
     public static func panBy(_ camera: MockupCamera, dx: Double, dy: Double) -> MockupCamera {
-        MockupCamera(x: camera.x + dx, y: camera.y + dy, scale: camera.scale)
+        MockupCamera(shWsArtifactPanBy(camera: camera.rust, dx: dx, dy: dy))
     }
 
     public static func toFraction(camera: MockupCamera, drawing: MockupSize, px: Double, py: Double) -> MockupFraction? {
-        guard drawing.width > 0, drawing.height > 0, camera.scale > 0 else { return nil }
-        let x = (px - camera.x) / (drawing.width * camera.scale)
-        let y = (py - camera.y) / (drawing.height * camera.scale)
-        guard x >= 0, x <= 1, y >= 0, y <= 1 else { return nil }
-        return MockupFraction(x: x, y: y)
+        shWsArtifactToFraction(camera: camera.rust, drawing: drawing.rust, px: px, py: py).map(MockupFraction.init)
     }
 
     public static func fromFraction(camera: MockupCamera, drawing: MockupSize, fraction: MockupFraction) -> (x: Double, y: Double) {
-        (
-            x: camera.x + fraction.x * drawing.width * camera.scale,
-            y: camera.y + fraction.y * drawing.height * camera.scale
-        )
+        let pt = shWsArtifactFromFraction(camera: camera.rust, drawing: drawing.rust, fraction: fraction.rust)
+        return (x: pt.x, y: pt.y)
     }
 
     public static func round4(_ n: Double) -> Double {
-        (n * 10_000).rounded() / 10_000
+        shWsArtifactRound4(n: n)
     }
 
     // MARK: - Sidebar NavModel
@@ -249,63 +176,54 @@ public enum ArtifactDetailLogic {
         backlinks: API.Backlinks? = nil
     ) -> NavModel {
         let title = artifact.map { LibraryLogic.artifactTitle(title: $0.title, displayId: $0.displayId) } ?? "Artifact"
-        var sections: [NavSection] = []
-
-        if let artifact {
-            let versions = artifact.versions.sorted { $0.seq > $1.seq }
-            let versionItems = versions.map { v -> NavItem in
-                let tone: Tone? = v.review.map { rev in
-                    switch rev.state {
-                    case .approved: .done
-                    case .changesRequested: .human
-                    default: .neutral
-                    }
-                }
-                return NavItem(
-                    id: "\(versionPrefix)\(v.id)",
-                    title: v.label.isEmpty ? "v\(v.seq)" : v.label,
-                    subtitle: v.note.isEmpty ? nil : v.note,
-                    status: tone,
-                    trailing: v.id == artifact.currentVersion.id ? "Current" : nil
-                )
-            }
-            sections.append(NavSection(
-                id: "versions",
-                title: "Versions",
-                items: versionItems,
-                badge: versionItems.isEmpty ? nil : NavBadge(text: "\(versionItems.count)"),
-                emptyText: "No versions."
-            ))
-
-            let linked = (backlinks?.linked ?? []).compactMap { mention -> NavItem? in
-                guard let href = mention.source.href, !href.isEmpty else { return nil }
-                return NavItem(
-                    id: "\(linkPrefix)\(href)",
-                    title: mention.source.title,
-                    subtitle: mention.source.displayId,
-                    icon: "link",
-                    href: href
-                )
-            }
-            if !linked.isEmpty {
-                sections.append(NavSection(
-                    id: "backlinks",
-                    title: "Referenced by",
-                    items: linked,
-                    badge: NavBadge(text: "\(linked.count)")
-                ))
-            }
-        } else {
-            sections.append(NavSection(id: "loading", items: [], emptyText: "Loading\u{2026}"))
+        let versionInputs: [ShWsArtifactNavVersionInput] = artifact?.versions.map { v in
+            ShWsArtifactNavVersionInput(
+                id: v.id,
+                seq: Int64(v.seq),
+                label: v.label,
+                note: v.note,
+                reviewState: v.review?.state.rawValue,
+                isCurrent: v.id == artifact?.currentVersion.id
+            )
+        } ?? []
+        let backlinkInputs: [ShWsArtifactNavBacklinkInput] = (backlinks?.linked ?? []).map { m in
+            ShWsArtifactNavBacklinkInput(href: m.source.href, title: m.source.title, displayId: m.source.displayId)
         }
 
-        let activeVerId = selectedVersionId ?? artifact?.currentVersion.id
-        return NavModel(
-            id: navId,
+        let built = shWsArtifactBuildNavModel(
+            hasArtifact: artifact != nil,
             title: title,
+            currentVersionId: artifact?.currentVersion.id,
+            selectedVersionId: selectedVersionId,
+            versions: versionInputs,
+            backlinks: backlinkInputs
+        )
+
+        let sections = built.sections.map { sec in
+            NavSection(
+                id: sec.id,
+                title: sec.title,
+                items: sec.items.map { item in
+                    NavItem(
+                        id: item.id,
+                        title: item.title,
+                        subtitle: item.subtitle,
+                        icon: item.icon,
+                        status: item.statusTone.flatMap(Tone.init(rawValue:)),
+                        trailing: item.trailing,
+                        href: item.href
+                    )
+                },
+                badge: sec.badgeText.map { NavBadge(text: $0) },
+                emptyText: sec.emptyText
+            )
+        }
+        return NavModel(
+            id: built.id,
+            title: built.title,
             actions: [NavAction(id: backToLibraryAction, label: "Back to Library", icon: "chevl")],
             sections: sections,
-            selectedId: activeVerId.map { "\(versionPrefix)\($0)" }
+            selectedId: built.selectedId
         )
     }
 
@@ -316,19 +234,20 @@ public enum ArtifactDetailLogic {
     }
 
     public static func navAction(for command: NativeCommand) -> NavActionResult? {
+        let raw: ShWsArtifactNavAction?
         switch command {
-        case .navAction(navId, backToLibraryAction, _, _):
-            return .backToLibrary
-        case .navActivate(navId, let itemId, let newTab):
-            if itemId.hasPrefix(versionPrefix) {
-                return .selectVersion(String(itemId.dropFirst(versionPrefix.count)))
-            }
-            if itemId.hasPrefix(linkPrefix) {
-                return .openLink(String(itemId.dropFirst(linkPrefix.count)), newTab: newTab)
-            }
-            return nil
+        case .navAction(let nId, let actionId, _, _):
+            raw = shWsArtifactNavAction(commandKind: "navAction", navigatorId: nId, itemOrActionId: actionId, newTab: false)
+        case .navActivate(let nId, let itemId, let newTab):
+            raw = shWsArtifactNavAction(commandKind: "navActivate", navigatorId: nId, itemOrActionId: itemId, newTab: newTab)
         default:
             return nil
+        }
+        switch raw {
+        case .backToLibrary: return .backToLibrary
+        case .selectVersion(let versionId): return .selectVersion(versionId)
+        case .openLink(let href, let newTab): return .openLink(href, newTab: newTab)
+        case nil: return nil
         }
     }
 }

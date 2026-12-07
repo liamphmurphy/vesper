@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Repositories
 
@@ -855,24 +856,42 @@ public struct CodeGraphDefinitionResponse: Codable, Sendable, Equatable, Hashabl
 // MARK: - API Request Builders
 
 public enum CodeGraphAPI: Sendable {
+    private struct PathReq: Encodable {
+        let route: String
+        let id: String?
+    }
+
+    private struct PathResp: Decodable {
+        let path: String
+    }
+
+    private static func rustPath(_ route: String, id: String? = nil, fallback: String) -> String {
+        let json = enToolsCall(op: "codegraph.api_path", inputJson: RustBridge.encode(PathReq(route: route, id: id)))
+        return RustBridge.decode(PathResp.self, from: json)?.path ?? fallback
+    }
+
     /// GET /api/v1/codegraph/repos
     public static func listRepos() -> APIRequest<CodeGraphReposResponse> {
-        .get("/codegraph/repos")
+        .get(rustPath("repos", fallback: "/codegraph/repos"))
     }
 
     /// POST /api/v1/codegraph/repos
     public static func addRepo(_ input: CodeGraphAddRepoInput) -> APIRequest<CodeGraphRepo> {
-        .post("/codegraph/repos", body: .json(input))
+        .post(rustPath("repos", fallback: "/codegraph/repos"), body: .json(input))
     }
 
     /// DELETE /api/v1/codegraph/repos/{id}
     public static func deleteRepo(id: String) -> APIRequest<APIEmpty> {
-        .delete("/codegraph/repos/\(APIPath.escape(id))", template: "/codegraph/repos/{id}", decode: .empty)
+        .delete(
+            rustPath("delete_repo", id: id, fallback: "/codegraph/repos/\(APIPath.escape(id))"),
+            template: "/codegraph/repos/{id}",
+            decode: .empty
+        )
     }
 
     /// GET /api/v1/codegraph/packages
     public static func packageGraph(repo: String? = nil, prefix: String? = nil) -> APIRequest<CodeGraphPackagesResponse> {
-        .get("/codegraph/packages", query: APIQuery.items(
+        .get(rustPath("packages", fallback: "/codegraph/packages"), query: APIQuery.items(
             ("repo", repo.flatMap { $0.isEmpty ? nil : $0 }),
             ("prefix", prefix.flatMap { $0.isEmpty ? nil : $0 })
         ))
@@ -880,7 +899,7 @@ public enum CodeGraphAPI: Sendable {
 
     /// POST /api/v1/codegraph/blast-radius
     public static func blastRadius(_ input: BlastRadiusInput) -> APIRequest<CodeGraphBlastRadiusResponse> {
-        .post("/codegraph/blast-radius", body: .json(input))
+        .post(rustPath("blast_radius", fallback: "/codegraph/blast-radius"), body: .json(input))
     }
 
     /// GET /api/v1/codegraph/dead-symbols
@@ -891,7 +910,7 @@ public enum CodeGraphAPI: Sendable {
         includeTests: Bool = false,
         limit: Int? = nil
     ) -> APIRequest<CodeGraphDeadSymbolsResponse> {
-        .get("/codegraph/dead-symbols", query: APIQuery.items(
+        .get(rustPath("dead_symbols", fallback: "/codegraph/dead-symbols"), query: APIQuery.items(
             ("repo", repo.flatMap { $0.isEmpty ? nil : $0 }),
             ("prefix", prefix.flatMap { $0.isEmpty ? nil : $0 }),
             ("language", language.flatMap { $0.isEmpty ? nil : $0 }),
@@ -909,7 +928,7 @@ public enum CodeGraphAPI: Sendable {
         exportedOnly: Bool = false,
         limit: Int? = nil
     ) -> APIRequest<CodeGraphSymbolsResponse> {
-        .get("/codegraph/symbols", query: APIQuery.items(
+        .get(rustPath("symbols", fallback: "/codegraph/symbols"), query: APIQuery.items(
             ("repo", repo.flatMap { $0.isEmpty ? nil : $0 }),
             ("query", query.flatMap { $0.isEmpty ? nil : $0 }),
             ("kind", kind.flatMap { $0.isEmpty ? nil : $0 }),
@@ -926,7 +945,7 @@ public enum CodeGraphAPI: Sendable {
         container: String? = nil,
         path: String? = nil
     ) -> APIRequest<CodeGraphDefinitionResponse> {
-        .get("/codegraph/definition", query: APIQuery.items(
+        .get(rustPath("definition", fallback: "/codegraph/definition"), query: APIQuery.items(
             ("repo", repo.flatMap { $0.isEmpty ? nil : $0 }),
             ("symbol", symbol),
             ("container", container.flatMap { $0.isEmpty ? nil : $0 }),

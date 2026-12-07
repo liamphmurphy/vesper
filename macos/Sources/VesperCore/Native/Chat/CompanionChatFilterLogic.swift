@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Shared filtering, search-hit routing, and mid-turn send mode helpers for the iOS Companion chat UI.
 public enum CompanionChatFilterLogic {
@@ -20,18 +21,19 @@ public enum CompanionChatFilterLogic {
 
         public var id: String { rawValue }
 
-        public var label: String {
+        private var rustMode: CcChatMidTurnSendMode {
             switch self {
-            case .queue: "Queue"
-            case .steer: "Steer"
+            case .queue: .queue
+            case .steer: .steer
             }
         }
 
+        public var label: String {
+            ccChatCompanionMidTurnModeMeta(mode: rustMode).label
+        }
+
         public var placeholder: String {
-            switch self {
-            case .queue: "Queue follow-up for after this turn…"
-            case .steer: "Steer this reply mid-turn…"
-            }
+            ccChatCompanionMidTurnModeMeta(mode: rustMode).placeholder
         }
     }
 
@@ -50,24 +52,24 @@ public enum CompanionChatFilterLogic {
 
     /// Fast client-side filter for short search queries (< 2 chars) or instant narrowing.
     public static func localFilter(_ chats: [API.ChatSession], query: String) -> [API.ChatSession] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return chats }
-        return chats.filter { chat in
-            chat.title.lowercased().contains(q)
-                || (chat.persona?.name.lowercased().contains(q) ?? false)
-                || chat.agent.name.lowercased().contains(q)
-                || (chat.space?.name.lowercased().contains(q) ?? false)
-                || (chat.preview?.lowercased().contains(q) ?? false)
-        }
+        let matching = Set(ccChatCompanionFilterSessionIds(
+            sessions: chats.map {
+                CcChatFilterableSession(
+                    id: $0.id,
+                    title: $0.title,
+                    personaName: $0.persona?.name,
+                    agentName: $0.agent.name,
+                    spaceName: $0.space?.name,
+                    preview: $0.preview
+                )
+            },
+            query: query
+        ))
+        return chats.filter { matching.contains($0.id) }
     }
 
     /// Strips server highlight sentinel markers (`\u{E000}` / `\u{E001}`) from search hit snippets.
     public static func cleanSearchSnippet(_ raw: String) -> String {
-        raw
-            .replacingOccurrences(of: "\u{E000}", with: "")
-            .replacingOccurrences(of: "\u{E001}", with: "")
-            .replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        ccChatCompanionCleanSearchSnippet(raw: raw)
     }
 }

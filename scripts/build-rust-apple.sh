@@ -4,6 +4,7 @@
 #   macos/staged/rust-ffi/VesperClientFFI.xcframework   static libraries for macOS arm64, iOS arm64
 #                                                       and the iOS arm64 Simulator, plus the C header
 #   macos/staged/rust-ffi/Swift/vesper_client.swift     the UniFFI Swift bindings (VesperClient target)
+#   macos/staged/rust-ffi/API/API+{Schemas,Operations}.swift  OpenAPI Swift bindings (VesperAPI target)
 #
 # Both are generated and git-ignored. A stamp of the inputs (the crate's sources, the workspace
 # manifest and lockfile, this script) skips the build when nothing changed, so an unchanged tree
@@ -36,7 +37,7 @@ input_stamp() {
   (
     cd "${repo_root}"
     {
-      find rust/vesper-client -path rust/vesper-client/target -prune -o -type f \( -name '*.rs' -o -name '*.toml' \) -print
+      find rust/vesper-client -path rust/vesper-client/target -prune -o -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.txt' \) -print
       printf '%s\n' rust/Cargo.toml rust/Cargo.lock api/openapi.yaml macos/Sources/VesperCore/Resources/designs/inter-metrics.json scripts/build-rust-apple.sh
     } | LC_ALL=C sort | while IFS= read -r f; do sha256 "$f"; done | sha256 | cut -c1-64
   )
@@ -44,7 +45,8 @@ input_stamp() {
 
 stamp="$(input_stamp)"
 if [[ "${force}" == 0 && -f "${stamp_file}" && "$(cat "${stamp_file}")" == "${stamp}" \
-  && -d "${xcframework}" && -f "${out_dir}/Swift/vesper_client.swift" ]]; then
+  && -d "${xcframework}" && -f "${out_dir}/Swift/vesper_client.swift" \
+  && -f "${out_dir}/API/API+Schemas.swift" && -f "${out_dir}/API/API+Operations.swift" ]]; then
   log "VesperClientFFI is up to date"
   exit 0
 fi
@@ -98,6 +100,10 @@ trap 'rm -rf "${work}"' EXIT
 (cd "${repo_root}/rust" && "${target_dir}/release/uniffi-bindgen" generate \
   --library "${target_dir}/aarch64-apple-darwin/release/libvesper_client.a" \
   --language swift --no-format --out-dir "${work}/bindings" >&2)
+mkdir -p "${work}/API"
+(cd "${repo_root}/rust" && "${target_dir}/release/uniffi-bindgen" swift-api \
+  --spec "${repo_root}/api/openapi.yaml" \
+  --out-dir "${work}/API" >&2)
 
 # One slice per platform: LibraryIdentifier, rust target, platform, and variant (if any).
 slices=(
@@ -158,5 +164,6 @@ rm -rf "${out_dir}"
 mkdir -p "${out_dir}"
 mv "${fw}" "${xcframework}"
 mv "${work}/Swift" "${out_dir}/Swift"
+mv "${work}/API" "${out_dir}/API"
 printf '%s\n' "${stamp}" >"${stamp_file}"
 log "Staged ${xcframework#"${repo_root}/"} and its Swift bindings"

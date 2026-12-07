@@ -1,8 +1,9 @@
 import Foundation
+import VesperClient
 
 // MARK: - Graph Layout & Render Models
 
-public struct KnowledgeGraphInputNode: Sendable, Equatable, Hashable {
+public struct KnowledgeGraphInputNode: Sendable, Equatable, Hashable, Codable {
     public var id: String
     public var group: String
 
@@ -12,7 +13,7 @@ public struct KnowledgeGraphInputNode: Sendable, Equatable, Hashable {
     }
 }
 
-public struct KnowledgeGraphInputLink: Sendable, Equatable, Hashable {
+public struct KnowledgeGraphInputLink: Sendable, Equatable, Hashable, Codable {
     public var source: String
     public var target: String
 
@@ -22,7 +23,7 @@ public struct KnowledgeGraphInputLink: Sendable, Equatable, Hashable {
     }
 }
 
-public struct KnowledgeGraphPlacedNode: Sendable, Equatable, Hashable, Identifiable {
+public struct KnowledgeGraphPlacedNode: Sendable, Equatable, Hashable, Identifiable, Codable {
     public var id: String
     public var x: Double
     public var y: Double
@@ -36,7 +37,7 @@ public struct KnowledgeGraphPlacedNode: Sendable, Equatable, Hashable, Identifia
     }
 }
 
-public struct KnowledgeGraphBounds: Sendable, Equatable {
+public struct KnowledgeGraphBounds: Sendable, Equatable, Codable {
     public var x: Double
     public var y: Double
     public var width: Double
@@ -50,7 +51,7 @@ public struct KnowledgeGraphBounds: Sendable, Equatable {
     }
 }
 
-public struct KnowledgeGraphGroup: Sendable, Equatable, Hashable, Identifiable {
+public struct KnowledgeGraphGroup: Sendable, Equatable, Hashable, Identifiable, Codable {
     public var id: String { name }
     public var name: String
     public var colorHex: String
@@ -100,7 +101,7 @@ public struct KnowledgeGraphFilter: Sendable, Equatable {
     }
 }
 
-public struct KnowledgeGraphViewport: Sendable, Equatable {
+public struct KnowledgeGraphViewport: Sendable, Equatable, Codable {
     public static let minScale: Double = 0.3
     public static let maxScale: Double = 6.0
 
@@ -122,6 +123,44 @@ public struct KnowledgeGraphViewport: Sendable, Equatable {
         KnowledgeGraphViewport(panX: panX, panY: panY, scale: Self.clampScale(scale * factor))
     }
 
+    private struct ZoomAroundReq: Encodable {
+        let viewport: KnowledgeGraphViewport
+        let factor: Double
+        let anchorX: Double
+        let anchorY: Double
+        let bounds: KnowledgeGraphBounds
+        let canvasWidth: Double
+        let canvasHeight: Double
+    }
+
+    private struct PanReq: Encodable {
+        let viewport: KnowledgeGraphViewport
+        let deltaX: Double
+        let deltaY: Double
+        let canvasWidth: Double
+        let canvasHeight: Double
+        let bounds: KnowledgeGraphBounds
+    }
+
+    private struct PointReq: Encodable {
+        let viewport: KnowledgeGraphViewport
+        let x: Double
+        let y: Double
+        let bounds: KnowledgeGraphBounds
+        let canvasWidth: Double
+        let canvasHeight: Double
+    }
+
+    private struct PpuReq: Encodable {
+        let bounds: KnowledgeGraphBounds
+        let canvasWidth: Double
+        let canvasHeight: Double
+        let scale: Double
+    }
+
+    private struct PtRes: Decodable { let x: Double; let y: Double }
+    private struct PpuRes: Decodable { let ppu: Double }
+
     /// Zooms by `factor` keeping the world point under screen `(anchorX, anchorY)` stationary.
     public func zoomed(
         by factor: Double,
@@ -131,30 +170,17 @@ public struct KnowledgeGraphViewport: Sendable, Equatable {
         canvasWidth: Double,
         canvasHeight: Double
     ) -> KnowledgeGraphViewport {
-        let nextScale = Self.clampScale(scale * factor)
-        let world = screenToWorld(
-            x: anchorX,
-            y: anchorY,
+        let req = ZoomAroundReq(
+            viewport: self,
+            factor: factor,
+            anchorX: anchorX,
+            anchorY: anchorY,
             bounds: bounds,
             canvasWidth: canvasWidth,
             canvasHeight: canvasHeight
         )
-        let nextPpu = Self.pixelsPerWorldUnit(
-            bounds: bounds,
-            canvasWidth: canvasWidth,
-            canvasHeight: canvasHeight,
-            scale: nextScale
-        )
-        guard nextPpu > 0 else {
-            return KnowledgeGraphViewport(panX: panX, panY: panY, scale: nextScale)
-        }
-        let nextCenterWorldX = world.x - (anchorX - canvasWidth * 0.5) / nextPpu
-        let nextCenterWorldY = world.y - (anchorY - canvasHeight * 0.5) / nextPpu
-        return KnowledgeGraphViewport(
-            panX: nextCenterWorldX - (bounds.x + bounds.width * 0.5),
-            panY: nextCenterWorldY - (bounds.y + bounds.height * 0.5),
-            scale: nextScale
-        )
+        let json = knPanelsCall(op: "graph.viewport_zoom_around", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(KnowledgeGraphViewport.self, from: json, fallback: self)
     }
 
     public func panned(
@@ -164,18 +190,16 @@ public struct KnowledgeGraphViewport: Sendable, Equatable {
         canvasHeight: Double,
         bounds: KnowledgeGraphBounds
     ) -> KnowledgeGraphViewport {
-        let pixelsPerWorld = Self.pixelsPerWorldUnit(
-            bounds: bounds,
+        let req = PanReq(
+            viewport: self,
+            deltaX: deltaX,
+            deltaY: deltaY,
             canvasWidth: canvasWidth,
             canvasHeight: canvasHeight,
-            scale: scale
+            bounds: bounds
         )
-        guard pixelsPerWorld > 0 else { return self }
-        return KnowledgeGraphViewport(
-            panX: panX - deltaX / pixelsPerWorld,
-            panY: panY - deltaY / pixelsPerWorld,
-            scale: scale
-        )
+        let json = knPanelsCall(op: "graph.viewport_pan", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(KnowledgeGraphViewport.self, from: json, fallback: self)
     }
 
     public func reset() -> KnowledgeGraphViewport {
@@ -195,18 +219,10 @@ public struct KnowledgeGraphViewport: Sendable, Equatable {
         canvasWidth: Double,
         canvasHeight: Double
     ) -> (x: Double, y: Double) {
-        let ppu = Self.pixelsPerWorldUnit(
-            bounds: bounds,
-            canvasWidth: canvasWidth,
-            canvasHeight: canvasHeight,
-            scale: scale
-        )
-        let centerWorldX = bounds.x + bounds.width * 0.5 + panX
-        let centerWorldY = bounds.y + bounds.height * 0.5 + panY
-        return (
-            x: canvasWidth * 0.5 + (x - centerWorldX) * ppu,
-            y: canvasHeight * 0.5 + (y - centerWorldY) * ppu
-        )
+        let req = PointReq(viewport: self, x: x, y: y, bounds: bounds, canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+        let json = knPanelsCall(op: "graph.viewport_world_to_screen", inputJson: RustBridge.encode(req))
+        guard let res = RustBridge.decode(PtRes.self, from: json) else { return (0, 0) }
+        return (res.x, res.y)
     }
 
     public func screenToWorld(
@@ -216,19 +232,10 @@ public struct KnowledgeGraphViewport: Sendable, Equatable {
         canvasWidth: Double,
         canvasHeight: Double
     ) -> (x: Double, y: Double) {
-        let ppu = Self.pixelsPerWorldUnit(
-            bounds: bounds,
-            canvasWidth: canvasWidth,
-            canvasHeight: canvasHeight,
-            scale: scale
-        )
-        guard ppu > 0 else { return (bounds.x, bounds.y) }
-        let centerWorldX = bounds.x + bounds.width * 0.5 + panX
-        let centerWorldY = bounds.y + bounds.height * 0.5 + panY
-        return (
-            x: centerWorldX + (x - canvasWidth * 0.5) / ppu,
-            y: centerWorldY + (y - canvasHeight * 0.5) / ppu
-        )
+        let req = PointReq(viewport: self, x: x, y: y, bounds: bounds, canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+        let json = knPanelsCall(op: "graph.viewport_screen_to_world", inputJson: RustBridge.encode(req))
+        guard let res = RustBridge.decode(PtRes.self, from: json) else { return (bounds.x, bounds.y) }
+        return (res.x, res.y)
     }
 
     public static func pixelsPerWorldUnit(
@@ -237,10 +244,9 @@ public struct KnowledgeGraphViewport: Sendable, Equatable {
         canvasHeight: Double,
         scale: Double
     ) -> Double {
-        guard canvasWidth > 0, canvasHeight > 0, bounds.width > 0, bounds.height > 0 else { return 1 }
-        let viewW = bounds.width / max(minScale, scale)
-        let viewH = bounds.height / max(minScale, scale)
-        return min(canvasWidth / viewW, canvasHeight / viewH)
+        let req = PpuReq(bounds: bounds, canvasWidth: canvasWidth, canvasHeight: canvasHeight, scale: scale)
+        let json = knPanelsCall(op: "graph.viewport_ppu", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(PpuRes.self, from: json)?.ppu ?? 1
     }
 }
 
@@ -293,7 +299,7 @@ public struct KnowledgeGraphRenderNode: Sendable, Equatable, Identifiable {
     }
 }
 
-public struct KnowledgeGraphRenderEdge: Sendable, Equatable, Hashable {
+public struct KnowledgeGraphRenderEdge: Sendable, Equatable, Hashable, Codable {
     public var source: String
     public var target: String
     public var isUnresolved: Bool
@@ -347,164 +353,121 @@ public enum KnowledgeGraphLogic: Sendable {
     public static let fallbackColorHex = "#5E5B6E"
     public static let unresolvedNodePrefix = "unresolved:"
 
-    private struct GridCell: Hashable {
-        let x: Int
-        let y: Int
+    private struct LayoutReq: Encodable {
+        let nodes: [KnowledgeGraphInputNode]
+        let links: [KnowledgeGraphInputLink]
+        let iterations: Int
     }
 
-    /// Deterministic force layout matching `web/lib/knowledge-graph.ts`:
-    /// springs along links, grid-bucketed repulsion, and gentle centering pull.
+    private struct BoundsReq: Encodable {
+        let placed: [KnowledgeGraphPlacedNode]
+        let margin: Double
+    }
+
+    private struct GroupNameReq: Encodable { let path: String }
+    private struct GroupNameRes: Decodable { let name: String }
+
+    private struct NeighborhoodReq: Encodable {
+        let nodeId: String
+        let edges: [KnowledgeGraphInputLink]
+        let hops: Int
+    }
+    private struct IdsRes: Decodable { let ids: [String] }
+
+    private struct NetNodeDTO: Encodable {
+        let id: String; let title: String; let path: String; let audience: String
+    }
+    private struct NetLinkDTO: Encodable {
+        let source: String; let target: String?; let unresolved: String?
+    }
+    private struct FilterDTO: Encodable {
+        let search: String
+        let showOrphans: Bool
+        let showUnresolved: Bool
+        let includeAgent: Bool
+        let audience: String?
+        let scope: String
+        let focusPageId: String?
+        let hops: Int
+    }
+    private struct BuildSnapshotReq: Encodable {
+        let nodes: [NetNodeDTO]
+        let links: [NetLinkDTO]
+        let filter: FilterDTO
+        let hoveredNodeId: String?
+        let selectedNodeId: String?
+        let viewport: KnowledgeGraphViewport
+        let iterations: Int
+    }
+    private struct RenderNodeDTO: Decodable {
+        let id: String; let title: String; let path: String; let group: String
+        let audience: String; let isUnresolved: Bool
+        let x: Double; let y: Double; let degree: Int; let radius: Double
+        let colorHex: String?; let isDimmed: Bool; let isHighlighted: Bool; let showLabel: Bool
+    }
+    private struct SnapshotDTO: Decodable {
+        let placed: [KnowledgeGraphPlacedNode]
+        let nodes: [RenderNodeDTO]
+        let edges: [KnowledgeGraphRenderEdge]
+        let groups: [KnowledgeGraphGroup]
+        let bounds: KnowledgeGraphBounds
+        let unresolvedCount: Int
+        let totalLinkCount: Int
+    }
+
+    private struct NodeRadiusReq: Encodable { let degree: Int; let unit: Double }
+    private struct NodeRadiusRes: Decodable { let radius: Double }
+
+    private struct LabelOpacityReq: Encodable {
+        let scale: Double; let nodeCount: Int; let degree: Int
+        let isFocused: Bool; let matchesSearch: Bool; let hasSearch: Bool
+    }
+    private struct LabelOpacityRes: Decodable { let opacity: Double }
+
+    private struct RelaxNodeDTO: Codable { let id: String; let x: Double; let y: Double }
+    private struct RelaxEdgeDTO: Encodable { let source: String; let target: String }
+    private struct RelaxReq: Encodable {
+        let nodes: [RelaxNodeDTO]; let edges: [RelaxEdgeDTO]
+        let pinnedNodeId: String?; let alpha: Double
+    }
+    private struct RelaxRes: Decodable { let nodes: [RelaxNodeDTO]; let maxDisplacement: Double }
+
+    private struct HitNodeDTO: Encodable {
+        let id: String; let x: Double; let y: Double; let radius: Double; let degree: Int
+    }
+    private struct HitReq: Encodable {
+        let worldX: Double; let worldY: Double; let nodes: [HitNodeDTO]; let minHitRadius: Double
+    }
+    private struct HitRes: Decodable { let id: String? }
+
+    /// Deterministic force layout matching `web/lib/knowledge-graph.ts`.
     public static func layoutGraph(
         nodes: [KnowledgeGraphInputNode],
         links: [KnowledgeGraphInputLink],
         iterations: Int = 220
     ) -> [KnowledgeGraphPlacedNode] {
-        let n = nodes.count
-        guard n > 0 else { return [] }
-
-        var indexById: [String: Int] = Dictionary(minimumCapacity: n)
-        for (i, node) in nodes.enumerated() {
-            indexById[node.id] = i
-        }
-
-        var seed: UInt32 = UInt32(truncatingIfNeeded: n &* 7919 &+ links.count)
-        if seed == 0 { seed = 1 }
-        func nextRand() -> Double {
-            seed ^= seed << 13
-            seed ^= seed >> 17
-            seed ^= seed << 5
-            return Double(seed % 10_000) / 10_000.0
-        }
-
-        var groups: [String] = []
-        var groupIndex: [String: Int] = [:]
-        for node in nodes where groupIndex[node.group] == nil {
-            groupIndex[node.group] = groups.count
-            groups.append(node.group)
-        }
-
-        var x = [Double](repeating: 0, count: n)
-        var y = [Double](repeating: 0, count: n)
-        let radius = Double(n).squareRoot() * 22.0
-        let groupDenom = Double(max(1, groups.count))
-
-        for (i, node) in nodes.enumerated() {
-            let angle = (Double(groupIndex[node.group] ?? 0) / groupDenom) * Double.pi * 2.0
-            let r = radius * (0.35 + nextRand() * 0.6)
-            x[i] = cos(angle) * radius * 0.6 + cos(nextRand() * 6.283) * r * 0.5
-            y[i] = sin(angle) * radius * 0.6 + sin(nextRand() * 6.283) * r * 0.5
-        }
-
-        var edges: [(Int, Int)] = []
-        edges.reserveCapacity(links.count)
-        var degree = [Int](repeating: 0, count: n)
-        for link in links {
-            guard let a = indexById[link.source], let b = indexById[link.target], a != b else { continue }
-            edges.append((a, b))
-            degree[a] += 1
-            degree[b] += 1
-        }
-
-        let ideal = 34.0
-        let cell = ideal * 3.0
-        let cellSquared = cell * cell
-        let idealSquared = ideal * ideal
-        var vx = [Double](repeating: 0, count: n)
-        var vy = [Double](repeating: 0, count: n)
-
-        let totalIterations = max(0, iterations)
-        for it in 0..<totalIterations {
-            let t = 1.0 - Double(it) / Double(totalIterations)
-            for i in 0..<n {
-                vx[i] = 0
-                vy[i] = 0
-            }
-
-            var grid: [GridCell: [Int]] = Dictionary(minimumCapacity: n)
-            for i in 0..<n {
-                let key = GridCell(x: Int(floor(x[i] / cell)), y: Int(floor(y[i] / cell)))
-                grid[key, default: []].append(i)
-            }
-
-            for i in 0..<n {
-                let cx = Int(floor(x[i] / cell))
-                let cy = Int(floor(y[i] / cell))
-                for gx in (cx - 1)...(cx + 1) {
-                    for gy in (cy - 1)...(cy + 1) {
-                        guard let bucket = grid[GridCell(x: gx, y: gy)] else { continue }
-                        for j in bucket where j > i {
-                            let rawDx = x[i] - x[j]
-                            let rawDy = y[i] - y[j]
-                            let dx = rawDx == 0 ? 0.01 : rawDx
-                            let dy = rawDy == 0 ? 0.01 : rawDy
-                            let d2 = dx * dx + dy * dy
-                            if d2 > cellSquared { continue }
-                            let f = idealSquared / d2
-                            vx[i] += dx * f * 0.05
-                            vy[i] += dy * f * 0.05
-                            vx[j] -= dx * f * 0.05
-                            vy[j] -= dy * f * 0.05
-                        }
-                    }
-                }
-            }
-
-            for (a, b) in edges {
-                let dx = x[b] - x[a]
-                let dy = y[b] - y[a]
-                let rawD = (dx * dx + dy * dy).squareRoot()
-                let d = rawD == 0 ? 0.01 : rawD
-                let f = ((d - ideal) / d) * 0.06
-                vx[a] += dx * f
-                vy[a] += dy * f
-                vx[b] -= dx * f
-                vy[b] -= dy * f
-            }
-
-            let step = 6.0 * t + 0.5
-            for i in 0..<n {
-                vx[i] -= x[i] * 0.004
-                vy[i] -= y[i] * 0.004
-                let m = (vx[i] * vx[i] + vy[i] * vy[i]).squareRoot()
-                let s = m > step ? step / m : 1.0
-                x[i] += vx[i] * s
-                y[i] += vy[i] * s
-            }
-        }
-
-        return nodes.enumerated().map { i, node in
-            KnowledgeGraphPlacedNode(id: node.id, x: x[i], y: y[i], degree: degree[i])
-        }
+        let json = knPanelsCall(
+            op: "graph.layout",
+            inputJson: RustBridge.encode(LayoutReq(nodes: nodes, links: links, iterations: max(0, iterations)))
+        )
+        return RustBridge.decode([KnowledgeGraphPlacedNode].self, from: json, fallback: [])
     }
 
     public static func bounds(of placed: [KnowledgeGraphPlacedNode], margin: Double = 60) -> KnowledgeGraphBounds {
-        guard !placed.isEmpty else {
-            return KnowledgeGraphBounds(x: -100, y: -100, width: 200, height: 200)
-        }
-        var x0 = Double.infinity
-        var y0 = Double.infinity
-        var x1 = -Double.infinity
-        var y1 = -Double.infinity
-        for p in placed {
-            x0 = min(x0, p.x)
-            y0 = min(y0, p.y)
-            x1 = max(x1, p.x)
-            y1 = max(y1, p.y)
-        }
-        return KnowledgeGraphBounds(
-            x: x0 - margin,
-            y: y0 - margin,
-            width: x1 - x0 + margin * 2,
-            height: y1 - y0 + margin * 2
+        let json = knPanelsCall(
+            op: "graph.bounds",
+            inputJson: RustBridge.encode(BoundsReq(placed: placed, margin: margin))
+        )
+        return RustBridge.decode(
+            KnowledgeGraphBounds.self,
+            from: json,
+            fallback: KnowledgeGraphBounds(x: -100, y: -100, width: 200, height: 200)
         )
     }
 
     public static func groupName(for path: String) -> String {
-        if let slash = path.firstIndex(of: "/") {
-            let prefix = String(path[..<slash])
-            return prefix.isEmpty ? "Top level" : prefix
-        }
-        return "Top level"
+        let json = knPanelsCall(op: "graph.group_name", inputJson: RustBridge.encode(GroupNameReq(path: path)))
+        return RustBridge.decode(GroupNameRes.self, from: json)?.name ?? "Top level"
     }
 
     /// Breadth-first neighborhood of `nodeId` within `hops` undirected steps.
@@ -513,25 +476,11 @@ public enum KnowledgeGraphLogic: Sendable {
         edges: [KnowledgeGraphInputLink],
         hops: Int = 1
     ) -> Set<String> {
-        var adjacency: [String: [String]] = [:]
-        for e in edges {
-            adjacency[e.source, default: []].append(e.target)
-            adjacency[e.target, default: []].append(e.source)
-        }
-        var visited: Set<String> = [nodeId]
-        var frontier: Set<String> = [nodeId]
-        for _ in 0..<max(0, hops) {
-            var next: Set<String> = []
-            for current in frontier {
-                for neighbor in adjacency[current] ?? [] where !visited.contains(neighbor) {
-                    visited.insert(neighbor)
-                    next.insert(neighbor)
-                }
-            }
-            frontier = next
-            if frontier.isEmpty { break }
-        }
-        return visited
+        let json = knPanelsCall(
+            op: "graph.neighborhood",
+            inputJson: RustBridge.encode(NeighborhoodReq(nodeId: nodeId, edges: edges, hops: max(0, hops)))
+        )
+        return Set(RustBridge.decode(IdsRes.self, from: json)?.ids ?? [nodeId])
     }
 
     /// Builds a filtered, laid-out graph snapshot ready for SwiftUI `Canvas` rendering.
@@ -543,158 +492,64 @@ public enum KnowledgeGraphLogic: Sendable {
         viewport: KnowledgeGraphViewport = KnowledgeGraphViewport(),
         iterations: Int = 220
     ) -> KnowledgeGraphSnapshot {
-        let unresolvedCount = network.links.filter { ($0.unresolved ?? "").isEmpty == false }.count
-
-        var baseNodes = network.nodes.filter { node in
-            if let audience = filter.audience, node.audience != audience { return false }
-            if !filter.includeAgent && node.audience == .agent { return false }
-            return true
+        let req = BuildSnapshotReq(
+            nodes: network.nodes.map { NetNodeDTO(id: $0.id, title: $0.title, path: $0.path, audience: $0.audience.rawValue) },
+            links: network.links.map { NetLinkDTO(source: $0.source, target: $0.target, unresolved: $0.unresolved) },
+            filter: FilterDTO(
+                search: filter.search,
+                showOrphans: filter.showOrphans,
+                showUnresolved: filter.showUnresolved,
+                includeAgent: filter.includeAgent,
+                audience: filter.audience?.rawValue,
+                scope: filter.scope.rawValue,
+                focusPageId: filter.focusPageId,
+                hops: filter.hops
+            ),
+            hoveredNodeId: hoveredNodeId,
+            selectedNodeId: selectedNodeId,
+            viewport: viewport,
+            iterations: max(0, iterations)
+        )
+        let json = knPanelsCall(op: "graph.build_snapshot", inputJson: RustBridge.encode(req))
+        guard let dto = RustBridge.decode(SnapshotDTO.self, from: json) else {
+            return KnowledgeGraphSnapshot()
         }
-        var allowedIds = Set(baseNodes.map(\.id))
-
-        var rawEdges: [(source: String, target: String, unresolved: Bool)] = []
-        var unresolvedNodeMap: [String: KnowledgeNetworkNode] = [:]
-
-        for link in network.links {
-            guard allowedIds.contains(link.source) else { continue }
-            if let target = link.target, !target.isEmpty, allowedIds.contains(target) {
-                rawEdges.append((link.source, target, false))
-            } else if filter.showUnresolved, let missing = link.unresolved, !missing.isEmpty {
-                let ghostId = "\(unresolvedNodePrefix)\(missing.lowercased())"
-                if unresolvedNodeMap[ghostId] == nil {
-                    unresolvedNodeMap[ghostId] = KnowledgeNetworkNode(
-                        id: ghostId,
-                        title: missing,
-                        path: "Unresolved/\(missing)",
-                        audience: .private
-                    )
-                }
-                rawEdges.append((link.source, ghostId, true))
-            }
-        }
-
-        if filter.showUnresolved && !unresolvedNodeMap.isEmpty {
-            let ghosts = unresolvedNodeMap.values.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-            baseNodes.append(contentsOf: ghosts)
-            for g in ghosts { allowedIds.insert(g.id) }
-        }
-
-        let inputLinksAll = rawEdges.map { KnowledgeGraphInputLink(source: $0.source, target: $0.target) }
-        if filter.scope == .local, let focusId = filter.focusPageId, allowedIds.contains(focusId) {
-            let keep = neighborhood(of: focusId, edges: inputLinksAll, hops: filter.hops)
-            baseNodes = baseNodes.filter { keep.contains($0.id) }
-            allowedIds = Set(baseNodes.map(\.id))
-            rawEdges = rawEdges.filter { allowedIds.contains($0.source) && allowedIds.contains($0.target) }
-        }
-
-        let linkedIds = Set(rawEdges.flatMap { [$0.source, $0.target] })
-        let filteredNodes = baseNodes.filter { filter.showOrphans || linkedIds.contains($0.id) }
-        let finalIds = Set(filteredNodes.map(\.id))
-        let finalRawEdges = rawEdges.filter { finalIds.contains($0.source) && finalIds.contains($0.target) }
-
-        var groupCounts: [String: Int] = [:]
-        var inputNodes: [KnowledgeGraphInputNode] = []
-        inputNodes.reserveCapacity(filteredNodes.count)
-        for node in filteredNodes {
-            let group = node.id.hasPrefix(unresolvedNodePrefix) ? "Unresolved" : groupName(for: node.path)
-            groupCounts[group, default: 0] += 1
-            inputNodes.append(KnowledgeGraphInputNode(id: node.id, group: group))
-        }
-
-        let sortedGroups = groupCounts
-            .sorted { lhs, rhs in
-                if lhs.value != rhs.value { return lhs.value > rhs.value }
-                return lhs.key < rhs.key
-            }
-            .prefix(paletteHex.count)
-            .enumerated()
-            .map { idx, entry in
-                KnowledgeGraphGroup(name: entry.key, colorHex: paletteHex[idx], count: entry.value)
-            }
-        let colorByGroup = Dictionary(sortedGroups.map { ($0.name, $0.colorHex) }, uniquingKeysWith: { _, latest in latest })
-
-        let layoutLinks = finalRawEdges.map { KnowledgeGraphInputLink(source: $0.source, target: $0.target) }
-        let placed = layoutGraph(nodes: inputNodes, links: layoutLinks, iterations: iterations)
-        let graphBounds = bounds(of: placed)
-        let unit = viewport.unitSize(for: graphBounds)
-        let activeFocus = hoveredNodeId ?? selectedNodeId
-        let activeNeighbors: Set<String>? = activeFocus.map { neighborhood(of: $0, edges: layoutLinks, hops: 1) }
-        let query = filter.search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-        let nodeMetaById = Dictionary(filteredNodes.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let renderNodes: [KnowledgeGraphRenderNode] = placed.compactMap { p in
-            guard let meta = nodeMetaById[p.id] else { return nil }
-            let isUnresolved = p.id.hasPrefix(unresolvedNodePrefix)
-            let group = isUnresolved ? "Unresolved" : groupName(for: meta.path)
-            let radius = nodeRadius(degree: p.degree, unit: unit)
-            let matchesSearch = query.isEmpty
-                || meta.title.lowercased().contains(query)
-                || meta.path.lowercased().contains(query)
-            let inNeighborhood = activeNeighbors?.contains(p.id) ?? true
-            let isDimmed = !inNeighborhood || !matchesSearch
-            let isHighlighted = p.id == hoveredNodeId || p.id == selectedNodeId
-            let showLabel = labelOpacity(
-                scale: viewport.scale,
-                nodeCount: placed.count,
-                degree: p.degree,
-                isFocused: isHighlighted,
-                matchesSearch: matchesSearch,
-                hasSearch: !query.isEmpty
-            ) > 0.04
-            let colorHex: String? = isUnresolved
-                ? nil
-                : (p.degree > 0 ? (colorByGroup[group] ?? fallbackColorHex) : nil)
-
-            return KnowledgeGraphRenderNode(
-                id: p.id,
-                title: meta.title,
-                path: meta.path,
-                group: group,
-                audience: meta.audience,
-                isUnresolved: isUnresolved,
-                x: p.x,
-                y: p.y,
-                degree: p.degree,
-                radius: radius,
-                colorHex: colorHex,
-                isDimmed: isDimmed,
-                isHighlighted: isHighlighted,
-                showLabel: showLabel
+        let renderNodes = dto.nodes.map { n in
+            KnowledgeGraphRenderNode(
+                id: n.id,
+                title: n.title,
+                path: n.path,
+                group: n.group,
+                audience: KnowledgeAudience(rawValue: n.audience) ?? .private,
+                isUnresolved: n.isUnresolved,
+                x: n.x,
+                y: n.y,
+                degree: n.degree,
+                radius: n.radius,
+                colorHex: n.colorHex,
+                isDimmed: n.isDimmed,
+                isHighlighted: n.isHighlighted,
+                showLabel: n.showLabel
             )
         }
-
-        let renderEdges: [KnowledgeGraphRenderEdge] = finalRawEdges.map { edge in
-            let lit: Bool
-            if let focus = activeFocus {
-                lit = (edge.source == focus || edge.target == focus)
-            } else {
-                lit = false
-            }
-            let dimmed = activeNeighbors != nil && !lit
-            return KnowledgeGraphRenderEdge(
-                source: edge.source,
-                target: edge.target,
-                isUnresolved: edge.unresolved,
-                isHighlighted: lit,
-                isDimmed: dimmed
-            )
-        }
-
         return KnowledgeGraphSnapshot(
-            placed: placed,
+            placed: dto.placed,
             nodes: renderNodes,
-            edges: renderEdges,
-            groups: sortedGroups,
-            bounds: graphBounds,
-            unresolvedCount: unresolvedCount,
-            totalLinkCount: finalRawEdges.count
+            edges: dto.edges,
+            groups: dto.groups,
+            bounds: dto.bounds,
+            unresolvedCount: dto.unresolvedCount,
+            totalLinkCount: dto.totalLinkCount
         )
     }
 
     /// Returns a compact, degree-scaled world radius so dense clusters stay readable.
     public static func nodeRadius(degree: Int, unit: Double) -> Double {
-        let base = degree == 0 ? 1.7 : (2.0 + log2(Double(degree) + 1.0) * 1.15)
-        return min(7.0, base) * unit
+        let json = knPanelsCall(
+            op: "graph.node_radius",
+            inputJson: RustBridge.encode(NodeRadiusReq(degree: degree, unit: unit))
+        )
+        return RustBridge.decode(NodeRadiusRes.self, from: json)?.radius ?? 0
     }
 
     /// Returns a smooth 0...1 label opacity based on zoom scale, graph size, and node importance.
@@ -706,27 +561,20 @@ public enum KnowledgeGraphLogic: Sendable {
         matchesSearch: Bool,
         hasSearch: Bool
     ) -> Double {
-        if isFocused || (hasSearch && matchesSearch) { return 1.0 }
-        if nodeCount < 40 { return 1.0 }
-        let start: Double
-        let full: Double
-        if degree >= 8 {
-            start = 1.15
-            full = 1.65
-        } else if degree > 0 {
-            start = 1.6
-            full = 2.3
-        } else {
-            start = 2.2
-            full = 3.0
-        }
-        guard scale > start else { return 0.0 }
-        return min(1.0, (scale - start) / (full - start))
+        let req = LabelOpacityReq(
+            scale: scale,
+            nodeCount: nodeCount,
+            degree: degree,
+            isFocused: isFocused,
+            matchesSearch: matchesSearch,
+            hasSearch: hasSearch
+        )
+        let json = knPanelsCall(op: "graph.label_opacity", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(LabelOpacityRes.self, from: json)?.opacity ?? 0
     }
 
     /// Runs one incremental force-directed relaxation step on `nodes` in place,
     /// keeping `pinnedNodeId` fixed (e.g. while the user drags it).
-    /// Returns the maximum displacement applied to any non-pinned node.
     @discardableResult
     public static func relaxStep(
         nodes: inout [KnowledgeGraphRenderNode],
@@ -734,81 +582,20 @@ public enum KnowledgeGraphLogic: Sendable {
         pinnedNodeId: String?,
         alpha: Double = 0.35
     ) -> Double {
-        let n = nodes.count
-        guard n > 1, alpha > 0 else { return 0 }
-
-        var indexById: [String: Int] = Dictionary(minimumCapacity: n)
-        for (i, node) in nodes.enumerated() {
-            indexById[node.id] = i
+        let req = RelaxReq(
+            nodes: nodes.map { RelaxNodeDTO(id: $0.id, x: $0.x, y: $0.y) },
+            edges: edges.map { RelaxEdgeDTO(source: $0.source, target: $0.target) },
+            pinnedNodeId: pinnedNodeId,
+            alpha: alpha
+        )
+        let json = knPanelsCall(op: "graph.relax_step", inputJson: RustBridge.encode(req))
+        guard let res = RustBridge.decode(RelaxRes.self, from: json) else { return 0 }
+        let count = min(nodes.count, res.nodes.count)
+        for i in 0..<count {
+            nodes[i].x = res.nodes[i].x
+            nodes[i].y = res.nodes[i].y
         }
-        let pinnedIndex = pinnedNodeId.flatMap { indexById[$0] }
-
-        let ideal = 34.0
-        let cell = ideal * 3.0
-        let cellSquared = cell * cell
-        let idealSquared = ideal * ideal
-
-        var vx = [Double](repeating: 0, count: n)
-        var vy = [Double](repeating: 0, count: n)
-
-        var grid: [GridCell: [Int]] = Dictionary(minimumCapacity: n)
-        for i in 0..<n {
-            let key = GridCell(x: Int(floor(nodes[i].x / cell)), y: Int(floor(nodes[i].y / cell)))
-            grid[key, default: []].append(i)
-        }
-
-        for i in 0..<n {
-            let cx = Int(floor(nodes[i].x / cell))
-            let cy = Int(floor(nodes[i].y / cell))
-            for gx in (cx - 1)...(cx + 1) {
-                for gy in (cy - 1)...(cy + 1) {
-                    guard let bucket = grid[GridCell(x: gx, y: gy)] else { continue }
-                    for j in bucket where j > i {
-                        let rawDx = nodes[i].x - nodes[j].x
-                        let rawDy = nodes[i].y - nodes[j].y
-                        let dx = rawDx == 0 ? 0.01 : rawDx
-                        let dy = rawDy == 0 ? 0.01 : rawDy
-                        let d2 = dx * dx + dy * dy
-                        if d2 > cellSquared { continue }
-                        let f = idealSquared / d2
-                        vx[i] += dx * f * 0.05
-                        vy[i] += dy * f * 0.05
-                        vx[j] -= dx * f * 0.05
-                        vy[j] -= dy * f * 0.05
-                    }
-                }
-            }
-        }
-
-        for edge in edges {
-            guard let a = indexById[edge.source], let b = indexById[edge.target], a != b else { continue }
-            let dx = nodes[b].x - nodes[a].x
-            let dy = nodes[b].y - nodes[a].y
-            let rawD = (dx * dx + dy * dy).squareRoot()
-            let d = rawD == 0 ? 0.01 : rawD
-            let f = ((d - ideal) / d) * 0.09
-            vx[a] += dx * f
-            vy[a] += dy * f
-            vx[b] -= dx * f
-            vy[b] -= dy * f
-        }
-
-        let maxStep = 5.0 * alpha
-        var maxDisplacement = 0.0
-        for i in 0..<n {
-            if i == pinnedIndex { continue }
-            vx[i] -= nodes[i].x * 0.002
-            vy[i] -= nodes[i].y * 0.002
-            let m = (vx[i] * vx[i] + vy[i] * vy[i]).squareRoot()
-            guard m > 0 else { continue }
-            let step = min(m, maxStep)
-            let dx = (vx[i] / m) * step
-            let dy = (vy[i] / m) * step
-            nodes[i].x += dx
-            nodes[i].y += dy
-            maxDisplacement = max(maxDisplacement, step)
-        }
-        return maxDisplacement
+        return res.maxDisplacement
     }
 
     /// Returns the closest node whose hit circle contains `worldPoint`, preferring higher-degree nodes on ties.
@@ -817,20 +604,14 @@ public enum KnowledgeGraphLogic: Sendable {
         nodes: [KnowledgeGraphRenderNode],
         minHitRadius: Double = 8.0
     ) -> KnowledgeGraphRenderNode? {
-        var best: KnowledgeGraphRenderNode?
-        var bestDistSq = Double.infinity
-        for node in nodes {
-            let hitR = max(node.radius * 1.4, minHitRadius)
-            let dx = worldPoint.x - node.x
-            let dy = worldPoint.y - node.y
-            let d2 = dx * dx + dy * dy
-            if d2 <= hitR * hitR {
-                if d2 < bestDistSq || (d2 == bestDistSq && node.degree > (best?.degree ?? -1)) {
-                    best = node
-                    bestDistSq = d2
-                }
-            }
-        }
-        return best
+        let req = HitReq(
+            worldX: worldPoint.x,
+            worldY: worldPoint.y,
+            nodes: nodes.map { HitNodeDTO(id: $0.id, x: $0.x, y: $0.y, radius: $0.radius, degree: $0.degree) },
+            minHitRadius: minHitRadius
+        )
+        let json = knPanelsCall(op: "graph.hit_test", inputJson: RustBridge.encode(req))
+        guard let id = RustBridge.decode(HitRes.self, from: json)?.id else { return nil }
+        return nodes.first { $0.id == id }
     }
 }

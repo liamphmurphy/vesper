@@ -1,7 +1,8 @@
 import Foundation
+import VesperClient
 
-/// Pure helpers and declarative inspector builder for native Spaces (`/spaces/new`, `/spaces/:id`),
-/// matching `web/lib/spaces.ts` and `web/lib/native-shell/models/space-inspector.ts`.
+/// Pure helpers and declarative inspector builder for native Spaces (`/spaces/new`, `/spaces/:id`).
+/// Backed by Rust core (`shell/workspace/spaces.rs`).
 public enum SpacesLogic {
     public enum ChatSort: String, CaseIterable, Sendable, Identifiable {
         case newest
@@ -25,88 +26,63 @@ public enum SpacesLogic {
     )
 
     public static func colorHex(for color: API.ChatSpaceColor) -> String {
-        switch color {
-        case .green: "#34D399"
-        case .amber: "#FBBF24"
-        case .red: "#F87171"
-        case .blue: "#60A5FA"
-        case .violet: "#A78BFA"
-        case .pink: "#F472B6"
-        case .teal: "#2DD4BF"
-        case .orange: "#FB923C"
-        default: "#34D399"
-        }
+        shWsSpacesColorHex(color: color.rawValue)
     }
 
     public static func colorLabel(for color: API.ChatSpaceColor) -> String {
-        color.rawValue.prefix(1).uppercased() + color.rawValue.dropFirst()
+        shWsSpacesColorLabel(color: color.rawValue)
     }
 
     public static func initial(for name: String) -> String {
-        for ch in name where ch.isLetter || ch.isNumber {
-            return String(ch).uppercased()
-        }
-        return "#"
+        shWsSpacesInitial(name: name)
     }
 
     public static func formatTokens(_ n: Int, precise: Bool = false) -> String {
-        if n < 1000 { return "\(n)" }
-        let k = Double(n) / 1000.0
-        if precise || k < 10 {
-            let rounded = (k * 10).rounded() / 10
-            if rounded == rounded.rounded() {
-                return "\(Int(rounded))k"
-            }
-            return String(format: "%.1fk", rounded)
-        }
-        return "\(Int(k.rounded()))k"
+        shWsSpacesFormatTokens(n: Int64(n), precise: precise)
     }
 
     public static func bareURL(_ raw: String) -> String {
-        guard let url = URL(string: raw), let host = url.host else { return raw }
-        let cleanHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-        let combined = "\(cleanHost)\(url.path)"
-        return combined.hasSuffix("/") ? String(combined.dropLast()) : combined
+        shWsSpacesBareUrl(raw: raw)
     }
 
     public static func sourceKindLabel(_ kind: API.ChatSpaceSourceKind) -> String {
-        switch kind {
-        case .file: "File"
-        case .text: "Text"
-        case .website: "Website"
-        case .library: "Library"
-        case .link: "Saved link"
-        case .canvas: "Canvas"
-        case .research: "Research"
-        default: "Source"
-        }
+        shWsSpacesSourceKindLabel(kind: kind.rawValue)
     }
 
     public static func sourceName(_ source: API.ChatSpaceSource) -> String {
-        if source.kind == .website, let url = source.url, !url.isEmpty {
-            return bareURL(url)
-        }
-        return source.title
+        shWsSpacesSourceName(kind: source.kind.rawValue, url: source.url, title: source.title)
     }
 
     public static func sourceDetail(_ source: API.ChatSpaceSource) -> String {
-        let kind = sourceKindLabel(source.kind)
-        if source.tokens > 0 {
-            return "\(kind) \u{00B7} \(formatTokens(source.tokens, precise: true)) tokens"
-        }
-        return "\(kind) \u{00B7} \(ChatCodeReviewLogic.formatBytes(source.sizeBytes))"
+        shWsSpacesSourceDetail(kind: source.kind.rawValue, tokens: Int64(source.tokens), sizeBytes: Int64(source.sizeBytes))
     }
 
     public static func sortChats(_ chats: [API.ChatSession], sort: ChatSort) -> [API.ChatSession] {
-        chats.sorted { a, b in
-            let ta = APIDate.parse(a.lastMessageAt ?? a.createdAt) ?? .distantPast
-            let tb = APIDate.parse(b.lastMessageAt ?? b.createdAt) ?? .distantPast
-            return sort == .newest ? ta > tb : ta < tb
+        let byId = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let inputs = chats.map {
+            ShWsSpaceChatSortInput(
+                id: $0.id,
+                lastMessageAt: $0.lastMessageAt,
+                createdAt: $0.createdAt,
+                state: $0.state.rawValue,
+                unread: Int64($0.unread)
+            )
         }
+        return shWsSpacesSortChatIds(chats: inputs, sort: sort.rawValue).compactMap { byId[$0] }
     }
 
     public static func inFlightChats(_ chats: [API.ChatSession]) -> [API.ChatSession] {
-        sortChats(chats.filter { $0.state == .running || $0.unread > 0 }, sort: .newest)
+        let byId = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let inputs = chats.map {
+            ShWsSpaceChatSortInput(
+                id: $0.id,
+                lastMessageAt: $0.lastMessageAt,
+                createdAt: $0.createdAt,
+                state: $0.state.rawValue,
+                unread: Int64($0.unread)
+            )
+        }
+        return shWsSpacesInFlightChatIds(chats: inputs).compactMap { byId[$0] }
     }
 
     public static func activeBranches(_ branches: [API.ChatSpaceBranch]) -> [API.ChatSpaceBranch] {
@@ -118,53 +94,33 @@ public enum SpacesLogic {
     }
 
     public static func branchStatusLabel(for branch: API.ChatSpaceBranch) -> String {
-        if let prState = branch.prState {
-            switch prState {
-            case .merged: return branch.active ? "New commits" : "Merged"
-            case .closed: return branch.active ? "New commits" : "Closed"
-            case .draft: return "Draft PR"
-            case .open: return "Open PR"
-            default: break
-            }
-        }
-        if let pushState = branch.pushState {
-            switch pushState {
-            case "staging", "pending": return "Pending push"
-            case "pushing": return "Pushing"
-            case "pushed": return branch.prUrl != nil ? "Open PR" : "Pushed"
-            case "declined": return branch.active ? "Local edits" : "Declined"
-            case "failed": return "Push failed"
-            default: break
-            }
-        }
-        if branch.live { return "Editing" }
-        if branch.dirty { return "Uncommitted" }
-        return "Local branch"
+        shWsSpacesBranchStatusLabel(branch: ShWsSpaceBranchStatusInput(
+            active: branch.active,
+            prState: branch.prState?.rawValue,
+            pushState: branch.pushState,
+            hasPrUrl: branch.prUrl != nil,
+            live: branch.live,
+            dirty: branch.dirty
+        ))
     }
 
     public static func sortSpacesByActivity(_ spaces: [API.ChatSpace]) -> [API.ChatSpace] {
-        spaces.sorted { a, b in
-            let ta = APIDate.parse(a.lastActivityAt ?? a.updatedAt) ?? .distantPast
-            let tb = APIDate.parse(b.lastActivityAt ?? b.updatedAt) ?? .distantPast
-            if ta != tb { return ta > tb }
-            let cmp = a.name.localizedStandardCompare(b.name)
-            return cmp == .orderedSame ? a.id < b.id : cmp == .orderedAscending
+        let byId = Dictionary(spaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let inputs = spaces.map {
+            ShWsSpaceActivityInput(id: $0.id, name: $0.name, lastActivityAt: $0.lastActivityAt, updatedAt: $0.updatedAt)
         }
+        return shWsSpacesSortByActivity(spaces: inputs).compactMap { byId[$0] }
     }
 
     public static func subtitle(for space: API.ChatSpace) -> String {
-        func plural(_ count: Int, _ noun: String) -> String {
-            "\(count) \(noun)\(count == 1 ? "" : "s")"
-        }
-        var parts: [String] = []
-        let desc = space.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !desc.isEmpty { parts.append(desc) }
-        if let rc = space.repoCount, rc > 0 { parts.append(plural(rc, "repo")) }
-        if let kc = space.knowledgeCount, kc > 0 { parts.append(plural(kc, "Knowledge link")) }
-        if let tc = space.openTaskCount, tc > 0 { parts.append(plural(tc, "open task")) }
-        parts.append(plural(space.chatCount, "chat"))
-        if space.sourceCount > 0 { parts.append(plural(space.sourceCount, "source")) }
-        return parts.joined(separator: " \u{00B7} ")
+        shWsSpacesSubtitle(input: ShWsSpaceSubtitleInput(
+            description: space.description,
+            repoCount: space.repoCount.map(Int64.init),
+            knowledgeCount: space.knowledgeCount.map(Int64.init),
+            openTaskCount: space.openTaskCount.map(Int64.init),
+            chatCount: Int64(space.chatCount),
+            sourceCount: Int64(space.sourceCount)
+        ))
     }
 
     public static func buildAboutInspectorSections(
@@ -414,30 +370,20 @@ public enum SpacesLogic {
     }
 
     public static func navAction(for command: NativeCommand) -> NavActionResult? {
+        let raw: ShWsSpacesNavAction?
         switch command {
-        case .navAction(navId, newSpaceAction, _, _):
-            return .newSpace
-        case .navAction(navId, openNewTabMenu, let itemId?, _):
-            if itemId.hasPrefix(spacePrefix) {
-                return .openSpace(String(itemId.dropFirst(spacePrefix.count)), newTab: true)
-            }
-            if itemId.hasPrefix(chatPrefix) {
-                return .openChat(String(itemId.dropFirst(chatPrefix.count)), newTab: true)
-            }
-            return nil
-        case .navActivate(navId, let itemId, let newTab):
-            if itemId.hasPrefix(spacePrefix) {
-                return .openSpace(String(itemId.dropFirst(spacePrefix.count)), newTab: newTab)
-            }
-            if itemId.hasPrefix(newChatPrefix) {
-                return .openSpace(String(itemId.dropFirst(newChatPrefix.count)), newTab: newTab)
-            }
-            if itemId.hasPrefix(chatPrefix) {
-                return .openChat(String(itemId.dropFirst(chatPrefix.count)), newTab: newTab)
-            }
-            return nil
+        case .navAction(let nId, let actionId, let itemId, _):
+            raw = shWsSpacesNavAction(commandKind: "navAction", navigatorId: nId, actionOrItemId: actionId, itemId: itemId, newTab: false)
+        case .navActivate(let nId, let itemId, let newTab):
+            raw = shWsSpacesNavAction(commandKind: "navActivate", navigatorId: nId, actionOrItemId: itemId, itemId: nil, newTab: newTab)
         default:
             return nil
+        }
+        switch raw {
+        case .newSpace: return .newSpace
+        case .openSpace(let spaceId, let newTab): return .openSpace(spaceId, newTab: newTab)
+        case .openChat(let chatId, let newTab): return .openChat(chatId, newTab: newTab)
+        case nil: return nil
         }
     }
 
@@ -474,116 +420,25 @@ public enum SpacesLogic {
         existingLinks: [API.ChatSpaceKnowledgeLink] = [],
         limit: Int = 8
     ) -> [KnowledgeLinkSuggestion] {
-        guard limit > 0 else { return [] }
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedQuery = KnowledgeShellLogic.normalizeFolderPath(trimmed)
-        let qLower = (normalizedQuery.isEmpty ? trimmed : normalizedQuery).lowercased()
-        let existingPaths = Set(
-            existingLinks
-                .filter { $0.kind == kind }
-                .map { KnowledgeShellLogic.normalizeFolderPath($0.path).lowercased() }
-        )
-
-        if kind == .folder {
-            let tree = KnowledgeShellLogic.buildTree(from: pages, prioritizeInbox: false)
-            var folders: [(path: String, name: String, count: Int)] = []
-            func walk(_ node: KnowledgeTreeFolder) {
-                for child in node.folders {
-                    folders.append((path: child.path, name: child.name, count: child.count))
-                    walk(child)
-                }
-            }
-            walk(tree)
-
-            var scored: [(rank: Int, path: String, count: Int)] = []
-            for f in folders {
-                let pathLower = f.path.lowercased()
-                if existingPaths.contains(pathLower) { continue }
-                if qLower.isEmpty {
-                    scored.append((0, f.path, f.count))
-                    continue
-                }
-                let nameLower = f.name.lowercased()
-                let rank: Int
-                if pathLower == qLower || nameLower == qLower {
-                    rank = 0
-                } else if nameLower.hasPrefix(qLower) {
-                    rank = 1
-                } else if pathLower.hasPrefix(qLower) {
-                    rank = 2
-                } else if nameLower.contains(qLower) {
-                    rank = 3
-                } else if pathLower.contains(qLower) {
-                    rank = 4
-                } else {
-                    continue
-                }
-                scored.append((rank, f.path, f.count))
-            }
-
-            scored.sort { lhs, rhs in
-                if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
-                let cmp = lhs.path.localizedStandardCompare(rhs.path)
-                return cmp == .orderedSame ? lhs.path < rhs.path : cmp == .orderedAscending
-            }
-
-            return scored.prefix(limit).map { item in
-                KnowledgeLinkSuggestion(
-                    kind: .folder,
-                    path: item.path,
-                    title: "\(item.path)/",
-                    subtitle: "\(item.count) page\(item.count == 1 ? "" : "s")",
-                    pageCount: item.count
-                )
-            }
+        let pageInputs = pages.map {
+            ShWsKnowledgePageInput(path: $0.path, title: $0.title, updatedAt: $0.updatedAt)
         }
-
-        // Page suggestions
-        var seenPaths = Set<String>()
-        var scored: [(rank: Int, updatedAt: String, path: String, title: String, parent: String)] = []
-        for page in pages {
-            let normPath = KnowledgeShellLogic.normalizeFolderPath(page.path)
-            guard !normPath.isEmpty else { continue }
-            let pathLower = normPath.lowercased()
-            if existingPaths.contains(pathLower) || !seenPaths.insert(pathLower).inserted { continue }
-
-            let trimmedTitle = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayTitle = trimmedTitle.isEmpty ? KnowledgeShellLogic.nameOf(normPath) : trimmedTitle
-            let titleLower = displayTitle.lowercased()
-            let parent = KnowledgeShellLogic.parentOf(normPath)
-
-            let rank: Int
-            if qLower.isEmpty {
-                rank = 0
-            } else if titleLower == qLower || pathLower == qLower {
-                rank = 0
-            } else if titleLower.hasPrefix(qLower) {
-                rank = 1
-            } else if pathLower.hasPrefix(qLower) {
-                rank = 2
-            } else if titleLower.contains(qLower) {
-                rank = 3
-            } else if pathLower.contains(qLower) {
-                rank = 4
-            } else {
-                continue
-            }
-            scored.append((rank, page.updatedAt, normPath, displayTitle, parent))
+        let existingInputs = existingLinks.map {
+            ShWsKnowledgeExistingLinkInput(kind: $0.kind.rawValue, path: $0.path)
         }
-
-        scored.sort { lhs, rhs in
-            if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
-            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-            let cmp = lhs.path.localizedStandardCompare(rhs.path)
-            return cmp == .orderedSame ? lhs.path < rhs.path : cmp == .orderedAscending
-        }
-
-        return scored.prefix(limit).map { item in
+        return shWsSpacesKnowledgeLinkSuggestions(
+            query: query,
+            kind: kind.rawValue,
+            pages: pageInputs,
+            existingLinks: existingInputs,
+            limit: Int64(limit)
+        ).map { item in
             KnowledgeLinkSuggestion(
-                kind: .page,
+                kind: API.ChatSpaceKnowledgeLinkKind(rawValue: item.kind),
                 path: item.path,
                 title: item.title,
-                subtitle: item.parent.isEmpty ? nil : item.parent
+                subtitle: item.subtitle,
+                pageCount: item.pageCount.map(Int.init)
             )
         }
     }
@@ -592,24 +447,12 @@ public enum SpacesLogic {
 
     /// Toggles `connectorId` in a space's connector list, preserving order and avoiding duplicates.
     public static func toggledConnectorIds(_ current: [String], toggling connectorId: String) -> [String] {
-        if current.contains(connectorId) {
-            return current.filter { $0 != connectorId }
-        }
-        var next: [String] = []
-        var seen = Set<String>()
-        for id in current where seen.insert(id).inserted {
-            next.append(id)
-        }
-        if seen.insert(connectorId).inserted {
-            next.append(connectorId)
-        }
-        return next
+        shWsSpacesToggledConnectorIds(current: current, connectorId: connectorId)
     }
 
     /// Formats a space's saved memory count, or nil when zero.
     public static func memoryCountLabel(_ count: Int) -> String? {
-        guard count > 0 else { return nil }
-        return count == 1 ? "1 saved memory" : "\(count) saved memories"
+        shWsSpacesMemoryCountLabel(count: Int64(count))
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Search Engines
 
@@ -20,27 +21,14 @@ public enum BrowserSearchEngine: String, Codable, Sendable, CaseIterable, Hashab
     }
 
     public func searchURL(for query: String) -> URL? {
-        var comps = URLComponents()
-        comps.scheme = "https"
-        switch self {
-        case .duckDuckGo:
-            comps.host = "duckduckgo.com"
-            comps.path = "/"
-            comps.queryItems = [URLQueryItem(name: "q", value: query)]
-        case .kagi:
-            comps.host = "kagi.com"
-            comps.path = "/search"
-            comps.queryItems = [URLQueryItem(name: "q", value: query)]
-        case .brave:
-            comps.host = "search.brave.com"
-            comps.path = "/search"
-            comps.queryItems = [URLQueryItem(name: "q", value: query)]
-        case .google:
-            comps.host = "www.google.com"
-            comps.path = "/search"
-            comps.queryItems = [URLQueryItem(name: "q", value: query)]
-        }
-        return comps.url
+        struct Req: Encodable { let engine: String; let query: String }
+        struct Resp: Decodable { let value: String }
+        let json = brCoreCall(
+            op: "models.search_url",
+            inputJson: RustBridge.encode(Req(engine: rawValue, query: query))
+        )
+        guard let str = RustBridge.decode(Resp.self, from: json)?.value else { return nil }
+        return URL(string: str)
     }
 }
 
@@ -468,16 +456,27 @@ public struct BrowserLayoutConfig: Codable, Sendable, Equatable, Hashable {
     }
 
     public static func clampZoom(_ value: Double) -> Double {
-        guard value.isFinite else { return 1.0 }
-        let clamped = min(maxZoom, max(minZoom, value))
-        return (clamped * 100).rounded() / 100
+        struct Req: Encodable { let value: Double? }
+        struct Resp: Decodable { let value: Double }
+        let json = brCoreCall(
+            op: "models.clamp_zoom",
+            inputJson: RustBridge.encode(Req(value: value.isFinite ? value : nil))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? 1.0
     }
 
     public func effectiveZoom(for host: String?, siteZooms: [String: Double]) -> Double {
-        if let host, !host.isEmpty, let site = siteZooms[host.lowercased()] {
-            return min(3.0, max(0.3, site))
+        struct Req: Encodable {
+            let defaultZoom: Double
+            let host: String?
+            let siteZooms: [String: Double]
         }
-        return Self.clampZoom(defaultZoom)
+        struct Resp: Decodable { let value: Double }
+        let json = brCoreCall(
+            op: "models.effective_zoom",
+            inputJson: RustBridge.encode(Req(defaultZoom: defaultZoom, host: host, siteZooms: siteZooms))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? Self.clampZoom(defaultZoom)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -663,66 +662,15 @@ public enum BrowserStorage {
     }
 
     private static func sanitize(_ state: BrowserPersistedState) -> BrowserPersistedState {
-        var out = state
-        out.tabs = sanitizeTabs(state.tabs)
-        if let active = out.activeTabId, !out.tabs.contains(where: { $0.id == active }) {
-            out.activeTabId = out.tabs.first?.id
-        }
-        if out.history.count > maxHistoryEntries {
-            out.history = Array(out.history.prefix(maxHistoryEntries))
-        }
-
-        if out.profiles.isEmpty {
-            let personal = BrowserProfile.defaultPersonal(
-                tabs: out.tabs,
-                activeTabId: out.activeTabId,
-                bookmarks: out.bookmarks,
-                history: out.history,
-                adBlockDisabledHosts: out.adBlockDisabledHosts,
-                siteZooms: out.siteZooms
-            )
-            out.profiles = [personal]
-            out.activeProfileId = personal.id
-        } else {
-            out.profiles = out.profiles.map { profile in
-                var p = profile
-                let groupIDs = Set(p.tabGroups.map(\.id))
-                p.tabs = sanitizeTabs(p.tabs).map { tab in
-                    var t = tab
-                    if let gid = t.groupId, !groupIDs.contains(gid) { t.groupId = nil }
-                    return t
-                }
-                if let active = p.activeTabId, !p.tabs.contains(where: { $0.id == active }) {
-                    p.activeTabId = p.tabs.first?.id
-                }
-                if let split = p.splitTabId,
-                   split == p.activeTabId || !p.tabs.contains(where: { $0.id == split })
-                {
-                    p.splitTabId = nil
-                }
-                p.splitRatio = min(0.8, max(0.2, p.splitRatio))
-                if p.history.count > maxHistoryEntries {
-                    p.history = Array(p.history.prefix(maxHistoryEntries))
-                }
-                return p
-            }
-            if let active = out.activeProfileId, !out.profiles.contains(where: { $0.id == active }) {
-                out.activeProfileId = out.profiles.first?.id
-            }
-        }
-        // Mirror active profile fields into legacy top-level properties for older readers/tests.
-        if let activeProfile = out.profiles.first(where: { $0.id == out.activeProfileId }) ?? out.profiles.first {
-            out.tabs = activeProfile.tabs
-            out.activeTabId = activeProfile.activeTabId
-            out.bookmarks = activeProfile.bookmarks
-            out.history = activeProfile.history
-            out.adBlockDisabledHosts = activeProfile.adBlockDisabledHosts
-            out.siteZooms = activeProfile.siteZooms
-        }
-        return out
-    }
-
-    private static func sanitizeTabs(_ tabs: [BrowserTabRecord]) -> [BrowserTabRecord] {
-        tabs.filter { !$0.isPrivate }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let stateData = try? encoder.encode(state),
+              let stateJSON = String(data: stateData, encoding: .utf8)
+        else { return state }
+        let inputJSON = "{\"state\":\(stateJSON),\"maxHistoryEntries\":\(maxHistoryEntries)}"
+        let outputJSON = brCoreCall(op: "models.sanitize_persisted_state", inputJson: inputJSON)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode(BrowserPersistedState.self, from: Data(outputJSON.utf8))) ?? state
     }
 }

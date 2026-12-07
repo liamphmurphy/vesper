@@ -1,0 +1,31 @@
+//! Module root for `domains/chat_companion/chat`.
+
+pub mod character_state;
+pub mod citation_placement;
+pub mod companion_actions;
+pub mod companion_filter;
+pub mod companion_live;
+pub mod composer_commands;
+pub mod composer_modes;
+pub mod context_meter;
+pub mod dock_chats;
+pub mod entity_ref;
+pub mod followup;
+pub mod inspector;
+pub mod keyboard_export;
+pub mod live_caption;
+pub mod outline;
+pub mod pr_gate_config;
+pub mod pr_gate_pipeline;
+pub mod prompt_template;
+pub mod push_placement;
+pub mod read_aloud;
+pub mod reply_variant;
+pub mod rich_block;
+pub mod script_inspector;
+pub mod selection;
+pub mod suggested_prompts;
+pub mod tabletop_rules;
+pub mod tone;
+pub mod work_companion;
+pub mod work_note;

@@ -1,6 +1,8 @@
 import CoreGraphics
+import VesperClient
 
 /// Maps root user space to the canvas view's points at a zoom (points per user unit).
+/// Backed by Rust core (`shell/workspace/mockup_canvas.rs`).
 public struct MockupCanvasMapping: Equatable, Sendable {
     public var viewBox: CGRect
     public var zoom: CGFloat
@@ -10,51 +12,66 @@ public struct MockupCanvasMapping: Equatable, Sendable {
         self.zoom = zoom
     }
 
+    private var rustViewBox: ShWsRect {
+        ShWsRect(x: Double(viewBox.minX), y: Double(viewBox.minY), width: Double(viewBox.width), height: Double(viewBox.height))
+    }
+
     public func point(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: (p.x - viewBox.minX) * zoom, y: (p.y - viewBox.minY) * zoom)
+        let out = shWsMockupPoint(viewBox: rustViewBox, zoom: Double(zoom), p: ShWsPoint(x: Double(p.x), y: Double(p.y)))
+        return CGPoint(x: out.x, y: out.y)
     }
 
     public func rect(_ r: CGRect) -> CGRect {
-        CGRect(origin: point(r.origin), size: CGSize(width: r.width * zoom, height: r.height * zoom))
+        let out = shWsMockupRect(
+            viewBox: rustViewBox,
+            zoom: Double(zoom),
+            r: ShWsRect(x: Double(r.minX), y: Double(r.minY), width: Double(r.width), height: Double(r.height))
+        )
+        return CGRect(x: out.x, y: out.y, width: out.width, height: out.height)
     }
 
     public func user(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: p.x / zoom + viewBox.minX, y: p.y / zoom + viewBox.minY)
+        let out = shWsMockupUser(viewBox: rustViewBox, zoom: Double(zoom), p: ShWsPoint(x: Double(p.x), y: Double(p.y)))
+        return CGPoint(x: out.x, y: out.y)
     }
 
-    public var size: CGSize { CGSize(width: viewBox.width * zoom, height: viewBox.height * zoom) }
+    public var size: CGSize {
+        let out = shWsMockupSize(viewBox: rustViewBox, zoom: Double(zoom))
+        return CGSize(width: out.width, height: out.height)
+    }
 }
 
 public enum MockupResizeHandle: CaseIterable, Sendable {
     case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left
 
-    public func anchor(in r: CGRect) -> CGPoint {
+    private var rustHandle: ShWsResizeHandle {
         switch self {
-        case .topLeft: CGPoint(x: r.minX, y: r.minY)
-        case .top: CGPoint(x: r.midX, y: r.minY)
-        case .topRight: CGPoint(x: r.maxX, y: r.minY)
-        case .right: CGPoint(x: r.maxX, y: r.midY)
-        case .bottomRight: CGPoint(x: r.maxX, y: r.maxY)
-        case .bottom: CGPoint(x: r.midX, y: r.maxY)
-        case .bottomLeft: CGPoint(x: r.minX, y: r.maxY)
-        case .left: CGPoint(x: r.minX, y: r.midY)
+        case .topLeft: .topLeft
+        case .top: .top
+        case .topRight: .topRight
+        case .right: .right
+        case .bottomRight: .bottomRight
+        case .bottom: .bottom
+        case .bottomLeft: .bottomLeft
+        case .left: .left
         }
+    }
+
+    public func anchor(in r: CGRect) -> CGPoint {
+        let out = shWsMockupHandleAnchor(
+            handle: rustHandle,
+            r: ShWsRect(x: Double(r.minX), y: Double(r.minY), width: Double(r.width), height: Double(r.height))
+        )
+        return CGPoint(x: out.x, y: out.y)
     }
 
     /// The rect after dragging this handle by `d` (same space as `r`), never flipped or empty.
     public func resized(_ r: CGRect, by d: CGSize) -> CGRect {
-        var minX = r.minX, minY = r.minY, maxX = r.maxX, maxY = r.maxY
-        switch self {
-        case .topLeft: minX += d.width; minY += d.height
-        case .top: minY += d.height
-        case .topRight: maxX += d.width; minY += d.height
-        case .right: maxX += d.width
-        case .bottomRight: maxX += d.width; maxY += d.height
-        case .bottom: maxY += d.height
-        case .bottomLeft: minX += d.width; maxY += d.height
-        case .left: minX += d.width
-        }
-        let x0 = min(minX, maxX), x1 = max(minX, maxX), y0 = min(minY, maxY), y1 = max(minY, maxY)
-        return CGRect(x: x0, y: y0, width: max(x1 - x0, 1), height: max(y1 - y0, 1))
+        let out = shWsMockupHandleResized(
+            handle: rustHandle,
+            r: ShWsRect(x: Double(r.minX), y: Double(r.minY), width: Double(r.width), height: Double(r.height)),
+            delta: ShWsSize(width: Double(d.width), height: Double(d.height))
+        )
+        return CGRect(x: out.x, y: out.y, width: out.width, height: out.height)
     }
 }

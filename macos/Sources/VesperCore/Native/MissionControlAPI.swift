@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// One pending PR push request surfaced across all chats in Mission Control.
 public struct MissionPushRequest: Codable, Sendable, Equatable, Identifiable {
@@ -198,7 +199,7 @@ public enum MissionAPI {
         APIRequest(
             method: "GET",
             template: "/mission/push-requests",
-            path: "/api/v1/mission/push-requests",
+            path: shWsMissionApiPath(endpoint: "push_requests"),
             decode: .json
         )
     }
@@ -207,7 +208,7 @@ public enum MissionAPI {
         APIRequest(
             method: "POST",
             template: "/mission/clear",
-            path: "/api/v1/mission/clear",
+            path: shWsMissionApiPath(endpoint: "clear"),
             body: .json(body),
             decode: .json
         )

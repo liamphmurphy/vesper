@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Chat list sidebar `NavModel` builder and command mapper.
 /// Mirrors `web/lib/native-shell/chats-model.ts` with local-day grouping (`Today`, `Yesterday`,
@@ -25,7 +26,7 @@ public enum ChatNav {
     /// `persona_id` for GET /chats from the sidebar's persona pick. The "All" pick ("") must send
     /// `all` explicitly: the server reads an omitted `persona_id` as the caller's default persona.
     public static func listPersonaQuery(_ selectedPersonaId: String) -> String {
-        selectedPersonaId.isEmpty ? "all" : selectedPersonaId
+        shNavChatListPersonaQuery(selectedPersonaId: selectedPersonaId)
     }
 
     public enum MenuAction {
@@ -245,14 +246,12 @@ public enum ChatNav {
     // MARK: - Helpers
 
     public static func chatTitle(_ raw: String) -> String {
-        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? "New conversation" : t
+        shNavChatTitle(raw: raw)
     }
 
     /// Running wins over unread; the currently open chat never shows an unread dot.
     public static func rowMark(state: String, unread: Int, isOpen: Bool) -> RowMark? {
-        if state == "running" { return .running }
-        return !isOpen && unread > 0 ? .unread : nil
+        shNavChatRowMark(state: state, unread: Int64(unread), isOpen: isOpen).flatMap(RowMark.init(rawValue:))
     }
 
     public static func filterChats(
@@ -261,17 +260,18 @@ public enum ChatNav {
         spaceId: String = "",
         personaId: String = ""
     ) -> [ChatRow] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return chats.filter { row in
-            if !spaceId.isEmpty && row.spaceId != spaceId { return false }
-            if !personaId.isEmpty && row.personaId != personaId { return false }
-            if !q.isEmpty {
-                let titleMatch = row.title.lowercased().contains(q)
-                let personaMatch = row.personaName?.lowercased().contains(q) ?? false
-                let participantMatch = row.participantNames.contains { $0.lowercased().contains(q) }
-                if !titleMatch && !personaMatch && !participantMatch { return false }
-            }
-            return true
+        let inputs = chats.map { row in
+            ShNavChatRowFilterInput(
+                title: row.title,
+                spaceId: row.spaceId,
+                personaId: row.personaId,
+                personaName: row.personaName,
+                participantNames: row.participantNames
+            )
+        }
+        return shNavChatFilterIndices(rows: inputs, query: query, spaceId: spaceId, personaId: personaId).compactMap { idx in
+            let i = Int(idx)
+            return i < chats.count ? chats[i] : nil
         }
     }
 
@@ -285,37 +285,29 @@ public enum ChatNav {
         let startYesterday = calendar.date(byAdding: .day, value: -1, to: startToday) ?? startToday.addingTimeInterval(-86_400)
         let start7Days = calendar.date(byAdding: .day, value: -7, to: startToday) ?? startToday.addingTimeInterval(-7 * 86_400)
 
-        var buckets: [DayBucket: [ChatRow]] = [:]
-        for chat in chats {
-            if chat.pinned {
-                buckets[.pinned, default: []].append(chat)
-                continue
-            }
-            let date = APIDate.parse(chat.lastMessageAt ?? chat.createdAt) ?? Date.distantPast
-            let bucket: DayBucket
-            if date >= startToday {
-                bucket = .today
-            } else if date >= startYesterday {
-                bucket = .yesterday
-            } else if date >= start7Days {
-                bucket = .previous7Days
-            } else {
-                bucket = .older
-            }
-            buckets[bucket, default: []].append(chat)
+        let inputs = chats.map { chat in
+            ShNavChatDayInput(
+                pinned: chat.pinned,
+                timestampEpoch: APIDate.parse(chat.lastMessageAt ?? chat.createdAt)?.timeIntervalSince1970
+            )
         }
-
-        return DayBucket.allCases.compactMap { bucket in
-            guard let list = buckets[bucket], !list.isEmpty else { return nil }
-            return Group(bucket: bucket, chats: list)
+        return shNavChatGroupByDay(
+            rows: inputs,
+            startTodayEpoch: startToday.timeIntervalSince1970,
+            startYesterdayEpoch: startYesterday.timeIntervalSince1970,
+            start7DaysEpoch: start7Days.timeIntervalSince1970
+        ).compactMap { group in
+            guard let bucket = DayBucket(rawValue: group.bucket) else { return nil }
+            let rows = group.indices.compactMap { idx -> ChatRow? in
+                let i = Int(idx)
+                return i < chats.count ? chats[i] : nil
+            }
+            return rows.isEmpty ? nil : Group(bucket: bucket, chats: rows)
         }
     }
 
     public static func avatar(name: String, color: String?, imageUrl: String?, origin: URL?) -> Avatar {
-        let literal = color.flatMap { c in
-            let low = c.lowercased()
-            return (low.hasPrefix("#") || low.hasPrefix("rgb") || low.hasPrefix("hsl")) ? c : nil
-        }
+        let literal = shNavChatAvatarColor(color: color)
         let resolvedImage = imageUrl.flatMap { raw -> String? in
             guard !raw.isEmpty else { return nil }
             return URL(string: raw, relativeTo: origin)?.absoluteURL.absoluteString
@@ -324,10 +316,7 @@ public enum ChatNav {
     }
 
     public static func initials(_ name: String) -> String {
-        let words = name.split(whereSeparator: \.isWhitespace)
-        let letters = words.count > 1 ? [words[0], words[words.count - 1]] : words
-        let out = letters.compactMap { $0.first.map { String($0).uppercased() } }.joined()
-        return out.isEmpty ? "?" : out
+        shNavChatInitials(name: name)
     }
 
     public static func chatMenu(archived: Bool, pinned: Bool) -> [MenuItem] {
@@ -467,9 +456,7 @@ public enum ChatNav {
     }
 
     public static func hitItem(_ hit: SearchHit) -> NavItem {
-        let cleanSnippet = hit.snippet
-            .replacingOccurrences(of: "\u{E000}", with: "")
-            .replacingOccurrences(of: "\u{E001}", with: "")
+        let cleanSnippet = shNavChatCleanSnippet(snippet: hit.snippet)
         return NavItem(
             id: "\(hitPrefix)\(hit.messageId)",
             title: chatTitle(hit.chatTitle),
@@ -651,71 +638,28 @@ public enum ChatNav {
     }
 
     public static func action(for command: NativeCommand) -> Action? {
-        switch command {
-        case .navAction(id, newChatAction, _, _):
-            return .newChat(personaId: nil)
-        case .navAction(id, newSpaceAction, _, _):
-            return .newSpace
-        case .navAction(id, newScheduledAction, _, _):
-            return .newScheduledChat
-        case .navAction(id, viewAction, _, let menuItemId):
-            switch menuItemId {
-            case viewActive: return .selectView(.active)
-            case viewArchived: return .selectView(.archived)
-            case newSpaceAction: return .newSpace
-            case newScheduledAction: return .newScheduledChat
-            case viewAllSchedules: return .openAllSchedules(newTab: false)
-            default: return nil
-            }
-        case .navAction(id, let actionId, let itemId, _):
-            guard let itemId else { return nil }
-            switch actionId {
-            case MenuAction.openInNewTab:
-                if itemId == allSchedulesItemId {
-                    return .openAllSchedules(newTab: true)
-                }
-                if itemId.hasPrefix(hitPrefix) {
-                    return .selectSearchHit(messageId: String(itemId.dropFirst(hitPrefix.count)), newTab: true)
-                }
-                if itemId.hasPrefix(spacePrefix) {
-                    return .selectSpace(id: String(itemId.dropFirst(spacePrefix.count)), newTab: true)
-                }
-                return .selectChat(id: itemId, newTab: true)
-            case MenuAction.rename: return .renameChat(id: itemId)
-            case MenuAction.pin: return .pinChat(id: itemId, pinned: true)
-            case MenuAction.unpin: return .pinChat(id: itemId, pinned: false)
-            case MenuAction.archive: return .archiveChat(id: itemId)
-            case MenuAction.restore: return .restoreChat(id: itemId)
-            case MenuAction.delete: return .deleteChat(id: itemId)
-            case MenuAction.runScheduledNow: return .runScheduledNow(chatId: itemId)
-            case MenuAction.toggleScheduledEnabled: return .toggleScheduledEnabled(chatId: itemId)
-            case MenuAction.editSchedule: return .editSchedule(chatId: itemId)
-            default: return nil
-            }
-        case .navPicker(id, personaPicker, let value):
-            return .pickPersona(value)
-        case .navFilter(id, spaceFilter, let value, _):
-            return .filterSpace(value)
-        case .navFilter(id, personaFilter, let value, _):
-            return .filterPersona(value)
-        case .navSearch(id, searchId, let value):
-            return .search(value)
-        case .navActivate(id, let item, let newTab):
-            if item == allSchedulesItemId {
-                return .openAllSchedules(newTab: newTab)
-            }
-            if item.hasPrefix(startWithPrefix) {
-                return .newChat(personaId: String(item.dropFirst(startWithPrefix.count)))
-            }
-            if item.hasPrefix(hitPrefix) {
-                return .selectSearchHit(messageId: String(item.dropFirst(hitPrefix.count)), newTab: newTab)
-            }
-            if item.hasPrefix(spacePrefix) {
-                return .selectSpace(id: String(item.dropFirst(spacePrefix.count)), newTab: newTab)
-            }
-            return .selectChat(id: item, newTab: newTab)
-        default:
-            return nil
+        guard let raw = shNavChatRouteCommand(cmd: command.shNavInput) else { return nil }
+        switch raw {
+        case .newChat(let personaId): return .newChat(personaId: personaId)
+        case .newSpace: return .newSpace
+        case .newScheduledChat: return .newScheduledChat
+        case .openAllSchedules(let newTab): return .openAllSchedules(newTab: newTab)
+        case .selectChat(let id, let newTab): return .selectChat(id: id, newTab: newTab)
+        case .selectSearchHit(let messageId, let newTab): return .selectSearchHit(messageId: messageId, newTab: newTab)
+        case .selectSpace(let id, let newTab): return .selectSpace(id: id, newTab: newTab)
+        case .selectView(let view): return ViewMode(rawValue: view).map(Action.selectView)
+        case .filterSpace(let value): return .filterSpace(value)
+        case .filterPersona(let value): return .filterPersona(value)
+        case .pickPersona(let value): return .pickPersona(value)
+        case .search(let value): return .search(value)
+        case .renameChat(let id): return .renameChat(id: id)
+        case .pinChat(let id, let pinned): return .pinChat(id: id, pinned: pinned)
+        case .archiveChat(let id): return .archiveChat(id: id)
+        case .restoreChat(let id): return .restoreChat(id: id)
+        case .deleteChat(let id): return .deleteChat(id: id)
+        case .runScheduledNow(let chatId): return .runScheduledNow(chatId: chatId)
+        case .toggleScheduledEnabled(let chatId): return .toggleScheduledEnabled(chatId: chatId)
+        case .editSchedule(let chatId): return .editSchedule(chatId: chatId)
         }
     }
 }

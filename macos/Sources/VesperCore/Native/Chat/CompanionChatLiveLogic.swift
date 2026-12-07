@@ -1,12 +1,8 @@
 import Foundation
+import VesperClient
 
 /// Feeds the companion's live `/events` frames (`chat.delta` tokens and pushed `run.event`s) into
 /// one app-wide `ChatStreamStore`, the way the desktop's `SystemServices` feeds `chatStreams`.
-///
-/// It chains onto the connection's `EventStream.onServerEvent` rather than watching
-/// `CompanionConnectionManager.lastEvent`: SwiftUI coalesces `onChange` between frames, and a
-/// dropped `chat.delta` is a hole in the streamed text. The connection's own handler (QueryStore
-/// invalidation, `eventVersion`) still runs first for every frame.
 @MainActor
 public final class CompanionChatStreamTap {
     public static let shared = CompanionChatStreamTap()
@@ -27,8 +23,7 @@ public final class CompanionChatStreamTap {
     public var isAttached: Bool { attached != nil }
 
     /// Chains onto `stream`. Attaching the same stream again is a no-op, so views can call this on
-    /// every appearance. A new stream (a reconnect) drops buffered text: frames sent while the
-    /// old one was down are gone, and the refetched messages carry what was said.
+    /// every appearance.
     public func attach(to stream: EventStream?) {
         guard let stream else {
             attached = nil
@@ -58,9 +53,7 @@ public enum CompanionChatLiveLogic {
     /// How long a running turn may go without any frame before the screen polls for it.
     public static let quietInterval: TimeInterval = 15
 
-    /// Whether a running turn needs a polled refresh: only when no event stream is attached, or
-    /// nothing at all has arrived over it for `quietAfter` (a dropped cellular stream that the
-    /// connection hasn't noticed yet). A connected stream refreshes the screen by itself.
+    /// Whether a running turn needs a polled refresh.
     public static func needsFallbackRefresh(
         isRunning: Bool,
         streamAttached: Bool,
@@ -68,10 +61,13 @@ public enum CompanionChatLiveLogic {
         now: Date,
         quietAfter: TimeInterval = quietInterval
     ) -> Bool {
-        guard isRunning else { return false }
-        guard streamAttached else { return true }
-        guard let lastEventAt else { return true }
-        return now.timeIntervalSince(lastEventAt) >= quietAfter
+        ccChatCompanionNeedsFallbackRefresh(
+            isRunning: isRunning,
+            streamAttached: streamAttached,
+            lastEventAtSecs: lastEventAt?.timeIntervalSince1970,
+            nowSecs: now.timeIntervalSince1970,
+            quietAfterSecs: quietAfter
+        )
     }
 
     /// The running turn's events for the working card: the fetched ones plus newer frames pushed
@@ -96,27 +92,40 @@ public enum CompanionChatLiveLogic {
     /// voice when the stream belongs to another run.
     @MainActor
     public static func voice(stream: ChatStreamingTurn?, runId: String?, confirmedOpening: String?) -> ChatLiveVoice {
-        guard let stream else { return ChatLiveVoice() }
-        if let runId, !runId.isEmpty, !stream.runId.isEmpty, stream.runId != runId {
-            return ChatLiveVoice()
-        }
-        return ChatLiveCaptionLogic.voice(
-            closedSegments: stream.closedSegments,
-            liveText: stream.rawText,
+        let rust = ccChatCompanionLiveVoice(
+            hasStream: stream != nil,
+            streamRunId: stream?.runId ?? "",
+            closedSegments: stream?.closedSegments ?? [],
+            liveText: stream?.rawText ?? "",
+            runId: runId,
             confirmedOpening: confirmedOpening
+        )
+        let placement: ChatLiveTextPlacement? = rust.live.map {
+            switch $0 {
+            case .opening: .opening
+            case .caption: .caption
+            case .reply: .reply
+            }
+        }
+        return ChatLiveVoice(
+            settledOpening: rust.settledOpening,
+            settledCaption: rust.settledCaption,
+            settledReplies: rust.settledReplies,
+            live: placement
         )
     }
 
     /// Unified text-first blocks for a running turn (or empty when the stream belongs to another run).
     @MainActor
     public static func streamBlocks(stream: ChatStreamingTurn?, runId: String?, confirmedOpening: String?) -> ChatLiveStreamBlocks {
-        if let stream, let runId, !runId.isEmpty, !stream.runId.isEmpty, stream.runId != runId {
-            return ChatLiveCaptionLogic.streamBlocks(closedSegments: [], liveText: "", confirmedOpening: confirmedOpening)
-        }
-        return ChatLiveCaptionLogic.streamBlocks(
+        let rust = ccChatCompanionLiveStreamBlocks(
+            hasStream: stream != nil,
+            streamRunId: stream?.runId ?? "",
             closedSegments: stream?.closedSegments ?? [],
             liveText: stream?.rawText ?? "",
+            runId: runId,
             confirmedOpening: confirmedOpening
         )
+        return ChatLiveStreamBlocks(settled: rust.settled, hasLive: rust.hasLive)
     }
 }

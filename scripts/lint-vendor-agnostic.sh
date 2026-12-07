@@ -66,7 +66,6 @@ LINE_RULES = [
             "macos/Sources/VesperCore/Settings/SettingsHelpers.swift",
             "macos/Sources/VesperCore/Settings/SubagentTierRulesLogic.swift",
             "macos/Sources/VesperCore/API/EvalsAPI.swift",
-            "macos/Sources/VesperCore/API/Generated/**",
         ],
         re.compile(r'((?:==|!=|case\s+)\s*(?:\.(?:claudeCode|codex|antigravity)\b|"(?:claude-code|codex|antigravity)")|API\.Harness\.(?:claudeCode|codex|antigravity)\b)'),
         True,

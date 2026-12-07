@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure `NavModel` builder and `NativeCommand` parser for the Agent Eval Studio (`/evals`).
 public enum EvalsNav: Sendable {
@@ -43,10 +44,12 @@ public enum EvalsNav: Sendable {
         loading: Bool = false
     ) -> NavModel {
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let needle = trimmed.lowercased()
-        let filteredSuites = needle.isEmpty ? suites : suites.filter { suite in
-            suite.name.lowercased().contains(needle)
-                || suite.description.lowercased().contains(needle)
+        let filteredSuites = shNavEvalsFilterSuites(
+            suites: suites.map { ShNavEvalSuiteFilterInput(name: $0.name, description: $0.description) },
+            search: search
+        ).compactMap { idx -> EvalSuite? in
+            let i = Int(idx)
+            return i < suites.count ? suites[i] : nil
         }
 
         let suiteItems: [NavItem] = filteredSuites.map { suite in
@@ -101,26 +104,15 @@ public enum EvalsNav: Sendable {
     }
 
     public static func action(for command: NativeCommand) -> Action? {
-        switch command {
-        case .navAction(navId, newSuiteActionId, _, _):
-            return .newSuite
-        case .navAction(navId, refreshActionId, _, _):
-            return .refresh
-        case .navAction(navId, runSuiteMenuId, let itemId?, _):
-            guard itemId.hasPrefix(suitePrefix) else { return nil }
-            return .runSuite(id: String(itemId.dropFirst(suitePrefix.count)))
-        case .navAction(navId, deleteSuiteMenuId, let itemId?, _):
-            guard itemId.hasPrefix(suitePrefix) else { return nil }
-            return .deleteSuite(id: String(itemId.dropFirst(suitePrefix.count)))
-        case .navPicker(navId, tabPickerId, let value):
-            return StudioTab(rawValue: value).map(Action.selectTab)
-        case .navSearch(navId, searchId, let value):
-            return .search(value)
-        case .navActivate(navId, let itemId, _):
-            guard itemId.hasPrefix(suitePrefix) else { return nil }
-            return .selectSuite(id: String(itemId.dropFirst(suitePrefix.count)))
-        default:
-            return nil
+        guard let raw = shNavEvalsRouteCommand(cmd: command.shNavInput) else { return nil }
+        switch raw {
+        case .newSuite: return .newSuite
+        case .refresh: return .refresh
+        case .search(let value): return .search(value)
+        case .selectTab(let tab): return StudioTab(rawValue: tab).map(Action.selectTab)
+        case .selectSuite(let id): return .selectSuite(id: id)
+        case .runSuite(let id): return .runSuite(id: id)
+        case .deleteSuite(let id): return .deleteSuite(id: id)
         }
     }
 }

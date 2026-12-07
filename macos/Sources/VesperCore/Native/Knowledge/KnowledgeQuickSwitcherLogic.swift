@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Knowledge Quick Switcher Models
 
@@ -45,24 +46,47 @@ public struct KnowledgeQuickSwitcherItem: Sendable, Equatable, Hashable, Identif
 
 // MARK: - Fuzzy Ranking Logic
 
-/// Pure Foundation fuzzy search & ranking engine for Knowledge Quick Switcher (`⌘O`):
-/// searches across docs, current-page live headings, cross-doc headings, and `attachments/`.
+/// Fuzzy search & ranking engine for Knowledge Quick Switcher (`⌘O`), backed by Rust
+/// (`domains::knowledge::panels::quick_switcher`).
 public enum KnowledgeQuickSwitcherLogic: Sendable {
+    private struct ParseReq: Encodable { let raw: String; let selectedScope: String }
+    private struct ParseRes: Decodable { let scope: String; let text: String }
+    private struct PageDTO: Encodable {
+        let id: String; let displayTitle: String; let path: String; let folderDisplay: String
+        let tags: [String]; let summary: String; let kind: String
+    }
+    private struct CurHeadingDTO: Encodable { let index: Int; let level: Int; let text: String }
+    private struct VaultHeadingDTO: Encodable {
+        let id: String; let pageId: String; let pageTitle: String; let pagePath: String
+        let pageNameFallback: String; let level: Int; let heading: String
+    }
+    private struct AttDTO: Encodable {
+        let id: String; let filename: String; let path: String; let contentType: String
+        let usageSummary: String; let isOrphaned: Bool
+    }
+    private struct SearchReq: Encodable {
+        let query: String; let scope: String; let pages: [PageDTO]; let attachments: [AttDTO]
+        let vaultHeadings: [VaultHeadingDTO]; let currentPageId: String?; let currentPageTitle: String?
+        let currentHeadings: [CurHeadingDTO]; let limit: Int
+    }
+    private struct ResultDTO: Decodable {
+        let id: String; let scope: String; let title: String; let subtitle: String
+        let badge: String?; let targetKind: String; let targetIndex: Int; let pageLabel: String?
+    }
+
     /// Parses optional scope prefix shortcuts (`#query` -> headings, `!query` -> attachments).
     public static func parseQuery(
         _ raw: String,
         selectedScope: KnowledgeQuickSwitcherScope
     ) -> (scope: KnowledgeQuickSwitcherScope, text: String) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if selectedScope == .all {
-            if trimmed.hasPrefix("#") {
-                return (.headings, String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces))
-            }
-            if trimmed.hasPrefix("!") {
-                return (.attachments, String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces))
-            }
+        let json = knPanelsCall(
+            op: "quick_switcher.parse_query",
+            inputJson: RustBridge.encode(ParseReq(raw: raw, selectedScope: selectedScope.rawValue))
+        )
+        guard let res = RustBridge.decode(ParseRes.self, from: json) else {
+            return (selectedScope, raw.trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        return (selectedScope, trimmed)
+        return (KnowledgeQuickSwitcherScope(rawValue: res.scope) ?? selectedScope, res.text)
     }
 
     public static func search(
@@ -76,211 +100,85 @@ public enum KnowledgeQuickSwitcherLogic: Sendable {
         currentHeadings: [KnowledgeOutlineHeading] = [],
         limit: Int = 40
     ) -> [KnowledgeQuickSwitcherItem] {
-        let parsed = parseQuery(rawQuery, selectedScope: selectedScope)
-        let effectiveScope = parsed.scope
-        let q = parsed.text.lowercased()
-
-        var scored: [(item: KnowledgeQuickSwitcherItem, score: Int, order: Int)] = []
-        var order = 0
-
-        // 1. Docs / Pages
-        if effectiveScope == .all || effectiveScope == .pages {
-            for page in pages {
-                let title = KnowledgeShellLogic.displayTitle(for: page)
-                let folder = KnowledgeShellLogic.folderDisplay(of: page.path)
-                let tags = KnowledgeShellLogic.tags(of: page.properties).map { "#\($0)" }
-                let subtitle = ([folder] + tags.prefix(3)).joined(separator: " \u{00B7} ")
-                let badge: String? = switch page.kind {
-                case .sheet: "Sheet"
-                case .deck: "Deck"
-                case .design: "Design"
-                case .document: page.id == currentPageId ? "Open" : nil
+        let req = SearchReq(
+            query: rawQuery,
+            scope: selectedScope.rawValue,
+            pages: pages.map { p in
+                let kindStr: String = switch p.kind {
+                case .sheet: "sheet"
+                case .deck: "deck"
+                case .design: "design"
+                case .document: "document"
                 }
-
-                let score: Int?
-                if q.isEmpty {
-                    score = page.id == currentPageId ? 450 : 500
-                } else {
-                    score = bestScore(
-                        query: q,
-                        primary: title,
-                        secondary: page.path,
-                        extra: tags.joined(separator: " ") + " " + page.summary
-                    )
-                }
-                if let score {
-                    scored.append((
-                        KnowledgeQuickSwitcherItem(
-                            id: "page:\(page.id)",
-                            scope: .pages,
-                            title: title,
-                            subtitle: subtitle,
-                            badge: badge,
-                            target: .page(page)
-                        ),
-                        score,
-                        order
-                    ))
-                    order += 1
-                }
+                return PageDTO(
+                    id: p.id,
+                    displayTitle: KnowledgeShellLogic.displayTitle(for: p),
+                    path: p.path,
+                    folderDisplay: KnowledgeShellLogic.folderDisplay(of: p.path),
+                    tags: KnowledgeShellLogic.tags(of: p.properties),
+                    summary: p.summary,
+                    kind: kindStr
+                )
+            },
+            attachments: attachments.map {
+                AttDTO(
+                    id: $0.id,
+                    filename: $0.filename,
+                    path: $0.path,
+                    contentType: $0.contentType,
+                    usageSummary: $0.usageSummary,
+                    isOrphaned: $0.isOrphaned
+                )
+            },
+            vaultHeadings: vaultHeadings.map {
+                VaultHeadingDTO(
+                    id: $0.id,
+                    pageId: $0.pageId,
+                    pageTitle: $0.pageTitle,
+                    pagePath: $0.pagePath,
+                    pageNameFallback: KnowledgeShellLogic.nameOf($0.pagePath),
+                    level: $0.level,
+                    heading: $0.heading
+                )
+            },
+            currentPageId: currentPageId,
+            currentPageTitle: currentPageTitle,
+            currentHeadings: currentHeadings.map { CurHeadingDTO(index: $0.index, level: $0.level, text: $0.text) },
+            limit: max(0, limit)
+        )
+        let json = knPanelsCall(op: "quick_switcher.search", inputJson: RustBridge.encode(req))
+        let results = RustBridge.decode([ResultDTO].self, from: json, fallback: [])
+        return results.compactMap { r in
+            let scope = KnowledgeQuickSwitcherScope(rawValue: r.scope) ?? .pages
+            let target: KnowledgeQuickSwitcherTarget
+            switch r.targetKind {
+            case "page":
+                guard r.targetIndex < pages.count else { return nil }
+                target = .page(pages[r.targetIndex])
+            case "currentHeading":
+                guard let currentPageId, r.targetIndex < currentHeadings.count else { return nil }
+                target = .currentHeading(
+                    pageId: currentPageId,
+                    pageTitle: r.pageLabel ?? "Current doc",
+                    heading: currentHeadings[r.targetIndex]
+                )
+            case "vaultHeading":
+                guard r.targetIndex < vaultHeadings.count else { return nil }
+                target = .vaultHeading(vaultHeadings[r.targetIndex])
+            case "attachment":
+                guard r.targetIndex < attachments.count else { return nil }
+                target = .attachment(attachments[r.targetIndex])
+            default:
+                return nil
             }
+            return KnowledgeQuickSwitcherItem(
+                id: r.id,
+                scope: scope,
+                title: r.title,
+                subtitle: r.subtitle,
+                badge: r.badge,
+                target: target
+            )
         }
-
-        // 2. Headings (live current-doc headings + cross-doc server headings)
-        if effectiveScope == .all || effectiveScope == .headings {
-            if let currentPageId {
-                let pageLabel = (currentPageTitle?.isEmpty == false ? currentPageTitle! : "Current doc")
-                for heading in currentHeadings {
-                    let score: Int?
-                    if q.isEmpty {
-                        // In "All" mode with empty query, keep current-doc headings right after pages;
-                        // in Headings mode (or `#`), surface them at the very top.
-                        score = effectiveScope == .headings ? 700 : 320
-                    } else if let s = bestScore(query: q, primary: heading.text, secondary: pageLabel, extra: "h\(heading.level)") {
-                        score = s + 60 // Slight boost for headings in the currently open doc.
-                    } else {
-                        score = nil
-                    }
-                    if let score {
-                        scored.append((
-                            KnowledgeQuickSwitcherItem(
-                                id: "cur-heading:\(currentPageId):\(heading.index):\(heading.text)",
-                                scope: .headings,
-                                title: heading.text,
-                                subtitle: "\(pageLabel) \u{00B7} Current doc",
-                                badge: "H\(heading.level)",
-                                target: .currentHeading(pageId: currentPageId, pageTitle: pageLabel, heading: heading)
-                            ),
-                            score,
-                            order
-                        ))
-                        order += 1
-                    }
-                }
-            }
-
-            // Cross-doc headings (skip the currently open page since live headings above are fresher).
-            for h in vaultHeadings where h.pageId != currentPageId {
-                let pageName = h.pageTitle.isEmpty ? KnowledgeShellLogic.nameOf(h.pagePath) : h.pageTitle
-                let subtitle = h.pagePath.isEmpty ? pageName : h.pagePath
-                let score: Int?
-                if q.isEmpty {
-                    // Only show cross-doc headings when specifically browsing Headings or searching.
-                    score = effectiveScope == .headings ? 450 : nil
-                } else {
-                    score = bestScore(query: q, primary: h.heading, secondary: pageName, extra: h.pagePath)
-                }
-                if let score {
-                    scored.append((
-                        KnowledgeQuickSwitcherItem(
-                            id: "heading:\(h.id)",
-                            scope: .headings,
-                            title: h.heading,
-                            subtitle: subtitle,
-                            badge: "H\(h.level)",
-                            target: .vaultHeading(h)
-                        ),
-                        score,
-                        order
-                    ))
-                    order += 1
-                }
-            }
-        }
-
-        // 3. Attachments
-        if effectiveScope == .all || effectiveScope == .attachments {
-            for att in attachments {
-                let subtitle = "\(att.path) \u{00B7} \(att.usageSummary)"
-                let score: Int?
-                if q.isEmpty {
-                    score = effectiveScope == .attachments ? 600 : 360
-                } else {
-                    score = bestScore(
-                        query: q,
-                        primary: att.filename,
-                        secondary: att.path,
-                        extra: "\(att.contentType) \(att.usageSummary)"
-                    )
-                }
-                if let score {
-                    scored.append((
-                        KnowledgeQuickSwitcherItem(
-                            id: "att:\(att.id)",
-                            scope: .attachments,
-                            title: att.filename,
-                            subtitle: subtitle,
-                            badge: att.isOrphaned ? "Unused" : nil,
-                            target: .attachment(att)
-                        ),
-                        score,
-                        order
-                    ))
-                    order += 1
-                }
-            }
-        }
-
-        scored.sort { lhs, rhs in
-            if lhs.score != rhs.score { return lhs.score > rhs.score }
-            if lhs.item.title.count != rhs.item.title.count { return lhs.item.title.count < rhs.item.title.count }
-            return lhs.order < rhs.order
-        }
-
-        let capped = max(0, limit)
-        return Array(scored.prefix(capped).map(\.item))
-    }
-
-    // MARK: - Fuzzy Scoring
-
-    private static func bestScore(query: String, primary: String, secondary: String, extra: String) -> Int? {
-        let p = primary.lowercased()
-        let s = secondary.lowercased()
-        let e = extra.lowercased()
-
-        if p == query { return 1000 }
-        if p.hasPrefix(query) { return 880 }
-        if hasWordPrefix(in: p, query: query) { return 760 }
-        if p.contains(query) { return 660 }
-        if s.hasPrefix(query) || hasWordPrefix(in: s, query: query) { return 560 }
-        if s.contains(query) { return 480 }
-        if let subBonus = subsequenceScore(query, in: p) { return 340 + subBonus }
-        if let subBonus = subsequenceScore(query, in: s) { return 240 + subBonus }
-        if !e.isEmpty && e.contains(query) { return 180 }
-
-        // Multi-token AND match across combined text (e.g. "dnd ambush" matches title + path).
-        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
-        if words.count > 1 {
-            let combined = "\(p) \(s) \(e)"
-            if words.allSatisfy({ combined.contains($0) }) {
-                return 520
-            }
-        }
-        return nil
-    }
-
-    private static func hasWordPrefix(in haystack: String, query: String) -> Bool {
-        haystack.components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .contains { !$0.isEmpty && $0.hasPrefix(query) }
-    }
-
-    private static func subsequenceScore(_ needle: String, in haystack: String) -> Int? {
-        guard !needle.isEmpty else { return nil }
-        var nIdx = needle.startIndex
-        var consecutive = 0
-        var maxConsecutive = 0
-        var prevMatched = false
-        for ch in haystack where nIdx < needle.endIndex {
-            if ch == needle[nIdx] {
-                nIdx = needle.index(after: nIdx)
-                consecutive = prevMatched ? consecutive + 1 : 1
-                maxConsecutive = max(maxConsecutive, consecutive)
-                prevMatched = true
-            } else {
-                prevMatched = false
-            }
-        }
-        guard nIdx == needle.endIndex else { return nil }
-        return min(80, maxConsecutive * 10)
     }
 }

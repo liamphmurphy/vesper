@@ -1,4 +1,8 @@
 import Foundation
+import VesperClient
+
+private struct MessagingRouteReq: Encodable { let route: String }
+private struct MessagingPathResp: Decodable { let path: String }
 
 public struct MessagingBridgeConfig: Codable, Sendable, Equatable {
     public var workspaceId: String?
@@ -104,20 +108,28 @@ public struct MessagingBridgeTestResponse: Codable, Sendable, Equatable {
 }
 
 public enum MessagingBridgeAPI {
+    private static func routePath(_ route: String, fallback: String) -> String {
+        let json = peAgentsCall(
+            op: "messaging.route_path",
+            inputJson: RustBridge.encode(MessagingRouteReq(route: route))
+        )
+        return RustBridge.decode(MessagingPathResp.self, from: json)?.path ?? fallback
+    }
+
     public static func getConfig() -> APIRequest<MessagingBridgeConfigResponse> {
-        .get("/messaging-bridge/config")
+        .get(routePath("config", fallback: "/messaging-bridge/config"))
     }
 
     public static func updateConfig(_ config: MessagingBridgeConfig) -> APIRequest<MessagingBridgeConfigResponse> {
-        .put("/messaging-bridge/config", body: .json(config))
+        .put(routePath("config", fallback: "/messaging-bridge/config"), body: .json(config))
     }
 
     public static func sendTestAlert() -> APIRequest<MessagingBridgeTestResponse> {
-        .post("/messaging-bridge/test")
+        .post(routePath("test", fallback: "/messaging-bridge/test"))
     }
 
     public static func listTriage() -> APIRequest<MessagingBridgeTriageListResponse> {
-        .get("/messaging-bridge/triage")
+        .get(routePath("triage", fallback: "/messaging-bridge/triage"))
     }
 }
 

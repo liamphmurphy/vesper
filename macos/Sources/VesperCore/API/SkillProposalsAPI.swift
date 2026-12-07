@@ -1,4 +1,52 @@
 import Foundation
+import VesperClient
+
+private struct SkillProposalDisplayReq: Encodable {
+    let kind: String
+    let scope: String
+    let targetId: String
+    let projectKey: String?
+    let replacesSkill: String?
+    let guardStatus: String
+    let resolvedSkillCount: Int
+    let maxSkills: Int
+    let sourceKind: String?
+}
+private struct SkillProposalDisplayResp: Decodable {
+    let isFlagged: Bool
+    let isCuratorCleanup: Bool
+    let isAutoMined: Bool
+    let hitsCapacity: Bool
+    let sourceBadgeLabel: String?
+    let scopeDisplayLabel: String
+}
+private struct SkillMiningJobDisplayReq: Encodable {
+    let status: String
+    let sourceKind: String
+}
+private struct SkillMiningJobDisplayResp: Decodable {
+    let isRunning: Bool
+    let isQueued: Bool
+    let isActive: Bool
+    let sourceLabel: String
+    let activityHeadline: String
+}
+private struct SkillHeaderPillReq: Encodable {
+    let jobs: [SkillMiningJobDisplayReq]
+    let proposalKinds: [String]
+}
+private struct SkillHeaderPillOut: Decodable {
+    let phase: String
+    let label: String
+    let detail: String
+    let activeCount: Int
+    let pendingProposalCount: Int
+}
+private struct SkillHeaderPillResp: Decodable {
+    let summary: SkillHeaderPillOut?
+}
+private struct SkillRouteReq: Encodable { let route: String; let id: String? }
+private struct SkillPathResp: Decodable { let path: String }
 
 public struct SkillProposal: Codable, Sendable, Equatable, Identifiable {
     public let id: String
@@ -44,41 +92,39 @@ public struct SkillProposal: Codable, Sendable, Equatable, Identifiable {
         case resolvedAt = "resolved_at"
     }
 
-    public var isFlagged: Bool { guardStatus == "flagged" }
-    public var isCuratorCleanup: Bool { kind == "curator_cleanup" }
-    public var isAutoMined: Bool { kind == "auto_mined" }
-    public var hitsCapacity: Bool { resolvedSkillCount >= maxSkills && (replacesSkill ?? "").isEmpty }
-
-    public var sourceBadgeLabel: String? {
-        switch sourceKind {
-        case "pr_gate_remediation": return "From PR gate fix"
-        case "turn_rollback": return "From rollback"
-        case "course_correction": return "From correction"
-        case "ci_failure_resolved": return "From CI fix"
-        case "manual": return "Mined from chat"
-        case "curator": return "Curator"
-        default:
-            return isAutoMined ? "Auto-learned" : nil
-        }
+    private var displayInfo: SkillProposalDisplayResp {
+        let req = SkillProposalDisplayReq(
+            kind: kind,
+            scope: scope,
+            targetId: targetId,
+            projectKey: projectKey,
+            replacesSkill: replacesSkill,
+            guardStatus: guardStatus,
+            resolvedSkillCount: resolvedSkillCount,
+            maxSkills: maxSkills,
+            sourceKind: sourceKind
+        )
+        let json = peAgentsCall(op: "skills.proposal_display", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(
+            SkillProposalDisplayResp.self,
+            from: json,
+            fallback: SkillProposalDisplayResp(
+                isFlagged: false,
+                isCuratorCleanup: false,
+                isAutoMined: false,
+                hitsCapacity: false,
+                sourceBadgeLabel: nil,
+                scopeDisplayLabel: scope
+            )
+        )
     }
 
-    public var scopeDisplayLabel: String {
-        switch scope {
-        case "project":
-            if let key = projectKey, !key.isEmpty {
-                return "project · \(targetId) (\(key))"
-            }
-            return "project · \(targetId)"
-        case "space":
-            return "space"
-        case "persona", "global":
-            return "persona"
-        case "workspace":
-            return "workspace"
-        default:
-            return targetId.isEmpty ? scope : "\(scope) · \(targetId)"
-        }
-    }
+    public var isFlagged: Bool { displayInfo.isFlagged }
+    public var isCuratorCleanup: Bool { displayInfo.isCuratorCleanup }
+    public var isAutoMined: Bool { displayInfo.isAutoMined }
+    public var hitsCapacity: Bool { displayInfo.hitsCapacity }
+    public var sourceBadgeLabel: String? { displayInfo.sourceBadgeLabel }
+    public var scopeDisplayLabel: String { displayInfo.scopeDisplayLabel }
 }
 
 public struct ActiveSkill: Codable, Sendable, Equatable, Identifiable {
@@ -170,39 +216,27 @@ public struct SkillMiningJob: Codable, Sendable, Equatable, Identifiable {
         case finishedAt = "finished_at"
     }
 
-    public var isRunning: Bool { status == "running" }
-    public var isQueued: Bool { status == "queued" }
-    public var isActive: Bool { isRunning || isQueued }
-
-    public var sourceLabel: String {
-        switch sourceKind {
-        case "pr_gate_remediation": return "PR gate fix"
-        case "turn_rollback": return "turn rollback"
-        case "course_correction": return "course correction"
-        case "ci_failure_resolved": return "CI fix"
-        case "manual": return "this chat"
-        default: return sourceKind
-        }
+    private var displayInfo: SkillMiningJobDisplayResp {
+        let req = SkillMiningJobDisplayReq(status: status, sourceKind: sourceKind)
+        let json = peAgentsCall(op: "skills.mining_job_display", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(
+            SkillMiningJobDisplayResp.self,
+            from: json,
+            fallback: SkillMiningJobDisplayResp(
+                isRunning: false,
+                isQueued: false,
+                isActive: false,
+                sourceLabel: sourceKind,
+                activityHeadline: ""
+            )
+        )
     }
 
-    public var activityHeadline: String {
-        if isRunning {
-            return "Learning from \(sourceLabel)…"
-        }
-        if isQueued {
-            if sourceKind == "turn_rollback" {
-                return "Waiting for fix after rollback to learn…"
-            }
-            return "Queued to learn from \(sourceLabel)…"
-        }
-        if status == "proposed" {
-            return "Learned skill from \(sourceLabel)"
-        }
-        if status == "skipped" {
-            return "Reviewed \(sourceLabel) — no new skill needed"
-        }
-        return "Skill learning failed (\(sourceLabel))"
-    }
+    public var isRunning: Bool { displayInfo.isRunning }
+    public var isQueued: Bool { displayInfo.isQueued }
+    public var isActive: Bool { displayInfo.isActive }
+    public var sourceLabel: String { displayInfo.sourceLabel }
+    public var activityHeadline: String { displayInfo.activityHeadline }
 }
 
 public struct SkillProposalListResponse: Codable, Sendable, Equatable {
@@ -274,60 +308,46 @@ public enum SkillLearningDisplay {
         jobs: [SkillMiningJob],
         pendingProposals: [SkillProposal]
     ) -> HeaderPillSummary? {
-        let running = jobs.filter(\.isRunning)
-        let queued = jobs.filter(\.isQueued)
-        let activeCount = running.count + queued.count
-
-        if let first = running.first {
-            return HeaderPillSummary(
-                phase: .learning,
-                label: "Learning…",
-                detail: first.activityHeadline,
-                activeCount: activeCount,
-                pendingProposalCount: pendingProposals.count
-            )
-        }
-        if let first = queued.first {
-            return HeaderPillSummary(
-                phase: .queued,
-                label: "Learning soon…",
-                detail: first.activityHeadline,
-                activeCount: activeCount,
-                pendingProposalCount: pendingProposals.count
-            )
-        }
-        if !pendingProposals.isEmpty {
-            let n = pendingProposals.count
-            let learnedAny = pendingProposals.contains(where: \.isAutoMined)
-            let label = learnedAny
-                ? (n == 1 ? "Learned 1 skill" : "Learned \(n) skills")
-                : (n == 1 ? "1 skill proposal" : "\(n) skill proposals")
-            return HeaderPillSummary(
-                phase: .learned,
-                label: label,
-                detail: "Review and approve staged skills below",
-                activeCount: 0,
-                pendingProposalCount: n
-            )
-        }
-        return nil
+        let req = SkillHeaderPillReq(
+            jobs: jobs.map { SkillMiningJobDisplayReq(status: $0.status, sourceKind: $0.sourceKind) },
+            proposalKinds: pendingProposals.map(\.kind)
+        )
+        let json = peAgentsCall(op: "skills.header_pill_summary", inputJson: RustBridge.encode(req))
+        guard let summary = RustBridge.decode(SkillHeaderPillResp.self, from: json)?.summary,
+              let phase = Phase(rawValue: summary.phase)
+        else { return nil }
+        return HeaderPillSummary(
+            phase: phase,
+            label: summary.label,
+            detail: summary.detail,
+            activeCount: summary.activeCount,
+            pendingProposalCount: summary.pendingProposalCount
+        )
     }
 }
 
 public enum SkillProposalsAPI {
+    private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
+        let json = peAgentsCall(
+            op: "skills.route_path",
+            inputJson: RustBridge.encode(SkillRouteReq(route: route, id: id))
+        )
+        return RustBridge.decode(SkillPathResp.self, from: json)?.path ?? fallback
+    }
+
     public static func list(status: String = "pending") -> APIRequest<SkillProposalListResponse> {
-        .get("/skill-proposals", query: APIQuery.items(("status", status)))
+        .get(routePath("proposals", fallback: "/skill-proposals"), query: APIQuery.items(("status", status)))
     }
 
     public static func approve(id: String) -> APIRequest<SkillProposalResolveResponse> {
-        .post("/skill-proposals/\(APIPath.escape(id))/approve", template: "/skill-proposals/{id}/approve")
+        .post(routePath("approve", id: id, fallback: "/skill-proposals/\(APIPath.escape(id))/approve"), template: "/skill-proposals/{id}/approve")
     }
 
     public static func reject(id: String, reason: String? = nil) -> APIRequest<SkillProposalResolveResponse> {
         struct Body: Encodable, Sendable {
             let reason: String
         }
-        let path = "/skill-proposals/\(APIPath.escape(id))/reject"
+        let path = routePath("reject", id: id, fallback: "/skill-proposals/\(APIPath.escape(id))/reject")
         if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return .post(path, template: "/skill-proposals/{id}/reject", body: .json(Body(reason: reason)))
         }
@@ -341,21 +361,21 @@ public enum SkillProposalsAPI {
             let skills: [SkillCuratorSkillInput]
         }
         return .post(
-            "/skill-proposals/curator-pass",
+            routePath("curator_pass", fallback: "/skill-proposals/curator-pass"),
             body: .json(Body(scope: scope, target_id: targetId, skills: skills))
         )
     }
 
     public static func listActiveSkills(scope: String? = nil, targetId: String? = nil) -> APIRequest<ActiveSkillListResponse> {
-        .get("/active-skills", query: APIQuery.items(("scope", scope), ("target_id", targetId)))
+        .get(routePath("active_skills", fallback: "/active-skills"), query: APIQuery.items(("scope", scope), ("target_id", targetId)))
     }
 
     public static func deleteActiveSkill(id: String) -> APIRequest<ActiveSkillDisableResponse> {
-        .delete("/active-skills/\(APIPath.escape(id))", template: "/active-skills/{id}")
+        .delete(routePath("active_skill", id: id, fallback: "/active-skills/\(APIPath.escape(id))"), template: "/active-skills/{id}")
     }
 
     public static func listMiningJobs(chatId: String? = nil, limit: Int = 10) -> APIRequest<SkillMiningJobListResponse> {
-        .get("/skill-mining-jobs", query: APIQuery.items(("chat_id", chatId), ("limit", String(limit))))
+        .get(routePath("mining_jobs", fallback: "/skill-mining-jobs"), query: APIQuery.items(("chat_id", chatId), ("limit", String(limit))))
     }
 
     public static func triggerMining(chatId: String, note: String = "") -> APIRequest<SkillMiningTriggerResponse> {
@@ -363,7 +383,7 @@ public enum SkillProposalsAPI {
             let chat_id: String
             let note: String
         }
-        return .post("/skill-mining-jobs/trigger", body: .json(Body(chat_id: chatId, note: note)))
+        return .post(routePath("trigger_mining", fallback: "/skill-mining-jobs/trigger"), body: .json(Body(chat_id: chatId, note: note)))
     }
 }
 

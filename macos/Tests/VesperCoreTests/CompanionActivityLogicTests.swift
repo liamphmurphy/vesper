@@ -49,7 +49,7 @@ final class CompanionActivityLogicTests: XCTestCase {
         XCTAssertEqual(CompanionActivityLogic.controls(for: try run("r", state: "waiting", waitReason: "checks")), [.cancel])
         XCTAssertEqual(CompanionActivityLogic.controls(for: try run("r", state: "queued")), [.cancel])
         XCTAssertEqual(CompanionActivityLogic.controls(for: try run("r", state: "running", purpose: "chat")), [.cancel])
-        XCTAssertEqual(CompanionActivityLogic.controls(for: try run("r", state: "failed")), [.retry])
+        XCTAssertEqual(CompanionActivityLogic.controls(for: try run("r", state: "failed")), [])
         XCTAssertEqual(CompanionActivityLogic.controls(for: try run("r", state: "failed", parent: "p")), [])
         XCTAssertEqual(CompanionActivityLogic.controls(for: try run("r", state: "failed", purpose: "research")), [])
         XCTAssertEqual(CompanionActivityLogic.controls(for: try run("r", state: "completed")), [])

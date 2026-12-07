@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// A screen the Mac app draws natively instead of the web view. Each native-screen ticket adds its
 /// case and route; the placeholder only exists to prove the path end to end.
@@ -61,27 +62,13 @@ public enum NativeScreen: String, Sendable, CaseIterable {
 
     /// Screens sharing one SwiftUI root host so navigating between them preserves sidebar & chrome state.
     public var hostGroup: NativeScreen {
-        switch self {
-        case .knowledge, .knowledgeGraph, .knowledgePage: .knowledge
-        case .chat, .chatDetail: .chat
-        case .prWorkbench, .prWorkbenchDetail: .prWorkbench
-        case .warRoom, .warRoomDetail: .warRoom
-        default: self
-        }
+        NativeScreen(rawValue: shNavNativeScreenHostGroup(screen: rawValue)) ?? self
     }
 
     /// The sidebar area this screen belongs to: tools and Custom Apps live under Home,
     /// Inbox and the PDF viewer under none.
     public var area: AreaId? {
-        switch self {
-        case .home, .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsRedirect, .customApp, .calendar, .maps, .recorder, .mail, .evals, .prWorkbench, .prWorkbenchDetail, .warRoom, .warRoomDetail, .codegraph, .dbStudio: .home
-        case .chat, .chatDetail, .rootLanding: .chat
-        case .spacesHome, .spaceNew, .spaceDetail: .spaces
-        case .knowledge, .knowledgeGraph, .knowledgePage, .docEditor, .slidesEditor, .designEditor, .sheetDetail: .knowledge
-        case .library, .artifactDetail, .artifactReview: .library
-        case .browser: .browser
-        case .inbox, .mission, .pdf, .setup, .slidesPresent, .designPresent, .printKnowledge, .printArtifact, .debugPlaceholder, .markdownDebug, .scenesDebug, .embedsDebug: nil
-        }
+        shNavNativeScreenArea(screen: rawValue).flatMap(AreaId.init(rawValue:))
     }
 }
 
@@ -114,6 +101,7 @@ public struct NativeRoute: Sendable, Equatable {
 
 /// Which in-app paths a tab draws natively. Routes resolve in order; a screen that isn't enabled
 /// resolves to nil, so the web view keeps it. Screens move over one at a time by adding a route.
+/// Backed by the Rust core (`shell/nav/native_routes.rs`).
 public struct NativeRouteRegistry: Sendable {
     public var routes: [NativeRoute]
     public var enabled: Set<NativeScreen>
@@ -213,42 +201,14 @@ public struct NativeRouteRegistry: Sendable {
 
     /// The native screen for an in-app path ("/tickets/PAY-1?tab=runs#x"), or nil for the web view.
     public func resolve(_ href: String) -> NativeRouteMatch? {
-        guard href.hasPrefix("/"), !href.hasPrefix("//") else { return nil }
-        let noFragment = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? href
-        let parts = noFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
-        let path = String(parts[0])
-        let segments = path.split(separator: "/").map(String.init)
-        var query: [String: String] = [:]
-        if parts.count > 1 {
-            for item in URLComponents(string: "?" + parts[1])?.queryItems ?? [] where query[item.name] == nil {
-                query[item.name] = item.value ?? ""
-            }
-        }
-        for route in routes where enabled.contains(route.screen) {
-            if let params = Self.match(route.pattern, segments) {
-                return NativeRouteMatch(screen: route.screen, path: path, params: params, query: query)
-            }
-        }
-        return nil
+        let specs = routes.map { ShNavRouteSpec(pattern: $0.pattern, screen: $0.screen.rawValue) }
+        let enabledNames = enabled.map(\.rawValue)
+        guard let matched = shNavResolveNativeRoute(href: href, routes: specs, enabled: enabledNames),
+              let screen = NativeScreen(rawValue: matched.screen) else { return nil }
+        return NativeRouteMatch(screen: screen, path: matched.path, params: matched.params, query: matched.query)
     }
 
     static func match(_ pattern: String, _ segments: [String]) -> [String: String]? {
-        let pieces = pattern.split(separator: "/").map(String.init)
-        var params: [String: String] = [:]
-        for (i, piece) in pieces.enumerated() {
-            if piece == "*" && i == pieces.count - 1 {
-                params["*"] = segments.dropFirst(i).map { $0.removingPercentEncoding ?? $0 }.joined(separator: "/")
-                return params
-            }
-            guard i < segments.count else { return nil }
-            let segment = segments[i].removingPercentEncoding ?? segments[i]
-            if piece.hasPrefix(":") {
-                guard !segment.isEmpty else { return nil }
-                params[String(piece.dropFirst())] = segment
-            } else if piece != segment {
-                return nil
-            }
-        }
-        return pieces.count == segments.count ? params : nil
+        shNavMatchNativeRoute(pattern: pattern, segments: segments)
     }
 }

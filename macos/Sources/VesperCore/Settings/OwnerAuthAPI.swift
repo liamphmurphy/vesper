@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 public struct OwnerAuthStatus: Codable, Sendable, Equatable {
     public var claimed: Bool
@@ -32,7 +33,7 @@ public enum OwnerCredentialsResult: Sendable, Equatable {
 /// them while signed out, and 400/401/429 responses return `{ message, field }` for the form).
 public enum OwnerAuthAPI {
     public static func status(using client: APIClient, timeout: TimeInterval = 15) async throws -> OwnerAuthStatus {
-        try await client.get("/api/v1/auth/status", as: OwnerAuthStatus.self, timeout: timeout)
+        try await client.get(shSetOwnerAuthPath(action: "status"), as: OwnerAuthStatus.self, timeout: timeout)
     }
 
     public static func setup(login: String, password: String, using client: APIClient, timeout: TimeInterval = 15) async -> OwnerCredentialsResult {
@@ -50,18 +51,9 @@ public enum OwnerAuthAPI {
         using client: APIClient,
         timeout: TimeInterval
     ) async -> OwnerCredentialsResult {
-        struct CredentialsBody: Encodable {
-            let login: String
-            let password: String
-        }
-        struct ErrorPayload: Decodable {
-            let message: String?
-            let field: String?
-        }
-
         let url: URL
         do {
-            url = try client.makeURL("/api/v1/auth/\(action)")
+            url = try client.makeURL(shSetOwnerAuthPath(action: action))
         } catch {
             return .failure(message: "Invalid auth path.", field: nil)
         }
@@ -71,11 +63,7 @@ public enum OwnerAuthAPI {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         client.authorize(&req)
-        do {
-            req.httpBody = try JSONEncoder().encode(CredentialsBody(login: login, password: password))
-        } catch {
-            return .failure(message: "Couldn't encode credentials.", field: nil)
-        }
+        req.httpBody = shSetOwnerAuthCredentialsBody(login: login, password: password)
 
         let data: Data
         let response: HTTPURLResponse
@@ -85,19 +73,11 @@ public enum OwnerAuthAPI {
             return .failure(message: "Couldn't reach Vesper. Is the API running?", field: nil)
         }
 
-        if (200..<300).contains(response.statusCode) {
-            if let status = try? JSONDecoder().decode(OwnerAuthStatus.self, from: data) {
-                return .success(status)
-            }
-            return .success(OwnerAuthStatus(claimed: true, passwordSet: true, signedIn: true))
+        switch shSetOwnerAuthParseResponse(statusCode: Int64(response.statusCode), body: data) {
+        case .success(let status):
+            return .success(OwnerAuthStatus(claimed: status.claimed, passwordSet: status.passwordSet, signedIn: status.signedIn))
+        case .failure(let message, let field):
+            return .failure(message: message, field: field.flatMap(OwnerAuthField.init(rawValue:)))
         }
-
-        let err = try? JSONDecoder().decode(ErrorPayload.self, from: data)
-        let field = err?.field.flatMap(OwnerAuthField.init(rawValue:))
-        let msg = err?.message?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return .failure(
-            message: (msg?.isEmpty == false ? msg! : "Something went wrong (\(response.statusCode))."),
-            field: field
-        )
     }
 }

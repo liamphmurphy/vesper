@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import VesperClient
 
 /// Coordinates pairing, TLS pinning, automatic LAN ↔ Tailscale failover, and live SSE updates
 /// for the iPhone companion app.
@@ -54,7 +55,8 @@ public final class CompanionConnectionManager {
         )
         self.queryStore = QueryStore(snapshotCache: snapshotCache)
         self.offlineQueue = OfflineActionQueue(fileURL: baseCacheDir.appendingPathComponent("offline-queue.json"))
-        if let host = loadedHost, store.loadToken() != nil {
+        let initialPhase = ccCompInitialConnectionPhase(hasHost: loadedHost != nil, hasToken: store.loadToken() != nil)
+        if let host = loadedHost, initialPhase == .connecting {
             self.pairedHost = host
             self.state = .connecting
         } else {
@@ -88,28 +90,24 @@ public final class CompanionConnectionManager {
             bonjourLANHosts: bonjour.currentHosts,
             probe: probe
         ) else {
-            let msg = "Couldn't reach \(payload.name) on local Wi-Fi or Tailscale. Make sure Vesper is open on your Mac and both devices are on the same network or Tailscale."
+            let msg = ccCompPairUnreachableMessage(hostName: payload.name)
             state = .unpaired
             lastError = msg
             throw CompanionPairingError.pairingFailed(msg)
         }
 
-        guard let pairURL = URL(string: "/api/v1/companion/pair", relativeTo: endpoint.url)?.absoluteURL else {
+        let pairSpec = ccCompBuildPairRequest(code: payload.code, deviceName: deviceName)
+        guard let pairURL = URL(string: pairSpec.path, relativeTo: endpoint.url)?.absoluteURL else {
             throw CompanionPairingError.invalidURI
         }
         let session = pairSessionFactory?(payload.certSHA256)
             ?? CompanionTLSPinning.makePinnedSession(fingerprintSHA256: payload.certSHA256)
         defer { session.finishTasksAndInvalidate() }
-        var req = URLRequest(url: pairURL, timeoutInterval: 15)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        let body: [String: String] = [
-            "code": payload.code,
-            "device_name": deviceName,
-            "platform": "ios",
-        ]
-        req.httpBody = try JSONEncoder().encode(body)
+        var req = URLRequest(url: pairURL, timeoutInterval: TimeInterval(pairSpec.timeoutSecs))
+        req.httpMethod = pairSpec.method
+        req.setValue(pairSpec.contentType, forHTTPHeaderField: "Content-Type")
+        req.setValue(pairSpec.accept, forHTTPHeaderField: "Accept")
+        req.httpBody = Data(pairSpec.bodyJson.utf8)
 
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else {
@@ -126,7 +124,7 @@ public final class CompanionConnectionManager {
         let host = CompanionPairedHost(
             deviceId: pairResp.deviceId,
             deviceName: pairResp.deviceName,
-            hostName: pairResp.hostName.isEmpty ? payload.name : pairResp.hostName,
+            hostName: ccCompResolvePairedHostName(responseHostName: pairResp.hostName, payloadName: payload.name),
             port: payload.port,
             certSHA256: payload.certSHA256,
             lanHosts: payload.lanHosts,
@@ -170,7 +168,7 @@ public final class CompanionConnectionManager {
             eventStream = nil
             invalidateActiveSessions()
             apiClient = nil
-            let msg = "\(host.hostName) appears to be asleep or unreachable on Wi-Fi and Tailscale."
+            let msg = ccCompReconnectUnreachableMessage(hostName: host.hostName)
             lastError = msg
             state = .unreachable(msg)
             return
@@ -192,10 +190,17 @@ public final class CompanionConnectionManager {
             defer { self.foregroundProbeTask = nil }
             let healthy = await self.makeHealthProbe(for: host)(currentURL)
             guard !Task.isCancelled else { return }
-            if !healthy {
+            switch ccCompForegroundProbeDecision(
+                healthy: healthy,
+                pendingOfflineCount: Int64(self.offlineQueue.pendingCount),
+                isFlushing: self.offlineQueue.isFlushing
+            ) {
+            case .reconnect:
                 await self.reconnect()
-            } else if self.offlineQueue.pendingCount > 0 && !self.offlineQueue.isFlushing {
+            case .flushOfflineQueue:
                 _ = await self.syncOfflineQueueNow()
+            case .noAction:
+                break
             }
         }
     }
@@ -207,7 +212,7 @@ public final class CompanionConnectionManager {
         let flushed = await offlineQueue.flush(using: client)
         if flushed > 0 {
             queryStore.invalidate(
-                QueryInvalidation(prefixes: [["calendar"], ["chats"], ["knowledge"], ["inbox"], ["home"]])
+                QueryInvalidation(prefixes: ccCompOfflineSyncInvalidationPrefixes())
             )
             eventVersion += 1
         }
@@ -248,7 +253,12 @@ public final class CompanionConnectionManager {
     }
 
     private func scheduleDisconnectFailover() {
-        guard state.isConnected, pairedHost != nil, !isReconnecting, failoverTask == nil else { return }
+        guard ccCompShouldScheduleDisconnectFailover(
+            isConnected: state.isConnected,
+            hasPairedHost: pairedHost != nil,
+            isReconnecting: isReconnecting,
+            hasFailoverTask: failoverTask != nil
+        ) else { return }
         let delay = disconnectFailoverDelay
         failoverTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: delay)
@@ -273,10 +283,11 @@ public final class CompanionConnectionManager {
     ) {
         failoverTask?.cancel()
         failoverTask = nil
+        let timeouts = ccCompConnectionSessionTimeouts()
         let apiSession = CompanionTLSPinning.makePinnedSession(
             fingerprintSHA256: host.certSHA256,
-            timeoutForRequest: 20,
-            timeoutForResource: 120
+            timeoutForRequest: TimeInterval(timeouts.apiRequestSecs),
+            timeoutForResource: TimeInterval(timeouts.apiResourceSecs)
         )
         var sessions: [URLSession] = [apiSession]
         let connector: SSEConnector
@@ -285,8 +296,8 @@ public final class CompanionConnectionManager {
         } else {
             let sseSession = CompanionTLSPinning.makePinnedSession(
                 fingerprintSHA256: host.certSHA256,
-                timeoutForRequest: 3600,
-                timeoutForResource: 24 * 3600
+                timeoutForRequest: TimeInterval(timeouts.sseRequestSecs),
+                timeoutForResource: TimeInterval(timeouts.sseResourceSecs)
             )
             sessions.append(sseSession)
             connector = SSE.urlSessionConnector(session: sseSession)
@@ -297,7 +308,7 @@ public final class CompanionConnectionManager {
             transport: APIClient.transport(session: apiSession)
         )
         let stream = EventStream(
-            reconnectDelay: .seconds(5),
+            reconnectDelay: .seconds(timeouts.sseReconnectDelaySecs),
             connector: connector
         )
         stream.onServerEvent = { [weak self] event in

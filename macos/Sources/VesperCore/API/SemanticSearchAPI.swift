@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// One semantically related Knowledge page, Memory, or Chat surfaced by the local vector index.
 public struct SemanticRelatedItem: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -512,14 +513,56 @@ public struct SemanticReindexResponse: Codable, Sendable, Equatable {
     }
 }
 
+private struct SearchRouteReq: Encodable { let route: String; let id: String? }
+private struct SearchPathResp: Decodable { let path: String }
+private struct SearchKindsReq: Encodable { let kinds: [String] }
+private struct SearchSectionDec: Decodable { let id: String; let title: String; let icon: String; let indices: [Int] }
+private struct SearchSectionsResp: Decodable { let sections: [SearchSectionDec] }
+private struct SearchValueReq: Encodable { let value: String }
+private struct SearchNameResp: Decodable { let name: String }
+private struct SearchIconResp: Decodable { let icon: String }
+private struct SearchScoreReq: Encodable { let score: Double? }
+private struct SearchBadgeResp: Decodable { let badge: String }
+private struct SearchPrefOverrideDTO: Codable {
+    let kind: String
+    let chatScoped: Bool?
+}
+private struct SearchPinStateReq: Encodable {
+    let itemPinned: Bool
+    let itemPinScope: String?
+    let prefOverride: SearchPrefOverrideDTO?
+}
+private struct SearchPinStateResp: Decodable {
+    let isPinned: Bool
+    let isMuted: Bool
+    let pinScopeLabel: String?
+    let overrideAfterClearing: SearchPrefOverrideDTO?
+}
+private struct SearchClearScopesReq: Encodable {
+    let itemPinScope: String?
+    let prefOverride: SearchPrefOverrideDTO?
+    let chatId: String
+}
+private struct SearchClearScopesResp: Decodable {
+    let scopes: [String?]
+}
+
 public enum SemanticSearchAPI {
+    private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
+        let json = peAgentsCall(
+            op: "search.route_path",
+            inputJson: RustBridge.encode(SearchRouteReq(route: route, id: id))
+        )
+        return RustBridge.decode(SearchPathResp.self, from: json)?.path ?? fallback
+    }
+
     public static func related(
         kind: String,
         id: String,
         limit: Int = 10,
         includeAgent: Bool = false
     ) -> APIRequest<SemanticRelatedResponse> {
-        .get("/search/related", query: APIQuery.items(
+        .get(routePath("related", fallback: "/search/related"), query: APIQuery.items(
             ("kind", kind),
             ("id", id),
             ("limit", limit),
@@ -528,15 +571,15 @@ public enum SemanticSearchAPI {
     }
 
     public static func status() -> APIRequest<SemanticSearchStatus> {
-        .get("/search/status")
+        .get(routePath("status", fallback: "/search/status"))
     }
 
     public static func setPowerState(throttled: Bool) -> APIRequest<SemanticPowerStateResponse> {
-        .post("/search/power-state", body: .json(SemanticPowerStateBody(throttled: throttled)))
+        .post(routePath("power_state", fallback: "/search/power-state"), body: .json(SemanticPowerStateBody(throttled: throttled)))
     }
 
     public static func contextPreferences(chatId: String? = nil) -> APIRequest<ContextPreferencesResponse> {
-        .get("/search/context-preferences", query: APIQuery.items(
+        .get(routePath("context_preferences", fallback: "/search/context-preferences"), query: APIQuery.items(
             ("chat_id", chatId.flatMap { $0.isEmpty ? nil : $0 })
         ))
     }
@@ -547,7 +590,7 @@ public enum SemanticSearchAPI {
         mode: String,
         chatId: String? = nil
     ) -> APIRequest<ContextPreferenceMutationResponse> {
-        .put("/search/context-preferences", body: .json(SetContextPreferenceBody(chatId: chatId, kind: kind, id: id, mode: mode)))
+        .put(routePath("context_preferences", fallback: "/search/context-preferences"), body: .json(SetContextPreferenceBody(chatId: chatId, kind: kind, id: id, mode: mode)))
     }
 
     public static func deleteContextPreference(
@@ -556,7 +599,7 @@ public enum SemanticSearchAPI {
         chatId: String? = nil
     ) -> APIRequest<APIEmpty> {
         .delete(
-            "/search/context-preferences",
+            routePath("context_preferences", fallback: "/search/context-preferences"),
             query: APIQuery.items(
                 ("kind", kind),
                 ("id", id),
@@ -567,19 +610,19 @@ public enum SemanticSearchAPI {
     }
 
     public static func memoryInsights(status: String = "open", kind: String? = nil) -> APIRequest<MemoryInsightsResponse> {
-        .get("/memories/insights", query: APIQuery.items(
+        .get(routePath("memory_insights", fallback: "/memories/insights"), query: APIQuery.items(
             ("status", status),
             ("kind", kind.flatMap { $0.isEmpty ? nil : $0 })
         ))
     }
 
     public static func runMemorySleepPass() -> APIRequest<SleepPassResponse> {
-        .post("/memories/insights/run")
+        .post(routePath("run_memory_sleep_pass", fallback: "/memories/insights/run"))
     }
 
     public static func resolveMemoryInsight(id: String, action: String) -> APIRequest<MemoryInsight> {
         .post(
-            "/memories/insights/\(APIPath.escape(id))/resolve",
+            routePath("resolve_memory_insight", id: id, fallback: "/memories/insights/\(APIPath.escape(id))/resolve"),
             template: "/memories/insights/{id}/resolve",
             body: .json(ResolveMemoryInsightBody(action: action))
         )
@@ -591,7 +634,7 @@ public enum SemanticSearchAPI {
         spaceId: String? = nil,
         limit: Int = 15
     ) -> APIRequest<SemanticWorkspaceSearchResponse> {
-        .get("/search/workspace", query: APIQuery.items(
+        .get(routePath("workspace_search", fallback: "/search/workspace"), query: APIQuery.items(
             ("q", query),
             ("limit", limit),
             ("kinds", kinds.isEmpty ? nil : kinds.joined(separator: ",")),
@@ -600,7 +643,7 @@ public enum SemanticSearchAPI {
     }
 
     public static func sourceSettings() -> APIRequest<SemanticSourceSettingsResponse> {
-        .get("/search/source-settings")
+        .get(routePath("source_settings", fallback: "/search/source-settings"))
     }
 
     public static func updateSourceSetting(
@@ -609,7 +652,7 @@ public enum SemanticSearchAPI {
         localOnly: Bool,
         excludedFolders: [String]
     ) -> APIRequest<SemanticSourceSetting> {
-        .put("/search/source-settings", body: .json(UpdateSemanticSourceSettingBody(
+        .put(routePath("source_settings", fallback: "/search/source-settings"), body: .json(UpdateSemanticSourceSettingBody(
             sourceKind: sourceKind,
             enabled: enabled,
             localOnly: localOnly,
@@ -618,7 +661,7 @@ public enum SemanticSearchAPI {
     }
 
     public static func reindex() -> APIRequest<SemanticReindexResponse> {
-        .post("/search/reindex")
+        .post(routePath("reindex", fallback: "/search/reindex"))
     }
 }
 
@@ -634,73 +677,36 @@ public enum RelatedContextLogic {
     }
 
     public static func sections(from items: [SemanticRelatedItem]) -> [Section] {
-        let orderedKinds: [(kind: String, title: String, icon: String)] = [
-            ("page", "Knowledge Pages", "doc.text"),
-            ("recording", "Meeting Recordings", "waveform"),
-            ("mail", "Mail Threads", "envelope"),
-            ("calendar", "Calendar Events", "calendar"),
-            ("annotation", "Reader Highlights", "highlighter"),
-            ("sheet", "Native Sheets", "tablecells"),
-            ("memory", "Memories", "bookmark"),
-            ("chat", "Related Chats", "bubble.left"),
-            ("library", "Library Files", "doc.richtext"),
-        ]
-        var out: [Section] = []
-        for entry in orderedKinds {
-            let group = items.filter { $0.kind == entry.kind }
-            if !group.isEmpty {
-                out.append(Section(id: entry.kind, title: entry.title, icon: entry.icon, items: group))
-            }
+        let json = peAgentsCall(
+            op: "search.sections",
+            inputJson: RustBridge.encode(SearchKindsReq(kinds: items.map(\.kind)))
+        )
+        guard let resp = RustBridge.decode(SearchSectionsResp.self, from: json) else { return [] }
+        return resp.sections.map { sec in
+            let grouped = sec.indices.compactMap { $0 >= 0 && $0 < items.count ? items[$0] : nil }
+            return Section(id: sec.id, title: sec.title, icon: sec.icon, items: grouped)
         }
-        return out
     }
 
     public static func kindDisplayName(_ kind: String) -> String {
-        switch kind {
-        case "page": return "Knowledge"
-        case "memory": return "Memory"
-        case "chat": return "Chat"
-        case "library": return "Library"
-        case "recording": return "Recording"
-        case "mail": return "Mail"
-        case "calendar": return "Calendar"
-        case "annotation": return "Highlight"
-        case "sheet": return "Sheet"
-        case "space": return "Space"
-        default: return kind.capitalized
-        }
+        let json = peAgentsCall(op: "search.kind_display_name", inputJson: RustBridge.encode(SearchValueReq(value: kind)))
+        return RustBridge.decode(SearchNameResp.self, from: json)?.name ?? kind.capitalized
     }
 
     public static func kindIcon(_ kind: String) -> String {
-        switch kind {
-        case "page": return "doc.text"
-        case "memory": return "bookmark"
-        case "chat": return "bubble.left"
-        case "library": return "doc.richtext"
-        case "recording": return "waveform"
-        case "mail": return "envelope"
-        case "calendar": return "calendar"
-        case "annotation": return "highlighter"
-        case "sheet": return "tablecells"
-        case "space": return "square.grid.2x2"
-        default: return "sparkles"
-        }
+        let json = peAgentsCall(op: "search.kind_icon", inputJson: RustBridge.encode(SearchValueReq(value: kind)))
+        return RustBridge.decode(SearchIconResp.self, from: json)?.icon ?? "sparkles"
     }
 
     public static func similarityBadge(_ score: Double) -> String {
-        let clamped = max(0, min(1, score))
-        return "\(Int((clamped * 100).rounded()))%"
+        let safe: Double? = score.isFinite ? score : nil
+        let json = peAgentsCall(op: "search.similarity_badge", inputJson: RustBridge.encode(SearchScoreReq(score: safe)))
+        return RustBridge.decode(SearchBadgeResp.self, from: json)?.badge ?? "0%"
     }
 
     public static func modelDisplayName(_ model: String) -> String {
-        switch model {
-        case "bge-small-en-v1.5": return "BGE Small v1.5 (On-Device)"
-        case "snowflake-arctic-embed-xs": return "Arctic Embed XS (On-Device)"
-        case "apple-nl-en-v1": return "Apple On-Device NL"
-        case "local-concept-v1": return "Local Private Vectors"
-        case "": return "Local Index"
-        default: return model
-        }
+        let json = peAgentsCall(op: "search.model_display_name", inputJson: RustBridge.encode(SearchValueReq(value: model)))
+        return RustBridge.decode(SearchNameResp.self, from: json)?.name ?? model
     }
 
     /// Local UI override state for a recalled-context pill after the person pins,
@@ -713,39 +719,61 @@ public enum RelatedContextLogic {
         case cleared
     }
 
+    private static func encodeOverride(_ override: RecalledContextPrefOverride?) -> SearchPrefOverrideDTO? {
+        switch override {
+        case .pinned(let chatScoped): return SearchPrefOverrideDTO(kind: "pinned", chatScoped: chatScoped)
+        case .muted(let chatScoped): return SearchPrefOverrideDTO(kind: "muted", chatScoped: chatScoped)
+        case .cleared: return SearchPrefOverrideDTO(kind: "cleared", chatScoped: nil)
+        case nil: return nil
+        }
+    }
+
+    private static func decodeOverride(_ dto: SearchPrefOverrideDTO?) -> RecalledContextPrefOverride? {
+        guard let dto else { return nil }
+        switch dto.kind {
+        case "pinned": return .pinned(chatScoped: dto.chatScoped ?? false)
+        case "muted": return .muted(chatScoped: dto.chatScoped ?? false)
+        case "cleared": return .cleared
+        default: return nil
+        }
+    }
+
+    private static func pinState(
+        itemPinned: Bool,
+        itemPinScope: String?,
+        override: RecalledContextPrefOverride?
+    ) -> SearchPinStateResp {
+        let json = peAgentsCall(
+            op: "search.pin_state",
+            inputJson: RustBridge.encode(SearchPinStateReq(
+                itemPinned: itemPinned,
+                itemPinScope: itemPinScope,
+                prefOverride: encodeOverride(override)
+            ))
+        )
+        return RustBridge.decode(
+            SearchPinStateResp.self,
+            from: json,
+            fallback: SearchPinStateResp(isPinned: itemPinned, isMuted: false, pinScopeLabel: nil, overrideAfterClearing: SearchPrefOverrideDTO(kind: "cleared", chatScoped: nil))
+        )
+    }
+
     public static func isPinned(
         item: ChatRecalledContextItem,
         override: RecalledContextPrefOverride?
     ) -> Bool {
-        switch override {
-        case .pinned: return true
-        case .muted, .cleared: return false
-        case nil: return item.pinned
-        }
+        pinState(itemPinned: item.pinned, itemPinScope: item.pinScope, override: override).isPinned
     }
 
     public static func isMuted(override: RecalledContextPrefOverride?) -> Bool {
-        if case .muted = override { return true }
-        return false
+        pinState(itemPinned: false, itemPinScope: nil, override: override).isMuted
     }
 
     public static func pinScopeLabel(
         item: ChatRecalledContextItem,
         override: RecalledContextPrefOverride?
     ) -> String? {
-        switch override {
-        case .pinned(let chatScoped):
-            return chatScoped ? "This chat" : "All chats"
-        case .muted, .cleared:
-            return nil
-        case nil:
-            guard item.pinned else { return nil }
-            switch item.pinScope {
-            case "chat": return "This chat"
-            case "global": return "All chats"
-            default: return nil
-            }
-        }
+        pinState(itemPinned: item.pinned, itemPinScope: item.pinScope, override: override).pinScopeLabel
     }
 
     /// Returns the `chatId` scope targets (`nil` = global) to `DELETE` when clearing
@@ -756,18 +784,15 @@ public enum RelatedContextLogic {
         override: RecalledContextPrefOverride?,
         chatId: String
     ) -> [String?] {
-        switch override {
-        case .pinned(let chatScoped), .muted(let chatScoped):
-            return [chatScoped ? chatId : nil]
-        case .cleared:
-            return []
-        case nil:
-            switch item.pinScope {
-            case "chat": return [chatId]
-            case "global": return [nil]
-            default: return [chatId, nil]
-            }
-        }
+        let json = peAgentsCall(
+            op: "search.clear_chat_scopes",
+            inputJson: RustBridge.encode(SearchClearScopesReq(
+                itemPinScope: item.pinScope,
+                prefOverride: encodeOverride(override),
+                chatId: chatId
+            ))
+        )
+        return RustBridge.decode(SearchClearScopesResp.self, from: json)?.scopes ?? []
     }
 
     /// Returns the local override to store after `clearChatScopes` succeeds.
@@ -777,12 +802,6 @@ public enum RelatedContextLogic {
         item: ChatRecalledContextItem,
         previousOverride: RecalledContextPrefOverride?
     ) -> RecalledContextPrefOverride? {
-        if case .muted(let chatScoped) = previousOverride,
-           chatScoped,
-           item.pinned,
-           item.pinScope == "global" {
-            return nil
-        }
-        return .cleared
+        decodeOverride(pinState(itemPinned: item.pinned, itemPinScope: item.pinScope, override: previousOverride).overrideAfterClearing)
     }
 }

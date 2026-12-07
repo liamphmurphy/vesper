@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Split orientation of a binary shell pane divider.
 /// - `horizontal`: arranges `first` and `second` side-by-side (left | right, divider runs vertically, `⌘D`).
@@ -6,6 +7,20 @@ import Foundation
 public enum SplitAxis: String, Codable, Sendable, Equatable, Hashable {
     case horizontal
     case vertical
+
+    fileprivate var rust: ShNavSplitAxis {
+        switch self {
+        case .horizontal: .horizontal
+        case .vertical: .vertical
+        }
+    }
+
+    fileprivate init(_ rust: ShNavSplitAxis) {
+        switch rust {
+        case .horizontal: self = .horizontal
+        case .vertical: self = .vertical
+        }
+    }
 }
 
 /// Cardinal direction for tmux/vim-style focus movement (`⌃⌘H/J/K/L`).
@@ -14,6 +29,15 @@ public enum SplitDirection: String, Sendable, Equatable, Hashable {
     case down
     case up
     case right
+
+    fileprivate var rust: ShNavSplitDirection {
+        switch self {
+        case .left: .left
+        case .down: .down
+        case .up: .up
+        case .right: .right
+        }
+    }
 }
 
 /// Normalized rectangle inside `[0, 1] × [0, 1]` used for 2D spatial pane navigation.
@@ -36,9 +60,21 @@ public struct SplitPaneRect: Sendable, Equatable {
         self.width = width
         self.height = height
     }
+
+    fileprivate var rust: ShNavSplitPaneRect {
+        ShNavSplitPaneRect(x: x, y: y, width: width, height: height)
+    }
+
+    fileprivate init(_ rust: ShNavSplitPaneRect) {
+        self.x = rust.x
+        self.y = rust.y
+        self.width = rust.width
+        self.height = rust.height
+    }
 }
 
 /// Immutable binary split tree of tiled workspace panes.
+/// Tree geometry and layout mutations are backed by the Rust core (`shell/nav/split_pane.rs`).
 public indirect enum SplitPaneNode<Leaf: Hashable & Sendable>: Equatable, Sendable {
     case leaf(id: UUID, content: Leaf)
     case split(id: UUID, axis: SplitAxis, ratio: Double, first: SplitPaneNode<Leaf>, second: SplitPaneNode<Leaf>)
@@ -85,105 +121,75 @@ public indirect enum SplitPaneNode<Leaf: Hashable & Sendable>: Equatable, Sendab
     }
 
     public func leafRects(in bounds: SplitPaneRect = SplitPaneRect(x: 0, y: 0, width: 1, height: 1)) -> [UUID: SplitPaneRect] {
-        switch self {
-        case .leaf(let id, _):
-            return [id: bounds]
-        case .split(_, let axis, let rawRatio, let first, let second):
-            let ratio = Self.clampRatio(rawRatio)
-            let firstBounds: SplitPaneRect
-            let secondBounds: SplitPaneRect
-            switch axis {
-            case .horizontal:
-                let w1 = bounds.width * ratio
-                firstBounds = SplitPaneRect(x: bounds.x, y: bounds.y, width: w1, height: bounds.height)
-                secondBounds = SplitPaneRect(x: bounds.x + w1, y: bounds.y, width: bounds.width - w1, height: bounds.height)
-            case .vertical:
-                let h1 = bounds.height * ratio
-                firstBounds = SplitPaneRect(x: bounds.x, y: bounds.y, width: bounds.width, height: h1)
-                secondBounds = SplitPaneRect(x: bounds.x, y: bounds.y + h1, width: bounds.width, height: bounds.height - h1)
+        let (tree, _) = flatten()
+        let entries = shNavSplitLeafRects(tree: tree, bounds: bounds.rust)
+        var out: [UUID: SplitPaneRect] = [:]
+        out.reserveCapacity(entries.count)
+        for entry in entries {
+            if let uuid = UUID(uuidString: entry.paneId) {
+                out[uuid] = SplitPaneRect(entry.rect)
             }
-            var out = first.leafRects(in: firstBounds)
-            for (k, v) in second.leafRects(in: secondBounds) {
-                out[k] = v
-            }
-            return out
         }
+        return out
     }
 
     static func clampRatio(_ ratio: Double) -> Double {
-        min(0.8, max(0.2, ratio))
+        shNavSplitClampRatio(ratio: ratio)
     }
 
-    func splitting(paneId: UUID, axis: SplitAxis, newLeafId: UUID, newContent: Leaf, splitId: UUID) -> SplitPaneNode<Leaf> {
-        switch self {
-        case .leaf(let id, let content):
-            guard id == paneId else { return self }
-            return .split(
-                id: splitId,
-                axis: axis,
-                ratio: 0.5,
-                first: .leaf(id: id, content: content),
-                second: .leaf(id: newLeafId, content: newContent)
-            )
-        case .split(let id, let ax, let ratio, let first, let second):
-            return .split(
-                id: id,
-                axis: ax,
-                ratio: ratio,
-                first: first.splitting(paneId: paneId, axis: axis, newLeafId: newLeafId, newContent: newContent, splitId: splitId),
-                second: second.splitting(paneId: paneId, axis: axis, newLeafId: newLeafId, newContent: newContent, splitId: splitId)
-            )
+    fileprivate func flatten(extraContent: Leaf? = nil) -> (tree: ShNavSplitTree, leaves: [Leaf]) {
+        var nodes: [ShNavSplitFlatNode] = []
+        var leaves: [Leaf] = []
+        var leafIndex: [Leaf: UInt32] = [:]
+
+        func intern(_ value: Leaf) -> UInt32 {
+            if let idx = leafIndex[value] { return idx }
+            let idx = UInt32(leaves.count)
+            leaves.append(value)
+            leafIndex[value] = idx
+            return idx
         }
-    }
 
-    func removing(paneId: UUID) -> SplitPaneNode<Leaf>? {
-        switch self {
-        case .leaf(let id, _):
-            return id == paneId ? nil : self
-        case .split(let id, let axis, let ratio, let first, let second):
-            let nextFirst = first.removing(paneId: paneId)
-            let nextSecond = second.removing(paneId: paneId)
-            switch (nextFirst, nextSecond) {
-            case (nil, nil):
-                return nil
-            case (let remaining?, nil):
-                return remaining
-            case (nil, let remaining?):
-                return remaining
-            case (let f?, let s?):
-                return .split(id: id, axis: axis, ratio: ratio, first: f, second: s)
+        func encode(_ node: SplitPaneNode<Leaf>) -> UInt32 {
+            switch node {
+            case .leaf(let id, let content):
+                let cIdx = intern(content)
+                let idx = UInt32(nodes.count)
+                nodes.append(.leaf(id: id.uuidString, contentIdx: cIdx))
+                return idx
+            case .split(let id, let axis, let ratio, let first, let second):
+                let f = encode(first)
+                let s = encode(second)
+                let idx = UInt32(nodes.count)
+                nodes.append(.split(id: id.uuidString, axis: axis.rust, ratio: ratio, first: f, second: s))
+                return idx
             }
         }
+
+        let rootIdx = encode(self)
+        if let extraContent {
+            _ = intern(extraContent)
+        }
+        return (ShNavSplitTree(nodes: nodes, root: rootIdx), leaves)
     }
 
-    func replacingContent(in paneId: UUID, with newContent: Leaf) -> SplitPaneNode<Leaf> {
-        switch self {
-        case .leaf(let id, let old):
-            return .leaf(id: id, content: id == paneId ? newContent : old)
-        case .split(let id, let axis, let ratio, let first, let second):
-            return .split(
-                id: id,
-                axis: axis,
-                ratio: ratio,
-                first: first.replacingContent(in: paneId, with: newContent),
-                second: second.replacingContent(in: paneId, with: newContent)
-            )
+    fileprivate static func rebuild(tree: ShNavSplitTree, leaves: [Leaf]) -> SplitPaneNode<Leaf>? {
+        func decode(_ idx: UInt32) -> SplitPaneNode<Leaf>? {
+            let i = Int(idx)
+            guard i >= 0, i < tree.nodes.count else { return nil }
+            switch tree.nodes[i] {
+            case .leaf(let idStr, let contentIdx):
+                let c = Int(contentIdx)
+                guard let uuid = UUID(uuidString: idStr), c >= 0, c < leaves.count else { return nil }
+                return .leaf(id: uuid, content: leaves[c])
+            case .split(let idStr, let axis, let ratio, let first, let second):
+                guard let uuid = UUID(uuidString: idStr),
+                      let f = decode(first),
+                      let s = decode(second) else { return nil }
+                return .split(id: uuid, axis: SplitAxis(axis), ratio: ratio, first: f, second: s)
+            }
         }
-    }
-
-    func updatingRatio(splitId: UUID, ratio: Double) -> SplitPaneNode<Leaf> {
-        switch self {
-        case .leaf:
-            return self
-        case .split(let id, let axis, let oldRatio, let first, let second):
-            return .split(
-                id: id,
-                axis: axis,
-                ratio: id == splitId ? Self.clampRatio(ratio) : oldRatio,
-                first: first.updatingRatio(splitId: splitId, ratio: ratio),
-                second: second.updatingRatio(splitId: splitId, ratio: ratio)
-            )
-        }
+        return decode(tree.root)
     }
 }
 
@@ -237,6 +243,27 @@ public struct SplitPaneLayout<Leaf: Hashable & Sendable>: Equatable, Sendable {
         root.paneId(containing: content)
     }
 
+    private func makeRustState(extraContent: Leaf? = nil) -> (state: ShNavSplitLayoutState, leaves: [Leaf], extraIdx: UInt32?) {
+        let (tree, leaves) = root.flatten(extraContent: extraContent)
+        let extraIdx = extraContent.flatMap { val in leaves.firstIndex(of: val).map(UInt32.init) }
+        let state = ShNavSplitLayoutState(
+            tree: tree,
+            focusedPaneId: focusedPaneId.uuidString,
+            zoomedPaneId: zoomedPaneId?.uuidString
+        )
+        return (state, leaves, extraIdx)
+    }
+
+    private mutating func applyRustState(_ state: ShNavSplitLayoutState, leaves: [Leaf]) {
+        if let rebuilt = SplitPaneNode<Leaf>.rebuild(tree: state.tree, leaves: leaves) {
+            root = rebuilt
+        }
+        if let focused = UUID(uuidString: state.focusedPaneId) {
+            focusedPaneId = focused
+        }
+        zoomedPaneId = state.zoomedPaneId.flatMap(UUID.init(uuidString:))
+    }
+
     /// Splits the focused pane along `axis` with `newContent`, moving focus to the new pane.
     /// Returns `false` if already at `maxPanes` (4) or if `newContent` is already tiled.
     @discardableResult
@@ -246,54 +273,38 @@ public struct SplitPaneLayout<Leaf: Hashable & Sendable>: Equatable, Sendable {
         newPaneId: UUID = UUID(),
         splitId: UUID = UUID()
     ) -> Bool {
-        guard canSplit else { return false }
-        if let existing = root.paneId(containing: newContent) {
-            focusedPaneId = existing
-            zoomedPaneId = nil
-            return false
-        }
-        root = root.splitting(
-            paneId: focusedPaneId,
-            axis: axis,
-            newLeafId: newPaneId,
-            newContent: newContent,
-            splitId: splitId
+        let (state, leaves, extraIdx) = makeRustState(extraContent: newContent)
+        guard let contentIdx = extraIdx else { return false }
+        let res = shNavSplitFocused(
+            state: state,
+            axis: axis.rust,
+            newContentIdx: contentIdx,
+            newPaneId: newPaneId.uuidString,
+            splitId: splitId.uuidString
         )
-        focusedPaneId = newPaneId
-        zoomedPaneId = nil
-        return true
+        applyRustState(res.state, leaves: leaves)
+        return res.changed
     }
 
     /// Closes `paneId`, promoting its sibling and updating focus. Returns the closed pane's content,
     /// or `nil` if only a single pane exists or `paneId` wasn't found.
     @discardableResult
     public mutating func closePane(_ paneId: UUID) -> Leaf? {
-        guard isSplit, let removed = root.content(for: paneId) else { return nil }
-        let orderedBefore = allPanes
-        let closedIdx = orderedBefore.firstIndex(where: { $0.id == paneId }) ?? 0
-        guard let nextRoot = root.removing(paneId: paneId) else { return nil }
-        root = nextRoot
-        let remaining = root.allPanes
-        if focusedPaneId == paneId {
-            let nextIdx = min(closedIdx, max(0, remaining.count - 1))
-            focusedPaneId = remaining[nextIdx].id
+        let (state, leaves, _) = makeRustState()
+        let res = shNavSplitClosePane(state: state, paneId: paneId.uuidString)
+        guard res.changed, let removedIdx = res.removedContentIdx, Int(removedIdx) < leaves.count else {
+            return nil
         }
-        if zoomedPaneId == paneId || remaining.count <= 1 {
-            zoomedPaneId = nil
-        }
-        return removed
+        applyRustState(res.state, leaves: leaves)
+        return leaves[Int(removedIdx)]
     }
 
     /// Displays `content` in the focused pane, or focuses its existing pane if it is already tiled.
     public mutating func selectOrReplaceFocused(with content: Leaf) {
-        if let existing = root.paneId(containing: content) {
-            focusedPaneId = existing
-            if zoomedPaneId != nil {
-                zoomedPaneId = existing
-            }
-            return
-        }
-        root = root.replacingContent(in: focusedPaneId, with: content)
+        let (state, leaves, extraIdx) = makeRustState(extraContent: content)
+        guard let contentIdx = extraIdx else { return }
+        let next = shNavSplitSelectOrReplaceFocused(state: state, contentIdx: contentIdx)
+        applyRustState(next, leaves: leaves)
     }
 
     /// Removes `content` from the split tree (e.g. when its tab closes). When it was the last pane,
@@ -303,7 +314,7 @@ public struct SplitPaneLayout<Leaf: Hashable & Sendable>: Equatable, Sendable {
         if isSplit {
             _ = closePane(paneId)
         } else if let fallback {
-            root = root.replacingContent(in: paneId, with: fallback)
+            selectOrReplaceFocused(with: fallback)
         }
     }
 
@@ -319,95 +330,36 @@ public struct SplitPaneLayout<Leaf: Hashable & Sendable>: Equatable, Sendable {
     /// Moves focus spatially in `direction` (`left`/`right`/`up`/`down`) using 2D pane geometry.
     @discardableResult
     public mutating func focusDirection(_ direction: SplitDirection) -> UUID? {
-        guard isSplit, zoomedPaneId == nil else { return nil }
-        let rects = root.leafRects()
-        guard let current = rects[focusedPaneId] else { return nil }
-        let eps = 0.001
-
-        var bestId: UUID?
-        var bestScore = Double.greatestFiniteMagnitude
-
-        for (candidateId, rect) in rects where candidateId != focusedPaneId {
-            let isInDirection: Bool
-            let primaryGap: Double
-            let orthogonalOverlap: Double
-            let centerDist: Double
-
-            switch direction {
-            case .left:
-                isInDirection = rect.maxX <= current.minX + eps
-                primaryGap = max(0, current.minX - rect.maxX)
-                orthogonalOverlap = max(0, min(current.maxY, rect.maxY) - max(current.minY, rect.minY))
-                centerDist = abs(current.midY - rect.midY)
-            case .right:
-                isInDirection = rect.minX >= current.maxX - eps
-                primaryGap = max(0, rect.minX - current.maxX)
-                orthogonalOverlap = max(0, min(current.maxY, rect.maxY) - max(current.minY, rect.minY))
-                centerDist = abs(current.midY - rect.midY)
-            case .up:
-                isInDirection = rect.maxY <= current.minY + eps
-                primaryGap = max(0, current.minY - rect.maxY)
-                orthogonalOverlap = max(0, min(current.maxX, rect.maxX) - max(current.minX, rect.minX))
-                centerDist = abs(current.midX - rect.midX)
-            case .down:
-                isInDirection = rect.minY >= current.maxY - eps
-                primaryGap = max(0, rect.minY - current.maxY)
-                orthogonalOverlap = max(0, min(current.maxX, rect.maxX) - max(current.minX, rect.minX))
-                centerDist = abs(current.midX - rect.midX)
-            }
-
-            guard isInDirection else { continue }
-            // Strongly prefer directly touching panes with orthogonal overlap, breaking ties by center alignment.
-            let overlapPenalty = orthogonalOverlap > eps ? 0.0 : 10.0
-            let score = primaryGap * 100.0 + overlapPenalty + centerDist
-            if score < bestScore {
-                bestScore = score
-                bestId = candidateId
-            }
-        }
-
-        if let bestId {
-            focusedPaneId = bestId
-        }
-        return bestId
+        let (state, leaves, _) = makeRustState()
+        let res = shNavSplitFocusDirection(state: state, direction: direction.rust)
+        applyRustState(res.state, leaves: leaves)
+        return res.focusedPaneId.flatMap(UUID.init(uuidString:))
     }
 
     /// Swaps the focused pane's content with the next pane in traversal order (wrapping around).
     @discardableResult
     public mutating func swapFocusedWithNext() -> Bool {
-        let panes = allPanes
-        guard panes.count > 1,
-              let idx = panes.firstIndex(where: { $0.id == focusedPaneId })
-        else { return false }
-        let nextIdx = (idx + 1) % panes.count
-        let a = panes[idx]
-        let b = panes[nextIdx]
-        root = root.replacingContent(in: a.id, with: b.content)
-        root = root.replacingContent(in: b.id, with: a.content)
-        focusedPaneId = b.id
-        if zoomedPaneId != nil {
-            zoomedPaneId = b.id
-        }
-        return true
+        let (state, leaves, _) = makeRustState()
+        let res = shNavSplitSwapFocusedWithNext(state: state)
+        applyRustState(res.state, leaves: leaves)
+        return res.changed
     }
 
     /// Toggles zooming the focused pane to 100% of the content area and back.
     @discardableResult
     public mutating func toggleZoom() -> Bool {
-        guard isSplit else {
-            zoomedPaneId = nil
-            return false
-        }
-        if zoomedPaneId != nil {
-            zoomedPaneId = nil
-        } else {
-            zoomedPaneId = focusedPaneId
-        }
-        return zoomedPaneId != nil
+        let (state, leaves, _) = makeRustState()
+        let res = shNavSplitToggleZoom(state: state)
+        applyRustState(res.state, leaves: leaves)
+        return res.changed
     }
 
     public mutating func setRatio(splitId: UUID, ratio: Double) {
-        root = root.updatingRatio(splitId: splitId, ratio: ratio)
+        let (tree, leaves) = root.flatten()
+        let nextTree = shNavSplitSetRatio(tree: tree, splitId: splitId.uuidString, ratio: ratio)
+        if let rebuilt = SplitPaneNode<Leaf>.rebuild(tree: nextTree, leaves: leaves) {
+            root = rebuilt
+        }
     }
 }
 

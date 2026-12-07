@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Auto Dark Mode Models
 
@@ -158,19 +159,33 @@ public struct BrowserDarkModeConfig: Codable, Sendable, Equatable, Hashable {
     }
 
     public static func clampBrightness(_ value: Double) -> Double {
-        guard value.isFinite else { return 1.0 }
-        let clamped = min(maxBrightness, max(minBrightness, value))
-        return (clamped * 100).rounded() / 100
+        struct Req: Encodable { let value: Double? }
+        struct Resp: Decodable { let value: Double }
+        let json = brCoreCall(
+            op: "dark_mode.clamp_brightness",
+            inputJson: RustBridge.encode(Req(value: value.isFinite ? value : nil))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? 1.0
     }
 
     public static func clampContrast(_ value: Double) -> Double {
-        guard value.isFinite else { return 1.0 }
-        let clamped = min(maxContrast, max(minContrast, value))
-        return (clamped * 100).rounded() / 100
+        struct Req: Encodable { let value: Double? }
+        struct Resp: Decodable { let value: Double }
+        let json = brCoreCall(
+            op: "dark_mode.clamp_contrast",
+            inputJson: RustBridge.encode(Req(value: value.isFinite ? value : nil))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? 1.0
     }
 
     public var hasCustomAdjustments: Bool {
-        abs(brightness - 1.0) >= 0.01 || abs(contrast - 1.0) >= 0.01
+        struct Req: Encodable { let brightness: Double; let contrast: Double }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(
+            op: "dark_mode.has_custom_adjustments",
+            inputJson: RustBridge.encode(Req(brightness: brightness, contrast: contrast))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 
     enum CodingKeys: String, CodingKey {
@@ -241,8 +256,16 @@ public enum BrowserDarkModeLogic {
         for urlString: String,
         overrides: [String: BrowserDarkModeSiteOverride]
     ) -> BrowserDarkModeSiteOverride {
-        guard let host = BrowserPageGuard.normalizeHost(urlString) else { return .inherit }
-        return overrides[host] ?? .inherit
+        struct Req: Encodable {
+            let urlString: String
+            let overrides: [String: BrowserDarkModeSiteOverride]
+        }
+        struct Resp: Decodable { let value: BrowserDarkModeSiteOverride }
+        let json = brCoreCall(
+            op: "dark_mode.site_override",
+            inputJson: RustBridge.encode(Req(urlString: urlString, overrides: overrides))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? .inherit
     }
 
     /// Computes whether dark mode is globally active for the given config and app appearance.
@@ -250,11 +273,16 @@ public enum BrowserDarkModeLogic {
         config: BrowserDarkModeConfig,
         systemIsDark: Bool
     ) -> Bool {
-        switch config.mode {
-        case .auto: systemIsDark
-        case .always: true
-        case .off: false
+        struct Req: Encodable {
+            let config: BrowserDarkModeConfig
+            let systemIsDark: Bool
         }
+        struct Resp: Decodable { let value: Bool }
+        let json = brCoreCall(
+            op: "dark_mode.is_globally_active",
+            inputJson: RustBridge.encode(Req(config: config, systemIsDark: systemIsDark))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 
     /// Resolves the exact dark mode state to apply to a given URL.
@@ -264,38 +292,22 @@ public enum BrowserDarkModeLogic {
         systemIsDark: Bool,
         siteOverrides: [String: BrowserDarkModeSiteOverride]
     ) -> BrowserDarkModeEffectiveState {
-        // Non-web pages (empty, about:blank, webkit-extension) are never darkened.
-        if !urlString.isEmpty,
-           let url = URL(string: urlString),
-           !BrowserURLResolver.isWebURL(url)
-        {
-            return .disabled
+        struct Req: Encodable {
+            let urlString: String
+            let config: BrowserDarkModeConfig
+            let systemIsDark: Bool
+            let siteOverrides: [String: BrowserDarkModeSiteOverride]
         }
-
-        let override = siteOverride(for: urlString, overrides: siteOverrides)
-        let enabled: Bool
-        let forceOverride: Bool
-        switch override {
-        case .on:
-            enabled = true
-            forceOverride = true
-        case .off:
-            enabled = false
-            forceOverride = false
-        case .inherit:
-            enabled = isGloballyActive(config: config, systemIsDark: systemIsDark)
-            forceOverride = false
-        }
-
-        return BrowserDarkModeEffectiveState(
-            enabled: enabled,
-            forceOverride: forceOverride,
-            theme: config.theme,
-            respectNativeDarkMode: config.respectNativeDarkMode,
-            dimImages: config.dimImages,
-            brightness: config.brightness,
-            contrast: config.contrast
+        let json = brCoreCall(
+            op: "dark_mode.effective_state",
+            inputJson: RustBridge.encode(Req(
+                urlString: urlString,
+                config: config,
+                systemIsDark: systemIsDark,
+                siteOverrides: siteOverrides
+            ))
         )
+        return RustBridge.decode(BrowserDarkModeEffectiveState.self, from: json) ?? .disabled
     }
 
     /// Updates a per-site overrides dictionary cleanly, removing `.inherit` entries.
@@ -304,14 +316,17 @@ public enum BrowserDarkModeLogic {
         for rawHost: String,
         in overrides: [String: BrowserDarkModeSiteOverride]
     ) -> [String: BrowserDarkModeSiteOverride] {
-        guard let host = BrowserPageGuard.normalizeHost(rawHost) else { return overrides }
-        var next = overrides
-        if override == .inherit {
-            next.removeValue(forKey: host)
-        } else {
-            next[host] = override
+        struct Req: Encodable {
+            let `override`: BrowserDarkModeSiteOverride
+            let rawHost: String
+            let overrides: [String: BrowserDarkModeSiteOverride]
         }
-        return next
+        struct Resp: Decodable { let overrides: [String: BrowserDarkModeSiteOverride] }
+        let json = brCoreCall(
+            op: "dark_mode.updating_site_override",
+            inputJson: RustBridge.encode(Req(override: override, rawHost: rawHost, overrides: overrides))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.overrides ?? overrides
     }
 
     /// Computes the next per-site override when the user triggers a 1-click toggle (e.g. `⌥⌘D`).
@@ -322,22 +337,24 @@ public enum BrowserDarkModeLogic {
         siteOverrides: [String: BrowserDarkModeSiteOverride],
         currentStatus: BrowserDarkModePageStatus
     ) -> BrowserDarkModeSiteOverride {
-        let current = siteOverride(for: urlString, overrides: siteOverrides)
-        let globalActive = isGloballyActive(config: config, systemIsDark: systemIsDark)
-
-        switch current {
-        case .on:
-            return globalActive ? .off : .inherit
-        case .off:
-            return globalActive ? .inherit : .on
-        case .inherit:
-            if currentStatus == .applied {
-                return .off
-            }
-            if currentStatus == .skippedNative {
-                return .on
-            }
-            return globalActive ? .off : .on
+        struct Req: Encodable {
+            let urlString: String
+            let config: BrowserDarkModeConfig
+            let systemIsDark: Bool
+            let siteOverrides: [String: BrowserDarkModeSiteOverride]
+            let currentStatus: BrowserDarkModePageStatus
         }
+        struct Resp: Decodable { let value: BrowserDarkModeSiteOverride }
+        let json = brCoreCall(
+            op: "dark_mode.toggled_site_override",
+            inputJson: RustBridge.encode(Req(
+                urlString: urlString,
+                config: config,
+                systemIsDark: systemIsDark,
+                siteOverrides: siteOverrides,
+                currentStatus: currentStatus
+            ))
+        )
+        return RustBridge.decode(Resp.self, from: json)?.value ?? .inherit
     }
 }

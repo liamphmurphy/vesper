@@ -1,13 +1,14 @@
 import Foundation
+import VesperClient
 
 /// Pure presentation and routing rules for Vesper's native Home Screen (/home).
+/// Backed by Rust core (`shell/workspace/home.rs`).
 public enum HomeLogic {
     public static let navId = "home"
     public static let lensDefaultsKey = "VesperHomeActiveLens"
 
     /// The Mission Control glance on Home: one line on how much of the queue needs you, from
-    /// the summary counts Home already loads. Mission Control is the one triage queue; this only
-    /// points at it.
+    /// the summary counts Home already loads.
     public struct QueueGlance: Sendable, Equatable {
         /// "3 need you", or "All clear".
         public var title: String
@@ -22,41 +23,21 @@ public enum HomeLogic {
         }
     }
 
-    /// Activity-adaptive rule:
-    /// - `all`: surfaces the Right Now engineering hero ONLY when a coding run is active
-    ///   or a PR push request awaits approval; auto-hides completely when idle.
-    /// - `personal`: always hidden (zero engineering noise).
-    /// - `engineering`: always pinned.
     public static func showsEngineeringHero(summary: HomeSummary, lens: HomeLens) -> Bool {
-        switch lens {
-        case .personal:
-            return false
-        case .engineering:
-            return true
-        case .all:
-            return !summary.activeRuns.isEmpty || !summary.pendingPushes.isEmpty
-        }
+        shWsHomeShowsEngineeringHero(
+            lens: lens.rawValue,
+            hasActiveRuns: !summary.activeRuns.isEmpty,
+            hasPendingPushes: !summary.pendingPushes.isEmpty
+        )
     }
 
-    /// Approvals (open approval Inbox items and PR pushes), Knowledge reviews and due Mail
-    /// follow-ups: the parts of Mission Control's queue the Home summary counts. The summary
-    /// can't tell which approvals park an agent, so the detail says "approvals", not "blocking".
     public static func queueGlance(counts: HomeCounts) -> QueueGlance {
-        let needYou = counts.approvals + counts.knowledgeReviews + counts.mailFollowups
-        guard needYou > 0 else {
-            return QueueGlance(title: "All clear", detail: "Nothing in Mission Control needs you.", isClear: true)
-        }
-        var parts: [String] = []
-        if counts.approvals > 0 {
-            parts.append("\(counts.approvals) \(counts.approvals == 1 ? "approval" : "approvals")")
-        }
-        if counts.knowledgeReviews > 0 {
-            parts.append("\(counts.knowledgeReviews) \(counts.knowledgeReviews == 1 ? "review" : "reviews")")
-        }
-        if counts.mailFollowups > 0 {
-            parts.append("\(counts.mailFollowups) \(counts.mailFollowups == 1 ? "follow-up" : "follow-ups")")
-        }
-        return QueueGlance(title: "\(needYou) \(needYou == 1 ? "needs" : "need") you", detail: parts.joined(separator: " · "), isClear: false)
+        let g = shWsHomeQueueGlance(
+            approvals: Int64(counts.approvals),
+            knowledgeReviews: Int64(counts.knowledgeReviews),
+            mailFollowups: Int64(counts.mailFollowups)
+        )
+        return QueueGlance(title: g.title, detail: g.detail, isClear: g.isClear)
     }
 
     /// Compact `"Next: Standup 10:00 (42m)"` header chip for the Engineering lens.
@@ -90,12 +71,6 @@ public enum HomeLogic {
     /// Trailing marker on apps whose `manifest.home_feed` posts cards to "For you".
     public static let homeFeedMarker = "\u{25CF}"
 
-    private static let itemPrefix = "nav:"
-    private static let appHrefPrefix = "/apps/"
-
-    /// Home's sidebar: the daily surfaces, every Custom App, the opted-in tools (with the rest
-    /// collapsed under "More tools"), and Spaces. It replaces the old `/apps` hub, so the search
-    /// field filters apps and every tool regardless of opt-in.
     public static func navModel(
         summary: HomeSummary?,
         spaces: [API.ChatSpace],
@@ -108,138 +83,67 @@ public enum HomeLogic {
         optedInToolHrefs: Set<String> = []
     ) -> NavModel {
         let counts = summary?.counts ?? HomeCounts()
-        let waitingBadge = counts.totalWaiting > 0 ? "\(counts.totalWaiting)" : nil
-        let eventsBadge = (summary?.todayEvents.count ?? 0) > 0 ? "\(summary?.todayEvents.count ?? 0)" : nil
-        let remTotal = counts.overdueReminders + counts.todayReminders
-        let remBadge = remTotal > 0 ? "\(remTotal)" : nil
-        let mailBadge = counts.mailFollowups > 0 ? "\(counts.mailFollowups)" : nil
+        let built = shWsHomeBuildNavModel(
+            lens: lens.rawValue,
+            totalWaiting: Int64(counts.totalWaiting),
+            todayEventsCount: Int64(summary?.todayEvents.count ?? 0),
+            overdueReminders: Int64(counts.overdueReminders),
+            todayReminders: Int64(counts.todayReminders),
+            mailFollowups: Int64(counts.mailFollowups),
+            homeFeedHrefs: (summary?.homeApps ?? []).map(\.href),
+            spaces: spaces.map { ShWsHomeSpaceInput(id: $0.id, name: $0.name) },
+            apps: apps.map { ShWsHomeAppInput(slug: $0.slug, name: $0.name, description: $0.description, icon: $0.icon) },
+            appsLoading: appsLoading,
+            search: search,
+            devWorkspaceEnabled: devWorkspaceEnabled,
+            showSecondaryTools: showSecondaryTools,
+            optedInToolHrefs: Array(optedInToolHrefs)
+        )
 
-        let trimmedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let needle = trimmedSearch.lowercased()
-        let searching = !needle.isEmpty
-        func matches(_ fields: String...) -> Bool {
-            !searching || fields.contains { $0.lowercased().contains(needle) }
-        }
-
-        let primaryItems = [
-            NavItem(id: "nav:/home", title: "Home", icon: "home", href: "/home"),
-            NavItem(id: "nav:/mission", title: "Mission Control", icon: "inbox", trailing: waitingBadge, href: "/mission"),
-            NavItem(id: "nav:/calendar", title: "Calendar", icon: "calendar", trailing: eventsBadge, href: "/calendar"),
-            NavItem(id: "nav:/maps", title: "Map & Places", icon: "map", href: "/maps"),
-            NavItem(id: "nav:/reminders", title: "Reminders", icon: "checklist", trailing: remBadge, href: "/calendar"),
-            NavItem(id: "nav:/mail", title: "Mail Butler", icon: "mail", trailing: mailBadge, href: "/mail"),
-            NavItem(id: "nav:/workflows", title: "Workflows", icon: "bolt", href: "/workflows"),
-        ].filter { matches($0.title) }
-
-        var sections: [NavSection] = []
-        if !primaryItems.isEmpty {
-            sections.append(NavSection(id: "primary", items: primaryItems))
-        }
-
-        let feedHrefs = Set((summary?.homeApps ?? []).map(\.href))
-        let appItems = apps
-            .filter { matches($0.name, $0.slug, $0.description) }
-            .map { appNavItem($0, onHomeFeed: feedHrefs.contains(appHrefPrefix + $0.slug)) }
-        let appsEmptyText: String = {
-            if appsLoading && apps.isEmpty { return "Loading\u{2026}" }
-            if searching { return "No apps match." }
-            return "No custom apps yet. Use New app or ask a persona to build one."
-        }()
-        sections.append(NavSection(
-            id: "apps",
-            title: "Apps",
-            items: appItems,
-            badge: appItems.isEmpty ? nil : NavBadge(text: "\(appItems.count)"),
-            emptyText: appsEmptyText
-        ))
-
-        let secondaryTools = AppsHomeLogic.secondaryToolEntries(devWorkspaceEnabled: devWorkspaceEnabled)
-        let shownTools: [AppsHomeLogic.ToolEntry]
-        let tuckedTools: [AppsHomeLogic.ToolEntry]
-        if searching {
-            shownTools = secondaryTools.filter { matches($0.label, $0.href) }
-            tuckedTools = []
-        } else {
-            shownTools = AppsHomeLogic.visibleSecondaryTools(
-                devWorkspaceEnabled: devWorkspaceEnabled,
-                showAllSecondary: showSecondaryTools,
-                optedInHrefs: optedInToolHrefs
-            )
-            let shownHrefs = Set(shownTools.map(\.href))
-            tuckedTools = secondaryTools.filter { !shownHrefs.contains($0.href) }
-        }
-        if !shownTools.isEmpty {
-            sections.append(NavSection(
-                id: "tools",
-                title: "Tools",
-                items: shownTools.map(toolNavItem),
-                collapsible: true,
-                collapsed: false
-            ))
-        }
-        if !tuckedTools.isEmpty {
-            sections.append(NavSection(
-                id: "more-tools",
-                title: "More tools",
-                items: tuckedTools.map(toolNavItem),
-                collapsible: true,
-                collapsed: true,
-                badge: NavBadge(text: "\(tuckedTools.count)")
-            ))
-        }
-
-        if !spaces.isEmpty && !searching {
-            sections.append(NavSection(
-                id: "spaces",
-                title: "Spaces",
-                items: spaces.prefix(6).map { sp in
-                    NavItem(
-                        id: "nav:/spaces/\(sp.id)",
-                        title: sp.name,
-                        icon: "spaces",
-                        href: "/spaces/\(sp.id)"
+        let sections = built.sections.map { sec in
+            NavSection(
+                id: sec.id,
+                title: sec.title,
+                items: sec.items.map { item in
+                    let contextMenu: [MenuItem]?
+                    if item.isApp {
+                        contextMenu = [
+                            MenuItem(id: openStandaloneMenu, label: "Open in Standalone Window", icon: "window"),
+                            MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external"),
+                            MenuItem(id: "separator", separator: true),
+                            MenuItem(id: deleteAppMenu, label: "Delete App\u{2026}", icon: "trash", destructive: true),
+                        ]
+                    } else if item.isTool {
+                        contextMenu = [MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external")]
+                    } else {
+                        contextMenu = nil
+                    }
+                    return NavItem(
+                        id: item.id,
+                        title: item.title,
+                        icon: item.icon,
+                        trailing: item.trailing,
+                        href: item.href,
+                        contextMenu: contextMenu
                     )
-                }
-            ))
+                },
+                collapsible: sec.collapsible,
+                collapsed: sec.collapsed,
+                badge: sec.badgeText.map { NavBadge(text: $0) },
+                emptyText: sec.emptyText
+            )
         }
 
         return NavModel(
-            id: navId,
-            title: "Home \u{00B7} \(lens.label)",
+            id: built.id,
+            title: built.title,
             actions: [
                 NavAction(id: quickCaptureAction, label: "Quick capture", icon: "plus"),
                 NavAction(id: newAppAction, label: "New app", icon: "dashboard", accent: true, showsLabel: true),
             ],
             search: NavSearch(id: searchId, placeholder: "Filter apps & tools\u{2026}", value: search),
             sections: sections,
-            selectedId: "nav:/home"
-        )
-    }
-
-    private static func appNavItem(_ app: API.CustomAppSummary, onHomeFeed: Bool) -> NavItem {
-        let href = appHrefPrefix + app.slug
-        return NavItem(
-            id: itemPrefix + href,
-            title: app.name,
-            icon: AppsHomeLogic.resolveIcon(app.icon),
-            trailing: onHomeFeed ? homeFeedMarker : nil,
-            href: href,
-            contextMenu: [
-                MenuItem(id: openStandaloneMenu, label: "Open in Standalone Window", icon: "window"),
-                MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external"),
-                MenuItem(id: "separator", separator: true),
-                MenuItem(id: deleteAppMenu, label: "Delete App\u{2026}", icon: "trash", destructive: true),
-            ]
-        )
-    }
-
-    private static func toolNavItem(_ tool: AppsHomeLogic.ToolEntry) -> NavItem {
-        NavItem(
-            id: itemPrefix + tool.href,
-            title: tool.label,
-            icon: tool.icon,
-            href: tool.href,
-            contextMenu: [MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external")]
+            selectedId: built.selectedId
         )
     }
 
@@ -253,35 +157,24 @@ public enum HomeLogic {
     }
 
     public static func sidebarIntent(for command: NativeCommand) -> SidebarIntent? {
+        let raw: ShWsHomeSidebarIntent?
         switch command {
-        case .navAction(navId, quickCaptureAction, _, _):
-            return .navigate("/chat?new", newTab: false)
-        case .navAction(navId, newAppAction, _, _):
-            return .newApp
-        case .navAction(navId, openStandaloneMenu, let itemId?, _):
-            return appSlug(itemId: itemId).map { .openStandalone(slug: $0) }
-        case .navAction(navId, deleteAppMenu, let itemId?, _):
-            return appSlug(itemId: itemId).map { .deleteApp(slug: $0) }
-        case .navAction(navId, openNewTabMenu, let itemId?, _):
-            return path(itemId: itemId).map { .navigate($0, newTab: true) }
-        case .navSearch(navId, searchId, let value):
-            return .search(value)
-        case .navActivate(navId, let itemId, let newTab):
-            return path(itemId: itemId).map { .navigate($0, newTab: newTab) }
+        case .navAction(let nId, let actionId, let itemId, _):
+            raw = shWsHomeSidebarIntent(commandKind: "navAction", navigatorId: nId, controlId: actionId, itemId: itemId, value: "", newTab: false)
+        case .navSearch(let nId, let sId, let value):
+            raw = shWsHomeSidebarIntent(commandKind: "navSearch", navigatorId: nId, controlId: sId, itemId: nil, value: value, newTab: false)
+        case .navActivate(let nId, let itemId, let newTab):
+            raw = shWsHomeSidebarIntent(commandKind: "navActivate", navigatorId: nId, controlId: itemId, itemId: nil, value: "", newTab: newTab)
         default:
             return nil
         }
-    }
-
-    private static func path(itemId: String) -> String? {
-        if itemId == "nav:/reminders" { return "/calendar" }
-        guard itemId.hasPrefix(itemPrefix) else { return nil }
-        return String(itemId.dropFirst(itemPrefix.count))
-    }
-
-    private static func appSlug(itemId: String) -> String? {
-        guard let path = path(itemId: itemId), path.hasPrefix(appHrefPrefix) else { return nil }
-        let slug = String(path.dropFirst(appHrefPrefix.count))
-        return slug.isEmpty ? nil : slug
+        switch raw {
+        case .navigate(let path, let newTab): return .navigate(path, newTab: newTab)
+        case .newApp: return .newApp
+        case .openStandalone(let slug): return .openStandalone(slug: slug)
+        case .deleteApp(let slug): return .deleteApp(slug: slug)
+        case .search(let value): return .search(value)
+        case nil: return nil
+        }
     }
 }

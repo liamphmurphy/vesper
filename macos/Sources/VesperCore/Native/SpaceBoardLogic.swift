@@ -1,9 +1,8 @@
 import Foundation
+import VesperClient
 
-/// Pure logic for the Space hub's work board (`/spaces/:id`): which chat lands in which section,
-/// in what order, with what status pill and meta line, and which recent chats are left over as
-/// plain conversations. Coordinator threads, the space's inbox, its branches and its chats are
-/// folded together so every chat appears in exactly one place.
+/// Pure logic for the Space hub's work board (`/spaces/:id`).
+/// Backed by Rust core (`shell/workspace/space_board.rs`).
 public enum SpaceBoardLogic {
     public enum Section: String, CaseIterable, Sendable {
         case waitingOnYou
@@ -101,6 +100,20 @@ public enum SpaceBoardLogic {
             self.budgetPaused = budgetPaused
             self.priority = priority
         }
+
+        fileprivate init(_ raw: ShWsSpaceBoardRow) {
+            self.chatId = raw.chatId
+            self.section = Section(rawValue: raw.section) ?? .working
+            self.title = raw.title
+            self.personaId = raw.personaId
+            self.personaName = raw.personaName
+            self.running = raw.running
+            self.status = Status(raw.statusLabel, Tone(rawValue: raw.statusTone) ?? .neutral)
+            self.meta = raw.meta
+            self.timestamp = raw.timestamp
+            self.budgetPaused = raw.budgetPaused
+            self.priority = Int(raw.priority)
+        }
     }
 
     public struct Board: Equatable, Sendable {
@@ -141,8 +154,7 @@ public enum SpaceBoardLogic {
     /// UserDefaults key for whether the hub's Context panel is open (when the window is wide).
     public static let contextPanelOpenDefaultsKey = "spaceHub.contextPanelOpen"
 
-    /// What a backlog task mutation invalidates. The task list lives under `/chat-spaces/{id}/tasks`, so its
-    /// cache key's resources are `chat-spaces` and `tasks`; `spaces` alone never refreshed the board.
+    /// What a backlog task mutation invalidates.
     public static let taskInvalidation = QueryInvalidation(resources: ["chat-spaces", "tasks", "spaces"])
 
     /// Where Done stops looking back.
@@ -151,9 +163,6 @@ public enum SpaceBoardLogic {
     // MARK: - Build
 
     /// Folds a space's chats, Coordinator threads, inbox, branches and tasks into the board.
-    /// - Parameters:
-    ///   - threads: Coordinator child threads; pass none when the space has no Coordinator.
-    ///   - inbox: The space's inbox; only open needs-you items count.
     public static func build(
         chats: [API.ChatSession],
         threads: [API.SpaceCoordinatorThread],
@@ -163,276 +172,110 @@ public enum SpaceBoardLogic {
         coordinatorChatId: String?,
         now: Date = Date()
     ) -> Board {
-        let coordinatorId = coordinatorChatId.flatMap { $0.isEmpty ? nil : $0 }
         let chatsById = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let threadsById = Dictionary(threads.map { ($0.chatId, $0) }, uniquingKeysWith: { first, _ in first })
-        let branchesByChat = Dictionary(grouping: branches, by: \.chatId)
-        let attention = openAttention(inbox)
-        let attentionByChat = Dictionary(grouping: attention.filter { $0.chatId?.isEmpty == false }, by: { $0.chatId ?? "" })
-            .compactMapValues { items in items.min(by: attentionOrder) }
+        let tasksById = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let inboxById = Dictionary(inbox.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+        let chatInputs = chats.map {
+            ShWsSpaceBoardChatInput(
+                id: $0.id,
+                title: $0.title,
+                state: $0.state.rawValue,
+                unread: Int64($0.unread),
+                personaId: $0.persona?.id,
+                personaName: $0.persona?.name,
+                preview: $0.preview,
+                error: $0.error,
+                workBranches: $0.workBranches ?? [],
+                lastMessageAt: $0.lastMessageAt,
+                updatedAt: $0.updatedAt,
+                createdAt: $0.createdAt
+            )
+        }
+        let threadInputs = threads.map {
+            ShWsSpaceBoardThreadInput(
+                chatId: $0.chatId,
+                title: $0.title,
+                personaId: $0.personaId,
+                personaName: $0.personaName,
+                chatState: $0.chatState.rawValue,
+                coordinatorState: $0.coordinatorState.rawValue,
+                branches: $0.branches ?? [],
+                prNumber: $0.prNumber.map(Int64.init),
+                prState: $0.prState,
+                digestSummary: $0.digest?.summary,
+                resolutionNote: $0.resolutionNote,
+                brief: $0.brief,
+                filesChangedCount: Int64($0.digest?.filesChanged?.count ?? 0),
+                pendingApprovals: Int64($0.pendingApprovals),
+                budgetPausedReason: $0.budgetPausedReason?.rawValue,
+                tokensUsed: Int64($0.tokensUsed),
+                tokenBudgetCap: $0.tokenBudgetCap.map(Int64.init),
+                updatedAt: $0.updatedAt
+            )
+        }
+        let branchInputs = branches.map {
+            ShWsSpaceBoardBranchInput(
+                chatId: $0.chatId,
+                branch: $0.branch,
+                active: $0.active,
+                prNumber: $0.prNumber.map(Int64.init),
+                prState: $0.prState?.rawValue,
+                pushState: $0.pushState,
+                hasPrUrl: $0.prUrl != nil,
+                live: $0.live,
+                dirty: $0.dirty,
+                updatedAt: $0.updatedAt
+            )
+        }
+        let inboxInputs = inbox.map {
+            ShWsSpaceBoardInboxInput(
+                id: $0.id,
+                kind: $0.kind.rawValue,
+                chatId: $0.chatId,
+                title: $0.title,
+                summary: $0.summary,
+                createdAt: $0.createdAt,
+                needsYou: $0.needsYou,
+                read: $0.read,
+                resolved: $0.resolved
+            )
+        }
+        let taskInputs = tasks.map {
+            ShWsSpaceBoardTaskInput(
+                id: $0.id,
+                done: $0.done,
+                position: Int64($0.position),
+                updatedAt: $0.updatedAt
+            )
+        }
+
+        let built = shWsSpaceBoardBuild(
+            chats: chatInputs,
+            threads: threadInputs,
+            branches: branchInputs,
+            inbox: inboxInputs,
+            tasks: taskInputs,
+            coordinatorChatId: coordinatorChatId,
+            nowEpoch: now.timeIntervalSince1970
+        )
 
         var board = Board()
-        var seen = Set<String>()
-        // Threads first (they carry the richest state), then the rest of the space's chats.
-        let candidateIds = threads.map(\.chatId) + chats.map(\.id)
-        for chatId in candidateIds {
-            guard seen.insert(chatId).inserted else { continue }
-            // The Coordinator is the space's own chat, not tracked work: it takes a row only when it needs you.
-            if chatId == coordinatorId, attentionByChat[chatId] == nil { continue }
-            guard let row = classify(
-                chatId: chatId,
-                chat: chatsById[chatId],
-                thread: threadsById[chatId],
-                branches: branchesByChat[chatId] ?? [],
-                attention: attentionByChat[chatId],
-                now: now
-            ) else { continue }
-            switch row.section {
-            case .waitingOnYou: board.waitingOnYou.append(row)
-            case .working: board.working.append(row)
-            case .readyForReview: board.readyForReview.append(row)
-            case .done: board.doneThisWeek.append(row)
-            }
-        }
-
-        board.waitingOnYou.sort { a, b in
-            a.priority != b.priority ? a.priority < b.priority : newestFirst(a.timestamp, a.chatId, b.timestamp, b.chatId)
-        }
-        board.working.sort(by: rowNewestFirst)
-        board.readyForReview.sort(by: rowNewestFirst)
-        board.doneThisWeek.sort(by: rowNewestFirst)
-
-        let knownIds = Set(candidateIds)
-        board.unlinkedAttention = attention
-            .filter { item in
-                guard let chatId = item.chatId, !chatId.isEmpty else { return true }
-                return !knownIds.contains(chatId)
-            }
-            .sorted { newestFirst($0.createdAt, $0.id, $1.createdAt, $1.id) }
-
-        board.backlog = tasks.filter { !$0.done }.sorted { a, b in
-            a.position != b.position ? a.position < b.position : a.id < b.id
-        }
-        board.doneTasks = tasks
-            .filter { $0.done && withinDoneWindow($0.updatedAt, now: now) }
-            .sorted { newestFirst($0.updatedAt, $0.id, $1.updatedAt, $1.id) }
-
-        let bucketed = board.bucketedChatIds
-        let leftover = SpacesLogic.sortChats(chats.filter { !bucketed.contains($0.id) }, sort: .newest)
-        board.conversations = leftover.filter { $0.id == coordinatorId } + leftover.filter { $0.id != coordinatorId }
+        board.waitingOnYou = built.waitingOnYou.map(Row.init)
+        board.working = built.working.map(Row.init)
+        board.readyForReview = built.readyForReview.map(Row.init)
+        board.doneThisWeek = built.doneThisWeek.map(Row.init)
+        board.backlog = built.backlogTaskIds.compactMap { tasksById[$0] }
+        board.doneTasks = built.doneTaskIds.compactMap { tasksById[$0] }
+        board.conversations = built.conversationChatIds.compactMap { chatsById[$0] }
+        board.unlinkedAttention = built.unlinkedAttentionIds.compactMap { inboxById[$0] }
         return board
-    }
-
-    // MARK: - Classification
-
-    private static func classify(
-        chatId: String,
-        chat: API.ChatSession?,
-        thread: API.SpaceCoordinatorThread?,
-        branches: [API.ChatSpaceBranch],
-        attention: API.InboxItem?,
-        now: Date
-    ) -> Row? {
-        let title = displayTitle(thread?.title ?? chat?.title ?? "")
-        let personaId = thread?.personaId ?? chat?.persona?.id
-        let personaName = thread?.personaName ?? chat?.persona?.name ?? "Assistant"
-        let running = (thread?.chatState ?? chat?.state) == .running
-        let activeBranches = branches.filter(\.active).sorted { newestFirst($0.updatedAt, $0.branch, $1.updatedAt, $1.branch) }
-        let pr = prInfo(thread: thread, branches: activeBranches)
-        let branchName = thread?.branches?.first(where: { !$0.isEmpty })
-            ?? activeBranches.first?.branch
-            ?? chat?.workBranches?.last(where: { !$0.isEmpty })
-        let fallback = firstLine(thread?.digest?.summary) ?? firstLine(thread?.resolutionNote)
-            ?? firstLine(thread?.brief) ?? firstLine(chat?.preview)
-        let filesChanged = thread?.digest?.filesChanged?.count ?? 0
-        let approvals = thread?.pendingApprovals ?? 0
-        let chatTimestamp = thread?.updatedAt ?? chat.map { $0.lastMessageAt ?? $0.updatedAt } ?? ""
-
-        func row(
-            _ section: Section,
-            _ status: Status,
-            lead: String? = nil,
-            timestamp: String? = nil,
-            budgetPaused: Bool = false,
-            priority: Int = 0
-        ) -> Row {
-            Row(
-                chatId: chatId,
-                section: section,
-                title: title,
-                personaId: personaId,
-                personaName: personaName,
-                running: running,
-                status: status,
-                meta: metaLine(
-                    lead: lead,
-                    branch: branchName,
-                    prNumber: pr?.number,
-                    pendingApprovals: approvals,
-                    filesChanged: filesChanged,
-                    fallback: fallback
-                ),
-                timestamp: timestamp ?? chatTimestamp,
-                budgetPaused: budgetPaused,
-                priority: priority
-            )
-        }
-
-        // Something in the inbox asks for you: that wins over every other state.
-        if let attention {
-            let (status, priority) = attentionStatus(attention.kind)
-            let lead = attention.kind == .question
-                ? (firstLine(attention.summary) ?? firstLine(attention.title))
-                : (firstLine(attention.title) ?? firstLine(attention.summary))
-            return row(.waitingOnYou, status, lead: lead, timestamp: attention.createdAt, priority: priority)
-        }
-
-        if let thread {
-            switch thread.coordinatorState {
-            case .pausedBudget:
-                return row(
-                    .waitingOnYou,
-                    Status(SpaceCoordinatorLogic.budgetPausedReasonLabel(thread.budgetPausedReason), .waiting),
-                    lead: "Paused at \(SpaceCoordinatorLogic.budgetLabel(used: thread.tokensUsed, cap: thread.tokenBudgetCap))",
-                    budgetPaused: true,
-                    priority: WaitingPriority.budgetPaused
-                )
-            case .waitingOnYou:
-                return thread.pendingApprovals > 0
-                    ? row(.waitingOnYou, Status("Approval", .waiting), priority: WaitingPriority.approval)
-                    : row(.waitingOnYou, Status("Needs you", .waiting), priority: WaitingPriority.needsYou)
-            case .readyForReview:
-                return row(.readyForReview, pr?.status ?? Status("Review", .review))
-            case .resolved:
-                guard withinDoneWindow(thread.updatedAt, now: now) else { return nil }
-                return row(.done, pr?.state == .merged ? Status("Merged", .done) : Status("Resolved", .done))
-            default:
-                return row(.working, running ? Status("Running", .working) : Status("Working", .working))
-            }
-        }
-
-        guard let chat else { return nil }
-        if chat.state == .running {
-            return row(.working, Status("Running", .working))
-        }
-        if chat.state == .failed {
-            return row(.waitingOnYou, Status("Failed", .failed), lead: firstLine(chat.error) ?? "Last turn failed", priority: WaitingPriority.failed)
-        }
-        if let pending = activeBranches.first(where: { isPushPending($0.pushState) }) {
-            return row(.waitingOnYou, Status("Approve push", .waiting), lead: "Asks to push", timestamp: pending.updatedAt, priority: WaitingPriority.approval)
-        }
-        if activeBranches.contains(where: { $0.pushState == "failed" }) {
-            return row(.waitingOnYou, Status("Push failed", .failed), priority: WaitingPriority.failed)
-        }
-        if let pr, pr.state == .open || pr.state == .draft {
-            return row(.readyForReview, pr.status)
-        }
-        if chat.unread > 0 {
-            let lead = chat.unread == 1 ? "1 new reply" : "\(chat.unread) new replies"
-            return row(.waitingOnYou, Status("New reply", .waiting), lead: lead, priority: WaitingPriority.unread)
-        }
-        if let branch = activeBranches.first {
-            return row(.readyForReview, Status(SpacesLogic.branchStatusLabel(for: branch), .review), timestamp: branch.updatedAt)
-        }
-        let merged = branches
-            .filter { !$0.active && $0.prState == .merged }
-            .max { a, b in
-                let ta: Date = APIDate.parse(a.updatedAt) ?? .distantPast
-                let tb: Date = APIDate.parse(b.updatedAt) ?? .distantPast
-                return ta < tb
-            }
-        if let merged, withinDoneWindow(merged.updatedAt, now: now) {
-            return Row(
-                chatId: chatId,
-                section: .done,
-                title: title,
-                personaId: personaId,
-                personaName: personaName,
-                running: running,
-                status: Status("Merged", .done),
-                meta: metaLine(
-                    lead: nil,
-                    branch: merged.branch,
-                    prNumber: merged.prNumber,
-                    pendingApprovals: 0,
-                    filesChanged: 0,
-                    fallback: fallback
-                ),
-                timestamp: merged.updatedAt
-            )
-        }
-        return nil
-    }
-
-    /// Waiting on You order: what blocks work outright first, plain unread replies last.
-    enum WaitingPriority {
-        static let budgetPaused = 0
-        static let approval = 1
-        static let question = 2
-        static let failed = 3
-        static let attention = 4
-        static let needsYou = 5
-        static let unread = 6
-    }
-
-    private static let approvalKinds: Set<API.InboxItem.Kind> = [.approval, .connectorApproval, .secretApproval, .vmDepApproval]
-
-    /// Needs-you items the board shows. Budget pauses come from the thread itself and memory
-    /// proposals live in the Context panel, so neither is repeated here.
-    private static func openAttention(_ inbox: [API.InboxItem]) -> [API.InboxItem] {
-        inbox.filter { item in
-            !item.resolved && !item.read && item.needsYou
-                && item.kind != .budgetPaused && item.kind != .spaceMemoryProposal
-        }
-    }
-
-    private static func attentionOrder(_ a: API.InboxItem, _ b: API.InboxItem) -> Bool {
-        let pa = attentionStatus(a.kind).priority
-        let pb = attentionStatus(b.kind).priority
-        if pa != pb { return pa < pb }
-        return newestFirst(a.createdAt, a.id, b.createdAt, b.id)
     }
 
     /// The status pill and Waiting on You priority for an inbox item's kind.
     public static func attentionStatus(_ kind: API.InboxItem.Kind) -> (status: Status, priority: Int) {
-        if approvalKinds.contains(kind) { return (Status("Approval", .waiting), WaitingPriority.approval) }
-        switch kind {
-        case .question: return (Status("Question", .waiting), WaitingPriority.question)
-        case .blocked: return (Status("Failed", .failed), WaitingPriority.failed)
-        case .prCiFailed: return (Status("CI failed", .failed), WaitingPriority.failed)
-        case .stalled: return (Status("Stalled", .waiting), WaitingPriority.attention)
-        case .prReviewComments: return (Status("Comments", .waiting), WaitingPriority.attention)
-        default:
-            return (Status(NotificationLogic.kindLabels[kind.rawValue] ?? "Needs you", .waiting), WaitingPriority.attention)
-        }
-    }
-
-    private static func isPushPending(_ pushState: String?) -> Bool {
-        pushState == "staging" || pushState == "pending"
-    }
-
-    private struct PRInfo {
-        let number: Int?
-        let state: API.PullRequestState
-        var status: Status {
-            switch state {
-            case .draft: Status("Draft PR", .review)
-            case .merged: Status("Merged", .done)
-            case .closed: Status("PR closed", .neutral)
-            default: Status("PR open", .review)
-            }
-        }
-    }
-
-    /// The thread's own PR when it has one, else the newest active branch's.
-    private static func prInfo(thread: API.SpaceCoordinatorThread?, branches: [API.ChatSpaceBranch]) -> PRInfo? {
-        if let thread, let number = thread.prNumber, number > 0 {
-            return PRInfo(number: number, state: API.PullRequestState(rawValue: thread.prState ?? "open"))
-        }
-        if let branch = branches.first(where: { $0.prState != nil || $0.prNumber != nil }) {
-            return PRInfo(number: branch.prNumber, state: branch.prState ?? .open)
-        }
-        return nil
+        let res = shWsSpaceBoardAttentionStatus(kind: kind.rawValue)
+        return (Status(res.label, Tone(rawValue: res.tone) ?? .waiting), Int(res.priority))
     }
 
     // MARK: - Formatting
@@ -447,41 +290,47 @@ public enum SpaceBoardLogic {
         filesChanged: Int,
         fallback: String?
     ) -> String {
-        var parts: [String] = []
-        if let lead = firstLine(lead) { parts.append(lead) }
-        if let prNumber, prNumber > 0 {
-            parts.append("PR #\(prNumber)")
-        } else if let branch = firstLine(branch) {
-            parts.append(branch)
-        }
-        if pendingApprovals > 0 {
-            parts.append("\(pendingApprovals) approval\(pendingApprovals == 1 ? "" : "s") pending")
-        }
-        if filesChanged > 0 {
-            parts.append("\(filesChanged) file\(filesChanged == 1 ? "" : "s") changed")
-        }
-        if parts.isEmpty, let fallback = firstLine(fallback) { parts.append(fallback) }
-        return parts.joined(separator: " \u{00B7} ")
+        shWsSpaceBoardMetaLine(
+            lead: lead,
+            branch: branch,
+            prNumber: prNumber.map(Int64.init),
+            pendingApprovals: Int64(pendingApprovals),
+            filesChanged: Int64(filesChanged),
+            fallback: fallback
+        )
     }
 
     /// A conversation row's meta: its persona, then the start of the newest reply.
     public static func conversationMeta(_ chat: API.ChatSession, isCoordinator: Bool) -> String {
-        let persona = isCoordinator ? "Coordinator" : (chat.persona?.name ?? "Assistant")
-        return "\(persona) \u{00B7} \(firstLine(chat.preview) ?? "No replies yet")"
+        shWsSpaceBoardConversationMeta(
+            personaName: chat.persona?.name,
+            preview: chat.preview,
+            isCoordinator: isCoordinator
+        )
     }
 
     /// The header's one secondary line: description, repositories and default persona.
     public static func headerSubtitle(description: String, repoUrls: [String], personaName: String?) -> String {
-        var parts: [String] = []
-        if let desc = firstLine(description) { parts.append(desc) }
-        if !repoUrls.isEmpty { parts.append(repoUrls.map(ChatCodeReviewLogic.repoName).joined(separator: ", ")) }
-        parts.append(firstLine(personaName) ?? "Default persona")
-        return parts.joined(separator: " \u{00B7} ")
+        shWsSpaceBoardHeaderSubtitle(description: description, repoUrls: repoUrls, personaName: personaName)
     }
 
     /// Branches with an open or draft pull request.
     public static func openPRCount(_ branches: [API.ChatSpaceBranch]) -> Int {
-        branches.filter { $0.active && ($0.prState == .open || $0.prState == .draft) }.count
+        let inputs = branches.map {
+            ShWsSpaceBoardBranchInput(
+                chatId: $0.chatId,
+                branch: $0.branch,
+                active: $0.active,
+                prNumber: $0.prNumber.map(Int64.init),
+                prState: $0.prState?.rawValue,
+                pushState: $0.pushState,
+                hasPrUrl: $0.prUrl != nil,
+                live: $0.live,
+                dirty: $0.dirty,
+                updatedAt: $0.updatedAt
+            )
+        }
+        return Int(shWsSpaceBoardOpenPrCount(branches: inputs))
     }
 
     public struct BudgetSummary: Equatable, Sendable {
@@ -495,11 +344,30 @@ public enum SpaceBoardLogic {
 
     /// Token spend across the Coordinator's unresolved threads, or nil when it has none.
     public static func budgetSummary(_ threads: [API.SpaceCoordinatorThread]) -> BudgetSummary? {
-        let active = threads.filter { $0.coordinatorState != .resolved }
-        guard !active.isEmpty else { return nil }
-        let used = active.reduce(0) { $0 + max(0, $1.tokensUsed) }
-        let caps = active.compactMap { $0.tokenBudgetCap.flatMap { $0 > 0 ? $0 : nil } }
-        return BudgetSummary(used: used, cap: caps.count == active.count ? caps.reduce(0, +) : nil)
+        let inputs = threads.map {
+            ShWsSpaceBoardThreadInput(
+                chatId: $0.chatId,
+                title: $0.title,
+                personaId: $0.personaId,
+                personaName: $0.personaName,
+                chatState: $0.chatState.rawValue,
+                coordinatorState: $0.coordinatorState.rawValue,
+                branches: $0.branches ?? [],
+                prNumber: $0.prNumber.map(Int64.init),
+                prState: $0.prState,
+                digestSummary: $0.digest?.summary,
+                resolutionNote: $0.resolutionNote,
+                brief: $0.brief,
+                filesChangedCount: Int64($0.digest?.filesChanged?.count ?? 0),
+                pendingApprovals: Int64($0.pendingApprovals),
+                budgetPausedReason: $0.budgetPausedReason?.rawValue,
+                tokensUsed: Int64($0.tokensUsed),
+                tokenBudgetCap: $0.tokenBudgetCap.map(Int64.init),
+                updatedAt: $0.updatedAt
+            )
+        }
+        guard let res = shWsSpaceBoardBudgetSummary(threads: inputs) else { return nil }
+        return BudgetSummary(used: Int(res.used), cap: res.cap.map(Int.init))
     }
 
     // MARK: - Find
@@ -544,36 +412,8 @@ public enum SpaceBoardLogic {
     }
     public static func findText(_ item: API.InboxItem) -> String { "\(item.title) \(item.summary)" }
 
-    // MARK: - Helpers
-
-    private static func displayTitle(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Untitled chat" : trimmed
-    }
-
     /// The first non-empty line, trimmed; nil for blank text.
     static func firstLine(_ text: String?) -> String? {
-        guard let text else { return nil }
-        for line in text.split(whereSeparator: \.isNewline) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        return nil
-    }
-
-    private static func withinDoneWindow(_ iso: String, now: Date) -> Bool {
-        guard let date = APIDate.parse(iso) else { return false }
-        return now.timeIntervalSince(date) <= doneWindow
-    }
-
-    private static func newestFirst(_ aTime: String, _ aId: String, _ bTime: String, _ bId: String) -> Bool {
-        let ta = APIDate.parse(aTime) ?? .distantPast
-        let tb = APIDate.parse(bTime) ?? .distantPast
-        if ta != tb { return ta > tb }
-        return aId < bId
-    }
-
-    private static func rowNewestFirst(_ a: Row, _ b: Row) -> Bool {
-        newestFirst(a.timestamp, a.chatId, b.timestamp, b.chatId)
+        shWsSpaceBoardFirstLine(text: text)
     }
 }

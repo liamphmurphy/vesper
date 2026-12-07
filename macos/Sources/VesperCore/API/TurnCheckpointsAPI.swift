@@ -1,4 +1,8 @@
 import Foundation
+import VesperClient
+
+private struct CheckpointRouteReq: Encodable { let route: String; let id: String? }
+private struct CheckpointPathResp: Decodable { let path: String }
 
 public struct TurnCheckpoint: Codable, Sendable, Equatable, Identifiable {
     public let id: String
@@ -67,12 +71,20 @@ public struct RollbackExecuteResponse: Codable, Sendable, Equatable {
 }
 
 public enum TurnCheckpointsAPI {
+    private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
+        let json = peAgentsCall(
+            op: "checkpoints.route_path",
+            inputJson: RustBridge.encode(CheckpointRouteReq(route: route, id: id))
+        )
+        return RustBridge.decode(CheckpointPathResp.self, from: json)?.path ?? fallback
+    }
+
     public static func list(chatId: String) -> APIRequest<TurnCheckpointListResponse> {
-        .get("/chats/\(APIPath.escape(chatId))/checkpoints", template: "/chats/{chatId}/checkpoints")
+        .get(routePath("list", id: chatId, fallback: "/chats/\(APIPath.escape(chatId))/checkpoints"), template: "/chats/{chatId}/checkpoints")
     }
 
     public static func preview(id: String) -> APIRequest<RollbackPreview> {
-        .get("/checkpoints/\(APIPath.escape(id))/preview", template: "/checkpoints/{id}/preview")
+        .get(routePath("preview", id: id, fallback: "/checkpoints/\(APIPath.escape(id))/preview"), template: "/checkpoints/{id}/preview")
     }
 
     public static func executeRollback(id: String, selectedFiles: [String]) -> APIRequest<RollbackExecuteResponse> {
@@ -80,7 +92,7 @@ public enum TurnCheckpointsAPI {
             let selected_files: [String]
         }
         return .post(
-            "/checkpoints/\(APIPath.escape(id))/rollback",
+            routePath("rollback", id: id, fallback: "/checkpoints/\(APIPath.escape(id))/rollback"),
             template: "/checkpoints/{id}/rollback",
             body: .json(Body(selected_files: selectedFiles))
         )

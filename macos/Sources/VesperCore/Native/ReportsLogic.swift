@@ -1,9 +1,9 @@
 import Foundation
+import VesperClient
 
 /// Pure domain logic for Reports (Costs & Highlights): date range presets, micros currency
 /// formatting, daily/agent/model stacked series folding (top N + Other), and routing highlights
-/// aggregation (Foundation only; zero AppKit).
-/// Ports `web/lib/costs.ts` and `web/lib/highlights.ts`.
+/// aggregation. Backed by Rust core (`shell/workspace/reports.rs`).
 public enum ReportsLogic {
     public static let maxRangeDays = 366
     public static let otherKey = "Other"
@@ -71,122 +71,62 @@ public enum ReportsLogic {
 
     // MARK: - Date Ranges (UTC)
 
-    private static var utcCalendar: Calendar {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
-        return cal
-    }
-
     public static func utcDay(_ date: Date) -> String {
-        let comps = utcCalendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", comps.year ?? 1970, comps.month ?? 1, comps.day ?? 1)
+        shWsReportsUtcDay(epoch: date.timeIntervalSince1970)
     }
 
     public static func parseUTCDay(_ ymd: String) -> Date? {
-        let parts = ymd.split(separator: "-")
-        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
-              let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]) else {
-            return nil
-        }
-        var comps = DateComponents()
-        comps.year = y; comps.month = m; comps.day = d
-        guard let date = utcCalendar.date(from: comps), utcDay(date) == ymd else { return nil }
-        return date
+        shWsReportsParseUtcDayEpoch(ymd: ymd).map { Date(timeIntervalSince1970: $0) }
     }
 
     /// The last `days` UTC days, ending today.
     public static func presetRange(days: Int, now: Date = Date()) -> (from: String, to: String) {
-        let clamped = max(1, days)
-        let cal = utcCalendar
-        let todayStart = cal.startOfDay(for: now)
-        let fromDate = cal.date(byAdding: .day, value: -(clamped - 1), to: todayStart) ?? todayStart
-        return (utcDay(fromDate), utcDay(todayStart))
+        let r = shWsReportsPresetRange(days: Int64(days), nowEpoch: now.timeIntervalSince1970)
+        return (r.from, r.to)
     }
 
     public static func rangeError(from: String, to: String) -> String? {
-        guard let start = parseUTCDay(from), let end = parseUTCDay(to) else {
-            return "Pick a start and end day."
-        }
-        let span = Int((end.timeIntervalSince(start) / 86_400).rounded()) + 1
-        if span < 1 { return "The end day must not be before the start day." }
-        if span > maxRangeDays { return "A range is at most \(maxRangeDays) days." }
-        return nil
+        shWsReportsRangeError(from: from, to: to)
     }
 
     public static func formatUTCShortDay(_ ymd: String) -> String {
-        formatUTC(ymd, format: "MMM d")
+        shWsReportsFormatUtcShortDay(ymd: ymd)
     }
 
     public static func formatUTCWeekday(_ ymd: String) -> String {
-        formatUTC(ymd, format: "EEE, MMM d")
+        shWsReportsFormatUtcWeekday(ymd: ymd)
     }
 
     public static func formatUTCYearDay(_ ymd: String) -> String {
-        formatUTC(ymd, format: "MMM d, yyyy")
-    }
-
-    private static func formatUTC(_ ymd: String, format: String) -> String {
-        guard let date = parseUTCDay(ymd) else { return ymd }
-        let fmt = DateFormatter()
-        fmt.calendar = utcCalendar
-        fmt.timeZone = utcCalendar.timeZone
-        fmt.locale = Locale(identifier: "en_US_POSIX")
-        fmt.dateFormat = format
-        return fmt.string(from: date)
+        shWsReportsFormatUtcYearDay(ymd: ymd)
     }
 
     // MARK: - Currency & Number Formatting
 
     /// `412_370_000` -> `"$412.37"`; spend under a cent keeps three decimals so it never reads `$0.00`.
     public static func usd(micros: Int) -> String {
-        let value = Double(micros) / 1_000_000.0
-        if value > 0 && value < 0.01 {
-            if value < 0.001 { return "< $0.001" }
-            let millis = (micros + 500) / 1000
-            return String(format: "$%.3f", Double(millis) / 1000.0)
-        }
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = 2
-        formatter.maximumFractionDigits = 2
-        let num = formatter.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
-        return "$\(num)"
+        shWsReportsUsd(micros: Int64(micros))
     }
 
     public static func spendLabel(micros: Int, unpricedRuns: Int) -> String {
-        if unpricedRuns > 0 {
-            return micros > 0 ? "≥ \(usd(micros: micros))" : "Unknown"
-        }
-        return usd(micros: micros)
+        shWsReportsSpendLabel(micros: Int64(micros), unpricedRuns: Int64(unpricedRuns))
     }
 
     public static func share(part: Int, total: Int) -> String {
-        guard total > 0 else { return "–" }
-        return String(format: "%.1f%%", (Double(part) / Double(total)) * 100.0)
+        shWsReportsShare(part: Int64(part), total: Int64(total))
     }
 
     public static func costPerPoint(micros: Int, points: Int?) -> String? {
-        guard let points, points > 0 else { return nil }
-        let perPoint = Int((Double(micros) / Double(points)).rounded())
-        return usd(micros: perPoint)
+        shWsReportsCostPerPoint(micros: Int64(micros), points: points.map(Int64.init))
     }
 
     public static func compactCount(_ value: Int) -> String {
-        let absVal = abs(value)
-        if absVal >= 1_000_000 { return String(format: "%.1fM", Double(value) / 1_000_000.0) }
-        if absVal >= 1_000 { return String(format: "%.1fk", Double(value) / 1_000.0) }
-        return "\(value)"
+        shWsReportsCompactCount(value: Int64(value))
     }
 
     /// `"harness/model"` -> `"model"` when grouping by models.
     public static func seriesLabel(key: String, by: GroupBy, agentNames: [String: String] = [:]) -> String {
-        if key == otherKey { return otherKey }
-        if by == .agents { return agentNames[key] ?? key }
-        if let slash = key.firstIndex(of: "/") {
-            return String(key[key.index(after: slash)...])
-        }
-        return key
+        shWsReportsSeriesLabel(key: key, by: by.rawValue, agentNames: agentNames)
     }
 
     // MARK: - Stacked Series Folding (Top N + Other)
@@ -241,49 +181,30 @@ public enum ReportsLogic {
     }
 
     /// Top `top` most expensive keys over the range, folding the rest into `Other`.
-    /// Matches `stackSeries` in `web/lib/costs.ts`.
     public static func stackSeries(
         days: [API.CostDay],
         by: GroupBy,
         top: Int = 6
     ) -> StackedSeriesResult {
-        var totals: [String: Int] = [:]
-        for day in days {
-            let parts = by == .agents ? day.agents : day.models
-            for part in parts {
-                totals[part.key, default: 0] += part.costMicros
+        let dayInputs = days.map { day in
+            let parts = (by == .agents ? day.agents : day.models).map {
+                ShWsReportsCostPart(key: $0.key, costMicros: Int64($0.costMicros))
             }
+            return ShWsReportsCostDayInput(date: day.date, runs: Int64(day.runs), costMicros: Int64(day.costMicros), parts: parts)
         }
-        let ranked = totals
-            .filter { $0.value > 0 }
-            .sorted { a, b in a.value != b.value ? a.value > b.value : a.key < b.key }
-        let keepCount = ranked.count > top ? max(0, top - 1) : ranked.count
-        let keep = Array(ranked.prefix(keepCount))
-        let keptSet = Set(keep.map(\.key))
-        var keys = keep.map(\.key)
-        let hasOther = ranked.count > keep.count
-        if hasOther { keys.append(otherKey) }
-
-        let bars: [StackedBar] = days.map { day in
-            var dayParts: [String: Int] = [:]
-            let parts = by == .agents ? day.agents : day.models
-            for part in parts {
-                let k = keptSet.contains(part.key) ? part.key : otherKey
-                dayParts[k, default: 0] += part.costMicros
-            }
-            return StackedBar(
-                date: day.date,
-                runs: day.runs,
-                totalMicros: day.costMicros,
-                segments: keys.map { StackedSegment(key: $0, costMicros: dayParts[$0] ?? 0) }
-            )
-        }
-
-        let otherTotal = ranked.dropFirst(keepCount).reduce(0) { $0 + $1.value }
-        let seriesTotals = keys.map { key in
-            StackedSegment(key: key, costMicros: key == otherKey ? otherTotal : (totals[key] ?? 0))
-        }
-        return StackedSeriesResult(keys: keys, bars: bars, totals: seriesTotals)
+        let res = shWsReportsStackSeries(days: dayInputs, top: Int64(top))
+        return StackedSeriesResult(
+            keys: res.keys,
+            bars: res.bars.map { b in
+                StackedBar(
+                    date: b.date,
+                    runs: Int(b.runs),
+                    totalMicros: Int(b.totalMicros),
+                    segments: b.segments.map { StackedSegment(key: $0.key, costMicros: Int($0.costMicros)) }
+                )
+            },
+            totals: res.totals.map { StackedSegment(key: $0.key, costMicros: Int($0.costMicros)) }
+        )
     }
 
     public static func chartPoints(
@@ -307,11 +228,7 @@ public enum ReportsLogic {
 
     /// Round axis maximum (1, 2, 2.5 or 5 × 10ⁿ dollars) at or above `maxMicros`.
     public static func axisMax(maxMicros: Int) -> Int {
-        guard maxMicros > 0 else { return 1_000_000 }
-        let v = Double(maxMicros) / 1_000_000.0
-        let mag = pow(10.0, floor(log10(v)))
-        let step = [1.0, 2.0, 2.5, 5.0, 10.0].first { $0 * mag >= v } ?? 10.0
-        return Int((step * mag * 1_000_000.0).rounded())
+        Int(shWsReportsAxisMax(maxMicros: Int64(maxMicros)))
     }
 
     // MARK: - Highlights Grouping
@@ -325,6 +242,13 @@ public enum ReportsLogic {
 
         public init(key: String, label: String, turns: Int, automatic: Int) {
             self.key = key; self.label = label; self.turns = turns; self.automatic = automatic
+        }
+
+        fileprivate init(_ raw: ShWsReportsHighlightRow) {
+            self.key = raw.key
+            self.label = raw.label
+            self.turns = Int(raw.turns)
+            self.automatic = Int(raw.automatic)
         }
     }
 
@@ -356,26 +280,12 @@ public enum ReportsLogic {
         }
     }
 
-    private static let effortOrder = ["low", "medium", "high", "xhigh", "max", ""]
-
     public static func effortName(_ raw: String) -> String {
-        switch raw {
-        case "low": "Low"
-        case "medium": "Medium"
-        case "high": "High"
-        case "xhigh": "Extra high"
-        case "max": "Max"
-        case "": "Model default / unrecorded"
-        default: raw
-        }
+        shWsReportsEffortName(raw: raw)
     }
 
     public static func reasonName(_ raw: String) -> String {
-        switch raw {
-        case "confirmation": "Go-ahead"
-        case "effort_mismatch": "Retry or edit"
-        default: raw
-        }
+        shWsReportsReasonName(raw: raw)
     }
 
     public static func filterBuckets(
@@ -391,66 +301,35 @@ public enum ReportsLogic {
     }
 
     public static func routingHighlights(_ buckets: [API.HighlightsBucket]) -> HighlightsSummary {
-        var turns = 0, automatic = 0, chosen = 0, raised = 0, adjusted = 0, duration = 0, timed = 0
-        var personas: [String: HighlightRow] = [:]
-        var models: [String: HighlightRow] = [:]
-        var efforts: [String: HighlightRow] = [:]
-        var levels: [String: HighlightRow] = [:]
-        var reasons: [String: HighlightRow] = [:]
-
-        func add(_ map: inout [String: HighlightRow], key: String, label: String, bucket: API.HighlightsBucket) {
-            var row = map[key] ?? HighlightRow(key: key, label: label, turns: 0, automatic: 0)
-            row.turns += bucket.turns
-            if !bucket.effortLevel.isEmpty { row.automatic += bucket.turns }
-            map[key] = row
+        let inputs = buckets.map { b in
+            ShWsReportsHighlightsBucketInput(
+                personaId: b.personaId,
+                persona: b.persona,
+                harness: b.harness,
+                model: b.model,
+                effort: b.effort,
+                effortLevel: b.effortLevel,
+                reasons: b.reasons,
+                turns: Int64(b.turns),
+                timedTurns: Int64(b.timedTurns),
+                durationMs: Int64(b.durationMs)
+            )
         }
-
-        for b in buckets {
-            turns += b.turns
-            duration += b.durationMs
-            timed += b.timedTurns
-            if !b.effortLevel.isEmpty {
-                automatic += b.turns
-                if !b.reasons.isEmpty { raised += b.turns }
-                if !b.effort.isEmpty && b.effort != b.effortLevel { adjusted += b.turns }
-                add(&levels, key: b.effortLevel, label: effortName(b.effortLevel), bucket: b)
-                for reason in Set(b.reasons) {
-                    add(&reasons, key: reason, label: reasonName(reason), bucket: b)
-                }
-            } else if !b.effort.isEmpty {
-                chosen += b.turns
-            }
-            add(&personas, key: b.personaId, label: b.persona, bucket: b)
-            let modelLabel = b.model.isEmpty ? "Unknown model" : "\(b.model) · \(b.harness.isEmpty ? "Unknown harness" : b.harness)"
-            add(&models, key: "\(b.harness)/\(b.model)", label: modelLabel, bucket: b)
-            add(&efforts, key: b.effort, label: effortName(b.effort), bucket: b)
-        }
-
-        func ranked(_ map: [String: HighlightRow]) -> [HighlightRow] {
-            map.values.sorted { a, b in a.turns != b.turns ? a.turns > b.turns : a.key < b.key }
-        }
-        func orderedEfforts(_ map: [String: HighlightRow]) -> [HighlightRow] {
-            map.values.sorted { a, b in
-                let ia = effortOrder.firstIndex(of: a.key) ?? effortOrder.count
-                let ib = effortOrder.firstIndex(of: b.key) ?? effortOrder.count
-                return ia != ib ? ia < ib : a.key < b.key
-            }
-        }
-
+        let s = shWsReportsRoutingHighlights(buckets: inputs)
         return HighlightsSummary(
-            turns: turns,
-            automatic: automatic,
-            chosen: chosen,
-            unknown: turns - automatic - chosen,
-            raised: raised,
-            adjusted: adjusted,
-            timed: timed,
-            averageMs: timed > 0 ? Double(duration) / Double(timed) : nil,
-            personas: ranked(personas),
-            models: ranked(models),
-            efforts: orderedEfforts(efforts),
-            levels: orderedEfforts(levels),
-            reasons: ranked(reasons)
+            turns: Int(s.turns),
+            automatic: Int(s.automatic),
+            chosen: Int(s.chosen),
+            unknown: Int(s.unknown),
+            raised: Int(s.raised),
+            adjusted: Int(s.adjusted),
+            timed: Int(s.timed),
+            averageMs: s.averageMs,
+            personas: s.personas.map(HighlightRow.init),
+            models: s.models.map(HighlightRow.init),
+            efforts: s.efforts.map(HighlightRow.init),
+            levels: s.levels.map(HighlightRow.init),
+            reasons: s.reasons.map(HighlightRow.init)
         )
     }
 
@@ -508,15 +387,20 @@ public enum ReportsLogic {
     }
 
     public static func navAction(for command: NativeCommand) -> NavActionResult? {
+        let raw: ShWsReportsNavAction?
         switch command {
-        case .navPicker(navId, tabPickerId, let value):
-            return Tab(rawValue: value).map(NavActionResult.selectTab)
-        case .navFilter(navId, rangeFilterId, let value, _):
-            return RangePreset(rawValue: value).map(NavActionResult.selectRange)
-        case .navFilter(navId, groupFilterId, let value, _):
-            return GroupBy(rawValue: value).map(NavActionResult.selectGroup)
+        case .navPicker(let nId, let pickerId, let value):
+            raw = shWsReportsNavAction(commandKind: "navPicker", navigatorId: nId, controlId: pickerId, value: value)
+        case .navFilter(let nId, let filterId, let value, _):
+            raw = shWsReportsNavAction(commandKind: "navFilter", navigatorId: nId, controlId: filterId, value: value)
         default:
             return nil
+        }
+        switch raw {
+        case .selectTab(let t): return Tab(rawValue: t).map(NavActionResult.selectTab)
+        case .selectRange(let r): return RangePreset(rawValue: r).map(NavActionResult.selectRange)
+        case .selectGroup(let g): return GroupBy(rawValue: g).map(NavActionResult.selectGroup)
+        case nil: return nil
         }
     }
 }

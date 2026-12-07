@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 public enum ChatOutlineCategory: String, CaseIterable, Sendable, Identifiable {
     case all
@@ -10,26 +11,34 @@ public enum ChatOutlineCategory: String, CaseIterable, Sendable, Identifiable {
 
     public var id: String { rawValue }
 
-    public var label: String {
+    fileprivate var rust: CcChatOutlineCategory {
         switch self {
-        case .all: "All"
-        case .bookmarks: "Pinned"
-        case .links: "Links"
-        case .checklists: "Checklists"
-        case .code: "Diffs & Code"
-        case .files: "Files"
+        case .all: .all
+        case .bookmarks: .bookmarks
+        case .links: .links
+        case .checklists: .checklists
+        case .code: .code
+        case .files: .files
         }
     }
 
-    public var systemImage: String {
-        switch self {
-        case .all: "list.bullet"
-        case .bookmarks: "bookmark.fill"
-        case .links: "link"
-        case .checklists: "checklist"
-        case .code: "chevron.left.forwardslash.chevron.right"
-        case .files: "doc.text"
+    fileprivate init(_ rust: CcChatOutlineCategory) {
+        switch rust {
+        case .all: self = .all
+        case .bookmarks: self = .bookmarks
+        case .links: self = .links
+        case .checklists: self = .checklists
+        case .code: self = .code
+        case .files: self = .files
         }
+    }
+
+    public var label: String {
+        ccChatOutlineCategoryMeta(category: rust).label
+    }
+
+    public var systemImage: String {
+        ccChatOutlineCategoryMeta(category: rust).systemImage
     }
 }
 
@@ -59,16 +68,33 @@ public struct ChatOutlineItem: Sendable, Equatable, Identifiable {
         self.badge = badge
         self.href = href
     }
+
+    fileprivate var rust: CcChatOutlineItem {
+        CcChatOutlineItem(
+            id: id,
+            category: category.rust,
+            messageId: messageId,
+            title: title,
+            subtitle: subtitle,
+            badge: badge,
+            href: href
+        )
+    }
+
+    fileprivate init(_ rust: CcChatOutlineItem) {
+        self.init(
+            id: rust.id,
+            category: ChatOutlineCategory(rust.category),
+            messageId: rust.messageId,
+            title: rust.title,
+            subtitle: rust.subtitle,
+            badge: rust.badge,
+            href: rust.href
+        )
+    }
 }
 
 public enum ChatOutlineLogic {
-    private static let richNonCodeFences: Set<String> = Set([
-        "recommend", "gallery", "product", "choices", "dispatch", "workflow-run",
-        "research-plan", "chart", "stats", "compare", "timeline", "tree", "graph",
-        "plot", "datatable", "kv", "json-tree", "http", "tabs", "details",
-        "mermaid", "svg-image", "svg-steps", "app", "pdf", "playground", "canvas",
-    ] + ChatRichBlockKind.fenceTags)
-
     public static func build(
         messages: [API.ChatMessage],
         canvases: [API.ChatCanvasSummary] = []
@@ -76,6 +102,7 @@ public enum ChatOutlineLogic {
         var items: [ChatOutlineItem] = []
         var seenLinks: Set<String> = []
         let canvasById = Dictionary(canvases.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let extraFences = Array(ChatRichBlockKind.fenceTags)
 
         for m in messages where m.role != .system {
             let author = m.role == .user ? "You" : (m.persona?.name ?? "Assistant")
@@ -201,13 +228,15 @@ public enum ChatOutlineLogic {
                         ))
                     }
                 case .markdown(let text):
-                    extractCodeFencesAndLinks(
-                        from: text,
+                    let extracted = ccChatOutlineExtractMarkdown(
+                        md: text,
                         messageId: m.id,
                         author: author,
-                        seenLinks: &seenLinks,
-                        items: &items
+                        extraRichFences: extraFences,
+                        seenLinks: Array(seenLinks)
                     )
+                    items.append(contentsOf: extracted.items.map(ChatOutlineItem.init))
+                    seenLinks.formUnion(extracted.seenLinks)
                 default:
                     break
                 }
@@ -234,22 +263,15 @@ public enum ChatOutlineLogic {
         category: ChatOutlineCategory,
         query: String
     ) -> [ChatOutlineItem] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return items.filter { item in
-            if category != .all && item.category != category { return false }
-            guard !q.isEmpty else { return true }
-            return item.title.lowercased().contains(q)
-                || (item.subtitle?.lowercased().contains(q) ?? false)
-                || (item.badge?.lowercased().contains(q) ?? false)
-        }
+        ccChatOutlineFilter(items: items.map(\.rust), category: category.rust, query: query)
+            .map(ChatOutlineItem.init)
     }
 
     public static func counts(_ items: [ChatOutlineItem]) -> [ChatOutlineCategory: Int] {
+        let rustCounts = ccChatOutlineCounts(items: items.map(\.rust))
         var out: [ChatOutlineCategory: Int] = [:]
-        for cat in ChatOutlineCategory.allCases { out[cat] = 0 }
-        out[.all] = items.count
-        for item in items {
-            out[item.category, default: 0] += 1
+        for entry in rustCounts {
+            out[ChatOutlineCategory(entry.category)] = Int(entry.count)
         }
         return out
     }
@@ -257,58 +279,5 @@ public enum ChatOutlineLogic {
     private static func previewLine(_ md: String) -> String {
         let stripped = ChatInspectorLogic.strippedPromptPreview(md, limit: 100)
         return stripped.isEmpty ? "Message" : stripped
-    }
-
-    private static func extractCodeFencesAndLinks(
-        from md: String,
-        messageId: String,
-        author: String,
-        seenLinks: inout Set<String>,
-        items: inout [ChatOutlineItem]
-    ) {
-        let lines = md.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var inFence = false
-        var fenceIdx = 0
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                if !inFence {
-                    inFence = true
-                    let info = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces).split(whereSeparator: \.isWhitespace).first.map { String($0).lowercased() } ?? ""
-                    if !info.isEmpty && !richNonCodeFences.contains(info) {
-                        items.append(ChatOutlineItem(
-                            id: "mdcode:\(messageId):\(fenceIdx)",
-                            category: .code,
-                            messageId: messageId,
-                            title: "\(info) snippet",
-                            subtitle: author,
-                            badge: info
-                        ))
-                        fenceIdx += 1
-                    }
-                } else {
-                    inFence = false
-                }
-                continue
-            }
-            if inFence { continue }
-            guard let regex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\((https?://[^)\s]+)\)"#) else { continue }
-            let ns = line as NSString
-            let matches = regex.matches(in: line, range: NSRange(location: 0, length: ns.length))
-            for m in matches {
-                let label = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
-                let url = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
-                if seenLinks.insert(url).inserted {
-                    items.append(ChatOutlineItem(
-                        id: "mdlink:\(messageId):\(url)",
-                        category: .links,
-                        messageId: messageId,
-                        title: label.isEmpty ? ChatMediaURL.hostLabel(url) : label,
-                        subtitle: ChatMediaURL.hostLabel(url),
-                        href: url
-                    ))
-                }
-            }
-        }
     }
 }

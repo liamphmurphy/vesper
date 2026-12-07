@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Event-Driven Automations API Models
 
@@ -364,6 +365,60 @@ public struct InstallTemplateResponse: Codable, Sendable, Equatable {
     public var trigger: WorkflowTrigger
 }
 
+private struct AutoRouteReq: Encodable { let route: String; let id: String? }
+private struct AutoPathResp: Decodable { let path: String }
+private struct AutoKindReq: Encodable { let kind: String }
+private struct AutoOptKindReq: Encodable { let kind: String? }
+private struct AutoOptOpReq: Encodable { let op: String? }
+private struct AutoStatusReq: Encodable { let status: String }
+private struct AutoLabelResp: Decodable { let label: String }
+private struct AutoPayloadResp: Decodable { let json: String }
+private struct AutoEventStatusResp: Decodable { let label: String; let tone: String; let icon: String }
+private struct AutoFieldSpecDec: Decodable {
+    let key: String
+    let label: String
+    let placeholder: String
+    let multiline: Bool
+}
+private struct AutoTriggerKindDec: Decodable {
+    let kind: String
+    let label: String
+    let shortLabel: String
+    let icon: String
+    let summary: String
+    let untrusted: Bool
+    let filterFields: [AutoFieldSpecDec]
+}
+private struct AutoActionKindDec: Decodable {
+    let kind: String
+    let label: String
+    let icon: String
+    let summary: String
+    let approvalGated: Bool
+    let paramFields: [AutoFieldSpecDec]
+}
+private struct AutoActionMetaWrap: Decodable { let meta: AutoActionKindDec? }
+private struct AutoConditionOpDec: Decodable {
+    let op: String
+    let label: String
+    let needsField: Bool
+    let fieldLabel: String
+    let fieldPlaceholder: String
+    let valueLabel: String
+    let valuePlaceholder: String
+}
+private struct AutoToolScopeDec: Decodable {
+    let scope: String
+    let label: String
+    let icon: String
+}
+private struct AutoCatalogResp: Decodable {
+    let eventTriggerKinds: [AutoTriggerKindDec]
+    let actionKinds: [AutoActionKindDec]
+    let conditionOps: [AutoConditionOpDec]
+    let toolScopes: [AutoToolScopeDec]
+}
+
 // MARK: - API Request Builders
 
 public enum AutomationsAPI {
@@ -372,24 +427,32 @@ public enum AutomationsAPI {
         prefixes: [["automations"], ["workflows"]]
     )
 
+    private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
+        let json = peAgentsCall(
+            op: "automations.route_path",
+            inputJson: RustBridge.encode(AutoRouteReq(route: route, id: id))
+        )
+        return RustBridge.decode(AutoPathResp.self, from: json)?.path ?? fallback
+    }
+
     public static func listTriggers() -> APIRequest<WorkflowTriggersResponse> {
-        .get("/automations/triggers")
+        .get(routePath("triggers", fallback: "/automations/triggers"))
     }
 
     public static func createTrigger(_ body: CreateTriggerBody) -> APIRequest<TriggerMutationResponse> {
-        .post("/automations/triggers", body: .json(body))
+        .post(routePath("triggers", fallback: "/automations/triggers"), body: .json(body))
     }
 
     public static func updateTrigger(id: String, body: UpdateTriggerBody) -> APIRequest<WorkflowTrigger> {
-        .patch("/automations/triggers/\(APIPath.escape(id))", template: "/automations/triggers/{id}", body: .json(body))
+        .patch(routePath("trigger", id: id, fallback: "/automations/triggers/\(APIPath.escape(id))"), template: "/automations/triggers/{id}", body: .json(body))
     }
 
     public static func deleteTrigger(id: String) -> APIRequest<APIEmpty> {
-        .delete("/automations/triggers/\(APIPath.escape(id))", template: "/automations/triggers/{id}", decode: .empty)
+        .delete(routePath("trigger", id: id, fallback: "/automations/triggers/\(APIPath.escape(id))"), template: "/automations/triggers/{id}", decode: .empty)
     }
 
     public static func rotateSecret(id: String) -> APIRequest<TriggerMutationResponse> {
-        .post("/automations/triggers/\(APIPath.escape(id))/rotate-secret", template: "/automations/triggers/{id}/rotate-secret")
+        .post(routePath("rotate_secret", id: id, fallback: "/automations/triggers/\(APIPath.escape(id))/rotate-secret"), template: "/automations/triggers/{id}/rotate-secret")
     }
 
     public static func testTrigger(
@@ -398,7 +461,7 @@ public enum AutomationsAPI {
         dryRun: Bool = true
     ) -> APIRequest<TestTriggerResult> {
         .post(
-            "/automations/triggers/\(APIPath.escape(id))/test",
+            routePath("test_trigger", id: id, fallback: "/automations/triggers/\(APIPath.escape(id))/test"),
             template: "/automations/triggers/{id}/test",
             body: .json(TestTriggerBody(payload: payload, dryRun: dryRun))
         )
@@ -406,7 +469,7 @@ public enum AutomationsAPI {
 
     public static func listEvents(triggerId: String? = nil, limit: Int = 50) -> APIRequest<AutomationEventsResponse> {
         .get(
-            "/automations/events",
+            routePath("events", fallback: "/automations/events"),
             query: APIQuery.items(
                 ("limit", limit),
                 ("trigger_id", triggerId.flatMap { $0.isEmpty ? nil : $0 })
@@ -415,12 +478,12 @@ public enum AutomationsAPI {
     }
 
     public static func listTemplates() -> APIRequest<AutomationTemplatesResponse> {
-        .get("/automations/templates")
+        .get(routePath("templates", fallback: "/automations/templates"))
     }
 
     public static func installTemplate(slug: String, spaceId: String? = nil) -> APIRequest<InstallTemplateResponse> {
         .post(
-            "/automations/templates/\(APIPath.escape(slug))/install",
+            routePath("install_template", id: slug, fallback: "/automations/templates/\(APIPath.escape(slug))/install"),
             template: "/automations/templates/{slug}/install",
             body: .json(InstallTemplateBody(spaceId: spaceId))
         )
@@ -484,301 +547,99 @@ public enum AutomationsCatalog {
         public let icon: String
     }
 
-    public static let eventTriggerKinds: [TriggerKindMeta] = [
+    private static func mapField(_ f: AutoFieldSpecDec) -> FieldSpec {
+        FieldSpec(key: f.key, label: f.label, placeholder: f.placeholder, multiline: f.multiline)
+    }
+
+    private static func mapTrigger(_ t: AutoTriggerKindDec) -> TriggerKindMeta {
         TriggerKindMeta(
-            kind: "recording_finished",
-            label: "Recording Finished",
-            shortLabel: "Recording",
-            icon: "waveform",
-            summary: "Fires when a local meeting or voice memo finishes transcribing.",
-            untrusted: false,
-            filterFields: [
-                FieldSpec(key: "min_duration_sec", label: "Min duration (sec)", placeholder: "60"),
-                FieldSpec(key: "title_contains", label: "Title contains", placeholder: "Standup"),
-                FieldSpec(key: "source_kind", label: "Source kind", placeholder: "meeting, voice_memo, or session"),
-            ]
-        ),
-        TriggerKindMeta(
-            kind: "calendar_upcoming",
-            label: "Meeting Starting Soon",
-            shortLabel: "Pre-Meeting",
-            icon: "calendar.badge.clock",
-            summary: "Fires N minutes before a scheduled calendar event starts.",
-            untrusted: false,
-            filterFields: [
-                FieldSpec(key: "lead_minutes", label: "Lead minutes", placeholder: "10"),
-                FieldSpec(key: "calendar_name", label: "Calendar name", placeholder: "Work"),
-                FieldSpec(key: "title_contains", label: "Title contains", placeholder: "1:1"),
-                FieldSpec(key: "attendee_contains", label: "Attendee contains", placeholder: "Julia"),
-            ]
-        ),
-        TriggerKindMeta(
-            kind: "calendar_ended",
-            label: "Meeting Ended",
-            shortLabel: "Post-Meeting",
-            icon: "calendar.badge.checkmark",
-            summary: "Fires shortly after a calendar event concludes.",
-            untrusted: false,
-            filterFields: [
-                FieldSpec(key: "calendar_name", label: "Calendar name", placeholder: "Work"),
-                FieldSpec(key: "title_contains", label: "Title contains", placeholder: "Design Review"),
-                FieldSpec(key: "attendee_contains", label: "Attendee contains", placeholder: "Julia"),
-            ]
-        ),
-        TriggerKindMeta(
-            kind: "mail_matched",
-            label: "Mail Matched Rule",
-            shortLabel: "Mail Rule",
-            icon: "envelope.badge",
-            summary: "Fires when Mail Butler triages or moves a matching email (strict untrusted framing).",
-            untrusted: true,
-            filterFields: [
-                FieldSpec(key: "folder", label: "Target or source folder", placeholder: "Receipts"),
-                FieldSpec(key: "sender", label: "Sender contains", placeholder: "airline.com"),
-                FieldSpec(key: "subject_contains", label: "Subject contains", placeholder: "Receipt"),
-                FieldSpec(key: "action", label: "Triage action", placeholder: "move or keep"),
-            ]
-        ),
-        TriggerKindMeta(
-            kind: "pr_event",
-            label: "PR / CI Event",
-            shortLabel: "PR / CI",
-            icon: "arrow.triangle.pull",
-            summary: "Fires on PR review comments, approvals, merges, or CI failures.",
-            untrusted: false,
-            filterFields: [
-                FieldSpec(key: "event_type", label: "Event type", placeholder: "ci_failed, review_comment, merged"),
-                FieldSpec(key: "repo_contains", label: "Repository contains", placeholder: "vesper"),
-            ]
-        ),
-        TriggerKindMeta(
-            kind: "knowledge_updated",
-            label: "Knowledge Page Saved",
-            shortLabel: "Knowledge",
-            icon: "doc.text.magnifyingglass",
-            summary: "Fires when a page matching a folder prefix or tag is saved.",
-            untrusted: false,
-            filterFields: [
-                FieldSpec(key: "folder_prefix", label: "Folder prefix", placeholder: "Projects/Vesper"),
-                FieldSpec(key: "tag", label: "Tag", placeholder: "decision"),
-                FieldSpec(key: "path_contains", label: "Path contains", placeholder: "Roadmap"),
-            ]
-        ),
-        TriggerKindMeta(
-            kind: "webhook",
-            label: "Local / Tailscale Webhook",
-            shortLabel: "Webhook",
-            icon: "network",
-            summary: "Secret-authenticated inbound HTTP POST trigger (strict untrusted framing).",
-            untrusted: true,
-            filterFields: [
-                FieldSpec(key: "event_type", label: "Expected event_type", placeholder: "deploy_done"),
-            ]
-        ),
-    ]
+            kind: t.kind,
+            label: t.label,
+            shortLabel: t.shortLabel,
+            icon: t.icon,
+            summary: t.summary,
+            untrusted: t.untrusted,
+            filterFields: t.filterFields.map(mapField)
+        )
+    }
+
+    private static func mapAction(_ a: AutoActionKindDec) -> ActionKindMeta {
+        ActionKindMeta(
+            kind: a.kind,
+            label: a.label,
+            icon: a.icon,
+            summary: a.summary,
+            approvalGated: a.approvalGated,
+            paramFields: a.paramFields.map(mapField)
+        )
+    }
+
+    private static let loadedCatalog: (
+        triggers: [TriggerKindMeta],
+        actions: [ActionKindMeta],
+        conditions: [ConditionOpMeta],
+        scopes: [ToolScopeMeta]
+    ) = {
+        let json = peAgentsCall(op: "automations.catalog", inputJson: "{}")
+        guard let decoded = RustBridge.decode(AutoCatalogResp.self, from: json) else {
+            return ([], [], [], [])
+        }
+        return (
+            decoded.eventTriggerKinds.map(mapTrigger),
+            decoded.actionKinds.map(mapAction),
+            decoded.conditionOps.map {
+                ConditionOpMeta(
+                    op: $0.op,
+                    label: $0.label,
+                    needsField: $0.needsField,
+                    fieldLabel: $0.fieldLabel,
+                    fieldPlaceholder: $0.fieldPlaceholder,
+                    valueLabel: $0.valueLabel,
+                    valuePlaceholder: $0.valuePlaceholder
+                )
+            },
+            decoded.toolScopes.map {
+                ToolScopeMeta(scope: $0.scope, label: $0.label, icon: $0.icon)
+            }
+        )
+    }()
+
+    public static var eventTriggerKinds: [TriggerKindMeta] { loadedCatalog.triggers }
 
     public static func triggerMeta(for kind: String) -> TriggerKindMeta {
-        if let found = eventTriggerKinds.first(where: { $0.kind == kind }) {
-            return found
+        let json = peAgentsCall(op: "automations.trigger_meta", inputJson: RustBridge.encode(AutoKindReq(kind: kind)))
+        if let decoded = RustBridge.decode(AutoTriggerKindDec.self, from: json) {
+            return mapTrigger(decoded)
         }
-        switch kind {
-        case "schedule":
-            return TriggerKindMeta(kind: "schedule", label: "Schedule", shortLabel: "Schedule", icon: "clock", summary: "Scheduled cron trigger.", untrusted: false, filterFields: [])
-        default:
-            return TriggerKindMeta(kind: "chat", label: "Chat Message", shortLabel: "Chat", icon: "bubble.left", summary: "Started from a chat message or /workflow.", untrusted: false, filterFields: [])
-        }
+        return TriggerKindMeta(kind: "chat", label: "Chat Message", shortLabel: "Chat", icon: "bubble.left", summary: "Started from a chat message or /workflow.", untrusted: false, filterFields: [])
     }
 
-    public static let actionKinds: [ActionKindMeta] = [
-        ActionKindMeta(
-            kind: "create_reminder",
-            label: "Create Reminder",
-            icon: "checklist",
-            summary: "Creates a native Vesper/Apple Reminder immediately.",
-            approvalGated: false,
-            paramFields: [
-                FieldSpec(key: "title", label: "Reminder title", placeholder: "Follow up on {{trigger.output}}"),
-                FieldSpec(key: "due_at", label: "Due (ISO8601 or +24h)", placeholder: "+24h"),
-                FieldSpec(key: "list_name", label: "Reminder list", placeholder: "Work"),
-                FieldSpec(key: "notes", label: "Notes (empty uses parent output)", placeholder: "{{summarize.output}}", multiline: true),
-            ]
-        ),
-        ActionKindMeta(
-            kind: "append_sheet_row",
-            label: "Append Sheet Row",
-            icon: "tablecells",
-            summary: "Appends a structured row to the next open line of a Native Sheet.",
-            approvalGated: false,
-            paramFields: [
-                FieldSpec(key: "workbook_title", label: "Workbook title", placeholder: "Expenses 2026"),
-                FieldSpec(key: "sheet_name", label: "Sheet tab name (optional)", placeholder: "Sheet 1"),
-                FieldSpec(key: "values", label: "JSON array or CSV cells", placeholder: "[\"2026-11-30\", \"Delta\", \"420.00\"]", multiline: true),
-            ]
-        ),
-        ActionKindMeta(
-            kind: "propose_mail_draft",
-            label: "Stage Mail Draft",
-            icon: "envelope.arrow.triangle.branch",
-            summary: "Stages an approval-gated email draft in Mail (never auto-sent).",
-            approvalGated: true,
-            paramFields: [
-                FieldSpec(key: "to", label: "To (comma separated)", placeholder: "julia@example.com"),
-                FieldSpec(key: "subject", label: "Subject", placeholder: "Meeting follow-up"),
-                FieldSpec(key: "body", label: "Body (empty uses parent output)", placeholder: "{{summarize.output}}", multiline: true),
-                FieldSpec(key: "reason", label: "Approval reason", placeholder: "Drafted by post-meeting workflow"),
-            ]
-        ),
-        ActionKindMeta(
-            kind: "propose_calendar_event",
-            label: "Propose Calendar Event",
-            icon: "calendar.badge.plus",
-            summary: "Stages an approval-gated Calendar event proposal for review.",
-            approvalGated: true,
-            paramFields: [
-                FieldSpec(key: "title", label: "Event title", placeholder: "Flight SFO -> SEA"),
-                FieldSpec(key: "start_at", label: "Start (ISO8601 or +2h)", placeholder: "+24h"),
-                FieldSpec(key: "end_at", label: "End (ISO8601 or +1h)", placeholder: "+25h"),
-                FieldSpec(key: "location", label: "Location", placeholder: "SFO Terminal 2"),
-                FieldSpec(key: "notes", label: "Notes (empty uses parent output)", placeholder: "{{extract.output}}", multiline: true),
-            ]
-        ),
-        ActionKindMeta(
-            kind: "export_knowledge",
-            label: "Export Knowledge Note",
-            icon: "doc.badge.plus",
-            summary: "Creates or appends a permanent Markdown page in Knowledge.",
-            approvalGated: false,
-            paramFields: [
-                FieldSpec(key: "path", label: "Knowledge path", placeholder: "Meetings/Summary"),
-                FieldSpec(key: "mode", label: "Mode (replace or append)", placeholder: "append"),
-                FieldSpec(key: "body", label: "Body (empty uses parent output)", placeholder: "{{summarize.output}}", multiline: true),
-            ]
-        ),
-        ActionKindMeta(
-            kind: "custom_app_sql",
-            label: "Custom App SQL",
-            icon: "cylinder.split.1x2",
-            summary: "Runs a deterministic SQL statement against one of your Custom Apps.",
-            approvalGated: false,
-            paramFields: [
-                FieldSpec(key: "slug", label: "Custom App slug", placeholder: "finance-tracker"),
-                FieldSpec(key: "sql", label: "SQL query / statement", placeholder: "INSERT INTO ledger (note) VALUES ('{{input}}');", multiline: true),
-            ]
-        ),
-        ActionKindMeta(
-            kind: "http_webhook",
-            label: "HTTP Webhook",
-            icon: "paperplane",
-            summary: "Sends a JSON POST/PUT/PATCH webhook to an HTTPS or local/Tailscale endpoint.",
-            approvalGated: false,
-            paramFields: [
-                FieldSpec(key: "url", label: "Endpoint URL", placeholder: "https://hooks.example.com/vesper"),
-                FieldSpec(key: "method", label: "HTTP method", placeholder: "POST"),
-                FieldSpec(key: "body", label: "JSON payload (empty uses parent output)", placeholder: "{\"summary\":\"{{step.output}}\"}", multiline: true),
-            ]
-        ),
-    ]
+    public static var actionKinds: [ActionKindMeta] { loadedCatalog.actions }
 
     public static func actionMeta(for kind: String?) -> ActionKindMeta? {
-        guard let kind, !kind.isEmpty else { return nil }
-        return actionKinds.first(where: { $0.kind == kind })
+        let json = peAgentsCall(op: "automations.action_meta", inputJson: RustBridge.encode(AutoOptKindReq(kind: kind)))
+        return RustBridge.decode(AutoActionMetaWrap.self, from: json)?.meta.map(mapAction)
     }
 
-    public static let conditionOps: [ConditionOpMeta] = [
-        ConditionOpMeta(op: "contains", label: "Contains text", needsField: false, fieldLabel: "Source node ID (optional)", fieldPlaceholder: "Leave blank for parent output", valueLabel: "Contains substring", valuePlaceholder: "ACTION ITEMS:"),
-        ConditionOpMeta(op: "not_contains", label: "Does not contain", needsField: false, fieldLabel: "Source node ID (optional)", fieldPlaceholder: "Leave blank for parent output", valueLabel: "Missing substring", valuePlaceholder: "NO ACTION ITEMS"),
-        ConditionOpMeta(op: "equals", label: "Equals exactly", needsField: false, fieldLabel: "Source node ID (optional)", fieldPlaceholder: "Leave blank for parent output", valueLabel: "Expected value", valuePlaceholder: "urgent"),
-        ConditionOpMeta(op: "matches", label: "Regex matches", needsField: false, fieldLabel: "Source node ID (optional)", fieldPlaceholder: "Leave blank for parent output", valueLabel: "Regular expression", valuePlaceholder: "(flight|hotel|receipt)"),
-        ConditionOpMeta(op: "json_field", label: "JSON field / switch", needsField: true, fieldLabel: "JSON dot-path", fieldPlaceholder: "kind or receipt.category", valueLabel: "Expected value (blank = switch value)", valuePlaceholder: "travel"),
-        ConditionOpMeta(op: "check_passed", label: "Upstream check passed", needsField: true, fieldLabel: "Check node ID (optional)", fieldPlaceholder: "check_1", valueLabel: "Unused", valuePlaceholder: ""),
-    ]
+    public static var conditionOps: [ConditionOpMeta] { loadedCatalog.conditions }
 
     public static func conditionOpLabel(_ op: String?) -> String {
-        conditionOps.first(where: { $0.op == op })?.label ?? (op ?? "contains")
+        let json = peAgentsCall(op: "automations.condition_op_label", inputJson: RustBridge.encode(AutoOptOpReq(op: op)))
+        return RustBridge.decode(AutoLabelResp.self, from: json)?.label ?? (op ?? "contains")
     }
 
-    public static let toolScopes: [ToolScopeMeta] = [
-        ToolScopeMeta(scope: "knowledge", label: "Knowledge", icon: "doc.text"),
-        ToolScopeMeta(scope: "workspace_search", label: "Context Fabric", icon: "sparkles"),
-        ToolScopeMeta(scope: "calendar", label: "Calendar", icon: "calendar"),
-        ToolScopeMeta(scope: "reminders", label: "Reminders", icon: "checklist"),
-        ToolScopeMeta(scope: "mail_read", label: "Mail (Read)", icon: "envelope"),
-        ToolScopeMeta(scope: "recordings", label: "Recordings", icon: "waveform"),
-        ToolScopeMeta(scope: "sheets", label: "Sheets", icon: "tablecells"),
-        ToolScopeMeta(scope: "custom_apps", label: "Custom Apps", icon: "app.dashed"),
-        ToolScopeMeta(scope: "connectors", label: "MCP Connectors", icon: "puzzlepiece.extension"),
-    ]
+    public static var toolScopes: [ToolScopeMeta] { loadedCatalog.scopes }
 
     public static func eventStatusMeta(_ status: String) -> (label: String, tone: String, icon: String) {
-        switch status {
-        case "fired": return ("Fired", "done", "bolt.fill")
-        case "dry_run": return ("Dry Run", "accent", "flask")
-        case "filtered": return ("Filtered", "neutral", "line.3.horizontal.decrease.circle")
-        case "deduped": return ("Deduped", "neutral", "doc.on.doc")
-        case "rate_limited": return ("Rate Limited", "human", "gauge.with.dots.needle.33percent")
-        case "loop_blocked": return ("Loop Guard", "blocked", "hand.raised.fill")
-        case "error": return ("Error", "blocked", "exclamationmark.triangle.fill")
-        default: return (status.capitalized, "neutral", "circle")
+        let json = peAgentsCall(op: "automations.event_status_meta", inputJson: RustBridge.encode(AutoStatusReq(status: status)))
+        if let decoded = RustBridge.decode(AutoEventStatusResp.self, from: json) {
+            return (decoded.label, decoded.tone, decoded.icon)
         }
+        return (status.capitalized, "neutral", "circle")
     }
 
     public static func defaultSamplePayloadJSON(for kind: String) -> String {
-        switch kind {
-        case "recording_finished":
-            return """
-            {
-              "title": "Weekly Architecture Sync",
-              "source_kind": "meeting",
-              "duration_sec": 1800,
-              "summary": "Agreed to ship Automations v1 and follow up with Julia on Q4 milestones."
-            }
-            """
-        case "calendar_upcoming", "calendar_ended":
-            return """
-            {
-              "title": "Design Review with Julia",
-              "calendar_name": "Work",
-              "attendees": "Julia, Liam",
-              "notes": "Review Q4 roadmap and open action items"
-            }
-            """
-        case "mail_matched":
-            return """
-            {
-              "from_email": "receipts@airline.test",
-              "from_name": "Airline Receipts",
-              "subject": "Flight confirmation SFO -> SEA",
-              "source_folder": "INBOX",
-              "target_folder": "Receipts",
-              "action": "move",
-              "reason": "Travel receipt detected"
-            }
-            """
-        case "pr_event":
-            return """
-            {
-              "event_type": "ci_failed",
-              "repo": "liamphmurphy/vesper",
-              "pr_number": 758,
-              "title": "feat: automations and context fabric"
-            }
-            """
-        case "knowledge_updated":
-            return """
-            {
-              "path": "Projects/Vesper/Roadmap",
-              "title": "Roadmap",
-              "tags": "roadmap, priority"
-            }
-            """
-        default:
-            return """
-            {
-              "event_type": "custom",
-              "source": "dry-run",
-              "message": "Sample webhook payload"
-            }
-            """
-        }
+        let json = peAgentsCall(op: "automations.sample_payload", inputJson: RustBridge.encode(AutoKindReq(kind: kind)))
+        return RustBridge.decode(AutoPayloadResp.self, from: json)?.json ?? "{}"
     }
 }

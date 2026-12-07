@@ -1,12 +1,22 @@
 import Foundation
+import VesperClient
 
 /// Rolling main-thread VSync frame-time sampler for the opt-in macOS Performance HUD.
-/// Uses a fixed-capacity ring buffer so per-frame sampling (`recordTick`) performs zero heap allocations.
+/// Uses a fixed-capacity ring buffer so per-frame sampling (`recordTick`) performs zero heap allocations,
+/// while classification and rolling snapshot statistics delegate to Rust (`shell/settings/perf_hud.rs`).
 public struct PerfHUDMetrics: Sendable {
     public enum FrameHealth: Equatable, Sendable {
         case smooth
         case caution
         case hitch
+
+        init(ffi: String) {
+            switch ffi {
+            case "caution": self = .caution
+            case "hitch": self = .hitch
+            default: self = .smooth
+            }
+        }
     }
 
     public struct Snapshot: Equatable, Sendable {
@@ -73,72 +83,29 @@ public struct PerfHUDMetrics: Sendable {
 
     /// Classifies a single frame duration in milliseconds relative to `targetFPS`.
     public func classify(frameTimeMs: Double) -> FrameHealth {
-        let budget = 1000.0 / Double(targetFPS)
-        if frameTimeMs <= budget * 1.15 {
-            return .smooth
-        }
-        if frameTimeMs <= max(budget * 2.15, 18.0) {
-            return .caution
-        }
-        return .hitch
+        FrameHealth(ffi: shSetPerfClassifyFrame(frameTimeMs: frameTimeMs, targetFps: Int64(targetFPS)))
     }
 
     /// Aggregates rolling FPS, 1% low FPS, average/worst frame times, hitch count, and chronological
     /// sparkline samples. Designed to be called at HUD redraw cadence (~4 Hz), not every VSync.
     public func snapshot() -> Snapshot {
-        let targetMs = 1000.0 / Double(targetFPS)
-        guard sampleCount > 0 else {
-            return Snapshot(
-                fps: 0,
-                onePercentLowFPS: 0,
-                avgFrameTimeMs: 0,
-                worstFrameTimeMs: 0,
-                hitchCount: 0,
-                targetFPS: targetFPS,
-                targetFrameTimeMs: targetMs,
-                health: .smooth,
-                recentFrameTimesMs: []
-            )
-        }
-
         var ordered: [Double] = []
         ordered.reserveCapacity(sampleCount)
         let startIndex = sampleCount < capacity ? 0 : writeIndex
-        var sumMs = 0.0
-        var worstMs = 0.0
-        var hitches = 0
         for offset in 0..<sampleCount {
-            let ms = ring[(startIndex + offset) % capacity]
-            ordered.append(ms)
-            sumMs += ms
-            if ms > worstMs { worstMs = ms }
-            if classify(frameTimeMs: ms) == .hitch { hitches += 1 }
+            ordered.append(ring[(startIndex + offset) % capacity])
         }
-
-        let avgMs = sumMs / Double(sampleCount)
-        let fps = avgMs > 0 ? (1000.0 / avgMs) : 0
-
-        let sorted = ordered.sorted()
-        let p99Index = min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.99 + 0.999))
-        let p99Ms = sorted[p99Index]
-        let onePercentLow = p99Ms > 0 ? (1000.0 / p99Ms) : 0
-
-        let health: FrameHealth = if hitches > 0 {
-            .hitch
-        } else {
-            classify(frameTimeMs: avgMs)
-        }
-
+        let s = shSetPerfSnapshot(recentFrameTimesMs: ordered, targetFps: Int64(targetFPS))
         return Snapshot(
-            fps: fps,
-            onePercentLowFPS: onePercentLow,
-            avgFrameTimeMs: avgMs,
-            worstFrameTimeMs: worstMs,
-            hitchCount: hitches,
-            targetFPS: targetFPS,
-            targetFrameTimeMs: targetMs,
-            health: health,
-            recentFrameTimesMs: ordered
+            fps: s.fps,
+            onePercentLowFPS: s.onePercentLowFps,
+            avgFrameTimeMs: s.avgFrameTimeMs,
+            worstFrameTimeMs: s.worstFrameTimeMs,
+            hitchCount: Int(s.hitchCount),
+            targetFPS: Int(s.targetFps),
+            targetFrameTimeMs: s.targetFrameTimeMs,
+            health: FrameHealth(ffi: s.health),
+            recentFrameTimesMs: s.recentFrameTimesMs
         )
     }
 }

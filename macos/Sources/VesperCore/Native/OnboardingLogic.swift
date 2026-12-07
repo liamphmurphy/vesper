@@ -1,7 +1,8 @@
 import Foundation
+import VesperClient
 
 /// Pure state, copy, validation, and sidebar-navigation helpers for Vesper's first-run
-/// Welcome Wizard (originally `web/lib/onboarding.ts`, extended with the built-in apps tour).
+/// Welcome Wizard. Backed by Rust core (`shell/workspace/onboarding.rs`).
 public enum OnboardingLogic {
     public static let navId = "onboarding"
     public static let stepPrefix = "step:"
@@ -56,12 +57,12 @@ public enum OnboardingLogic {
     public static let setupRows: [String] = setupSteps.map(\.title)
 
     public static func wizardMode(me: API.User?, forceSetup: Bool = false) -> WizardMode? {
-        if forceSetup { return .full }
-        guard let me else { return nil }
-        if me.onboardedAt == nil || me.onboardedAt?.isEmpty == true {
-            return .full
-        }
-        return me.harnessConnected == false ? .harnessOnly : nil
+        shWsOnboardingWizardMode(
+            hasUser: me != nil,
+            onboardedAt: me?.onboardedAt,
+            harnessConnected: me?.harnessConnected,
+            forceSetup: forceSetup
+        ).flatMap(WizardMode.init(rawValue:))
     }
 
     public static func needsWizard(me: API.User?) -> Bool {
@@ -69,127 +70,85 @@ public enum OnboardingLogic {
     }
 
     public static func initialStep(for mode: WizardMode) -> WizardStep {
-        mode == .harnessOnly ? .connectHarness : .greeting
+        WizardStep(rawValue: Int(shWsOnboardingInitialStep(mode: mode.rawValue))) ?? .greeting
     }
 
     /// Progress fraction (0.0...1.0): each step counts once it is finished.
     public static func setupProgress(step: WizardStep) -> Double {
-        let total = Double(setupSteps.count)
-        guard total > 0 else { return 0 }
-        let completed = max(0, min(step.rawValue - 1, setupSteps.count))
-        return Double(completed) / total
+        shWsOnboardingSetupProgress(step: Int64(step.rawValue))
     }
 
     public static func rowState(row: Int, step: WizardStep) -> StepRowState {
-        if row < step.rawValue - 1 { return .done }
-        return row == step.rawValue - 1 ? .current : .todo
+        StepRowState(rawValue: shWsOnboardingRowState(row: Int64(row), step: Int64(step.rawValue))) ?? .todo
     }
 
     /// "Good morning" from 05:00–11:59, "Good afternoon" until 17:59, then "Good evening".
     public static func greeting(hour: Int) -> String {
-        if (5..<12).contains(hour) { return "Good morning" }
-        if (12..<18).contains(hour) { return "Good afternoon" }
-        return "Good evening"
+        shWsOnboardingGreeting(hour: Int64(hour))
     }
 
     /// What the default Assistant says above each step's card.
     public static func assistantLine(step: WizardStep, mode: WizardMode = .full, hour: Int) -> String {
-        if mode == .harnessOnly {
-            return "Chats need a mind to run on again: connect Claude Code, Codex, Antigravity or any mix."
-        }
-        switch step {
-        case .greeting:
-            return "\(greeting(hour: hour)). I’m your Assistant. Let’s get Vesper ready for you; it takes about a minute."
-        case .aboutYou:
-            return "First, how should I address you, and what do you do? Every persona will know this from the first message."
-        case .connectHarness:
-            return "Next, I need a mind to run on. Connect Claude Code, Codex, Antigravity or any mix."
-        case .appTour:
-            return "Here’s a quick tour of Vesper’s built-in apps—everything you can jump into from the sidebar."
-        case .firstPersona:
-            return "Lastly, who else would you like to talk to? Describe them in your own words and I’ll draft them."
-        }
+        shWsOnboardingAssistantLine(step: Int64(step.rawValue), mode: mode.rawValue, hour: Int64(hour))
     }
 
     // MARK: - Sidebar progress navigator
 
     public static func sidebarNavModel(mode: WizardMode, step: WizardStep) -> NavModel {
-        let steps: [WizardStep] = mode == .harnessOnly ? [.connectHarness] : setupSteps
-        let items: [NavItem] = steps.enumerated().map { idx, itemStep in
-            let state: StepRowState = mode == .harnessOnly ? .current : rowState(row: idx, step: step)
-            let status: Tone? = switch state {
-            case .done: .done
-            case .current: .accent
-            case .todo: nil
-            }
-            let trailing: String? = switch state {
-            case .done: "Done"
-            case .current: "Now"
-            case .todo: nil
-            }
-            return NavItem(
-                id: "\(stepPrefix)\(itemStep.rawValue)",
-                title: itemStep.title,
-                icon: state == .done ? "check" : itemStep.stepIcon,
-                status: status,
-                trailing: trailing,
-                disabled: state != .done
-            )
-        }
-        let selectedId = steps.contains(step) ? "\(stepPrefix)\(step.rawValue)" : nil
+        let built = shWsOnboardingSidebarNavModel(mode: mode.rawValue, step: Int64(step.rawValue))
         return NavModel(
-            id: navId,
-            title: "Getting set up",
+            id: built.id,
+            title: built.title,
             sections: [
                 NavSection(
                     id: "onboarding-steps",
-                    title: mode == .harnessOnly ? "Harness required" : "Setup steps",
-                    items: items
+                    title: built.sectionTitle,
+                    items: built.items.map { item in
+                        NavItem(
+                            id: item.id,
+                            title: item.title,
+                            icon: item.icon,
+                            status: item.statusTone.flatMap(Tone.init(rawValue:)),
+                            trailing: item.trailing,
+                            disabled: item.disabled
+                        )
+                    }
                 ),
             ],
-            selectedId: selectedId
+            selectedId: built.selectedId
         )
     }
 
     /// Maps a click on a completed sidebar row back to its wizard step.
     public static func stepFromNavCommand(_ command: NativeCommand) -> WizardStep? {
-        guard case .navActivate(navId, let itemId, _) = command,
-              itemId.hasPrefix(stepPrefix),
-              let raw = Int(itemId.dropFirst(stepPrefix.count)),
-              let step = WizardStep(rawValue: raw)
-        else { return nil }
-        return step
+        guard case .navActivate(let nId, let itemId, _) = command else { return nil }
+        return shWsOnboardingStepFromNav(navigatorId: nId, itemId: itemId)
+            .flatMap { WizardStep(rawValue: Int($0)) }
     }
 
     // MARK: - Profile helpers
 
     /// The photo circle's live letter as the person types their name.
     public static func initialOf(_ name: String) -> String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let first = trimmed.first else { return "?" }
-        return String(first).uppercased()
+        shWsOnboardingInitialOf(name: name)
     }
 
     /// First-boot placeholder name isn't worth prefilling.
     public static func prefillName(_ name: String?) -> String {
-        let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty || trimmed == "Local user" ? "" : trimmed
+        shWsOnboardingPrefillName(name: name)
     }
 
     /// First-boot placeholder email isn't worth prefilling.
     public static func prefillEmail(_ email: String?) -> String {
-        let trimmed = (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        return trimmed.isEmpty || lower == "me@localhost" || lower == "me@localhost.com" ? "" : trimmed
+        shWsOnboardingPrefillEmail(email: email)
     }
 
     public static func isValidRole(_ role: String) -> Bool {
-        role.trimmingCharacters(in: .whitespacesAndNewlines).count <= roleMax
+        shWsOnboardingIsValidRole(role: role)
     }
 
     public static func isValidName(_ name: String) -> Bool {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty && trimmed.count <= nameMax
+        shWsOnboardingIsValidName(name: name)
     }
 
     /// Builds a `ProfilePatch` that updates name & role and promotes a typed email to primary
@@ -200,27 +159,13 @@ public enum OnboardingLogic {
         email: String,
         existingEmails: [String]?
     ) -> API.ProfilePatch {
-        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanRole = role.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        var emailsPatch: [String]?
-        if !cleanEmail.isEmpty {
-            var list = (existingEmails ?? []).filter { $0.caseInsensitiveCompare(cleanEmail) != .orderedSame }
-            list.insert(cleanEmail, at: 0)
-            emailsPatch = list
-        }
-        return API.ProfilePatch(
-            emails: emailsPatch,
-            name: cleanName,
-            roleTitle: cleanRole
-        )
+        let p = shWsOnboardingProfilePatch(name: name, role: role, email: email, existingEmails: existingEmails)
+        return API.ProfilePatch(emails: p.emails, name: p.name, roleTitle: p.roleTitle)
     }
 
     /// Save "What I do" to Assistant memory once, not again when setup is re-run unchanged.
     public static func shouldSaveWorkMemory(role: String, previousRole: String?) -> Bool {
-        let clean = role.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prev = (previousRole ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return !clean.isEmpty && clean != prev
+        shWsOnboardingShouldSaveWorkMemory(role: role, previousRole: previousRole)
     }
 
     // MARK: - Harness setup helpers
@@ -273,47 +218,38 @@ public enum OnboardingLogic {
         harness: API.Harness,
         kind: API.HarnessVerifyRequest.Kind
     ) -> String {
-        if harness == .antigravity { return "Paste Antigravity login" }
-        if harness == .codex {
-            return kind == .subscription ? "Paste auth.json" : "OPENAI_API_KEY"
-        }
-        return kind == .subscription ? "Paste .credentials.json or setup-token" : "ANTHROPIC_API_KEY"
+        shWsOnboardingCredentialPlaceholder(harness: harness.rawValue, kind: kind.rawValue)
     }
 
     public static func credentialHelp(
         harness: API.Harness,
         kind: API.HarnessVerifyRequest.Kind
     ) -> String {
-        if harness == .antigravity {
-            return "Sign in with Google Antigravity above, or paste a saved Antigravity login bundle."
-        }
-        if harness == .codex {
-            return kind == .subscription
-                ? "Sign in above, or run `codex login` and paste ~/.codex/auth.json."
-                : "An OpenAI API key from platform.openai.com (starts with sk-)."
-        }
-        return kind == .subscription
-            ? "Sign in above, or paste ~/.claude/.credentials.json from `claude auth login --claudeai` or a setup-token from `claude setup-token`."
-            : "An Anthropic API key from console.anthropic.com (starts with sk-ant-)."
+        shWsOnboardingCredentialHelp(harness: harness.rawValue, kind: kind.rawValue)
     }
 
     /// Which verified harness runs the persona-drafting step (Claude Code preferred when connected).
     public static func setupHarness(verified: [API.Harness]) -> API.Harness? {
-        if verified.contains(.claudeCode) { return .claudeCode }
-        return verified.first
+        shWsOnboardingSetupHarness(verified: verified.map(\.rawValue))
+            .map(API.Harness.init(rawValue:))
     }
 
     public static func harnessHint(verified: [API.Harness]) -> String {
-        if verified.isEmpty { return "Connect at least one to continue." }
-        let hasImage = verified.contains { imageHarnesses.contains($0) }
-        return hasImage ? "" : "Image generation stays off until Codex or Antigravity is connected."
+        shWsOnboardingHarnessHint(verified: verified.map(\.rawValue))
     }
 
     /// Harnesses already reported available by `GET /chat-models`, mapped to their model counts.
     public static func alreadyVerifiedHarnesses(from groups: [API.ChatHarnessModels]) -> [API.Harness: Int] {
+        let inputs = groups.map {
+            ShWsOnboardingHarnessGroupInput(
+                harness: $0.harness.rawValue,
+                available: $0.available,
+                modelCount: Int64($0.models.count)
+            )
+        }
         var out: [API.Harness: Int] = [:]
-        for group in groups where group.available && !group.models.isEmpty {
-            out[group.harness] = group.models.count
+        for (k, v) in shWsOnboardingAlreadyVerifiedHarnesses(groups: inputs) {
+            out[API.Harness(rawValue: k)] = Int(v)
         }
         return out
     }
@@ -443,13 +379,11 @@ public enum OnboardingLogic {
     ]
 
     public static func nextTourIndex(from current: Int, count: Int = defaultAppTour.count) -> Int? {
-        guard count > 0, current + 1 < count else { return nil }
-        return max(0, current + 1)
+        shWsOnboardingNextTourIndex(current: Int64(current), count: Int64(count)).map(Int.init)
     }
 
     public static func previousTourIndex(from current: Int) -> Int? {
-        guard current > 0 else { return nil }
-        return current - 1
+        shWsOnboardingPreviousTourIndex(current: Int64(current)).map(Int.init)
     }
 
     // MARK: - Natural-language persona drafting helpers
@@ -463,38 +397,16 @@ public enum OnboardingLogic {
     /// The hidden setup chat's initial message. `(Vesper setup)` is also recognised by
     /// `server/cmd/fake-harness` (`fakeSetupPersona`), which proposes a persona in reply.
     public static func draftPrompt(_ description: String) -> String {
-        let trimmed = description.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "(Vesper setup) I’m setting up Vesper and would like a new persona to talk to. In my words: \"\(trimmed)\"\n\n"
-            + "Call propose_persona once now with a short, memorable name, a fitting tone and colour, instructions written to it in the second person "
-            + "(three or four short sentences on how it works and what it focuses on) and a one-sentence reason. Give it a profile picture with "
-            + "avatar_prompt only if you can make images. Then reply with one short sentence."
+        shWsOnboardingDraftPrompt(description: description)
     }
 
     public static func refinePrompt(_ change: String) -> String {
-        let trimmed = change.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "(Vesper setup) Change the draft: \"\(trimmed)\"\n\nCall propose_persona again with the whole updated persona, then reply with one short sentence."
+        shWsOnboardingRefinePrompt(change: change)
     }
 
     /// Up to three concise bullets extracted from a drafted persona's instructions.
     public static func draftBullets(_ instructions: String) -> [String] {
-        let raw = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return [] }
-        let normalized = raw.replacingOccurrences(of: #"(?<=[.!?])\s+|\n+"#, with: "\n", options: .regularExpression)
-        var out: [String] = []
-        for piece in normalized.split(separator: "\n") {
-            var line = String(piece).trimmingCharacters(in: .whitespacesAndNewlines)
-            line = line.replacingOccurrences(of: #"^[-*•]\s*"#, with: "", options: .regularExpression)
-            if line.hasSuffix(".") || line.hasSuffix("!") {
-                line.removeLast()
-            }
-            line = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty else { continue }
-            line = line.replacingOccurrences(of: #"^[Yy]ou\s+"#, with: "", options: .regularExpression)
-            guard let first = line.first else { continue }
-            out.append(first.uppercased() + line.dropFirst())
-            if out.count == 3 { break }
-        }
-        return out
+        shWsOnboardingDraftBullets(instructions: instructions)
     }
 
     public struct DraftEvaluation: Sendable, Equatable {
@@ -515,24 +427,23 @@ public enum OnboardingLogic {
         chatUpdatedAt: Date?,
         proposalsUpdatedAt: Date?
     ) -> DraftEvaluation {
-        let fresh = proposals.last { !beforeIds.contains($0.id) && $0.state == .pending }
-        let draft = fresh ?? proposals.last { $0.state == .pending }
-        let settled = fresh != nil && fresh?.avatarState != .pending
-        let turnOver: Bool
-        if let sentAt, let chatRunning, let chatUpdatedAt {
-            turnOver = !chatRunning && chatUpdatedAt > sentAt
-        } else {
-            turnOver = false
+        let inputs = proposals.map {
+            ShWsOnboardingProposalInput(id: $0.id, state: $0.state.rawValue, avatarState: $0.avatarState?.rawValue)
         }
-        let failed: Bool
-        if sentAt != nil, fresh == nil, turnOver,
-           let proposalsUpdatedAt, let chatUpdatedAt, proposalsUpdatedAt >= chatUpdatedAt {
-            failed = true
-        } else {
-            failed = false
-        }
-        let waiting = sentAt != nil && !settled && !failed
-        let ready = draft != nil && draft?.avatarState != .pending
-        return DraftEvaluation(fresh: fresh, draft: draft, failed: failed, waiting: waiting, ready: ready)
+        let res = shWsOnboardingEvaluateDraft(
+            proposals: inputs,
+            beforeIds: Array(beforeIds),
+            sentAtEpoch: sentAt?.timeIntervalSince1970,
+            chatRunning: chatRunning,
+            chatUpdatedAtEpoch: chatUpdatedAt?.timeIntervalSince1970,
+            proposalsUpdatedAtEpoch: proposalsUpdatedAt?.timeIntervalSince1970
+        )
+        return DraftEvaluation(
+            fresh: res.freshId.flatMap { id in proposals.last(where: { $0.id == id }) },
+            draft: res.draftId.flatMap { id in proposals.last(where: { $0.id == id }) },
+            failed: res.failed,
+            waiting: res.waiting,
+            ready: res.ready
+        )
     }
 }

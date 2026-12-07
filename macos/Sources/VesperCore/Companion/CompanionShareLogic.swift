@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import VesperClient
 
 /// What the iPhone share sheet handed the share extension, already reduced to what Vesper uses.
 public struct CompanionSharedContent: Sendable, Equatable {
@@ -24,47 +25,29 @@ public enum CompanionShareLogic {
     /// Only web links are saved; a shared file URL means the sharing app offered a file, which the
     /// extension handles as an image or not at all.
     public static func webURLs(_ urls: [URL]) -> [URL] {
-        var seen = Set<String>()
-        return urls.filter { url in
-            guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
-            return seen.insert(url.absoluteString).inserted
-        }
+        ccCompShareWebUrls(urls: urls.map(\.absoluteString)).compactMap(URL.init(string:))
     }
 
     /// Keeps only web links, and treats text that is nothing but one web link (how some apps
     /// share a link) as that link.
     public static func normalized(_ content: CompanionSharedContent) -> CompanionSharedContent {
-        var result = content
-        result.urls = webURLs(content.urls)
-        let text = content.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if result.urls.isEmpty, !text.contains(where: \.isWhitespace), let url = URL(string: text),
-           webURLs([url]).count == 1, url.host != nil {
-            result.urls = [url]
-            result.text = ""
-        }
-        return result
+        let res = ccCompShareNormalize(content: rustContent(content))
+        return CompanionSharedContent(
+            urls: res.urls.compactMap(URL.init(string:)),
+            text: res.text,
+            title: res.title
+        )
     }
 
     /// The text a note or chat message starts with: the shared text, then any link it doesn't
     /// already contain (Safari shares the URL separately from the selection).
     public static func prefilledText(_ content: CompanionSharedContent) -> String {
-        var parts: [String] = []
-        let text = content.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.isEmpty { parts.append(text) }
-        for url in webURLs(content.urls) where !text.contains(url.absoluteString) {
-            parts.append(url.absoluteString)
-        }
-        return parts.joined(separator: "\n\n")
+        ccCompSharePrefilledText(content: rustContent(content))
     }
 
     /// The title a saved link starts with: the sharing app's title, else the link's host.
     public static func suggestedLinkTitle(_ content: CompanionSharedContent) -> String {
-        if let title = content.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-            return String(title.prefix(maxTitle))
-        }
-        guard let url = webURLs(content.urls).first else { return "" }
-        let host = url.host ?? url.absoluteString
-        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        ccCompShareSuggestedLinkTitle(content: rustContent(content))
     }
 
     /// Saves a link as a Knowledge Inbox note. The API has no way to add an arbitrary link to the
@@ -72,18 +55,13 @@ public enum CompanionShareLogic {
     /// captures are filed later, is where a shared link goes. The URL is also kept as a property so
     /// it survives the note being edited.
     public static func savedLinkRequest(url: URL, title: String, comment: String) -> Result<APICall, CaptureError> {
-        guard webURLs([url]).count == 1 else { return .failure(CaptureError("Only web links can be saved.")) }
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let noteTitle = String((trimmedTitle.isEmpty ? (url.host ?? url.absoluteString) : trimmedTitle).prefix(maxTitle))
-        let label = noteTitle.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
-        var body = "[\(label)](\(url.absoluteString))"
-        let note = comment.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !note.isEmpty { body += "\n\n" + note }
-        return .success(APICall(path: "/api/v1/knowledge/capture", body: [
-            "title": .string(noteTitle),
-            "body_md": .string(body),
-            "properties": .object(["url": .string(url.absoluteString)]),
-        ]))
+        switch ccCompShareSavedLinkRequest(url: url.absoluteString, title: title, comment: comment) {
+        case .ok(let call):
+            let body = (try? JSONDecoder().decode(APIBody.self, from: Data(call.bodyJson.utf8))) ?? [:]
+            return .success(APICall(method: call.method, path: call.path, body: body))
+        case .err(let message):
+            return .failure(CaptureError(message))
+        }
     }
 
     /// Sanitizes a user-supplied upload filename while preserving the original file extension
@@ -94,44 +72,19 @@ public enum CompanionShareLogic {
         originalFileName: String,
         mime: String
     ) -> String {
-        let trimmed = preferredName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return originalFileName }
-
-        let safe = trimmed
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: "\\", with: "-")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !safe.isEmpty, !safe.allSatisfy({ $0 == "." }) else { return originalFileName }
-
-        let ext = preferredUploadExtension(originalFileName: originalFileName, mime: mime)
-        guard !ext.isEmpty else { return safe }
-
-        let lower = safe.lowercased()
-        if (ext == "jpg" || ext == "jpeg"), (lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")) {
-            return safe
-        }
-        if lower.hasSuffix(".\(ext)") {
-            return safe
-        }
-        return "\(safe).\(ext)"
+        ccCompShareSanitizedUploadFilename(
+            preferredName: preferredName,
+            originalFileName: originalFileName,
+            mime: mime
+        )
     }
 
-    private static func preferredUploadExtension(originalFileName: String, mime: String) -> String {
-        let fromName = (originalFileName as NSString).pathExtension
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        if !fromName.isEmpty {
-            return fromName
-        }
-        switch mime.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "image/jpeg", "image/jpg": return "jpg"
-        case "image/png": return "png"
-        case "image/heic": return "heic"
-        case "image/heif": return "heif"
-        case "image/webp": return "webp"
-        case "image/gif": return "gif"
-        default: return ""
-        }
+    private static func rustContent(_ content: CompanionSharedContent) -> CcCompSharedContent {
+        CcCompSharedContent(
+            urls: content.urls.map(\.absoluteString),
+            text: content.text,
+            title: content.title
+        )
     }
 }
 
@@ -200,9 +153,6 @@ public enum CompanionImageDownscaler {
     }
 
     static func jpegFileName(_ baseName: String) -> String {
-        let trimmed = baseName.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/", with: "-")
-        let stem = (trimmed as NSString).deletingPathExtension
-        return (stem.isEmpty ? "photo" : stem) + ".jpg"
+        ccCompShareJpegFilename(baseName: baseName)
     }
 }

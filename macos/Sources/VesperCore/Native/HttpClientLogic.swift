@@ -1,4 +1,199 @@
 import Foundation
+import VesperClient
+
+// MARK: - Wire DTOs
+
+fileprivate struct HttpStringReq: Encodable {
+    let value: String
+}
+
+fileprivate struct HttpStringResp: Decodable {
+    let value: String
+}
+
+fileprivate struct HttpOptStringResp: Decodable {
+    let value: String?
+}
+
+fileprivate struct HttpIntReq: Encodable {
+    let value: Int
+}
+
+fileprivate struct HttpIntResp: Decodable {
+    let value: Int
+}
+
+fileprivate struct HttpFloatResp: Decodable {
+    let value: Double
+}
+
+fileprivate struct HttpBoolResp: Decodable {
+    let value: Bool
+}
+
+fileprivate struct HttpMethodInfoResp: Decodable {
+    let shortLabel: String
+    let tone: String
+    let colorToken: String
+}
+
+fileprivate struct HttpFolderSummaryWire: Encodable {
+    let id: String
+    let parentFolderId: String?
+    let name: String
+    let defaultAuthType: String
+    let defaultHeaders: [HttpKeyValue]
+    let sortOrder: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, name
+        case parentFolderId = "parent_folder_id"
+        case defaultAuthType = "default_auth_type"
+        case defaultHeaders = "default_headers"
+        case sortOrder = "sort_order"
+    }
+
+    init(_ f: HttpFolder) {
+        self.id = f.id
+        self.parentFolderId = f.parentFolderId
+        self.name = f.name
+        self.defaultAuthType = f.defaultAuth.type.rawValue
+        self.defaultHeaders = f.defaultHeaders
+        self.sortOrder = f.sortOrder
+    }
+}
+
+fileprivate struct HttpRequestSummaryWire: Encodable {
+    let id: String
+    let folderId: String?
+    let name: String
+    let method: String
+    let url: String
+    let sortOrder: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, method, url
+        case folderId = "folder_id"
+        case sortOrder = "sort_order"
+    }
+
+    init(_ r: HttpRequest) {
+        self.id = r.id
+        self.folderId = r.folderId
+        self.name = r.name
+        self.method = r.method
+        self.url = r.url
+        self.sortOrder = r.sortOrder
+    }
+}
+
+fileprivate struct HttpInheritedAuthReq: Encodable {
+    let workspaceName: String
+    let workspaceAuthType: String
+    let folders: [HttpFolderSummaryWire]
+    let folderId: String?
+}
+
+fileprivate struct HttpInheritedAuthResp: Decodable {
+    let label: String
+    let sourceName: String
+    let fromWorkspace: Bool
+    let folderId: String?
+}
+
+fileprivate struct HttpInheritedHeadersReq: Encodable {
+    let workspaceHeaders: [HttpKeyValue]
+    let folders: [HttpFolderSummaryWire]
+    let folderId: String?
+}
+
+fileprivate struct HttpContentTypeReq: Encodable {
+    let headers: [String: [String]]
+}
+
+fileprivate struct HttpBodyPreviewReq: Encodable {
+    let raw: String
+    let contentType: String?
+}
+
+fileprivate struct HttpBodyPreviewWire: Decodable {
+    let formatted: String
+    let detectedKind: String
+    let shikiLanguage: String?
+    let isPrettyFormatted: Bool
+}
+
+fileprivate struct HttpStatusToneReq: Encodable {
+    let statusCode: Int
+    let error: String?
+}
+
+fileprivate struct HttpStatusBadgeReq: Encodable {
+    let statusCode: Int
+    let statusText: String
+    let error: String?
+}
+
+fileprivate struct HttpMatchesFilterReq: Encodable {
+    let name: String
+    let url: String
+    let method: String
+    let query: String
+}
+
+fileprivate struct HttpTreeRowsReq: Encodable {
+    let folders: [HttpFolderSummaryWire]
+    let requests: [HttpRequestSummaryWire]
+    let filter: String
+    let collapsedFolders: [String]
+}
+
+fileprivate struct HttpTreeRowWire: Decodable {
+    let id: String
+    let depth: Int
+    let kind: String
+    let itemId: String
+    let isCollapsed: Bool
+    let childCount: Int
+}
+
+fileprivate struct HttpTreeRowsResp: Decodable {
+    let rows: [HttpTreeRowWire]
+}
+
+fileprivate struct HttpEffectiveWsReq: Encodable {
+    let workspaceIds: [String]
+    let selectedId: String?
+    let rememberedId: String?
+}
+
+fileprivate struct HttpEffectiveReqReq: Encodable {
+    let requestIds: [String]
+    let selectedId: String?
+}
+
+fileprivate struct HttpActiveVarsReq: Encodable {
+    let defaultVars: [HttpEnvVar]
+    let envVars: [HttpEnvVar]?
+}
+
+fileprivate struct HttpActiveVarsResp: Decodable {
+    let plain: [String: String]
+    let secrets: [String: String]
+}
+
+fileprivate struct HttpInterpolateReq: Encodable {
+    let raw: String
+    let defaultVars: [HttpEnvVar]
+    let envVars: [HttpEnvVar]?
+}
+
+fileprivate struct HttpVarResolutionWire: Decodable {
+    let resolved: String
+    let unresolvedVariables: [String]
+    let secretReferences: [String]
+    let substitutedVariables: [String: String]
+}
 
 /// Pure domain logic for the native HTTP client (`VesperCore`).
 public enum HttpClientLogic {
@@ -8,36 +203,30 @@ public enum HttpClientLogic {
     public static let minTimeoutMs = 100
     public static let maxTimeoutMs = 120_000
 
-    private static let varRegex = try! NSRegularExpression(pattern: #"\{\{\s*([a-zA-Z0-9_.:-]+)\s*\}\}"#)
-
     // MARK: Methods & Drafts
 
+    private static func methodInfo(_ method: String) -> HttpMethodInfoResp {
+        let json = enToolsCall(
+            op: "http.method_info",
+            inputJson: RustBridge.encode(HttpStringReq(value: method))
+        )
+        return RustBridge.decode(
+            HttpMethodInfoResp.self,
+            from: json,
+            fallback: HttpMethodInfoResp(shortLabel: method.uppercased(), tone: "neutral", colorToken: "text-secondary")
+        )
+    }
+
     public static func shortMethodLabel(_ method: String) -> String {
-        switch method.uppercased() {
-        case "DELETE": "DEL"
-        case "OPTIONS": "OPT"
-        default: method.uppercased()
-        }
+        methodInfo(method).shortLabel
     }
 
     public static func methodTone(_ method: String) -> Tone {
-        switch method.uppercased() {
-        case "GET": .done
-        case "POST": .accent
-        case "PUT", "PATCH": .human
-        case "DELETE": .blocked
-        default: .neutral
-        }
+        Tone(rawValue: methodInfo(method).tone) ?? .neutral
     }
 
     public static func methodColorToken(_ method: String) -> String {
-        switch method.uppercased() {
-        case "GET": "state-done"
-        case "POST": "accent"
-        case "PUT", "PATCH": "state-human"
-        case "DELETE": "state-blocked"
-        default: "text-secondary"
-        }
+        methodInfo(method).colorToken
     }
 
     public static func toDraft(_ request: HttpRequest) -> HttpRequestDraft {
@@ -81,27 +270,29 @@ public enum HttpClientLogic {
     }
 
     public static func clampTimeoutMs(_ ms: Int) -> Int {
-        if ms <= 0 { return defaultTimeoutMs }
-        if ms < minTimeoutMs { return minTimeoutMs }
-        if ms > maxTimeoutMs { return maxTimeoutMs }
-        return ms
+        let json = enToolsCall(
+            op: "http.clamp_timeout_ms",
+            inputJson: RustBridge.encode(HttpIntReq(value: ms))
+        )
+        return RustBridge.decode(HttpIntResp.self, from: json)?.value ?? defaultTimeoutMs
     }
 
     public static func runTimeoutSeconds(timeoutMs: Int) -> TimeInterval {
-        max(30, Double(clampTimeoutMs(timeoutMs)) / 1000.0 + 15.0)
+        let json = enToolsCall(
+            op: "http.run_timeout_seconds",
+            inputJson: RustBridge.encode(HttpIntReq(value: timeoutMs))
+        )
+        return RustBridge.decode(HttpFloatResp.self, from: json)?.value ?? 45.0
     }
 
     // MARK: Auth & Header Inheritance
 
     public static func authLabel(_ type: HttpAuthType) -> String {
-        switch type {
-        case .inherit: "Inherit from parent"
-        case .none: "No auth"
-        case .bearer: "Bearer Token"
-        case .basic: "Basic Auth"
-        case .apikey: "API Key"
-        case .oauth2: "OAuth 2.0 (Client Credentials)"
-        }
+        let json = enToolsCall(
+            op: "http.auth_label",
+            inputJson: RustBridge.encode(HttpStringReq(value: type.rawValue))
+        )
+        return RustBridge.decode(HttpStringResp.self, from: json)?.value ?? "No auth"
     }
 
     public static func describeAuth(_ auth: HttpAuthConfig) -> String {
@@ -124,28 +315,26 @@ public enum HttpClientLogic {
 
     /// Walks folder parents safely (cycle-protected) up to the workspace's default auth.
     public static func resolveInheritedAuth(bundle: HttpWorkspaceBundle, folderId: String?) -> InheritedAuthResolution {
-        let byId = Dictionary(bundle.folders.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        var chain: [HttpFolder] = []
-        var cur = folderId
-        var seen = Set<String>()
-        while let id = cur, !seen.contains(id) {
-            seen.insert(id)
-            guard let folder = byId[id] else { break }
-            chain.append(folder)
-            cur = folder.parentFolderId
-        }
-        for folder in chain where folder.defaultAuth.type != .inherit {
-            let summary = describeAuth(folder.defaultAuth)
+        let req = HttpInheritedAuthReq(
+            workspaceName: bundle.workspace.name,
+            workspaceAuthType: bundle.workspace.defaultAuth.type.rawValue,
+            folders: bundle.folders.map(HttpFolderSummaryWire.init),
+            folderId: folderId
+        )
+        let json = enToolsCall(op: "http.resolve_inherited_auth", inputJson: RustBridge.encode(req))
+        if let resp = RustBridge.decode(HttpInheritedAuthResp.self, from: json) {
+            let folderAuth = resp.folderId.flatMap { fid in
+                bundle.folders.last(where: { $0.id == fid })?.defaultAuth
+            }
             return InheritedAuthResolution(
-                label: "Folder \"\(folder.name)\" (\(summary))",
-                sourceName: folder.name,
-                fromWorkspace: false,
-                auth: folder.defaultAuth
+                label: resp.label,
+                sourceName: resp.sourceName,
+                fromWorkspace: resp.fromWorkspace,
+                auth: resp.fromWorkspace ? bundle.workspace.defaultAuth : (folderAuth ?? bundle.workspace.defaultAuth)
             )
         }
-        let wsSummary = describeAuth(bundle.workspace.defaultAuth)
         return InheritedAuthResolution(
-            label: "Workspace \"\(bundle.workspace.name)\" (\(wsSummary))",
+            label: "Workspace \"\(bundle.workspace.name)\" (\(describeAuth(bundle.workspace.defaultAuth)))",
             sourceName: bundle.workspace.name,
             fromWorkspace: true,
             auth: bundle.workspace.defaultAuth
@@ -155,31 +344,13 @@ public enum HttpClientLogic {
     /// Counts effective enabled headers inherited from the workspace and ancestor folders, matching
     /// the server's case-insensitive override rules (`ResolveInheritance` in runner.go).
     public static func inheritedEnabledHeaderCount(bundle: HttpWorkspaceBundle, folderId: String?) -> Int {
-        let byId = Dictionary(bundle.folders.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        var chain: [HttpFolder] = []
-        var cur = folderId
-        var seen = Set<String>()
-        while let id = cur, !seen.contains(id) {
-            seen.insert(id)
-            guard let folder = byId[id] else { break }
-            chain.append(folder)
-            cur = folder.parentFolderId
-        }
-        chain.reverse()
-
-        var merged: [String: HttpKeyValue] = [:]
-        func apply(_ list: [HttpKeyValue]) {
-            for kv in list {
-                let k = kv.key.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !k.isEmpty else { continue }
-                merged[k.lowercased()] = HttpKeyValue(key: k, value: kv.value, enabled: kv.enabled)
-            }
-        }
-        apply(bundle.workspace.defaultHeaders)
-        for folder in chain {
-            apply(folder.defaultHeaders)
-        }
-        return merged.values.filter(\.enabled).count
+        let req = HttpInheritedHeadersReq(
+            workspaceHeaders: bundle.workspace.defaultHeaders,
+            folders: bundle.folders.map(HttpFolderSummaryWire.init),
+            folderId: folderId
+        )
+        let json = enToolsCall(op: "http.inherited_enabled_header_count", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(HttpIntResp.self, from: json)?.value ?? 0
     }
 
     // MARK: Body Preview & Formatting
@@ -200,75 +371,33 @@ public enum HttpClientLogic {
 
     /// Pretty-prints valid JSON objects or arrays. Returns nil for invalid JSON or top-level primitives.
     public static func formatJSON(_ raw: String) -> String? {
-        guard let data = raw.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data),
-              JSONSerialization.isValidJSONObject(object),
-              let prettyData = try? JSONSerialization.data(
-                  withJSONObject: object,
-                  options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-              ),
-              let formatted = String(data: prettyData, encoding: .utf8)
-        else { return nil }
-        return formatted
+        let json = enToolsCall(
+            op: "http.format_json",
+            inputJson: RustBridge.encode(HttpStringReq(value: raw))
+        )
+        return RustBridge.decode(HttpOptStringResp.self, from: json)?.value
     }
 
     public static func contentType(from headers: [String: [String]]) -> String? {
-        for (key, values) in headers where key.caseInsensitiveCompare("Content-Type") == .orderedSame {
-            if let first = values.first?.trimmingCharacters(in: .whitespacesAndNewlines), !first.isEmpty {
-                return first
-            }
-        }
-        return nil
+        let json = enToolsCall(
+            op: "http.content_type",
+            inputJson: RustBridge.encode(HttpContentTypeReq(headers: headers))
+        )
+        return RustBridge.decode(HttpOptStringResp.self, from: json)?.value
     }
 
     public static func formatBodyPreview(_ raw: String, contentType: String? = nil) -> HttpBodyPreview {
-        let mime = contentType?
-            .split(separator: ";", maxSplits: 1)
-            .first?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() ?? ""
-
-        if mime.contains("json") {
-            if let pretty = formatJSON(raw) {
-                return HttpBodyPreview(formatted: pretty, detectedKind: "json", shikiLanguage: "json", isPrettyFormatted: true)
-            }
-            return HttpBodyPreview(formatted: raw, detectedKind: "json", shikiLanguage: "json", isPrettyFormatted: false)
-        }
-        if mime.contains("html") {
-            return HttpBodyPreview(formatted: raw, detectedKind: "html", shikiLanguage: "html", isPrettyFormatted: false)
-        }
-        if mime.contains("xml") || mime.contains("svg") {
-            // Shiki bundles "html" (not "xml"), which highlights XML/SVG tags cleanly.
-            return HttpBodyPreview(formatted: raw, detectedKind: "xml", shikiLanguage: "html", isPrettyFormatted: false)
-        }
-        if mime.contains("yaml") || mime.contains("yml") {
-            return HttpBodyPreview(formatted: raw, detectedKind: "yaml", shikiLanguage: "yaml", isPrettyFormatted: false)
-        }
-        if mime.contains("javascript") || mime.contains("ecmascript") {
-            return HttpBodyPreview(formatted: raw, detectedKind: "javascript", shikiLanguage: "javascript", isPrettyFormatted: false)
-        }
-        if mime.contains("css") {
-            return HttpBodyPreview(formatted: raw, detectedKind: "css", shikiLanguage: "css", isPrettyFormatted: false)
-        }
-        if mime.contains("markdown") {
-            return HttpBodyPreview(formatted: raw, detectedKind: "markdown", shikiLanguage: "markdown", isPrettyFormatted: false)
-        }
-
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return HttpBodyPreview(formatted: raw, detectedKind: "text", shikiLanguage: nil, isPrettyFormatted: false)
-        }
-        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
-            if let pretty = formatJSON(raw) {
-                return HttpBodyPreview(formatted: pretty, detectedKind: "json", shikiLanguage: "json", isPrettyFormatted: true)
-            }
-        }
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("<!doctype html") || lower.hasPrefix("<html") {
-            return HttpBodyPreview(formatted: raw, detectedKind: "html", shikiLanguage: "html", isPrettyFormatted: false)
-        }
-        if lower.hasPrefix("<?xml") || (trimmed.hasPrefix("<") && (trimmed.contains("</") || trimmed.contains("/>"))) {
-            return HttpBodyPreview(formatted: raw, detectedKind: "xml", shikiLanguage: "html", isPrettyFormatted: false)
+        let json = enToolsCall(
+            op: "http.format_body_preview",
+            inputJson: RustBridge.encode(HttpBodyPreviewReq(raw: raw, contentType: contentType))
+        )
+        if let wire = RustBridge.decode(HttpBodyPreviewWire.self, from: json) {
+            return HttpBodyPreview(
+                formatted: wire.formatted,
+                detectedKind: wire.detectedKind,
+                shikiLanguage: wire.shikiLanguage,
+                isPrettyFormatted: wire.isPrettyFormatted
+            )
         }
         return HttpBodyPreview(formatted: raw, detectedKind: "text", shikiLanguage: nil, isPrettyFormatted: false)
     }
@@ -276,42 +405,44 @@ public enum HttpClientLogic {
     // MARK: Formatting & Status
 
     public static func formatBytes(_ bytes: Int) -> String {
-        let clamped = max(0, bytes)
-        if clamped < 1024 { return "\(clamped) B" }
-        if clamped < 1024 * 1024 { return String(format: "%.1f KB", Double(clamped) / 1024.0) }
-        return String(format: "%.2f MB", Double(clamped) / (1024.0 * 1024.0))
+        let json = enToolsCall(
+            op: "http.format_bytes",
+            inputJson: RustBridge.encode(HttpIntReq(value: bytes))
+        )
+        return RustBridge.decode(HttpStringResp.self, from: json)?.value ?? "0 B"
     }
 
     public static func statusTone(statusCode: Int, error: String?) -> String {
-        if let error, !error.isEmpty { return "blocked" }
-        if statusCode <= 0 { return "neutral" }
-        if statusCode < 300 { return "done" }
-        if statusCode < 400 { return "human" }
-        return "blocked"
+        let json = enToolsCall(
+            op: "http.status_tone",
+            inputJson: RustBridge.encode(HttpStatusToneReq(statusCode: statusCode, error: error))
+        )
+        return RustBridge.decode(HttpStringResp.self, from: json)?.value ?? "neutral"
     }
 
     public static func statusBadgeText(statusCode: Int, statusText: String, error: String?) -> String {
-        if let error, !error.isEmpty { return "ERROR" }
-        let trimmed = statusText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        return statusCode > 0 ? String(statusCode) : "—"
+        let json = enToolsCall(
+            op: "http.status_badge_text",
+            inputJson: RustBridge.encode(HttpStatusBadgeReq(statusCode: statusCode, statusText: statusText, error: error))
+        )
+        return RustBridge.decode(HttpStringResp.self, from: json)?.value ?? "—"
     }
 
     public static func envColorToken(_ color: HttpEnvColor) -> String {
-        switch color {
-        case .green: "state-done"
-        case .amber: "state-human"
-        case .red: "state-blocked"
-        case .blue, .purple: "accent"
-        case .gray: "text-tertiary"
-        }
+        let json = enToolsCall(
+            op: "http.env_color_token",
+            inputJson: RustBridge.encode(HttpStringReq(value: color.rawValue))
+        )
+        return RustBridge.decode(HttpStringResp.self, from: json)?.value ?? "text-tertiary"
     }
 
     public static func defaultEnvColor(forName name: String) -> HttpEnvColor {
-        let lower = name.lowercased()
-        if lower.contains("prod") && !lower.contains("non") { return .red }
-        if lower.contains("stag") { return .amber }
-        return .green
+        let json = enToolsCall(
+            op: "http.default_env_color",
+            inputJson: RustBridge.encode(HttpStringReq(value: name))
+        )
+        let raw = RustBridge.decode(HttpStringResp.self, from: json)?.value ?? "green"
+        return HttpEnvColor(rawValue: raw) ?? .green
     }
 
     // MARK: Tree & Selection
@@ -334,11 +465,9 @@ public enum HttpClientLogic {
     }
 
     public static func matchesFilter(_ request: HttpRequest, query: String) -> Bool {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty else { return true }
-        return request.name.lowercased().contains(trimmed)
-            || request.url.lowercased().contains(trimmed)
-            || request.method.lowercased().contains(trimmed)
+        let req = HttpMatchesFilterReq(name: request.name, url: request.url, method: request.method, query: query)
+        let json = enToolsCall(op: "http.matches_filter", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(HttpBoolResp.self, from: json)?.value ?? true
     }
 
     public static func visibleTreeRows(
@@ -346,76 +475,29 @@ public enum HttpClientLogic {
         filter: String,
         collapsedFolders: Set<String>
     ) -> [HttpTreeRow] {
-        let trimmedFilter = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isFiltering = !trimmedFilter.isEmpty
-        let folderIds = Set(bundle.folders.map(\.id))
-
-        let sortedFolders = bundle.folders.sorted { a, b in
-            if a.sortOrder != b.sortOrder { return a.sortOrder < b.sortOrder }
-            let cmp = a.name.localizedCaseInsensitiveCompare(b.name)
-            return cmp == .orderedSame ? a.id < b.id : cmp == .orderedAscending
-        }
-        let sortedRequests = bundle.requests.sorted { a, b in
-            if a.sortOrder != b.sortOrder { return a.sortOrder < b.sortOrder }
-            let cmp = a.name.localizedCaseInsensitiveCompare(b.name)
-            return cmp == .orderedSame ? a.id < b.id : cmp == .orderedAscending
-        }
-
-        var foldersByParent: [String?: [HttpFolder]] = [:]
-        for folder in sortedFolders {
-            let key: String? = folder.parentFolderId.flatMap { folderIds.contains($0) ? $0 : nil }
-            foldersByParent[key, default: []].append(folder)
-        }
-
-        var requestsByFolder: [String?: [HttpRequest]] = [:]
-        for req in sortedRequests {
-            let key: String? = req.folderId.flatMap { folderIds.contains($0) ? $0 : nil }
-            requestsByFolder[key, default: []].append(req)
-        }
-
-        var visitedFolders = Set<String>()
-
-        func build(parentId: String?, depth: Int) -> [HttpTreeRow] {
-            var rows: [HttpTreeRow] = []
-            for folder in foldersByParent[parentId] ?? [] {
-                guard !visitedFolders.contains(folder.id) else { continue }
-                visitedFolders.insert(folder.id)
-
-                let directReqCount = requestsByFolder[folder.id]?.count ?? 0
-                let directFolderCount = foldersByParent[folder.id]?.count ?? 0
-                let childCount = directReqCount + directFolderCount
-                let descendantRows = build(parentId: folder.id, depth: depth + 1)
-
-                if isFiltering {
-                    let folderMatches = folder.name.localizedCaseInsensitiveContains(trimmedFilter)
-                    guard folderMatches || !descendantRows.isEmpty else { continue }
-                    rows.append(HttpTreeRow(
-                        id: "folder:\(folder.id)",
-                        depth: depth,
-                        kind: .folder(folder, isCollapsed: false, childCount: childCount)
-                    ))
-                    rows.append(contentsOf: descendantRows)
-                } else {
-                    let isCollapsed = collapsedFolders.contains(folder.id)
-                    rows.append(HttpTreeRow(
-                        id: "folder:\(folder.id)",
-                        depth: depth,
-                        kind: .folder(folder, isCollapsed: isCollapsed, childCount: childCount)
-                    ))
-                    if !isCollapsed {
-                        rows.append(contentsOf: descendantRows)
-                    }
-                }
+        let folderById = Dictionary(bundle.folders.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let reqById = Dictionary(bundle.requests.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let req = HttpTreeRowsReq(
+            folders: bundle.folders.map(HttpFolderSummaryWire.init),
+            requests: bundle.requests.map(HttpRequestSummaryWire.init),
+            filter: filter,
+            collapsedFolders: Array(collapsedFolders)
+        )
+        let json = enToolsCall(op: "http.visible_tree_rows", inputJson: RustBridge.encode(req))
+        guard let resp = RustBridge.decode(HttpTreeRowsResp.self, from: json) else { return [] }
+        return resp.rows.compactMap { row in
+            if row.kind == "folder", let folder = folderById[row.itemId] {
+                return HttpTreeRow(
+                    id: row.id,
+                    depth: row.depth,
+                    kind: .folder(folder, isCollapsed: row.isCollapsed, childCount: row.childCount)
+                )
             }
-
-            for req in requestsByFolder[parentId] ?? [] {
-                guard !isFiltering || matchesFilter(req, query: trimmedFilter) else { continue }
-                rows.append(HttpTreeRow(id: "req:\(req.id)", depth: depth, kind: .request(req)))
+            if row.kind == "request", let request = reqById[row.itemId] {
+                return HttpTreeRow(id: row.id, depth: row.depth, kind: .request(request))
             }
-            return rows
+            return nil
         }
-
-        return build(parentId: nil, depth: 0)
     }
 
     public static func effectiveWorkspaceId(
@@ -423,17 +505,24 @@ public enum HttpClientLogic {
         selectedId: String?,
         rememberedId: String?
     ) -> String? {
-        if let selectedId, workspaces.contains(where: { $0.id == selectedId }) { return selectedId }
-        if let rememberedId, workspaces.contains(where: { $0.id == rememberedId }) { return rememberedId }
-        return workspaces.first?.id
+        let req = HttpEffectiveWsReq(
+            workspaceIds: workspaces.map(\.id),
+            selectedId: selectedId,
+            rememberedId: rememberedId
+        )
+        let json = enToolsCall(op: "http.effective_workspace_id", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(HttpOptStringResp.self, from: json)?.value
     }
 
     public static func effectiveRequest(bundle: HttpWorkspaceBundle?, selectedRequestId: String?) -> HttpRequest? {
         guard let bundle else { return nil }
-        if let selectedRequestId, let match = bundle.requests.first(where: { $0.id == selectedRequestId }) {
-            return match
-        }
-        return bundle.requests.first
+        let req = HttpEffectiveReqReq(
+            requestIds: bundle.requests.map(\.id),
+            selectedId: selectedRequestId
+        )
+        let json = enToolsCall(op: "http.effective_request_id", inputJson: RustBridge.encode(req))
+        guard let id = RustBridge.decode(HttpOptStringResp.self, from: json)?.value else { return nil }
+        return bundle.requests.first(where: { $0.id == id })
     }
 
     // MARK: Variable Interpolation Preview
@@ -461,29 +550,15 @@ public enum HttpClientLogic {
         workspace: HttpWorkspace,
         activeEnvironment: HttpEnvironment?
     ) -> (plain: [String: String], secrets: [String: String]) {
-        var plain: [String: String] = [:]
-        var secrets: [String: String] = [:]
-
-        func apply(_ list: [HttpEnvVar]) {
-            for item in list where item.enabled {
-                let key = item.key.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !key.isEmpty else { continue }
-                let handle = item.secretHandle.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !handle.isEmpty {
-                    secrets[key] = handle
-                    plain.removeValue(forKey: key)
-                } else {
-                    plain[key] = item.value
-                    secrets.removeValue(forKey: key)
-                }
-            }
+        let req = HttpActiveVarsReq(
+            defaultVars: workspace.defaultVars,
+            envVars: activeEnvironment?.variables
+        )
+        let json = enToolsCall(op: "http.active_variables", inputJson: RustBridge.encode(req))
+        if let resp = RustBridge.decode(HttpActiveVarsResp.self, from: json) {
+            return (resp.plain, resp.secrets)
         }
-
-        apply(workspace.defaultVars)
-        if let activeEnvironment {
-            apply(activeEnvironment.variables)
-        }
-        return (plain, secrets)
+        return ([:], [:])
     }
 
     public static func interpolatePreview(
@@ -491,65 +566,20 @@ public enum HttpClientLogic {
         workspace: HttpWorkspace,
         activeEnvironment: HttpEnvironment?
     ) -> VariableResolution {
-        guard raw.contains("{{") else {
-            return VariableResolution(resolved: raw)
-        }
-        let vars = activeVariables(workspace: workspace, activeEnvironment: activeEnvironment)
-        let ns = raw as NSString
-        let matches = varRegex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else {
-            return VariableResolution(resolved: raw)
-        }
-
-        var output = ""
-        var cursor = 0
-        var unresolved: [String] = []
-        var unresolvedSeen = Set<String>()
-        var secretRefs: [String] = []
-        var secretSeen = Set<String>()
-        var substituted: [String: String] = [:]
-
-        for match in matches {
-            let fullRange = match.range(at: 0)
-            let nameRange = match.range(at: 1)
-            if fullRange.location > cursor {
-                output += ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor))
-            }
-            let fullMatch = ns.substring(with: fullRange)
-            let name = ns.substring(with: nameRange)
-
-            if name.hasPrefix("secret:") {
-                let handle = String(name.dropFirst("secret:".count))
-                output += "•••(secret:\(handle))"
-                if !handle.isEmpty && secretSeen.insert(handle).inserted {
-                    secretRefs.append(handle)
-                }
-            } else if let handle = vars.secrets[name] {
-                output += "•••(secret:\(handle))"
-                if secretSeen.insert(handle).inserted {
-                    secretRefs.append(handle)
-                }
-            } else if let value = vars.plain[name] {
-                output += value
-                substituted[name] = value
-            } else {
-                output += fullMatch
-                if unresolvedSeen.insert(name).inserted {
-                    unresolved.append(name)
-                }
-            }
-            cursor = fullRange.location + fullRange.length
-        }
-
-        if cursor < ns.length {
-            output += ns.substring(from: cursor)
-        }
-
-        return VariableResolution(
-            resolved: output,
-            unresolvedVariables: unresolved,
-            secretReferences: secretRefs,
-            substitutedVariables: substituted
+        let req = HttpInterpolateReq(
+            raw: raw,
+            defaultVars: workspace.defaultVars,
+            envVars: activeEnvironment?.variables
         )
+        let json = enToolsCall(op: "http.interpolate_preview", inputJson: RustBridge.encode(req))
+        if let wire = RustBridge.decode(HttpVarResolutionWire.self, from: json) {
+            return VariableResolution(
+                resolved: wire.resolved,
+                unresolvedVariables: wire.unresolvedVariables,
+                secretReferences: wire.secretReferences,
+                substitutedVariables: wire.substitutedVariables
+            )
+        }
+        return VariableResolution(resolved: raw)
     }
 }

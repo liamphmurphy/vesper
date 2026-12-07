@@ -1,68 +1,244 @@
 import Foundation
+import VesperClient
+
+// MARK: - Wire DTOs
+
+fileprivate struct TermSocketUrlReq: Encodable {
+    let scheme: String?
+    let host: String?
+    let port: Int
+    let cols: Int
+    let rows: Int
+}
+
+fileprivate struct TermOriginReq: Encodable {
+    let scheme: String?
+    let host: String?
+    let port: Int?
+}
+
+fileprivate struct TermResizeReq: Encodable {
+    let cols: Int
+    let rows: Int
+}
+
+fileprivate struct TermStringReq: Encodable {
+    let value: String
+}
+
+fileprivate struct TermOptStringReq: Encodable {
+    let value: String?
+}
+
+fileprivate struct TermStringResp: Decodable {
+    let value: String
+}
+
+fileprivate struct TermOptStringResp: Decodable {
+    let value: String?
+}
+
+fileprivate struct TermBoolResp: Decodable {
+    let value: Bool
+}
+
+fileprivate struct TermStatusLabelReq: Encodable {
+    let enabled: Bool
+    let state: String
+    let step: String?
+}
+
+fileprivate struct TermPillReq: Encodable {
+    let connection: String
+    let enabled: Bool
+    let state: String
+    let step: String?
+}
+
+fileprivate struct TermPillResp: Decodable {
+    let label: String
+    let tone: String
+}
+
+fileprivate struct TermIsBusyReq: Encodable {
+    let state: String
+    let action: String?
+}
+
+fileprivate struct TermFullscreenShortcutReq: Encodable {
+    let key: String
+    let command: Bool
+    let control: Bool
+    let option: Bool
+    let shift: Bool
+}
+
+fileprivate struct TermShortcutItemWire: Decodable {
+    let keys: String
+    let description: String
+}
+
+fileprivate struct TermShortcutGroupWire: Decodable {
+    let title: String
+    let items: [TermShortcutItemWire]
+}
+
+fileprivate struct TermShortcutGroupsResp: Decodable {
+    let groups: [TermShortcutGroupWire]
+}
+
+fileprivate struct TermSnapshotLinesReq: Encodable {
+    let text: String
+    let maxLines: Int
+}
+
+fileprivate struct TermLinesResp: Decodable {
+    let lines: [String]
+}
+
+fileprivate struct TermSnapshotFilenameReq: Encodable {
+    let epochSecs: Int64
+}
+
+fileprivate struct TermSnapshotMarkdownReq: Encodable {
+    let lines: [String]
+    let selection: String?
+    let cols: Int
+    let rows: Int
+    let epochMs: Int64
+}
+
+fileprivate struct TermSecureInputReq: Encodable {
+    let enabled: Bool
+    let terminalFocused: Bool
+    let windowIsKey: Bool
+}
+
+fileprivate struct TermChatSessionLabelReq: Encodable {
+    let state: String
+    let available: Bool
+    let step: String?
+}
+
+fileprivate struct TermChatSessionPillReq: Encodable {
+    let connection: String
+    let state: String
+    let available: Bool
+    let step: String?
+}
+
+fileprivate struct TermChatSessionBusyReq: Encodable {
+    let state: String
+    let hasAction: Bool
+}
+
+fileprivate struct TermEditedFileWire: Encodable {
+    let additions: Int
+    let deletions: Int
+}
+
+fileprivate struct TermEditedFilesReq: Encodable {
+    let files: [TermEditedFileWire]
+}
+
+fileprivate struct TermEditedTotalsResp: Decodable {
+    let files: Int
+    let additions: Int
+    let deletions: Int
+}
+
+fileprivate struct TermNavActionReq: Encodable {
+    let navigatorId: String
+    let itemId: String
+}
 
 /// The Dev workspace terminal's rules: the Swift port of the terminal half of web/lib/dev-workspace.ts
 /// (the web's xterm.js terminal is gone; Settings still uses the rest of that file).
 public enum DevTerminalLogic {
     /// The terminal socket's state, shown in the header pill and the full-screen overlay's dot.
-    public enum Connection: Sendable, Equatable { case connecting, connected, disconnected }
+    public enum Connection: Sendable, Equatable {
+        case connecting, connected, disconnected
+
+        fileprivate var wireValue: String {
+            switch self {
+            case .connecting: "connecting"
+            case .connected: "connected"
+            case .disconnected: "disconnected"
+            }
+        }
+    }
 
     // MARK: Socket
 
     /// The terminal socket for the workspace's port, on the host the app reaches Vesper at:
     /// `ws(s)://host:port/ws?cols=…&rows=…`. The runner serves it on a playground port beside the API.
     public static func socketURL(base: URL, port: Int, cols: Int, rows: Int) -> URL? {
-        guard let host = base.host(percentEncoded: false), !host.isEmpty, (1...65535).contains(port) else { return nil }
-        let bracketed = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        let scheme = base.scheme?.lowercased() == "https" ? "wss" : "ws"
-        return URL(string: "\(scheme)://\(bracketed):\(port)/ws?cols=\(max(1, cols))&rows=\(max(1, rows))")
+        let req = TermSocketUrlReq(
+            scheme: base.scheme,
+            host: base.host(percentEncoded: false),
+            port: port,
+            cols: cols,
+            rows: rows
+        )
+        let json = enToolsCall(op: "terminal.socket_url", inputJson: RustBridge.encode(req))
+        guard let urlStr = RustBridge.decode(TermOptStringResp.self, from: json)?.value else { return nil }
+        return URL(string: urlStr)
     }
 
     /// The `Origin` the socket must send: the runner only lets Vesper's own pages attach (it compares
     /// against WEB_URL/PUBLIC_URL as `scheme://host[:port]`), and the Mac app talks to that origin.
     public static func origin(of base: URL) -> String? {
-        guard let scheme = base.scheme?.lowercased(), let host = base.host(percentEncoded: false), !host.isEmpty else { return nil }
-        let bracketed = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        return base.port.map { "\(scheme)://\(bracketed):\($0)" } ?? "\(scheme)://\(bracketed)"
+        let req = TermOriginReq(
+            scheme: base.scheme,
+            host: base.host(percentEncoded: false),
+            port: base.port
+        )
+        let json = enToolsCall(op: "terminal.origin", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(TermOptStringResp.self, from: json)?.value
     }
 
     /// The control message that resizes the PTY (server/internal/runner/dev_workspace.go). Sent as a text
     /// frame; keystrokes go as binary frames so any byte reaches the shell.
     public static func resizeMessage(cols: Int, rows: Int) -> String {
-        "{\"type\":\"resize\",\"cols\":\(max(1, cols)),\"rows\":\(max(1, rows))}"
+        let json = enToolsCall(
+            op: "terminal.resize_message",
+            inputJson: RustBridge.encode(TermResizeReq(cols: cols, rows: rows))
+        )
+        return RustBridge.decode(TermStringResp.self, from: json)?.value
+            ?? "{\"type\":\"resize\",\"cols\":\(max(1, cols)),\"rows\":\(max(1, rows))}"
     }
 
     // MARK: Status
 
     public static func statusTone(_ state: API.DevWorkspace.State) -> String {
-        switch state {
-        case .ready: "done"
-        case .starting: "human"
-        case .error: "blocked"
-        default: "neutral"
-        }
+        let json = enToolsCall(
+            op: "terminal.status_tone",
+            inputJson: RustBridge.encode(TermStringReq(value: state.rawValue))
+        )
+        return RustBridge.decode(TermStringResp.self, from: json)?.value ?? "neutral"
     }
 
     public static func statusLabel(enabled: Bool, state: API.DevWorkspace.State, step: String?) -> String {
-        let step = step.flatMap { $0.isEmpty ? nil : $0 }
-        if !enabled && state == .stopped { return "Stopped (not configured)" }
-        if state == .starting { return step.map { "Starting · \($0)" } ?? "Starting…" }
-        if state == .ready { return "Ready" }
-        if state == .error { return "Error" }
-        return "Stopped"
+        let req = TermStatusLabelReq(enabled: enabled, state: state.rawValue, step: step)
+        let json = enToolsCall(op: "terminal.status_label", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(TermStringResp.self, from: json)?.value ?? "Stopped"
     }
 
     /// The header pill: the socket's state once it's open or opening, the workspace's otherwise.
     public static func pill(connection: Connection, enabled: Bool, state: API.DevWorkspace.State, step: String?) -> (label: String, tone: String) {
-        switch connection {
-        case .connected: ("Connected · tmux", "done")
-        case .connecting: ("Connecting…", statusTone(state))
-        case .disconnected: (statusLabel(enabled: enabled, state: state, step: step), statusTone(state))
+        let req = TermPillReq(connection: connection.wireValue, enabled: enabled, state: state.rawValue, step: step)
+        let json = enToolsCall(op: "terminal.pill", inputJson: RustBridge.encode(req))
+        if let resp = RustBridge.decode(TermPillResp.self, from: json) {
+            return (resp.label, resp.tone)
         }
+        return ("Stopped", "neutral")
     }
 
     /// While the container starts or an action runs, the workspace is polled every 2 s (the web's BUSY_MS).
     public static func isBusy(state: API.DevWorkspace.State, action: String?) -> Bool {
-        state == .starting || !(action ?? "").isEmpty
+        let req = TermIsBusyReq(state: state.rawValue, action: action)
+        let json = enToolsCall(op: "terminal.is_busy", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(TermBoolResp.self, from: json)?.value ?? false
     }
 
     // MARK: Keys
@@ -72,8 +248,9 @@ public enum DevTerminalLogic {
     /// ⌘⇧↵ (or ⌃⇧↵) toggles full screen; the terminal never sees it. `key` is the event's characters
     /// ignoring modifiers ("\r" for Return, "\u{3}" for keypad Enter).
     public static func isFullscreenShortcut(key: String, command: Bool, control: Bool, option: Bool, shift: Bool) -> Bool {
-        guard command || control, shift, !option else { return false }
-        return key == "\r" || key == "\u{3}"
+        let req = TermFullscreenShortcutReq(key: key, command: command, control: control, option: option, shift: shift)
+        let json = enToolsCall(op: "terminal.is_fullscreen_shortcut", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(TermBoolResp.self, from: json)?.value ?? false
     }
 
     public struct ShortcutGroup: Sendable, Equatable {
@@ -86,47 +263,24 @@ public enum DevTerminalLogic {
     }
 
     public static func tmuxPrefixLabel(_ prefix: API.DevWorkspace.TmuxPrefix?) -> String {
-        switch prefix?.rawValue {
-        case "C-a": "Ctrl+a"
-        case "C-Space": "Ctrl+Space"
-        case "C-s": "Ctrl+s"
-        default: "Ctrl+b"
-        }
+        let json = enToolsCall(
+            op: "terminal.tmux_prefix_label",
+            inputJson: RustBridge.encode(TermOptStringReq(value: prefix?.rawValue))
+        )
+        return RustBridge.decode(TermStringResp.self, from: json)?.value ?? "Ctrl+b"
     }
 
     /// The Shortcuts sheet. LazyVim and tmux as on the web; the last group is the Mac app's (the web's
     /// described the browser's keyboard lock, which a native view doesn't need).
     public static func shortcutGroups(tmuxPrefix: API.DevWorkspace.TmuxPrefix?) -> [ShortcutGroup] {
-        let p = tmuxPrefixLabel(tmuxPrefix)
-        return [
-            ShortcutGroup(title: "LazyVim & Neovim", items: [
-                ("Space", "Leader menu (which-key)"),
-                ("Space f f", "Find files across /workspace"),
-                ("Space /", "Live grep (ripgrep)"),
-                ("Space e", "Toggle file explorer"),
-                ("Space g g", "Open lazygit"),
-                ("Space f t", "Toggle floating terminal"),
-                ("Ctrl+h / j / k / l", "Move between editor splits"),
-                ("Ctrl+w", "Window management prefix"),
-            ]),
-            ShortcutGroup(title: "tmux (\(p) prefix)", items: [
-                ("\(p) c", "New shell window"),
-                ("\(p) n / p", "Next / previous window"),
-                ("\(p) % / \"", "Split pane vertically / horizontally"),
-                ("\(p) o", "Cycle panes"),
-                ("\(p) [", "Scroll / copy mode (q to exit)"),
-                ("\(p) d", "Detach session (keeps running)"),
-            ]),
-            ShortcutGroup(title: "Mac app & Full screen", items: [
-                ("Cmd/Ctrl+Shift+Enter", "Toggle full screen"),
-                ("Ctrl+Cmd+S", "Toggle left sidebar"),
-                ("Esc, Ctrl+W / T / N", "Always sent to the terminal"),
-                ("Option+key", "Sent as Meta (Alt)"),
-                ("Cmd+C / Cmd+V", "Copy selection / paste into terminal"),
-                ("Shift+drag", "Select text bypassing tmux mouse mode"),
-                ("Vesper ▸ Secure Keyboard Entry", "Keep other apps from reading keystrokes"),
-            ]),
-        ]
+        let json = enToolsCall(
+            op: "terminal.shortcut_groups",
+            inputJson: RustBridge.encode(TermOptStringReq(value: tmuxPrefix?.rawValue))
+        )
+        guard let resp = RustBridge.decode(TermShortcutGroupsResp.self, from: json) else { return [] }
+        return resp.groups.map { g in
+            ShortcutGroup(title: g.title, items: g.items.map { ($0.keys, $0.description) })
+        }
     }
 
     // MARK: Clipboard
@@ -139,7 +293,11 @@ public enum DevTerminalLogic {
     /// answered, so the container can't read the host clipboard.
     public static func osc52Text(_ content: Data) -> String? {
         guard !content.isEmpty, content.count <= osc52MaxPayload / 4 * 3 else { return nil }
-        return String(data: content, encoding: .utf8)
+        let json = enToolsCall(
+            op: "terminal.osc52_text",
+            inputJson: RustBridge.encode(TermStringReq(value: content.base64EncodedString()))
+        )
+        return RustBridge.decode(TermOptStringResp.self, from: json)?.value
     }
 
     // MARK: Send to chat
@@ -147,47 +305,38 @@ public enum DevTerminalLogic {
     /// The last `maxLines` lines of the buffer's text up to its last non-blank line, each trimmed on the
     /// right (web extractTerminalLines).
     public static func snapshotLines(_ text: String, maxLines: Int = 120) -> [String] {
-        let rows = text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
-            String(line.reversed().drop { $0 == " " || $0 == "\t" }.reversed())
-        }
-        guard let end = rows.lastIndex(where: { !$0.isEmpty }) else { return [] }
-        let start = max(0, end - max(1, maxLines) + 1)
-        return Array(rows[start...end])
+        let json = enToolsCall(
+            op: "terminal.snapshot_lines",
+            inputJson: RustBridge.encode(TermSnapshotLinesReq(text: text, maxLines: maxLines))
+        )
+        return RustBridge.decode(TermLinesResp.self, from: json)?.lines ?? []
     }
 
     /// "dev-terminal-20261116-061530.md" (UTC).
     public static func snapshotFilename(at date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "yyyyMMdd-HHmmss"
-        return "dev-terminal-\(f.string(from: date)).md"
+        let secs = Int64(floor(date.timeIntervalSince1970))
+        let json = enToolsCall(
+            op: "terminal.snapshot_filename",
+            inputJson: RustBridge.encode(TermSnapshotFilenameReq(epochSecs: secs))
+        )
+        return RustBridge.decode(TermStringResp.self, from: json)?.value ?? "dev-terminal.md"
     }
 
     /// The Markdown file "Send to chat" attaches: the selection (if any) and the visible output.
     public static func snapshotMarkdown(lines: [String], selection: String?, cols: Int, rows: Int, at date: Date) -> String {
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        var out = ["# Dev terminal snapshot", "", "- Captured: \(iso.string(from: date))", "- Size: \(cols)x\(rows)", ""]
-        if let selection = selection?.trimmingCharacters(in: .whitespacesAndNewlines), !selection.isEmpty {
-            out += ["## Selected text", "", fence(selection), ""]
-        }
-        out += ["## Visible terminal output (\(lines.count) \(lines.count == 1 ? "line" : "lines"))", ""]
-        out.append(lines.isEmpty ? "(empty)" : fence(lines.joined(separator: "\n")))
-        var text = out.joined(separator: "\n")
-        while text.last?.isWhitespace == true { text.removeLast() }
-        return text + "\n"
+        let epochMs = Int64((date.timeIntervalSince1970 * 1000.0).rounded())
+        let req = TermSnapshotMarkdownReq(lines: lines, selection: selection, cols: cols, rows: rows, epochMs: epochMs)
+        let json = enToolsCall(op: "terminal.snapshot_markdown", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(TermStringResp.self, from: json)?.value ?? ""
     }
 
     /// A code fence longer than any backtick run inside.
     static func fence(_ s: String) -> String {
-        var longest = 0, run = 0
-        for c in s {
-            run = c == "`" ? run + 1 : 0
-            longest = max(longest, run)
-        }
-        let ticks = String(repeating: "`", count: max(3, longest + 1))
-        return "\(ticks)\n\(s)\n\(ticks)"
+        let json = enToolsCall(
+            op: "terminal.fence",
+            inputJson: RustBridge.encode(TermStringReq(value: s))
+        )
+        return RustBridge.decode(TermStringResp.self, from: json)?.value ?? "```\n\(s)\n```"
     }
 
     // MARK: Secure Keyboard Entry
@@ -195,76 +344,83 @@ public enum DevTerminalLogic {
     /// Whether secure event input should be on: the person turned it on and a Dev terminal has the
     /// keyboard in the key window (Terminal.app's Secure Keyboard Entry).
     public static func wantsSecureInput(enabled: Bool, terminalFocused: Bool, windowIsKey: Bool) -> Bool {
-        enabled && terminalFocused && windowIsKey
+        let req = TermSecureInputReq(enabled: enabled, terminalFocused: terminalFocused, windowIsKey: windowIsKey)
+        let json = enToolsCall(op: "terminal.wants_secure_input", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(TermBoolResp.self, from: json)?.value ?? false
     }
 
     // MARK: - Step Into Run (chat-attached microVM PTY)
 
     public static func chatSessionTone(_ state: API.ChatDevSession.State) -> String {
-        switch state {
-        case .attached: "done"
-        case .attaching, .handingBack: "human"
-        case .error: "blocked"
-        default: "neutral"
-        }
+        let json = enToolsCall(
+            op: "terminal.chat_session_tone",
+            inputJson: RustBridge.encode(TermStringReq(value: state.rawValue))
+        )
+        return RustBridge.decode(TermStringResp.self, from: json)?.value ?? "neutral"
     }
 
     public static func chatSessionLabel(_ session: API.ChatDevSession) -> String {
-        let step = session.step?.value.flatMap { $0.isEmpty ? nil : $0 }
-        switch session.state {
-        case .attaching:
-            return step.map { "Attaching · \($0)" } ?? "Attaching microVM…"
-        case .attached:
-            return "Attached · microVM"
-        case .handingBack:
-            return step.map { "Handing back · \($0)" } ?? "Handing back…"
-        case .error:
-            return "Attach error"
-        default:
-            return session.available ? "Ready to attach" : "No active repository"
-        }
+        let req = TermChatSessionLabelReq(
+            state: session.state.rawValue,
+            available: session.available,
+            step: session.step?.value
+        )
+        let json = enToolsCall(op: "terminal.chat_session_label", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(TermStringResp.self, from: json)?.value ?? "No active repository"
     }
 
     public static func chatSessionPill(connection: Connection, session: API.ChatDevSession) -> (label: String, tone: String) {
-        switch connection {
-        case .connected:
-            return ("microVM · vsock PTY", "done")
-        case .connecting:
-            return ("Connecting PTY…", chatSessionTone(session.state))
-        case .disconnected:
-            return (chatSessionLabel(session), chatSessionTone(session.state))
+        let req = TermChatSessionPillReq(
+            connection: connection.wireValue,
+            state: session.state.rawValue,
+            available: session.available,
+            step: session.step?.value
+        )
+        let json = enToolsCall(op: "terminal.chat_session_pill", inputJson: RustBridge.encode(req))
+        if let resp = RustBridge.decode(TermPillResp.self, from: json) {
+            return (resp.label, resp.tone)
         }
+        return ("No active repository", "neutral")
     }
 
     public static func isChatSessionBusy(_ session: API.ChatDevSession) -> Bool {
-        session.state == .attaching || session.state == .handingBack || session.action?.value != nil
+        let req = TermChatSessionBusyReq(
+            state: session.state.rawValue,
+            hasAction: session.action?.value != nil
+        )
+        let json = enToolsCall(op: "terminal.is_chat_session_busy", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(TermBoolResp.self, from: json)?.value ?? false
     }
 
     public static func isChatSessionActive(_ session: API.ChatDevSession) -> Bool {
-        session.state == .attaching || session.state == .attached || session.state == .handingBack
+        let json = enToolsCall(
+            op: "terminal.is_chat_session_active",
+            inputJson: RustBridge.encode(TermStringReq(value: session.state.rawValue))
+        )
+        return RustBridge.decode(TermBoolResp.self, from: json)?.value ?? false
     }
 
     public static func shortSha(_ sha: String) -> String {
-        let trimmed = sha.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.count <= 7 { return trimmed }
-        return String(trimmed.prefix(7))
+        let json = enToolsCall(
+            op: "terminal.short_sha",
+            inputJson: RustBridge.encode(TermStringReq(value: sha))
+        )
+        return RustBridge.decode(TermStringResp.self, from: json)?.value ?? ""
     }
 
     public static func editedTotals(_ files: [API.ChatDevSessionEditedFile]) -> (files: Int, additions: Int, deletions: Int) {
-        var adds = 0
-        var dels = 0
-        for file in files {
-            adds += max(0, file.additions)
-            dels += max(0, file.deletions)
+        let req = TermEditedFilesReq(files: files.map { TermEditedFileWire(additions: $0.additions, deletions: $0.deletions) })
+        let json = enToolsCall(op: "terminal.edited_totals", inputJson: RustBridge.encode(req))
+        if let resp = RustBridge.decode(TermEditedTotalsResp.self, from: json) {
+            return (resp.files, resp.additions, resp.deletions)
         }
-        return (files.count, adds, dels)
+        return (0, 0, 0)
     }
 
     public static func editedSummary(_ files: [API.ChatDevSessionEditedFile]) -> String {
-        guard !files.isEmpty else { return "Clean working tree" }
-        let totals = editedTotals(files)
-        let noun = totals.files == 1 ? "file" : "files"
-        return "\(totals.files) \(noun) · +\(totals.additions) −\(totals.deletions)"
+        let req = TermEditedFilesReq(files: files.map { TermEditedFileWire(additions: $0.additions, deletions: $0.deletions) })
+        let json = enToolsCall(op: "terminal.edited_summary", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(TermStringResp.self, from: json)?.value ?? "Clean working tree"
     }
 
     // MARK: - Sidebar NavModel
@@ -290,12 +446,7 @@ public enum DevTerminalLogic {
 
         if let ws = workspace {
             let status = pill(connection: connection, enabled: ws.enabled, state: ws.state, step: ws.step?.value)
-            let tone: Tone = switch status.tone {
-            case "done": .done
-            case "human": .human
-            case "blocked": .blocked
-            default: .neutral
-            }
+            let tone: Tone = Tone(rawValue: status.tone) ?? .neutral
             sections.append(NavSection(id: "status", items: [
                 NavItem(
                     id: "workspace-status",
@@ -360,12 +511,7 @@ public enum DevTerminalLogic {
 
         if let session {
             let status = chatSessionPill(connection: connection, session: session)
-            let tone: Tone = switch status.tone {
-            case "done": .done
-            case "human": .human
-            case "blocked": .blocked
-            default: .neutral
-            }
+            let tone: Tone = Tone(rawValue: status.tone) ?? .neutral
             let branchLabel = session.branch.isEmpty ? "/workspace" : session.branch
             let sha = shortSha(session.baseSha)
             let subtitle = sha.isEmpty ? branchLabel : "\(branchLabel) \u{00B7} \(sha)"
@@ -429,7 +575,7 @@ public enum DevTerminalLogic {
         )
     }
 
-    public enum NavActionResult: Sendable, Equatable {
+    public enum NavActionResult: String, Sendable, Equatable {
         case sendToChat
         case handBack
         case revertEdits
@@ -443,20 +589,13 @@ public enum DevTerminalLogic {
     }
 
     public static func navAction(for command: NativeCommand) -> NavActionResult? {
-        guard case .navActivate(navId, let itemId, _) = command else { return nil }
-        switch itemId {
-        case sendToChatItem: return .sendToChat
-        case handBackItem: return .handBack
-        case revertEditsItem: return .revertEdits
-        case detachItem: return .detach
-        case openChatItem: return .openChat
-        case reconnectItem: return .reconnect
-        case startItem: return .start
-        case fullscreenItem: return .fullscreen
-        case shortcutsItem: return .shortcuts
-        case settingsItem: return .settings
-        default: return nil
-        }
+        guard case .navActivate(let navigatorId, let itemId, _) = command else { return nil }
+        let json = enToolsCall(
+            op: "terminal.nav_action",
+            inputJson: RustBridge.encode(TermNavActionReq(navigatorId: navigatorId, itemId: itemId))
+        )
+        guard let raw = RustBridge.decode(TermOptStringResp.self, from: json)?.value else { return nil }
+        return NavActionResult(rawValue: raw)
     }
 }
 

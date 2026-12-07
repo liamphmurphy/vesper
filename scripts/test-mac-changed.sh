@@ -86,7 +86,7 @@ resolve_swift_filter() {
   while IFS= read -r p; do
     [ -z "$p" ] && continue
     case "$p" in
-      api/openapi.yaml|macos/Package.swift|macos/Package.resolved|macos/Sources/VesperCore/API/*|macos/Sources/VesperCore/API/Generated/*|macos/Vendor/*)
+      api/openapi.yaml|macos/Package.swift|macos/Package.resolved|macos/Sources/VesperCore/API/*|macos/Sources/VesperAPIRuntime/*|macos/Vendor/*)
         force_full=1
         break
         ;;

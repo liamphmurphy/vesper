@@ -11,6 +11,14 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
+[profile.dev]
+# Omit full DWARF debuginfo in dev/test builds so vesper-client's UniFFI proc-macro
+# expansion and boa_engine compile cleanly inside 8 GiB VM/CI RAM budgets.
+debug = 0
+
+[profile.test]
+debug = 0
+
 [profile.release]
 # Keep default codegen-units and omit LTO so boa_engine compiles cleanly within
 # modest VM/CI RAM budgets without monolithic LLVM OOM spikes.

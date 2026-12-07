@@ -1,8 +1,8 @@
 import Foundation
+import VesperClient
 
 /// Pure domain logic for Scheduled tasks: filtering, human-readable schedule & cron descriptions,
-/// form draft & validation, and `NavModel` builder (Foundation only; zero AppKit).
-/// Ports `web/lib/schedule-ui.ts` and `web/lib/native-shell/models/scheduled.ts`.
+/// form draft & validation, and `NavModel` builder. Backed by Rust core (`shell/workspace/scheduled.rs`).
 public enum ScheduledLogic {
     // MARK: - Filter & Counts
 
@@ -38,28 +38,33 @@ public enum ScheduledLogic {
         }
     }
 
+    private static func taskMeta(_ tasks: [API.ScheduledTask]) -> [ShWsScheduledTaskMetaInput] {
+        tasks.map {
+            ShWsScheduledTaskMetaInput(
+                id: $0.id,
+                enabled: $0.enabled,
+                latestRunState: $0.runs.first?.state.rawValue
+            )
+        }
+    }
+
     public static func counts(_ tasks: [API.ScheduledTask]) -> Counts {
-        let active = tasks.filter(\.enabled).count
-        return Counts(all: tasks.count, active: active, paused: tasks.count - active)
+        let c = shWsScheduledCounts(tasks: taskMeta(tasks))
+        return Counts(all: Int(c.all), active: Int(c.active), paused: Int(c.paused))
     }
 
     public static func filter(_ tasks: [API.ScheduledTask], by filter: Filter) -> [API.ScheduledTask] {
-        switch filter {
-        case .all: tasks
-        case .active: tasks.filter(\.enabled)
-        case .paused: tasks.filter { !$0.enabled }
-        }
+        let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return shWsScheduledFilterIds(tasks: taskMeta(tasks), filter: filter.rawValue).compactMap { byId[$0] }
     }
 
     /// Count of tasks whose latest run is waiting on the person.
     public static func tasksNeedingYou(_ tasks: [API.ScheduledTask]) -> Int {
-        tasks.filter { $0.runs.first?.state == .waiting }.count
+        Int(shWsScheduledTasksNeedingYou(tasks: taskMeta(tasks)))
     }
 
     // MARK: - Formatting & Schedule Descriptions
 
-    private static let dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-    private static let shortDayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
     public static let weekdayButtons: [(day: Int, letter: String, full: String)] = [
         (1, "M", "Monday"),
         (2, "T", "Tuesday"),
@@ -71,29 +76,11 @@ public enum ScheduledLogic {
     ]
 
     public static func clockLabel(_ atTime: String) -> String {
-        let parts = atTime.split(separator: ":")
-        guard parts.count >= 2, let h = Int(parts[0]), let m = Int(parts[1]), (0...23).contains(h), (0...59).contains(m) else {
-            return atTime
-        }
-        let hour12 = h % 12 == 0 ? 12 : h % 12
-        let period = h < 12 ? "AM" : "PM"
-        return String(format: "%d:%02d %@", hour12, m, period)
+        shWsScheduledClockLabel(atTime: atTime)
     }
 
     public static func ordinal(_ n: Int) -> String {
-        let mod100 = abs(n) % 100
-        let suffix: String
-        if (11...13).contains(mod100) {
-            suffix = "th"
-        } else {
-            switch abs(n) % 10 {
-            case 1: suffix = "st"
-            case 2: suffix = "nd"
-            case 3: suffix = "rd"
-            default: suffix = "th"
-            }
-        }
-        return "\(n)\(suffix)"
+        shWsScheduledOrdinal(n: Int64(n))
     }
 
     public static func describeSchedule(
@@ -103,23 +90,13 @@ public enum ScheduledLogic {
         atTime: String,
         cron: String
     ) -> String {
-        let at = clockLabel(atTime)
-        switch frequency {
-        case .daily:
-            return "Every day at \(at)"
-        case .weekly:
-            let days = Array(Set(weekdays)).sorted()
-            if days == [1, 2, 3, 4, 5] { return "Weekdays at \(at)" }
-            if days.count == 7 { return "Every day at \(at)" }
-            let labels = days.compactMap { (0..<dayNames.count).contains($0) ? dayNames[$0] : nil }
-            if labels.isEmpty { return "Weekly at \(at)" }
-            return "Every \(labels.joined(separator: ", ")) at \(at)"
-        case .monthly:
-            return "\(ordinal(monthDay)) of the month at \(at)"
-        default:
-            let trimmed = cron.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "Cron" : "Cron: \(trimmed)"
-        }
+        shWsScheduledDescribeSchedule(
+            frequency: frequency.rawValue,
+            weekdays: weekdays.map(Int64.init),
+            monthDay: Int64(monthDay),
+            atTime: atTime,
+            cron: cron
+        )
     }
 
     public static func describeSchedule(_ task: API.ScheduledTask) -> String {
@@ -140,25 +117,13 @@ public enum ScheduledLogic {
         atTime: String,
         cron: String
     ) -> String {
-        let at = clockLabel(atTime)
-        switch frequency {
-        case "daily":
-            return "Daily \(at)"
-        case "weekly":
-            let days = Array(Set(weekdays)).sorted()
-            if days == [1, 2, 3, 4, 5] { return "Weekdays \(at)" }
-            if days == [0, 6] { return "Weekends \(at)" }
-            if days.count == 7 { return "Daily \(at)" }
-            let labels = days.compactMap { (0..<shortDayNames.count).contains($0) ? shortDayNames[$0] : nil }
-            if labels.isEmpty { return "Weekly \(at)" }
-            if labels.count <= 3 { return "\(labels.joined(separator: ", ")) \(at)" }
-            return "Weekly \(at)"
-        case "monthly":
-            return "\(ordinal(monthDay)) · \(at)"
-        default:
-            let trimmed = cron.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "Cron" : trimmed
-        }
+        shWsScheduledCompactCadence(
+            frequency: frequency,
+            weekdays: weekdays.map(Int64.init),
+            monthDay: Int64(monthDay),
+            atTime: atTime,
+            cron: cron
+        )
     }
 
     public static func compactCadence(_ task: API.ScheduledTask) -> String {
@@ -183,39 +148,16 @@ public enum ScheduledLogic {
 
     /// Relative countdown to an upcoming scheduled run (e.g. "14h", "25m", "3d", "now").
     public static func shortUntil(_ iso: String?, now: Date = Date()) -> String? {
-        guard let iso, let date = APIDate.parse(iso) else { return nil }
-        let secs = Int(date.timeIntervalSince(now).rounded())
-        if secs <= 60 { return "now" }
-        let mins = secs / 60
-        if mins < 60 { return "\(mins)m" }
-        let hours = mins / 60
-        if hours < 48 { return "\(hours)h" }
-        let days = hours / 24
-        return "\(days)d"
+        shWsScheduledShortUntil(iso: iso, nowEpoch: now.timeIntervalSince1970)
     }
 
     /// Compact duration between `startedAt` and `finishedAt` (or `now` if running), e.g. "38s", "2m 14s".
     public static func runDurationLabel(startedAt: String, finishedAt: String?, now: Date = Date()) -> String? {
-        guard let start = APIDate.parse(startedAt) else { return nil }
-        let end = finishedAt.flatMap(APIDate.parse) ?? now
-        let secs = max(0, Int(end.timeIntervalSince(start).rounded()))
-        if secs < 60 { return "\(secs)s" }
-        let mins = secs / 60
-        let remSecs = secs % 60
-        if mins < 60 {
-            return remSecs > 0 ? "\(mins)m \(remSecs)s" : "\(mins)m"
-        }
-        let hours = mins / 60
-        let remMins = mins % 60
-        return remMins > 0 ? "\(hours)h \(remMins)m" : "\(hours)h"
+        shWsScheduledRunDurationLabel(startedAt: startedAt, finishedAt: finishedAt, nowEpoch: now.timeIntervalSince1970)
     }
 
     public static func triggerLabel(_ rawTrigger: String) -> String {
-        switch rawTrigger {
-        case "manual": "Manual"
-        case "catchup": "Catch-up"
-        default: "Scheduled"
-        }
+        shWsScheduledTriggerLabel(rawTrigger: rawTrigger)
     }
 
     /// Human-friendly timestamp for a run divider or run history card ("Today · 8:00 AM", "Yesterday · 8:00 AM", "Nov 29 · 8:00 AM").
@@ -280,17 +222,10 @@ public enum ScheduledLogic {
 
     /// Counts user follow-up turns after each scheduled run trigger message (up to the next scheduled run).
     public static func followUpCountsByRunMessageId(messages: [API.ChatMessage]) -> [String: Int] {
-        var counts: [String: Int] = [:]
-        var currentRunMsgId: String?
-        for msg in messages {
-            if msg.role == .user && msg.scheduledRun != nil {
-                currentRunMsgId = msg.id
-                counts[msg.id] = 0
-            } else if let active = currentRunMsgId, msg.role == .user {
-                counts[active, default: 0] += 1
-            }
+        let inputs = messages.map {
+            ShWsScheduledMessageInput(id: $0.id, role: $0.role.rawValue, hasScheduledRun: $0.scheduledRun != nil)
         }
-        return counts
+        return shWsScheduledFollowUpCounts(messages: inputs).mapValues(Int.init)
     }
 
     public struct RunStats: Sendable, Equatable {
@@ -315,39 +250,27 @@ public enum ScheduledLogic {
     }
 
     public static func recentRunStats(_ runs: [API.ScheduledRun], now: Date = Date()) -> RunStats {
-        let cutoff = now.addingTimeInterval(-30 * 86_400)
-        let recent = runs.filter { run in
-            guard let started = APIDate.parse(run.startedAt) else { return true }
-            return started >= cutoff
+        let inputs = runs.map {
+            ShWsScheduledRunInput(startedAt: $0.startedAt, state: $0.state.rawValue, costMicros: Int64($0.costMicros))
         }
-        let settled = recent.filter { $0.state == .done || $0.state == .failed }
-        let passed = settled.filter { $0.state == .done }.count
-        let cost = recent.reduce(0) { $0 + max(0, $1.costMicros) }
-        return RunStats(totalRuns: recent.count, passedRuns: passed, totalCostMicros: cost)
+        let res = shWsScheduledRecentRunStats(runs: inputs, nowEpoch: now.timeIntervalSince1970)
+        return RunStats(
+            totalRuns: Int(res.totalRuns),
+            passedRuns: Int(res.passedRuns),
+            totalCostMicros: Int(res.totalCostMicros)
+        )
     }
 
     public static func moneyLabel(micros: Int) -> String {
-        String(format: "$%.2f", Double(micros) / 1_000_000.0)
+        shWsScheduledMoneyLabel(micros: Int64(micros))
     }
 
     public static func runStateLabel(_ state: API.ScheduledRun.State) -> String {
-        switch state {
-        case .running: "Running"
-        case .waiting: "Needs you"
-        case .done: "Done"
-        case .failed: "Failed"
-        default: state.rawValue.capitalized
-        }
+        shWsScheduledRunStateLabel(state: state.rawValue)
     }
 
     public static func runStateTone(_ state: API.ScheduledRun.State) -> String {
-        switch state {
-        case .running: "neutral"
-        case .waiting: "human"
-        case .done: "done"
-        case .failed: "blocked"
-        default: "neutral"
-        }
+        shWsScheduledRunStateTone(state: state.rawValue)
     }
 
     // MARK: - Cron Validation & Helpers
@@ -364,69 +287,8 @@ public enum ScheduledLogic {
     /// Validates a standard 5-field cron expression (`minute hour dom month dow`) and returns
     /// either a short description or a validation error.
     public static func validateCron(_ expression: String) -> CronValidation {
-        let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return CronValidation(isValid: false, summary: "Enter a 5-field cron expression (e.g. 0 9 * * 1-5).")
-        }
-        let fields = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard fields.count == 5 else {
-            return CronValidation(isValid: false, summary: "Expected 5 fields (minute hour day month weekday), got \(fields.count).")
-        }
-        let bounds: [(String, ClosedRange<Int>)] = [
-            ("minute", 0...59),
-            ("hour", 0...23),
-            ("day of month", 1...31),
-            ("month", 1...12),
-            ("day of week", 0...7),
-        ]
-        for (field, (name, range)) in zip(fields, bounds) {
-            if !isValidCronField(field, range: range) {
-                return CronValidation(isValid: false, summary: "Invalid \(name) field: “\(field)”.")
-            }
-        }
-        return CronValidation(isValid: true, summary: describeCron(fields: fields))
-    }
-
-    private static func isValidCronField(_ field: String, range: ClosedRange<Int>) -> Bool {
-        for part in field.split(separator: ",", omittingEmptySubsequences: false) {
-            let token = String(part)
-            guard !token.isEmpty else { return false }
-            let stepParts = token.split(separator: "/", omittingEmptySubsequences: false)
-            guard stepParts.count <= 2 else { return false }
-            if stepParts.count == 2 {
-                guard let step = Int(stepParts[1]), step > 0 else { return false }
-            }
-            let base = String(stepParts[0])
-            if base == "*" { continue }
-            let rangeParts = base.split(separator: "-", omittingEmptySubsequences: false)
-            if rangeParts.count == 1 {
-                guard let v = Int(rangeParts[0]), range.contains(v) else { return false }
-            } else if rangeParts.count == 2 {
-                guard let lo = Int(rangeParts[0]), let hi = Int(rangeParts[1]),
-                      range.contains(lo), range.contains(hi), lo <= hi else { return false }
-            } else {
-                return false
-            }
-        }
-        return true
-    }
-
-    private static func describeCron(fields: [String]) -> String {
-        let (min, hour, dom, mon, dow) = (fields[0], fields[1], fields[2], fields[3], fields[4])
-        if let m = Int(min), let h = Int(hour), dom == "*", mon == "*" {
-            let at = clockLabel(String(format: "%02d:%02d", h, m))
-            if dow == "*" { return "Every day at \(at)" }
-            if dow == "1-5" { return "Weekdays at \(at)" }
-            if dow == "0,6" || dow == "6,0" { return "Weekends at \(at)" }
-            return "At \(at) on weekday \(dow)"
-        }
-        if min.hasPrefix("*/"), let step = Int(min.dropFirst(2)), hour == "*", dom == "*", mon == "*", dow == "*" {
-            return "Every \(step) minutes"
-        }
-        if min == "0", hour.hasPrefix("*/"), let step = Int(hour.dropFirst(2)), dom == "*", mon == "*", dow == "*" {
-            return "Every \(step) hours"
-        }
-        return "Cron: \(fields.joined(separator: " "))"
+        let res = shWsScheduledValidateCron(expression: expression)
+        return CronValidation(isValid: res.isValid, summary: res.summary)
     }
 
     // MARK: - Form Draft & Validation
@@ -560,56 +422,32 @@ public enum ScheduledLogic {
     }
 
     public static func validate(_ draft: TaskDraft) -> ValidationResult {
-        var errors: [String] = []
-        if draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            errors.append("Name is required.")
-        }
+        let res = shWsScheduledValidateDraft(draft: ShWsScheduledDraftInput(
+            name: draft.name,
+            kind: draft.kind.rawValue,
+            workflowId: draft.workflowId,
+            customAppSlug: draft.customAppSlug,
+            customAppTool: draft.customAppTool,
+            customAppArgsText: draft.customAppArgsText,
+            frequency: draft.frequency.rawValue,
+            weekdays: draft.weekdays.map(Int64.init),
+            monthDay: Int64(draft.monthDay),
+            cron: draft.cron,
+            timezone: draft.timezone,
+            maxMinutes: draft.maxMinutes.map(Int64.init),
+            maxCostMicros: draft.maxCostMicros.map(Int64.init)
+        ))
         var parsedArgs: [String: JSONValue]? = nil
-        switch draft.kind {
-        case .workflow:
-            if (draft.workflowId ?? "").isEmpty {
-                errors.append("Choose a published workflow.")
-            }
-        case .customApp:
-            if (draft.customAppSlug ?? "").isEmpty || (draft.customAppTool ?? "").isEmpty {
-                errors.append("Choose a Custom App and tool.")
-            }
+        if draft.kind == .customApp {
             let trimmed = draft.customAppArgsText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                guard let data = trimmed.data(using: .utf8),
-                      let decoded = try? JSONDecoder().decode(JSONValue.self, from: data) else {
-                    errors.append("Enter valid JSON for arguments.")
-                    break
-                }
-                if case .object(let obj) = decoded {
-                    parsedArgs = obj
-                } else {
-                    errors.append("Arguments must be a JSON object.")
-                }
+            if !trimmed.isEmpty,
+               let data = trimmed.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode(JSONValue.self, from: data),
+               case .object(let obj) = decoded {
+                parsedArgs = obj
             }
-        default:
-            break
         }
-        if draft.frequency == .weekly && draft.weekdays.isEmpty {
-            errors.append("Pick at least one weekday.")
-        }
-        if draft.frequency == .monthly && !(1...31).contains(draft.monthDay) {
-            errors.append("Day of month must be between 1 and 31.")
-        }
-        if draft.frequency == .cron {
-            let cronCheck = validateCron(draft.cron)
-            if !cronCheck.isValid { errors.append(cronCheck.summary) }
-        }
-        if draft.timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            errors.append("Time zone is required.")
-        }
-        if let maxMinutes = draft.maxMinutes, !(1...240).contains(maxMinutes) {
-            errors.append("Time limit must be between 1 and 240 minutes.")
-        }
-        if draft.kind != .customApp, let maxCostMicros = draft.maxCostMicros, maxCostMicros < 10_000 {
-            errors.append("Cost limit must be at least $0.01.")
-        }
-        return ValidationResult(isValid: errors.isEmpty, errors: errors, parsedArgs: parsedArgs)
+        return ValidationResult(isValid: res.isValid, errors: res.errors, parsedArgs: parsedArgs)
     }
 
     // MARK: - NavModel Builder
@@ -685,15 +523,22 @@ public enum ScheduledLogic {
     }
 
     public static func navAction(for command: NativeCommand) -> NavActionResult? {
+        let raw: ShWsScheduledNavAction?
         switch command {
-        case .navAction(navId, newActionId, _, _):
-            return .newTask
-        case .navActivate(navId, let itemId, _):
-            return .selectTask(itemId)
-        case .navPicker(navId, filterPickerId, let value):
-            return Filter(rawValue: value).map(NavActionResult.filter)
+        case .navAction(let nId, let actionId, _, _):
+            raw = shWsScheduledNavAction(commandKind: "navAction", navigatorId: nId, controlId: actionId, value: "")
+        case .navActivate(let nId, let itemId, _):
+            raw = shWsScheduledNavAction(commandKind: "navActivate", navigatorId: nId, controlId: itemId, value: "")
+        case .navPicker(let nId, let pickerId, let value):
+            raw = shWsScheduledNavAction(commandKind: "navPicker", navigatorId: nId, controlId: pickerId, value: value)
         default:
             return nil
+        }
+        switch raw {
+        case .newTask: return .newTask
+        case .selectTask(let id): return .selectTask(id)
+        case .filter(let f): return Filter(rawValue: f).map(NavActionResult.filter)
+        case nil: return nil
         }
     }
 }

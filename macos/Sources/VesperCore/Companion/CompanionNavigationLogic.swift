@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure presentation logic for the iOS Companion top connection banner and More-tab status badge.
 /// Healthy `.connected` sessions hide the top banner to reclaim vertical screen space on iPhone;
@@ -28,32 +29,39 @@ public enum CompanionConnectionBannerLogic: Sendable {
     }
 
     public static func banner(for state: CompanionConnectionState, hostName: String?) -> BannerState {
-        switch state {
-        case .unpaired, .connected:
+        let (phase, _, message) = rustState(state)
+        switch ccCompConnectionBanner(phase: phase, unreachableMessage: message, hostName: hostName) {
+        case .hidden:
             return .hidden
-        case .connecting:
-            let trimmed = hostName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return .connecting(hostName: trimmed.isEmpty ? "Mac" : trimmed)
+        case .connecting(let host):
+            return .connecting(hostName: host)
         case .unreachable(let msg):
             return .unreachable(message: msg)
         }
     }
 
     public static func summary(for state: CompanionConnectionState, hostName: String?) -> ConnectionSummary {
-        let trimmed = hostName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let host = trimmed.isEmpty ? "Mac" : trimmed
+        let (phase, transport, _) = rustState(state)
+        let res = ccCompConnectionSummary(phase: phase, transport: transport, hostName: hostName)
+        let tone: StatusTone = switch res.tone {
+        case .connectedLan: .connectedLAN
+        case .connectedTailscale: .connectedTailscale
+        case .connecting: .connecting
+        case .offline: .offline
+        }
+        return ConnectionSummary(label: res.label, tone: tone)
+    }
+
+    private static func rustState(_ state: CompanionConnectionState) -> (CcCompConnectionPhase, CcCompTransportKind?, String?) {
         switch state {
         case .unpaired:
-            return ConnectionSummary(label: "Not paired", tone: .offline)
+            return (.unpaired, nil, nil)
         case .connecting:
-            return ConnectionSummary(label: "Connecting\u{2026}", tone: .connecting)
+            return (.connecting, nil, nil)
         case .connected(let transport, _):
-            return ConnectionSummary(
-                label: "\(host) \u{00B7} \(transport.displayName)",
-                tone: transport == .lan ? .connectedLAN : .connectedTailscale
-            )
-        case .unreachable:
-            return ConnectionSummary(label: "Offline", tone: .offline)
+            return (.connected, transport == .lan ? .lan : .tailscale, nil)
+        case .unreachable(let msg):
+            return (.unreachable, nil, msg)
         }
     }
 }
@@ -75,32 +83,19 @@ public enum CompanionRouteLogic: Sendable {
     }
 
     public static func destination(forPath path: String) -> Destination? {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        switch (parts.first, parts.count) {
-        case ("inbox", 1):
-            return .inbox
-        case ("voice-triage", 1):
-            return .voiceTriage
-        case ("mission", 1):
-            return .mission
-        case ("chat", 2):
-            return .chat(id: parts[1])
-        case ("knowledge", 2):
-            return .knowledge(id: parts[1])
-        case ("runs", 2):
-            return .run(id: parts[1])
-        case ("spaces", 1):
-            return .spaces
-        case ("spaces", 2):
-            return .space(id: parts[1])
-        case ("calendar", 1):
-            return .calendar
-        case ("maps", 1):
-            return .maps
-        case ("tickets", 2), ("epics", 2):
-            return .activityWork
-        default:
-            return nil
+        guard let dest = ccCompRouteDestination(path: path) else { return nil }
+        switch dest {
+        case .inbox: return .inbox
+        case .voiceTriage: return .voiceTriage
+        case .mission: return .mission
+        case .chat(let id): return .chat(id: id)
+        case .knowledge(let id): return .knowledge(id: id)
+        case .run(let id): return .run(id: id)
+        case .spaces: return .spaces
+        case .space(let id): return .space(id: id)
+        case .calendar: return .calendar
+        case .maps: return .maps
+        case .activityWork: return .activityWork
         }
     }
 }

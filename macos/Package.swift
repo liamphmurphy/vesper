@@ -16,10 +16,21 @@ let package = Package(
         // Logic with no AppKit UI, unit-tested.
         .target(
             name: "VesperCore",
-            dependencies: ["VesperClient", "SwiftMath"],
+            dependencies: ["VesperClient", "VesperAPIRuntime", "VesperAPI", "SwiftMath"],
             path: "Sources/VesperCore",
-            // Design presets and adblock starter filter lists for the internal browser's Wipr/uBO-style content blocker.
-            resources: [.copy("Resources/designs"), .copy("Resources/adblock")]
+            // Design presets for the native macOS shell.
+            resources: [.copy("Resources/designs")]
+        ),
+        // Hand-written runtime types shared by generated VesperAPI bindings and VesperCore.
+        .target(
+            name: "VesperAPIRuntime",
+            path: "Sources/VesperAPIRuntime"
+        ),
+        // Generated from api/openapi.yaml by rust/vesper-client (uniffi-bindgen swift-api) into git-ignored staged/.
+        .target(
+            name: "VesperAPI",
+            dependencies: ["VesperAPIRuntime"],
+            path: "staged/rust-ffi/API"
         ),
         // The Rust client core (rust/vesper-client): ../scripts/build-rust-apple.sh stages the static
         // libraries and the UniFFI Swift bindings, both git-ignored, before every build.

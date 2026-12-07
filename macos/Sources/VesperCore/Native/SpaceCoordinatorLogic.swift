@@ -1,6 +1,8 @@
 import Foundation
+import VesperClient
 
 /// Pure logic for Space Coordinator thread bucketing, budget formatting, and inbox ID parsing.
+/// Backed by Rust core (`shell/workspace/space_coordinator.rs`).
 public enum SpaceCoordinatorLogic {
     public enum Bucket: String, CaseIterable, Sendable, Identifiable {
         case waitingOnYou
@@ -56,110 +58,51 @@ public enum SpaceCoordinatorLogic {
     /// Groups child threads into the 4 coordinator status buckets.
     /// Both `waiting_on_you` and `paused_budget` belong in `waitingOnYou`.
     public static func groupThreads(_ threads: [API.SpaceCoordinatorThread]) -> GroupedThreads {
-        var waiting: [API.SpaceCoordinatorThread] = []
-        var working: [API.SpaceCoordinatorThread] = []
-        var ready: [API.SpaceCoordinatorThread] = []
-        var resolved: [API.SpaceCoordinatorThread] = []
-
-        for thread in threads {
-            switch thread.coordinatorState {
-            case .waitingOnYou, .pausedBudget:
-                waiting.append(thread)
-            case .working:
-                working.append(thread)
-            case .readyForReview:
-                ready.append(thread)
-            case .resolved:
-                resolved.append(thread)
-            default:
-                working.append(thread)
-            }
+        let byId = Dictionary(threads.map { ($0.chatId, $0) }, uniquingKeysWith: { first, _ in first })
+        let inputs = threads.map {
+            ShWsSpaceCoordThreadInput(
+                chatId: $0.chatId,
+                coordinatorState: $0.coordinatorState.rawValue,
+                pendingApprovals: Int64($0.pendingApprovals),
+                updatedAt: $0.updatedAt
+            )
         }
-
-        func newestFirst(_ a: API.SpaceCoordinatorThread, _ b: API.SpaceCoordinatorThread) -> Bool {
-            let ta = APIDate.parse(a.updatedAt) ?? .distantPast
-            let tb = APIDate.parse(b.updatedAt) ?? .distantPast
-            if ta != tb { return ta > tb }
-            return a.chatId < b.chatId
-        }
-
-        // In Waiting on You, surface paused budgets and pending approvals first, then newest.
-        waiting.sort { a, b in
-            let aPaused = a.coordinatorState == .pausedBudget ? 1 : 0
-            let bPaused = b.coordinatorState == .pausedBudget ? 1 : 0
-            if aPaused != bPaused { return aPaused > bPaused }
-            if a.pendingApprovals != b.pendingApprovals { return a.pendingApprovals > b.pendingApprovals }
-            return newestFirst(a, b)
-        }
-        working.sort(by: newestFirst)
-        ready.sort(by: newestFirst)
-        resolved.sort(by: newestFirst)
-
+        let grouped = shWsSpaceCoordGroupThreads(threads: inputs)
         return GroupedThreads(
-            waitingOnYou: waiting,
-            working: working,
-            readyForReview: ready,
-            resolved: resolved
+            waitingOnYou: grouped.waitingOnYou.compactMap { byId[$0] },
+            working: grouped.working.compactMap { byId[$0] },
+            readyForReview: grouped.readyForReview.compactMap { byId[$0] },
+            resolved: grouped.resolved.compactMap { byId[$0] }
         )
     }
 
     public static func stateLabel(_ state: API.SpaceCoordinatorState) -> String {
-        switch state {
-        case .working: "Working"
-        case .waitingOnYou: "Waiting on You"
-        case .readyForReview: "Ready for Review"
-        case .pausedBudget: "Budget Paused"
-        case .resolved: "Resolved"
-        default: state.rawValue.replacingOccurrences(of: "_", with: " ").capitalized
-        }
+        shWsSpaceCoordStateLabel(state: state.rawValue)
     }
 
     public static func tierLabel(_ tier: API.SpaceCoordinatorTier) -> String {
-        switch tier {
-        case .auto: "Auto"
-        case .fast: "Fast"
-        case .standard: "Standard"
-        case .deep: "Deep"
-        default: tier.rawValue.capitalized
-        }
+        shWsSpaceCoordTierLabel(tier: tier.rawValue)
     }
 
     public static func budgetPausedReasonLabel(_ reason: API.SpaceCoordinatorThread.BudgetPausedReason?) -> String {
-        switch reason {
-        case .rateLimit: "Rate limit"
-        case .tokenCap: "Token cap"
-        default: "Paused"
-        }
+        shWsSpaceCoordBudgetPausedReasonLabel(reason: reason?.rawValue)
     }
 
     public static func budgetLabel(used: Int, cap: Int?) -> String {
-        let usedText = SpacesLogic.formatTokens(max(0, used), precise: true)
-        if let cap, cap > 0 {
-            let capText = SpacesLogic.formatTokens(cap, precise: true)
-            return "\(usedText) / \(capText)"
-        }
-        return "\(usedText) tok"
+        shWsSpaceCoordBudgetLabel(used: Int64(used), cap: cap.map(Int64.init))
     }
 
     public static func budgetFraction(used: Int, cap: Int?) -> Double? {
-        guard let cap, cap > 0 else { return nil }
-        return min(1.0, max(0.0, Double(max(0, used)) / Double(cap)))
+        shWsSpaceCoordBudgetFraction(used: Int64(used), cap: cap.map(Int64.init))
     }
 
     /// Extracts the child chat UUID from a `budget_paused:<uuid>` inbox item id.
     public static func budgetPausedChatId(fromInboxItemId id: String) -> String? {
-        extractUUIDSuffix(id, prefix: "budget_paused:")
+        shWsSpaceCoordBudgetPausedChatId(inboxItemId: id)
     }
 
     /// Extracts the proposal UUID from a `space_memory_proposal:<uuid>` inbox item id.
     public static func memoryProposalId(fromInboxItemId id: String) -> String? {
-        extractUUIDSuffix(id, prefix: "space_memory_proposal:")
-    }
-
-    private static func extractUUIDSuffix(_ id: String, prefix: String) -> String? {
-        guard id.hasPrefix(prefix) else { return nil }
-        let suffix = String(id.dropFirst(prefix.count))
-        guard suffix.range(of: uuidPattern, options: .regularExpression) != nil else { return nil }
-        return suffix
+        shWsSpaceCoordMemoryProposalId(inboxItemId: id)
     }
 }
