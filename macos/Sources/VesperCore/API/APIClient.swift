@@ -1,30 +1,6 @@
 import Foundation
 import VesperClient
 
-/// How the shell's own calls fail. 401 and 403 are `.unauthorized` (the session is gone).
-public enum APIError: Error, Equatable, Sendable {
-    case unauthorized
-    case http(status: Int, message: String)
-    case timeout
-    case unreachable
-    case invalidPath(String)
-    case decoding(String)
-    case encoding(String)
-
-    /// A sentence for the person (desktop/src/api.ts `apiErrorMessage`).
-    public var userMessage: String {
-        switch self {
-        case .unauthorized: return "Vesper isn't signed in."
-        case .http(_, let message): return message
-        case .timeout: return "Vesper didn't answer in time."
-        case .unreachable: return "Vesper isn't reachable."
-        case .invalidPath(let p): return "refusing non-API path \(p)"
-        case .decoding: return "Vesper sent something unexpected."
-        case .encoding: return "Vesper couldn't send that."
-        }
-    }
-}
-
 /// How requests reach the network. Tests inject a stub.
 public typealias HTTPTransport = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
@@ -195,5 +171,26 @@ public final class APIClient: Sendable {
     /// The API's error body is { code, message }; fall back to the status.
     public static func errorMessage(status: Int, body: Data) -> String {
         apiErrorMessage(status: Int32(status), body: body)
+    }
+
+    // MARK: Sending
+
+    /// Sends a generated request and returns both the decoded answer and its raw response bytes.
+    public func sendWithRawData<Response>(_ request: APIRequest<Response>, timeout: TimeInterval = 15) async throws -> (Response, Data) {
+        var body: Data?
+        var contentType: String?
+        if let requestBody = request.body {
+            do { (body, contentType) = try requestBody.encode() }
+            catch { throw APIError.encoding(String(describing: error)) }
+        }
+        let data = try await self.request(
+            request.method, request.pathAndQuery, body: body, contentType: contentType, headers: request.headers, timeout: timeout
+        )
+        return (try request.decoding.decode(data), data)
+    }
+
+    /// Sends a generated request and decodes its answer.
+    public func send<Response>(_ request: APIRequest<Response>, timeout: TimeInterval = 15) async throws -> Response {
+        try await sendWithRawData(request, timeout: timeout).0
     }
 }

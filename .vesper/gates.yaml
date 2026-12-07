@@ -111,14 +111,13 @@ commands:
       timeout_seconds: 900
 
   codegen:
-    - name: OpenAPI, sqlc, and Swift API codegen sync
+    - name: OpenAPI and sqlc codegen sync
       run: make gen-check
       when_changed:
         - "api/openapi.yaml"
         - "server/migrations/**"
         - "server/internal/store/queries/**"
         - "server/sqlc.yaml"
-        - "server/cmd/gen-swift-api/**"
         - "server/internal/api/**"
       timeout_seconds: 300
 
@@ -217,7 +216,6 @@ forbidden_patterns:
       - "macos/Sources/VesperCore/Settings/SettingsHelpers.swift"
       - "macos/Sources/VesperCore/Settings/SubagentTierRulesLogic.swift"
       - "macos/Sources/VesperCore/API/EvalsAPI.swift"
-      - "macos/Sources/VesperCore/API/Generated/**"
     message: Do not gate Vesper UI features on a specific vendor harness (.claudeCode, .codex, .antigravity). Drive UI behavior from vendor-agnostic server capabilities instead.
 
 test_globs:
@@ -232,4 +230,3 @@ ignore_globs:
   - "server/internal/store/models.go"
   - "server/internal/store/db.go"
   - "server/internal/store/querier.go"
-  - "macos/Sources/VesperCore/API/Generated/**"

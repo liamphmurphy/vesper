@@ -3,6 +3,7 @@ name = "vesper-client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autobins = false
 description = "Portable client core for Vesper's native shells, exposed to Swift through UniFFI."
 
 # A plain lib for cargo test and future Rust shells; scripts/build-rust-apple.sh builds the
@@ -18,7 +19,7 @@ path = "src/bin/uniffi-bindgen.rs"
 required-features = ["bindgen"]
 
 [features]
-bindgen = ["uniffi/cli"]
+bindgen = ["uniffi/cli", "dep:serde_yaml"]
 
 [dependencies]
 adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "content-blocking"] }
@@ -29,6 +30,7 @@ regex = "1"
 scraper = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml = { version = "0.9", optional = true }
 sha2 = "0.10"
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
 uniffi = "0.33"

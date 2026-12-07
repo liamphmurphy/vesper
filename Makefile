@@ -61,13 +61,12 @@ worker-deps: $(WORKER_DEPS) ## Install design-worker dependencies if the lockfil
 worker: worker-deps ## Run the headless design & PDF worker
 	cd design-worker && DESIGN_WORKER_TOKEN=$${DESIGN_WORKER_TOKEN:-vesper-local-design-worker} npm run dev
 
-gen: ## Regenerate API code (Go and the Mac app's Swift) and sqlc queries. Needs sqlc 1.31+ on PATH.
+gen: ## Regenerate Go API code and sqlc queries. Needs sqlc 1.31+ on PATH.
 	cd server && go generate ./...
 	cd server && sqlc generate
-	cd server && go run ./cmd/gen-swift-api -spec ../api/openapi.yaml -out ../macos/Sources/VesperCore/API/Generated
 
 gen-check: gen ## Fail if generated code is out of date
-	@git diff --exit-code -- server/internal/api server/internal/store macos/Sources/VesperCore/API/Generated || \
+	@git diff --exit-code -- server/internal/api server/internal/store || \
 	  (echo "generated code is stale: run 'make gen' and commit" && exit 1)
 
 test: test-server test-worker ## Run backend and design-worker tests

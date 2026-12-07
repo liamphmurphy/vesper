@@ -346,11 +346,13 @@ macos/staged/                       staged resources (git-ignored; scripts/stage
 
 Native screens (epic "Native Swift screens") talk to the API through generated Swift, not the bridge:
 
-- `make gen` runs `server/cmd/gen-swift-api`, which writes `API/Generated/API+Schemas.gen.swift`
-  (a Codable struct per schema, under the `API` namespace) and `API+Operations.gen.swift` (one
-  `API.<operationId>(…)` per operation returning an `APIRequest<Response>`). It's Go on kin-openapi
-  rather than swift-openapi-generator because the package fetches no SwiftPM dependency (the macOS
-  VM has no network). `make gen-check` and `go test ./cmd/gen-swift-api` fail when it's stale.
+- `scripts/build-rust-apple.sh` runs `rust/vesper-client`'s `uniffi-bindgen swift-api`, which
+  generates git-ignored `macos/staged/rust-ffi/API/API+Schemas.swift` (a Codable struct per schema,
+  under the `API` namespace) and `API+Operations.swift` (one `API.<operationId>(…)` per operation
+  returning an `APIRequest<Response>`) from `api/openapi.yaml` into the `VesperAPI` SwiftPM target
+  (re-exported by `VesperCore` alongside `VesperAPIRuntime`). Because `api/openapi.yaml` is part of
+  the build stamp, the generated Swift stays in sync automatically with no committed generated files
+  and no SwiftPM network dependencies.
 - Decoding is strict for required scalars and lenient where Go is loose: a required array or map
   decodes `null` as empty, and string enums are open (`APIStringEnum`), so a newer server's value
   still decodes. A nullable optional member is `APINullable<T>?`: nil omits it, `.null` clears it.

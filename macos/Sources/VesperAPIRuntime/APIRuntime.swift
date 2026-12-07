@@ -1,9 +1,33 @@
 import Foundation
 
-/// The namespace of the generated API types and request builders (`Generated/API+*.gen.swift`,
-/// from api/openapi.yaml by server/cmd/gen-swift-api). Generated names live here so a schema such as
+/// The namespace of the generated API types and request builders (`VesperAPI`, generated from
+/// `api/openapi.yaml` by `rust/vesper-client`). Generated names live here so a schema such as
 /// `InboxItem` can't collide with the shell's own models.
 public enum API {}
+
+/// How the shell's own calls fail. 401 and 403 are `.unauthorized` (the session is gone).
+public enum APIError: Error, Equatable, Sendable {
+    case unauthorized
+    case http(status: Int, message: String)
+    case timeout
+    case unreachable
+    case invalidPath(String)
+    case decoding(String)
+    case encoding(String)
+
+    /// A sentence for the person (desktop/src/api.ts `apiErrorMessage`).
+    public var userMessage: String {
+        switch self {
+        case .unauthorized: return "Vesper isn't signed in."
+        case .http(_, let message): return message
+        case .timeout: return "Vesper didn't answer in time."
+        case .unreachable: return "Vesper isn't reachable."
+        case .invalidPath(let p): return "refusing non-API path \(p)"
+        case .decoding: return "Vesper sent something unexpected."
+        case .encoding: return "Vesper couldn't send that."
+        }
+    }
+}
 
 // MARK: Values
 
@@ -447,28 +471,5 @@ public struct APIMultipartForm: Sendable, Equatable {
     /// Quotes and line breaks would end the header early.
     private static func quoted(_ s: String) -> String {
         s.replacingOccurrences(of: "\"", with: "%22").replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
-    }
-}
-
-// MARK: Sending
-
-extension APIClient {
-    /// Sends a generated request and returns both the decoded answer and its raw response bytes.
-    public func sendWithRawData<Response>(_ request: APIRequest<Response>, timeout: TimeInterval = 15) async throws -> (Response, Data) {
-        var body: Data?
-        var contentType: String?
-        if let requestBody = request.body {
-            do { (body, contentType) = try requestBody.encode() }
-            catch { throw APIError.encoding(String(describing: error)) }
-        }
-        let data = try await self.request(
-            request.method, request.pathAndQuery, body: body, contentType: contentType, headers: request.headers, timeout: timeout
-        )
-        return (try request.decoding.decode(data), data)
-    }
-
-    /// Sends a generated request and decodes its answer.
-    public func send<Response>(_ request: APIRequest<Response>, timeout: TimeInterval = 15) async throws -> Response {
-        try await sendWithRawData(request, timeout: timeout).0
     }
 }
