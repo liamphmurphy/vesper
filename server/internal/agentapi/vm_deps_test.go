@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
@@ -259,5 +261,183 @@ func TestVMDepsToolsAutoToolboxBlockingApprovalAndCapabilities(t *testing.T) {
 		Reason:   "bad attr",
 	}); err == nil {
 		t.Fatalf("expected validation error for invalid nixpkgs attr")
+	}
+}
+
+func TestVMDepsSpacePackagesProposalAndAutoApprove(t *testing.T) {
+	origPoll := vmDepPollInterval
+	origApproveWait := vmDepApprovalWait
+	origInstallWait := vmDepInstallWait
+	vmDepPollInterval = 15 * time.Millisecond
+	vmDepApprovalWait = 5 * time.Second
+	vmDepInstallWait = 5 * time.Second
+	t.Cleanup(func() {
+		vmDepPollInterval = origPoll
+		vmDepApprovalWait = origApproveWait
+		vmDepInstallWait = origInstallWait
+	})
+
+	pool := testdb.New(t)
+	ctx := context.Background()
+	arts := &artifacts.Service{Pool: pool}
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true, Artifacts: arts}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.New(pool)
+	me, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rawSpaceCfg, _ := json.Marshal(vmdeps.SpaceConfig{NixPackages: []string{"rustc"}})
+	space, err := q.CreateChatSpace(ctx, store.CreateChatSpaceParams{
+		WorkspaceID:  me.WorkspaceID,
+		UserID:       me.ID,
+		Name:         "Systems Space",
+		Color:        "blue",
+		ConnectorIds: []uuid.UUID{},
+		SpaceMemory:  true,
+		VmDeps:       rawSpaceCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rawPersonaCfg, _ := json.Marshal(vmdeps.PersonaConfig{
+		NixPolicy: vmdeps.NixPolicyAsk,
+		Docker:    vmdeps.CapModeOff,
+		Unfree:    vmdeps.CapModeOff,
+		Mac:       vmdeps.CapModeOff,
+	})
+	persona, err := q.CreatePersona(ctx, store.CreatePersonaParams{
+		WorkspaceID: me.WorkspaceID,
+		UserID:      me.ID,
+		Name:        "Judy",
+		Tone:        "concise",
+		Color:       "#5b8def",
+		CanCode:     true,
+		Repos:       []string{},
+		VmDeps:      rawPersonaCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runRow, err := q.CreateRun(ctx, store.CreateRunParams{
+		WorkspaceID:  me.WorkspaceID,
+		AgentID:      ag.ID,
+		Mode:         "managed",
+		State:        "running",
+		ResolvedSpec: []byte(`{}`),
+		Harness:      "local",
+		Model:        "qwen2.5-coder",
+		Purpose:      "chat",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := q.CreateChatSession(ctx, store.CreateChatSessionParams{
+		WorkspaceID: me.WorkspaceID,
+		Title:       "Space VM Deps Test",
+		CreatedBy:   me.ID,
+		AgentID:     ag.ID,
+		Harness:     "local",
+		Model:       "qwen2.5-coder",
+		PersonaID:   &persona.ID,
+		SpaceID:     &space.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE chat_sessions SET current_run_id = $1 WHERE id = $2`, runRow.ID, chat.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := Deps{Q: q}
+	caller := agents.Caller{Agent: ag, RunID: &runRow.ID}
+
+	// 1. list_installed_packages reports space_packages and space_name.
+	rawList, err := listInstalledPackagesTool(ctx, deps, caller, Empty{})
+	if err != nil {
+		t.Fatalf("list_installed_packages: %v", err)
+	}
+	listOut := rawList.(ListInstalledPackagesOut)
+	if listOut.SpaceName != "Systems Space" || !slices.Equal(listOut.SpacePackages, []string{"rustc"}) {
+		t.Fatalf("expected space_name='Systems Space' and space_packages=[rustc], got %q %v", listOut.SpaceName, listOut.SpacePackages)
+	}
+
+	// 2. propose_space_packages stages a non-blocking pending space_packages request.
+	propRes, err := proposeSpacePackagesTool(ctx, deps, caller, ProposeSpacePackagesIn{
+		Packages: []string{"cargo", "pkg-config"},
+		Reason:   "Detected Cargo.toml in attached repository",
+	})
+	if err != nil {
+		t.Fatalf("propose_space_packages: %v", err)
+	}
+	propMap := propRes.(map[string]any)
+	if propMap["state"] != vmdeps.StatePending || propMap["space_name"] != "Systems Space" {
+		t.Fatalf("unexpected proposal result: %+v", propMap)
+	}
+	reqs, err := q.ListChatVMDependencyRequests(ctx, chat.ID)
+	if err != nil || len(reqs) != 1 || reqs[0].Kind != vmdeps.KindSpacePackages || reqs[0].SpaceID == nil || *reqs[0].SpaceID != space.ID {
+		t.Fatalf("unexpected stored proposal rows: err=%v rows=%+v", err, reqs)
+	}
+
+	// 3. No-op proposal returns no_changes without creating another row.
+	noopRes, err := proposeSpacePackagesTool(ctx, deps, caller, ProposeSpacePackagesIn{
+		Packages: []string{"rustc"},
+		Reason:   "Already configured",
+	})
+	if err != nil {
+		t.Fatalf("no-op propose_space_packages: %v", err)
+	}
+	if noopRes.(map[string]any)["status"] != "no_changes" {
+		t.Fatalf("expected no_changes, got %+v", noopRes)
+	}
+
+	// 4. request_packages for a package in Space toolchain auto-approves with ScopeSpace.
+	doneInstall := make(chan error, 1)
+	go func() {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			req, cerr := q.ClaimApprovedVMDependencyRequest(ctx)
+			if cerr == nil {
+				if req.DecisionScope != vmdeps.ScopeSpace {
+					doneInstall <- context.Canceled
+					return
+				}
+				_ = q.UpsertChatVMGrant(ctx, store.UpsertChatVMGrantParams{
+					ChatID: chat.ID,
+					Kind:   "nix_package",
+					Value:  "rustc",
+					Scope:  req.DecisionScope,
+				})
+				_, ferr := q.FinishVMDependencyRequest(ctx, store.FinishVMDependencyRequestParams{
+					ID:       req.ID,
+					State:    vmdeps.StateInstalled,
+					Progress: []byte(`{"duration_ms":25,"cache_hits":1,"message":"Space hit"}`),
+				})
+				doneInstall <- ferr
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		doneInstall <- context.DeadlineExceeded
+	}()
+	reqRes, err := requestPackagesTool(ctx, deps, caller, RequestPackagesIn{
+		Packages: []string{"rustc"},
+		Reason:   "Compile crate",
+	})
+	if err != nil {
+		t.Fatalf("space-approved request_packages: %v", err)
+	}
+	if ierr := <-doneInstall; ierr != nil {
+		t.Fatalf("simulated runner install error: %v", ierr)
+	}
+	if reqRes.(map[string]any)["status"] != "installed" {
+		t.Fatalf("expected installed, got %+v", reqRes)
 	}
 }

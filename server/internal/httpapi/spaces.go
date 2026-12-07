@@ -109,12 +109,13 @@ func (s *Server) toSpaces(ctx context.Context, spaces []store.ChatSpace) ([]api.
 		}
 		maxParallel := int(sp.CoordinatorMaxParallel)
 		defaultTier := api.SpaceCoordinatorTier(sp.CoordinatorDefaultTier)
+		spaceVMDeps := toAPISpaceVMDeps(sp.VmDeps)
 		item := api.ChatSpace{Id: sp.ID, Name: sp.Name, Description: sp.Description, Color: api.ChatSpaceColor(sp.Color), Instructions: sp.Instructions,
 			PersonaId: sp.PersonaID, ConnectorIds: sp.ConnectorIds, SpaceMemory: sp.SpaceMemory, ChatCount: int(st.ChatCount), SourceCount: int(st.SourceCount),
 			MemoryCount: int(st.MemoryCount), RepoCount: &repoCount, KnowledgeCount: &knowledgeCount, OpenTaskCount: &openTaskCount,
 			Repositories: &repos, KnowledgeLinks: &links, InlineTokens: runs.SpaceInlineTokens(sources), LastActivityAt: &lastActivity,
 			CoordinatorChatId: sp.CoordinatorChatID, CoordinatorDefaultTier: &defaultTier, CoordinatorThreadBudgetTokens: sp.CoordinatorThreadBudgetTokens,
-			CoordinatorMaxParallel: &maxParallel, CreatedAt: sp.CreatedAt, UpdatedAt: sp.UpdatedAt}
+			CoordinatorMaxParallel: &maxParallel, VmDeps: spaceVMDeps, CreatedAt: sp.CreatedAt, UpdatedAt: sp.UpdatedAt}
 		if sp.PersonaID != nil {
 			if p, ok := personasByID[*sp.PersonaID]; ok {
 				item.Persona = &api.ChatSpacePersonaRef{Id: p.ID, Name: p.Name, Color: p.Color, AvatarUrl: personaAvatarURL(p)}
@@ -157,7 +158,8 @@ func (s *Server) CreateChatSpace(ctx context.Context, req api.CreateChatSpaceReq
 	b := req.Body
 	in := runs.SpaceInput{Name: &b.Name, Description: b.Description, Instructions: b.Instructions, PersonaID: b.PersonaId,
 		ConnectorIDs: b.ConnectorIds, SpaceMemory: b.SpaceMemory, CoordinatorEnabled: b.CoordinatorEnabled,
-		CoordinatorThreadBudgetTokens: b.CoordinatorThreadBudgetTokens, CoordinatorMaxParallel: b.CoordinatorMaxParallel}
+		CoordinatorThreadBudgetTokens: b.CoordinatorThreadBudgetTokens, CoordinatorMaxParallel: b.CoordinatorMaxParallel,
+		VMDeps: fromAPISpaceVMDeps(b.VmDeps)}
 	if b.CoordinatorDefaultTier != nil {
 		tier := string(*b.CoordinatorDefaultTier)
 		in.CoordinatorDefaultTier = &tier
@@ -190,7 +192,8 @@ func (s *Server) UpdateChatSpace(ctx context.Context, req api.UpdateChatSpaceReq
 	b := req.Body
 	in := runs.SpaceInput{Name: b.Name, Description: b.Description, Instructions: b.Instructions, ConnectorIDs: b.ConnectorIds, SpaceMemory: b.SpaceMemory,
 		CoordinatorEnabled: b.CoordinatorEnabled, CoordinatorThreadBudgetTokens: b.CoordinatorThreadBudgetTokens,
-		ClearCoordinatorThreadBudget: deref(b.ClearCoordinatorThreadBudget), CoordinatorMaxParallel: b.CoordinatorMaxParallel}
+		ClearCoordinatorThreadBudget: deref(b.ClearCoordinatorThreadBudget), CoordinatorMaxParallel: b.CoordinatorMaxParallel,
+		VMDeps: fromAPISpaceVMDeps(b.VmDeps)}
 	if b.CoordinatorDefaultTier != nil {
 		tier := string(*b.CoordinatorDefaultTier)
 		in.CoordinatorDefaultTier = &tier

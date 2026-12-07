@@ -156,6 +156,7 @@
     "propose_secret",
     "propose_skill",
     "propose_space_memory",
+    "propose_space_packages",
     "propose_trigger",
     "propose_workflow_edit",
     "query_base",

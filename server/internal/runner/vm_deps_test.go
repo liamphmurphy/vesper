@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -557,5 +558,78 @@ func TestNixCacheLRUSweepThrottledHourly(t *testing.T) {
 	r.pruneNixCacheLRU(ctx)
 	if stub.lruPruneCalls != 2 {
 		t.Fatalf("expected second LRU sweep after 1h, got calls=%d", stub.lruPruneCalls)
+	}
+}
+
+func TestChatTestEnvironmentScriptIncludesSpacePackagesWithoutRepo(t *testing.T) {
+	t.Parallel()
+	pool := testdb.New(t)
+	ctx := context.Background()
+	arts := &artifacts.Service{Pool: pool}
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true, Artifacts: arts}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.New(pool)
+	me, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rawSpaceCfg, _ := json.Marshal(vmdeps.SpaceConfig{NixPackages: []string{"cargo", "rustc"}})
+	space, err := q.CreateChatSpace(ctx, store.CreateChatSpaceParams{
+		WorkspaceID:  me.WorkspaceID,
+		UserID:       me.ID,
+		Name:         "Rust Space",
+		Color:        "blue",
+		ConnectorIds: []uuid.UUID{},
+		SpaceMemory:  true,
+		VmDeps:       rawSpaceCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runRow, err := q.CreateRun(ctx, store.CreateRunParams{
+		WorkspaceID:  me.WorkspaceID,
+		AgentID:      ag.ID,
+		Mode:         "managed",
+		State:        "running",
+		ResolvedSpec: []byte(`{}`),
+		Harness:      "local",
+		Model:        "test",
+		Purpose:      "chat",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := q.CreateChatSession(ctx, store.CreateChatSessionParams{
+		WorkspaceID: me.WorkspaceID,
+		Title:       "No Repo Space Chat",
+		CreatedBy:   me.ID,
+		AgentID:     ag.ID,
+		Harness:     "local",
+		Model:       "test",
+		SpaceID:     &space.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE chat_sessions SET current_run_id = $1 WHERE id = $2`, runRow.ID, chat.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &Runner{
+		Cfg:     Config{ID: "runner-space-script-test"},
+		Pool:    pool,
+		Backend: &Fake{Dir: t.TempDir()},
+		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	script := r.chatTestEnvironmentScript(ctx, runCtx{run: runRow})
+	if !strings.Contains(script, "nixpkgs#cargo") || !strings.Contains(script, "nixpkgs#rustc") {
+		t.Fatalf("expected chatTestEnvironmentScript without repo to install space packages, got:\n%s", script)
 	}
 }

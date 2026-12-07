@@ -79,8 +79,15 @@ func TestSpaceSection(t *testing.T) {
 	}
 	sp.SpaceMemory, sp.Instructions = false, ""
 	got = SpaceSection(sp, nil)
-	if strings.Contains(got, "### Space memory") || strings.Contains(got, "### Space instructions") || strings.Contains(got, "### Space sources") {
+	if strings.Contains(got, "### Space memory") || strings.Contains(got, "### Space instructions") || strings.Contains(got, "### Space sources") || strings.Contains(got, "### Space VM packages") {
 		t.Fatalf("empty parts rendered:\n%s", got)
+	}
+	sp.VmDeps = []byte(`{"nix_packages":["cargo","rustc"]}`)
+	got = SpaceSection(sp, nil)
+	for _, want := range []string{"### Space VM packages", "`cargo`, `rustc`", "propose_space_packages"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("space vm_deps section lacks %q:\n%s", want, got)
+		}
 	}
 }
 
