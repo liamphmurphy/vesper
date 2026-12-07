@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Native Sheets Models
 
@@ -314,7 +315,11 @@ public struct EvaluatedSheetCell: Codable, Sendable, Equatable, Hashable {
     }
 
     public var isFormula: Bool {
-        raw.trimmingCharacters(in: .whitespaces).hasPrefix("=")
+        let json = peSheetsCall(
+            op: "sheets.is_formula",
+            inputJson: RustBridge.encode(SheetsIsFormulaReq(raw: raw))
+        )
+        return RustBridge.decode(SheetsIsFormulaRes.self, from: json)?.isFormula ?? false
     }
 
     public var hasError: Bool {
@@ -833,87 +838,67 @@ public enum SheetsAPI {
     }
 }
 
-// MARK: - Pure Logic Helpers
+// MARK: - Pure Logic Helpers (delegated to Rust `domains/personal/sheets`)
+
+private struct SheetsIsFormulaReq: Encodable { let raw: String }
+private struct SheetsIsFormulaRes: Decodable { let isFormula: Bool }
 
 public enum SheetsLogic: Sendable {
+    private struct ColLabelReq: Encodable { let index: Int }
+    private struct ColLabelRes: Decodable { let label: String }
+    private struct ColIndexReq: Encodable { let label: String }
+    private struct ColIndexRes: Decodable { let index: Int? }
+    private struct CellRefReq: Encodable { let col: Int; let row: Int }
+    private struct CellRefRes: Decodable { let ref: String }
+    private struct ParseCellRefReq: Encodable { let ref: String }
+    private struct ParseCellRefCoord: Decodable { let col: Int; let row: Int }
+    private struct ParseCellRefRes: Decodable { let parsed: ParseCellRefCoord? }
+    private struct GridDimsReq: Encodable { let cellKeys: [String]; let minCols: Int; let minRows: Int }
+    private struct GridDimsRes: Decodable { let cols: Int; let rows: Int }
+    private struct MoveSelReq: Encodable { let from: String; let dx: Int; let dy: Int; let maxCols: Int; let maxRows: Int }
+    private struct SanitizeFilenameReq: Encodable { let title: String; let sheetName: String }
+    private struct SanitizeFilenameRes: Decodable { let filename: String }
+    private struct CsvCellInput: Encodable { let display: String; let error: String? }
+    private struct FormatCSVReq: Encodable { let cells: [String: CsvCellInput] }
+    private struct FormatCSVRes: Decodable { let csv: String }
+
     /// Converts a 0-based column index to an Excel column label (`0 -> "A"`, `25 -> "Z"`, `26 -> "AA"`).
     public static func columnLabel(for index: Int) -> String {
-        guard index >= 0 else { return "" }
-        var n = index + 1
-        var chars: [Character] = []
-        while n > 0 {
-            n -= 1
-            let scalar = UnicodeScalar(65 + (n % 26))!
-            chars.append(Character(scalar))
-            n /= 26
-        }
-        return String(chars.reversed())
+        let json = peSheetsCall(
+            op: "sheets.column_label",
+            inputJson: RustBridge.encode(ColLabelReq(index: index))
+        )
+        return RustBridge.decode(ColLabelRes.self, from: json)?.label ?? ""
     }
 
     /// Converts an Excel column label (`"A" -> 0`, `"Z" -> 25`, `"AA" -> 26`) to a 0-based index.
     public static func columnIndex(for label: String) -> Int? {
-        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        var oneBased = 0
-        for byte in trimmed.utf8 {
-            let upper: UInt8
-            if byte >= 97 && byte <= 122 {
-                upper = byte - 32
-            } else if byte >= 65 && byte <= 90 {
-                upper = byte
-            } else {
-                return nil
-            }
-            oneBased = oneBased * 26 + Int(upper - 65 + 1)
-            if oneBased > 16384 {
-                return nil
-            }
-        }
-        return oneBased > 0 ? (oneBased - 1) : nil
+        let json = peSheetsCall(
+            op: "sheets.column_index",
+            inputJson: RustBridge.encode(ColIndexReq(label: label))
+        )
+        return RustBridge.decode(ColIndexRes.self, from: json)?.index
     }
 
     /// Formats a 0-based column index and 1-based row number as canonical A1 notation (e.g. `"B4"`).
     public static func cellRef(col: Int, row: Int) -> String {
-        let safeCol = max(0, col)
-        let safeRow = max(1, row)
-        return "\(columnLabel(for: safeCol))\(safeRow)"
+        let json = peSheetsCall(
+            op: "sheets.cell_ref",
+            inputJson: RustBridge.encode(CellRefReq(col: col, row: row))
+        )
+        return RustBridge.decode(CellRefRes.self, from: json)?.ref ?? "A1"
     }
 
     /// Parses an A1-style reference (allowing optional `$` anchors like `"$B$4"`) into 0-based `col` and 1-based `row`.
     public static func parseCellRef(_ ref: String) -> (col: Int, row: Int)? {
-        let s = ref.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty else { return nil }
-        let bytes = Array(s.utf8)
-        var i = 0
-        if i < bytes.count, bytes[i] == 36 { // '$'
-            i += 1
-        }
-        let colStart = i
-        while i < bytes.count,
-              (bytes[i] >= 65 && bytes[i] <= 90) || (bytes[i] >= 97 && bytes[i] <= 122)
-        {
-            i += 1
-        }
-        guard i > colStart else { return nil }
-        let colStr = String(decoding: bytes[colStart..<i], as: UTF8.self)
-
-        if i < bytes.count, bytes[i] == 36 { // '$'
-            i += 1
-        }
-        let rowStart = i
-        while i < bytes.count, bytes[i] >= 48 && bytes[i] <= 57 {
-            i += 1
-        }
-        guard i > rowStart, i == bytes.count else { return nil }
-        let rowStr = String(decoding: bytes[rowStart..<i], as: UTF8.self)
-
-        guard let col = columnIndex(for: colStr),
-              let row = Int(rowStr),
-              row >= 1, row <= 1_048_576
-        else {
+        let json = peSheetsCall(
+            op: "sheets.parse_cell_ref",
+            inputJson: RustBridge.encode(ParseCellRefReq(ref: ref))
+        )
+        guard let coord = RustBridge.decode(ParseCellRefRes.self, from: json)?.parsed else {
             return nil
         }
-        return (col: col, row: row)
+        return (col: coord.col, row: coord.row)
     }
 
     /// Computes grid dimensions `(cols, rows)` large enough to fit all populated cells in `sheet`,
@@ -923,15 +908,15 @@ public enum SheetsLogic: Sendable {
         minCols: Int = 12,
         minRows: Int = 30
     ) -> (cols: Int, rows: Int) {
-        var cols = max(1, minCols)
-        var rows = max(1, minRows)
-        for key in sheet.cells.keys {
-            if let parsed = parseCellRef(key) {
-                cols = max(cols, parsed.col + 1)
-                rows = max(rows, parsed.row)
-            }
+        let req = GridDimsReq(cellKeys: Array(sheet.cells.keys), minCols: minCols, minRows: minRows)
+        let json = peSheetsCall(
+            op: "sheets.grid_dimensions",
+            inputJson: RustBridge.encode(req)
+        )
+        if let res = RustBridge.decode(GridDimsRes.self, from: json) {
+            return (cols: res.cols, rows: res.rows)
         }
-        return (cols: cols, rows: rows)
+        return (cols: max(1, minCols), rows: max(1, minRows))
     }
 
     /// Moves a cell selection by `(dx, dy)` columns/rows, clamping within `[0, maxCols - 1]` and `[1, maxRows]`.
@@ -942,73 +927,31 @@ public enum SheetsLogic: Sendable {
         maxCols: Int,
         maxRows: Int
     ) -> String {
-        let safeMaxCols = max(1, maxCols)
-        let safeMaxRows = max(1, maxRows)
-        guard let parsed = parseCellRef(ref) else {
-            return "A1"
-        }
-        let nextCol = max(0, min(safeMaxCols - 1, parsed.col + dx))
-        let nextRow = max(1, min(safeMaxRows, parsed.row + dy))
-        return cellRef(col: nextCol, row: nextRow)
+        let req = MoveSelReq(from: ref, dx: dx, dy: dy, maxCols: maxCols, maxRows: maxRows)
+        let json = peSheetsCall(
+            op: "sheets.move_selection",
+            inputJson: RustBridge.encode(req)
+        )
+        return RustBridge.decode(CellRefRes.self, from: json)?.ref ?? "A1"
     }
 
     /// Produces a safe `.csv` filename from workbook title and active sheet name.
     public static func sanitizeExportFilename(_ title: String, sheetName: String) -> String {
-        let parts = [title, sheetName]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let combined = parts.joined(separator: "-")
-        var scalars: [Character] = []
-        var lastWasDash = false
-        for ch in combined {
-            if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_") {
-                scalars.append(ch)
-                lastWasDash = false
-            } else if !lastWasDash && !scalars.isEmpty {
-                scalars.append("-")
-                lastWasDash = true
-            }
-        }
-        while scalars.last == "-" {
-            scalars.removeLast()
-        }
-        let base = scalars.isEmpty ? "sheet" : String(scalars)
-        return base.lowercased().hasSuffix(".csv") ? base : "\(base).csv"
+        let req = SanitizeFilenameReq(title: title, sheetName: sheetName)
+        let json = peSheetsCall(
+            op: "sheets.sanitize_export_filename",
+            inputJson: RustBridge.encode(req)
+        )
+        return RustBridge.decode(SanitizeFilenameRes.self, from: json)?.filename ?? "sheet.csv"
     }
 
     /// Formats an evaluated sheet tab as RFC 4180 CSV text for local export fallback.
     public static func formatCSV(from evaluated: EvaluatedSheetTab) -> String {
-        var maxCol = -1
-        var maxRow = 0
-        for key in evaluated.cells.keys {
-            if let parsed = parseCellRef(key) {
-                maxCol = max(maxCol, parsed.col)
-                maxRow = max(maxRow, parsed.row)
-            }
-        }
-        guard maxCol >= 0, maxRow >= 1 else { return "" }
-
-        var lines: [String] = []
-        lines.reserveCapacity(maxRow)
-        for row in 1...maxRow {
-            var fields: [String] = []
-            fields.reserveCapacity(maxCol + 1)
-            for col in 0...maxCol {
-                let ref = cellRef(col: col, row: row)
-                let cell = evaluated.cells[ref]
-                let text = cell?.error ?? cell?.display ?? ""
-                fields.append(escapeCSVField(text))
-            }
-            lines.append(fields.joined(separator: ","))
-        }
-        return lines.joined(separator: "\n") + "\n"
-    }
-
-    private static func escapeCSVField(_ value: String) -> String {
-        if value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r") {
-            let escaped = value.replacingOccurrences(of: "\"", with: "\"\"")
-            return "\"\(escaped)\""
-        }
-        return value
+        let cells = evaluated.cells.mapValues { CsvCellInput(display: $0.display, error: $0.error) }
+        let json = peSheetsCall(
+            op: "sheets.format_csv",
+            inputJson: RustBridge.encode(FormatCSVReq(cells: cells))
+        )
+        return RustBridge.decode(FormatCSVRes.self, from: json)?.csv ?? ""
     }
 }

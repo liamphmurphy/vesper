@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Live Knowledge Base Bindings
 
@@ -594,33 +595,37 @@ public enum SheetChartType: String, Codable, Sendable, Equatable, Hashable, Case
 
     public var id: String { rawValue }
 
+    private struct ChartTypeMetaReq: Encodable { let chartType: String }
+    private struct ChartTypeMetaRes: Decodable {
+        let canonical: String
+        let label: String
+        let sfSymbol: String
+    }
+
     public var label: String {
-        switch self {
-        case .line: return "Line"
-        case .bar: return "Bar"
-        case .stackedBar: return "Stacked Bar"
-        case .area: return "Area"
-        case .waterfall: return "Waterfall"
-        case .pie: return "Pie / Donut"
-        }
+        let json = peSheetsCall(
+            op: "data.chart_type_meta",
+            inputJson: RustBridge.encode(ChartTypeMetaReq(chartType: rawValue))
+        )
+        return RustBridge.decode(ChartTypeMetaRes.self, from: json)?.label ?? "Bar"
     }
 
     public var sfSymbol: String {
-        switch self {
-        case .line: return "chart.xyaxis.line"
-        case .bar: return "chart.bar"
-        case .stackedBar: return "chart.bar.xaxis"
-        case .area: return "waveform.path.ecg"
-        case .waterfall: return "chart.bar.doc.horizontal"
-        case .pie: return "chart.pie"
-        }
+        let json = peSheetsCall(
+            op: "data.chart_type_meta",
+            inputJson: RustBridge.encode(ChartTypeMetaReq(chartType: rawValue))
+        )
+        return RustBridge.decode(ChartTypeMetaRes.self, from: json)?.sfSymbol ?? "chart.bar"
     }
 
     public init(from decoder: any Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() ?? ""
-        self = SheetChartType(rawValue: raw) ?? .bar
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        let json = peSheetsCall(
+            op: "data.chart_type_meta",
+            inputJson: RustBridge.encode(ChartTypeMetaReq(chartType: raw))
+        )
+        let canonical = RustBridge.decode(ChartTypeMetaRes.self, from: json)?.canonical ?? "bar"
+        self = SheetChartType(rawValue: canonical) ?? .bar
     }
 }
 
@@ -1038,129 +1043,33 @@ public struct SheetEmbedSpec: Sendable, Equatable, Hashable {
         self.height = height
     }
 
+    private struct ParseEmbedSpecReq: Encodable { let raw: String }
+    private struct ParseEmbedSpecDTO: Decodable {
+        let workbookId: String
+        let sheet: String?
+        let range: String?
+        let chartId: String?
+        let title: String?
+        let height: Double?
+    }
+    private struct ParseEmbedSpecRes: Decodable { let spec: ParseEmbedSpecDTO? }
+
     public static func parse(_ raw: String) -> SheetEmbedSpec? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        // 1) Try JSON object first when block starts with `{`.
-        if trimmed.hasPrefix("{"),
-           let data = trimmed.data(using: .utf8),
-           let obj = try? JSONDecoder().decode([String: JSONValue].self, from: data)
-        {
-            return buildSpec(from: obj)
-        }
-
-        // 2) Fallback: simple `key: value` YAML lines.
-        var map: [String: JSONValue] = [:]
-        for rawLine in trimmed.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") || line == "---" {
-                continue
-            }
-            guard let colonIdx = line.firstIndex(of: ":") else { continue }
-            let key = String(line[..<colonIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
-            var val = String(line[line.index(after: colonIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if key.isEmpty { continue }
-
-            // Strip inline comments outside quotes.
-            if val.hasPrefix("\"") || val.hasPrefix("'") {
-                let quote = val.first!
-                var endQuoteIdx: String.Index?
-                var idx = val.index(after: val.startIndex)
-                while idx < val.endIndex {
-                    if val[idx] == "\\" && quote == "\"" {
-                        idx = val.index(after: idx)
-                        if idx < val.endIndex {
-                            idx = val.index(after: idx)
-                        }
-                        continue
-                    }
-                    if val[idx] == quote {
-                        endQuoteIdx = idx
-                        break
-                    }
-                    idx = val.index(after: idx)
-                }
-                if let endIdx = endQuoteIdx {
-                    val = String(val[val.startIndex...endIdx])
-                }
-            } else if let hashIdx = val.range(of: " #")?.lowerBound {
-                val = String(val[..<hashIdx]).trimmingCharacters(in: .whitespaces)
-            }
-            val = unquote(val)
-            if !val.isEmpty {
-                if let d = Double(val) {
-                    // Store numeric strings as string unless height, so IDs/ranges stay strings.
-                    if key.lowercased() == "height" {
-                        map[key] = .double(d)
-                        continue
-                    }
-                }
-                map[key] = .string(val)
-            }
-        }
-        return buildSpec(from: map)
-    }
-
-    private static func buildSpec(from dict: [String: JSONValue]) -> SheetEmbedSpec? {
-        func stringFor(_ keys: [String]) -> String? {
-            for k in keys {
-                for (dk, dv) in dict where dk.caseInsensitiveCompare(k) == .orderedSame {
-                    switch dv {
-                    case .string(let s):
-                        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !t.isEmpty { return t }
-                    case .int(let i):
-                        return String(i)
-                    case .double(let d):
-                        return String(d)
-                    default:
-                        break
-                    }
-                }
-            }
-            return nil
-        }
-
-        func doubleFor(_ keys: [String]) -> Double? {
-            for k in keys {
-                for (dk, dv) in dict where dk.caseInsensitiveCompare(k) == .orderedSame {
-                    switch dv {
-                    case .double(let d): return d
-                    case .int(let i): return Double(i)
-                    case .string(let s):
-                        if let parsed = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                            return parsed
-                        }
-                    default:
-                        break
-                    }
-                }
-            }
-            return nil
-        }
-
-        guard let workbookId = stringFor(["workbook_id", "workbookId", "workbook"]) else {
-            return nil
-        }
-
-        return SheetEmbedSpec(
-            workbookId: workbookId,
-            sheet: stringFor(["sheet", "sheet_name", "sheetName"]),
-            range: stringFor(["range", "range_a1", "rangeA1"]),
-            chartId: stringFor(["chart_id", "chartId", "chart"]),
-            title: stringFor(["title"]),
-            height: doubleFor(["height"])
+        let json = peSheetsCall(
+            op: "data.parse_embed_spec",
+            inputJson: RustBridge.encode(ParseEmbedSpecReq(raw: raw))
         )
-    }
-
-    private static func unquote(_ s: String) -> String {
-        if s.count >= 2 {
-            if (s.hasPrefix("\"") && s.hasSuffix("\"")) || (s.hasPrefix("'") && s.hasSuffix("'")) {
-                return String(s.dropFirst().dropLast())
-            }
+        guard let dto = RustBridge.decode(ParseEmbedSpecRes.self, from: json)?.spec else {
+            return nil
         }
-        return s
+        return SheetEmbedSpec(
+            workbookId: dto.workbookId,
+            sheet: dto.sheet,
+            range: dto.range,
+            chartId: dto.chartId,
+            title: dto.title,
+            height: dto.height
+        )
     }
 }
 
