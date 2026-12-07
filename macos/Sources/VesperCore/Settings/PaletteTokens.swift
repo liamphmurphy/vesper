@@ -82,7 +82,7 @@ public struct CustomPaletteOverrides: Codable, Sendable, Equatable {
     public var dark: [String: String]
     public var light: [String: String]
 
-    public init(base: String = "neutral", dark: [String: String] = [:], light: [String: String] = [:]) {
+    public init(base: String = "macos", dark: [String: String] = [:], light: [String: String] = [:]) {
         self.base = base
         self.dark = dark
         self.light = light
@@ -719,7 +719,7 @@ public enum PaletteTokens {
         return PalettePreset(
             id: "macos",
             name: "macOS",
-            description: "Matches your Mac · follows its accent in the Mac app",
+            description: "Vesper default · matches your Mac & accent",
             source: nil,
             dark: dark,
             light: light
@@ -727,8 +727,9 @@ public enum PaletteTokens {
     }
 
     public static let presets: [PalettePreset] = [
+        macosPreset(),
         preset(
-            "neutral", "Neutral", "Balanced grays · Vesper default", nil,
+            "neutral", "Neutral", "Balanced grays · Violet accent", nil,
             dark: Seed(bg: "#18181b", surface: "#222226", text: "#f4f4f5", accent: "#9b8cff", series: ["#60a5fa", "#fb923c", "#4ade80", "#facc15", "#f472b6", "#22d3ee", "#a78bfa", "#f87171"]),
             light: Seed(bg: "#f5f5f7", surface: "#ffffff", text: "#18181b", accent: "#5b4bd6", series: ["#2563eb", "#ea580c", "#16a34a", "#ca8a04", "#db2777", "#0891b2", "#7c3aed", "#dc2626"])
         ),
@@ -803,7 +804,6 @@ public enum PaletteTokens {
             dark: Seed(bg: "#2d2a2e", surface: "#383539", text: "#fcfcfa", accent: "#ffd866", series: ["#78dce8", "#fc9867", "#a9dc76", "#ffd866", "#ff6188", "#78dce8", "#ab9df2", "#ff6188"]),
             light: Seed(bg: "#faf4f2", surface: "#ffffff", text: "#29242a", accent: "#e16032", series: ["#1c8ca8", "#e16032", "#569c31", "#b58900", "#d6336c", "#1c8ca8", "#7a5af5", "#d6336c"])
         ),
-        macosPreset(),
         preset(
             "high-contrast", "High Contrast", "Maximum contrast · Dark / Light", nil,
             dark: Seed(bg: "#000000", surface: "#141416", text: "#ffffff", accent: "#6cb6ff", series: ["#6cb6ff", "#ffb757", "#56d364", "#f2cc60", "#ff9bce", "#76e3ea", "#d2a8ff", "#ff7b72"]),

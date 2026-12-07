@@ -1,7 +1,7 @@
 # Color palettes
 
 Settings → Appearance separates **Mode** (System, Light, Dark) from **Color palette**.
-Dusk remains the default. Ten additional palette families offer paired light and dark adaptations.
+**macOS** (`macos`) is the default palette (following macOS's system accent in the Mac app), alongside Neutral, Dusk, and 15 additional palette families with paired light and dark adaptations.
 
 | Palette | Basis / attribution |
 | --- | --- |

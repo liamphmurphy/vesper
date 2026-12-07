@@ -205,7 +205,7 @@ public enum PersonaUIHelpers {
     public static let avatarMaxBytes = 1_048_576
     public static let avatarHint = "PNG, JPG or WebP · up to 1 MB · shown as a circle."
     public static let builtinColor = "#9b8cff"
-    public static let chatBg = "#18181b"
+    public static let chatBg = "#1e1e1e"
     public static let maxRepos = 10
     public static let repoMaxLength = 500
     public static let credentialsHint = "Don’t put a token in the URL. Store it in Settings → Credentials & API Secrets instead."
