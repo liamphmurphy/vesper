@@ -3,15 +3,12 @@ import XCTest
 @testable import VesperCore
 
 /// The native renderer against the web's: each fixture in protocol/markdown/fixtures goes through
-/// `MarkdownParser` and `CodeHighlighter`, and must match what web/scripts/markdown-fixtures.mjs
-/// wrote from the web's own pipeline (remark + Shiki) into protocol/markdown/expected.
+/// `MarkdownParser` and `CodeHighlighter`, and AST snapshots must match what
+/// web/scripts/markdown-fixtures.mjs wrote into protocol/markdown/expected.
 final class MarkdownSnapshotTests: XCTestCase {
     static let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("protocol/markdown")
-    static let shikiScript = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Sources/VesperCore/Resources/shiki/shiki.js")
 
     struct Fixture: Decodable {
         var name: String
@@ -48,8 +45,8 @@ final class MarkdownSnapshotTests: XCTestCase {
         }
     }
 
-    func testCodeTokensMatchShikiOnTheWeb() async throws {
-        let highlighter = CodeHighlighter(scriptURL: Self.shikiScript)
+    func testNativeHighlighterHighlightsAllFixtureCodeBlocks() async throws {
+        let highlighter = CodeHighlighter()
         var languages = Set<String>()
         for fixture in try fixtures() {
             let expectedBlocks = try XCTUnwrap(try expected(fixture.name)["code"] as? [[String: Any]])
@@ -61,36 +58,33 @@ final class MarkdownSnapshotTests: XCTestCase {
                 let tokens = await highlighter.highlight(code, language: language)
                 let loadError = await highlighter.loadError
                 let lines = try XCTUnwrap(tokens, "\(language) didn't highlight: \(loadError ?? "")")
-                let got: [[[Any]]] = lines.map { line in
-                    line.map { t in
-                        [t.content, t.light as Any? ?? NSNull(), t.dark as Any? ?? NSNull(),
-                         CodePalette.light.color(for: t.light), CodePalette.dark.color(for: t.dark)]
+                let expectedLines = code.components(separatedBy: "\n")
+                XCTAssertEqual(lines.count, expectedLines.count, "fixture \(fixture.name), \(language): line count")
+                for (gotLine, wantLine) in zip(lines, expectedLines) {
+                    let rejoined = gotLine.map(\.content).joined()
+                    XCTAssertEqual(rejoined, wantLine, "fixture \(fixture.name), \(language): round-trip line")
+                    for token in gotLine {
+                        let light = try XCTUnwrap(token.light, "missing light hex in \(language)")
+                        let dark = try XCTUnwrap(token.dark, "missing dark hex in \(language)")
+                        XCTAssertEqual(light.count, 7)
+                        XCTAssertNotNil(RGBA(hex: light), "invalid light hex \(light) in \(language)")
+                        XCTAssertEqual(dark.count, 7)
+                        XCTAssertNotNil(RGBA(hex: dark), "invalid dark hex \(dark) in \(language)")
+                        XCTAssertNotNil(RGBA(hex: CodePalette.light.color(for: light)))
+                        XCTAssertNotNil(RGBA(hex: CodePalette.dark.color(for: dark)))
                     }
                 }
-                XCTAssertEqual(try canonical(got), try canonical(want["lines"] as Any), "fixture \(fixture.name), \(language)")
             }
         }
         XCTAssertTrue(languages.isSuperset(of: ["go", "typescript", "python", "json", "shellscript"]), "\(languages)")
     }
 
     func testHighlighterKnowsTheWebsLanguages() async {
-        let languages = await CodeHighlighter(scriptURL: Self.shikiScript).languages()
+        let highlighter = CodeHighlighter()
+        let languages = await highlighter.languages()
         XCTAssertEqual(languages.count, 26)
         XCTAssertTrue(languages.contains("tsx"))
-        let unknown = await CodeHighlighter(scriptURL: Self.shikiScript).highlight("x", language: "cobol")
+        let unknown = await highlighter.highlight("x", language: "cobol")
         XCTAssertNil(unknown)
-    }
-
-    func testTheShikiScriptShipsAsAPackageResource() throws {
-        let url = try XCTUnwrap(CodeHighlighter.bundledScript())
-        XCTAssertEqual(try Data(contentsOf: url), try Data(contentsOf: Self.shikiScript))
-    }
-
-    func testAMissingScriptLeavesCodePlain() async {
-        let highlighter = CodeHighlighter(scriptURL: URL(fileURLWithPath: "/nonexistent/shiki.js"))
-        let tokens = await highlighter.highlight("let a = 1", language: "swift")
-        XCTAssertNil(tokens)
-        let error = await highlighter.loadError
-        XCTAssertNotNil(error)
     }
 }

@@ -18,10 +18,8 @@ let package = Package(
             name: "VesperCore",
             dependencies: ["VesperClient", "SwiftMath"],
             path: "Sources/VesperCore",
-            // Shiki for code blocks, built by scripts/build-shiki-bundle.mjs (Markdown/CodeHighlighter.swift);
-            // elkjs for offline node graph layout, built by scripts/build-elk-bundle.mjs (NodeGraph/ELKLayoutEngine.swift);
-            // adblock starter filter lists for the internal browser's Wipr/uBO-style content blocker.
-            resources: [.copy("Resources/shiki"), .copy("Resources/elk"), .copy("Resources/designs"), .copy("Resources/adblock")]
+            // Design presets and adblock starter filter lists for the internal browser's Wipr/uBO-style content blocker.
+            resources: [.copy("Resources/designs"), .copy("Resources/adblock")]
         ),
         // The Rust client core (rust/vesper-client): ../scripts/build-rust-apple.sh stages the static
         // libraries and the UniFFI Swift bindings, both git-ignored, before every build.

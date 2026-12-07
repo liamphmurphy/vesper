@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import JavaScriptCore
+import VesperClient
 
 /// A graph to lay out with ELK's layered algorithm: leaf nodes with their drawn sizes, clusters
 /// (subgraphs, composite states, namespaces) that contain them, and edges with optional label
@@ -276,10 +276,8 @@ struct ELKJSONLabel: Codable {
     var y: Double?
 }
 
-/// elkjs in a JavaScriptCore context, called synchronously so `NativeMermaid.svg` can be a plain
-/// function the chat calls off the main thread. `ELKLayoutEngine` is an actor for the node-graph
-/// screens; this keeps its own context behind a lock rather than hopping actors from sync code.
-/// The bundle is the same `Resources/elk/elk.bundled.js`.
+/// Native Rust layered layout bridge called synchronously so `NativeMermaid.svg` can be a plain
+/// function the chat calls off the main thread.
 final class MermaidELK: @unchecked Sendable {
     static let shared = MermaidELK()
 
@@ -287,65 +285,18 @@ final class MermaidELK: @unchecked Sendable {
         let message: String
     }
 
-    private let lock = NSLock()
-    private var context: JSContext?
-    private var loadFailure: String?
-
     func layout(_ graph: ELKJSONNode) throws -> ELKJSONNode {
-        lock.lock()
-        defer { lock.unlock() }
-        let ctx = try loadedContext()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        guard let json = String(data: try encoder.encode(graph), encoding: .utf8) else { throw Failure(message: "encoding") }
-        guard let fn = ctx.objectForKeyedSubscript("__vesperMermaidLayout"), fn.isObject else { throw Failure(message: "bridge missing") }
-        ctx.exception = nil
-        let result = fn.call(withArguments: [json])
-        if let ex = ctx.exception {
-            ctx.exception = nil
-            throw Failure(message: ex.toString() ?? "exception")
+        guard let json = String(data: try encoder.encode(graph), encoding: .utf8) else {
+            throw Failure(message: "encoding")
         }
-        // The bridge stores the settled promise's value; JSC drains microtasks when the call returns.
-        guard let out = ctx.objectForKeyedSubscript("__vesperMermaidResult")?.toString(), out != "undefined", result != nil else {
-            throw Failure(message: "layout didn't settle")
+        let out: String
+        do {
+            out = try elkLayoutJson(graphJson: json)
+        } catch {
+            throw Failure(message: error.localizedDescription)
         }
-        if out.hasPrefix("!") { throw Failure(message: String(out.dropFirst())) }
         return try JSONDecoder().decode(ELKJSONNode.self, from: Data(out.utf8))
-    }
-
-    private func loadedContext() throws -> JSContext {
-        if let context { return context }
-        if let loadFailure { throw Failure(message: loadFailure) }
-        guard let url = ELKLayoutEngine.bundledScript(), let source = try? String(contentsOf: url, encoding: .utf8),
-              let ctx = JSContext() else {
-            loadFailure = "elk bundle missing"
-            throw Failure(message: "elk bundle missing")
-        }
-        // The same shims ELKLayoutEngine uses: elkjs (GWT) expects browser timers and globals.
-        ctx.evaluateScript("""
-        var self = this; var window = this;
-        var setTimeout = function(fn) { fn(); return 0; }; var clearTimeout = function() {};
-        var queueMicrotask = function(fn) { fn(); };
-        """)
-        ctx.evaluateScript(source, withSourceURL: url)
-        ctx.evaluateScript("""
-        var __vesperMermaidELK = new ELK();
-        var __vesperMermaidResult;
-        function __vesperMermaidLayout(json) {
-            __vesperMermaidResult = undefined;
-            try {
-                __vesperMermaidELK.layout(JSON.parse(json)).then(
-                    function(r) { __vesperMermaidResult = JSON.stringify(r); },
-                    function(e) { __vesperMermaidResult = "!" + String(e && e.message ? e.message : e); });
-            } catch (e) { __vesperMermaidResult = "!" + String(e && e.message ? e.message : e); }
-            return true;
-        }
-        """)
-        if let ex = ctx.exception {
-            loadFailure = ex.toString() ?? "elk failed to load"
-            throw Failure(message: loadFailure ?? "")
-        }
-        context = ctx
-        return ctx
     }
 }
