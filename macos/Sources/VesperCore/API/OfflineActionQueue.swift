@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import VesperClient
 
 /// Logical grouping of queued offline actions for UI inspection and filtering.
 public enum OfflineActionCategory: String, Codable, Sendable, Equatable, CaseIterable {
@@ -79,76 +80,158 @@ public enum OfflineQueuedAction: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var kindLabel: String {
-        switch self {
-        case .quickCapture: return "Quick Capture"
-        case .chatDraft: return "Chat Draft"
-        case .createCalendarEvent: return "New Event"
-        case .updateCalendarEvent: return "Update Event"
-        case .deleteCalendarEvent: return "Delete Event"
-        case .createCalendarReminder: return "New Reminder"
-        case .updateCalendarReminder: return "Update Reminder"
-        case .deleteCalendarReminder: return "Delete Reminder"
-        case .upsertSavedPlace(_, let localId, let payload, _):
-            return (payload.id == nil || localId != nil) ? "New Saved Place" : "Update Saved Place"
-        case .deleteSavedPlace: return "Delete Saved Place"
-        }
+        oqActionKindLabel(record: toRustRecord())
     }
 
     public var systemImage: String {
-        switch self {
-        case .quickCapture: return "plus.square.on.square"
-        case .chatDraft: return "bubble.left"
-        case .createCalendarEvent: return "calendar.badge.plus"
-        case .updateCalendarEvent: return "calendar.badge.clock"
-        case .deleteCalendarEvent: return "calendar.badge.minus"
-        case .createCalendarReminder: return "checklist"
-        case .updateCalendarReminder: return "checkmark.circle"
-        case .deleteCalendarReminder: return "trash"
-        case .upsertSavedPlace: return "mappin.and.ellipse"
-        case .deleteSavedPlace: return "mappin.slash"
-        }
+        oqActionSystemImage(kind: rustKind)
     }
 
     public var summary: String {
+        oqActionSummary(record: toRustRecord())
+    }
+
+    fileprivate var rustKind: OqActionKind {
         switch self {
-        case .quickCapture(_, let text, _):
-            return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
-        case .chatDraft(_, _, let body, _):
-            return String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
-        case .createCalendarEvent(_, _, let payload, _):
-            let t = payload.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return t.isEmpty ? "Untitled event" : String(t.prefix(80))
-        case .updateCalendarEvent(_, _, let title, let payload, _):
-            let t = (payload.title ?? title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return t.isEmpty ? "Calendar event edit" : String(t.prefix(80))
-        case .deleteCalendarEvent(_, _, let title, _):
-            let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return t.isEmpty ? "Calendar event" : String(t.prefix(80))
-        case .createCalendarReminder(_, _, let payload, _):
-            let t = payload.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return t.isEmpty ? "Untitled reminder" : String(t.prefix(80))
-        case .updateCalendarReminder(_, _, let title, let payload, _):
-            let t = (payload.title ?? title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if let completed = payload.completed {
-                let prefix = completed ? "Complete: " : "Reopen: "
-                return String((prefix + (t.isEmpty ? "Reminder" : t)).prefix(80))
-            }
-            return t.isEmpty ? "Reminder edit" : String(t.prefix(80))
-        case .deleteCalendarReminder(_, _, let title, _):
-            let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return t.isEmpty ? "Reminder" : String(t.prefix(80))
-        case .upsertSavedPlace(_, _, let payload, _):
-            let l = payload.label.trimmingCharacters(in: .whitespacesAndNewlines)
-            return l.isEmpty ? "Saved place" : String(l.prefix(80))
-        case .deleteSavedPlace(_, _, let label, _):
-            let l = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            return l.isEmpty ? "Saved place" : String(l.prefix(80))
+        case .quickCapture: return .quickCapture
+        case .chatDraft: return .chatDraft
+        case .createCalendarEvent: return .createCalendarEvent
+        case .updateCalendarEvent: return .updateCalendarEvent
+        case .deleteCalendarEvent: return .deleteCalendarEvent
+        case .createCalendarReminder: return .createCalendarReminder
+        case .updateCalendarReminder: return .updateCalendarReminder
+        case .deleteCalendarReminder: return .deleteCalendarReminder
+        case .upsertSavedPlace: return .upsertSavedPlace
+        case .deleteSavedPlace: return .deleteSavedPlace
         }
+    }
+
+    fileprivate func toRustRecord() -> OqActionRecord {
+        let createdAtMs = Int64((createdAt.timeIntervalSince1970 * 1000.0).rounded())
+        let cat: OqActionCategory
+        switch category {
+        case .capture: cat = .capture
+        case .chat: cat = .chat
+        case .calendar: cat = .calendar
+        case .places: cat = .places
+        }
+
+        switch self {
+        case .quickCapture(let id, let text, _):
+            return OqActionRecord(
+                id: id.uuidString, kind: .quickCapture, category: cat,
+                targetId: nil, localId: nil, label: nil, text: text, payloadJson: nil,
+                createdAtMs: createdAtMs, retryCount: 0, status: .pending, lastError: nil
+            )
+        case .chatDraft(let id, let chatId, let body, _):
+            return OqActionRecord(
+                id: id.uuidString, kind: .chatDraft, category: cat,
+                targetId: chatId, localId: nil, label: nil, text: body, payloadJson: nil,
+                createdAtMs: createdAtMs, retryCount: 0, status: .pending, lastError: nil
+            )
+        case .createCalendarEvent(let id, let localId, let payload, _):
+            return OqActionRecord(
+                id: id.uuidString, kind: .createCalendarEvent, category: cat,
+                targetId: nil, localId: localId, label: nil, text: nil,
+                payloadJson: Self.encodeJSON(payload),
+                createdAtMs: createdAtMs, retryCount: 0, status: .pending, lastError: nil
+            )
+        case .updateCalendarEvent(let id, let eventId, let title, let payload, _):
+            return OqActionRecord(
+                id: id.uuidString, kind: .updateCalendarEvent, category: cat,
+                targetId: eventId, localId: nil, label: title, text: nil,
+                payloadJson: Self.encodeJSON(payload),
+                createdAtMs: createdAtMs, retryCount: 0, status: .pending, lastError: nil
+            )
+        case .deleteCalendarEvent(let id, let eventId, let title, _):
+            return OqActionRecord(
+                id: id.uuidString, kind: .deleteCalendarEvent, category: cat,
+                targetId: eventId, localId: nil, label: title, text: nil, payloadJson: nil,
+                createdAtMs: createdAtMs, retryCount: 0, status: .pending, lastError: nil
+            )
+        case .createCalendarReminder(let id, let localId, let payload, _):
+            return OqActionRecord(
+                id: id.uuidString, kind: .createCalendarReminder, category: cat,
+                targetId: nil, localId: localId, label: nil, text: nil,
+                payloadJson: Self.encodeJSON(payload),
+                createdAtMs: createdAtMs, retryCount: 0, status: .pending, lastError: nil
+            )
+        case .updateCalendarReminder(let id, let reminderId, let title, let payload, _):
+            return OqActionRecord(
+                id: id.uuidString, kind: .updateCalendarReminder, category: cat,
+                targetId: reminderId, localId: nil, label: title, text: nil,
+                payloadJson: Self.encodeJSON(payload),
+                createdAtMs: createdAtMs, retryCount: 0, status: .pending, lastError: nil
+            )
+        case .deleteCalendarReminder(let id, let reminderId, let title, _):
+            return OqActionRecord(
+                id: id.uuidString, kind: .deleteCalendarReminder, category: cat,
+                targetId: reminderId, localId: nil, label: title, text: nil, payloadJson: nil,
+                createdAtMs: createdAtMs, retryCount: 0, status: .pending, lastError: nil
+            )
+        case .upsertSavedPlace(let id, let localId, let payload, _):
+            return OqActionRecord(
+                id: id.uuidString, kind: .upsertSavedPlace, category: cat,
+                targetId: payload.id, localId: localId, label: nil, text: nil,
+                payloadJson: Self.encodeJSON(payload),
+                createdAtMs: createdAtMs, retryCount: 0, status: .pending, lastError: nil
+            )
+        case .deleteSavedPlace(let id, let placeId, let label, _):
+            return OqActionRecord(
+                id: id.uuidString, kind: .deleteSavedPlace, category: cat,
+                targetId: placeId, localId: nil, label: label, text: nil, payloadJson: nil,
+                createdAtMs: createdAtMs, retryCount: 0, status: .pending, lastError: nil
+            )
+        }
+    }
+
+    fileprivate static func fromRustRecord(_ rec: OqActionRecord) -> OfflineQueuedAction? {
+        let uuid = UUID(uuidString: rec.id) ?? UUID()
+        let createdAt = Date(timeIntervalSince1970: Double(rec.createdAtMs) / 1000.0)
+        switch rec.kind {
+        case .quickCapture:
+            return .quickCapture(id: uuid, text: rec.text ?? "", createdAt: createdAt)
+        case .chatDraft:
+            return .chatDraft(id: uuid, chatId: rec.targetId ?? "", body: rec.text ?? "", createdAt: createdAt)
+        case .createCalendarEvent:
+            guard let body: CreateCalendarEventBody = decodeJSON(rec.payloadJson) else { return nil }
+            return .createCalendarEvent(id: uuid, localId: rec.localId ?? "", payload: body, createdAt: createdAt)
+        case .updateCalendarEvent:
+            guard let body: UpdateCalendarEventBody = decodeJSON(rec.payloadJson) else { return nil }
+            return .updateCalendarEvent(id: uuid, eventId: rec.targetId ?? "", title: rec.label, payload: body, createdAt: createdAt)
+        case .deleteCalendarEvent:
+            return .deleteCalendarEvent(id: uuid, eventId: rec.targetId ?? "", title: rec.label ?? "", createdAt: createdAt)
+        case .createCalendarReminder:
+            guard let body: CreateCalendarReminderBody = decodeJSON(rec.payloadJson) else { return nil }
+            return .createCalendarReminder(id: uuid, localId: rec.localId ?? "", payload: body, createdAt: createdAt)
+        case .updateCalendarReminder:
+            guard let body: UpdateCalendarReminderBody = decodeJSON(rec.payloadJson) else { return nil }
+            return .updateCalendarReminder(id: uuid, reminderId: rec.targetId ?? "", title: rec.label, payload: body, createdAt: createdAt)
+        case .deleteCalendarReminder:
+            return .deleteCalendarReminder(id: uuid, reminderId: rec.targetId ?? "", title: rec.label ?? "", createdAt: createdAt)
+        case .upsertSavedPlace:
+            guard let body: UpsertSavedPlaceBody = decodeJSON(rec.payloadJson) else { return nil }
+            return .upsertSavedPlace(id: uuid, localId: rec.localId, payload: body, createdAt: createdAt)
+        case .deleteSavedPlace:
+            return .deleteSavedPlace(id: uuid, placeId: rec.targetId ?? "", label: rec.label ?? "", createdAt: createdAt)
+        }
+    }
+
+    fileprivate static func encodeJSON<T: Encodable>(_ value: T) -> String {
+        guard let data = try? JSONEncoder().encode(value),
+              let str = String(data: data, encoding: .utf8)
+        else { return "{}" }
+        return str
+    }
+
+    fileprivate static func decodeJSON<T: Decodable>(_ json: String?) -> T? {
+        guard let json, let data = json.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
     }
 }
 
-/// Durable local queue for offline Quick Captures, chat drafts, calendar events/reminders, and saved places,
-/// shared across macOS and iOS.
+/// Durable local SQLite queue for offline Quick Captures, chat drafts, calendar events/reminders,
+/// and saved places, shared across macOS and iOS. Backed by Rust `OqOfflineQueue` (`rusqlite`).
 @MainActor
 @Observable
 public final class OfflineActionQueue {
@@ -160,16 +243,31 @@ public final class OfflineActionQueue {
     public private(set) var lastFlushError: String?
 
     @ObservationIgnored private let fileURL: URL
+    @ObservationIgnored private let store: OqOfflineQueue
 
     public init(fileURL: URL) {
         self.fileURL = fileURL
-        self.items = Self.loadFromDisk(fileURL)
+        let opened = (try? OqOfflineQueue.open(path: fileURL.path))
+            ?? (try! OqOfflineQueue.openInMemory())
+        self.store = opened
+
+        // Transparently migrate any legacy JSON queue file into SQLite on first launch.
+        if opened.count() == 0,
+           FileManager.default.fileExists(atPath: fileURL.path),
+           let data = try? Data(contentsOf: fileURL),
+           let legacy = try? JSONDecoder().decode([OfflineQueuedAction].self, from: data),
+           !legacy.isEmpty {
+            _ = try? opened.importRecords(records: legacy.map { $0.toRustRecord() })
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+
+        self.items = opened.list().compactMap(OfflineQueuedAction.fromRustRecord)
     }
 
     public var pendingCount: Int { items.count }
 
     public nonisolated static func isLocalId(_ id: String) -> Bool {
-        id.hasPrefix(localIdPrefix)
+        oqIsLocalId(id: id)
     }
 
     /// Returns true when a failed API request represents transient offline/connectivity failure
@@ -179,8 +277,8 @@ public final class OfflineActionQueue {
             switch apiError {
             case .unreachable, .timeout:
                 return true
-            case .http(let status, _) where status >= 500 || status == 429:
-                return true
+            case .http(let status, _):
+                return status >= 0 && status <= Int(UInt16.max) && oqShouldQueueHttpStatus(status: UInt16(status))
             default:
                 return false
             }
@@ -201,22 +299,25 @@ public final class OfflineActionQueue {
 
     @discardableResult
     public func enqueueQuickCapture(text: String, now: Date = Date()) -> OfflineQueuedAction? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let action = OfflineQueuedAction.quickCapture(id: UUID(), text: trimmed, createdAt: now)
-        items.append(action)
-        persist()
-        return action
+        guard let rec = (try? store.enqueueQuickCapture(
+            id: UUID().uuidString,
+            text: text,
+            nowMs: Self.ms(now)
+        )) ?? nil else { return nil }
+        syncFromStore()
+        return OfflineQueuedAction.fromRustRecord(rec)
     }
 
     @discardableResult
     public func enqueueChatDraft(chatId: String, body: String, now: Date = Date()) -> OfflineQueuedAction? {
-        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !chatId.isEmpty, !trimmed.isEmpty else { return nil }
-        let action = OfflineQueuedAction.chatDraft(id: UUID(), chatId: chatId, body: trimmed, createdAt: now)
-        items.append(action)
-        persist()
-        return action
+        guard let rec = (try? store.enqueueChatDraft(
+            id: UUID().uuidString,
+            chatId: chatId,
+            body: body,
+            nowMs: Self.ms(now)
+        )) ?? nil else { return nil }
+        syncFromStore()
+        return OfflineQueuedAction.fromRustRecord(rec)
     }
 
     // MARK: - Enqueue (Calendar Events)
@@ -228,15 +329,21 @@ public final class OfflineActionQueue {
         now: Date = Date()
     ) -> OfflineQueuedAction {
         let assignedLocalId = localId ?? "\(Self.localIdPrefix)event-\(UUID().uuidString.lowercased())"
-        let action = OfflineQueuedAction.createCalendarEvent(
-            id: UUID(),
+        let id = UUID()
+        let fallback = OfflineQueuedAction.createCalendarEvent(
+            id: id,
             localId: assignedLocalId,
             payload: payload,
             createdAt: now
         )
-        items.append(action)
-        persist()
-        return action
+        guard let rec = try? store.enqueueCreateCalendarEvent(
+            id: id.uuidString,
+            localId: assignedLocalId,
+            payloadJson: OfflineQueuedAction.encodeJSON(payload),
+            nowMs: Self.ms(now)
+        ) else { return fallback }
+        syncFromStore()
+        return OfflineQueuedAction.fromRustRecord(rec) ?? fallback
     }
 
     @discardableResult
@@ -246,49 +353,23 @@ public final class OfflineActionQueue {
         payload: UpdateCalendarEventBody,
         now: Date = Date()
     ) -> OfflineQueuedAction {
-        if let idx = items.firstIndex(where: {
-            if case .createCalendarEvent(_, let localId, _, _) = $0 { return localId == eventId }
-            return false
-        }), case .createCalendarEvent(let existingId, let localId, var createBody, let createdAt) = items[idx] {
-            Self.mergeEventUpdate(payload, into: &createBody)
-            let updated = OfflineQueuedAction.createCalendarEvent(
-                id: existingId,
-                localId: localId,
-                payload: createBody,
-                createdAt: createdAt
-            )
-            items[idx] = updated
-            persist()
-            return updated
-        }
-
-        if let idx = items.firstIndex(where: {
-            if case .updateCalendarEvent(_, let targetId, _, _, _) = $0 { return targetId == eventId }
-            return false
-        }), case .updateCalendarEvent(let existingId, let targetId, let existingTitle, var mergedBody, let createdAt) = items[idx] {
-            Self.mergeEventUpdate(payload, into: &mergedBody)
-            let updated = OfflineQueuedAction.updateCalendarEvent(
-                id: existingId,
-                eventId: targetId,
-                title: payload.title ?? title ?? existingTitle,
-                payload: mergedBody,
-                createdAt: createdAt
-            )
-            items[idx] = updated
-            persist()
-            return updated
-        }
-
-        let action = OfflineQueuedAction.updateCalendarEvent(
-            id: UUID(),
+        let id = UUID()
+        let fallback = OfflineQueuedAction.updateCalendarEvent(
+            id: id,
             eventId: eventId,
             title: title,
             payload: payload,
             createdAt: now
         )
-        items.append(action)
-        persist()
-        return action
+        guard let rec = try? store.enqueueUpdateCalendarEvent(
+            id: id.uuidString,
+            eventId: eventId,
+            title: title,
+            payloadJson: OfflineQueuedAction.encodeJSON(payload),
+            nowMs: Self.ms(now)
+        ) else { return fallback }
+        syncFromStore()
+        return OfflineQueuedAction.fromRustRecord(rec) ?? fallback
     }
 
     /// Queues deletion of a calendar event. If the event was created locally while offline and has
@@ -299,38 +380,15 @@ public final class OfflineActionQueue {
         title: String,
         now: Date = Date()
     ) -> OfflineQueuedAction? {
-        var cancelledLocalCreate = false
-        items.removeAll { action in
-            switch action {
-            case .createCalendarEvent(_, let localId, _, _) where localId == eventId:
-                cancelledLocalCreate = true
-                return true
-            case .updateCalendarEvent(_, let targetId, _, _, _) where targetId == eventId:
-                return true
-            default:
-                return false
-            }
-        }
-        if cancelledLocalCreate || Self.isLocalId(eventId) {
-            persist()
-            return nil
-        }
-        if let existing = items.first(where: {
-            if case .deleteCalendarEvent(_, let targetId, _, _) = $0 { return targetId == eventId }
-            return false
-        }) {
-            persist()
-            return existing
-        }
-        let action = OfflineQueuedAction.deleteCalendarEvent(
-            id: UUID(),
+        let rec = try? store.enqueueDeleteCalendarEvent(
+            id: UUID().uuidString,
             eventId: eventId,
             title: title,
-            createdAt: now
+            nowMs: Self.ms(now)
         )
-        items.append(action)
-        persist()
-        return action
+        syncFromStore()
+        guard let unwrapped = rec ?? nil else { return nil }
+        return OfflineQueuedAction.fromRustRecord(unwrapped)
     }
 
     // MARK: - Enqueue (Calendar Reminders)
@@ -342,15 +400,21 @@ public final class OfflineActionQueue {
         now: Date = Date()
     ) -> OfflineQueuedAction {
         let assignedLocalId = localId ?? "\(Self.localIdPrefix)reminder-\(UUID().uuidString.lowercased())"
-        let action = OfflineQueuedAction.createCalendarReminder(
-            id: UUID(),
+        let id = UUID()
+        let fallback = OfflineQueuedAction.createCalendarReminder(
+            id: id,
             localId: assignedLocalId,
             payload: payload,
             createdAt: now
         )
-        items.append(action)
-        persist()
-        return action
+        guard let rec = try? store.enqueueCreateCalendarReminder(
+            id: id.uuidString,
+            localId: assignedLocalId,
+            payloadJson: OfflineQueuedAction.encodeJSON(payload),
+            nowMs: Self.ms(now)
+        ) else { return fallback }
+        syncFromStore()
+        return OfflineQueuedAction.fromRustRecord(rec) ?? fallback
     }
 
     @discardableResult
@@ -360,49 +424,23 @@ public final class OfflineActionQueue {
         payload: UpdateCalendarReminderBody,
         now: Date = Date()
     ) -> OfflineQueuedAction {
-        if let idx = items.firstIndex(where: {
-            if case .createCalendarReminder(_, let localId, _, _) = $0 { return localId == reminderId }
-            return false
-        }), case .createCalendarReminder(let existingId, let localId, var createBody, let createdAt) = items[idx] {
-            Self.mergeReminderUpdate(payload, into: &createBody)
-            let updated = OfflineQueuedAction.createCalendarReminder(
-                id: existingId,
-                localId: localId,
-                payload: createBody,
-                createdAt: createdAt
-            )
-            items[idx] = updated
-            persist()
-            return updated
-        }
-
-        if let idx = items.firstIndex(where: {
-            if case .updateCalendarReminder(_, let targetId, _, _, _) = $0 { return targetId == reminderId }
-            return false
-        }), case .updateCalendarReminder(let existingId, let targetId, let existingTitle, var mergedBody, let createdAt) = items[idx] {
-            Self.mergeReminderUpdate(payload, into: &mergedBody)
-            let updated = OfflineQueuedAction.updateCalendarReminder(
-                id: existingId,
-                reminderId: targetId,
-                title: payload.title ?? title ?? existingTitle,
-                payload: mergedBody,
-                createdAt: createdAt
-            )
-            items[idx] = updated
-            persist()
-            return updated
-        }
-
-        let action = OfflineQueuedAction.updateCalendarReminder(
-            id: UUID(),
+        let id = UUID()
+        let fallback = OfflineQueuedAction.updateCalendarReminder(
+            id: id,
             reminderId: reminderId,
             title: title,
             payload: payload,
             createdAt: now
         )
-        items.append(action)
-        persist()
-        return action
+        guard let rec = try? store.enqueueUpdateCalendarReminder(
+            id: id.uuidString,
+            reminderId: reminderId,
+            title: title,
+            payloadJson: OfflineQueuedAction.encodeJSON(payload),
+            nowMs: Self.ms(now)
+        ) else { return fallback }
+        syncFromStore()
+        return OfflineQueuedAction.fromRustRecord(rec) ?? fallback
     }
 
     @discardableResult
@@ -411,38 +449,15 @@ public final class OfflineActionQueue {
         title: String,
         now: Date = Date()
     ) -> OfflineQueuedAction? {
-        var cancelledLocalCreate = false
-        items.removeAll { action in
-            switch action {
-            case .createCalendarReminder(_, let localId, _, _) where localId == reminderId:
-                cancelledLocalCreate = true
-                return true
-            case .updateCalendarReminder(_, let targetId, _, _, _) where targetId == reminderId:
-                return true
-            default:
-                return false
-            }
-        }
-        if cancelledLocalCreate || Self.isLocalId(reminderId) {
-            persist()
-            return nil
-        }
-        if let existing = items.first(where: {
-            if case .deleteCalendarReminder(_, let targetId, _, _) = $0 { return targetId == reminderId }
-            return false
-        }) {
-            persist()
-            return existing
-        }
-        let action = OfflineQueuedAction.deleteCalendarReminder(
-            id: UUID(),
+        let rec = try? store.enqueueDeleteCalendarReminder(
+            id: UUID().uuidString,
             reminderId: reminderId,
             title: title,
-            createdAt: now
+            nowMs: Self.ms(now)
         )
-        items.append(action)
-        persist()
-        return action
+        syncFromStore()
+        guard let unwrapped = rec ?? nil else { return nil }
+        return OfflineQueuedAction.fromRustRecord(unwrapped)
     }
 
     // MARK: - Enqueue (Saved Places)
@@ -453,72 +468,22 @@ public final class OfflineActionQueue {
         localId: String? = nil,
         now: Date = Date()
     ) -> OfflineQueuedAction {
-        var sanitized = payload
-        // Editing a locally-created place coalesces into its original unsent upsert.
-        if let pid = payload.id, Self.isLocalId(pid) {
-            sanitized.id = nil
-            if let idx = items.firstIndex(where: {
-                if case .upsertSavedPlace(_, let existingLocalId, _, _) = $0 { return existingLocalId == pid }
-                return false
-            }), case .upsertSavedPlace(let existingId, let existingLocalId, _, let createdAt) = items[idx] {
-                let updated = OfflineQueuedAction.upsertSavedPlace(
-                    id: existingId,
-                    localId: existingLocalId,
-                    payload: sanitized,
-                    createdAt: createdAt
-                )
-                items[idx] = updated
-                persist()
-                return updated
-            }
-            let action = OfflineQueuedAction.upsertSavedPlace(
-                id: UUID(),
-                localId: pid,
-                payload: sanitized,
-                createdAt: now
-            )
-            items.append(action)
-            persist()
-            return action
-        }
-
-        // Updating an existing server place coalesces into any queued upsert for the same ID.
-        if let serverId = sanitized.id, !serverId.isEmpty {
-            if let idx = items.firstIndex(where: {
-                if case .upsertSavedPlace(_, _, let existingPayload, _) = $0 { return existingPayload.id == serverId }
-                return false
-            }), case .upsertSavedPlace(let existingId, _, _, let createdAt) = items[idx] {
-                let updated = OfflineQueuedAction.upsertSavedPlace(
-                    id: existingId,
-                    localId: nil,
-                    payload: sanitized,
-                    createdAt: createdAt
-                )
-                items[idx] = updated
-                persist()
-                return updated
-            }
-            let action = OfflineQueuedAction.upsertSavedPlace(
-                id: UUID(),
-                localId: nil,
-                payload: sanitized,
-                createdAt: now
-            )
-            items.append(action)
-            persist()
-            return action
-        }
-
+        let id = UUID()
         let assignedLocalId = localId ?? "\(Self.localIdPrefix)place-\(UUID().uuidString.lowercased())"
-        let action = OfflineQueuedAction.upsertSavedPlace(
-            id: UUID(),
-            localId: assignedLocalId,
-            payload: sanitized,
+        let fallback = OfflineQueuedAction.upsertSavedPlace(
+            id: id,
+            localId: payload.id == nil ? assignedLocalId : nil,
+            payload: payload,
             createdAt: now
         )
-        items.append(action)
-        persist()
-        return action
+        guard let rec = try? store.enqueueUpsertSavedPlace(
+            id: id.uuidString,
+            localId: assignedLocalId,
+            payloadJson: OfflineQueuedAction.encodeJSON(payload),
+            nowMs: Self.ms(now)
+        ) else { return fallback }
+        syncFromStore()
+        return OfflineQueuedAction.fromRustRecord(rec) ?? fallback
     }
 
     @discardableResult
@@ -527,52 +492,26 @@ public final class OfflineActionQueue {
         label: String,
         now: Date = Date()
     ) -> OfflineQueuedAction? {
-        var cancelledLocalCreate = false
-        items.removeAll { action in
-            switch action {
-            case .upsertSavedPlace(_, let localId, let payload, _):
-                if localId == placeId {
-                    cancelledLocalCreate = true
-                    return true
-                }
-                if payload.id == placeId {
-                    return true
-                }
-                return false
-            default:
-                return false
-            }
-        }
-        if cancelledLocalCreate || Self.isLocalId(placeId) {
-            persist()
-            return nil
-        }
-        if let existing = items.first(where: {
-            if case .deleteSavedPlace(_, let targetId, _, _) = $0 { return targetId == placeId }
-            return false
-        }) {
-            persist()
-            return existing
-        }
-        let action = OfflineQueuedAction.deleteSavedPlace(
-            id: UUID(),
+        let rec = try? store.enqueueDeleteSavedPlace(
+            id: UUID().uuidString,
             placeId: placeId,
             label: label,
-            createdAt: now
+            nowMs: Self.ms(now)
         )
-        items.append(action)
-        persist()
-        return action
+        syncFromStore()
+        guard let unwrapped = rec ?? nil else { return nil }
+        return OfflineQueuedAction.fromRustRecord(unwrapped)
     }
 
     // MARK: - Management
 
     public func remove(id: UUID) {
-        items.removeAll { $0.id == id }
-        persist()
+        _ = try? store.remove(id: id.uuidString)
+        syncFromStore()
     }
 
     public func clearAll() {
+        _ = try? store.clear()
         items.removeAll()
         lastFlushError = nil
         try? FileManager.default.removeItem(at: fileURL)
@@ -595,6 +534,7 @@ public final class OfflineActionQueue {
         var resolvedIds: [String: String] = [:]
 
         while let next = items.first {
+            _ = try? store.markFlushing(id: next.id.uuidString)
             do {
                 switch next {
                 case .quickCapture(_, let text, _):
@@ -610,7 +550,7 @@ public final class OfflineActionQueue {
                 case .createCalendarEvent(_, let localId, let payload, _):
                     let created = try await client.send(CalendarAPI.createEvent(body: payload))
                     resolvedIds[localId] = created.id
-                    rewriteLocalId(localId, to: created.id)
+                    _ = try? store.rewriteLocalId(localId: localId, serverId: created.id)
                 case .updateCalendarEvent(_, let eventId, _, let payload, _):
                     let targetId = resolvedIds[eventId] ?? eventId
                     if !Self.isLocalId(targetId) {
@@ -624,7 +564,7 @@ public final class OfflineActionQueue {
                 case .createCalendarReminder(_, let localId, let payload, _):
                     let created = try await client.send(CalendarAPI.createReminder(body: payload))
                     resolvedIds[localId] = created.id
-                    rewriteLocalId(localId, to: created.id)
+                    _ = try? store.rewriteLocalId(localId: localId, serverId: created.id)
                 case .updateCalendarReminder(_, let reminderId, _, let payload, _):
                     let targetId = resolvedIds[reminderId] ?? reminderId
                     if !Self.isLocalId(targetId) {
@@ -644,7 +584,7 @@ public final class OfflineActionQueue {
                     let saved = try await client.send(CalendarAPI.upsertPlace(payload))
                     if let localId {
                         resolvedIds[localId] = saved.id
-                        rewriteLocalId(localId, to: saved.id)
+                        _ = try? store.rewriteLocalId(localId: localId, serverId: saved.id)
                     }
                 case .deleteSavedPlace(_, let placeId, _, _):
                     let targetId = resolvedIds[placeId] ?? placeId
@@ -652,154 +592,49 @@ public final class OfflineActionQueue {
                         _ = try await client.send(CalendarAPI.deletePlace(id: targetId))
                     }
                 }
-                items.removeFirst()
+                _ = try? store.popFront()
                 sent += 1
                 lastSyncedAt = Date()
-                persist()
+                syncFromStore()
             } catch let error as APIError {
                 switch error {
                 case .unreachable, .timeout, .unauthorized:
                     lastFlushError = error.userMessage
+                    _ = try? store.markRetry(id: next.id.uuidString, errorMessage: error.userMessage)
                     return sent
-                case .http(let status, _) where status >= 500 || status == 429:
-                    lastFlushError = error.userMessage
-                    return sent
+                case .http(let status, _) where status >= 0 && status <= Int(UInt16.max):
+                    switch oqClassifyHttpFlushError(status: UInt16(status)) {
+                    case .retryLater:
+                        lastFlushError = error.userMessage
+                        _ = try? store.markRetry(id: next.id.uuidString, errorMessage: error.userMessage)
+                        return sent
+                    case .dropPermanent:
+                        // Permanent 4xx/validation error (e.g. 404 already deleted on Mac): drop so later items still flush.
+                        lastFlushError = error.userMessage
+                        _ = try? store.popFront()
+                        syncFromStore()
+                    }
                 default:
-                    // Permanent 4xx/validation error (e.g. 404 already deleted on Mac): drop so later items still flush.
                     lastFlushError = error.userMessage
-                    items.removeFirst()
-                    persist()
+                    _ = try? store.popFront()
+                    syncFromStore()
                 }
             } catch {
                 lastFlushError = error.localizedDescription
+                _ = try? store.markRetry(id: next.id.uuidString, errorMessage: error.localizedDescription)
                 return sent
             }
         }
         return sent
     }
 
-    // MARK: - Merge & Remap Helpers
+    // MARK: - Helpers
 
-    private func rewriteLocalId(_ localId: String, to serverId: String) {
-        guard items.count > 1 else { return }
-        for i in 1..<items.count {
-            switch items[i] {
-            case .updateCalendarEvent(let id, let eventId, let title, let payload, let createdAt) where eventId == localId:
-                items[i] = .updateCalendarEvent(id: id, eventId: serverId, title: title, payload: payload, createdAt: createdAt)
-            case .deleteCalendarEvent(let id, let eventId, let title, let createdAt) where eventId == localId:
-                items[i] = .deleteCalendarEvent(id: id, eventId: serverId, title: title, createdAt: createdAt)
-            case .updateCalendarReminder(let id, let reminderId, let title, let payload, let createdAt) where reminderId == localId:
-                items[i] = .updateCalendarReminder(id: id, reminderId: serverId, title: title, payload: payload, createdAt: createdAt)
-            case .deleteCalendarReminder(let id, let reminderId, let title, let createdAt) where reminderId == localId:
-                items[i] = .deleteCalendarReminder(id: id, reminderId: serverId, title: title, createdAt: createdAt)
-            case .upsertSavedPlace(let id, let existingLocalId, var payload, let createdAt)
-                where existingLocalId == localId || payload.id == localId:
-                payload.id = serverId
-                items[i] = .upsertSavedPlace(id: id, localId: nil, payload: payload, createdAt: createdAt)
-            case .deleteSavedPlace(let id, let placeId, let label, let createdAt) where placeId == localId:
-                items[i] = .deleteSavedPlace(id: id, placeId: serverId, label: label, createdAt: createdAt)
-            default:
-                break
-            }
-        }
+    private func syncFromStore() {
+        items = store.list().compactMap(OfflineQueuedAction.fromRustRecord)
     }
 
-    private static func mergeEventUpdate(_ update: UpdateCalendarEventBody, into create: inout CreateCalendarEventBody) {
-        if let v = update.calendarName { create.calendarName = v }
-        if let v = update.calendarColor { create.calendarColor = v }
-        if let v = update.title { create.title = v }
-        if let v = update.notes { create.notes = v }
-        if let v = update.location { create.location = v }
-        if let v = update.locationTitle { create.locationTitle = v }
-        if update.clearCoords == true {
-            create.locationLat = nil
-            create.locationLng = nil
-        } else {
-            if let v = update.locationLat { create.locationLat = v }
-            if let v = update.locationLng { create.locationLng = v }
-        }
-        if let v = update.url { create.url = v }
-        if let v = update.startAt { create.startAt = v }
-        if let v = update.endAt { create.endAt = v }
-        if let v = update.allDay { create.allDay = v }
-        if let v = update.timezone { create.timezone = v }
-        if let v = update.status { create.status = v }
-        if let v = update.attendees { create.attendees = v }
-        if let v = update.recurrenceRule { create.recurrenceRule = v }
-    }
-
-    private static func mergeEventUpdate(_ update: UpdateCalendarEventBody, into base: inout UpdateCalendarEventBody) {
-        if let v = update.calendarName { base.calendarName = v }
-        if let v = update.calendarColor { base.calendarColor = v }
-        if let v = update.title { base.title = v }
-        if let v = update.notes { base.notes = v }
-        if let v = update.location { base.location = v }
-        if let v = update.locationTitle { base.locationTitle = v }
-        if update.clearCoords == true {
-            base.clearCoords = true
-            base.locationLat = nil
-            base.locationLng = nil
-        } else if update.locationLat != nil || update.locationLng != nil {
-            base.clearCoords = nil
-            if let v = update.locationLat { base.locationLat = v }
-            if let v = update.locationLng { base.locationLng = v }
-        }
-        if let v = update.url { base.url = v }
-        if let v = update.startAt { base.startAt = v }
-        if let v = update.endAt { base.endAt = v }
-        if let v = update.allDay { base.allDay = v }
-        if let v = update.timezone { base.timezone = v }
-        if let v = update.status { base.status = v }
-        if let v = update.attendees { base.attendees = v }
-        if let v = update.recurrenceRule { base.recurrenceRule = v }
-    }
-
-    private static func mergeReminderUpdate(_ update: UpdateCalendarReminderBody, into create: inout CreateCalendarReminderBody) {
-        if let v = update.listName { create.listName = v }
-        if let v = update.title { create.title = v }
-        if let v = update.notes { create.notes = v }
-        if update.clearDue == true {
-            create.dueAt = nil
-        } else if let v = update.dueAt {
-            create.dueAt = v
-        }
-        if let v = update.priority { create.priority = v }
-        if let v = update.completed { create.completed = v }
-    }
-
-    private static func mergeReminderUpdate(_ update: UpdateCalendarReminderBody, into base: inout UpdateCalendarReminderBody) {
-        if let v = update.listName { base.listName = v }
-        if let v = update.title { base.title = v }
-        if let v = update.notes { base.notes = v }
-        if update.clearDue == true {
-            base.clearDue = true
-            base.dueAt = nil
-        } else if let v = update.dueAt {
-            base.clearDue = nil
-            base.dueAt = v
-        }
-        if let v = update.priority { base.priority = v }
-        if let v = update.completed { base.completed = v }
-    }
-
-    private func persist() {
-        do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            let data = try JSONEncoder().encode(items)
-            try data.write(to: fileURL, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-        } catch {
-            // Best effort; in-memory queue stays intact.
-        }
-    }
-
-    private static func loadFromDisk(_ url: URL) -> [OfflineQueuedAction] {
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([OfflineQueuedAction].self, from: data)
-        else { return [] }
-        return decoded
+    private static func ms(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000.0).rounded())
     }
 }
