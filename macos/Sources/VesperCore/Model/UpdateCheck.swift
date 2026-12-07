@@ -25,7 +25,6 @@ public enum UpdateCheck {
         let data = try await transport(request)
         guard let json = String(data: data, encoding: .utf8) else { return nil }
         return shSetUpdatesPick(currentVersion: currentVersion, feedUrl: feedURL, releaseJson: json)
-            .map(UpdateInfo.init(ffi:))
     }
 }
 #endif

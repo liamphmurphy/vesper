@@ -124,52 +124,7 @@ public enum MissionControlLogic {
         lane == .mail ? .mail : .all
     }
 
-    public struct LaneCounts: Sendable, Equatable {
-        public let unblock: Int
-        public let review: Int
-        public let mail: Int
-        public let later: Int
-        public let oldestNeedsYouAt: String?
-
-        public init(unblock: Int = 0, review: Int = 0, mail: Int = 0, later: Int = 0, oldestNeedsYouAt: String? = nil) {
-            self.unblock = unblock
-            self.review = review
-            self.mail = mail
-            self.later = later
-            self.oldestNeedsYouAt = oldestNeedsYouAt
-        }
-
-        fileprivate init(_ raw: ShWsMissionLaneCounts) {
-            self.unblock = Int(raw.unblock)
-            self.review = Int(raw.review)
-            self.mail = Int(raw.mail)
-            self.later = Int(raw.later)
-            self.oldestNeedsYouAt = raw.oldestNeedsYouAt
-        }
-
-        fileprivate var rust: ShWsMissionLaneCounts {
-            ShWsMissionLaneCounts(
-                unblock: Int64(unblock),
-                review: Int64(review),
-                mail: Int64(mail),
-                later: Int64(later),
-                oldestNeedsYouAt: oldestNeedsYouAt
-            )
-        }
-
-        public var total: Int { unblock + review + mail + later }
-        public var needYou: Int { unblock + review + mail }
-
-        public func count(for lane: QueueLane?) -> Int {
-            switch lane {
-            case nil: total
-            case .unblock: unblock
-            case .review: review
-            case .mail: mail
-            case .later: later
-            }
-        }
-    }
+    public typealias LaneCounts = ShWsMissionLaneCounts
 
     public static func laneCounts(for items: [QueueItem]) -> LaneCounts {
         var counts: [QueueLane: Int] = [:]
@@ -211,7 +166,7 @@ public enum MissionControlLogic {
     }
 
     public static func headline(for counts: LaneCounts, now: Date = Date()) -> (title: String, detail: String) {
-        let h = shWsMissionHeadline(counts: counts.rust, nowEpoch: now.timeIntervalSince1970)
+        let h = shWsMissionHeadline(counts: counts, nowEpoch: now.timeIntervalSince1970)
         return (h.title, h.detail)
     }
 
@@ -243,103 +198,68 @@ public enum MissionControlLogic {
     // MARK: - Why It's Here
 
     public static func whyHere(_ item: QueueItem, now: Date = Date()) -> String {
+        var payloadKind = ""
+        var summary = ""
+        var actorName: String? = nil
+        var needsYou = false
+        var pushState: String? = nil
+        var changeCount: Int64 = 0
+        var mailReason = ""
+        var mailSourceFolder = ""
+        var mailTargetFolder = ""
+        var mailAction = ""
+        var mailDryRun = false
+        var mailUndone = false
+        var followupIsWaitingFor = false
+        var followupCreatedAt = ""
+        var followupDueAt = ""
+
         switch item.payload {
         case .inbox(let inboxItem):
-            return shWsMissionWhyHere(
-                payloadKind: "inbox",
-                summary: inboxItem.summary,
-                actorName: inboxItem.agent?.name,
-                needsYou: inboxItem.needsYou,
-                pushState: nil,
-                changeCount: 0,
-                mailReason: "",
-                mailSourceFolder: "",
-                mailTargetFolder: "",
-                mailAction: "",
-                mailDryRun: false,
-                mailUndone: false,
-                followupIsWaitingFor: false,
-                followupCreatedAt: "",
-                followupDueAt: "",
-                nowEpoch: now.timeIntervalSince1970
-            )
+            payloadKind = "inbox"
+            summary = inboxItem.summary
+            actorName = inboxItem.agent?.name
+            needsYou = inboxItem.needsYou
         case .pushRequest(let req):
-            return shWsMissionWhyHere(
-                payloadKind: "pushRequest",
-                summary: "",
-                actorName: req.persona?.name,
-                needsYou: false,
-                pushState: req.state.rawValue,
-                changeCount: 0,
-                mailReason: "",
-                mailSourceFolder: "",
-                mailTargetFolder: "",
-                mailAction: "",
-                mailDryRun: false,
-                mailUndone: false,
-                followupIsWaitingFor: false,
-                followupCreatedAt: "",
-                followupDueAt: "",
-                nowEpoch: now.timeIntervalSince1970
-            )
+            payloadKind = "pushRequest"
+            actorName = req.persona?.name
+            pushState = req.state.rawValue
         case .knowledgeReview(let rev):
-            return shWsMissionWhyHere(
-                payloadKind: "knowledgeReview",
-                summary: "",
-                actorName: nil,
-                needsYou: false,
-                pushState: nil,
-                changeCount: Int64(max(rev.pendingChangeIndices.count, rev.changes.count)),
-                mailReason: "",
-                mailSourceFolder: "",
-                mailTargetFolder: "",
-                mailAction: "",
-                mailDryRun: false,
-                mailUndone: false,
-                followupIsWaitingFor: false,
-                followupCreatedAt: "",
-                followupDueAt: "",
-                nowEpoch: now.timeIntervalSince1970
-            )
+            payloadKind = "knowledgeReview"
+            changeCount = Int64(max(rev.pendingChangeIndices.count, rev.changes.count))
         case .mailTriage(let entry):
-            return shWsMissionWhyHere(
-                payloadKind: "mailTriage",
-                summary: "",
-                actorName: nil,
-                needsYou: false,
-                pushState: nil,
-                changeCount: 0,
-                mailReason: entry.reason,
-                mailSourceFolder: entry.sourceFolder,
-                mailTargetFolder: entry.targetFolder,
-                mailAction: entry.action.rawValue,
-                mailDryRun: entry.dryRun,
-                mailUndone: entry.undoneAt?.value != nil,
-                followupIsWaitingFor: false,
-                followupCreatedAt: "",
-                followupDueAt: "",
-                nowEpoch: now.timeIntervalSince1970
-            )
+            payloadKind = "mailTriage"
+            mailReason = entry.reason
+            mailSourceFolder = entry.sourceFolder
+            mailTargetFolder = entry.targetFolder
+            mailAction = entry.action.rawValue
+            mailDryRun = entry.dryRun
+            mailUndone = entry.undoneAt?.value != nil
         case .followup(let followup):
-            return shWsMissionWhyHere(
-                payloadKind: "followup",
-                summary: "",
-                actorName: nil,
-                needsYou: false,
-                pushState: nil,
-                changeCount: 0,
-                mailReason: "",
-                mailSourceFolder: "",
-                mailTargetFolder: "",
-                mailAction: "",
-                mailDryRun: false,
-                mailUndone: false,
-                followupIsWaitingFor: followup.isWaitingFor,
-                followupCreatedAt: followup.createdAt,
-                followupDueAt: followup.dueAt,
-                nowEpoch: now.timeIntervalSince1970
-            )
+            payloadKind = "followup"
+            followupIsWaitingFor = followup.isWaitingFor
+            followupCreatedAt = followup.createdAt
+            followupDueAt = followup.dueAt
         }
+
+        return shWsMissionWhyHere(
+            payloadKind: payloadKind,
+            summary: summary,
+            actorName: actorName,
+            needsYou: needsYou,
+            pushState: pushState,
+            changeCount: changeCount,
+            mailReason: mailReason,
+            mailSourceFolder: mailSourceFolder,
+            mailTargetFolder: mailTargetFolder,
+            mailAction: mailAction,
+            mailDryRun: mailDryRun,
+            mailUndone: mailUndone,
+            followupIsWaitingFor: followupIsWaitingFor,
+            followupCreatedAt: followupCreatedAt,
+            followupDueAt: followupDueAt,
+            nowEpoch: now.timeIntervalSince1970
+        )
     }
 
     // MARK: - Shell Navigator
@@ -518,24 +438,7 @@ public enum MissionControlLogic {
         public let payload: QueuePayload
     }
 
-    public struct QueueCounts: Sendable, Equatable {
-        public let all: Int
-        public let inbox: Int
-        public let pushes: Int
-        public let knowledge: Int
-        public let mail: Int
-        public let lanes: LaneCounts
-
-        public func count(for filter: QueueFilter) -> Int {
-            switch filter {
-            case .all: all
-            case .inbox: inbox
-            case .pushes: pushes
-            case .knowledge: knowledge
-            case .mail: mail
-            }
-        }
-    }
+    public typealias QueueCounts = ShWsMissionQueueCounts
 
     public static func buildQueue(
         inboxItems: [API.InboxItem],
@@ -670,15 +573,7 @@ public enum MissionControlLogic {
             )
         }
 
-        let counts = QueueCounts(
-            all: Int(res.counts.all),
-            inbox: Int(res.counts.inbox),
-            pushes: Int(res.counts.pushes),
-            knowledge: Int(res.counts.knowledge),
-            mail: Int(res.counts.mail),
-            lanes: LaneCounts(res.counts.lanes)
-        )
-        return (items, counts)
+        return (items, res.counts)
     }
 
     public static func stepSelection(ids: [String], current: String?, delta: Int) -> String? {
@@ -789,10 +684,18 @@ public enum MissionControlLogic {
     }
 
     public static func keepSenderRule(for entry: API.MailTriageLogEntry) -> API.NewMailRule? {
-        guard let draft = shWsMissionKeepSenderRule(fromEmail: entry.fromEmail, fromName: entry.fromName) else {
-            return nil
-        }
-        return API.NewMailRule(
+        shWsMissionKeepSenderRule(fromEmail: entry.fromEmail, fromName: entry.fromName).map(mailRule(from:))
+    }
+
+    public static func moveDomainRule(
+        for entry: API.MailTriageLogEntry,
+        targetFolder: String
+    ) -> API.NewMailRule? {
+        shWsMissionMoveDomainRule(fromEmail: entry.fromEmail, targetFolder: targetFolder).map(mailRule(from:))
+    }
+
+    private static func mailRule(from draft: ShWsMissionMailRuleDraft) -> API.NewMailRule {
+        API.NewMailRule(
             action: API.NewMailRule.Action(rawValue: draft.action),
             enabled: true,
             matchField: API.NewMailRule.MatchField(rawValue: draft.matchField),
@@ -802,22 +705,41 @@ public enum MissionControlLogic {
             targetFolder: draft.targetFolder
         )
     }
+}
 
-    public static func moveDomainRule(
-        for entry: API.MailTriageLogEntry,
-        targetFolder: String
-    ) -> API.NewMailRule? {
-        guard let draft = shWsMissionMoveDomainRule(fromEmail: entry.fromEmail, targetFolder: targetFolder) else {
-            return nil
-        }
-        return API.NewMailRule(
-            action: API.NewMailRule.Action(rawValue: draft.action),
-            enabled: true,
-            matchField: API.NewMailRule.MatchField(rawValue: draft.matchField),
-            matchValue: draft.matchValue,
-            name: draft.name,
-            priority: Int(draft.priority),
-            targetFolder: draft.targetFolder
+extension ShWsMissionLaneCounts {
+    public init(unblock: Int = 0, review: Int = 0, mail: Int = 0, later: Int = 0, oldestNeedsYouAt: String? = nil) {
+        self.init(
+            unblock: Int64(unblock),
+            review: Int64(review),
+            mail: Int64(mail),
+            later: Int64(later),
+            oldestNeedsYouAt: oldestNeedsYouAt
         )
+    }
+
+    public var total: Int { Int(unblock + review + mail + later) }
+    public var needYou: Int { Int(unblock + review + mail) }
+
+    public func count(for lane: MissionControlLogic.QueueLane?) -> Int {
+        switch lane {
+        case nil: total
+        case .unblock: Int(unblock)
+        case .review: Int(review)
+        case .mail: Int(mail)
+        case .later: Int(later)
+        }
+    }
+}
+
+extension ShWsMissionQueueCounts {
+    public func count(for filter: MissionControlLogic.QueueFilter) -> Int {
+        switch filter {
+        case .all: Int(all)
+        case .inbox: Int(inbox)
+        case .pushes: Int(pushes)
+        case .knowledge: Int(knowledge)
+        case .mail: Int(mail)
+        }
     }
 }

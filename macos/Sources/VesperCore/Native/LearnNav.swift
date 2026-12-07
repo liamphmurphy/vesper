@@ -265,27 +265,10 @@ public enum LearnNav {
         )
     }
 
-    public enum Action: Sendable, Equatable {
-        case back
-        case delete
-        case planNext
-        case stopBuild
-        case reviewOutline(newTab: Bool)
-        case selectLesson(String, newTab: Bool)
-    }
+    public typealias Action = ShNavLearnStudyAction
 
     public static func action(for command: NativeCommand, lessonKeys: Set<String>) -> Action? {
-        guard let raw = shNavLearnRouteStudyCommand(cmd: command.shNavInput, lessonKeys: Array(lessonKeys)) else {
-            return nil
-        }
-        switch raw {
-        case .back: return .back
-        case .delete: return .delete
-        case .planNext: return .planNext
-        case .stopBuild: return .stopBuild
-        case .reviewOutline(let newTab): return .reviewOutline(newTab: newTab)
-        case .selectLesson(let key, let newTab): return .selectLesson(key, newTab: newTab)
-        }
+        shNavLearnRouteStudyCommand(cmd: command.shNavInput, lessonKeys: Array(lessonKeys))
     }
 
     // MARK: - Courses index navigator (/learn and /learn/:id build/outline)
@@ -413,22 +396,9 @@ public enum LearnNav {
         MenuItem(id: copyLinkMenu, label: "Copy Link", icon: "copy"),
     ]
 
-    public enum CoursesAction: Sendable, Equatable {
-        case newCourse
-        case search(String)
-        case retry
-        case openCourse(String, newTab: Bool)
-        case copyLink(String)
-    }
+    public typealias CoursesAction = ShNavLearnCoursesAction
 
     public static func coursesAction(for command: NativeCommand) -> CoursesAction? {
-        guard let raw = shNavLearnRouteCoursesCommand(cmd: command.shNavInput) else { return nil }
-        switch raw {
-        case .newCourse: return .newCourse
-        case .search(let value): return .search(value)
-        case .retry: return .retry
-        case .openCourse(let id, let newTab): return .openCourse(id, newTab: newTab)
-        case .copyLink(let id): return .copyLink(id)
-        }
+        shNavLearnRouteCoursesCommand(cmd: command.shNavInput)
     }
 }

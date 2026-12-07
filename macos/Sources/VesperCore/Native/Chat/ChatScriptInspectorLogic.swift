@@ -157,7 +157,7 @@ public enum ChatScriptInspectorLogic {
     // MARK: Result tree
 
     public struct JSONTreeRow: Sendable, Equatable, Identifiable {
-        public enum ScalarKind: Sendable, Equatable { case string, number, bool, null }
+        public typealias ScalarKind = CcChatJsonScalarKind
         public enum Content: Sendable, Equatable {
             case container(summary: String, expanded: Bool)
             case scalar(String, ScalarKind)
@@ -182,7 +182,7 @@ public enum ChatScriptInspectorLogic {
             case .container(let summary, let isExpanded):
                 .container(summary: summary, expanded: isExpanded)
             case .scalar(let text, let kind):
-                .scalar(text, mapScalarKind(kind))
+                .scalar(text, kind)
             }
             return JSONTreeRow(id: row.id, depth: Int(row.depth), key: row.key, content: content)
         }
@@ -195,14 +195,5 @@ public enum ChatScriptInspectorLogic {
             return nil
         }
         return ccChatScriptContainerSummary(jsonText: jsonText)
-    }
-
-    private static func mapScalarKind(_ kind: CcChatJsonScalarKind) -> JSONTreeRow.ScalarKind {
-        switch kind {
-        case .string: .string
-        case .number: .number
-        case .bool: .bool
-        case .null: .null
-        }
     }
 }

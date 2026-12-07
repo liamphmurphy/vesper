@@ -8,32 +8,17 @@ public enum CompanionChatCardsLogic {
     // MARK: Attachments
 
     /// How the phone previews a file: an inline player, PDFKit, an image, or Quick Look for the rest.
-    public enum MediaKind: Sendable, Equatable {
-        case image, audio, video, pdf, other
-    }
+    public typealias MediaKind = CcCompMediaKind
 
     /// The kind from the content type, falling back to the file extension when the type is generic
     /// (uploads from some browsers arrive as `application/octet-stream`).
     public static func mediaKind(contentType: String, filename: String) -> MediaKind {
-        switch ccCompChatCardsMediaKind(contentType: contentType, filename: filename) {
-        case .image: .image
-        case .audio: .audio
-        case .video: .video
-        case .pdf: .pdf
-        case .other: .other
-        }
+        ccCompChatCardsMediaKind(contentType: contentType, filename: filename)
     }
 
     /// SF Symbol for a file card of `kind`.
     public static func symbol(for kind: MediaKind) -> String {
-        let rust: CcCompMediaKind = switch kind {
-        case .image: .image
-        case .audio: .audio
-        case .video: .video
-        case .pdf: .pdf
-        case .other: .other
-        }
-        return ccCompChatCardsMediaSymbol(kind: rust)
+        ccCompChatCardsMediaSymbol(kind: kind)
     }
 
     /// A name safe to write in the app's cache: the server's filename can hold path separators or be
@@ -84,23 +69,12 @@ public enum CompanionChatCardsLogic {
     // MARK: Live entity cards
 
     /// Where tapping a resolved entity opens on the phone.
-    public enum EntityDestination: Sendable, Equatable {
-        case knowledgePage(id: String)
-        case run(id: String)
-        case chat(id: String)
-    }
+    public typealias EntityDestination = CcCompEntityDestination
 
     /// The phone screen for a resolved link target, or nil when the phone has none for it. The href
     /// is read first because it names the page a section or note belongs to; the kind and id cover
     /// targets whose href is a path the phone doesn't route.
     public static func destination(kind: String, id: String?, href: String?) -> EntityDestination? {
-        guard let dest = ccCompChatCardsEntityDestination(kind: kind, id: id, href: href) else {
-            return nil
-        }
-        switch dest {
-        case .knowledgePage(let id): return .knowledgePage(id: id)
-        case .run(let id): return .run(id: id)
-        case .chat(let id): return .chat(id: id)
-        }
+        ccCompChatCardsEntityDestination(kind: kind, id: id, href: href)
     }
 }

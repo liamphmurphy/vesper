@@ -110,22 +110,6 @@ public struct CompanionPairingPayload: Codable, Sendable, Equatable {
             throw CompanionPairingError(err)
         }
     }
-
-    static func base64URLEncode(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-
-    static func base64URLDecode(_ string: String) -> Data? {
-        var b64 = string
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let pad = (4 - b64.count % 4) % 4
-        if pad > 0 { b64 += String(repeating: "=", count: pad) }
-        return Data(base64Encoded: b64)
-    }
 }
 
 /// Persisted metadata for a paired Mac (the bearer token itself lives in Keychain).
@@ -160,12 +144,33 @@ public struct CompanionPairedHost: Codable, Sendable, Equatable {
     }
 }
 
-public enum CompanionTransportKind: String, Sendable, Equatable, Codable {
-    case lan
-    case tailscale
+public typealias CompanionTransportKind = CcCompTransportKind
+
+extension CcCompTransportKind: RawRepresentable, Codable {
+    public var rawValue: String {
+        switch self {
+        case .lan: "lan"
+        case .tailscale: "tailscale"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "lan": self = .lan
+        case "tailscale": self = .tailscale
+        default: return nil
+        }
+    }
 
     public var displayName: String {
-        ccCompTransportDisplayName(kind: self == .lan ? .lan : .tailscale)
+        ccCompTransportDisplayName(kind: self)
+    }
+}
+
+extension CcCompApiCall {
+    var apiCall: APICall {
+        let body = (try? JSONDecoder().decode(APIBody.self, from: Data(bodyJson.utf8))) ?? [:]
+        return APICall(method: method, path: path, body: body)
     }
 }
 

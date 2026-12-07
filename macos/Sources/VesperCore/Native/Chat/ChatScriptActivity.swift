@@ -5,40 +5,22 @@ import VesperClient
 
 /// How a `run_script` call ended (`codemode.Status` in `server/internal/codemode`), or
 /// `running` until its finished event arrives.
-public enum ChatScriptStatus: String, Sendable, Equatable, Hashable {
-    case running
-    case ok
-    case runtimeError = "runtime_error"
-    case syntaxError = "syntax_error"
-    case timeout
-    case limitExceeded = "limit_exceeded"
-    case cancelled
+public typealias ChatScriptStatus = TaScriptStatus
+
+extension TaScriptStatus {
+    public var rawValue: String {
+        switch self {
+        case .running: "running"
+        case .ok: "ok"
+        case .runtimeError: "runtime_error"
+        case .syntaxError: "syntax_error"
+        case .timeout: "timeout"
+        case .limitExceeded: "limit_exceeded"
+        case .cancelled: "cancelled"
+        }
+    }
 
     public var failed: Bool { self != .running && self != .ok }
-
-    init(_ status: TaScriptStatus) {
-        switch status {
-        case .running: self = .running
-        case .ok: self = .ok
-        case .runtimeError: self = .runtimeError
-        case .syntaxError: self = .syntaxError
-        case .timeout: self = .timeout
-        case .limitExceeded: self = .limitExceeded
-        case .cancelled: self = .cancelled
-        }
-    }
-
-    var ta: TaScriptStatus {
-        switch self {
-        case .running: .running
-        case .ok: .ok
-        case .runtimeError: .runtimeError
-        case .syntaxError: .syntaxError
-        case .timeout: .timeout
-        case .limitExceeded: .limitExceeded
-        case .cancelled: .cancelled
-        }
-    }
 }
 
 /// One tool call a script made, from its `script` run events with `phase: "call"`.
@@ -125,7 +107,7 @@ public struct ChatScriptRun: Sendable, Equatable, Identifiable {
         self.init(
             id: r.id,
             code: r.code,
-            status: ChatScriptStatus(r.status),
+            status: r.status,
             calls: r.calls.map(ChatScriptCall.init),
             startedAt: r.startedAt,
             durationMs: r.durationMs.map(Int.init),
@@ -178,7 +160,7 @@ public struct ChatScriptRun: Sendable, Equatable, Identifiable {
     /// One line for a step row: "4 calls · 412 ms · 2.1 KB", or "runtime_error · line 3".
     public var summary: String {
         taScriptSummary(
-            status: status.ta,
+            status: status,
             totalCalls: Int64(calls.count),
             runningCalls: Int64(runningCallCount),
             doneCalls: Int64(doneCallCount),

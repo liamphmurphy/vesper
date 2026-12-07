@@ -17,13 +17,23 @@ public enum CompanionPushAction {
 }
 
 /// Structured Vesper payload carried inside APNs `userInfo["vesper"]`.
-public struct CompanionPushPayload: Equatable, Sendable {
-    public var itemID: String
-    public var kind: String
-    public var href: String
-    public var runID: String?
-    public var agentHandle: String?
-    public var pushRequestID: String?
+public typealias CompanionPushPayload = CcCompPushPayload
+
+extension CcCompPushPayload {
+    public var itemID: String {
+        get { itemId }
+        set { itemId = newValue }
+    }
+
+    public var runID: String? {
+        get { runId }
+        set { runId = newValue }
+    }
+
+    public var pushRequestID: String? {
+        get { pushRequestId }
+        set { pushRequestId = newValue }
+    }
 
     public init(
         itemID: String = "",
@@ -33,31 +43,25 @@ public struct CompanionPushPayload: Equatable, Sendable {
         agentHandle: String? = nil,
         pushRequestID: String? = nil
     ) {
-        self.itemID = itemID
-        self.kind = kind
-        self.href = href
-        self.runID = runID
-        self.agentHandle = agentHandle
-        self.pushRequestID = pushRequestID
+        self.init(
+            itemId: itemID,
+            kind: kind,
+            href: href,
+            runId: runID,
+            agentHandle: agentHandle,
+            pushRequestId: pushRequestID
+        )
     }
 
     public init?(userInfo: [AnyHashable: Any]) {
         guard let vesper = userInfo["vesper"] as? [String: Any] else { return nil }
-        let normalized = ccCompPushNormalizePayload(
+        self = ccCompPushNormalizePayload(
             itemId: vesper["item_id"] as? String,
             kind: vesper["kind"] as? String,
             href: vesper["href"] as? String,
             runId: vesper["run_id"] as? String,
             agentHandle: vesper["agent_handle"] as? String,
             pushRequestId: vesper["push_request_id"] as? String
-        )
-        self.init(
-            itemID: normalized.itemId,
-            kind: normalized.kind,
-            href: normalized.href,
-            runID: normalized.runId,
-            agentHandle: normalized.agentHandle,
-            pushRequestID: normalized.pushRequestId
         )
     }
 }
@@ -72,12 +76,12 @@ public enum CompanionPushLogic {
 
     /// API call to register this paired device's APNs token on the Mac.
     public static func registerTokenRequest(token: String, environment: String) -> APICall {
-        decodeAPICall(ccCompPushRegisterTokenRequest(token: token, environment: environment))
+        ccCompPushRegisterTokenRequest(token: token, environment: environment).apiCall
     }
 
     /// API call to clear this paired device's APNs token on the Mac.
     public static func clearTokenRequest() -> APICall {
-        decodeAPICall(ccCompPushClearTokenRequest())
+        ccCompPushClearTokenRequest().apiCall
     }
 
     /// Maps an iOS/Watch notification action (Approve, Decline, or inline Reply) to
@@ -87,29 +91,16 @@ public enum CompanionPushLogic {
         actionIdentifier: String,
         replyText: String? = nil
     ) -> APICall? {
-        let rustPayload = CcCompPushPayload(
-            itemId: payload.itemID,
-            kind: payload.kind,
-            href: payload.href,
-            runId: payload.runID,
-            agentHandle: payload.agentHandle,
-            pushRequestId: payload.pushRequestID
-        )
-        return ccCompPushActionRequest(
-            payload: rustPayload,
+        ccCompPushActionRequest(
+            payload: payload,
             actionIdentifier: actionIdentifier,
             replyText: replyText
-        ).map(decodeAPICall)
+        )?.apiCall
     }
 
     /// Converts a server `href` inside an APNs payload into a `vesper://` deep link
     /// understood by `AppRouter.open(url:)`.
     public static func deepLinkURL(for payload: CompanionPushPayload) -> URL? {
         URL(string: ccCompPushDeepLink(href: payload.href))
-    }
-
-    private static func decodeAPICall(_ call: CcCompApiCall) -> APICall {
-        let body = (try? JSONDecoder().decode(APIBody.self, from: Data(call.bodyJson.utf8))) ?? [:]
-        return APICall(method: call.method, path: call.path, body: body)
     }
 }

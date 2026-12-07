@@ -41,25 +41,16 @@ public struct MockupCanvasMapping: Equatable, Sendable {
     }
 }
 
-public enum MockupResizeHandle: CaseIterable, Sendable {
-    case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left
+public typealias MockupResizeHandle = ShWsResizeHandle
 
-    private var rustHandle: ShWsResizeHandle {
-        switch self {
-        case .topLeft: .topLeft
-        case .top: .top
-        case .topRight: .topRight
-        case .right: .right
-        case .bottomRight: .bottomRight
-        case .bottom: .bottom
-        case .bottomLeft: .bottomLeft
-        case .left: .left
-        }
-    }
+extension ShWsResizeHandle: CaseIterable {
+    public static let allCases: [Self] = [
+        .topLeft, .top, .topRight, .right, .bottomRight, .bottom, .bottomLeft, .left,
+    ]
 
     public func anchor(in r: CGRect) -> CGPoint {
         let out = shWsMockupHandleAnchor(
-            handle: rustHandle,
+            handle: self,
             r: ShWsRect(x: Double(r.minX), y: Double(r.minY), width: Double(r.width), height: Double(r.height))
         )
         return CGPoint(x: out.x, y: out.y)
@@ -68,7 +59,7 @@ public enum MockupResizeHandle: CaseIterable, Sendable {
     /// The rect after dragging this handle by `d` (same space as `r`), never flipped or empty.
     public func resized(_ r: CGRect, by d: CGSize) -> CGRect {
         let out = shWsMockupHandleResized(
-            handle: rustHandle,
+            handle: self,
             r: ShWsRect(x: Double(r.minX), y: Double(r.minY), width: Double(r.width), height: Double(r.height)),
             delta: ShWsSize(width: Double(d.width), height: Double(d.height))
         )

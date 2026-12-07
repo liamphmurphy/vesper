@@ -3,37 +3,15 @@ import VesperClient
 
 /// A preserved assistant reply captured before regenerating the last turn so the user
 /// can compare earlier tries via a `< 1 / N >` switcher without losing the original text.
-public struct ChatReplyVariant: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let bodyMd: String
-    public let model: String?
-    public let harness: String?
-    public let createdAt: String
+public typealias ChatReplyVariant = CcChatReplyVariant
 
-    public init(id: String, bodyMd: String, model: String? = nil, harness: String? = nil, createdAt: String = "") {
-        self.id = id
-        self.bodyMd = bodyMd
-        self.model = model
-        self.harness = harness
-        self.createdAt = createdAt
-    }
-
-    fileprivate var rust: CcChatReplyVariant {
-        CcChatReplyVariant(id: id, bodyMd: bodyMd, model: model, harness: harness, createdAt: createdAt)
-    }
-
-    fileprivate init(_ rust: CcChatReplyVariant) {
-        self.init(id: rust.id, bodyMd: rust.bodyMd, model: rust.model, harness: rust.harness, createdAt: rust.createdAt)
-    }
-}
-
-extension ChatReplyVariant {
+extension CcChatReplyVariant: Identifiable {
     /// The id per-message state belongs to: the variant on screen when a reply has several, else
     /// the message's own.
     public static func displayedId(messageId: String, variants: [ChatReplyVariant], activeIndex: Int) -> String {
         ccChatReplyVariantDisplayedId(
             messageId: messageId,
-            variants: variants.map(\.rust),
+            variants: variants,
             activeIndex: Int64(activeIndex)
         )
     }
@@ -58,11 +36,10 @@ public struct ChatReplyVariantStore: Sendable, Equatable {
         reply: ChatReplyVariant
     ) {
         let key = Self.turnKey(chatId: chatId, userMessageId: userMessageId)
-        let updated = ccChatReplyVariantArchive(
-            existing: (archivedByTurn[key] ?? []).map(\.rust),
-            reply: reply.rust
+        archivedByTurn[key] = ccChatReplyVariantArchive(
+            existing: archivedByTurn[key] ?? [],
+            reply: reply
         )
-        archivedByTurn[key] = updated.map(ChatReplyVariant.init)
         selectedIndexByTurn[key] = nil
     }
 
@@ -75,11 +52,11 @@ public struct ChatReplyVariantStore: Sendable, Equatable {
     ) -> (items: [ChatReplyVariant], activeIndex: Int) {
         let key = Self.turnKey(chatId: chatId, userMessageId: userMessageId)
         let resolved = ccChatReplyVariantResolve(
-            archived: (archivedByTurn[key] ?? []).map(\.rust),
-            liveReply: liveReply.rust,
+            archived: archivedByTurn[key] ?? [],
+            liveReply: liveReply,
             selectedIndex: selectedIndexByTurn[key].map(Int64.init)
         )
-        return (resolved.items.map(ChatReplyVariant.init), Int(resolved.activeIndex))
+        return (resolved.items, Int(resolved.activeIndex))
     }
 
     public mutating func select(chatId: String, userMessageId: String, index: Int) {

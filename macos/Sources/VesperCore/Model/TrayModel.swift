@@ -4,39 +4,11 @@ import VesperClient
 // Port of desktop/src/tray-model.ts: the menu bar menu as data, so its content is unit tested and
 // the app only maps it onto NSMenu.
 
-public enum TrayAction: Equatable, Sendable {
-    case open
-    case openHref(String)
-    case quickCapture
-    case screenshot
-    case pauseRuns
-    case resumeRuns
-    case restartStack
-    case showLogs
-    case preferences
-    case quit
+public typealias TrayAction = ShSetTrayAction
 
-    init(ffi: ShSetTrayAction) {
-        switch ffi {
-        case .open: self = .open
-        case .openHref(let href): self = .openHref(href)
-        case .quickCapture: self = .quickCapture
-        case .screenshot: self = .screenshot
-        case .pauseRuns: self = .pauseRuns
-        case .resumeRuns: self = .resumeRuns
-        case .restartStack: self = .restartStack
-        case .showLogs: self = .showLogs
-        case .preferences: self = .preferences
-        case .quit: self = .quit
-        }
-    }
-}
+public typealias TrayMenuItem = ShSetTrayMenuItem
 
-public enum TrayMenuItem: Equatable, Sendable {
-    case header(String)
-    case item(label: String, action: TrayAction, enabled: Bool = true, accelerator: String? = nil)
-    case separator
-
+extension ShSetTrayMenuItem {
     /// The visible text, nil for a separator.
     public var label: String? {
         switch self {
@@ -50,27 +22,9 @@ public enum TrayMenuItem: Equatable, Sendable {
         if case .item(_, let a, _, _) = self { return a }
         return nil
     }
-
-    init(ffi: ShSetTrayMenuItem) {
-        switch ffi {
-        case .header(let label):
-            self = .header(label)
-        case .item(let label, let action, let enabled, let accelerator):
-            self = .item(label: label, action: TrayAction(ffi: action), enabled: enabled, accelerator: accelerator)
-        case .separator:
-            self = .separator
-        }
-    }
 }
 
-public struct ShortcutSetting: Sendable, Equatable {
-    public var enabled: Bool
-    public var shortcut: String
-    public init(enabled: Bool, shortcut: String) {
-        self.enabled = enabled
-        self.shortcut = shortcut
-    }
-}
+public typealias ShortcutSetting = ShSetShortcutInput
 
 public struct TrayMenuInput: Sendable {
     public var health: StackHealth
@@ -166,12 +120,12 @@ public enum TrayModel {
                 )
             },
             pausedByVesper: Int64(input.pausedByVesper),
-            quickCapture: input.quickCapture.map { ShSetShortcutInput(enabled: $0.enabled, shortcut: $0.shortcut) },
-            screenshot: input.screenshot.map { ShSetShortcutInput(enabled: $0.enabled, shortcut: $0.shortcut) },
+            quickCapture: input.quickCapture,
+            screenshot: input.screenshot,
             notice: input.notice,
             maxPerSection: Int64(input.maxPerSection)
         )
-        return shSetTrayBuildMenu(input: ffiInput).map(TrayMenuItem.init(ffi:))
+        return shSetTrayBuildMenu(input: ffiInput)
     }
 
     /// Whether the menu bar icon should display its top-right red attention dot.

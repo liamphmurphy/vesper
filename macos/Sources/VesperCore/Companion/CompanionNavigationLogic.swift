@@ -5,11 +5,7 @@ import VesperClient
 /// Healthy `.connected` sessions hide the top banner to reclaim vertical screen space on iPhone;
 /// transport details remain visible in More › Mac Connection.
 public enum CompanionConnectionBannerLogic: Sendable {
-    public enum BannerState: Sendable, Equatable {
-        case hidden
-        case connecting(hostName: String)
-        case unreachable(message: String)
-    }
+    public typealias BannerState = CcCompBannerState
 
     public enum StatusTone: Sendable, Equatable {
         case connectedLAN
@@ -30,14 +26,7 @@ public enum CompanionConnectionBannerLogic: Sendable {
 
     public static func banner(for state: CompanionConnectionState, hostName: String?) -> BannerState {
         let (phase, _, message) = rustState(state)
-        switch ccCompConnectionBanner(phase: phase, unreachableMessage: message, hostName: hostName) {
-        case .hidden:
-            return .hidden
-        case .connecting(let host):
-            return .connecting(hostName: host)
-        case .unreachable(let msg):
-            return .unreachable(message: msg)
-        }
+        return ccCompConnectionBanner(phase: phase, unreachableMessage: message, hostName: hostName)
     }
 
     public static func summary(for state: CompanionConnectionState, hostName: String?) -> ConnectionSummary {
@@ -59,7 +48,7 @@ public enum CompanionConnectionBannerLogic: Sendable {
         case .connecting:
             return (.connecting, nil, nil)
         case .connected(let transport, _):
-            return (.connected, transport == .lan ? .lan : .tailscale, nil)
+            return (.connected, transport, nil)
         case .unreachable(let msg):
             return (.unreachable, nil, msg)
         }
@@ -68,34 +57,9 @@ public enum CompanionConnectionBannerLogic: Sendable {
 
 /// Pure route mapping from validated `DeepLinks` navigation paths into iOS Companion destinations.
 public enum CompanionRouteLogic: Sendable {
-    public enum Destination: Sendable, Equatable {
-        case inbox
-        case voiceTriage
-        case mission
-        case chat(id: String)
-        case knowledge(id: String)
-        case run(id: String)
-        case spaces
-        case space(id: String)
-        case calendar
-        case maps
-        case activityWork
-    }
+    public typealias Destination = CcCompRouteDestination
 
     public static func destination(forPath path: String) -> Destination? {
-        guard let dest = ccCompRouteDestination(path: path) else { return nil }
-        switch dest {
-        case .inbox: return .inbox
-        case .voiceTriage: return .voiceTriage
-        case .mission: return .mission
-        case .chat(let id): return .chat(id: id)
-        case .knowledge(let id): return .knowledge(id: id)
-        case .run(let id): return .run(id: id)
-        case .spaces: return .spaces
-        case .space(let id): return .space(id: id)
-        case .calendar: return .calendar
-        case .maps: return .maps
-        case .activityWork: return .activityWork
-        }
+        ccCompRouteDestination(path: path)
     }
 }

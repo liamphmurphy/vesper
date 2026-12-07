@@ -13,15 +13,7 @@ public enum RecorderNav: Sendable {
     public static let recordingPrefix = "rec:"
     public static let hitPrefix = "hit:"
 
-    public enum Action: Sendable, Equatable {
-        case toggleRecord
-        case refresh
-        case openCapture
-        case selectRecording(id: String)
-        case selectSearchHit(recordingId: String, segmentId: String?)
-        case deleteRecording(id: String)
-        case search(String)
-    }
+    public typealias Action = ShNavRecorderAction
 
     public static func navModel(
         recordings: [MeetingRecording],
@@ -141,16 +133,6 @@ public enum RecorderNav: Sendable {
     }
 
     public static func action(for command: NativeCommand) -> Action? {
-        guard let raw = shNavRecorderRouteCommand(cmd: command.shNavInput) else { return nil }
-        switch raw {
-        case .toggleRecord: return .toggleRecord
-        case .refresh: return .refresh
-        case .openCapture: return .openCapture
-        case .selectRecording(let id): return .selectRecording(id: id)
-        case .selectSearchHit(let recordingId, let segmentId):
-            return .selectSearchHit(recordingId: recordingId, segmentId: segmentId)
-        case .deleteRecording(let id): return .deleteRecording(id: id)
-        case .search(let value): return .search(value)
-        }
+        shNavRecorderRouteCommand(cmd: command.shNavInput)
     }
 }

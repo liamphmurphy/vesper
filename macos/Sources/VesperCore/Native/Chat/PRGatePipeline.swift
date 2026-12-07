@@ -5,33 +5,8 @@ import VesperClient
 /// phases: live mid-turn `run_pr_gates` self-check, post-turn push staging
 /// confirmation/re-run, and the final push receipt.
 public struct PRGatePipeline: Sendable, Equatable {
-    public enum Tone: Sendable, Equatable {
-        case pending, running, passed, failed, warning
-
-        fileprivate init(_ rust: CcChatPrGateTone) {
-            switch rust {
-            case .pending: self = .pending
-            case .running: self = .running
-            case .passed: self = .passed
-            case .failed: self = .failed
-            case .warning: self = .warning
-            }
-        }
-    }
-
-    public struct Stage: Sendable, Equatable, Identifiable {
-        public let id: String
-        public let title: String
-        public let detail: String
-        public let tone: Tone
-
-        fileprivate init(_ rust: CcChatPrGateStage) {
-            self.id = rust.id
-            self.title = rust.title
-            self.detail = rust.detail
-            self.tone = Tone(rust.tone)
-        }
-    }
+    public typealias Tone = CcChatPrGateTone
+    public typealias Stage = CcChatPrGateStage
 
     public struct Cell: Sendable, Equatable {
         public let status: ChatPRGateCheckStatus
@@ -72,7 +47,7 @@ public struct PRGatePipeline: Sendable, Equatable {
     /// finished) mid-turn, before `request_push` creates a push request.
     public init(liveState: ChatPRGateLiveState) {
         let rust = ccChatPrGatePipelineFromLive(live: Self.rustLiveState(liveState))
-        self.stages = rust.stages.map(Stage.init)
+        self.stages = rust.stages
         self.rows = rust.rows.map(Row.init)
         self.hasSelfCheck = rust.hasSelfCheck
         self.missReason = rust.missReason
@@ -117,7 +92,7 @@ public struct PRGatePipeline: Sendable, Equatable {
             pushStateRaw: pushState?.rawValue,
             liveSelfCheck: liveSelfCheck.map(Self.rustLiveState)
         )
-        self.stages = rust.stages.map(Stage.init)
+        self.stages = rust.stages
         self.rows = rust.rows.map(Row.init)
         self.hasSelfCheck = rust.hasSelfCheck
         self.missReason = rust.missReason
@@ -186,3 +161,5 @@ public struct PRGatePipeline: Sendable, Equatable {
         }
     }
 }
+
+extension CcChatPrGateStage: Identifiable {}

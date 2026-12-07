@@ -20,19 +20,6 @@ private func seInboxItem(from item: InboxItem) -> SeInboxItem {
     )
 }
 
-private func desktopAlert(from alert: SeDesktopAlert) -> DesktopAlert {
-    DesktopAlert(
-        title: alert.title,
-        body: alert.body,
-        href: alert.href,
-        signature: alert.signature,
-        kind: alert.kind,
-        itemId: alert.itemId,
-        runId: alert.runId,
-        agentHandle: alert.agentHandle
-    )
-}
-
 /// Watches GET /api/v1/inbox so the Dock badge, the menu bar and notifications stay accurate even
 /// when no window is showing (desktop/src/notifications.ts `InboxMonitor`). It fetches now, then
 /// every 120 s as a fallback, and immediately when `handleServerEvent` is given an inbox-relevant
@@ -112,7 +99,7 @@ public final class InboxMonitor {
             onBadgeChange?(result.badgeText, Int(result.badgeCount))
             onItems?(items)
             for rawAlert in result.alerts {
-                let alert = desktopAlert(from: rawAlert)
+                let alert = rawAlert.desktopAlert
                 if shouldNotify?(alert.href) ?? true { onAlert?(alert) }
             }
         } catch APIError.unauthorized {

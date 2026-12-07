@@ -2,60 +2,19 @@ import Foundation
 import VesperClient
 
 /// Where the text streaming right now renders in a running turn.
-public enum ChatLiveTextPlacement: Sendable, Equatable {
-    /// The turn's first line, above the working card. It lands there whichever way the turn
-    /// goes: a tool call makes it the opening line (stored as its own message there), and a
-    /// turn without tools makes it the reply.
-    case opening
-    /// A later line short enough for the card's character to say in its caption.
-    case caption
-    /// A later line that outgrew the caption, shown as reply text under the card.
-    case reply
-}
+public typealias ChatLiveTextPlacement = CcChatLiveTextPlacement
 
 /// Unified ordered text blocks rendered above the bottom activity diorama in a live turn
 /// (Text-First + Bottom Diorama).
-public struct ChatLiveStreamBlocks: Sendable, Equatable {
-    /// Segments closed by tool resets (plus `confirmedOpening` on a mid-turn SSE reconnect when
-    /// the client joined after the opening line closed), oldest first.
-    public var settled: [String]
-    /// True when `liveText` is non-empty and should render at index `settled.count`.
-    public var hasLive: Bool
+public typealias ChatLiveStreamBlocks = CcChatLiveStreamBlocks
 
-    public init(settled: [String] = [], hasLive: Bool = false) {
-        self.settled = settled
-        self.hasLive = hasLive
-    }
-
+extension CcChatLiveStreamBlocks {
     public var isEmpty: Bool { settled.isEmpty && !hasLive }
 }
 
 /// Everything a running turn has said or is saying, placed so that a tool call's reset never
 /// moves or removes a line.
-public struct ChatLiveVoice: Sendable, Equatable {
-    /// The turn's first line after a tool call closed it.
-    public var settledOpening: String?
-    /// The newest closed mid-turn line that fit a caption. It stays in the card until a newer
-    /// caption streams.
-    public var settledCaption: String?
-    /// Closed mid-turn lines that outgrew a caption, oldest first. They stay under the card for
-    /// the rest of the turn.
-    public var settledReplies: [String]
-    /// Where the text streaming right now renders, or nil when nothing is streaming.
-    public var live: ChatLiveTextPlacement?
-
-    public init(
-        settledOpening: String? = nil,
-        settledCaption: String? = nil,
-        settledReplies: [String] = [],
-        live: ChatLiveTextPlacement? = nil
-    ) {
-        self.settledOpening = settledOpening
-        self.settledCaption = settledCaption
-        self.settledReplies = settledReplies
-        self.live = live
-    }
-}
+public typealias ChatLiveVoice = CcChatLiveVoice
 
 /// Places a running turn's streamed text: the first line above the card, later lines in the
 /// card's caption, and anything too long for a caption under the card. Nothing it places
@@ -73,23 +32,10 @@ public enum ChatLiveCaptionLogic {
 
     /// Places a turn's text.
     public static func voice(closedSegments: [String], liveText: String, confirmedOpening: String?) -> ChatLiveVoice {
-        let rust = ccChatLiveCaptionVoice(
+        ccChatLiveCaptionVoice(
             closedSegments: closedSegments,
             liveText: liveText,
             confirmedOpening: confirmedOpening
-        )
-        let placement: ChatLiveTextPlacement? = rust.live.map {
-            switch $0 {
-            case .opening: .opening
-            case .caption: .caption
-            case .reply: .reply
-            }
-        }
-        return ChatLiveVoice(
-            settledOpening: rust.settledOpening,
-            settledCaption: rust.settledCaption,
-            settledReplies: rust.settledReplies,
-            live: placement
         )
     }
 
@@ -99,12 +45,11 @@ public enum ChatLiveCaptionLogic {
         liveText: String,
         confirmedOpening: String?
     ) -> ChatLiveStreamBlocks {
-        let rust = ccChatLiveCaptionStreamBlocks(
+        ccChatLiveCaptionStreamBlocks(
             closedSegments: closedSegments,
             liveText: liveText,
             confirmedOpening: confirmedOpening
         )
-        return ChatLiveStreamBlocks(settled: rust.settled, hasLive: rust.hasLive)
     }
 
     /// Character count at which an active prose segment (without an explicit `writing_reply`

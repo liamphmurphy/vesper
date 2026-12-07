@@ -3,29 +3,10 @@ import VesperClient
 
 // MARK: - Gallery & Product Cards (Web & Article Images)
 
-public struct ChatGalleryItem: Sendable, Equatable, Hashable {
-    public var image: String?
-    public var url: String?
-    public var caption: String?
-    public var source: String?
+public typealias ChatGalleryItem = RbGalleryItem
+public typealias ChatGallerySpec = RbGallerySpec
 
-    public init(image: String? = nil, url: String? = nil, caption: String? = nil, source: String? = nil) {
-        self.image = image
-        self.url = url
-        self.caption = caption
-        self.source = source
-    }
-}
-
-public struct ChatGallerySpec: Sendable, Equatable {
-    public var title: String?
-    public var items: [ChatGalleryItem]
-
-    public init(title: String? = nil, items: [ChatGalleryItem]) {
-        self.title = title
-        self.items = items
-    }
-
+extension RbGallerySpec {
     public static func isGalleryFence(_ info: String?) -> Bool {
         guard let first = info?.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isWhitespace).first else {
             return false
@@ -35,56 +16,14 @@ public struct ChatGallerySpec: Sendable, Equatable {
 
     /// Parsed by the Rust core (`rich_blocks/cards/media.rs`).
     public static func parse(_ code: String) -> ChatGallerySpec? {
-        guard let spec = parseRbGallery(source: code) else { return nil }
-        return ChatGallerySpec(
-            title: spec.title,
-            items: spec.items.map {
-                ChatGalleryItem(image: $0.image, url: $0.url, caption: $0.caption, source: $0.source)
-            }
-        )
+        parseRbGallery(source: code)
     }
 }
 
-public struct ChatProductItem: Sendable, Equatable, Hashable {
-    public var name: String
-    public var url: String?
-    public var image: String?
-    public var price: String?
-    public var rating: String?
-    public var badge: String?
-    public var description: String?
-    public var specs: [String]
+public typealias ChatProductItem = RbProductItem
+public typealias ChatProductSpec = RbProductSpec
 
-    public init(
-        name: String,
-        url: String? = nil,
-        image: String? = nil,
-        price: String? = nil,
-        rating: String? = nil,
-        badge: String? = nil,
-        description: String? = nil,
-        specs: [String] = []
-    ) {
-        self.name = name
-        self.url = url
-        self.image = image
-        self.price = price
-        self.rating = rating
-        self.badge = badge
-        self.description = description
-        self.specs = specs
-    }
-}
-
-public struct ChatProductSpec: Sendable, Equatable {
-    public var title: String?
-    public var items: [ChatProductItem]
-
-    public init(title: String? = nil, items: [ChatProductItem]) {
-        self.title = title
-        self.items = items
-    }
-
+extension RbProductSpec {
     public static func isProductFence(_ info: String?) -> Bool {
         guard let first = info?.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isWhitespace).first else {
             return false
@@ -94,22 +33,7 @@ public struct ChatProductSpec: Sendable, Equatable {
 
     /// Parsed by the Rust core (`rich_blocks/cards/media.rs`).
     public static func parse(_ code: String) -> ChatProductSpec? {
-        guard let spec = parseRbProduct(source: code) else { return nil }
-        return ChatProductSpec(
-            title: spec.title,
-            items: spec.items.map {
-                ChatProductItem(
-                    name: $0.name,
-                    url: $0.url,
-                    image: $0.image,
-                    price: $0.price,
-                    rating: $0.rating,
-                    badge: $0.badge,
-                    description: $0.description,
-                    specs: $0.specs
-                )
-            }
-        )
+        parseRbProduct(source: code)
     }
 }
 

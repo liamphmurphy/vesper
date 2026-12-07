@@ -73,23 +73,7 @@ public enum CustomAppStandaloneLogic {
         }
     }
 
-    public struct MountEntry: Sendable, Equatable, Identifiable {
-        public var id: String { name }
-        public let name: String
-        public let hostPath: String?
-        public let description: String?
-
-        public var isConfigured: Bool {
-            guard let hostPath else { return false }
-            return !hostPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-
-        public init(name: String, hostPath: String?, description: String?) {
-            self.name = name
-            self.hostPath = hostPath
-            self.description = description
-        }
-    }
+    public typealias MountEntry = ShWsCustomAppMountEntry
 
     public struct PermissionsSnapshot: Sendable, Equatable {
         public let osCapabilities: [CapabilityEntry]
@@ -148,7 +132,7 @@ public enum CustomAppStandaloneLogic {
             osCapabilities: res.osCapabilities.map(mapEntry),
             bridgeCapabilities: res.bridgeCapabilities.map(mapEntry),
             externalCapabilities: res.externalCapabilities.map(mapEntry),
-            mounts: res.mounts.map { MountEntry(name: $0.name, hostPath: $0.hostPath, description: $0.description) }
+            mounts: res.mounts
         )
     }
 
@@ -224,5 +208,14 @@ public enum CustomAppStandaloneLogic {
         var next = current
         next[key] = mode
         return next
+    }
+}
+
+extension ShWsCustomAppMountEntry: Identifiable {
+    public var id: String { name }
+
+    public var isConfigured: Bool {
+        guard let hostPath else { return false }
+        return !hostPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }

@@ -2,23 +2,23 @@ import Foundation
 import VesperClient
 
 /// What a stored MetricKit report holds; the tag in its file name.
-public enum DiagnosticsKind: String, Sendable, CaseIterable {
-    /// Crashes, hangs, CPU and disk-write exceptions.
-    case diagnostic
-    /// Daily performance metrics.
-    case metric
+public typealias DiagnosticsKind = ShBrDiagnosticsKind
 
-    fileprivate var rust: ShBrDiagnosticsKind {
+extension ShBrDiagnosticsKind: CaseIterable {
+    public static let allCases: [Self] = [.diagnostic, .metric]
+
+    public var rawValue: String {
         switch self {
-        case .diagnostic: .diagnostic
-        case .metric: .metric
+        case .diagnostic: "diagnostic"
+        case .metric: "metric"
         }
     }
 
-    fileprivate init(rust: ShBrDiagnosticsKind) {
-        switch rust {
-        case .diagnostic: self = .diagnostic
-        case .metric: self = .metric
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "diagnostic": self = .diagnostic
+        case "metric": self = .metric
+        default: return nil
         }
     }
 }
@@ -68,7 +68,7 @@ public struct DiagnosticsStore: Sendable {
     public static func fileName(date: Date, kind: DiagnosticsKind, sequence: Int = 1) -> String {
         shBrDiagFileName(
             unixSecs: Int64(floor(date.timeIntervalSince1970)),
-            kind: kind.rust,
+            kind: kind,
             sequence: Int64(sequence)
         )
     }
@@ -76,7 +76,7 @@ public struct DiagnosticsStore: Sendable {
     /// The date and kind a stored name encodes; nil for anything else in the folder.
     public static func parse(fileName name: String) -> (date: Date, kind: DiagnosticsKind)? {
         guard let parsed = shBrDiagParseFileName(name: name) else { return nil }
-        return (Date(timeIntervalSince1970: TimeInterval(parsed.timestampSecs)), DiagnosticsKind(rust: parsed.kind))
+        return (Date(timeIntervalSince1970: TimeInterval(parsed.timestampSecs)), parsed.kind)
     }
 
     // MARK: Reading and writing
@@ -88,7 +88,7 @@ public struct DiagnosticsStore: Sendable {
             DiagnosticsReport(
                 url: directory.appendingPathComponent(entry.fileName),
                 date: Date(timeIntervalSince1970: TimeInterval(entry.timestampSecs)),
-                kind: DiagnosticsKind(rust: entry.kind)
+                kind: entry.kind
             )
         }
     }
@@ -106,7 +106,7 @@ public struct DiagnosticsStore: Sendable {
         let nextName = shBrDiagNextFileName(
             existingNames: existing.map(\.fileName),
             unixSecs: Int64(floor(date.timeIntervalSince1970)),
-            kind: kind.rust
+            kind: kind
         )
         let url = directory.appendingPathComponent(nextName)
         try json.write(to: url, options: .atomic)
@@ -138,7 +138,7 @@ public struct DiagnosticsStore: Sendable {
             guard let data = try? Data(contentsOf: report.url) else { return nil }
             return ShBrDiagnosticsExportInput(
                 fileName: report.fileName,
-                kind: report.kind.rust,
+                kind: report.kind,
                 payloadBytes: data
             )
         }

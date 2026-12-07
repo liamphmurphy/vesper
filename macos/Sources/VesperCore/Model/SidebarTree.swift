@@ -78,11 +78,7 @@ public enum SidebarTree {
         }
     }
 
-    public enum AreaClickOutcome: Equatable, Sendable {
-        case navigate(String)
-        case openInNewTab(String)
-        case showAppsMenu
-    }
+    public typealias AreaClickOutcome = ShNavAreaClickOutcome
 
     /// What clicking a left-sidebar area button does: ⌘-click always opens in a new tab;
     /// clicking Apps opens its menu when custom apps or tools exist, else navigates to `/apps`.
@@ -92,15 +88,11 @@ public enum SidebarTree {
         hasApps: Bool = false,
         commandClick: Bool
     ) -> AreaClickOutcome {
-        switch shNavSidebarAreaClick(
+        shNavSidebarAreaClick(
             href: href,
             isAppsButton: isAppsButton,
             hasApps: hasApps,
             commandClick: commandClick
-        ) {
-        case .navigate(let h): .navigate(h)
-        case .openInNewTab(let h): .openInNewTab(h)
-        case .showAppsMenu: .showAppsMenu
-        }
+        )
     }
 }

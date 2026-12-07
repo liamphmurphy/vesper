@@ -50,8 +50,7 @@ public enum ChatPromptTemplateLogic {
 
     /// Parses a `#slug [arg]` single-line prompt template invocation (in addition to `/slug [arg]`).
     public static func parseHashTrigger(_ text: String) -> ChatParsedCommand? {
-        guard let rust = ccChatPromptTemplateParseHashTrigger(text: text) else { return nil }
-        return ChatParsedCommand(name: rust.name, arg: rust.arg)
+        ccChatPromptTemplateParseHashTrigger(text: text).map { ChatParsedCommand(name: $0.name, arg: $0.arg) }
     }
 
     /// Detects an active `#query` menu at the start of a single-line composer draft.

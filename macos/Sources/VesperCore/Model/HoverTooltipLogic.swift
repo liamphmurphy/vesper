@@ -3,39 +3,13 @@ import VesperClient
 
 /// Screen-coordinate geometry primitives for pure tooltip placement math in `VesperCore`.
 /// Uses macOS screen coordinates where `minY` is the bottom edge and `maxY` is the top edge.
-public struct TooltipPoint: Sendable, Equatable {
-    public var x: Double
-    public var y: Double
+public typealias TooltipPoint = ShNavTooltipPoint
 
-    public init(x: Double, y: Double) {
-        self.x = x
-        self.y = y
-    }
-}
+public typealias TooltipSize = ShNavTooltipSize
 
-public struct TooltipSize: Sendable, Equatable {
-    public var width: Double
-    public var height: Double
+public typealias TooltipRect = ShNavTooltipRect
 
-    public init(width: Double, height: Double) {
-        self.width = width
-        self.height = height
-    }
-}
-
-public struct TooltipRect: Sendable, Equatable {
-    public var x: Double
-    public var y: Double
-    public var width: Double
-    public var height: Double
-
-    public init(x: Double, y: Double, width: Double, height: Double) {
-        self.x = x
-        self.y = y
-        self.width = width
-        self.height = height
-    }
-
+extension ShNavTooltipRect {
     public var minX: Double { x }
     public var midX: Double { x + width / 2 }
     public var maxX: Double { x + width }
@@ -44,12 +18,7 @@ public struct TooltipRect: Sendable, Equatable {
     public var maxY: Double { y + height }
 }
 
-public enum TooltipPlacement: Sendable, Equatable {
-    /// Centered below the anchor (flipping above near the bottom edge).
-    case below
-    /// To the leading (left) side of the anchor, vertically centered (for the trailing right rail).
-    case leading
-}
+public typealias TooltipPlacement = ShNavTooltipPlacement
 
 /// Pure positioning and hover-delay policy for floating AppKit hover tooltips.
 /// Backed by the Rust core (`shell/nav/hover_tooltip.rs`).
@@ -78,18 +47,13 @@ public enum HoverTooltipLogic: Sendable {
         edgePadding: Double = 6,
         placement: TooltipPlacement = .below
     ) -> TooltipPoint {
-        let rustPlacement: ShNavTooltipPlacement = switch placement {
-        case .below: .below
-        case .leading: .leading
-        }
-        let pt = shNavTooltipOrigin(
-            anchor: ShNavTooltipRect(x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height),
-            tooltipSize: ShNavTooltipSize(width: tooltipSize.width, height: tooltipSize.height),
-            visibleFrame: ShNavTooltipRect(x: visibleFrame.x, y: visibleFrame.y, width: visibleFrame.width, height: visibleFrame.height),
+        shNavTooltipOrigin(
+            anchor: anchor,
+            tooltipSize: tooltipSize,
+            visibleFrame: visibleFrame,
             gap: gap,
             edgePadding: edgePadding,
-            placement: rustPlacement
+            placement: placement
         )
-        return TooltipPoint(x: pt.x, y: pt.y)
     }
 }

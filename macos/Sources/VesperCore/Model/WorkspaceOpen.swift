@@ -8,10 +8,7 @@ import VesperClient
 
 public enum OpenTarget: String, Sendable, CaseIterable { case finder, terminal, editor }
 
-public struct OpenCommand: Sendable, Equatable {
-    public var file: String
-    public var args: [String]
-}
+public typealias OpenCommand = ShNavOpenCommand
 
 public enum WorkspaceOpen {
     /// Whether `realDir` (already realpath'd) is strictly inside one of the (realpath'd) workspace
@@ -51,7 +48,7 @@ public enum WorkspaceOpen {
     /// validated as plain words.
     public static func openCommand(_ target: OpenTarget, dir: String, workspaces ws: NativeSettings.Workspaces) throws -> OpenCommand? {
         guard dir.hasPrefix("/") else { throw WorkspaceOpenError.relativePath }
-        let raw = shNavWorkspaceOpenCommand(
+        return shNavWorkspaceOpenCommand(
             target: target.rawValue,
             dir: dir,
             terminalApp: ws.terminalApp,
@@ -62,7 +59,6 @@ public enum WorkspaceOpen {
             editorCommand: ws.editor.command,
             editorCommandValid: isValidTerminalCommand(ws.editor.command)
         )
-        return raw.map { OpenCommand(file: $0.file, args: $0.args) }
     }
 }
 

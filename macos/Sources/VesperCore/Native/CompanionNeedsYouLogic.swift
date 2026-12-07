@@ -7,43 +7,7 @@ import VesperClient
 /// proposals, and the War Room's due decision reviews).
 public enum CompanionNeedsYouLogic {
     /// One group in the list, in the order the tab shows them (most urgent first).
-    public enum Kind: String, CaseIterable, Sendable, Identifiable {
-        case inbox, pushes, prReviews, mailDrafts, calendar, knowledge, decisions
-
-        public var id: String { rawValue }
-
-        fileprivate var rust: CcCompNeedsYouKind {
-            switch self {
-            case .inbox: .inbox
-            case .pushes: .pushes
-            case .prReviews: .prReviews
-            case .mailDrafts: .mailDrafts
-            case .calendar: .calendar
-            case .knowledge: .knowledge
-            case .decisions: .decisions
-            }
-        }
-
-        fileprivate init(_ rust: CcCompNeedsYouKind) {
-            switch rust {
-            case .inbox: self = .inbox
-            case .pushes: self = .pushes
-            case .prReviews: self = .prReviews
-            case .mailDrafts: self = .mailDrafts
-            case .calendar: self = .calendar
-            case .knowledge: self = .knowledge
-            case .decisions: self = .decisions
-            }
-        }
-
-        public var label: String {
-            ccCompNeedsYouKindLabel(kind: rust)
-        }
-
-        public var systemImage: String {
-            ccCompNeedsYouKindSymbol(kind: rust)
-        }
-    }
+    public typealias Kind = CcCompNeedsYouKind
 
     /// Everything loaded from the server, before narrowing to what still waits on the person.
     public struct Snapshot: Sendable, Equatable {
@@ -127,7 +91,7 @@ public enum CompanionNeedsYouLogic {
 
     /// Groups with at least one item, in display order. Pass an `actionable` snapshot.
     public static func sections(_ s: Snapshot) -> [(kind: Kind, count: Int)] {
-        ccCompNeedsYouSections(counts: kindCounts(s)).map { (Kind($0.kind), Int($0.count)) }
+        ccCompNeedsYouSections(counts: kindCounts(s)).map { ($0.kind, Int($0.count)) }
     }
 
     /// Breakdown of what "Clear All" can act on in the iOS Companion Needs You tab.
@@ -261,4 +225,27 @@ public enum CompanionNeedsYouLogic {
         )
         return indices.map { items[Int($0)] }
     }
+}
+
+extension CcCompNeedsYouKind: CaseIterable, Identifiable {
+    public static let allCases: [Self] = [
+        .inbox, .pushes, .prReviews, .mailDrafts, .calendar, .knowledge, .decisions,
+    ]
+
+    public var rawValue: String {
+        switch self {
+        case .inbox: "inbox"
+        case .pushes: "pushes"
+        case .prReviews: "prReviews"
+        case .mailDrafts: "mailDrafts"
+        case .calendar: "calendar"
+        case .knowledge: "knowledge"
+        case .decisions: "decisions"
+        }
+    }
+
+    public var id: String { rawValue }
+
+    public var label: String { ccCompNeedsYouKindLabel(kind: self) }
+    public var systemImage: String { ccCompNeedsYouKindSymbol(kind: self) }
 }

@@ -9,19 +9,7 @@ public enum HomeLogic {
 
     /// The Mission Control glance on Home: one line on how much of the queue needs you, from
     /// the summary counts Home already loads.
-    public struct QueueGlance: Sendable, Equatable {
-        /// "3 need you", or "All clear".
-        public var title: String
-        /// "2 approvals · 1 review", or a calm line when nothing waits.
-        public var detail: String
-        public var isClear: Bool
-
-        public init(title: String, detail: String, isClear: Bool) {
-            self.title = title
-            self.detail = detail
-            self.isClear = isClear
-        }
-    }
+    public typealias QueueGlance = ShWsHomeQueueGlance
 
     public static func showsEngineeringHero(summary: HomeSummary, lens: HomeLens) -> Bool {
         shWsHomeShowsEngineeringHero(
@@ -32,12 +20,11 @@ public enum HomeLogic {
     }
 
     public static func queueGlance(counts: HomeCounts) -> QueueGlance {
-        let g = shWsHomeQueueGlance(
+        shWsHomeQueueGlance(
             approvals: Int64(counts.approvals),
             knowledgeReviews: Int64(counts.knowledgeReviews),
             mailFollowups: Int64(counts.mailFollowups)
         )
-        return QueueGlance(title: g.title, detail: g.detail, isClear: g.isClear)
     }
 
     /// Compact `"Next: Standup 10:00 (42m)"` header chip for the Engineering lens.
@@ -148,33 +135,18 @@ public enum HomeLogic {
     }
 
     /// What a sidebar command on Home asks for.
-    public enum SidebarIntent: Sendable, Equatable {
-        case navigate(String, newTab: Bool)
-        case newApp
-        case openStandalone(slug: String)
-        case deleteApp(slug: String)
-        case search(String)
-    }
+    public typealias SidebarIntent = ShWsHomeSidebarIntent
 
     public static func sidebarIntent(for command: NativeCommand) -> SidebarIntent? {
-        let raw: ShWsHomeSidebarIntent?
         switch command {
         case .navAction(let nId, let actionId, let itemId, _):
-            raw = shWsHomeSidebarIntent(commandKind: "navAction", navigatorId: nId, controlId: actionId, itemId: itemId, value: "", newTab: false)
+            shWsHomeSidebarIntent(commandKind: "navAction", navigatorId: nId, controlId: actionId, itemId: itemId, value: "", newTab: false)
         case .navSearch(let nId, let sId, let value):
-            raw = shWsHomeSidebarIntent(commandKind: "navSearch", navigatorId: nId, controlId: sId, itemId: nil, value: value, newTab: false)
+            shWsHomeSidebarIntent(commandKind: "navSearch", navigatorId: nId, controlId: sId, itemId: nil, value: value, newTab: false)
         case .navActivate(let nId, let itemId, let newTab):
-            raw = shWsHomeSidebarIntent(commandKind: "navActivate", navigatorId: nId, controlId: itemId, itemId: nil, value: "", newTab: newTab)
+            shWsHomeSidebarIntent(commandKind: "navActivate", navigatorId: nId, controlId: itemId, itemId: nil, value: "", newTab: newTab)
         default:
-            return nil
-        }
-        switch raw {
-        case .navigate(let path, let newTab): return .navigate(path, newTab: newTab)
-        case .newApp: return .newApp
-        case .openStandalone(let slug): return .openStandalone(slug: slug)
-        case .deleteApp(let slug): return .deleteApp(slug: slug)
-        case .search(let value): return .search(value)
-        case nil: return nil
+            nil
         }
     }
 }

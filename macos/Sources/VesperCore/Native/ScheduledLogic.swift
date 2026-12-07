@@ -20,23 +20,7 @@ public enum ScheduledLogic {
         }
     }
 
-    public struct Counts: Sendable, Equatable {
-        public var all: Int
-        public var active: Int
-        public var paused: Int
-
-        public init(all: Int = 0, active: Int = 0, paused: Int = 0) {
-            self.all = all; self.active = active; self.paused = paused
-        }
-
-        public subscript(_ filter: Filter) -> Int {
-            switch filter {
-            case .all: all
-            case .active: active
-            case .paused: paused
-            }
-        }
-    }
+    public typealias Counts = ShWsScheduledCounts
 
     private static func taskMeta(_ tasks: [API.ScheduledTask]) -> [ShWsScheduledTaskMetaInput] {
         tasks.map {
@@ -49,8 +33,7 @@ public enum ScheduledLogic {
     }
 
     public static func counts(_ tasks: [API.ScheduledTask]) -> Counts {
-        let c = shWsScheduledCounts(tasks: taskMeta(tasks))
-        return Counts(all: Int(c.all), active: Int(c.active), paused: Int(c.paused))
+        shWsScheduledCounts(tasks: taskMeta(tasks))
     }
 
     public static func filter(_ tasks: [API.ScheduledTask], by filter: Filter) -> [API.ScheduledTask] {
@@ -228,37 +211,13 @@ public enum ScheduledLogic {
         return shWsScheduledFollowUpCounts(messages: inputs).mapValues(Int.init)
     }
 
-    public struct RunStats: Sendable, Equatable {
-        public var totalRuns: Int
-        public var passedRuns: Int
-        public var totalCostMicros: Int
-
-        public var passRatePercent: Int {
-            guard totalRuns > 0 else { return 0 }
-            return Int((Double(passedRuns) / Double(totalRuns) * 100.0).rounded())
-        }
-
-        public var footerLabel: String {
-            guard totalRuns > 0 else { return "No runs in the last 30 days" }
-            let noun = totalRuns == 1 ? "run" : "runs"
-            var parts = ["30d: \(totalRuns) \(noun)", "\(passRatePercent)% passed"]
-            if totalCostMicros > 0 {
-                parts.append("\(ScheduledLogic.moneyLabel(micros: totalCostMicros)) total")
-            }
-            return parts.joined(separator: " · ")
-        }
-    }
+    public typealias RunStats = ShWsScheduledRunStats
 
     public static func recentRunStats(_ runs: [API.ScheduledRun], now: Date = Date()) -> RunStats {
         let inputs = runs.map {
             ShWsScheduledRunInput(startedAt: $0.startedAt, state: $0.state.rawValue, costMicros: Int64($0.costMicros))
         }
-        let res = shWsScheduledRecentRunStats(runs: inputs, nowEpoch: now.timeIntervalSince1970)
-        return RunStats(
-            totalRuns: Int(res.totalRuns),
-            passedRuns: Int(res.passedRuns),
-            totalCostMicros: Int(res.totalCostMicros)
-        )
+        return shWsScheduledRecentRunStats(runs: inputs, nowEpoch: now.timeIntervalSince1970)
     }
 
     public static func moneyLabel(micros: Int) -> String {
@@ -275,20 +234,12 @@ public enum ScheduledLogic {
 
     // MARK: - Cron Validation & Helpers
 
-    public struct CronValidation: Sendable, Equatable {
-        public var isValid: Bool
-        public var summary: String
-
-        public init(isValid: Bool, summary: String) {
-            self.isValid = isValid; self.summary = summary
-        }
-    }
+    public typealias CronValidation = ShWsScheduledCronValidation
 
     /// Validates a standard 5-field cron expression (`minute hour dom month dow`) and returns
     /// either a short description or a validation error.
     public static func validateCron(_ expression: String) -> CronValidation {
-        let res = shWsScheduledValidateCron(expression: expression)
-        return CronValidation(isValid: res.isValid, summary: res.summary)
+        shWsScheduledValidateCron(expression: expression)
     }
 
     // MARK: - Form Draft & Validation
@@ -539,6 +490,20 @@ public enum ScheduledLogic {
         case .selectTask(let id): return .selectTask(id)
         case .filter(let f): return Filter(rawValue: f).map(NavActionResult.filter)
         case nil: return nil
+        }
+    }
+}
+
+extension ShWsScheduledCounts {
+    public init(all: Int = 0, active: Int = 0, paused: Int = 0) {
+        self.init(all: Int64(all), active: Int64(active), paused: Int64(paused))
+    }
+
+    public subscript(_ filter: ScheduledLogic.Filter) -> Int {
+        switch filter {
+        case .all: Int(all)
+        case .active: Int(active)
+        case .paused: Int(paused)
         }
     }
 }

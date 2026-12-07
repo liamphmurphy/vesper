@@ -31,44 +31,19 @@ public enum AnimationPolicy {
 
     /// Pure-Swift mirror of `CAFrameRateRange` (in frames per second) so refresh-rate policy
     /// stays unit-testable inside `VesperCore` without QuartzCore/AppKit dependencies.
-    public struct FrameRateProfile: Equatable, Sendable {
-        public var minimum: Float
-        public var maximum: Float
-        public var preferred: Float
-
-        public init(minimum: Float, maximum: Float, preferred: Float) {
-            self.minimum = minimum
-            self.maximum = maximum
-            self.preferred = preferred
-        }
-
-        fileprivate init(_ raw: ShNavFrameRateProfile) {
-            self.minimum = raw.minimum
-            self.maximum = raw.maximum
-            self.preferred = raw.preferred
-        }
-
-        /// Clamps this profile to the hardware refresh rate of the screen hosting the window
-        /// (e.g. 60 Hz external monitor vs 120 Hz ProMotion panel) while preserving valid bounds.
-        public func clamped(toScreenMaxFPS screenMaxFPS: Int) -> FrameRateProfile {
-            FrameRateProfile(shNavAnimationClampFps(
-                profile: ShNavFrameRateProfile(minimum: minimum, maximum: maximum, preferred: preferred),
-                screenMaxFps: Int64(screenMaxFPS)
-            ))
-        }
-    }
+    public typealias FrameRateProfile = ShNavFrameRateProfile
 
     /// Target `CADisplayLink` frame-rate profile for continuous vector canvases (`ActivitySceneView`,
     /// `HarnessCharacterView`, `PersonaCharacterView`).
     public static func displayLinkFrameRate(working: Bool, lowPowerMode: Bool = false) -> FrameRateProfile {
-        FrameRateProfile(shNavAnimationDisplayLinkFps(working: working, lowPowerMode: lowPowerMode))
+        shNavAnimationDisplayLinkFps(working: working, lowPowerMode: lowPowerMode)
     }
 
     /// Target `CADisplayLink` frame-rate profile for authored frame-based loops (Animated WebP/GIF)
     /// whose native cadence is slower than 120 Hz, keeping frame swaps phase-locked to VSync
     /// without beat judder or wasted intermediate wakeups.
     public static func displayLinkFrameRate(forTargetFPS targetFPS: Double, lowPowerMode: Bool = false) -> FrameRateProfile {
-        FrameRateProfile(shNavAnimationTargetFps(targetFps: targetFPS, lowPowerMode: lowPowerMode))
+        shNavAnimationTargetFps(targetFps: targetFPS, lowPowerMode: lowPowerMode)
     }
 
     /// Whether an animation should tick in the given visibility and power context.
@@ -80,5 +55,13 @@ public enum AnimationPolicy {
             appActive: context.appActive,
             lowPowerMode: context.lowPowerMode
         )
+    }
+}
+
+extension ShNavFrameRateProfile {
+    /// Clamps this profile to the hardware refresh rate of the screen hosting the window
+    /// (e.g. 60 Hz external monitor vs 120 Hz ProMotion panel) while preserving valid bounds.
+    public func clamped(toScreenMaxFPS screenMaxFPS: Int) -> AnimationPolicy.FrameRateProfile {
+        shNavAnimationClampFps(profile: self, screenMaxFps: Int64(screenMaxFPS))
     }
 }

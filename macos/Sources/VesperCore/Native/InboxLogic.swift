@@ -291,19 +291,11 @@ public enum WorkPersona {
     }
 
     /// How a persona is drawn.
-    public enum Face: Equatable, Sendable {
-        case photo(url: String)
-        case character(svg: String)
-        case initial
-    }
+    public typealias Face = ShWsWorkPersonaFace
 
     /// A persona's photo wins over its animated character everywhere except in a chat, where
     /// the character acts out what the persona is doing (`preferCharacter`).
     public static func face(avatarUrl: String?, characterSvg: String?, preferCharacter: Bool) -> Face {
-        switch shWsWorkPersonaFace(avatarUrl: avatarUrl, characterSvg: characterSvg, preferCharacter: preferCharacter) {
-        case .photo(let url): return .photo(url: url)
-        case .character(let svg): return .character(svg: svg)
-        case .initial: return .initial
-        }
+        shWsWorkPersonaFace(avatarUrl: avatarUrl, characterSvg: characterSvg, preferCharacter: preferCharacter)
     }
 }

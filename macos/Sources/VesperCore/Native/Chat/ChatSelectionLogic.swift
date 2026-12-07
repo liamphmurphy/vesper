@@ -2,33 +2,44 @@ import Foundation
 import VesperClient
 
 /// Actions available from the floating text-selection popover and context menu in chat replies.
-public enum ChatSelectionAction: String, CaseIterable, Sendable, Equatable, Identifiable {
-    case quote
-    case thread
-    case explain
-    case clipToKnowledge
+public typealias ChatSelectionAction = CcChatSelectionAction
 
-    public var id: String { rawValue }
+extension CcChatSelectionAction: CaseIterable, Identifiable, RawRepresentable {
+    public static var allCases: [CcChatSelectionAction] {
+        [.quote, .thread, .explain, .clipToKnowledge]
+    }
 
-    private var rustAction: CcChatSelectionAction {
-        switch self {
-        case .quote: .quote
-        case .thread: .thread
-        case .explain: .explain
-        case .clipToKnowledge: .clipToKnowledge
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "quote": self = .quote
+        case "thread": self = .thread
+        case "explain": self = .explain
+        case "clipToKnowledge": self = .clipToKnowledge
+        default: return nil
         }
     }
 
+    public var rawValue: String {
+        switch self {
+        case .quote: "quote"
+        case .thread: "thread"
+        case .explain: "explain"
+        case .clipToKnowledge: "clipToKnowledge"
+        }
+    }
+
+    public var id: String { rawValue }
+
     public var label: String {
-        ccChatSelectionActionMeta(action: rustAction).label
+        ccChatSelectionActionMeta(action: self).label
     }
 
     public var menuTitle: String {
-        ccChatSelectionActionMeta(action: rustAction).menuTitle
+        ccChatSelectionActionMeta(action: self).menuTitle
     }
 
     public var systemImage: String {
-        ccChatSelectionActionMeta(action: rustAction).systemImage
+        ccChatSelectionActionMeta(action: self).systemImage
     }
 }
 

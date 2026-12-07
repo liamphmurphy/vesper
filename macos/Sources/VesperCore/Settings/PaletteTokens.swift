@@ -199,34 +199,14 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
     }
 }
 
-public struct PalettePreset: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let name: String
-    public let description: String
-    public let source: String?
-    public let dark: [String: String]
-    public let light: [String: String]
+public typealias PalettePreset = ShSetPalettePreset
 
-    init(ffi: ShSetPalettePreset) {
-        self.id = ffi.id
-        self.name = ffi.name
-        self.description = ffi.description
-        self.source = ffi.source
-        self.dark = ffi.dark
-        self.light = ffi.light
-    }
-}
+extension ShSetPalettePreset: Identifiable {}
 
-public struct ContrastWarning: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let name: String
-    public let ratio: Double
+public typealias ContrastWarning = ShSetContrastWarning
 
-    public init(name: String, ratio: Double) {
-        self.id = name
-        self.name = name
-        self.ratio = ratio
-    }
+extension ShSetContrastWarning: Identifiable {
+    public var id: String { name }
 }
 
 /// Swift adapter backed by `rust/vesper-client/src/shell/settings/palette_tokens.rs`.
@@ -277,10 +257,10 @@ public enum PaletteTokens {
         shSetPaletteReadable(color: color, backgrounds: backgrounds, minimum: minimum)
     }
 
-    public static let presets: [PalettePreset] = shSetPalettePresets().map(PalettePreset.init(ffi:))
+    public static let presets: [PalettePreset] = shSetPalettePresets()
 
     public static func palette(id: String) -> PalettePreset? {
-        shSetPaletteById(id: id).map(PalettePreset.init(ffi:))
+        shSetPaletteById(id: id)
     }
 
     public static func withSystemAccent(_ tokens: [String: String], accent: String, mode: ColorMode) -> [String: String] {
@@ -316,6 +296,6 @@ public enum PaletteTokens {
     }
 
     public static func contrastWarnings(for tokens: [String: String]) -> [ContrastWarning] {
-        shSetPaletteContrastWarnings(tokens: tokens).map { ContrastWarning(name: $0.name, ratio: $0.ratio) }
+        shSetPaletteContrastWarnings(tokens: tokens)
     }
 }

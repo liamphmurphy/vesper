@@ -4,17 +4,14 @@ import VesperClient
 // Port of the pure parts of web/lib/inbox.ts's tray (trayItems, trayAction, isOpen, isExternalHref),
 // so the native Needs-you popover groups and acts on items exactly as the web tray does.
 
-public enum InboxTrayTab: String, Equatable, Sendable, CaseIterable {
-    case needs, updates
+public typealias InboxTrayTab = ShBrInboxTrayTab
+
+extension ShBrInboxTrayTab: CaseIterable {
+    public static var allCases: [Self] { [.needs, .updates] }
 }
 
 /// What a tray row offers inline: approve/deny, a reply box, a Start button, or a labelled link.
-public enum InboxTrayAction: Equatable, Sendable {
-    case approve
-    case reply
-    case dispatch
-    case open(label: String)
-}
+public typealias InboxTrayAction = ShBrInboxTrayAction
 
 public struct InboxTrayItems: Equatable, Sendable {
     public var needs: [InboxItem]
@@ -75,20 +72,12 @@ public enum InboxTray {
     }
 
     public static func action(kind: String, hasRun: Bool = true) -> InboxTrayAction {
-        switch shBrInboxAction(kind: kind, hasRun: hasRun) {
-        case .approve: .approve
-        case .reply: .reply
-        case .dispatch: .dispatch
-        case .open(let label): .open(label: label)
-        }
+        shBrInboxAction(kind: kind, hasRun: hasRun)
     }
 
     /// Opens directly onto Updates when nothing needs action and there are unread updates (e.g. finished scheduled runs).
     public static func defaultTab(for tray: InboxTrayItems) -> InboxTrayTab {
-        switch shBrInboxDefaultTab(needsEmpty: tray.needs.isEmpty, unreadEmpty: tray.unread.isEmpty) {
-        case .needs: .needs
-        case .updates: .updates
-        }
+        shBrInboxDefaultTab(needsEmpty: tray.needs.isEmpty, unreadEmpty: tray.unread.isEmpty)
     }
 
     /// An item's href is an app route, except a GitHub pull request's, which is a full URL.

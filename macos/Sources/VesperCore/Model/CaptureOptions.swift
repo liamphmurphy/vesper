@@ -4,14 +4,9 @@ import VesperClient
 // What Quick Capture and the send picker list from the API (desktop/src/native.ts capture-options,
 // send-files-get). Parsed leniently: a missing or odd field just drops that entry.
 
-public struct ChatSummary: Sendable, Equatable, Identifiable {
-    public var id: String
-    public var title: String
-    public init(id: String, title: String) {
-        self.id = id
-        self.title = title
-    }
-}
+public typealias ChatSummary = ShBrChatSummary
+
+extension ShBrChatSummary: Identifiable {}
 
 public struct PersonaList: Sendable, Equatable {
     public var personas: [PersonaSummary]
@@ -34,8 +29,6 @@ public enum CaptureOptions {
 
     /// GET /api/v1/chats?persona_id=all → { chats: [{id,title}] }, at most `limit`.
     public static func parseChats(_ data: Data, limit: Int = 15) -> [ChatSummary] {
-        shBrCaptureOptionsParseChats(data: data, limit: Int64(limit)).map {
-            ChatSummary(id: $0.id, title: $0.title)
-        }
+        shBrCaptureOptionsParseChats(data: data, limit: Int64(limit))
     }
 }

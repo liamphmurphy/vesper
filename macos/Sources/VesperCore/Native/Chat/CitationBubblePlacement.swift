@@ -75,19 +75,8 @@ public enum CitationBubblePlacement: Sendable {
 
     /// Actionable destination: external URL string for web sources, or `/wiki/...` path for Knowledge refs.
     public static func destination(source: ChatListedSource) -> Destination? {
-        guard let rust = ccChatCitationDestination(sourceUrl: source.url, sourceRef: source.ref) else {
-            return nil
-        }
-        switch rust {
-        case .external(let url):
-            return .external(url)
-        case .knowledgePath(let path):
-            return .knowledgePath(path)
-        }
+        ccChatCitationDestination(sourceUrl: source.url, sourceRef: source.ref)
     }
 
-    public enum Destination: Sendable, Equatable {
-        case external(String)
-        case knowledgePath(String)
-    }
+    public typealias Destination = CcChatCitationDestination
 }

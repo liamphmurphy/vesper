@@ -23,10 +23,7 @@ public struct AcceptedFile: Sendable, Equatable {
     public var mime: String
 }
 
-public struct RejectedFile: Sendable, Equatable {
-    public var name: String
-    public var reason: String
-}
+public typealias RejectedFile = ShBrRejectedFile
 
 public struct SendFilesInput: Sendable {
     /// "new" for a new chat (with personaId, or the default persona), or an existing chat id.
@@ -59,7 +56,7 @@ public enum Drop {
         let result = shBrDropClassifyFiles(files: rustFiles)
         return (
             result.accepted.map { AcceptedFile(path: $0.path, name: $0.name, size: Int($0.size), mime: $0.mime) },
-            result.rejected.map { RejectedFile(name: $0.name, reason: $0.reason) }
+            result.rejected
         )
     }
 

@@ -4,31 +4,13 @@ import VesperClient
 
 /// Visual archetype used by streaming rich-block placeholders to draw a kind-appropriate
 /// blueprint skeleton before the finished visual mounts.
-public enum StreamingRichBlockVisualCategory: String, Sendable, Equatable {
-    case chart
-    case diagram
-    case table
-    case stats
-    case timeline
-    case map
-    case media
-    case code
-    case generic
-}
+public typealias StreamingRichBlockVisualCategory = RbStreamingVisualCategory
 
 /// One live-detected structural milestone chip shown on a streaming rich-block placeholder
 /// (for example `type: bar ✓`, `title ✓`, `nodes (4) ✓`).
-public struct StreamingRichBlockChip: Sendable, Equatable, Identifiable {
-    public var id: String
-    public var label: String
-    public var isParsed: Bool
+public typealias StreamingRichBlockChip = RbStreamingRichBlockChip
 
-    public init(id: String, label: String, isParsed: Bool) {
-        self.id = id
-        self.label = label
-        self.isParsed = isParsed
-    }
-}
+extension RbStreamingRichBlockChip: Identifiable {}
 
 /// Live metadata peeked from an in-progress (unclosed) rich visualization fence while tokens
 /// stream, allowing the UI to render a stable blueprint skeleton, extracted title, parsed chips,
@@ -131,7 +113,7 @@ public enum ChatStreamingMarkdownLogic {
     }
 
     public static func visualCategory(for kind: String) -> StreamingRichBlockVisualCategory {
-        mapVisualCategory(rbStreamingVisualCategory(kind: kind))
+        rbStreamingVisualCategory(kind: kind)
     }
 
     /// Stable target height in points for the streaming placeholder card so the transcript
@@ -157,7 +139,7 @@ public enum ChatStreamingMarkdownLogic {
         mapPending(rbStreamingInspectPendingRichBlock(kind: kind, rawBody: bodyLines.joined(separator: "\n")))
     }
 
-    private static func mapDisplay(_ raw: RbStreamingMarkdownDisplay) -> StreamingMarkdownDisplay {
+    static func mapDisplay(_ raw: RbStreamingMarkdownDisplay) -> StreamingMarkdownDisplay {
         StreamingMarkdownDisplay(
             markdown: raw.markdown,
             pendingRichBlock: raw.pendingRichBlock.map(mapPending)
@@ -171,23 +153,9 @@ public enum ChatStreamingMarkdownLogic {
             subtype: raw.subtype,
             byteCount: Int(raw.byteCount),
             lineCount: Int(raw.lineCount),
-            chips: raw.chips.map { StreamingRichBlockChip(id: $0.id, label: $0.label, isParsed: $0.isParsed) },
+            chips: raw.chips,
             rawBody: raw.rawBody
         )
-    }
-
-    private static func mapVisualCategory(_ raw: RbStreamingVisualCategory) -> StreamingRichBlockVisualCategory {
-        switch raw {
-        case .chart: return .chart
-        case .diagram: return .diagram
-        case .table: return .table
-        case .stats: return .stats
-        case .timeline: return .timeline
-        case .map: return .map
-        case .media: return .media
-        case .code: return .code
-        case .generic: return .generic
-        }
     }
 }
 
@@ -257,7 +225,7 @@ public final class ChatStreamingTurn {
             pendingFlush?.cancel()
             pendingFlush = nil
             if let prepared = snapshot.display {
-                let next = Self.mapDisplay(prepared)
+                let next = ChatStreamingMarkdownLogic.mapDisplay(prepared)
                 if display != next {
                     display = next
                 }
@@ -286,25 +254,6 @@ public final class ChatStreamingTurn {
     func cancel() {
         pendingFlush?.cancel()
         pendingFlush = nil
-    }
-
-    private static func mapDisplay(_ raw: RbStreamingMarkdownDisplay) -> StreamingMarkdownDisplay {
-        StreamingMarkdownDisplay(
-            markdown: raw.markdown,
-            pendingRichBlock: raw.pendingRichBlock.map { pending in
-                StreamingPendingRichBlock(
-                    kind: pending.kind,
-                    title: pending.title,
-                    subtype: pending.subtype,
-                    byteCount: Int(pending.byteCount),
-                    lineCount: Int(pending.lineCount),
-                    chips: pending.chips.map {
-                        StreamingRichBlockChip(id: $0.id, label: $0.label, isParsed: $0.isParsed)
-                    },
-                    rawBody: pending.rawBody
-                )
-            }
-        )
     }
 }
 

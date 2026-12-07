@@ -1,27 +1,41 @@
 import Foundation
 import VesperClient
 
-public enum StackAction: String, Sendable, Codable {
-    case restart, logs, retry, settings, storage
+public typealias StackAction = ShBrStackAction
 
-    fileprivate var rust: ShBrStackAction {
+extension ShBrStackAction: RawRepresentable, Encodable, Decodable {
+    public var rawValue: String {
         switch self {
-        case .restart: .restart
-        case .logs: .logs
-        case .retry: .retry
-        case .settings: .settings
-        case .storage: .storage
+        case .restart: "restart"
+        case .logs: "logs"
+        case .retry: "retry"
+        case .settings: "settings"
+        case .storage: "storage"
         }
     }
 
-    fileprivate init(rust: ShBrStackAction) {
-        switch rust {
-        case .restart: self = .restart
-        case .logs: self = .logs
-        case .retry: self = .retry
-        case .settings: self = .settings
-        case .storage: self = .storage
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "restart": self = .restart
+        case "logs": self = .logs
+        case "retry": self = .retry
+        case "settings": self = .settings
+        case "storage": self = .storage
+        default: return nil
         }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        guard let value = Self(rawValue: raw) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid StackAction: \(raw)"))
+        }
+        self = value
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }
 
@@ -30,14 +44,15 @@ public enum StackAction: String, Sendable, Codable {
 // what the shell can observe. Pure, so every state has a unit test. (The Electron "remote" and
 // "external" modes are dropped: the Swift app is local only.)
 
-public struct StackExitInfo: Sendable, Equatable {
-    public var code: Int32?
-    public var signal: Int32?
-    public var stderrTail: String
-    public init(code: Int32? = nil, signal: Int32? = nil, stderrTail: String = "") {
-        self.code = code
-        self.signal = signal
-        self.stderrTail = stderrTail
+public typealias StackExitInfo = ShBrStackExitInfo
+
+extension ShBrStackExitInfo {
+    public init(code: Int32? = nil, signal: Int32? = nil) {
+        self.init(code: code, signal: signal, stderrTail: "")
+    }
+
+    public init(code: Int32? = nil, stderrTail: String) {
+        self.init(code: code, signal: nil, stderrTail: stderrTail)
     }
 }
 
@@ -74,54 +89,13 @@ public struct StackHealthInput: Sendable {
     }
 }
 
-public struct ClassifiedStackError: Sendable, Equatable {
-    public var title: String
-    public var message: String
-    public var nextStep: String
-}
+public typealias ClassifiedStackError = ShBrClassifiedStackError
 
 /// Live first-run sandbox preparation snapshot rendered by the window pill, Welcome Wizard, and Chat.
-public struct SandboxPrepState: Sendable, Equatable {
-    public enum Stage: String, Sendable, Equatable {
-        case downloading, verifying, warming, failed
+public typealias SandboxPrepState = ShBrSandboxPrepState
 
-        fileprivate var rust: ShBrSandboxPrepStage {
-            switch self {
-            case .downloading: .downloading
-            case .verifying: .verifying
-            case .warming: .warming
-            case .failed: .failed
-            }
-        }
-
-        fileprivate init(rust: ShBrSandboxPrepStage) {
-            switch rust {
-            case .downloading: self = .downloading
-            case .verifying: self = .verifying
-            case .warming: self = .warming
-            case .failed: self = .failed
-            }
-        }
-    }
-
-    public var stage: Stage
-    public var fraction: Double?
-    public var downloadedBytes: Int64
-    public var totalBytes: Int64
-    public var bytesPerSecond: Int64?
-    public var errorDetail: String?
-
-    public init(
-        stage: Stage, fraction: Double? = nil, downloadedBytes: Int64 = 0,
-        totalBytes: Int64 = 0, bytesPerSecond: Int64? = nil, errorDetail: String? = nil
-    ) {
-        self.stage = stage
-        self.fraction = fraction
-        self.downloadedBytes = downloadedBytes
-        self.totalBytes = totalBytes
-        self.bytesPerSecond = bytesPerSecond
-        self.errorDetail = errorDetail
-    }
+extension ShBrSandboxPrepState {
+    public typealias Stage = ShBrSandboxPrepStage
 
     public var percentInt: Int? {
         shBrStackSandboxPrepPercent(fraction: fraction).map(Int.init)
@@ -142,11 +116,11 @@ public struct SandboxPrepState: Sendable, Equatable {
     }
 
     public var pillHeadline: String {
-        shBrStackSandboxPrepHeadlines(stage: stage.rust).pill
+        shBrStackSandboxPrepHeadlines(stage: stage).pill
     }
 
     public var cardHeadline: String {
-        shBrStackSandboxPrepHeadlines(stage: stage.rust).card
+        shBrStackSandboxPrepHeadlines(stage: stage).card
     }
 }
 
@@ -201,7 +175,7 @@ private extension StackHealth {
             message: message,
             nextStep: nextStep,
             downloadFraction: downloadFraction,
-            actions: actions.map(\.rust),
+            actions: actions,
             downloadedBytes: downloadedBytes,
             totalBytes: totalBytes,
             downloadBytesPerSecond: downloadBytesPerSecond,
@@ -216,7 +190,7 @@ private extension StackHealth {
             message: h.message,
             nextStep: h.nextStep,
             downloadFraction: h.downloadFraction,
-            actions: h.actions.map(StackAction.init(rust:)),
+            actions: h.actions,
             downloadedBytes: h.downloadedBytes,
             totalBytes: h.totalBytes,
             downloadBytesPerSecond: h.downloadBytesPerSecond,
@@ -253,26 +227,17 @@ public enum StackHealthLogic {
     public static func sandboxPrep(
         health: StackHealth, image: RootfsStatus?, runnerOnline: Bool?, runnerStarting: Bool
     ) -> SandboxPrepState? {
-        guard let prep = shBrStackSandboxPrep(
+        shBrStackSandboxPrep(
             health: health.rustHealth,
             image: image?.rustStatus,
             runnerOnline: runnerOnline,
             runnerStarting: runnerStarting
-        ) else { return nil }
-        return SandboxPrepState(
-            stage: SandboxPrepState.Stage(rust: prep.stage),
-            fraction: prep.fraction,
-            downloadedBytes: prep.downloadedBytes,
-            totalBytes: prep.totalBytes,
-            bytesPerSecond: prep.bytesPerSecond,
-            errorDetail: prep.errorDetail
         )
     }
 
     /// Turns a start error or crash output into a named failure with a next step. First match wins.
     public static func classifyStackError(_ text: String) -> ClassifiedStackError {
-        let c = shBrStackClassifyError(text: text)
-        return ClassifiedStackError(title: c.title, message: c.message, nextStep: c.nextStep)
+        shBrStackClassifyError(text: text)
     }
 
     public static func derive(_ input: StackHealthInput) -> StackHealth {
@@ -282,7 +247,7 @@ public enum StackHealthLogic {
             starting: input.starting,
             processRunning: input.processRunning,
             startError: input.startError,
-            exit: input.exit.map { ShBrStackExitInfo(code: $0.code, signal: $0.signal, stderrTail: $0.stderrTail) },
+            exit: input.exit,
             freeDiskBytes: input.freeDiskBytes,
             minFreeDiskGb: Int64(input.minFreeDiskGb),
             image: input.image?.rustStatus,

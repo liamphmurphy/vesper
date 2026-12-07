@@ -3,25 +3,12 @@ import VesperClient
 
 // MARK: - Slash Commands (`web/lib/chat-commands.ts`)
 
-public struct ChatSlashCommand: Sendable, Equatable, Hashable, Identifiable {
+public typealias ChatSlashCommand = CcChatSlashCommand
+
+extension CcChatSlashCommand: Identifiable {
     public var id: String { name }
-    public let name: String
-    public let args: String?
-    public let hint: String
-    public let free: Bool
-    public let optionalArg: Bool
 
-    public init(name: String, args: String? = nil, hint: String, free: Bool = false, optionalArg: Bool = false) {
-        self.name = name
-        self.args = args
-        self.hint = hint
-        self.free = free
-        self.optionalArg = optionalArg
-    }
-
-    public static let all: [ChatSlashCommand] = ccChatComposerSlashCommands().map {
-        ChatSlashCommand(name: $0.name, args: $0.args, hint: $0.hint, free: $0.free, optionalArg: $0.optionalArg)
-    }
+    public static let all: [ChatSlashCommand] = ccChatComposerSlashCommands()
 
     public static func named(_ name: String) -> ChatSlashCommand? {
         let lower = name.lowercased()
@@ -29,56 +16,17 @@ public struct ChatSlashCommand: Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
-public struct ChatParsedCommand: Sendable, Equatable, Hashable {
-    public let name: String
-    public let arg: String
+public typealias ChatParsedCommand = CcChatParsedCommand
+public typealias ChatCommandMenuState = CcChatCommandMenuState
 
-    public init(name: String, arg: String) {
-        self.name = name
-        self.arg = arg
-    }
-}
+public typealias ChatCompareOption = CcChatCompareOption
 
-public enum ChatCommandMenuState: Sendable, Equatable, Hashable {
-    case command(query: String)
-    case arg(name: String, query: String)
-}
-
-public struct ChatCompareOption: Sendable, Equatable, Hashable, Identifiable {
+extension CcChatCompareOption: Identifiable {
     public var id: String { "\(harness):\(model)" }
-    public let name: String
-    public let harness: String
-    public let harnessLabel: String
-    public let model: String
-    public let modelLabel: String
-    public let isDefault: Bool
-
-    public init(
-        name: String,
-        harness: String,
-        harnessLabel: String,
-        model: String,
-        modelLabel: String,
-        isDefault: Bool = false
-    ) {
-        self.name = name
-        self.harness = harness
-        self.harnessLabel = harnessLabel
-        self.model = model
-        self.modelLabel = modelLabel
-        self.isDefault = isDefault
-    }
 }
 
-public enum ChatCompareResolution: Sendable, Equatable {
-    case matched(option: ChatCompareOption, question: String)
-    case error(String)
-}
-
-public enum ChatThinkingToggleResolution: Sendable, Equatable {
-    case set(Bool)
-    case error(String)
-}
+public typealias ChatCompareResolution = CcChatCompareResolution
+public typealias ChatThinkingToggleResolution = CcChatThinkingToggleResolution
 
 /// Persistent preference for streaming reasoning blocks inline in Chat transcripts (`false` by default).
 public enum ChatLiveThinkingPreference {
@@ -107,23 +55,17 @@ public enum ChatSlashCommandLogic {
 
     /// Single-line `/command [arg]` parser matching `web/lib/chat-commands.ts`.
     public static func parseCommand(_ text: String) -> ChatParsedCommand? {
-        ccChatComposerParseCommand(text: text).map { ChatParsedCommand(name: $0.name, arg: $0.arg) }
+        ccChatComposerParseCommand(text: text)
     }
 
     /// Active completion state for the composer's `/` menu, or `nil` when closed.
     public static func commandMenu(for text: String) -> ChatCommandMenuState? {
-        guard let rust = ccChatComposerCommandMenu(text: text) else { return nil }
-        switch rust {
-        case .command(let query): return .command(query: query)
-        case .arg(let name, let query): return .arg(name: name, query: query)
-        }
+        ccChatComposerCommandMenu(text: text)
     }
 
     public static func matchingCommands(query: String, isRunning: Bool = false) -> [ChatSlashCommand] {
         _ = isRunning
-        return ccChatComposerMatchingCommands(query: query).map {
-            ChatSlashCommand(name: $0.name, args: $0.args, hint: $0.hint, free: $0.free, optionalArg: $0.optionalArg)
-        }
+        return ccChatComposerMatchingCommands(query: query)
     }
 
     public static func applyCommandCompletion(_ command: ChatSlashCommand) -> String {
@@ -136,58 +78,22 @@ public enum ChatSlashCommandLogic {
 
     /// Parses `/compare <model|harness> [question]` against candidate models.
     public static func resolveCompareTarget(options: [ChatCompareOption], raw: String) -> ChatCompareResolution {
-        let rustOpts = options.map {
-            CcChatCompareOption(
-                name: $0.name,
-                harness: $0.harness,
-                harnessLabel: $0.harnessLabel,
-                model: $0.model,
-                modelLabel: $0.modelLabel,
-                isDefault: $0.isDefault
-            )
-        }
-        switch ccChatComposerResolveCompareTarget(options: rustOpts, raw: raw) {
-        case .matched(let opt, let question):
-            return .matched(
-                option: ChatCompareOption(
-                    name: opt.name,
-                    harness: opt.harness,
-                    harnessLabel: opt.harnessLabel,
-                    model: opt.model,
-                    modelLabel: opt.modelLabel,
-                    isDefault: opt.isDefault
-                ),
-                question: question
-            )
-        case .error(let message):
-            return .error(message)
-        }
+        ccChatComposerResolveCompareTarget(options: options, raw: raw)
     }
 
     /// Parses `/thinking [on|off]` against the current `showLiveThinking` preference.
     public static func resolveThinkingToggle(raw: String, current: Bool) -> ChatThinkingToggleResolution {
-        switch ccChatComposerResolveThinkingToggle(raw: raw, current: current) {
-        case .set(let enabled): return .set(enabled)
-        case .error(let message): return .error(message)
-        }
+        ccChatComposerResolveThinkingToggle(raw: raw, current: current)
     }
 }
 
 // MARK: - @persona Mention Completion
 
-public struct ChatMentionCandidate: Sendable, Equatable, Hashable, Identifiable {
-    public let id: String
-    public let name: String
-    public let handle: String?
-    public let isDefault: Bool
-    public let inChatList: Bool
+public typealias ChatMentionCandidate = CcChatMentionCandidate
 
-    public init(id: String, name: String, handle: String? = nil, isDefault: Bool = false, inChatList: Bool = true) {
-        self.id = id
-        self.name = name
-        self.handle = handle
-        self.isDefault = isDefault
-        self.inChatList = inChatList
+extension CcChatMentionCandidate: Identifiable {
+    public init(id: String, name: String) {
+        self.init(id: id, name: name, handle: nil, isDefault: false, inChatList: true)
     }
 
     public init(_ persona: API.Persona) {
@@ -227,26 +133,10 @@ public enum ChatMentionLogic {
         participantIds: Set<String> = []
     ) -> [ChatMentionCandidate] {
         ccChatComposerRankMentionCandidates(
-            candidates: candidates.map {
-                CcChatMentionCandidate(
-                    id: $0.id,
-                    name: $0.name,
-                    handle: $0.handle,
-                    isDefault: $0.isDefault,
-                    inChatList: $0.inChatList
-                )
-            },
+            candidates: candidates,
             query: query,
             participantIds: Array(participantIds)
-        ).map {
-            ChatMentionCandidate(
-                id: $0.id,
-                name: $0.name,
-                handle: $0.handle,
-                isDefault: $0.isDefault,
-                inChatList: $0.inChatList
-            )
-        }
+        )
     }
 
     public static func insertMention(
@@ -358,15 +248,7 @@ public struct ChatComposerAttachment: Sendable, Equatable, Identifiable {
 
 // MARK: - Context Chips & Work/Knowledge Serialization
 
-public struct ChatKnowledgePassage: Codable, Sendable, Equatable, Hashable {
-    public var path: String
-    public var excerpt: String
-
-    public init(path: String, excerpt: String) {
-        self.path = path
-        self.excerpt = excerpt
-    }
-}
+public typealias ChatKnowledgePassage = CcChatKnowledgePassage
 
 public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifiable {
     public enum Kind: String, Codable, Sendable, Hashable {
@@ -523,7 +405,7 @@ public enum ChatComposerContextLogic {
             viewingPagePath: viewingPagePath,
             attachedPages: attachedPages,
             attachedFolders: attachedFolders,
-            passages: passages.map { CcChatKnowledgePassage(path: $0.path, excerpt: $0.excerpt) }
+            passages: passages
         )
     }
 
@@ -623,68 +505,58 @@ public struct ChatComposerPrefill: Sendable, Equatable {
 
 // MARK: - Send Modes & Harness Usage Formatting
 
-public enum ChatSendMode: String, Codable, Sendable, CaseIterable, Identifiable {
-    case send
-    case queue
-    case steer
-    case aside
-    case interrupt
+public typealias ChatSendMode = CcChatSendMode
+
+extension CcChatSendMode: CaseIterable, Identifiable {
+    public static var allCases: [CcChatSendMode] {
+        [.send, .queue, .steer, .aside, .interrupt]
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .send: "send"
+        case .queue: "queue"
+        case .steer: "steer"
+        case .aside: "aside"
+        case .interrupt: "interrupt"
+        }
+    }
 
     public var id: String { rawValue }
 
-    fileprivate var rustMode: CcChatSendMode {
-        switch self {
-        case .send: .send
-        case .queue: .queue
-        case .steer: .steer
-        case .aside: .aside
-        case .interrupt: .interrupt
-        }
-    }
-
-    fileprivate init(_ rust: CcChatSendMode) {
-        switch rust {
-        case .send: self = .send
-        case .queue: self = .queue
-        case .steer: self = .steer
-        case .aside: self = .aside
-        case .interrupt: self = .interrupt
-        }
-    }
-
     /// Short mode name used for labels and accessibility (matches web `SEND_MODE_LABEL`).
     public var label: String {
-        ccChatSendModeMeta(mode: rustMode).label
+        ccChatSendModeMeta(mode: self).label
     }
 
     /// Action verb shown on the submit button (matches web `sendModeAction`).
     public var actionLabel: String {
-        ccChatSendModeMeta(mode: rustMode).actionLabel
+        ccChatSendModeMeta(mode: self).actionLabel
     }
 
     /// Tooltip explaining what sending in this mode does (matches web `SEND_MODE_HINT`).
     public var hint: String {
-        ccChatSendModeMeta(mode: rustMode).hint
+        ccChatSendModeMeta(mode: self).hint
     }
 
     /// SF Symbol for the mode switcher pill (matches web `send-modes.tsx` + `SidebarIcons`).
     public var systemImage: String {
-        ccChatSendModeMeta(mode: rustMode).systemImage
+        ccChatSendModeMeta(mode: self).systemImage
     }
 
     /// SF Symbol for the primary submit button (matches web `SendButton` in `reply-tools.tsx`).
     public var sendButtonSystemImage: String {
-        ccChatSendModeMeta(mode: rustMode).sendButtonSystemImage
+        ccChatSendModeMeta(mode: self).sendButtonSystemImage
     }
 
     /// Composer placeholder reflecting the active send mode (matches web `sendModePlaceholder`).
     public func placeholder(personaName: String) -> String {
-        ccChatSendModePlaceholder(mode: rustMode, personaName: personaName)
+        ccChatSendModePlaceholder(mode: self, personaName: personaName)
     }
 
     /// Cycles through `runningModes` (Tab / Shift+Tab while a reply is running).
     public func cycled(backward: Bool = false) -> ChatSendMode {
-        ChatSendMode(ccChatSendModeCycled(mode: rustMode, backward: backward))
+        ccChatSendModeCycled(mode: self, backward: backward)
     }
 
     public static let runningModes: [ChatSendMode] = [.queue, .steer, .aside, .interrupt]
@@ -696,11 +568,11 @@ public enum ChatComposerSendLogic {
         preferredWhileRunning: ChatSendMode,
         parsedCommand: ChatParsedCommand?
     ) -> ChatSendMode {
-        ChatSendMode(ccChatComposerResolveSendMode(
+        ccChatComposerResolveSendMode(
             isRunning: isRunning,
-            preferredWhileRunning: preferredWhileRunning.rustMode,
+            preferredWhileRunning: preferredWhileRunning,
             parsedCommandName: parsedCommand?.name
-        ))
+        )
     }
 
     /// Queue, steer, and aside endpoints carry text only; interrupt and ordinary send accept attachments, context chips, and research mode.
@@ -711,7 +583,7 @@ public enum ChatComposerSendLogic {
         researchMode: Bool
     ) -> String? {
         ccChatComposerTextOnlyValidationError(
-            mode: mode.rustMode,
+            mode: mode,
             hasAttachments: hasAttachments,
             hasContextChips: hasContextChips,
             researchMode: researchMode
@@ -744,19 +616,19 @@ public enum ChatHarnessCapabilityLogic {
     }
 
     public static func modeLabel(_ mode: ChatSendMode, supportsSteer: Bool) -> String {
-        ccChatCapabilityModeLabel(mode: mode.rustMode, supportsSteer: supportsSteer)
+        ccChatCapabilityModeLabel(mode: mode, supportsSteer: supportsSteer)
     }
 
     public static func actionLabel(_ mode: ChatSendMode, supportsSteer: Bool) -> String {
-        ccChatCapabilityActionLabel(mode: mode.rustMode, supportsSteer: supportsSteer)
+        ccChatCapabilityActionLabel(mode: mode, supportsSteer: supportsSteer)
     }
 
     public static func modeHint(_ mode: ChatSendMode, supportsSteer: Bool) -> String {
-        ccChatCapabilityModeHint(mode: mode.rustMode, supportsSteer: supportsSteer)
+        ccChatCapabilityModeHint(mode: mode, supportsSteer: supportsSteer)
     }
 
     public static func placeholder(_ mode: ChatSendMode, personaName: String, supportsSteer: Bool) -> String {
-        ccChatCapabilityPlaceholder(mode: mode.rustMode, personaName: personaName, supportsSteer: supportsSteer)
+        ccChatCapabilityPlaceholder(mode: mode, personaName: personaName, supportsSteer: supportsSteer)
     }
 
     public static func attachmentHelpText(supportsVision: Bool) -> String {
@@ -783,53 +655,35 @@ public enum ChatHarnessCapabilityLogic {
     }
 }
 
-public struct ChatDictationAnchor: Equatable, Sendable {
-    public let prefix: String
-    public let suffix: String
-
-    public init(prefix: String, suffix: String) {
-        self.prefix = prefix
-        self.suffix = suffix
-    }
-}
+public typealias ChatDictationAnchor = CcChatDictationAnchor
 
 public enum ChatComposerDictationLogic {
     /// Minimum press duration (seconds) that activates press-and-hold push-to-talk.
     public static let holdThresholdSeconds: TimeInterval = 0.28
 
-    public enum ReleaseAction: Sendable, Equatable {
-        case stopAndCommit
-        case keepListening
-    }
+    public typealias ReleaseAction = CcChatDictationReleaseAction
 
     /// Resolves mic button release between press-and-hold push-to-talk and tap-to-toggle.
     public static func releaseAction(
         elapsedSeconds: TimeInterval,
         wasListeningBeforePress: Bool
     ) -> ReleaseAction {
-        switch ccChatDictationReleaseAction(
+        ccChatDictationReleaseAction(
             elapsedSeconds: elapsedSeconds,
             wasListeningBeforePress: wasListeningBeforePress
-        ) {
-        case .stopAndCommit: return .stopAndCommit
-        case .keepListening: return .keepListening
-        }
+        )
     }
 
     /// Splits `text` at a UTF-16 cursor offset (clamped to valid bounds) into prefix and suffix.
     public static func anchor(in text: String, cursorUTF16: Int) -> ChatDictationAnchor {
-        let rust = ccChatDictationAnchor(text: text, cursorUtf16: Int64(cursorUTF16))
-        return ChatDictationAnchor(prefix: rust.prefix, suffix: rust.suffix)
+        ccChatDictationAnchor(text: text, cursorUtf16: Int64(cursorUTF16))
     }
 
     /// Composes `anchor` with `spoken` text, adding separating spaces only when adjacent text
     /// doesn't already have whitespace, and returns the updated text plus the UTF-16 cursor
     /// offset immediately after `spoken`.
     public static func compose(anchor: ChatDictationAnchor, spoken: String) -> (text: String, cursorUTF16: Int) {
-        let rust = ccChatDictationCompose(
-            anchor: CcChatDictationAnchor(prefix: anchor.prefix, suffix: anchor.suffix),
-            spoken: spoken
-        )
+        let rust = ccChatDictationCompose(anchor: anchor, spoken: spoken)
         return (rust.text, Int(rust.cursorUtf16))
     }
 }
@@ -883,10 +737,7 @@ public enum ChatHarnessUsageLogic {
 
 // MARK: - Multi-Persona Roundtable (`/roundtable`)
 
-public enum ChatRoundtableResolution: Sendable, Equatable {
-    case prompt(String)
-    case error(String)
-}
+public typealias ChatRoundtableResolution = CcChatRoundtableResolution
 
 public enum ChatRoundtableLogic {
     /// Builds a structured multi-persona roundtable prompt from `/roundtable [@A @B] <topic>`.
@@ -897,21 +748,15 @@ public enum ChatRoundtableLogic {
         allPersonaNames: [String],
         participantNames: [String]
     ) -> ChatRoundtableResolution {
-        switch ccChatComposerRoundtableBuildRaw(
+        ccChatComposerRoundtableBuildRaw(
             raw: raw,
             allPersonaNames: allPersonaNames,
             participantNames: participantNames
-        ) {
-        case .prompt(let text): .prompt(text)
-        case .error(let message): .error(message)
-        }
+        )
     }
 
     public static func buildPrompt(selectedNames: [String], topic: String) -> ChatRoundtableResolution {
-        switch ccChatComposerRoundtableBuildSelected(selectedNames: selectedNames, topic: topic) {
-        case .prompt(let text): .prompt(text)
-        case .error(let message): .error(message)
-        }
+        ccChatComposerRoundtableBuildSelected(selectedNames: selectedNames, topic: topic)
     }
 }
 
@@ -1002,57 +847,10 @@ public enum ChatModelEffortPickerLogic {
 /// (right-rail side chats, popped-out inspectors, or narrow windows) so controls never clip or
 /// push the composer wider than its column.
 public enum ChatComposerControlsLayoutLogic {
-    public enum ControlGroup: Sendable, Equatable {
-        case leadingTool
-        case leadingPicker
-        case trailingPicker
-        case usage
-        case runningMode
-        case trailingAction
-    }
-
-    public struct Item: Sendable, Equatable {
-        public let group: ControlGroup
-        public let width: Double
-        public let height: Double
-
-        public init(group: ControlGroup, width: Double, height: Double) {
-            self.group = group
-            self.width = max(0, width)
-            self.height = max(0, height)
-        }
-    }
-
-    public struct Frame: Sendable, Equatable {
-        public let x: Double
-        public let y: Double
-        public let width: Double
-        public let height: Double
-
-        public init(x: Double, y: Double, width: Double, height: Double) {
-            self.x = x
-            self.y = y
-            self.width = width
-            self.height = height
-        }
-
-        public var maxX: Double { x + width }
-        public var maxY: Double { y + height }
-    }
-
-    public struct Result: Sendable, Equatable {
-        public let width: Double
-        public let height: Double
-        public let frames: [Frame]
-        public let isCompact: Bool
-
-        public init(width: Double, height: Double, frames: [Frame], isCompact: Bool) {
-            self.width = width
-            self.height = height
-            self.frames = frames
-            self.isCompact = isCompact
-        }
-    }
+    public typealias ControlGroup = CcChatControlGroup
+    public typealias Item = CcChatControlItem
+    public typealias Frame = CcChatControlFrame
+    public typealias Result = CcChatControlLayoutResult
 
     public static func layout(
         items: [Item],
@@ -1061,29 +859,17 @@ public enum ChatComposerControlsLayoutLogic {
         rowSpacing: Double = 6,
         minGap: Double = 8
     ) -> Result {
-        let rustItems = items.map { item -> CcChatControlItem in
-            let group: CcChatControlGroup = switch item.group {
-            case .leadingTool: .leadingTool
-            case .leadingPicker: .leadingPicker
-            case .trailingPicker: .trailingPicker
-            case .usage: .usage
-            case .runningMode: .runningMode
-            case .trailingAction: .trailingAction
-            }
-            return CcChatControlItem(group: group, width: item.width, height: item.height)
-        }
-        let rust = ccChatComposerControlsLayout(
-            items: rustItems,
+        ccChatComposerControlsLayout(
+            items: items,
             availableWidth: availableWidth,
             spacing: spacing,
             rowSpacing: rowSpacing,
             minGap: minGap
         )
-        return Result(
-            width: rust.width,
-            height: rust.height,
-            frames: rust.frames.map { Frame(x: $0.x, y: $0.y, width: $0.width, height: $0.height) },
-            isCompact: rust.isCompact
-        )
     }
+}
+
+extension CcChatControlFrame {
+    public var maxX: Double { x + width }
+    public var maxY: Double { y + height }
 }
