@@ -1,4 +1,113 @@
 import Foundation
+import VesperClient
+
+// MARK: - Wire DTOs
+
+fileprivate struct DBCellReq: Encodable {
+    let value: AnyJSONValue
+}
+
+fileprivate struct DBCellResp: Decodable {
+    let displayString: String
+    let csvString: String
+    let isNull: Bool
+    let isNumeric: Bool
+}
+
+fileprivate struct DBTableDataReq: Encodable {
+    let columns: [String]
+    let rows: [[AnyJSONValue]]
+}
+
+fileprivate struct DBStringResp: Decodable {
+    let value: String
+}
+
+fileprivate struct DBOptFloatResp: Decodable {
+    let value: Double?
+}
+
+fileprivate struct DBIntReq: Encodable {
+    let value: Int64
+}
+
+fileprivate struct DBFloatReq: Encodable {
+    let value: Double
+}
+
+fileprivate struct DBPersonaPromptReq: Encodable {
+    let connection: DBConnection?
+    let schema: DBSchemaGraph?
+    let selectedTables: [DBTableSchema]
+    let sql: String
+    let lastError: String?
+    let explainPlan: DBExplainPlan?
+}
+
+fileprivate struct DBErdLayoutReq: Encodable {
+    let tables: [DBTableSchema]
+    let foreignKeys: [DBForeignKeyEdge]
+}
+
+fileprivate struct DBErdFrameWire: Decodable {
+    let id: String
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+    let clusterIndex: Int
+}
+
+fileprivate struct DBErdLayoutWire: Decodable {
+    let frames: [DBErdFrameWire]
+    let canvasWidth: Double
+    let canvasHeight: Double
+}
+
+fileprivate struct DBExplainTreeReq: Encodable {
+    let root: DBExplainNode?
+}
+
+fileprivate struct DBExplainFlatRowWire: Decodable {
+    let id: String
+    let node: DBExplainNode
+    let depth: Int
+    let parentId: String?
+    let isLastChild: Bool
+    let ancestorHasMoreSiblings: [Bool]
+    let severity: String
+    let rowSkewRatio: Double?
+}
+
+fileprivate struct DBExplainTreeResp: Decodable {
+    let rows: [DBExplainFlatRowWire]
+}
+
+fileprivate struct DBSkewReq: Encodable {
+    let planRows: Double
+    let actualRows: Double
+}
+
+fileprivate struct DBExplainNodeReq: Encodable {
+    let node: DBExplainNode
+}
+
+fileprivate struct DBSelectSqlReq: Encodable {
+    let schema: String
+    let name: String
+    let driver: String
+    let limit: Int
+}
+
+fileprivate struct DBSortRowsReq: Encodable {
+    let rows: [[AnyJSONValue]]
+    let columnIndex: Int
+    let ascending: Bool
+}
+
+fileprivate struct DBRowsResp: Decodable {
+    let rows: [[AnyJSONValue]]
+}
 
 // MARK: - AnyJSONValue
 
@@ -67,40 +176,20 @@ public enum AnyJSONValue: Codable, Sendable, Equatable, Hashable {
 
     /// Clean human-readable cell representation.
     public var displayString: String {
-        switch self {
-        case .null:
-            return "NULL"
-        case .bool(let v):
-            return v ? "true" : "false"
-        case .int(let v):
+        if case .double(let v) = self, !v.isFinite {
             return String(v)
-        case .double(let v):
-            if v.isFinite && v.rounded(.towardZero) == v && abs(v) < 1e15 {
-                return String(format: "%.0f", v)
-            }
-            return String(v)
-        case .string(let v):
-            return v
-        case .array(let arr):
-            return Self.compactJSON(arr)
-        case .object(let obj):
-            return Self.compactJSON(obj)
         }
+        let json = enToolsCall(op: "db.format_cell", inputJson: RustBridge.encode(DBCellReq(value: self)))
+        return RustBridge.decode(DBCellResp.self, from: json)?.displayString ?? ""
     }
 
     /// Raw value string for CSV export (null becomes empty string).
     public var csvString: String {
-        if case .null = self { return "" }
-        return displayString
-    }
-
-    private static func compactJSON<T: Encodable>(_ value: T) -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(value),
-              let str = String(data: data, encoding: .utf8)
-        else { return "" }
-        return str
+        if case .double(let v) = self, !v.isFinite {
+            return String(v)
+        }
+        let json = enToolsCall(op: "db.format_cell", inputJson: RustBridge.encode(DBCellReq(value: self)))
+        return RustBridge.decode(DBCellResp.self, from: json)?.csvString ?? ""
     }
 }
 
@@ -216,46 +305,20 @@ public enum DBStudioLogic: Sendable {
 
     /// Formats tabular query results into an RFC 4180 compliant CSV string.
     public static func formatCSV(columns: [String], rows: [[AnyJSONValue]]) -> String {
-        guard !columns.isEmpty else { return "" }
-        var lines: [String] = []
-        lines.reserveCapacity(rows.count + 1)
-        lines.append(columns.map(escapeCSVField).joined(separator: ","))
-        for row in rows {
-            var fields: [String] = []
-            fields.reserveCapacity(columns.count)
-            for idx in 0..<columns.count {
-                let raw = idx < row.count ? row[idx].csvString : ""
-                fields.append(escapeCSVField(raw))
-            }
-            lines.append(fields.joined(separator: ","))
-        }
-        return lines.joined(separator: "\r\n")
-    }
-
-    private static func escapeCSVField(_ field: String) -> String {
-        let needsQuotes = field.contains(",") || field.contains("\"") || field.contains("\n") || field.contains("\r")
-        guard needsQuotes else { return field }
-        let escaped = field.replacingOccurrences(of: "\"", with: "\"\"")
-        return "\"\(escaped)\""
+        let json = enToolsCall(
+            op: "db.format_csv",
+            inputJson: RustBridge.encode(DBTableDataReq(columns: columns, rows: rows))
+        )
+        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? ""
     }
 
     /// Formats tabular query results into a deterministic, pretty-printed JSON array of objects.
     public static func formatJSON(columns: [String], rows: [[AnyJSONValue]]) -> String {
-        var objects: [[String: AnyJSONValue]] = []
-        objects.reserveCapacity(rows.count)
-        for row in rows {
-            var obj: [String: AnyJSONValue] = [:]
-            for (idx, col) in columns.enumerated() {
-                obj[col] = idx < row.count ? row[idx] : .null
-            }
-            objects.append(obj)
-        }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(objects),
-              let str = String(data: data, encoding: .utf8)
-        else { return "[]" }
-        return str
+        let json = enToolsCall(
+            op: "db.format_json",
+            inputJson: RustBridge.encode(DBTableDataReq(columns: columns, rows: rows))
+        )
+        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? "[]"
     }
 
     // MARK: Persona Schema Prompt Builder
@@ -270,89 +333,16 @@ public enum DBStudioLogic: Sendable {
         lastError: String? = nil,
         explainPlan: DBExplainPlan? = nil
     ) -> String {
-        var sections: [String] = []
-
-        var header = "I'm working in Vesper Native Database Studio and need help analyzing or writing SQL."
-        if let connection {
-            var details: [String] = ["Driver: \(connection.driver)"]
-            if !connection.databaseName.isEmpty { details.append("Database: \(connection.databaseName)") }
-            if !connection.hostLabel.isEmpty { details.append("Host: \(connection.hostLabel)") }
-            if connection.readOnlyForced || connection.readOnlyDefault { details.append("Mode: Read-Only") }
-            header += "\n\n**Connection:** \(connection.name) (\(details.joined(separator: " · ")))"
-        }
-        sections.append(header)
-
-        // Schema / DDL section
-        let ddlBlock: String = {
-            if !selectedTables.isEmpty {
-                let parts = selectedTables.map { table -> String in
-                    if !table.ddl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        return table.ddl.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                    let cols = table.columns.map { col -> String in
-                        var pieces = ["  \(col.name) \(col.dataType)"]
-                        if col.isPrimaryKey { pieces.append("PRIMARY KEY") }
-                        if !col.nullable { pieces.append("NOT NULL") }
-                        if col.isForeignKey && !col.referencesTable.isEmpty {
-                            pieces.append("REFERENCES \(col.referencesTable)(\(col.referencesColumn))")
-                        }
-                        return pieces.joined(separator: " ")
-                    }.joined(separator: ",\n")
-                    return "CREATE TABLE \(table.qualifiedName) (\n\(cols)\n);"
-                }
-                return parts.joined(separator: "\n\n")
-            }
-            if let summary = schema?.summaryDDL.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-                return String(summary.prefix(6000))
-            }
-            if let tables = schema?.tables, !tables.isEmpty {
-                let compact = tables.prefix(30).map { t in
-                    let cols = t.columns.prefix(12).map { "\($0.name): \($0.dataType)" }.joined(separator: ", ")
-                    return "- \(t.qualifiedName) (\(cols))"
-                }.joined(separator: "\n")
-                return compact
-            }
-            return ""
-        }()
-
-        if !ddlBlock.isEmpty {
-            sections.append("### Schema Context\n```sql\n\(ddlBlock)\n```")
-        }
-
-        let trimmedSQL = sql.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedSQL.isEmpty {
-            sections.append("### Current SQL\n```sql\n\(trimmedSQL)\n```")
-        }
-
-        if let lastError = lastError?.trimmingCharacters(in: .whitespacesAndNewlines), !lastError.isEmpty {
-            sections.append("### Last Error\n```\n\(lastError)\n```")
-        }
-
-        if let explainPlan {
-            var explainLines: [String] = [
-                "Driver: \(explainPlan.driver) | Mode: \(explainPlan.analyze ? "EXPLAIN ANALYZE" : "EXPLAIN") | Total Time: \(formatDuration(ms: explainPlan.totalTimeMs)) | Total Cost: \(String(format: "%.2f", explainPlan.totalCost))"
-            ]
-            if !explainPlan.hints.isEmpty {
-                explainLines.append("Hints:")
-                for hint in explainPlan.hints {
-                    explainLines.append("- \(hint)")
-                }
-            }
-            let flat = flattenExplainTree(root: explainPlan.root)
-            if !flat.isEmpty {
-                explainLines.append("Plan Tree:")
-                for row in flat.prefix(25) {
-                    let indent = String(repeating: "  ", count: row.depth)
-                    let rel = row.node.relationName.isEmpty ? "" : " on \(row.node.relationName)"
-                    let pct = String(format: "%.1f%%", row.node.sharePct)
-                    explainLines.append("\(indent)- \(row.node.nodeType)\(rel) (share: \(pct), cost: \(String(format: "%.1f", row.node.totalCost)), actual: \(Int(row.node.actualRows)) rows / plan: \(Int(row.node.planRows)))")
-                }
-            }
-            sections.append("### Execution Plan\n```\n\(explainLines.joined(separator: "\n"))\n```")
-        }
-
-        sections.append("Please help me review, optimize, or extend this query.")
-        return sections.joined(separator: "\n\n")
+        let req = DBPersonaPromptReq(
+            connection: connection,
+            schema: schema,
+            selectedTables: selectedTables,
+            sql: sql,
+            lastError: lastError,
+            explainPlan: explainPlan
+        )
+        let json = enToolsCall(op: "db.build_persona_schema_prompt", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? ""
     }
 
     // MARK: Deterministic ERD Layout
@@ -366,176 +356,36 @@ public enum DBStudioLogic: Sendable {
         guard !tables.isEmpty else {
             return ERDLayoutResult(frames: [], framesById: [:], canvasWidth: 800, canvasHeight: 600)
         }
-
-        let sortedTables = tables.sorted { lhs, rhs in
-            lhs.qualifiedName.localizedCaseInsensitiveCompare(rhs.qualifiedName) == .orderedAscending
+        let tableById = Dictionary(tables.map { ($0.qualifiedName, $0) }, uniquingKeysWith: { first, _ in first })
+        let json = enToolsCall(
+            op: "db.layout_erd",
+            inputJson: RustBridge.encode(DBErdLayoutReq(tables: tables, foreignKeys: foreignKeys))
+        )
+        guard let wire = RustBridge.decode(DBErdLayoutWire.self, from: json) else {
+            return ERDLayoutResult(frames: [], framesById: [:], canvasWidth: 800, canvasHeight: 600)
         }
-        var tableById: [String: DBTableSchema] = [:]
-        var tableByShortName: [String: String] = [:]
-        for t in sortedTables {
-            tableById[t.qualifiedName] = t
-            if tableByShortName[t.name] == nil {
-                tableByShortName[t.name] = t.qualifiedName
-            }
-        }
-
-        func resolveTableId(schema: String, name: String) -> String? {
-            let qualified = schema.isEmpty ? name : "\(schema).\(name)"
-            if tableById[qualified] != nil { return qualified }
-            if tableById[name] != nil { return name }
-            return tableByShortName[name]
-        }
-
-        // Build undirected adjacency list for clustering
-        var adjacency: [String: Set<String>] = [:]
-        for t in sortedTables {
-            adjacency[t.qualifiedName] = []
-        }
-        for fk in foreignKeys {
-            guard let fromId = resolveTableId(schema: fk.fromSchema, name: fk.fromTable),
-                  let toId = resolveTableId(schema: fk.toSchema, name: fk.toTable),
-                  fromId != toId
-            else { continue }
-            adjacency[fromId, default: []].insert(toId)
-            adjacency[toId, default: []].insert(fromId)
-        }
-
-        // Find connected components
-        var visited: Set<String> = []
-        var connectedClusters: [[String]] = []
-        var isolatedIds: [String] = []
-
-        for t in sortedTables {
-            let startId = t.qualifiedName
-            guard !visited.contains(startId) else { continue }
-            if (adjacency[startId]?.isEmpty ?? true) {
-                visited.insert(startId)
-                isolatedIds.append(startId)
-                continue
-            }
-
-            // Collect component
-            var component: [String] = []
-            var queue: [String] = [startId]
-            visited.insert(startId)
-            while !queue.isEmpty {
-                let current = queue.removeFirst()
-                component.append(current)
-                let neighbors = (adjacency[current] ?? []).sorted()
-                for n in neighbors where !visited.contains(n) {
-                    visited.insert(n)
-                    queue.append(n)
-                }
-            }
-
-            // Order component via BFS starting from the highest-degree hub (tie-break alphabetically)
-            let hub = component.max { a, b in
-                let da = adjacency[a]?.count ?? 0
-                let db = adjacency[b]?.count ?? 0
-                if da != db { return da < db }
-                return a > b
-            } ?? startId
-
-            var ordered: [String] = []
-            var bfsSeen: Set<String> = [hub]
-            var bfsQueue: [String] = [hub]
-            while !bfsQueue.isEmpty {
-                let current = bfsQueue.removeFirst()
-                ordered.append(current)
-                let neighbors = (adjacency[current] ?? [])
-                    .sorted { a, b in
-                        let da = adjacency[a]?.count ?? 0
-                        let db = adjacency[b]?.count ?? 0
-                        if da != db { return da > db }
-                        return a < b
-                    }
-                for n in neighbors where !bfsSeen.contains(n) {
-                    bfsSeen.insert(n)
-                    bfsQueue.append(n)
-                }
-            }
-            connectedClusters.append(ordered)
-        }
-
-        // Sort connected clusters by descending size, then alphabetically by first table
-        connectedClusters.sort { lhs, rhs in
-            if lhs.count != rhs.count { return lhs.count > rhs.count }
-            return (lhs.first ?? "") < (rhs.first ?? "")
-        }
-
-        if !isolatedIds.isEmpty {
-            connectedClusters.append(isolatedIds)
-        }
-
-        func cardHeight(for table: DBTableSchema) -> Double {
-            let visibleCols = min(table.columns.count, erdMaxVisibleColumns)
-            let hasOverflow = table.columns.count > erdMaxVisibleColumns
-            let base = erdHeaderHeight + Double(max(1, visibleCols)) * erdRowHeight + 12
-            return hasOverflow ? base + erdFooterHeight : base
-        }
-
         var frames: [ERDCardFrame] = []
         var framesById: [String: ERDCardFrame] = [:]
-        var cursorY: Double = erdPadding
-        var maxCanvasX: Double = 800
-
-        for (clusterIdx, clusterIds) in connectedClusters.enumerated() {
-            let count = clusterIds.count
-            // Pick a balanced column count for the cluster grid
-            let cols: Int = {
-                if count <= 3 { return count }
-                if count <= 6 { return 3 }
-                if count <= 16 { return 4 }
-                if count <= 35 { return 5 }
-                return 6
-            }()
-
-            let rowCount = (count + cols - 1) / cols
-            var rowY = cursorY
-
-            for r in 0..<rowCount {
-                var rowMaxHeight: Double = 0
-                let startIndex = r * cols
-                let endIndex = min(startIndex + cols, count)
-                for idx in startIndex..<endIndex {
-                    let id = clusterIds[idx]
-                    guard let table = tableById[id] else { continue }
-                    let h = cardHeight(for: table)
-                    rowMaxHeight = max(rowMaxHeight, h)
-                }
-
-                for idx in startIndex..<endIndex {
-                    let c = idx - startIndex
-                    let id = clusterIds[idx]
-                    guard let table = tableById[id] else { continue }
-                    let h = cardHeight(for: table)
-                    let x = erdPadding + Double(c) * (erdCardWidth + erdHorizontalGap)
-                    let frame = ERDCardFrame(
-                        id: id,
-                        table: table,
-                        x: x,
-                        y: rowY,
-                        width: erdCardWidth,
-                        height: h,
-                        clusterIndex: clusterIdx
-                    )
-                    frames.append(frame)
-                    framesById[id] = frame
-                    maxCanvasX = max(maxCanvasX, frame.maxX + erdPadding)
-                }
-
-                rowY += rowMaxHeight + erdVerticalGap
-            }
-
-            cursorY = rowY - erdVerticalGap + erdClusterGap
+        frames.reserveCapacity(wire.frames.count)
+        for item in wire.frames {
+            guard let table = tableById[item.id] else { continue }
+            let frame = ERDCardFrame(
+                id: item.id,
+                table: table,
+                x: item.x,
+                y: item.y,
+                width: item.width,
+                height: item.height,
+                clusterIndex: item.clusterIndex
+            )
+            frames.append(frame)
+            framesById[item.id] = frame
         }
-
-        let maxCanvasY = max(600, (frames.map(\.maxY).max() ?? 0) + erdPadding)
         return ERDLayoutResult(
             frames: frames,
             framesById: framesById,
-            canvasWidth: maxCanvasX,
-            canvasHeight: maxCanvasY
+            canvasWidth: wire.canvasWidth,
+            canvasHeight: wire.canvasHeight
         )
     }
 
@@ -545,119 +395,84 @@ public enum DBStudioLogic: Sendable {
     /// with depth, parent references, and tree-connector flags.
     public static func flattenExplainTree(root: DBExplainNode?) -> [ExplainFlatRow] {
         guard let root else { return [] }
-        var result: [ExplainFlatRow] = []
-
-        func walk(
-            node: DBExplainNode,
-            depth: Int,
-            pathId: String,
-            parentId: String?,
-            isLastChild: Bool,
-            ancestors: [Bool]
-        ) {
-            let skew = rowSkewRatio(planRows: node.planRows, actualRows: node.actualRows)
-            let severity = explainSeverity(for: node)
-            result.append(
-                ExplainFlatRow(
-                    id: pathId,
-                    node: node,
-                    depth: depth,
-                    parentId: parentId,
-                    isLastChild: isLastChild,
-                    ancestorHasMoreSiblings: ancestors,
-                    severity: severity,
-                    rowSkewRatio: skew
-                )
+        let json = enToolsCall(
+            op: "db.flatten_explain_tree",
+            inputJson: RustBridge.encode(DBExplainTreeReq(root: root))
+        )
+        guard let resp = RustBridge.decode(DBExplainTreeResp.self, from: json) else { return [] }
+        return resp.rows.map { row in
+            ExplainFlatRow(
+                id: row.id,
+                node: row.node,
+                depth: row.depth,
+                parentId: row.parentId,
+                isLastChild: row.isLastChild,
+                ancestorHasMoreSiblings: row.ancestorHasMoreSiblings,
+                severity: ExplainSeverity(rawValue: row.severity) ?? .normal,
+                rowSkewRatio: row.rowSkewRatio
             )
-            let nextAncestors = depth == 0 ? [] : (ancestors + [!isLastChild])
-            for (idx, child) in node.children.enumerated() {
-                let childIsLast = idx == node.children.count - 1
-                walk(
-                    node: child,
-                    depth: depth + 1,
-                    pathId: "\(pathId).\(idx)",
-                    parentId: pathId,
-                    isLastChild: childIsLast,
-                    ancestors: nextAncestors
-                )
-            }
         }
-
-        walk(node: root, depth: 0, pathId: "0", parentId: nil, isLastChild: true, ancestors: [])
-        return result
     }
 
     /// Computes the factor between actual and planned rows when both are positive and skewed.
     public static func rowSkewRatio(planRows: Double, actualRows: Double) -> Double? {
-        guard planRows > 0, actualRows > 0 else { return nil }
-        let ratio = max(actualRows / planRows, planRows / actualRows)
-        return ratio >= 2.0 ? ratio : nil
+        guard planRows.isFinite, actualRows.isFinite else { return nil }
+        let json = enToolsCall(
+            op: "db.row_skew_ratio",
+            inputJson: RustBridge.encode(DBSkewReq(planRows: planRows, actualRows: actualRows))
+        )
+        return RustBridge.decode(DBOptFloatResp.self, from: json)?.value
     }
 
     /// Classifies an EXPLAIN node's performance severity for visual highlighting.
     public static func explainSeverity(for node: DBExplainNode) -> ExplainSeverity {
-        let lowerType = node.nodeType.lowercased()
-        let hasWarnings = !node.warnings.isEmpty
-        let skew = rowSkewRatio(planRows: node.planRows, actualRows: node.actualRows) ?? 1.0
-
-        if node.sharePct >= 50.0 && (lowerType.contains("seq scan") || lowerType.contains("scan table") || skew >= 10.0) {
-            return .critical
-        }
-        if hasWarnings && (node.sharePct >= 35.0 || skew >= 10.0) {
-            return .critical
-        }
-        if hasWarnings || lowerType.contains("seq scan") || lowerType.contains("scan table") || skew >= 5.0 || node.sharePct >= 35.0 {
-            return .warning
-        }
-        return .normal
+        let json = enToolsCall(
+            op: "db.explain_severity",
+            inputJson: RustBridge.encode(DBExplainNodeReq(node: node))
+        )
+        let raw = RustBridge.decode(DBStringResp.self, from: json)?.value ?? "normal"
+        return ExplainSeverity(rawValue: raw) ?? .normal
     }
 
     // MARK: Formatting & Query Helpers
 
     public static func formatRowEstimate(_ count: Int64) -> String {
-        guard count >= 0 else { return "0" }
-        if count >= 1_000_000 {
-            return String(format: "%.1fM", Double(count) / 1_000_000.0)
-        }
-        if count >= 1_000 {
-            return String(format: "%.1fk", Double(count) / 1_000.0)
-        }
-        return "\(count)"
+        let json = enToolsCall(
+            op: "db.format_row_estimate",
+            inputJson: RustBridge.encode(DBIntReq(value: count))
+        )
+        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? "0"
     }
 
     public static func formatDuration(ms: Int64) -> String {
-        if ms < 1000 { return "\(ms)ms" }
-        return String(format: "%.2fs", Double(ms) / 1000.0)
+        let json = enToolsCall(
+            op: "db.format_duration_int",
+            inputJson: RustBridge.encode(DBIntReq(value: ms))
+        )
+        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? "\(ms)ms"
     }
 
     public static func formatDuration(ms: Double) -> String {
         guard ms.isFinite else { return "0ms" }
-        if ms < 1.0 { return String(format: "%.2fms", ms) }
-        if ms < 1000.0 { return String(format: "%.1fms", ms) }
-        return String(format: "%.2fs", ms / 1000.0)
+        let json = enToolsCall(
+            op: "db.format_duration_double",
+            inputJson: RustBridge.encode(DBFloatReq(value: ms))
+        )
+        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? "0ms"
     }
 
     public static func formatBytes(_ bytes: Int64) -> String {
-        guard bytes > 0 else { return "" }
-        let kb = Double(bytes) / 1024.0
-        if kb < 1024.0 { return String(format: "%.0f KB", max(1, kb)) }
-        let mb = kb / 1024.0
-        if mb < 1024.0 { return String(format: "%.1f MB", mb) }
-        return String(format: "%.2f GB", mb / 1024.0)
+        let json = enToolsCall(
+            op: "db.format_bytes",
+            inputJson: RustBridge.encode(DBIntReq(value: bytes))
+        )
+        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? ""
     }
 
     public static func generateSelectSQL(table: DBTableSchema, driver: String, limit: Int = 100) -> String {
-        let quote: (String) -> String = { ident in
-            let escaped = ident.replacingOccurrences(of: "\"", with: "\"\"")
-            return "\"\(escaped)\""
-        }
-        let target: String
-        if driver.lowercased() == "sqlite" || table.schema.isEmpty || table.schema == "main" {
-            target = quote(table.name)
-        } else {
-            target = "\(quote(table.schema)).\(quote(table.name))"
-        }
-        return "SELECT *\nFROM \(target)\nLIMIT \(max(1, limit));"
+        let req = DBSelectSqlReq(schema: table.schema, name: table.name, driver: driver, limit: limit)
+        let json = enToolsCall(op: "db.generate_select_sql", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? ""
     }
 
     public static func sortRows(
@@ -665,18 +480,8 @@ public enum DBStudioLogic: Sendable {
         columnIndex: Int,
         ascending: Bool
     ) -> [[AnyJSONValue]] {
-        guard columnIndex >= 0 else { return rows }
-        return rows.sorted { lhs, rhs in
-            let a = columnIndex < lhs.count ? lhs[columnIndex] : .null
-            let b = columnIndex < rhs.count ? rhs[columnIndex] : .null
-            if a.isNull && b.isNull { return false }
-            if a.isNull { return false } // Always push NULLs to bottom
-            if b.isNull { return true }
-            if let na = a.numericValue, let nb = b.numericValue {
-                return ascending ? (na < nb) : (na > nb)
-            }
-            let cmp = a.displayString.localizedStandardCompare(b.displayString)
-            return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
-        }
+        let req = DBSortRowsReq(rows: rows, columnIndex: columnIndex, ascending: ascending)
+        let json = enToolsCall(op: "db.sort_rows", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(DBRowsResp.self, from: json)?.rows ?? rows
     }
 }

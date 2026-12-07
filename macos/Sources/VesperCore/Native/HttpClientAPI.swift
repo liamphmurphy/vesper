@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Enums
 
@@ -1019,11 +1020,25 @@ public struct HttpImportInput: Codable, Sendable, Equatable {
 
 /// Typed endpoints for `/api/v1/http/...` (which live outside `api/openapi.yaml`).
 public enum HttpClientAPI {
+    private struct PathReq: Encodable {
+        let route: String
+        let id: String?
+    }
+
+    private struct PathResp: Decodable {
+        let path: String
+    }
+
+    private static func rustPath(_ route: String, id: String? = nil, fallback: String) -> String {
+        let json = enToolsCall(op: "http.api_path", inputJson: RustBridge.encode(PathReq(route: route, id: id)))
+        return RustBridge.decode(PathResp.self, from: json)?.path ?? fallback
+    }
+
     public static func listWorkspaces() -> APIRequest<HttpWorkspaceList> {
         APIRequest(
             method: "GET",
             template: "/http/workspaces",
-            path: "/api/v1/http/workspaces",
+            path: rustPath("workspaces", fallback: "/api/v1/http/workspaces"),
             decode: .json
         )
     }
@@ -1032,7 +1047,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "GET",
             template: "/http/workspaces/{id}",
-            path: "/api/v1/http/workspaces/\(APIPath.escape(id))",
+            path: rustPath("workspace", id: id, fallback: "/api/v1/http/workspaces/\(APIPath.escape(id))"),
             decode: .json
         )
     }
@@ -1041,7 +1056,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "POST",
             template: "/http/workspaces",
-            path: "/api/v1/http/workspaces",
+            path: rustPath("workspaces", fallback: "/api/v1/http/workspaces"),
             body: .json(body),
             decode: .json
         )
@@ -1051,7 +1066,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "PUT",
             template: "/http/workspaces/{id}",
-            path: "/api/v1/http/workspaces/\(APIPath.escape(id))",
+            path: rustPath("workspace", id: id, fallback: "/api/v1/http/workspaces/\(APIPath.escape(id))"),
             body: .json(body),
             decode: .json
         )
@@ -1061,7 +1076,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "PATCH",
             template: "/http/workspaces/{id}/active-environment",
-            path: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/active-environment",
+            path: rustPath("active_environment", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/active-environment"),
             body: .json(HttpActiveEnvironmentPatch(environmentId: environmentId)),
             decode: .json
         )
@@ -1071,7 +1086,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "DELETE",
             template: "/http/workspaces/{id}",
-            path: "/api/v1/http/workspaces/\(APIPath.escape(id))",
+            path: rustPath("workspace", id: id, fallback: "/api/v1/http/workspaces/\(APIPath.escape(id))"),
             decode: .empty
         )
     }
@@ -1080,7 +1095,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "POST",
             template: "/http/workspaces/{id}/environments",
-            path: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/environments",
+            path: rustPath("workspace_environments", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/environments"),
             body: .json(body),
             decode: .json
         )
@@ -1090,7 +1105,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "PUT",
             template: "/http/environments/{id}",
-            path: "/api/v1/http/environments/\(APIPath.escape(id))",
+            path: rustPath("environment", id: id, fallback: "/api/v1/http/environments/\(APIPath.escape(id))"),
             body: .json(body),
             decode: .json
         )
@@ -1100,7 +1115,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "DELETE",
             template: "/http/environments/{id}",
-            path: "/api/v1/http/environments/\(APIPath.escape(id))",
+            path: rustPath("environment", id: id, fallback: "/api/v1/http/environments/\(APIPath.escape(id))"),
             decode: .empty
         )
     }
@@ -1109,7 +1124,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "POST",
             template: "/http/workspaces/{id}/folders",
-            path: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/folders",
+            path: rustPath("workspace_folders", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/folders"),
             body: .json(body),
             decode: .json
         )
@@ -1119,7 +1134,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "PUT",
             template: "/http/folders/{id}",
-            path: "/api/v1/http/folders/\(APIPath.escape(id))",
+            path: rustPath("folder", id: id, fallback: "/api/v1/http/folders/\(APIPath.escape(id))"),
             body: .json(body),
             decode: .json
         )
@@ -1129,7 +1144,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "DELETE",
             template: "/http/folders/{id}",
-            path: "/api/v1/http/folders/\(APIPath.escape(id))",
+            path: rustPath("folder", id: id, fallback: "/api/v1/http/folders/\(APIPath.escape(id))"),
             decode: .empty
         )
     }
@@ -1138,7 +1153,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "POST",
             template: "/http/workspaces/{id}/requests",
-            path: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/requests",
+            path: rustPath("workspace_requests", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/requests"),
             body: .json(body),
             decode: .json
         )
@@ -1148,7 +1163,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "PUT",
             template: "/http/requests/{id}",
-            path: "/api/v1/http/requests/\(APIPath.escape(id))",
+            path: rustPath("request", id: id, fallback: "/api/v1/http/requests/\(APIPath.escape(id))"),
             body: .json(body),
             decode: .json
         )
@@ -1158,7 +1173,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "DELETE",
             template: "/http/requests/{id}",
-            path: "/api/v1/http/requests/\(APIPath.escape(id))",
+            path: rustPath("request", id: id, fallback: "/api/v1/http/requests/\(APIPath.escape(id))"),
             decode: .empty
         )
     }
@@ -1169,7 +1184,7 @@ public enum HttpClientAPI {
         return APIRequest(
             method: "GET",
             template: "/http/requests/{id}/executions",
-            path: "/api/v1/http/requests/\(APIPath.escape(requestId))/executions",
+            path: rustPath("request_executions", id: requestId, fallback: "/api/v1/http/requests/\(APIPath.escape(requestId))/executions"),
             query: query,
             decode: .json
         )
@@ -1179,7 +1194,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "POST",
             template: "/http/requests/{id}/run",
-            path: "/api/v1/http/requests/\(APIPath.escape(requestId))/run",
+            path: rustPath("run_request", id: requestId, fallback: "/api/v1/http/requests/\(APIPath.escape(requestId))/run"),
             body: .json(options),
             decode: .json
         )
@@ -1189,7 +1204,7 @@ public enum HttpClientAPI {
         APIRequest(
             method: "POST",
             template: "/http/workspaces/{id}/import",
-            path: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/import",
+            path: rustPath("import", id: workspaceId, fallback: "/api/v1/http/workspaces/\(APIPath.escape(workspaceId))/import"),
             body: .json(body),
             decode: .json
         )
