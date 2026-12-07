@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Models
 
@@ -1009,6 +1010,23 @@ public struct RecordWarRoomOutcomeRequest: Codable, Sendable, Equatable {
 
 // MARK: - API Operations
 
+private struct WarRoomRouteReq: Encodable {
+    let route: String
+    let id: String?
+}
+
+private struct WarRoomRouteResp: Decodable {
+    let path: String
+}
+
+private struct WarRoomStatusQueryReq: Encodable {
+    let status: String?
+}
+
+private struct WarRoomStatusQueryResp: Decodable {
+    let status: String?
+}
+
 /// Endpoints for Blind War Room & Calibrated Decision Ledger (`server/internal/httpapi/war_room.go`).
 public enum WarRoomAPI {
     public static let sessionsInvalidation = QueryInvalidation(prefixes: [["war-room", "sessions"]])
@@ -1018,30 +1036,38 @@ public enum WarRoomAPI {
     ])
     public static let allInvalidation = QueryInvalidation(prefixes: [["war-room"]])
 
+    private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
+        let json = peAgentsCall(
+            op: "war_room.route_path",
+            inputJson: RustBridge.encode(WarRoomRouteReq(route: route, id: id))
+        )
+        return RustBridge.decode(WarRoomRouteResp.self, from: json)?.path ?? fallback
+    }
+
     /// 1. `GET /api/v1/war-room/sessions`
     public static func listSessions() -> APIRequest<WarRoomSessionListResponse> {
-        APIRequest.get("/war-room/sessions")
+        APIRequest.get(routePath("sessions", fallback: "/war-room/sessions"))
     }
 
     /// 2. `POST /api/v1/war-room/sessions`
     public static func createSession(_ body: CreateWarRoomSessionRequest) -> APIRequest<WarRoomSessionDetail> {
-        APIRequest.post("/war-room/sessions", body: .json(body))
+        APIRequest.post(routePath("sessions", fallback: "/war-room/sessions"), body: .json(body))
     }
 
     /// 3. `GET /api/v1/war-room/sessions/{id}`
     public static func getSession(id: String) -> APIRequest<WarRoomSessionDetail> {
-        APIRequest.get("/war-room/sessions/\(APIPath.escape(id))", template: "/war-room/sessions/{id}")
+        APIRequest.get(routePath("session", id: id, fallback: "/war-room/sessions/\(APIPath.escape(id))"), template: "/war-room/sessions/{id}")
     }
 
     /// 4. `DELETE /api/v1/war-room/sessions/{id}`
     public static func deleteSession(id: String) -> APIRequest<APIEmpty> {
-        APIRequest.delete("/war-room/sessions/\(APIPath.escape(id))", template: "/war-room/sessions/{id}", decode: .empty)
+        APIRequest.delete(routePath("session", id: id, fallback: "/war-room/sessions/\(APIPath.escape(id))"), template: "/war-room/sessions/{id}", decode: .empty)
     }
 
     /// 5. `POST /api/v1/war-room/sessions/{id}/run`
     public static func runSession(id: String, phase: String? = "all") -> APIRequest<WarRoomSessionDetail> {
         APIRequest.post(
-            "/war-room/sessions/\(APIPath.escape(id))/run",
+            routePath("run_session", id: id, fallback: "/war-room/sessions/\(APIPath.escape(id))/run"),
             template: "/war-room/sessions/{id}/run",
             body: .json(RunWarRoomDeliberationRequest(phase: phase))
         )
@@ -1050,7 +1076,7 @@ public enum WarRoomAPI {
     /// 6. `POST /api/v1/war-room/sessions/{id}/commit`
     public static func commitDecision(sessionId: String, body: CommitWarRoomDecisionRequest) -> APIRequest<WarRoomDecisionEntry> {
         APIRequest.post(
-            "/war-room/sessions/\(APIPath.escape(sessionId))/commit",
+            routePath("commit_decision", id: sessionId, fallback: "/war-room/sessions/\(APIPath.escape(sessionId))/commit"),
             template: "/war-room/sessions/{id}/commit",
             body: .json(body)
         )
@@ -1058,24 +1084,28 @@ public enum WarRoomAPI {
 
     /// 7. `GET /api/v1/war-room/decisions`
     public static func listDecisions(status: String? = nil) -> APIRequest<WarRoomDecisionListResponse> {
-        let statusParam = status.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-        return APIRequest.get("/war-room/decisions", query: APIQuery.items(("status", statusParam)))
+        let json = peAgentsCall(
+            op: "war_room.normalize_status_query",
+            inputJson: RustBridge.encode(WarRoomStatusQueryReq(status: status))
+        )
+        let statusParam = RustBridge.decode(WarRoomStatusQueryResp.self, from: json)?.status
+        return APIRequest.get(routePath("decisions", fallback: "/war-room/decisions"), query: APIQuery.items(("status", statusParam)))
     }
 
     /// 8. `POST /api/v1/war-room/decisions`
     public static func createStandaloneDecision(_ body: CommitWarRoomDecisionRequest) -> APIRequest<WarRoomDecisionEntry> {
-        APIRequest.post("/war-room/decisions", body: .json(body))
+        APIRequest.post(routePath("decisions", fallback: "/war-room/decisions"), body: .json(body))
     }
 
     /// 9. `GET /api/v1/war-room/decisions/due`
     public static func listDueDecisions() -> APIRequest<WarRoomDecisionListResponse> {
-        APIRequest.get("/war-room/decisions/due")
+        APIRequest.get(routePath("due_decisions", fallback: "/war-room/decisions/due"))
     }
 
     /// 10. `POST /api/v1/war-room/decisions/{id}/outcome`
     public static func recordOutcome(decisionId: String, body: RecordWarRoomOutcomeRequest) -> APIRequest<WarRoomDecisionEntry> {
         APIRequest.post(
-            "/war-room/decisions/\(APIPath.escape(decisionId))/outcome",
+            routePath("record_outcome", id: decisionId, fallback: "/war-room/decisions/\(APIPath.escape(decisionId))/outcome"),
             template: "/war-room/decisions/{id}/outcome",
             body: .json(body)
         )
@@ -1083,11 +1113,11 @@ public enum WarRoomAPI {
 
     /// 11. `GET /api/v1/war-room/calibration`
     public static func getCalibration() -> APIRequest<WarRoomCalibrationStats> {
-        APIRequest.get("/war-room/calibration")
+        APIRequest.get(routePath("calibration", fallback: "/war-room/calibration"))
     }
 
     /// 12. `POST /api/v1/war-room/suggest-panel`
     public static func suggestPanel(_ body: SuggestWarRoomPanelRequest) -> APIRequest<SuggestWarRoomPanelResponse> {
-        APIRequest.post("/war-room/suggest-panel", body: .json(body))
+        APIRequest.post(routePath("suggest_panel", fallback: "/war-room/suggest-panel"), body: .json(body))
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Provider Kind
 
@@ -467,6 +468,22 @@ public struct SetLocalOnlyBody: Codable, Sendable, Equatable {
     }
 }
 
+private struct LMRouteReq: Encodable { let route: String; let id: String? }
+private struct LMPathResp: Decodable { let path: String }
+private struct LMKindReq: Encodable { let kind: String }
+private struct LMURLResp: Decodable { let url: String }
+private struct LMLabelResp: Decodable { let label: String }
+private struct LMStatusReq: Encodable { let lastStatus: String }
+private struct LMToneResp: Decodable { let tone: String }
+private struct LMProviderSummaryItem: Encodable { let enabled: Bool; let lastStatus: String }
+private struct LMSummaryReq: Encodable {
+    let providers: [LMProviderSummaryItem]
+    let modelCount: Int
+    let autoFallback: Bool
+    let backgroundTasksLocal: Bool
+}
+private struct LMSummaryResp: Decodable { let summary: String }
+
 // MARK: - API Request Builders
 
 public enum LocalModelsAPI {
@@ -475,14 +492,22 @@ public enum LocalModelsAPI {
         prefixes: [["local-models"]]
     )
 
+    private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
+        let json = peAgentsCall(
+            op: "local_models.route_path",
+            inputJson: RustBridge.encode(LMRouteReq(route: route, id: id))
+        )
+        return RustBridge.decode(LMPathResp.self, from: json)?.path ?? fallback
+    }
+
     /// GET /api/v1/local-models/providers
     public static func listProviders() -> APIRequest<LocalModelsProvidersResponse> {
-        .get("/local-models/providers")
+        .get(routePath("providers", fallback: "/local-models/providers"))
     }
 
     /// POST /api/v1/local-models/providers
     public static func createProvider(_ body: CreateLocalModelProviderBody) -> APIRequest<LocalModelProviderResponse> {
-        .post("/local-models/providers", body: .json(body))
+        .post(routePath("providers", fallback: "/local-models/providers"), body: .json(body))
     }
 
     /// POST /api/v1/local-models/providers
@@ -516,7 +541,7 @@ public enum LocalModelsAPI {
 
     /// PATCH /api/v1/local-models/providers/{id}
     public static func patchProvider(id: String, _ body: PatchLocalModelProviderBody) -> APIRequest<LocalModelProviderResponse> {
-        .patch("/local-models/providers/\(APIPath.escape(id))", template: "/local-models/providers/{id}", body: .json(body))
+        .patch(routePath("provider", id: id, fallback: "/local-models/providers/\(APIPath.escape(id))"), template: "/local-models/providers/{id}", body: .json(body))
     }
 
     /// PATCH /api/v1/local-models/providers/{id}
@@ -552,23 +577,23 @@ public enum LocalModelsAPI {
 
     /// DELETE /api/v1/local-models/providers/{id} (204 No Content)
     public static func deleteProvider(id: String) -> APIRequest<APIEmpty> {
-        .delete("/local-models/providers/\(APIPath.escape(id))", template: "/local-models/providers/{id}", decode: .empty)
+        .delete(routePath("provider", id: id, fallback: "/local-models/providers/\(APIPath.escape(id))"), template: "/local-models/providers/{id}", decode: .empty)
     }
 
     /// POST /api/v1/local-models/providers/{id}/probe
     public static func probeProvider(id: String) -> APIRequest<LocalModelProviderResponse> {
-        .post("/local-models/providers/\(APIPath.escape(id))/probe", template: "/local-models/providers/{id}/probe")
+        .post(routePath("probe_provider", id: id, fallback: "/local-models/providers/\(APIPath.escape(id))/probe"), template: "/local-models/providers/{id}/probe")
     }
 
     /// GET /api/v1/local-models/status
     public static func getStatus() -> APIRequest<LocalModelsStatusResponse> {
-        .get("/local-models/status")
+        .get(routePath("status", fallback: "/local-models/status"))
     }
 
     /// PUT /api/v1/spaces/{id}/local-only
     public static func setSpaceLocalOnly(spaceId: String, localOnly: Bool) -> APIRequest<LocalOnlyToggleResponse> {
         .put(
-            "/spaces/\(APIPath.escape(spaceId))/local-only",
+            routePath("space_local_only", id: spaceId, fallback: "/spaces/\(APIPath.escape(spaceId))/local-only"),
             template: "/spaces/{id}/local-only",
             body: .json(SetLocalOnlyBody(localOnly: localOnly))
         )
@@ -577,7 +602,7 @@ public enum LocalModelsAPI {
     /// PUT /api/v1/personas/{id}/local-only
     public static func setPersonaLocalOnly(personaId: String, localOnly: Bool) -> APIRequest<LocalOnlyToggleResponse> {
         .put(
-            "/personas/\(APIPath.escape(personaId))/local-only",
+            routePath("persona_local_only", id: personaId, fallback: "/personas/\(APIPath.escape(personaId))/local-only"),
             template: "/personas/{id}/local-only",
             body: .json(SetLocalOnlyBody(localOnly: localOnly))
         )
@@ -586,7 +611,7 @@ public enum LocalModelsAPI {
     /// PUT /api/v1/chats/{id}/local-only
     public static func setChatLocalOnly(chatId: String, localOnly: Bool) -> APIRequest<LocalOnlyToggleResponse> {
         .put(
-            "/chats/\(APIPath.escape(chatId))/local-only",
+            routePath("chat_local_only", id: chatId, fallback: "/chats/\(APIPath.escape(chatId))/local-only"),
             template: "/chats/{id}/local-only",
             body: .json(SetLocalOnlyBody(localOnly: localOnly))
         )
@@ -594,7 +619,7 @@ public enum LocalModelsAPI {
 
     /// GET /api/v1/local-models/privacy-locks
     public static func getPrivacyLocks() -> APIRequest<LocalPrivacyLocksResponse> {
-        .get("/local-models/privacy-locks")
+        .get(routePath("privacy_locks", fallback: "/local-models/privacy-locks"))
     }
 }
 
@@ -602,71 +627,41 @@ public enum LocalModelsAPI {
 
 public enum LocalModelsLogic: Sendable {
     public static func defaultBaseURL(for kind: LocalModelProviderKind) -> String {
-        switch kind {
-        case .ollama:
-            return "http://127.0.0.1:11434/v1"
-        case .mlx:
-            return "http://127.0.0.1:8080/v1"
-        case .openaiCompat:
-            return "http://127.0.0.1:1234/v1"
-        case .appleFoundation:
-            return "http://127.0.0.1:11439/v1"
-        }
+        let json = peAgentsCall(
+            op: "local_models.default_base_url",
+            inputJson: RustBridge.encode(LMKindReq(kind: kind.rawValue))
+        )
+        return RustBridge.decode(LMURLResp.self, from: json)?.url ?? "http://127.0.0.1:11434/v1"
     }
 
     public static func kindLabel(_ kind: LocalModelProviderKind) -> String {
-        switch kind {
-        case .ollama:
-            return "Ollama"
-        case .mlx:
-            return "MLX Server"
-        case .openaiCompat:
-            return "OpenAI-Compatible"
-        case .appleFoundation:
-            return "Apple Foundation Models"
-        }
+        kindLabel(rawKind: kind.rawValue)
     }
 
     public static func kindLabel(rawKind: String) -> String {
-        if let kind = LocalModelProviderKind(rawValue: rawKind) {
-            return kindLabel(kind)
-        }
-        return rawKind.isEmpty ? "Local" : rawKind
+        let json = peAgentsCall(
+            op: "local_models.kind_label",
+            inputJson: RustBridge.encode(LMKindReq(kind: rawKind))
+        )
+        return RustBridge.decode(LMLabelResp.self, from: json)?.label ?? (rawKind.isEmpty ? "Local" : rawKind)
     }
 
     public static func statusTone(for provider: LocalModelProvider) -> String {
-        switch provider.lastStatus.lowercased() {
-        case "ok":
-            return "done"
-        case "error":
-            return "blocked"
-        default:
-            return "muted"
-        }
+        let json = peAgentsCall(
+            op: "local_models.status_tone",
+            inputJson: RustBridge.encode(LMStatusReq(lastStatus: provider.lastStatus))
+        )
+        return RustBridge.decode(LMToneResp.self, from: json)?.tone ?? "muted"
     }
 
     public static func summaryLine(status: LocalModelsStatusResponse) -> String {
-        guard !status.providers.isEmpty else {
-            return "No local model providers configured."
-        }
-        let enabledCount = status.providers.filter(\.enabled).count
-        let healthyCount = status.providers.filter { $0.enabled && $0.lastStatus.lowercased() == "ok" }.count
-        let modelCount = status.models.count
-
-        var parts: [String] = []
-        parts.append("\(enabledCount) of \(status.providers.count) \(status.providers.count == 1 ? "provider" : "providers") enabled")
-        if healthyCount > 0 {
-            parts.append("\(healthyCount) healthy")
-        } else if enabledCount > 0 {
-            parts.append("none verified")
-        }
-        parts.append("\(modelCount) \(modelCount == 1 ? "model" : "models") available")
-        if status.autoFallback {
-            parts.append("offline auto-fallback on")
-        }
-        if status.backgroundTasksLocal {
-            parts.append("local background tasks on")
-        }
-        return parts.joined(separator: " • ")
+        let req = LMSummaryReq(
+            providers: status.providers.map { LMProviderSummaryItem(enabled: $0.enabled, lastStatus: $0.lastStatus) },
+            modelCount: status.models.count,
+            autoFallback: status.autoFallback,
+            backgroundTasksLocal: status.backgroundTasksLocal
+        )
+        let json = peAgentsCall(op: "local_models.summary_line", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(LMSummaryResp.self, from: json)?.summary ?? "No local model providers configured."
     }
 }

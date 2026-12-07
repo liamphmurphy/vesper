@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Models
 
@@ -738,16 +739,38 @@ public struct ExecuteEvalRunBody: Codable, Sendable, Equatable {
     }
 }
 
+private struct EvalsRouteReq: Encodable { let route: String; let id: String? }
+private struct EvalsPathResp: Decodable { let path: String }
+private struct EvalsFloatReq: Encodable { let value: Double? }
+private struct EvalsIntReq: Encodable { let ms: Int64 }
+private struct EvalsStrReq: Encodable { let value: String }
+private struct EvalsTextResp: Decodable { let text: String }
+private struct EvalsToneResp: Decodable { let tone: String }
+private struct EvalsLabelResp: Decodable { let label: String }
+private struct EvalsCatalogResp: Decodable {
+    let availableHarnesses: [String]
+    let availableEfforts: [String]
+    let assertionKinds: [String]
+}
+
 // MARK: - API Request Builders
 
 public enum EvalsAPI {
     public static let invalidation = QueryInvalidation(prefixes: [["evals"]])
 
+    private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
+        let json = peAgentsCall(
+            op: "evals.route_path",
+            inputJson: RustBridge.encode(EvalsRouteReq(route: route, id: id))
+        )
+        return RustBridge.decode(EvalsPathResp.self, from: json)?.path ?? fallback
+    }
+
     // --- Suites ---
 
     /// GET /api/v1/evals/suites
     public static func listSuites() -> APIRequest<EvalSuitesResponse> {
-        .get("/evals/suites")
+        .get(routePath("suites", fallback: "/evals/suites"))
     }
 
     /// POST /api/v1/evals/suites
@@ -756,12 +779,12 @@ public enum EvalsAPI {
         description: String = "",
         cases: [EvalCase] = []
     ) -> APIRequest<EvalSuite> {
-        .post("/evals/suites", body: .json(CreateEvalSuiteBody(name: name, description: description, cases: cases)))
+        .post(routePath("suites", fallback: "/evals/suites"), body: .json(CreateEvalSuiteBody(name: name, description: description, cases: cases)))
     }
 
     /// GET /api/v1/evals/suites/{id}
     public static func getSuite(id: String) -> APIRequest<EvalSuite> {
-        .get("/evals/suites/\(APIPath.escape(id))", template: "/evals/suites/{id}")
+        .get(routePath("suite", id: id, fallback: "/evals/suites/\(APIPath.escape(id))"), template: "/evals/suites/{id}")
     }
 
     /// PATCH /api/v1/evals/suites/{id}
@@ -772,7 +795,7 @@ public enum EvalsAPI {
         cases: [EvalCase]? = nil
     ) -> APIRequest<EvalSuite> {
         .patch(
-            "/evals/suites/\(APIPath.escape(id))",
+            routePath("suite", id: id, fallback: "/evals/suites/\(APIPath.escape(id))"),
             template: "/evals/suites/{id}",
             body: .json(UpdateEvalSuiteBody(name: name, description: description, cases: cases))
         )
@@ -780,7 +803,7 @@ public enum EvalsAPI {
 
     /// DELETE /api/v1/evals/suites/{id} (204 No Content)
     public static func deleteSuite(id: String) -> APIRequest<APIEmpty> {
-        .delete("/evals/suites/\(APIPath.escape(id))", template: "/evals/suites/{id}", decode: .empty)
+        .delete(routePath("suite", id: id, fallback: "/evals/suites/\(APIPath.escape(id))"), template: "/evals/suites/{id}", decode: .empty)
     }
 
     // --- Chat Capture ---
@@ -794,7 +817,7 @@ public enum EvalsAPI {
         assertions: [EvalAssertion] = []
     ) -> APIRequest<EvalCaptureChatResponse> {
         .post(
-            "/evals/suites/\(APIPath.escape(suiteId))/capture-chat",
+            routePath("capture_chat", id: suiteId, fallback: "/evals/suites/\(APIPath.escape(suiteId))/capture-chat"),
             template: "/evals/suites/{id}/capture-chat",
             body: .json(CaptureEvalChatBody(chatId: chatId, messageSeq: messageSeq, name: name, assertions: assertions))
         )
@@ -804,7 +827,7 @@ public enum EvalsAPI {
 
     /// GET /api/v1/evals/suites/{id}/runs
     public static func listRuns(suiteId: String) -> APIRequest<EvalRunsResponse> {
-        .get("/evals/suites/\(APIPath.escape(suiteId))/runs", template: "/evals/suites/{id}/runs")
+        .get(routePath("suite_runs", id: suiteId, fallback: "/evals/suites/\(APIPath.escape(suiteId))/runs"), template: "/evals/suites/{id}/runs")
     }
 
     /// POST /api/v1/evals/suites/{id}/runs
@@ -817,7 +840,7 @@ public enum EvalsAPI {
         personaId: String? = nil
     ) -> APIRequest<EvalRunDetail> {
         .post(
-            "/evals/suites/\(APIPath.escape(suiteId))/runs",
+            routePath("suite_runs", id: suiteId, fallback: "/evals/suites/\(APIPath.escape(suiteId))/runs"),
             template: "/evals/suites/{id}/runs",
             body: .json(ExecuteEvalRunBody(label: label, harness: harness, model: model, effort: effort, personaId: personaId))
         )
@@ -825,141 +848,87 @@ public enum EvalsAPI {
 
     /// GET /api/v1/evals/runs/{runId}
     public static func getRun(runId: String) -> APIRequest<EvalRunDetail> {
-        .get("/evals/runs/\(APIPath.escape(runId))", template: "/evals/runs/{runId}")
+        .get(routePath("run", id: runId, fallback: "/evals/runs/\(APIPath.escape(runId))"), template: "/evals/runs/{runId}")
     }
 
     /// DELETE /api/v1/evals/runs/{runId} (204 No Content)
     public static func deleteRun(runId: String) -> APIRequest<APIEmpty> {
-        .delete("/evals/runs/\(APIPath.escape(runId))", template: "/evals/runs/{runId}", decode: .empty)
+        .delete(routePath("run", id: runId, fallback: "/evals/runs/\(APIPath.escape(runId))"), template: "/evals/runs/{runId}", decode: .empty)
     }
 
     // --- Comparison ---
 
     /// GET /api/v1/evals/compare?baseline=...&candidate=...
     public static func compareRuns(baselineId: String, candidateId: String) -> APIRequest<EvalRunComparison> {
-        .get("/evals/compare", query: APIQuery.items(("baseline", baselineId), ("candidate", candidateId)))
+        .get(routePath("compare", fallback: "/evals/compare"), query: APIQuery.items(("baseline", baselineId), ("candidate", candidateId)))
     }
 }
 
 // MARK: - Pure Logic Helpers
 
 public enum EvalsLogic: Sendable {
-    public static let availableHarnesses: [String] = [
-        "claude-code",
-        "codex",
-        "antigravity",
-        "local",
-        "dry-run",
-    ]
+    private static let catalog: EvalsCatalogResp = {
+        let json = peAgentsCall(op: "evals.catalog", inputJson: "{}")
+        return RustBridge.decode(
+            EvalsCatalogResp.self,
+            from: json,
+            fallback: EvalsCatalogResp(availableHarnesses: [], availableEfforts: [], assertionKinds: [])
+        )
+    }()
 
-    public static let availableEfforts: [String] = [
-        "",
-        "low",
-        "medium",
-        "high",
-    ]
-
-    public static let assertionKinds: [String] = [
-        "contains",
-        "not_contains",
-        "regex",
-        "exact",
-        "json_valid",
-        "json_path_equals",
-        "max_latency_ms",
-        "max_tokens",
-        "min_length",
-        "max_length",
-        "word_count_range",
-        "rubric",
-    ]
+    public static var availableHarnesses: [String] { catalog.availableHarnesses }
+    public static var availableEfforts: [String] { catalog.availableEfforts }
+    public static var assertionKinds: [String] { catalog.assertionKinds }
 
     /// Formats a 0...1 ratio as a percentage with one decimal place (e.g., `0.875 -> "87.5%"`).
     public static func formatPercent(_ ratio: Double) -> String {
-        guard ratio.isFinite else { return "0.0%" }
-        let clamped = max(0, min(1, ratio))
-        return String(format: "%.1f%%", clamped * 100.0)
+        let safe: Double? = ratio.isFinite ? ratio : nil
+        let json = peAgentsCall(op: "evals.format_percent", inputJson: RustBridge.encode(EvalsFloatReq(value: safe)))
+        return RustBridge.decode(EvalsTextResp.self, from: json)?.text ?? "0.0%"
     }
 
     /// Formats a signed ratio delta as a percentage with sign (e.g., `+12.5%`, `-5.0%`, `0.0%`).
     public static func formatDeltaPercent(_ delta: Double) -> String {
-        guard delta.isFinite else { return "0.0%" }
-        let pct = delta * 100.0
-        if abs(pct) < 0.05 {
-            return "0.0%"
-        }
-        if pct > 0 {
-            return String(format: "+%.1f%%", pct)
-        }
-        return String(format: "%.1f%%", pct)
+        let safe: Double? = delta.isFinite ? delta : nil
+        let json = peAgentsCall(op: "evals.format_delta_percent", inputJson: RustBridge.encode(EvalsFloatReq(value: safe)))
+        return RustBridge.decode(EvalsTextResp.self, from: json)?.text ?? "0.0%"
     }
 
     /// Formats a duration in milliseconds (`420ms` below 1s, `1.42s` at or above 1s).
     public static func formatLatency(ms: Int64) -> String {
-        let absMs = ms == Int64.min ? Int64.max : abs(ms)
-        let sign = ms < 0 ? "-" : ""
-        if absMs < 1000 {
-            return "\(sign)\(absMs)ms"
-        }
-        return String(format: "%@%.2fs", sign, Double(absMs) / 1000.0)
+        let json = peAgentsCall(op: "evals.format_latency", inputJson: RustBridge.encode(EvalsIntReq(ms: ms)))
+        return RustBridge.decode(EvalsTextResp.self, from: json)?.text ?? "0ms"
     }
 
     /// Formats a signed latency delta in ms/s (e.g. `+120ms`, `-0.45s`, `0ms`).
     public static func formatDeltaLatency(ms: Int64) -> String {
-        if ms == 0 { return "0ms" }
-        let prefix = ms > 0 ? "+" : ""
-        return prefix + formatLatency(ms: ms)
+        let json = peAgentsCall(op: "evals.format_delta_latency", inputJson: RustBridge.encode(EvalsIntReq(ms: ms)))
+        return RustBridge.decode(EvalsTextResp.self, from: json)?.text ?? "0ms"
     }
 
     /// Formats a USD cost with four decimal places (`$0.0000` / `$0.0142`).
     public static func formatCostUSD(_ cost: Double) -> String {
-        guard cost.isFinite else { return "$0.0000" }
-        if cost < 0 {
-            return String(format: "-$%.4f", abs(cost))
-        }
-        return String(format: "$%.4f", cost)
+        let safe: Double? = cost.isFinite ? cost : nil
+        let json = peAgentsCall(op: "evals.format_cost_usd", inputJson: RustBridge.encode(EvalsFloatReq(value: safe)))
+        return RustBridge.decode(EvalsTextResp.self, from: json)?.text ?? "$0.0000"
     }
 
     /// Formats a signed USD cost delta (`+$0.0042`, `-$0.0010`, `$0.0000`).
     public static func formatDeltaCostUSD(_ delta: Double) -> String {
-        guard delta.isFinite else { return "$0.0000" }
-        if abs(delta) < 0.00005 {
-            return "$0.0000"
-        }
-        if delta > 0 {
-            return String(format: "+$%.4f", delta)
-        }
-        return String(format: "-$%.4f", abs(delta))
+        let safe: Double? = delta.isFinite ? delta : nil
+        let json = peAgentsCall(op: "evals.format_delta_cost_usd", inputJson: RustBridge.encode(EvalsFloatReq(value: safe)))
+        return RustBridge.decode(EvalsTextResp.self, from: json)?.text ?? "$0.0000"
     }
 
     /// Maps a case comparison status to a semantic UI tone name.
     public static func comparisonTone(for status: String) -> String {
-        switch status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "improved": return "done"
-        case "regressed": return "blocked"
-        case "new_case": return "accent"
-        default: return "muted"
-        }
+        let json = peAgentsCall(op: "evals.comparison_tone", inputJson: RustBridge.encode(EvalsStrReq(value: status)))
+        return RustBridge.decode(EvalsToneResp.self, from: json)?.tone ?? "muted"
     }
 
     /// Returns a human-readable label for an assertion kind.
     public static func assertionKindLabel(_ kind: String) -> String {
-        switch kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "contains": return "Contains"
-        case "not_contains": return "Not Contains"
-        case "regex": return "Regex"
-        case "exact": return "Exact Match"
-        case "json_valid": return "Valid JSON"
-        case "json_path_equals": return "JSON Path"
-        case "max_latency_ms": return "Max Latency"
-        case "max_tokens": return "Max Tokens"
-        case "min_length": return "Min Length"
-        case "max_length": return "Max Length"
-        case "word_count_range": return "Word Count"
-        case "rubric": return "LLM Rubric"
-        default:
-            let cleaned = kind.replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-            return cleaned.isEmpty ? "Assertion" : cleaned.capitalized
-        }
+        let json = peAgentsCall(op: "evals.assertion_kind_label", inputJson: RustBridge.encode(EvalsStrReq(value: kind)))
+        return RustBridge.decode(EvalsLabelResp.self, from: json)?.label ?? "Assertion"
     }
 }

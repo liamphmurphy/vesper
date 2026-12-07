@@ -1,4 +1,16 @@
 import Foundation
+import VesperClient
+
+private struct DoctorRouteReq: Encodable { let route: String }
+private struct DoctorPathResp: Decodable { let path: String }
+
+private func doctorRoutePath(_ route: String, fallback: String) -> String {
+    let json = peAgentsCall(
+        op: "doctor.route_path",
+        inputJson: RustBridge.encode(DoctorRouteReq(route: route))
+    )
+    return RustBridge.decode(DoctorPathResp.self, from: json)?.path ?? fallback
+}
 
 // MARK: - Doctor / Runtime Health Models
 
@@ -97,13 +109,13 @@ public struct DoctorRepairResponse: Codable, Sendable, Equatable {
 public enum DoctorAPI {
     /// GET /api/v1/doctor
     public static func report() -> APIRequest<DoctorReport> {
-        .get("/doctor")
+        .get(doctorRoutePath("doctor_report", fallback: "/doctor"))
     }
 
     /// POST /api/v1/doctor/repair
     public static func repair(action: String) -> APIRequest<DoctorRepairResponse> {
         struct Body: Encodable, Sendable { let action: String }
-        return .post("/doctor/repair", body: .json(Body(action: action)))
+        return .post(doctorRoutePath("doctor_repair", fallback: "/doctor/repair"), body: .json(Body(action: action)))
     }
 }
 
@@ -176,19 +188,19 @@ public struct HeartbeatDigestsResponse: Codable, Sendable, Equatable {
 
 public enum HeartbeatAPI {
     public static func getConfig() -> APIRequest<HeartbeatConfig> {
-        .get("/heartbeat/config")
+        .get(doctorRoutePath("heartbeat_config", fallback: "/heartbeat/config"))
     }
 
     public static func updateConfig(_ config: HeartbeatConfig) -> APIRequest<HeartbeatConfig> {
-        .put("/heartbeat/config", body: .json(config))
+        .put(doctorRoutePath("heartbeat_config", fallback: "/heartbeat/config"), body: .json(config))
     }
 
     public static func runCheck() -> APIRequest<HeartbeatDigest> {
-        .post("/heartbeat/run")
+        .post(doctorRoutePath("heartbeat_run", fallback: "/heartbeat/run"))
     }
 
     public static func listDigests(limit: Int = 10) -> APIRequest<HeartbeatDigestsResponse> {
-        .get("/heartbeat/digests", query: APIQuery.items(("limit", limit)))
+        .get(doctorRoutePath("heartbeat_digests", fallback: "/heartbeat/digests"), query: APIQuery.items(("limit", limit)))
     }
 }
 
@@ -235,7 +247,7 @@ public struct CapabilityProfilesResponse: Codable, Sendable, Equatable {
 
 public enum CapabilityProfilesAPI {
     public static func list() -> APIRequest<CapabilityProfilesResponse> {
-        .get("/capability-profiles")
+        .get(doctorRoutePath("capability_profiles", fallback: "/capability-profiles"))
     }
 
     public static func assign(targetType: String, targetId: String, profile: String) -> APIRequest<APIEmpty> {
@@ -245,7 +257,7 @@ public enum CapabilityProfilesAPI {
             let profile: String
         }
         return .put(
-            "/capability-profiles/assign",
+            doctorRoutePath("capability_profiles_assign", fallback: "/capability-profiles/assign"),
             body: .json(Body(target_type: targetType, target_id: targetId, profile: profile)),
             decode: .empty
         )

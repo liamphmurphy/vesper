@@ -1,4 +1,161 @@
 import Foundation
+import VesperClient
+
+private struct WRValueReq: Encodable { let value: String }
+private struct WRPhaseMetaResp: Decodable {
+    let stepNumber: Int
+    let shortLabel: String
+    let numberedLabel: String
+    let subtitle: String
+}
+private struct WRFilterMetaResp: Decodable {
+    let label: String
+    let shortLabel: String
+    let icon: String
+}
+private struct WROutcomeMetaItem: Decodable {
+    let label: String
+    let score: Double
+    let tone: String
+    let pillTone: String
+}
+private struct WROutcomeMetaResp: Decodable { let meta: WROutcomeMetaItem? }
+private struct WRStatusInfoResp: Decodable {
+    let isRunning: Bool
+    let label: String
+    let tone: String
+    let pillTone: String
+}
+private struct WRFormatModelSpecReq: Encodable { let harness: String; let model: String }
+private struct WRSpecResp: Decodable { let spec: String? }
+private struct WRParsedSpecItem: Decodable { let harness: String; let model: String }
+private struct WRParsedSpecResp: Decodable { let parsed: WRParsedSpecItem? }
+private struct WRChatModelItem: Encodable { let id: String; let label: String; let isDefault: Bool }
+private struct WRChatHarnessGroup: Encodable {
+    let harness: String
+    let label: String
+    let available: Bool
+    let models: [WRChatModelItem]
+}
+private struct WRDefaultModelSpecReq: Encodable { let groups: [WRChatHarnessGroup] }
+private struct WRModelDisplayLabelReq: Encodable {
+    let spec: String
+    let groups: [WRChatHarnessGroup]
+    let defaultLabel: String
+}
+private struct WRLabelResp: Decodable { let label: String }
+private struct WRDefaultPhaseReq: Encodable { let hasSynthesis: Bool; let hasRedTeam: Bool }
+private struct WRDefaultPhaseResp: Decodable { let phase: String }
+private struct WRDecisionInput: Encodable {
+    let status: String
+    let outcome: String
+    let reviewDueAt: String
+    let dueEpochSecs: Double?
+    let reviewedAt: String?
+    let reviewedTimeline: String?
+    let title: String
+    let chosenOption: String
+    let decisionSummary: String
+    let killCriteria: String
+    let dissentSummary: String
+    let knowledgeArtifactId: String?
+    let knowledgePath: String
+}
+private struct WRDecisionStatusReq: Encodable {
+    let decision: WRDecisionInput
+    let nowEpochSecs: Double
+}
+private struct WRDecisionStatusResp: Decodable {
+    let isDue: Bool
+    let label: String
+    let tone: String
+    let pillTone: String
+    let countdownText: String
+}
+private struct WRBrierReq: Encodable { let score: Double?; let reviewedCount: Int }
+private struct WRTextResp: Decodable { let text: String }
+private struct WRNumberReq: Encodable { let value: Double }
+private struct WRBrierGradeResp: Decodable {
+    let grade: String
+    let tone: String
+    let pillTone: String
+}
+private struct WRCalibrationStatsReq: Encodable {
+    let reviewedCount: Int
+    let avgConfidencePct: Double
+    let avgOutcomeRate: Double
+    let brierScore: Double?
+    let calibrationGrade: String
+}
+private struct WRCalibrationDisplayResp: Decodable {
+    let brierText: String
+    let grade: String
+    let tone: String
+    let pillTone: String
+    let sidebarTrailing: String?
+    let headline: String
+}
+private struct WRConfidenceAdjustReq: Encodable {
+    let blindConfidence: Int?
+    let redTeamConfidence: Int
+}
+private struct WROptTextResp: Decodable { let text: String? }
+private struct WRPrescienceItem: Encodable {
+    let index: Int
+    let prescienceRate: Double
+    let prescientCount: Int
+    let personaName: String
+}
+private struct WRSortPrescienceReq: Encodable { let items: [WRPrescienceItem] }
+private struct WRIndicesResp: Decodable { let indices: [Int] }
+private struct WRSessionSearchItem: Encodable {
+    let index: Int
+    let title: String
+    let prompt: String
+    let status: String
+    let personaNames: [String]
+}
+private struct WRFilterSessionsReq: Encodable {
+    let sessions: [WRSessionSearchItem]
+    let query: String
+}
+private struct WRFilterDecisionsReq: Encodable {
+    let decisions: [WRDecisionInput]
+    let filter: String
+    let query: String
+    let nowEpochSecs: Double
+}
+private struct WRKnowledgeRouteReq: Encodable {
+    let artifactId: String?
+    let knowledgePath: String
+}
+private struct WRRouteOptResp: Decodable { let route: String? }
+private struct WRTradeoffInput: Encodable { let option: String; let downside: String }
+private struct WRDissentInput: Encodable { let personaName: String; let objection: String; let keyRisk: String }
+private struct WRSynthesisDraftInput: Encodable {
+    let recommendedBet: String
+    let recommendedConfidencePct: Int
+    let tradeoffMatrix: [WRTradeoffInput]
+    let dissentRegister: [WRDissentInput]
+    let suggestedKillCriteria: [String]
+    let summaryMarkdown: String
+}
+private struct WRCommitDraftReq: Encodable {
+    let title: String
+    let prompt: String
+    let synthesis: WRSynthesisDraftInput?
+}
+private struct WRAlternativeOut: Decodable { let option: String; let reason: String }
+private struct WRCommitDraftResp: Decodable {
+    let title: String
+    let decisionSummary: String
+    let chosenOption: String
+    let confidencePct: Int
+    let killCriteria: String
+    let dissentSummary: String
+    let reviewIntervalDays: Int
+    let alternatives: [WRAlternativeOut]
+}
 
 /// Interactive deliberation phase shown in the War Room 3-step stepper.
 public enum WarRoomPhase: String, CaseIterable, Sendable, Equatable, Hashable {
@@ -6,33 +163,19 @@ public enum WarRoomPhase: String, CaseIterable, Sendable, Equatable, Hashable {
     case redTeam = "red_team"
     case synthesis
 
-    public var stepNumber: Int {
-        switch self {
-        case .blind: return 1
-        case .redTeam: return 2
-        case .synthesis: return 3
-        }
+    private var meta: WRPhaseMetaResp {
+        let json = peAgentsCall(op: "war_room.phase_meta", inputJson: RustBridge.encode(WRValueReq(value: rawValue)))
+        return RustBridge.decode(
+            WRPhaseMetaResp.self,
+            from: json,
+            fallback: WRPhaseMetaResp(stepNumber: 1, shortLabel: "Blind Position Papers", numberedLabel: "1. Blind Position Papers", subtitle: "")
+        )
     }
 
-    public var shortLabel: String {
-        switch self {
-        case .blind: return "Blind Position Papers"
-        case .redTeam: return "Red-Team Cross-Exam"
-        case .synthesis: return "Synthesis & Commit"
-        }
-    }
-
-    public var numberedLabel: String {
-        "\(stepNumber). \(shortLabel)"
-    }
-
-    public var subtitle: String {
-        switch self {
-        case .blind: return "Isolated papers written with zero sibling context to prevent groupthink."
-        case .redTeam: return "Adversarial pre-mortem attacking each sibling's weakest assumptions."
-        case .synthesis: return "Recommended bet, trade-off matrix, dissent register, and kill criteria."
-        }
-    }
+    public var stepNumber: Int { meta.stepNumber }
+    public var shortLabel: String { meta.shortLabel }
+    public var numberedLabel: String { meta.numberedLabel }
+    public var subtitle: String { meta.subtitle }
 }
 
 /// Filter modes for the Calibrated Decision Ledger.
@@ -42,32 +185,18 @@ public enum WarRoomDecisionFilter: String, CaseIterable, Sendable, Equatable, Ha
     case open
     case reviewed
 
-    public var label: String {
-        switch self {
-        case .all: return "All"
-        case .due: return "Due for Review"
-        case .open: return "Open"
-        case .reviewed: return "Reviewed"
-        }
+    private var meta: WRFilterMetaResp {
+        let json = peAgentsCall(op: "war_room.decision_filter_meta", inputJson: RustBridge.encode(WRValueReq(value: rawValue)))
+        return RustBridge.decode(
+            WRFilterMetaResp.self,
+            from: json,
+            fallback: WRFilterMetaResp(label: "All", shortLabel: "All", icon: "checklist")
+        )
     }
 
-    public var shortLabel: String {
-        switch self {
-        case .all: return "All"
-        case .due: return "Due"
-        case .open: return "Open"
-        case .reviewed: return "Reviewed"
-        }
-    }
-
-    public var icon: String {
-        switch self {
-        case .all: return "checklist"
-        case .due: return "clock"
-        case .open: return "target"
-        case .reviewed: return "check"
-        }
-    }
+    public var label: String { meta.label }
+    public var shortLabel: String { meta.shortLabel }
+    public var icon: String { meta.icon }
 }
 
 /// Graded outcome options for a committed decision.
@@ -76,37 +205,16 @@ public enum WarRoomOutcome: String, CaseIterable, Sendable, Equatable, Hashable 
     case mixed
     case failed
 
-    public var label: String {
-        switch self {
-        case .succeeded: return "Succeeded"
-        case .mixed: return "Mixed"
-        case .failed: return "Failed"
-        }
+    private var meta: WROutcomeMetaItem {
+        let json = peAgentsCall(op: "war_room.outcome_meta", inputJson: RustBridge.encode(WRValueReq(value: rawValue)))
+        return RustBridge.decode(WROutcomeMetaResp.self, from: json)?.meta
+            ?? WROutcomeMetaItem(label: "Mixed", score: 0.5, tone: "human", pillTone: "human")
     }
 
-    public var score: Double {
-        switch self {
-        case .succeeded: return 1.0
-        case .mixed: return 0.5
-        case .failed: return 0.0
-        }
-    }
-
-    public var tone: Tone {
-        switch self {
-        case .succeeded: return .done
-        case .mixed: return .human
-        case .failed: return .danger
-        }
-    }
-
-    public var pillTone: String {
-        switch self {
-        case .succeeded: return "done"
-        case .mixed: return "human"
-        case .failed: return "blocked"
-        }
-    }
+    public var label: String { meta.label }
+    public var score: Double { meta.score }
+    public var tone: Tone { Tone(rawValue: meta.tone) ?? .neutral }
+    public var pillTone: String { meta.pillTone }
 }
 
 /// Pre-filled draft values when committing a War Room synthesis into the Decision Ledger.
@@ -147,86 +255,157 @@ public enum WarRoomLogic: Sendable {
     public static let maxPersonas = 6
     public static let defaultReviewIntervalDays = 90
 
-    // MARK: - Session Status
+    private static func statusInfo(for status: String) -> WRStatusInfoResp {
+        let json = peAgentsCall(op: "war_room.status_info", inputJson: RustBridge.encode(WRValueReq(value: status)))
+        return RustBridge.decode(
+            WRStatusInfoResp.self,
+            from: json,
+            fallback: WRStatusInfoResp(isRunning: false, label: "Draft", tone: "neutral", pillTone: "neutral")
+        )
+    }
 
-    public static func isRunningStatus(_ status: String) -> Bool {
-        switch status {
-        case "queued", "blind_running", "red_team_running", "synthesizing":
-            return true
-        default:
-            return false
+    private static func encodeGroups(_ groups: [API.ChatHarnessModels]) -> [WRChatHarnessGroup] {
+        groups.map { group in
+            WRChatHarnessGroup(
+                harness: group.harness.rawValue,
+                label: group.label,
+                available: group.available,
+                models: group.models.map { WRChatModelItem(id: $0.id, label: $0.label, isDefault: $0.default) }
+            )
         }
     }
 
+    private static func encodeDecision(_ decision: WarRoomDecisionEntry, now: Date) -> WRDecisionInput {
+        let dueEpoch = APIDate.parse(decision.reviewDueAt)?.timeIntervalSince1970
+        let safeDue = dueEpoch.flatMap { $0.isFinite ? $0 : nil }
+        let timeline: String? = {
+            guard decision.status == "reviewed",
+                  let reviewedAt = decision.reviewedAt,
+                  !reviewedAt.isEmpty
+            else { return nil }
+            let formatted = APIDate.timeline(reviewedAt, now: now)
+            return formatted.isEmpty ? nil : formatted
+        }()
+        return WRDecisionInput(
+            status: decision.status,
+            outcome: decision.outcome,
+            reviewDueAt: decision.reviewDueAt,
+            dueEpochSecs: safeDue,
+            reviewedAt: decision.reviewedAt,
+            reviewedTimeline: timeline,
+            title: decision.title,
+            chosenOption: decision.chosenOption,
+            decisionSummary: decision.decisionSummary,
+            killCriteria: decision.killCriteria,
+            dissentSummary: decision.dissentSummary,
+            knowledgeArtifactId: decision.knowledgeArtifactId,
+            knowledgePath: decision.knowledgePath
+        )
+    }
+
+    private static func decisionStatus(for decision: WarRoomDecisionEntry, now: Date) -> WRDecisionStatusResp {
+        let nowSecs = now.timeIntervalSince1970
+        let json = peAgentsCall(
+            op: "war_room.decision_status",
+            inputJson: RustBridge.encode(WRDecisionStatusReq(
+                decision: encodeDecision(decision, now: now),
+                nowEpochSecs: nowSecs.isFinite ? nowSecs : 0
+            ))
+        )
+        return RustBridge.decode(
+            WRDecisionStatusResp.self,
+            from: json,
+            fallback: WRDecisionStatusResp(isDue: false, label: "Open", tone: "accent", pillTone: "review", countdownText: "Review scheduled")
+        )
+    }
+
+    private static func calibrationDisplay(for stats: WarRoomCalibrationStats) -> WRCalibrationDisplayResp {
+        let req = WRCalibrationStatsReq(
+            reviewedCount: stats.reviewedCount,
+            avgConfidencePct: stats.avgConfidencePct.isFinite ? stats.avgConfidencePct : 0,
+            avgOutcomeRate: stats.avgOutcomeRate.isFinite ? stats.avgOutcomeRate : 0,
+            brierScore: stats.brierScore.flatMap { $0.isFinite ? $0 : nil },
+            calibrationGrade: stats.calibrationGrade
+        )
+        let json = peAgentsCall(op: "war_room.calibration_display", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(
+            WRCalibrationDisplayResp.self,
+            from: json,
+            fallback: WRCalibrationDisplayResp(
+                brierText: "\u{2014}",
+                grade: "Uncalibrated",
+                tone: "neutral",
+                pillTone: "neutral",
+                sidebarTrailing: nil,
+                headline: "Record outcomes on due decisions to plot your empirical calibration curve."
+            )
+        )
+    }
+
+    private static func brierGradeInfo(score: Double?, reviewedCount: Int) -> WRBrierGradeResp {
+        let safe = score.flatMap { $0.isFinite ? $0 : nil }
+        let json = peAgentsCall(
+            op: "war_room.brier_grade_info",
+            inputJson: RustBridge.encode(WRBrierReq(score: safe, reviewedCount: reviewedCount))
+        )
+        return RustBridge.decode(
+            WRBrierGradeResp.self,
+            from: json,
+            fallback: WRBrierGradeResp(grade: "Uncalibrated", tone: "neutral", pillTone: "neutral")
+        )
+    }
+
+    // MARK: - Session Status
+
+    public static func isRunningStatus(_ status: String) -> Bool {
+        statusInfo(for: status).isRunning
+    }
+
     public static func statusLabel(for status: String) -> String {
-        switch status {
-        case "draft": return "Draft"
-        case "queued": return "Queued"
-        case "blind_running": return "Running Blind"
-        case "red_team_running": return "Red-Teaming"
-        case "synthesizing": return "Synthesizing"
-        case "ready": return "Ready"
-        case "decided": return "Decided"
-        case "failed": return "Failed"
-        default: return status.isEmpty ? "Draft" : status.replacingOccurrences(of: "_", with: " ").capitalized
-        }
+        statusInfo(for: status).label
     }
 
     /// Sidebar status dot tone matching WarRoomNav spec:
     /// `.done` for decided, `.accent` for ready, `.blocked` for running, `.danger` for failed.
     public static func statusTone(for status: String) -> Tone {
-        switch status {
-        case "decided": return .done
-        case "ready": return .accent
-        case "queued", "blind_running", "red_team_running", "synthesizing": return .blocked
-        case "failed": return .danger
-        default: return .neutral
-        }
+        Tone(rawValue: statusInfo(for: status).tone) ?? .neutral
     }
 
     /// `TonePill` key ("done", "review", "human", "blocked", "neutral").
     public static func statusPillTone(for status: String) -> String {
-        switch status {
-        case "decided": return "done"
-        case "ready": return "review"
-        case "queued", "blind_running", "red_team_running", "synthesizing": return "human"
-        case "failed": return "blocked"
-        default: return "neutral"
-        }
+        statusInfo(for: status).pillTone
     }
 
     // MARK: - Model Selection Specs
 
     /// Formats a `(harness, model)` pair as `"harness:model"`.
     public static func formatModelSpec(harness: String, model: String) -> String {
-        let h = harness.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !h.isEmpty, !m.isEmpty else { return "" }
-        if m.lowercased().hasPrefix("\(h):") { return m }
-        return "\(h):\(m)"
+        let json = peAgentsCall(
+            op: "war_room.format_model_spec",
+            inputJson: RustBridge.encode(WRFormatModelSpecReq(harness: harness, model: model))
+        )
+        return RustBridge.decode(WRSpecResp.self, from: json)?.spec ?? ""
     }
 
     /// Splits a `"harness:model"` spec into its harness and model IDs.
     public static func parseModelSpec(_ spec: String) -> (harness: String, model: String)? {
-        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let idx = trimmed.firstIndex(of: ":") else { return nil }
-        let harness = String(trimmed[..<idx]).lowercased()
-        let model = String(trimmed[trimmed.index(after: idx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !harness.isEmpty, !model.isEmpty else { return nil }
-        return (harness, model)
+        let json = peAgentsCall(
+            op: "war_room.parse_model_spec",
+            inputJson: RustBridge.encode(WRValueReq(value: spec))
+        )
+        guard let parsed = RustBridge.decode(WRParsedSpecResp.self, from: json)?.parsed else {
+            return nil
+        }
+        return (parsed.harness, parsed.model)
     }
 
     /// Picks the default available `"harness:model"` from `GET /chat-models`.
     public static func defaultModelSpec(from groups: [API.ChatHarnessModels]) -> String? {
-        for group in groups where group.available && !group.models.isEmpty {
-            if let def = group.models.first(where: { $0.default }) {
-                return formatModelSpec(harness: group.harness.rawValue, model: def.id)
-            }
-            if let first = group.models.first {
-                return formatModelSpec(harness: group.harness.rawValue, model: first.id)
-            }
-        }
-        return nil
+        let json = peAgentsCall(
+            op: "war_room.default_model_spec",
+            inputJson: RustBridge.encode(WRDefaultModelSpecReq(groups: encodeGroups(groups)))
+        )
+        return RustBridge.decode(WRSpecResp.self, from: json)?.spec
     }
 
     /// Human-readable label for a `"harness:model"` spec (or `defaultLabel` when empty).
@@ -235,189 +414,146 @@ public enum WarRoomLogic: Sendable {
         groups: [API.ChatHarnessModels],
         defaultLabel: String = "Default"
     ) -> String {
-        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return defaultLabel }
-        guard let parsed = parseModelSpec(trimmed) else { return trimmed }
-        if let group = groups.first(where: { $0.harness.rawValue == parsed.harness }) {
-            let modelName = group.models.first(where: { $0.id == parsed.model })?.label ?? parsed.model
-            return "\(group.label) \u{00B7} \(modelName)"
-        }
-        return "\(parsed.harness) \u{00B7} \(parsed.model)"
+        let json = peAgentsCall(
+            op: "war_room.model_display_label",
+            inputJson: RustBridge.encode(WRModelDisplayLabelReq(
+                spec: spec,
+                groups: encodeGroups(groups),
+                defaultLabel: defaultLabel
+            ))
+        )
+        return RustBridge.decode(WRLabelResp.self, from: json)?.label ?? defaultLabel
     }
 
     /// Default phase to display when opening a session detail.
     public static func defaultPhase(for detail: WarRoomSessionDetail) -> WarRoomPhase {
-        if detail.session.synthesis != nil {
-            return .synthesis
-        }
-        if !detail.redTeamEntries.isEmpty {
-            return .redTeam
-        }
-        return .blind
+        let json = peAgentsCall(
+            op: "war_room.default_phase",
+            inputJson: RustBridge.encode(WRDefaultPhaseReq(
+                hasSynthesis: detail.session.synthesis != nil,
+                hasRedTeam: !detail.redTeamEntries.isEmpty
+            ))
+        )
+        let raw = RustBridge.decode(WRDefaultPhaseResp.self, from: json)?.phase ?? "blind"
+        return WarRoomPhase(rawValue: raw) ?? .blind
     }
 
     // MARK: - Decision Status & Review Countdown
 
     public static func isDecisionDue(_ decision: WarRoomDecisionEntry, now: Date = Date()) -> Bool {
-        if decision.status == "due" { return true }
-        if decision.status == "reviewed" || decision.status == "superseded" { return false }
-        guard let dueDate = APIDate.parse(decision.reviewDueAt) else { return false }
-        return dueDate <= now
+        decisionStatus(for: decision, now: now).isDue
     }
 
     public static func decisionStatusLabel(for decision: WarRoomDecisionEntry, now: Date = Date()) -> String {
-        if decision.status == "reviewed" {
-            if let outcome = WarRoomOutcome(rawValue: decision.outcome) {
-                return outcome.label
-            }
-            return "Reviewed"
-        }
-        if decision.status == "superseded" { return "Superseded" }
-        if isDecisionDue(decision, now: now) { return "Due" }
-        return "Open"
+        decisionStatus(for: decision, now: now).label
     }
 
     public static func decisionStatusTone(for decision: WarRoomDecisionEntry, now: Date = Date()) -> Tone {
-        if decision.status == "reviewed" {
-            return WarRoomOutcome(rawValue: decision.outcome)?.tone ?? .done
-        }
-        if decision.status == "superseded" { return .neutral }
-        if isDecisionDue(decision, now: now) { return .blocked }
-        return .accent
+        Tone(rawValue: decisionStatus(for: decision, now: now).tone) ?? .accent
     }
 
     public static func decisionPillTone(for decision: WarRoomDecisionEntry, now: Date = Date()) -> String {
-        if decision.status == "reviewed" {
-            return WarRoomOutcome(rawValue: decision.outcome)?.pillTone ?? "done"
-        }
-        if decision.status == "superseded" { return "neutral" }
-        if isDecisionDue(decision, now: now) { return "blocked" }
-        return "review"
+        decisionStatus(for: decision, now: now).pillTone
     }
 
     public static func reviewCountdownText(for decision: WarRoomDecisionEntry, now: Date = Date()) -> String {
-        if decision.status == "reviewed" {
-            if let reviewedAt = decision.reviewedAt, !reviewedAt.isEmpty {
-                let formatted = APIDate.timeline(reviewedAt, now: now)
-                return formatted.isEmpty ? "Reviewed" : "Reviewed \(formatted)"
-            }
-            return "Reviewed"
-        }
-        if decision.status == "superseded" { return "Superseded" }
-        guard let due = APIDate.parse(decision.reviewDueAt) else {
-            return decision.status == "due" ? "Review due" : "Review scheduled"
-        }
-        let deltaSeconds = due.timeIntervalSince(now)
-        let days = Int(round(deltaSeconds / 86_400))
-        if deltaSeconds < 0 {
-            let overdueDays = max(1, Int(ceil(-deltaSeconds / 86_400)))
-            return "Overdue by \(overdueDays)d"
-        }
-        if days == 0 {
-            return "Due today"
-        }
-        return "Due in \(days)d"
+        decisionStatus(for: decision, now: now).countdownText
     }
 
     // MARK: - Calibration & Brier Formatting
 
     public static func brierScoreText(_ score: Double?) -> String {
-        guard let score else { return "\u{2014}" }
-        return String(format: "%.2f", score)
+        let safe = score.flatMap { $0.isFinite ? $0 : nil }
+        let json = peAgentsCall(
+            op: "war_room.brier_score_text",
+            inputJson: RustBridge.encode(WRBrierReq(score: safe, reviewedCount: 0))
+        )
+        return RustBridge.decode(WRTextResp.self, from: json)?.text ?? "\u{2014}"
     }
 
     public static func percentText(_ value: Double) -> String {
-        "\(Int(round(value)))%"
+        let safe = value.isFinite ? value : 0
+        let json = peAgentsCall(
+            op: "war_room.percent_text",
+            inputJson: RustBridge.encode(WRNumberReq(value: safe))
+        )
+        return RustBridge.decode(WRTextResp.self, from: json)?.text ?? "0%"
     }
 
     /// Computes a human-readable calibration grade if the server did not return one.
     public static func calibrationGrade(for stats: WarRoomCalibrationStats) -> String {
-        let trimmed = stats.calibrationGrade.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        return brierGrade(for: stats.brierScore, reviewedCount: stats.reviewedCount)
+        calibrationDisplay(for: stats).grade
     }
 
     public static func brierGrade(for score: Double?, reviewedCount: Int) -> String {
-        guard reviewedCount > 0, let score else { return "Uncalibrated" }
-        if score <= 0.10 { return "Superforecaster" }
-        if score <= 0.18 { return "Well-Calibrated" }
-        if score <= 0.25 { return "Fair" }
-        return "Overconfident"
+        brierGradeInfo(score: score, reviewedCount: reviewedCount).grade
     }
 
     public static func calibrationGradeTone(for score: Double?, reviewedCount: Int) -> Tone {
-        guard reviewedCount > 0, let score else { return .neutral }
-        if score <= 0.10 { return .done }
-        if score <= 0.18 { return .accent }
-        if score <= 0.25 { return .human }
-        return .blocked
+        Tone(rawValue: brierGradeInfo(score: score, reviewedCount: reviewedCount).tone) ?? .neutral
     }
 
     public static func calibrationGradePillTone(for score: Double?, reviewedCount: Int) -> String {
-        guard reviewedCount > 0, let score else { return "neutral" }
-        if score <= 0.10 { return "done" }
-        if score <= 0.18 { return "review" }
-        if score <= 0.25 { return "human" }
-        return "blocked"
+        brierGradeInfo(score: score, reviewedCount: reviewedCount).pillTone
     }
 
     /// Concise badge text for the sidebar calibration item (prefers Brier score like "0.08", else grade).
     public static func calibrationSidebarTrailing(for stats: WarRoomCalibrationStats?) -> String? {
         guard let stats else { return nil }
-        if let score = stats.brierScore {
-            return brierScoreText(score)
-        }
-        let grade = stats.calibrationGrade.trimmingCharacters(in: .whitespacesAndNewlines)
-        return grade.isEmpty ? nil : grade
+        return calibrationDisplay(for: stats).sidebarTrailing
     }
 
     public static func calibrationHeadline(for stats: WarRoomCalibrationStats) -> String {
-        guard stats.reviewedCount > 0, let score = stats.brierScore else {
-            return "Record outcomes on due decisions to plot your empirical calibration curve."
-        }
-        let gap = stats.avgConfidencePct - stats.avgOutcomeRate
-        let direction: String
-        if abs(gap) < 5 {
-            direction = "closely tracks actual outcomes"
-        } else if gap > 0 {
-            direction = "runs \(Int(round(gap))) pts higher than actual outcomes (slight overconfidence)"
-        } else {
-            direction = "runs \(Int(round(-gap))) pts lower than actual outcomes (underconfidence)"
-        }
-        return "Across \(stats.reviewedCount) reviewed decision\(stats.reviewedCount == 1 ? "" : "s") (Brier \(brierScoreText(score))), stated confidence \(direction)."
+        calibrationDisplay(for: stats).headline
     }
 
     /// Delta between a persona's red-team confidence and their blind confidence, e.g. `"-12%"` or `"+5%"`.
     public static func confidenceAdjustmentText(blindConfidence: Int?, redTeamConfidence: Int) -> String? {
-        guard let blindConfidence else { return nil }
-        let delta = redTeamConfidence - blindConfidence
-        if delta == 0 { return "0% shift" }
-        return delta > 0 ? "+\(delta)% shift" : "\(delta)% shift"
+        let json = peAgentsCall(
+            op: "war_room.confidence_adjustment",
+            inputJson: RustBridge.encode(WRConfidenceAdjustReq(
+                blindConfidence: blindConfidence,
+                redTeamConfidence: redTeamConfidence
+            ))
+        )
+        return RustBridge.decode(WROptTextResp.self, from: json)?.text
     }
 
     public static func personaPrescienceSorted(_ stats: [WarRoomPersonaPrescienceStat]) -> [WarRoomPersonaPrescienceStat] {
-        stats.sorted { lhs, rhs in
-            if lhs.prescienceRate != rhs.prescienceRate {
-                return lhs.prescienceRate > rhs.prescienceRate
-            }
-            if lhs.prescientCount != rhs.prescientCount {
-                return lhs.prescientCount > rhs.prescientCount
-            }
-            return lhs.personaName.localizedCaseInsensitiveCompare(rhs.personaName) == .orderedAscending
+        let items = stats.enumerated().map { idx, stat in
+            WRPrescienceItem(
+                index: idx,
+                prescienceRate: stat.prescienceRate.isFinite ? stat.prescienceRate : 0,
+                prescientCount: stat.prescientCount,
+                personaName: stat.personaName
+            )
         }
+        let json = peAgentsCall(
+            op: "war_room.sort_prescience",
+            inputJson: RustBridge.encode(WRSortPrescienceReq(items: items))
+        )
+        let indices = RustBridge.decode(WRIndicesResp.self, from: json)?.indices ?? Array(stats.indices)
+        return indices.compactMap { $0 >= 0 && $0 < stats.count ? stats[$0] : nil }
     }
 
     // MARK: - Search & Filtering
 
     public static func filterSessions(_ sessions: [WarRoomSession], query: String) -> [WarRoomSession] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !needle.isEmpty else { return sessions }
-        return sessions.filter { s in
-            s.title.lowercased().contains(needle)
-                || s.prompt.lowercased().contains(needle)
-                || s.status.lowercased().contains(needle)
-                || s.personas.contains { $0.name.lowercased().contains(needle) }
+        let items = sessions.enumerated().map { idx, s in
+            WRSessionSearchItem(
+                index: idx,
+                title: s.title,
+                prompt: s.prompt,
+                status: s.status,
+                personaNames: s.personas.map(\.name)
+            )
         }
+        let json = peAgentsCall(
+            op: "war_room.filter_sessions",
+            inputJson: RustBridge.encode(WRFilterSessionsReq(sessions: items, query: query))
+        )
+        let indices = RustBridge.decode(WRIndicesResp.self, from: json)?.indices ?? Array(sessions.indices)
+        return indices.compactMap { $0 >= 0 && $0 < sessions.count ? sessions[$0] : nil }
     }
 
     public static func filterDecisions(
@@ -426,79 +562,83 @@ public enum WarRoomLogic: Sendable {
         query: String,
         now: Date = Date()
     ) -> [WarRoomDecisionEntry] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return decisions.filter { d in
-            let matchesFilter: Bool = switch filter {
-            case .all: true
-            case .due: isDecisionDue(d, now: now)
-            case .open: d.status == "open" && !isDecisionDue(d, now: now)
-            case .reviewed: d.status == "reviewed"
-            }
-            guard matchesFilter else { return false }
-            guard !needle.isEmpty else { return true }
-            return d.title.lowercased().contains(needle)
-                || d.chosenOption.lowercased().contains(needle)
-                || d.decisionSummary.lowercased().contains(needle)
-                || d.killCriteria.lowercased().contains(needle)
-                || d.dissentSummary.lowercased().contains(needle)
-        }
+        let nowSecs = now.timeIntervalSince1970
+        let req = WRFilterDecisionsReq(
+            decisions: decisions.map { encodeDecision($0, now: now) },
+            filter: filter.rawValue,
+            query: query,
+            nowEpochSecs: nowSecs.isFinite ? nowSecs : 0
+        )
+        let json = peAgentsCall(op: "war_room.filter_decisions", inputJson: RustBridge.encode(req))
+        let indices = RustBridge.decode(WRIndicesResp.self, from: json)?.indices ?? Array(decisions.indices)
+        return indices.compactMap { $0 >= 0 && $0 < decisions.count ? decisions[$0] : nil }
     }
 
     // MARK: - Navigation & Draft Helpers
 
     /// Converts a decision's `knowledgePath` into an in-app `/knowledge/...` route.
     public static func knowledgeRoute(for knowledgePath: String) -> String? {
-        let trimmed = knowledgePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("/knowledge/") { return trimmed }
-        let stripped = trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed
-        return "/knowledge/\(stripped)"
+        let json = peAgentsCall(
+            op: "war_room.knowledge_route",
+            inputJson: RustBridge.encode(WRKnowledgeRouteReq(artifactId: nil, knowledgePath: knowledgePath))
+        )
+        return RustBridge.decode(WRRouteOptResp.self, from: json)?.route
     }
 
     /// Resolves the best native Knowledge route for a decision entry, preferring its
     /// artifact UUID (`/knowledge/:id`) so Vesper opens the exact page directly.
     public static func knowledgeRoute(for decision: WarRoomDecisionEntry) -> String? {
-        if let artifactId = decision.knowledgeArtifactId?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !artifactId.isEmpty {
-            return "/knowledge/\(APIPath.escape(artifactId))"
-        }
-        return knowledgeRoute(for: decision.knowledgePath)
+        let json = peAgentsCall(
+            op: "war_room.knowledge_route",
+            inputJson: RustBridge.encode(WRKnowledgeRouteReq(
+                artifactId: decision.knowledgeArtifactId,
+                knowledgePath: decision.knowledgePath
+            ))
+        )
+        return RustBridge.decode(WRRouteOptResp.self, from: json)?.route
     }
 
     /// Pre-populates the Commit Decision sheet from a completed War Room session.
     public static func defaultCommitDraft(from detail: WarRoomSessionDetail) -> WarRoomCommitDraft {
-        let syn = detail.session.synthesis
-        let chosen = syn?.recommendedBet ?? ""
-        let confidence = syn?.recommendedConfidencePct ?? 70
-        let killCriteria = (syn?.suggestedKillCriteria ?? []).joined(separator: "\n")
-        let dissentSummary = (syn?.dissentRegister ?? [])
-            .map { item in
-                let detail = item.keyRisk.isEmpty ? item.objection : "\(item.objection) (Risk: \(item.keyRisk))"
-                return "\(item.personaName): \(detail)"
-            }
-            .joined(separator: "\n")
-        let summary: String = {
-            if let md = syn?.summaryMarkdown, !md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return md
-            }
-            if !chosen.isEmpty {
-                return "Committed from War Room \"\(detail.session.title)\": \(chosen)"
-            }
-            return detail.session.prompt
-        }()
-        let alternatives: [WarRoomDecisionAlternative] = (syn?.tradeoffMatrix ?? [])
-            .filter { !$0.option.isEmpty && $0.option.caseInsensitiveCompare(chosen) != .orderedSame }
-            .map { WarRoomDecisionAlternative(option: $0.option, reason: $0.downside) }
-
+        let synInput: WRSynthesisDraftInput? = detail.session.synthesis.map { syn in
+            WRSynthesisDraftInput(
+                recommendedBet: syn.recommendedBet,
+                recommendedConfidencePct: syn.recommendedConfidencePct,
+                tradeoffMatrix: syn.tradeoffMatrix.map { WRTradeoffInput(option: $0.option, downside: $0.downside) },
+                dissentRegister: syn.dissentRegister.map { WRDissentInput(personaName: $0.personaName, objection: $0.objection, keyRisk: $0.keyRisk) },
+                suggestedKillCriteria: syn.suggestedKillCriteria,
+                summaryMarkdown: syn.summaryMarkdown
+            )
+        }
+        let json = peAgentsCall(
+            op: "war_room.default_commit_draft",
+            inputJson: RustBridge.encode(WRCommitDraftReq(
+                title: detail.session.title,
+                prompt: detail.session.prompt,
+                synthesis: synInput
+            ))
+        )
+        guard let resp = RustBridge.decode(WRCommitDraftResp.self, from: json) else {
+            return WarRoomCommitDraft(
+                title: detail.session.title,
+                decisionSummary: detail.session.prompt,
+                chosenOption: "",
+                confidencePct: 70,
+                killCriteria: "",
+                dissentSummary: "",
+                reviewIntervalDays: defaultReviewIntervalDays,
+                alternatives: []
+            )
+        }
         return WarRoomCommitDraft(
-            title: detail.session.title,
-            decisionSummary: summary,
-            chosenOption: chosen,
-            confidencePct: max(1, min(99, confidence)),
-            killCriteria: killCriteria,
-            dissentSummary: dissentSummary,
-            reviewIntervalDays: defaultReviewIntervalDays,
-            alternatives: alternatives
+            title: resp.title,
+            decisionSummary: resp.decisionSummary,
+            chosenOption: resp.chosenOption,
+            confidencePct: resp.confidencePct,
+            killCriteria: resp.killCriteria,
+            dissentSummary: resp.dissentSummary,
+            reviewIntervalDays: resp.reviewIntervalDays,
+            alternatives: resp.alternatives.map { WarRoomDecisionAlternative(option: $0.option, reason: $0.reason) }
         )
     }
 }

@@ -1,4 +1,12 @@
 import Foundation
+import VesperClient
+
+private struct FSDisplayPathReq: Encodable { let localPath: String; let homeDir: String }
+private struct FSPathResp: Decodable { let path: String }
+private struct FSValueReq: Encodable { let value: String }
+private struct FSNameResp: Decodable { let name: String }
+private struct FSLabelResp: Decodable { let label: String }
+private struct FSRouteReq: Encodable { let route: String; let id: String? }
 
 /// One mounted local Markdown / Obsidian folder synced two-way with a Knowledge subtree.
 public struct KnowledgeFolderSync: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -73,32 +81,35 @@ public struct KnowledgeFolderSync: Codable, Sendable, Equatable, Hashable, Ident
     }
 
     public var displayPath: String {
-        let home = NSHomeDirectory()
-        if !home.isEmpty && localPath.hasPrefix(home) {
-            return "~" + localPath.dropFirst(home.count)
-        }
-        return localPath
+        let json = peAgentsCall(
+            op: "folder_sync.display_path",
+            inputJson: RustBridge.encode(FSDisplayPathReq(localPath: localPath, homeDir: NSHomeDirectory()))
+        )
+        return RustBridge.decode(FSPathResp.self, from: json)?.path ?? localPath
     }
 
     public var folderName: String {
-        let last = (localPath as NSString).lastPathComponent
-        return last.isEmpty ? localPath : last
+        let json = peAgentsCall(
+            op: "folder_sync.folder_name",
+            inputJson: RustBridge.encode(FSValueReq(value: localPath))
+        )
+        return RustBridge.decode(FSNameResp.self, from: json)?.name ?? localPath
     }
 
     public var directionLabel: String {
-        switch direction {
-        case "pull_only": return "Disk → Vesper"
-        case "push_only": return "Vesper → Disk"
-        default: return "Two-Way"
-        }
+        let json = peAgentsCall(
+            op: "folder_sync.direction_label",
+            inputJson: RustBridge.encode(FSValueReq(value: direction))
+        )
+        return RustBridge.decode(FSLabelResp.self, from: json)?.label ?? "Two-Way"
     }
 
     public var policyLabel: String {
-        switch conflictPolicy {
-        case "local_wins": return "Local wins"
-        case "vesper_wins": return "Vesper wins"
-        default: return "Keep both"
-        }
+        let json = peAgentsCall(
+            op: "folder_sync.policy_label",
+            inputJson: RustBridge.encode(FSValueReq(value: conflictPolicy))
+        )
+        return RustBridge.decode(FSLabelResp.self, from: json)?.label ?? "Keep both"
     }
 }
 
@@ -255,29 +266,37 @@ public struct ResolveFolderSyncConflictBody: Encodable, Sendable, Equatable {
 }
 
 public enum FolderSyncAPI {
+    private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
+        let json = peAgentsCall(
+            op: "folder_sync.route_path",
+            inputJson: RustBridge.encode(FSRouteReq(route: route, id: id))
+        )
+        return RustBridge.decode(FSPathResp.self, from: json)?.path ?? fallback
+    }
+
     public static func list() -> APIRequest<KnowledgeFolderSyncsResponse> {
-        .get("/knowledge/folder-syncs")
+        .get(routePath("syncs", fallback: "/knowledge/folder-syncs"))
     }
 
     public static func create(_ body: CreateFolderSyncBody) -> APIRequest<FolderSyncMutationResponse> {
-        .post("/knowledge/folder-syncs", body: .json(body))
+        .post(routePath("syncs", fallback: "/knowledge/folder-syncs"), body: .json(body))
     }
 
     public static func update(id: String, body: UpdateFolderSyncBody) -> APIRequest<KnowledgeFolderSync> {
-        .patch("/knowledge/folder-syncs/\(APIPath.escape(id))", template: "/knowledge/folder-syncs/{id}", body: .json(body))
+        .patch(routePath("sync", id: id, fallback: "/knowledge/folder-syncs/\(APIPath.escape(id))"), template: "/knowledge/folder-syncs/{id}", body: .json(body))
     }
 
     public static func delete(id: String) -> APIRequest<APIEmpty> {
-        .delete("/knowledge/folder-syncs/\(APIPath.escape(id))", template: "/knowledge/folder-syncs/{id}", decode: .empty)
+        .delete(routePath("sync", id: id, fallback: "/knowledge/folder-syncs/\(APIPath.escape(id))"), template: "/knowledge/folder-syncs/{id}", decode: .empty)
     }
 
     public static func syncNow(id: String) -> APIRequest<FolderSyncMutationResponse> {
-        .post("/knowledge/folder-syncs/\(APIPath.escape(id))/sync", template: "/knowledge/folder-syncs/{id}/sync")
+        .post(routePath("sync_now", id: id, fallback: "/knowledge/folder-syncs/\(APIPath.escape(id))/sync"), template: "/knowledge/folder-syncs/{id}/sync")
     }
 
     public static func conflicts(syncId: String, status: String = "open") -> APIRequest<FolderSyncConflictsResponse> {
         .get(
-            "/knowledge/folder-syncs/\(APIPath.escape(syncId))/conflicts",
+            routePath("conflicts", id: syncId, fallback: "/knowledge/folder-syncs/\(APIPath.escape(syncId))/conflicts"),
             template: "/knowledge/folder-syncs/{id}/conflicts",
             query: APIQuery.items(("status", status.isEmpty ? nil : status))
         )
@@ -285,7 +304,7 @@ public enum FolderSyncAPI {
 
     public static func resolveConflict(conflictId: String, resolution: String) -> APIRequest<FolderSyncConflict> {
         .post(
-            "/knowledge/folder-syncs/conflicts/\(APIPath.escape(conflictId))/resolve",
+            routePath("resolve_conflict", id: conflictId, fallback: "/knowledge/folder-syncs/conflicts/\(APIPath.escape(conflictId))/resolve"),
             template: "/knowledge/folder-syncs/conflicts/{conflict_id}/resolve",
             body: .json(ResolveFolderSyncConflictBody(resolution: resolution))
         )
