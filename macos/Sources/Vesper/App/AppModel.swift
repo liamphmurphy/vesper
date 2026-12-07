@@ -41,8 +41,6 @@ final class AppModel {
     @ObservationIgnored lazy var browser = BrowserStore(app: self, dataDirectory: dataDirectory)
     @ObservationIgnored private var appearanceMonitor: AppearanceMonitor?
 
-    var ownsAppearance: Bool { settings.settings.appearance != nil }
-
     var sessionFileURL: URL { SessionStore.fileURL(dataDirectory: dataDirectory) }
 
     init(dataDirectory: URL, stack: StackController?, devConnection: Connection?) {
@@ -67,25 +65,20 @@ final class AppModel {
         PaletteTokens.themeTokens(for: settings.settings.effectiveAppearance, systemColorMode: system.mode, systemAccent: system.accent)
     }
 
-    func currentAppearanceCommand() -> NativeCommand {
-        let (accent, mode) = AppearanceMonitor.current()
-        guard let pref = settings.settings.appearance else {
-            return .appearance(accent: accent, mode: mode)
-        }
-        let resolvedMode = pref.effectiveColorMode(system: mode)
-        return .appearance(accent: accent, mode: resolvedMode, themePref: pref.mode, settingsJson: pref.webAppearanceJSON())
+    func currentAppearanceCommand(system: (accent: String, mode: ColorMode) = AppearanceMonitor.current()) -> NativeCommand {
+        let pref = settings.settings.effectiveAppearance
+        let resolvedMode = pref.effectiveColorMode(system: system.mode)
+        return .appearance(accent: system.accent, mode: resolvedMode, themePref: pref.mode, settingsJson: pref.webAppearanceJSON())
     }
 
-    func broadcastAppearance() {
-        let sys = AppearanceMonitor.current()
-        let cmd = currentAppearanceCommand()
+    func broadcastAppearance(system: (accent: String, mode: ColorMode)? = nil) {
+        let sys = system ?? AppearanceMonitor.current()
+        let cmd = currentAppearanceCommand(system: sys)
         let theme = effectiveTheme(system: sys)
         for controller in windows where !controller.retired {
             for tab in controller.tabs.list.items where tab.kind == .vesper {
-                if ownsAppearance || tab.state.theme == nil {
-                    tab.state.theme = theme
-                    tab.state.pageMode = theme.mode
-                }
+                tab.state.theme = theme
+                tab.state.pageMode = theme.mode
             }
             controller.applyAppearanceCommand(cmd)
         }

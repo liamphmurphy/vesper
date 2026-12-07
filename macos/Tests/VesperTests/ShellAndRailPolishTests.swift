@@ -320,6 +320,40 @@ struct ShellAndRailPolishTests {
         try assertRGBEqual(NSColor(TabStripView.activityColor(for: .unread, theme: theme)), theme.nsColor("state-human", fallback: .systemPurple))
     }
 
+    @Test("AppModel broadcastAppearance updates open tabs live for the default macOS palette even before settings are saved")
+    func broadcastAppearanceUpdatesDefaultMacOSPaletteLive() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-default-theme-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let app = AppModel(dataDirectory: tempDir, stack: nil, devConnection: nil)
+        #expect(app.settings.settings.appearance == nil)
+        #expect(app.settings.settings.effectiveAppearance.palette == "macos")
+
+        let tab = app.makeTab(kind: .vesper, path: "/chat")
+        let windowController = app.makeWindow(tabs: [tab])
+        defer {
+            windowController.window?.close()
+            tab.teardown()
+        }
+
+        app.broadcastAppearance(system: (accent: "#ff9500", mode: .dark))
+        #expect(tab.state.pageMode == .dark)
+        #expect(tab.state.theme?.mode == .dark)
+        #expect(tab.state.theme?.colors["bg"] == "#1e1e1e")
+        #expect(tab.state.theme?.colors["accent"] == PaletteTokens.withSystemAccent(
+            PaletteTokens.palette(id: "macos")!.dark,
+            accent: "#ff9500",
+            mode: .dark
+        )["accent"])
+
+        app.broadcastAppearance(system: (accent: "#007aff", mode: .light))
+        #expect(tab.state.pageMode == .light)
+        #expect(tab.state.theme?.mode == .light)
+        #expect(tab.state.theme?.colors["bg"] == "#ffffff")
+    }
+
     private func assertRGBEqual(_ lhs: NSColor, _ rhs: NSColor, tolerance: CGFloat = 0.01) throws {
         let a = try #require(lhs.usingColorSpace(.sRGB))
         let b = try #require(rhs.usingColorSpace(.sRGB))
