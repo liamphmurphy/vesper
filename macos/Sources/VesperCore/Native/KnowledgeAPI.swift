@@ -1,4 +1,92 @@
 import Foundation
+import VesperClient
+
+private enum KnowledgeAPIRust {
+    struct RawReq: Encodable { let raw: String }
+    struct StringResp: Decodable { let value: String }
+    struct UsageCountReq: Encodable { let usage_count: Int }
+    struct PendingChangesReq: Encodable { let changes: [KnowledgePageChange] }
+    struct IndicesResp: Decodable { let indices: [Int] }
+    struct EmbedClassifyReq: Encodable {
+        let ref: String
+        let kind: String
+        let title: String?
+        let markdown: String?
+        let url: String?
+        let content_type: String?
+        let available: Bool
+    }
+    struct EmbedClassifyResp: Decodable {
+        let is_image: Bool
+        let is_video: Bool
+        let is_audio: Bool
+        let is_pdf: Bool
+        let is_file: Bool
+        let has_inline_preview: Bool
+    }
+    struct AttachmentEmbedReq: Encodable {
+        let ref: String
+        let filename: String
+        let title: String
+        let url: String
+        let content_type: String
+    }
+    struct UploadedAssetEmbedReq: Encodable {
+        let ref: String
+        let filename: String?
+        let url: String
+        let content_type: String?
+    }
+    struct ListPagesQueryReq: Encodable {
+        let q: String?
+        let tag: String?
+        let folder: String?
+        let audience: String?
+        let include_agent: Bool
+        let orphans: Bool
+        let unresolved: Bool
+        let kind: String?
+        let limit: Int?
+        let offset: Int?
+    }
+    struct QueryItemResp: Decodable {
+        let name: String
+        let value: String
+    }
+    struct QueryItemsResp: Decodable {
+        let items: [QueryItemResp]
+    }
+    struct BuildPathReq: Encodable {
+        let route: String
+        let id: String?
+        let version_id: String?
+    }
+
+    static func classify(_ embed: KnowledgeEmbed) -> EmbedClassifyResp {
+        let json = knCoreCall(
+            op: "api.embed_classify",
+            inputJson: RustBridge.encode(EmbedClassifyReq(
+                ref: embed.ref,
+                kind: embed.kind,
+                title: embed.title,
+                markdown: embed.markdown,
+                url: embed.url,
+                content_type: embed.contentType,
+                available: embed.available
+            ))
+        )
+        return RustBridge.decode(EmbedClassifyResp.self, from: json)
+            ?? EmbedClassifyResp(is_image: false, is_video: false, is_audio: false, is_pdf: false, is_file: false, has_inline_preview: false)
+    }
+
+    static func buildPath(_ route: String, id: String? = nil, versionId: String? = nil) -> String {
+        let json = knCoreCall(
+            op: "api.build_path",
+            inputJson: RustBridge.encode(BuildPathReq(route: route, id: id, version_id: versionId))
+        )
+        return RustBridge.decode(StringResp.self, from: json)?.value ?? "/api/v1/knowledge"
+    }
+}
 
 // MARK: - Knowledge Enums
 
@@ -8,8 +96,13 @@ public enum KnowledgeAudience: String, Codable, Sendable, CaseIterable, Hashable
     case agent = "agent"
 
     public init(from decoder: any Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self))?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        self = KnowledgeAudience(rawValue: raw) ?? .private
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        let json = knCoreCall(
+            op: "api.normalize_audience",
+            inputJson: RustBridge.encode(KnowledgeAPIRust.RawReq(raw: raw))
+        )
+        let normalized = RustBridge.decode(KnowledgeAPIRust.StringResp.self, from: json)?.value ?? "private"
+        self = KnowledgeAudience(rawValue: normalized) ?? .private
     }
 }
 
@@ -20,8 +113,13 @@ public enum KnowledgePageKind: String, Codable, Sendable, CaseIterable, Hashable
     case design
 
     public init(from decoder: any Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self))?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        self = KnowledgePageKind(rawValue: raw) ?? .document
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        let json = knCoreCall(
+            op: "api.normalize_page_kind",
+            inputJson: RustBridge.encode(KnowledgeAPIRust.RawReq(raw: raw))
+        )
+        let normalized = RustBridge.decode(KnowledgeAPIRust.StringResp.self, from: json)?.value ?? "document"
+        self = KnowledgePageKind(rawValue: normalized) ?? .document
     }
 }
 
@@ -257,58 +355,34 @@ public struct KnowledgeEmbed: Codable, Sendable, Equatable, Hashable {
         data = try c.decodeIfPresent([String: JSONValue].self, forKey: .data)
     }
 
-    private var lowercaseFilenameExtension: String {
-        let candidate = (title?.isEmpty == false ? title! : ref)
-        let base = candidate.components(separatedBy: "#").first ?? candidate
-        let ext = (base as NSString).pathExtension.lowercased()
-        if !ext.isEmpty { return ext }
-        if let url {
-            return (url as NSString).pathExtension.lowercased()
-        }
-        return ""
-    }
-
     /// True when this embed represents an image asset or library image with a loadable URL.
     public var isImageEmbed: Bool {
-        guard available, let url, !url.isEmpty else { return false }
-        let ct = contentType?.lowercased() ?? ""
-        if ct.hasPrefix("image/") || kind.lowercased() == "image" { return true }
-        return ["png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "heif", "avif", "bmp", "tiff", "tif", "ico"].contains(lowercaseFilenameExtension)
+        KnowledgeAPIRust.classify(self).is_image
     }
 
     /// True when this embed represents a video attachment or library video with a loadable URL.
     public var isVideoEmbed: Bool {
-        guard available, let url, !url.isEmpty else { return false }
-        let ct = contentType?.lowercased() ?? ""
-        if ct.hasPrefix("video/") || kind.lowercased() == "video" { return true }
-        return ["mp4", "mov", "m4v", "webm", "mkv", "avi"].contains(lowercaseFilenameExtension)
+        KnowledgeAPIRust.classify(self).is_video
     }
 
     /// True when this embed represents an audio attachment with a loadable URL.
     public var isAudioEmbed: Bool {
-        guard available, let url, !url.isEmpty else { return false }
-        let ct = contentType?.lowercased() ?? ""
-        if ct.hasPrefix("audio/") || kind.lowercased() == "audio" { return true }
-        return ["mp3", "m4a", "m4b", "wav", "flac", "ogg", "opus", "aac", "aiff", "aif"].contains(lowercaseFilenameExtension)
+        KnowledgeAPIRust.classify(self).is_audio
     }
 
     /// True when this embed represents a PDF attachment with a loadable URL.
     public var isPDFEmbed: Bool {
-        guard available, let url, !url.isEmpty else { return false }
-        let ct = contentType?.lowercased() ?? ""
-        return ct.contains("pdf") || lowercaseFilenameExtension == "pdf"
+        KnowledgeAPIRust.classify(self).is_pdf
     }
 
     /// True when this embed represents a generic file attachment with a loadable URL.
     public var isFileEmbed: Bool {
-        guard available, let url, !url.isEmpty else { return false }
-        return kind.lowercased() == "file"
+        KnowledgeAPIRust.classify(self).is_file
     }
 
     /// True when the native Knowledge editor renders an inline preview card for this embed.
     public var hasInlinePreview: Bool {
-        if isImageEmbed || isVideoEmbed || isAudioEmbed || isPDFEmbed || isFileEmbed { return true }
-        return available && !(markdown?.isEmpty ?? true)
+        KnowledgeAPIRust.classify(self).has_inline_preview
     }
 }
 
@@ -452,11 +526,11 @@ public struct PendingKnowledgeReview: Codable, Sendable, Equatable, Identifiable
 
     /// Pending changes that still need an accept or reject decision.
     public var pendingChangeIndices: [Int] {
-        changes.enumerated().compactMap { offset, change in
-            let state = (change.state ?? "pending").lowercased()
-            guard state == "pending" else { return nil }
-            return change.index ?? offset
-        }
+        let json = knCoreCall(
+            op: "api.pending_change_indices",
+            inputJson: RustBridge.encode(KnowledgeAPIRust.PendingChangesReq(changes: changes))
+        )
+        return RustBridge.decode(KnowledgeAPIRust.IndicesResp.self, from: json)?.indices ?? []
     }
 }
 
@@ -1031,22 +1105,26 @@ public struct KnowledgeAttachment: Codable, Sendable, Equatable, Hashable, Ident
     public var isOrphaned: Bool { usageCount == 0 }
 
     public var usageSummary: String {
-        switch usageCount {
-        case 0: return "Orphaned"
-        case 1: return "Used in 1 doc"
-        default: return "Used in \(usageCount) docs"
-        }
+        let json = knCoreCall(
+            op: "api.attachment_usage_summary",
+            inputJson: RustBridge.encode(KnowledgeAPIRust.UsageCountReq(usage_count: usageCount))
+        )
+        return RustBridge.decode(KnowledgeAPIRust.StringResp.self, from: json)?.value ?? "Orphaned"
     }
 
     public func asKnowledgeEmbed() -> KnowledgeEmbed {
-        KnowledgeEmbed(
-            ref: "![[\(ref)]]",
-            kind: "file",
-            title: filename.isEmpty ? title : filename,
-            url: url,
-            contentType: contentType,
-            available: true
+        let json = knCoreCall(
+            op: "api.attachment_as_embed",
+            inputJson: RustBridge.encode(KnowledgeAPIRust.AttachmentEmbedReq(
+                ref: ref,
+                filename: filename,
+                title: title,
+                url: url,
+                content_type: contentType
+            ))
         )
+        return RustBridge.decode(KnowledgeEmbed.self, from: json)
+            ?? KnowledgeEmbed(ref: "![[\(ref)]]", kind: "file", title: filename.isEmpty ? title : filename, url: url, contentType: contentType, available: true)
     }
 }
 
@@ -1168,14 +1246,17 @@ public struct KnowledgeUploadedAsset: Codable, Sendable, Equatable, Identifiable
     }
 
     public func asKnowledgeEmbed() -> KnowledgeEmbed {
-        KnowledgeEmbed(
-            ref: "![[\(ref)]]",
-            kind: "file",
-            title: filename ?? ref,
-            url: url,
-            contentType: contentType,
-            available: true
+        let json = knCoreCall(
+            op: "api.uploaded_asset_as_embed",
+            inputJson: RustBridge.encode(KnowledgeAPIRust.UploadedAssetEmbedReq(
+                ref: ref,
+                filename: filename,
+                url: url,
+                content_type: contentType
+            ))
         )
+        return RustBridge.decode(KnowledgeEmbed.self, from: json)
+            ?? KnowledgeEmbed(ref: "![[\(ref)]]", kind: "file", title: filename ?? ref, url: url, contentType: contentType, available: true)
     }
 }
 
@@ -1257,17 +1338,23 @@ public enum KnowledgeAPI {
         limit: Int? = nil,
         offset: Int? = nil
     ) -> APIRequest<KnowledgePageTable> {
-        var query: [URLQueryItem] = []
-        if let q, !q.isEmpty { APIQuery.append(&query, "q", q) }
-        if let tag, !tag.isEmpty { APIQuery.append(&query, "tag", tag) }
-        if let folder, !folder.isEmpty { APIQuery.append(&query, "folder", folder) }
-        if let audience { APIQuery.append(&query, "audience", audience.rawValue) }
-        if includeAgent { APIQuery.append(&query, "include_agent", true) }
-        if orphans { APIQuery.append(&query, "orphans", true) }
-        if unresolved { APIQuery.append(&query, "unresolved", true) }
-        if let kind { APIQuery.append(&query, "kind", kind.rawValue) }
-        if let limit { APIQuery.append(&query, "limit", limit) }
-        if let offset, offset > 0 { APIQuery.append(&query, "offset", offset) }
+        let json = knCoreCall(
+            op: "api.list_pages_query",
+            inputJson: RustBridge.encode(KnowledgeAPIRust.ListPagesQueryReq(
+                q: q,
+                tag: tag,
+                folder: folder,
+                audience: audience?.rawValue,
+                include_agent: includeAgent,
+                orphans: orphans,
+                unresolved: unresolved,
+                kind: kind?.rawValue,
+                limit: limit,
+                offset: offset
+            ))
+        )
+        let query = (RustBridge.decode(KnowledgeAPIRust.QueryItemsResp.self, from: json)?.items ?? [])
+            .map { URLQueryItem(name: $0.name, value: $0.value) }
         return APIRequest(
             method: "GET",
             template: "/knowledge/pages",
@@ -1310,7 +1397,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "GET",
             template: "/knowledge/pages/{id}",
-            path: "/api/v1/knowledge/pages/\(APIPath.escape(id))",
+            path: KnowledgeAPIRust.buildPath("page", id: id),
             decode: .json
         )
     }
@@ -1329,7 +1416,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "PUT",
             template: "/knowledge/pages/{id}",
-            path: "/api/v1/knowledge/pages/\(APIPath.escape(id))",
+            path: KnowledgeAPIRust.buildPath("page", id: id),
             body: .json(body),
             decode: .json
         )
@@ -1347,7 +1434,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "DELETE",
             template: "/knowledge/pages/{id}",
-            path: "/api/v1/knowledge/pages/\(APIPath.escape(id))",
+            path: KnowledgeAPIRust.buildPath("page", id: id),
             decode: .json
         )
     }
@@ -1376,7 +1463,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "PUT",
             template: "/knowledge/pages/{id}/controls",
-            path: "/api/v1/knowledge/pages/\(APIPath.escape(id))/controls",
+            path: KnowledgeAPIRust.buildPath("page_controls", id: id),
             body: .json(KnowledgeControlsBody(direct: direct, paused: paused)),
             decode: .json
         )
@@ -1386,7 +1473,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "PUT",
             template: "/knowledge/pages/{id}/chat",
-            path: "/api/v1/knowledge/pages/\(APIPath.escape(id))/chat",
+            path: KnowledgeAPIRust.buildPath("page_chat", id: id),
             body: .json(KnowledgeChatBody(chatId: chatId)),
             decode: .json
         )
@@ -1405,7 +1492,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "POST",
             template: "/knowledge/pages/{id}/reviews/{version}/resolve",
-            path: "/api/v1/knowledge/pages/\(APIPath.escape(id))/reviews/\(APIPath.escape(versionId))/resolve",
+            path: KnowledgeAPIRust.buildPath("page_review_resolve", id: id, versionId: versionId),
             body: .json(KnowledgeReviewResolveBody(decisions: decisions)),
             decode: .json
         )
@@ -1415,7 +1502,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "POST",
             template: "/knowledge/pages/{id}/restore/{version}",
-            path: "/api/v1/knowledge/pages/\(APIPath.escape(id))/restore/\(APIPath.escape(versionId))",
+            path: KnowledgeAPIRust.buildPath("page_restore", id: id, versionId: versionId),
             decode: .json
         )
     }
@@ -1424,7 +1511,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "POST",
             template: "/knowledge/pages/{id}/file",
-            path: "/api/v1/knowledge/pages/\(APIPath.escape(id))/file",
+            path: KnowledgeAPIRust.buildPath("page_file", id: id),
             body: .json(KnowledgeFileCaptureBody(folder: folder, merge: merge)),
             decode: .json
         )
@@ -1464,7 +1551,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "GET",
             template: "/knowledge/pages/{id}/query",
-            path: "/api/v1/knowledge/pages/\(APIPath.escape(id))/query",
+            path: KnowledgeAPIRust.buildPath("page_saved_query", id: id),
             decode: .json
         )
     }
@@ -1518,7 +1605,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "PATCH",
             template: "/knowledge/attachments/{id}",
-            path: "/api/v1/knowledge/attachments/\(APIPath.escape(id))",
+            path: KnowledgeAPIRust.buildPath("attachment", id: id),
             body: .json(KnowledgeAttachmentRenameBody(filename: filename)),
             decode: .json
         )
@@ -1528,7 +1615,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "DELETE",
             template: "/knowledge/attachments/{id}",
-            path: "/api/v1/knowledge/attachments/\(APIPath.escape(id))",
+            path: KnowledgeAPIRust.buildPath("attachment", id: id),
             decode: .json
         )
     }
@@ -1584,7 +1671,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "GET",
             template: "/knowledge/imports/{id}",
-            path: "/api/v1/knowledge/imports/\(APIPath.escape(id))",
+            path: KnowledgeAPIRust.buildPath("import", id: id),
             decode: .json
         )
     }
@@ -1606,7 +1693,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "POST",
             template: "/knowledge/imports/{id}/confirm",
-            path: "/api/v1/knowledge/imports/\(APIPath.escape(id))/confirm",
+            path: KnowledgeAPIRust.buildPath("import_confirm", id: id),
             body: .json(KnowledgeConfirmImportBody(policy: policy)),
             decode: .json
         )
@@ -1616,7 +1703,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "POST",
             template: "/knowledge/imports/{id}/cancel",
-            path: "/api/v1/knowledge/imports/\(APIPath.escape(id))/cancel",
+            path: KnowledgeAPIRust.buildPath("import_cancel", id: id),
             decode: .json
         )
     }
@@ -1625,7 +1712,7 @@ public enum KnowledgeAPI {
         APIRequest(
             method: "POST",
             template: "/knowledge/imports/{id}/undo",
-            path: "/api/v1/knowledge/imports/\(APIPath.escape(id))/undo",
+            path: KnowledgeAPIRust.buildPath("import_undo", id: id),
             decode: .json
         )
     }
