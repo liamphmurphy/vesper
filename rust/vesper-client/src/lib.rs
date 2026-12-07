@@ -5,8 +5,11 @@
 //! transforms or one-way async calls the shell awaits; never call back into the shell while
 //! holding a lock (AGENTS.md, "Rust client core").
 
+pub mod api;
+pub mod layout;
 pub mod markdown;
 pub mod rich_blocks;
 pub mod scenes;
+pub mod store;
 
 uniffi::setup_scaffolding!();

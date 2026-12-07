@@ -34,7 +34,8 @@ let package = Package(
             name: "VesperClient",
             dependencies: ["VesperClientFFI"],
             path: "staged/rust-ffi/Swift",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         // TeX layout for chat math (ChatEmbeds/NativeMath.swift), vendored from mgriebling/SwiftMath
         // (Vendor/SwiftMath/README.md) so the build fetches nothing. Only the Latin Modern font ships.
