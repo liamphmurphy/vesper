@@ -4,12 +4,16 @@
 APP := build/Vesper.app
 DMG := build/Vesper-arm64.dmg
 
-.PHONY: build test check dmg clean
+.PHONY: rust-ffi build test check dmg clean
 
-build:
+# The Rust client core VesperCore links (Package.swift). Skips in a second when nothing changed.
+rust-ffi:
+	../scripts/build-rust-apple.sh
+
+build: rust-ffi
 	swift build
 
-test:
+test: rust-ffi
 	swift test
 
 check: build test

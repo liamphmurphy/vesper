@@ -3,7 +3,7 @@
 # headless design worker on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-server-shard test-server-changed test-worker test-rust test-mac test-mac-changed build-ios lint lint-server lint-rust lint-macos lint-worker lint-vendor-agnostic build build-server build-rust reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-server-shard test-server-changed test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-server lint-rust lint-macos lint-worker lint-vendor-agnostic build build-server build-rust reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -92,7 +92,7 @@ test-worker: worker-deps ## Typecheck the design worker and run its unit tests
 	cd design-worker && npm run typecheck
 	cd design-worker && npm test
 
-test-rust: ## Run Rust sidecar unit tests (vesper-sandbox, vesper-codegraph)
+test-rust: ## Run Rust unit tests (vesper-sandbox, vesper-codegraph, vesper-client)
 	cargo test --manifest-path rust/Cargo.toml --workspace
 
 test-mac: ## Build and run the macOS app Swift tests (macos/Makefile)
@@ -101,7 +101,10 @@ test-mac: ## Build and run the macOS app Swift tests (macos/Makefile)
 test-mac-changed: ## Run macOS Swift tests scoped to changed/affected suites (uses VESPER_CHANGED_FILES and VESPER_AFFECTED_TEST_FILES)
 	@scripts/test-mac-changed.sh
 
-build-ios: ## Build the iOS companion app, share extension, and widgets for iOS Simulator (unsigned)
+build-rust-apple: ## Build rust/vesper-client's VesperClientFFI.xcframework + Swift bindings into macos/staged/rust-ffi (skips when unchanged)
+	@scripts/build-rust-apple.sh
+
+build-ios: build-rust-apple ## Build the iOS companion app, share extension, and widgets for iOS Simulator (unsigned)
 	xcodebuild -project ios/VesperCompanion.xcodeproj -scheme VesperCompanion \
 	  -destination 'generic/platform=iOS Simulator' \
 	  ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
@@ -128,7 +131,7 @@ lint-macos: ## Check macOS/iOS Swift sources for Xcode-incompatible @main in mai
 lint-worker: worker-deps ## Typecheck the design worker
 	cd design-worker && npm run typecheck
 
-lint-rust: ## Run cargo fmt --check and clippy on the Rust sidecars
+lint-rust: ## Run cargo fmt --check and clippy on the Rust workspace
 	cargo fmt --manifest-path rust/Cargo.toml --all -- --check
 	cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
 

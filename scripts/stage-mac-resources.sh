@@ -39,6 +39,12 @@ CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
   -o "${res_dir}/bin/vesper" ./cmd/vesper
 chmod 0755 "${res_dir}/bin/vesper"
 
+# The Swift package links the Rust client core (macos/Package.swift), so SwiftPM can't load it
+# until VesperClientFFI is staged. Skips when current.
+if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then
+  "${repo_root}/scripts/build-rust-apple.sh"
+fi
+
 # Stage the native Apple Silicon Vision matting CLI if Swift is available on macOS
 # (or if a prebuilt release binary is already present in macos/.build).
 if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then

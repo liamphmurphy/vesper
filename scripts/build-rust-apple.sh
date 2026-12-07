@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Builds rust/vesper-client for Apple platforms and stages what macos/Package.swift links:
+#
+#   macos/staged/rust-ffi/VesperClientFFI.xcframework   static libraries for macOS arm64, iOS arm64
+#                                                       and the iOS arm64 Simulator, plus the C header
+#   macos/staged/rust-ffi/Swift/vesper_client.swift     the UniFFI Swift bindings (VesperClient target)
+#
+# Both are generated and git-ignored. A stamp of the inputs (the crate's sources, the workspace
+# manifest and lockfile, this script) skips the build when nothing changed, so an unchanged tree
+# costs a hash and no cargo at all: that is what lets a machine without Rust (the agents' macOS
+# VM) build the app from output staged elsewhere (scripts/mac-rust-ffi.sh).
+#
+# Runs on macOS and on Linux: the static libraries need no Apple linker, and the xcframework is
+# assembled by hand rather than with xcodebuild. With rustup it adds the three targets itself;
+# on Linux without rustup it borrows one from nixpkgs.
+#
+# Usage: scripts/build-rust-apple.sh [--force]
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+out_dir="${repo_root}/macos/staged/rust-ffi"
+xcframework="${out_dir}/VesperClientFFI.xcframework"
+stamp_file="${out_dir}/.stamp"
+targets=(aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim)
+force=0
+[[ "${1:-}" == "--force" ]] && force=1
+
+log() { printf '==> %s\n' "$*" >&2; }
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+
+# Hash of every input, independent of machine: paths are repo-relative and sorted bytewise.
+input_stamp() {
+  (
+    cd "${repo_root}"
+    {
+      find rust/vesper-client -path rust/vesper-client/target -prune -o -type f \( -name '*.rs' -o -name '*.toml' \) -print
+      printf '%s\n' rust/Cargo.toml rust/Cargo.lock scripts/build-rust-apple.sh
+    } | LC_ALL=C sort | while IFS= read -r f; do sha256 "$f"; done | sha256 | cut -c1-64
+  )
+}
+
+stamp="$(input_stamp)"
+if [[ "${force}" == 0 && -f "${stamp_file}" && "$(cat "${stamp_file}")" == "${stamp}" \
+  && -d "${xcframework}" && -f "${out_dir}/Swift/vesper_client.swift" ]]; then
+  log "VesperClientFFI is up to date"
+  exit 0
+fi
+
+if ! command -v rustup >/dev/null 2>&1 && [[ "$(uname -s)" == "Linux" ]] && command -v nix >/dev/null 2>&1 \
+  && [[ -z "${VESPER_RUST_APPLE_IN_NIX:-}" ]]; then
+  log "No rustup on PATH; borrowing one from nixpkgs for the Apple std targets"
+  export VESPER_RUST_APPLE_IN_NIX=1
+  exec nix shell nixpkgs#rustup --command "${BASH_SOURCE[0]}" "$@"
+fi
+
+if command -v rustup >/dev/null 2>&1; then
+  if ! rustup show active-toolchain >/dev/null 2>&1; then
+    log "Installing the stable Rust toolchain"
+    rustup toolchain install stable --profile minimal
+    rustup default stable
+  fi
+  rustup target add "${targets[@]}" >&2
+fi
+
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "error: cargo not found, and VesperClientFFI is missing or stale (${out_dir})." >&2
+  echo "Install Rust with rustup (https://rustup.rs). In an agent run, stage it from Linux with scripts/mac-rust-ffi.sh." >&2
+  exit 1
+fi
+sysroot="$(rustc --print sysroot)"
+for target in "${targets[@]}"; do
+  if [[ ! -d "${sysroot}/lib/rustlib/${target}" ]]; then
+    echo "error: the Rust standard library for ${target} isn't installed; run: rustup target add ${targets[*]}" >&2
+    exit 1
+  fi
+done
+
+manifest="${repo_root}/rust/Cargo.toml"
+target_dir="${repo_root}/rust/target"
+export MACOSX_DEPLOYMENT_TARGET=26.0 IPHONEOS_DEPLOYMENT_TARGET=26.0
+
+for target in "${targets[@]}"; do
+  log "cargo: vesper-client staticlib for ${target}"
+  cargo rustc --manifest-path "${manifest}" -p vesper-client --lib --release \
+    --target "${target}" --crate-type staticlib
+done
+
+# The bindings come from the UniFFI metadata in the (unstripped) macOS archive; they're the same
+# for every target.
+log "cargo: uniffi-bindgen"
+cargo build --manifest-path "${manifest}" -p vesper-client --features bindgen --bin uniffi-bindgen --release
+
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+(cd "${repo_root}/rust" && "${target_dir}/release/uniffi-bindgen" generate \
+  --library "${target_dir}/aarch64-apple-darwin/release/libvesper_client.a" \
+  --language swift --no-format --out-dir "${work}/bindings" >&2)
+
+# One slice per platform: LibraryIdentifier, rust target, platform, and variant (if any).
+slices=(
+  "macos-arm64 aarch64-apple-darwin macos -"
+  "ios-arm64 aarch64-apple-ios ios -"
+  "ios-arm64-simulator aarch64-apple-ios-sim ios simulator"
+)
+fw="${work}/VesperClientFFI.xcframework"
+plist_entries=""
+for slice in "${slices[@]}"; do
+  read -r id target platform variant <<<"${slice}"
+  mkdir -p "${fw}/${id}/Headers"
+  cp "${target_dir}/${target}/release/libvesper_client.a" "${fw}/${id}/libvesper_client.a"
+  cp "${work}/bindings/vesper_clientFFI.h" "${fw}/${id}/Headers/"
+  cp "${work}/bindings/vesper_clientFFI.modulemap" "${fw}/${id}/Headers/module.modulemap"
+  variant_entry=""
+  [[ "${variant}" != "-" ]] && variant_entry="
+			<key>SupportedPlatformVariant</key>
+			<string>${variant}</string>"
+  plist_entries+="
+		<dict>
+			<key>BinaryPath</key>
+			<string>libvesper_client.a</string>
+			<key>HeadersPath</key>
+			<string>Headers</string>
+			<key>LibraryIdentifier</key>
+			<string>${id}</string>
+			<key>LibraryPath</key>
+			<string>libvesper_client.a</string>
+			<key>SupportedArchitectures</key>
+			<array>
+				<string>arm64</string>
+			</array>
+			<key>SupportedPlatform</key>
+			<string>${platform}</string>${variant_entry}
+		</dict>"
+done
+cat >"${fw}/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AvailableLibraries</key>
+	<array>${plist_entries}
+	</array>
+	<key>CFBundlePackageType</key>
+	<string>XFWK</string>
+	<key>XCFrameworkFormatVersion</key>
+	<string>1.0</string>
+</dict>
+</plist>
+EOF
+
+mkdir -p "${work}/Swift"
+cp "${work}/bindings/vesper_client.swift" "${work}/Swift/"
+
+rm -rf "${out_dir}"
+mkdir -p "${out_dir}"
+mv "${fw}" "${xcframework}"
+mv "${work}/Swift" "${out_dir}/Swift"
+printf '%s\n' "${stamp}" >"${stamp_file}"
+log "Staged ${xcframework#"${repo_root}/"} and its Swift bindings"

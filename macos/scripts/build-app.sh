@@ -52,7 +52,8 @@ if [[ -n "${provisioning_profile}" ]]; then
   [[ -f "${provisioning_profile}" ]] || { echo "Missing provisioning profile: ${provisioning_profile}" >&2; exit 1; }
 fi
 
-# 1. Swift executable.
+# 1. Swift executable, after the Rust client core it links (skips when current).
+"${repo_root}/scripts/build-rust-apple.sh"
 log "swift build -c release"
 (cd "${macos_dir}" && swift build -c release --product Vesper)
 bin_dir="$(cd "${macos_dir}" && swift build -c release --show-bin-path)"
