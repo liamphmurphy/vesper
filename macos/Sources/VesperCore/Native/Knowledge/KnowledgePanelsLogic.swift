@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Backlinks & Unlinked Mentions
 
@@ -16,7 +17,7 @@ public struct KnowledgeBacklinkItem: Sendable, Equatable, Hashable, Identifiable
     }
 }
 
-public struct KnowledgeUnlinkedMention: Sendable, Equatable, Hashable, Identifiable {
+public struct KnowledgeUnlinkedMention: Sendable, Equatable, Hashable, Identifiable, Codable {
     public var id: String { "\(pageId)::\(matchedTerm.lowercased())" }
     public var pageId: String
     public var pageTitle: String
@@ -84,7 +85,7 @@ public enum KnowledgeDiffLineKind: String, Sendable, Equatable, Hashable {
     case added
 }
 
-public struct KnowledgeDiffSegment: Sendable, Equatable, Hashable {
+public struct KnowledgeDiffSegment: Sendable, Equatable, Hashable, Codable {
     public var text: String
     public var isChanged: Bool
 
@@ -137,244 +138,155 @@ public struct KnowledgePendingChange: Sendable, Equatable, Identifiable {
 // MARK: - KnowledgePanelsLogic
 
 public enum KnowledgePanelsLogic: Sendable {
-    private static let hiddenPropertyKeys: Set<String> = ["tags", "query", "zettel_id", "title"]
-    private static let hiddenQueryColumns: Set<String> = ["tags", "aliases", "query", "zettel_id", "title"]
+    private struct NetNodeDTO: Encodable { let id: String; let title: String; let path: String; let audience: String }
+    private struct NetLinkDTO: Encodable { let source: String; let target: String?; let unresolved: String? }
+    private struct NetQueryReq: Encodable { let pageId: String; let nodes: [NetNodeDTO]; let links: [NetLinkDTO] }
+    private struct BacklinkDTO: Decodable { let id: String; let title: String; let path: String; let audience: String }
+    private struct OutgoingRes: Decodable { let resolved: [BacklinkDTO]; let unresolved: [String] }
+    private struct MentionTermsReq: Encodable { let title: String; let properties: [String: JSONValue] }
+    private struct CandDTO: Encodable { let id: String; let title: String; let path: String; let summary: String }
+    private struct FindMentionsReq: Encodable {
+        let targetId: String; let targetTitle: String; let targetProperties: [String: JSONValue]
+        let candidates: [CandDTO]; let linkedSourceIds: [String]
+    }
+    private struct LinkFirstReq: Encodable { let markdown: String; let term: String; let targetTitle: String }
+    private struct MarkdownRes: Decodable { let markdown: String? }
+    private struct ValueReq: Encodable { let value: JSONValue? }
+    private struct TypeRes: Decodable { let type: String }
+    private struct PropsReq: Encodable { let properties: [String: JSONValue] }
+    private struct PropFieldDTO: Decodable { let key: String; let type: String; let value: JSONValue }
+    private struct ParsePropReq: Encodable { let raw: String; let propType: String }
+    private struct ValueRes: Decodable { let value: JSONValue }
+    private struct SetPropReq: Encodable { let key: String; let value: JSONValue; let properties: [String: JSONValue] }
+    private struct KeyPropsReq: Encodable { let key: String; let properties: [String: JSONValue] }
+    private struct TagPropsReq: Encodable { let tag: String; let properties: [String: JSONValue] }
+    private struct QueryColsReq: Encodable { let rows: [[String: JSONValue]]; let maxColumns: Int }
+    private struct TextReq: Encodable { let text: String }
+    private struct TextRes: Decodable { let text: String }
+    private struct QueryRowDTO: Encodable {
+        let id: String; let title: String; let path: String; let audience: String
+        let updatedAt: String; let properties: [String: JSONValue]
+    }
+    private struct FilterSortReq: Encodable {
+        let rows: [QueryRowDTO]; let filterText: String; let sortKind: String
+        let sortProperty: String?; let ascending: Bool
+    }
+    private struct IdsRes: Decodable { let ids: [String] }
+    private struct DiffReq: Encodable { let before: String; let after: String }
+    private struct DiffLineDTO: Decodable { let id: Int; let kind: String; let text: String; let segments: [KnowledgeDiffSegment] }
+    private struct DiffWordsRes: Decodable { let before: [KnowledgeDiffSegment]; let after: [KnowledgeDiffSegment] }
+    private struct ReviewChangeDTO: Encodable { let index: Int?; let state: String? }
+    private struct ReviewDTO: Encodable { let id: String; let authorId: String; let createdAt: String; let changes: [ReviewChangeDTO] }
+    private struct ReviewsReq: Encodable { let reviews: [ReviewDTO] }
+    private struct BulkReq: Encodable { let reviews: [ReviewDTO]; let accept: Bool }
+    private struct PendingRefDTO: Decodable {
+        let reviewId: String; let changeOffset: Int; let changeIndex: Int
+        let authorId: String; let createdAt: String; let isStale: Bool
+    }
+    private struct DecisionDTO: Decodable { let index: Int; let accept: Bool; let reason: String? }
+    private struct BulkBatchDTO: Decodable { let reviewId: String; let decisions: [DecisionDTO] }
+    private struct SingleDecisionReq: Encodable { let changeIndex: Int; let accept: Bool; let reason: String? }
+
+    private static func mapBacklink(_ dto: BacklinkDTO) -> KnowledgeBacklinkItem {
+        KnowledgeBacklinkItem(
+            id: dto.id,
+            title: dto.title,
+            path: dto.path,
+            audience: KnowledgeAudience(rawValue: dto.audience) ?? .private
+        )
+    }
+
+    private static func encodeReviews(_ reviews: [KnowledgeReview]) -> [ReviewDTO] {
+        reviews.map { r in
+            ReviewDTO(
+                id: r.id,
+                authorId: r.authorId,
+                createdAt: r.createdAt,
+                changes: r.changes.map { ReviewChangeDTO(index: $0.index, state: $0.state) }
+            )
+        }
+    }
 
     // MARK: Backlinks & Mentions
 
     public static func backlinks(for pageId: String, in network: KnowledgeNetwork) -> [KnowledgeBacklinkItem] {
-        let byId = Dictionary(network.nodes.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        var seen: Set<String> = []
-        var items: [KnowledgeBacklinkItem] = []
-        for link in network.links where link.target == pageId && link.source != pageId {
-            guard seen.insert(link.source).inserted, let node = byId[link.source] else { continue }
-            items.append(KnowledgeBacklinkItem(id: node.id, title: node.title, path: node.path, audience: node.audience))
-        }
-        return items.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        let req = NetQueryReq(
+            pageId: pageId,
+            nodes: network.nodes.map { NetNodeDTO(id: $0.id, title: $0.title, path: $0.path, audience: $0.audience.rawValue) },
+            links: network.links.map { NetLinkDTO(source: $0.source, target: $0.target, unresolved: $0.unresolved) }
+        )
+        let json = knPanelsCall(op: "panels.backlinks", inputJson: RustBridge.encode(req))
+        return RustBridge.decode([BacklinkDTO].self, from: json, fallback: []).map(mapBacklink)
     }
 
     public static func outgoingLinks(
         for pageId: String,
         in network: KnowledgeNetwork
     ) -> (resolved: [KnowledgeBacklinkItem], unresolved: [String]) {
-        let byId = Dictionary(network.nodes.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        var seenResolved: Set<String> = []
-        var resolved: [KnowledgeBacklinkItem] = []
-        var seenUnresolved: Set<String> = []
-        var unresolved: [String] = []
-        for link in network.links where link.source == pageId {
-            if let target = link.target, target != pageId, seenResolved.insert(target).inserted, let node = byId[target] {
-                resolved.append(KnowledgeBacklinkItem(id: node.id, title: node.title, path: node.path, audience: node.audience))
-            } else if let missing = link.unresolved, !missing.isEmpty, seenUnresolved.insert(missing.lowercased()).inserted {
-                unresolved.append(missing)
-            }
-        }
-        resolved.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-        unresolved.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-        return (resolved, unresolved)
+        let req = NetQueryReq(
+            pageId: pageId,
+            nodes: network.nodes.map { NetNodeDTO(id: $0.id, title: $0.title, path: $0.path, audience: $0.audience.rawValue) },
+            links: network.links.map { NetLinkDTO(source: $0.source, target: $0.target, unresolved: $0.unresolved) }
+        )
+        let json = knPanelsCall(op: "panels.outgoing_links", inputJson: RustBridge.encode(req))
+        guard let res = RustBridge.decode(OutgoingRes.self, from: json) else { return ([], []) }
+        return (res.resolved.map(mapBacklink), res.unresolved)
     }
 
     public static func mentionTerms(for page: KnowledgePage) -> [String] {
-        var terms: [String] = []
-        let title = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if title.count >= 2 && !KnowledgeShellLogic.isUntitled(title) {
-            terms.append(title)
-        }
-        if let aliases = page.properties["aliases"] {
-            switch aliases {
-            case .array(let items):
-                for item in items {
-                    if case .string(let s) = item {
-                        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmed.count >= 2 { terms.append(trimmed) }
-                    }
-                }
-            case .string(let s):
-                for part in s.split(separator: ",") {
-                    let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.count >= 2 { terms.append(trimmed) }
-                }
-            default:
-                break
-            }
-        }
-        var seen: Set<String> = []
-        return terms
-            .sorted { $0.count > $1.count }
-            .filter { seen.insert($0.lowercased()).inserted }
+        let json = knPanelsCall(
+            op: "panels.mention_terms",
+            inputJson: RustBridge.encode(MentionTermsReq(title: page.title, properties: page.properties))
+        )
+        return RustBridge.decode([String].self, from: json, fallback: [])
     }
-
-    private static let protectedRegexes: [NSRegularExpression] = [
-        try! NSRegularExpression(pattern: "\\[\\[[^\\]]+\\]\\]"),
-        try! NSRegularExpression(pattern: "`[^`]+`"),
-        try! NSRegularExpression(pattern: "\\[[^\\]]+\\]\\([^\\)]+\\)"),
-    ]
-    private static let wikiLinkUnlinkRegex = try! NSRegularExpression(pattern: "\\[\\[([^\\]|]+)(?:\\|([^\\]]+))?\\]\\]")
 
     public static func findUnlinkedMentions(
         of targetPage: KnowledgePage,
         in candidates: [KnowledgePageRow],
         linkedSourceIds: Set<String>
     ) -> [KnowledgeUnlinkedMention] {
-        let terms = mentionTerms(for: targetPage)
-        guard !terms.isEmpty else { return [] }
-
-        let compiledTerms: [(term: String, regex: NSRegularExpression)] = terms.compactMap { term in
-            let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, let regex = wholeWordRegex(for: trimmed) else { return nil }
-            return (term, regex)
-        }
-        guard !compiledTerms.isEmpty else { return [] }
-
-        var mentions: [KnowledgeUnlinkedMention] = []
-        for row in candidates {
-            if row.id == targetPage.id || linkedSourceIds.contains(row.id) { continue }
-            let haystack = row.summary
-            guard !haystack.isEmpty else { continue }
-            var cachedProtected: [Range<String.Index>]?
-            for (term, regex) in compiledTerms {
-                // Fast case-insensitive substring check skips regex + protected-range scans on non-matching summaries.
-                guard haystack.range(of: term, options: .caseInsensitive) != nil else { continue }
-                if let range = firstUnlinkedMatchRange(regex: regex, in: haystack, cachedProtected: &cachedProtected) {
-                    let snippet = excerpt(around: range, in: haystack)
-                    mentions.append(KnowledgeUnlinkedMention(
-                        pageId: row.id,
-                        pageTitle: row.title,
-                        pagePath: row.path,
-                        matchedTerm: term,
-                        snippet: snippet
-                    ))
-                    break
-                }
-            }
-        }
-        return mentions.sorted { $0.pageTitle.localizedCaseInsensitiveCompare($1.pageTitle) == .orderedAscending }
+        let req = FindMentionsReq(
+            targetId: targetPage.id,
+            targetTitle: targetPage.title,
+            targetProperties: targetPage.properties,
+            candidates: candidates.map { CandDTO(id: $0.id, title: $0.title, path: $0.path, summary: $0.summary) },
+            linkedSourceIds: Array(linkedSourceIds)
+        )
+        let json = knPanelsCall(op: "panels.find_unlinked_mentions", inputJson: RustBridge.encode(req))
+        return RustBridge.decode([KnowledgeUnlinkedMention].self, from: json, fallback: [])
     }
 
     /// Replaces the first unlinked whole-word occurrence of `term` outside `[[...]]` and inline code.
     public static func linkFirstMention(in markdown: String, term: String, targetTitle: String) -> String? {
-        let trimmedTarget = targetTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTarget.isEmpty, let range = firstUnlinkedMatchRange(of: term, in: markdown) else {
-            return nil
-        }
-        let matched = String(markdown[range])
-        let replacement = matched.caseInsensitiveCompare(trimmedTarget) == .orderedSame
-            ? "[[\(trimmedTarget)]]"
-            : "[[\(trimmedTarget)|\(matched)]]"
-        var updated = markdown
-        updated.replaceSubrange(range, with: replacement)
-        return updated
-    }
-
-    private static func wholeWordRegex(for term: String) -> NSRegularExpression? {
-        let escaped = NSRegularExpression.escapedPattern(for: term)
-        return try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}_])\(escaped)(?![\\p{L}\\p{N}_])", options: [.caseInsensitive])
-    }
-
-    private static func firstUnlinkedMatchRange(of term: String, in text: String) -> Range<String.Index>? {
-        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              text.range(of: trimmed, options: .caseInsensitive) != nil,
-              let regex = wholeWordRegex(for: trimmed) else {
-            return nil
-        }
-        var cachedProtected: [Range<String.Index>]?
-        return firstUnlinkedMatchRange(regex: regex, in: text, cachedProtected: &cachedProtected)
-    }
-
-    private static func firstUnlinkedMatchRange(
-        regex: NSRegularExpression,
-        in text: String,
-        cachedProtected: inout [Range<String.Index>]?
-    ) -> Range<String.Index>? {
-        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
-        let matches = regex.matches(in: text, range: nsRange)
-        guard !matches.isEmpty else { return nil }
-        let protected: [Range<String.Index>]
-        if let existing = cachedProtected {
-            protected = existing
-        } else {
-            let computed = protectedRanges(in: text)
-            cachedProtected = computed
-            protected = computed
-        }
-        for match in matches {
-            guard let range = Range(match.range, in: text) else { continue }
-            if !protected.contains(where: { $0.overlaps(range) }) {
-                return range
-            }
-        }
-        return nil
-    }
-
-    private static func protectedRanges(in text: String) -> [Range<String.Index>] {
-        guard text.contains("[") || text.contains("`") else { return [] }
-        var ranges: [Range<String.Index>] = []
-        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
-        for regex in protectedRegexes {
-            for match in regex.matches(in: text, range: nsRange) {
-                if let range = Range(match.range, in: text) {
-                    ranges.append(range)
-                }
-            }
-        }
-        return ranges
-    }
-
-    private static func excerpt(around range: Range<String.Index>, in text: String, radius: Int = 42) -> String {
-        let start = text.index(range.lowerBound, offsetBy: -radius, limitedBy: text.startIndex) ?? text.startIndex
-        let end = text.index(range.upperBound, offsetBy: radius, limitedBy: text.endIndex) ?? text.endIndex
-        let prefix = start > text.startIndex ? "…" : ""
-        let suffix = end < text.endIndex ? "…" : ""
-        let body = text[start..<end]
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(prefix)\(body)\(suffix)"
+        let json = knPanelsCall(
+            op: "panels.link_first_mention",
+            inputJson: RustBridge.encode(LinkFirstReq(markdown: markdown, term: term, targetTitle: targetTitle))
+        )
+        return RustBridge.decode(MarkdownRes.self, from: json)?.markdown
     }
 
     // MARK: Typed Properties Inspector
 
     public static func inferPropertyType(_ value: JSONValue) -> KnowledgePropertyType {
-        switch value {
-        case .bool: return .bool
-        case .int, .double: return .number
-        case .array: return .list
-        case .string(let s):
-            return KnowledgeShellLogic.isISODate(s) ? .date : .text
-        case .null, .object:
-            return .text
-        }
+        let json = knPanelsCall(op: "panels.infer_property_type", inputJson: RustBridge.encode(ValueReq(value: value)))
+        let raw = RustBridge.decode(TypeRes.self, from: json)?.type ?? "Text"
+        return KnowledgePropertyType(rawValue: raw) ?? .text
     }
 
     public static func editableProperties(from properties: [String: JSONValue]) -> [KnowledgePropertyField] {
-        properties
-            .filter { !hiddenPropertyKeys.contains($0.key) }
-            .sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
-            .map { key, value in
-                KnowledgePropertyField(key: key, type: inferPropertyType(value), value: value)
-            }
+        let json = knPanelsCall(op: "panels.editable_properties", inputJson: RustBridge.encode(PropsReq(properties: properties)))
+        return RustBridge.decode([PropFieldDTO].self, from: json, fallback: []).map {
+            KnowledgePropertyField(key: $0.key, type: KnowledgePropertyType(rawValue: $0.type) ?? .text, value: $0.value)
+        }
     }
 
     public static func parsePropertyValue(_ raw: String, as type: KnowledgePropertyType) -> JSONValue {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch type {
-        case .text, .date:
-            return .string(trimmed)
-        case .number:
-            if let i = Int(trimmed) { return .int(i) }
-            if let d = Double(trimmed) { return .double(d) }
-            return .double(0)
-        case .bool:
-            let lowered = trimmed.lowercased()
-            return .bool(lowered == "true" || lowered == "1" || lowered == "yes")
-        case .list:
-            let items = trimmed
-                .split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .map { JSONValue.string($0) }
-            return .array(items)
-        }
+        let json = knPanelsCall(
+            op: "panels.parse_property_value",
+            inputJson: RustBridge.encode(ParsePropReq(raw: raw, propType: type.rawValue))
+        )
+        return RustBridge.decode(ValueRes.self, from: json)?.value ?? .string(raw)
     }
 
     public static func settingProperty(
@@ -382,107 +294,55 @@ public enum KnowledgePanelsLogic: Sendable {
         value: JSONValue,
         in properties: [String: JSONValue]
     ) -> [String: JSONValue] {
-        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanKey.isEmpty else { return properties }
-        var next = properties
-        next[cleanKey] = value
-        return next
+        let json = knPanelsCall(
+            op: "panels.setting_property",
+            inputJson: RustBridge.encode(SetPropReq(key: key, value: value, properties: properties))
+        )
+        return RustBridge.decode([String: JSONValue].self, from: json, fallback: properties)
     }
 
     public static func removingProperty(_ key: String, from properties: [String: JSONValue]) -> [String: JSONValue] {
-        var next = properties
-        next.removeValue(forKey: key)
-        return next
+        let json = knPanelsCall(
+            op: "panels.removing_property",
+            inputJson: RustBridge.encode(KeyPropsReq(key: key, properties: properties))
+        )
+        return RustBridge.decode([String: JSONValue].self, from: json, fallback: properties)
     }
 
     public static func addingTag(_ rawTag: String, to properties: [String: JSONValue]) -> [String: JSONValue] {
-        let cleaned = rawTag
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return properties }
-        var tags = KnowledgeShellLogic.tags(of: properties)
-        if !tags.contains(where: { $0.caseInsensitiveCompare(cleaned) == .orderedSame }) {
-            tags.append(cleaned)
-        }
-        var next = properties
-        next["tags"] = .array(tags.map { .string($0) })
-        return next
+        let json = knPanelsCall(
+            op: "panels.adding_tag",
+            inputJson: RustBridge.encode(TagPropsReq(tag: rawTag, properties: properties))
+        )
+        return RustBridge.decode([String: JSONValue].self, from: json, fallback: properties)
     }
 
     public static func removingTag(_ tag: String, from properties: [String: JSONValue]) -> [String: JSONValue] {
-        let tags = KnowledgeShellLogic.tags(of: properties)
-            .filter { $0.caseInsensitiveCompare(tag) != .orderedSame }
-        var next = properties
-        if tags.isEmpty {
-            next.removeValue(forKey: "tags")
-        } else {
-            next["tags"] = .array(tags.map { .string($0) })
-        }
-        return next
+        let json = knPanelsCall(
+            op: "panels.removing_tag",
+            inputJson: RustBridge.encode(TagPropsReq(tag: tag, properties: properties))
+        )
+        return RustBridge.decode([String: JSONValue].self, from: json, fallback: properties)
     }
 
     // MARK: Query Table Columns, Formatting, Filtering & Sorting
 
     public static func queryTableColumns(for rows: [KnowledgePageRow], maxColumns: Int = 4) -> [String] {
-        var counts: [String: Int] = [:]
-        for row in rows {
-            for key in row.properties.keys where !hiddenQueryColumns.contains(key) {
-                counts[key, default: 0] += 1
-            }
-        }
-        return counts
-            .sorted { lhs, rhs in
-                if lhs.value != rhs.value { return lhs.value > rhs.value }
-                return lhs.key < rhs.key
-            }
-            .prefix(max(0, maxColumns))
-            .map(\.key)
+        let json = knPanelsCall(
+            op: "panels.query_table_columns",
+            inputJson: RustBridge.encode(QueryColsReq(rows: rows.map(\.properties), maxColumns: max(0, maxColumns)))
+        )
+        return RustBridge.decode([String].self, from: json, fallback: [])
     }
 
     public static func unlinkWikiText(_ text: String) -> String {
-        guard text.contains("[[") else { return text }
-        let nsText = text as NSString
-        let matches = wikiLinkUnlinkRegex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
-        guard !matches.isEmpty else { return text }
-        var out = text
-        for match in matches.reversed() {
-            guard let fullRange = Range(match.range, in: out) else { continue }
-            let replacement: String
-            if match.range(at: 2).location != NSNotFound, let labelRange = Range(match.range(at: 2), in: out) {
-                replacement = String(out[labelRange])
-            } else if let targetRange = Range(match.range(at: 1), in: out) {
-                let target = String(out[targetRange])
-                replacement = target.split(separator: "/").last.map(String.init) ?? target
-            } else {
-                replacement = ""
-            }
-            out.replaceSubrange(fullRange, with: replacement)
-        }
-        return out
+        let json = knPanelsCall(op: "panels.unlink_wiki_text", inputJson: RustBridge.encode(TextReq(text: text)))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? text
     }
 
     public static func formatQueryCell(_ value: JSONValue?) -> String {
-        guard let value, value != .null else { return "—" }
-        switch value {
-        case .string(let s):
-            return unlinkWikiText(s)
-        case .bool(let b):
-            return b ? "true" : "false"
-        case .int(let i):
-            return "\(i)"
-        case .double(let d):
-            return d.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0f", d) : "\(d)"
-        case .array(let items):
-            return items.map { formatQueryCell($0) }.joined(separator: ", ")
-        case .object:
-            if let data = try? JSONEncoder().encode(value), let json = String(data: data, encoding: .utf8) {
-                return json
-            }
-            return "{}"
-        case .null:
-            return "—"
-        }
+        let json = knPanelsCall(op: "panels.format_query_cell", inputJson: RustBridge.encode(ValueReq(value: value)))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "—"
     }
 
     public static func filterAndSortQueryRows(
@@ -491,217 +351,100 @@ public enum KnowledgePanelsLogic: Sendable {
         sortColumn: KnowledgeQuerySortColumn,
         direction: KnowledgeQuerySortDirection
     ) -> [KnowledgePageRow] {
-        let query = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = query.isEmpty ? rows : rows.filter { row in
-            if row.title.lowercased().contains(query) || row.path.lowercased().contains(query) {
-                return true
-            }
-            if KnowledgeShellLogic.tags(of: row.properties).contains(where: { $0.lowercased().contains(query) }) {
-                return true
-            }
-            return row.properties.values.contains { formatQueryCell($0).lowercased().contains(query) }
+        let sortKind: String
+        let sortProperty: String?
+        switch sortColumn {
+        case .title: sortKind = "title"; sortProperty = nil
+        case .audience: sortKind = "audience"; sortProperty = nil
+        case .updatedAt: sortKind = "updatedAt"; sortProperty = nil
+        case .property(let key): sortKind = "property"; sortProperty = key
         }
-
-        return filtered.sorted { lhs, rhs in
-            let order: ComparisonResult
-            switch sortColumn {
-            case .title:
-                order = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
-            case .audience:
-                order = lhs.audience.rawValue.localizedCaseInsensitiveCompare(rhs.audience.rawValue)
-            case .updatedAt:
-                order = lhs.updatedAt.compare(rhs.updatedAt)
-            case .property(let key):
-                let a = formatQueryCell(lhs.properties[key])
-                let b = formatQueryCell(rhs.properties[key])
-                order = a.localizedCaseInsensitiveCompare(b)
-            }
-            if order == .orderedSame {
-                return lhs.id < rhs.id
-            }
-            return direction == .ascending ? order == .orderedAscending : order == .orderedDescending
-        }
+        let req = FilterSortReq(
+            rows: rows.map {
+                QueryRowDTO(
+                    id: $0.id,
+                    title: $0.title,
+                    path: $0.path,
+                    audience: $0.audience.rawValue,
+                    updatedAt: $0.updatedAt,
+                    properties: $0.properties
+                )
+            },
+            filterText: filterText,
+            sortKind: sortKind,
+            sortProperty: sortProperty,
+            ascending: direction == .ascending
+        )
+        let json = knPanelsCall(op: "panels.filter_and_sort_query_rows", inputJson: RustBridge.encode(req))
+        let orderedIds = RustBridge.decode(IdsRes.self, from: json)?.ids ?? []
+        let byId = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        return orderedIds.compactMap { byId[$0] }
     }
 
     // MARK: Line & Word Diff Engine + Review Decisions
 
     public static func diffLines(before: String, after: String) -> [KnowledgeDiffLine] {
-        let oldLines = before.isEmpty ? [] : before.components(separatedBy: "\n")
-        let newLines = after.isEmpty ? [] : after.components(separatedBy: "\n")
-        let ops = lcsDiff(oldLines, newLines)
-
-        var result: [KnowledgeDiffLine] = []
-        var idx = 0
-        while idx < ops.count {
-            if case .removed(let oldText) = ops[idx],
-               idx + 1 < ops.count,
-               case .added(let newText) = ops[idx + 1] {
-                let wordDiff = diffWords(before: oldText, after: newText)
-                result.append(KnowledgeDiffLine(id: result.count, kind: .removed, text: oldText, segments: wordDiff.before))
-                result.append(KnowledgeDiffLine(id: result.count, kind: .added, text: newText, segments: wordDiff.after))
-                idx += 2
-            } else {
-                switch ops[idx] {
-                case .unchanged(let text):
-                    result.append(KnowledgeDiffLine(id: result.count, kind: .unchanged, text: text, segments: [KnowledgeDiffSegment(text: text, isChanged: false)]))
-                case .removed(let text):
-                    result.append(KnowledgeDiffLine(id: result.count, kind: .removed, text: text, segments: [KnowledgeDiffSegment(text: text, isChanged: true)]))
-                case .added(let text):
-                    result.append(KnowledgeDiffLine(id: result.count, kind: .added, text: text, segments: [KnowledgeDiffSegment(text: text, isChanged: true)]))
-                }
-                idx += 1
-            }
+        let json = knPanelsCall(op: "panels.diff_lines", inputJson: RustBridge.encode(DiffReq(before: before, after: after)))
+        return RustBridge.decode([DiffLineDTO].self, from: json, fallback: []).map {
+            KnowledgeDiffLine(
+                id: $0.id,
+                kind: KnowledgeDiffLineKind(rawValue: $0.kind) ?? .unchanged,
+                text: $0.text,
+                segments: $0.segments
+            )
         }
-        return result
     }
 
     public static func diffWords(before: String, after: String) -> (before: [KnowledgeDiffSegment], after: [KnowledgeDiffSegment]) {
-        let oldTokens = tokenizeWords(before)
-        let newTokens = tokenizeWords(after)
-        let ops = lcsDiff(oldTokens, newTokens)
-        var beforeSegs: [KnowledgeDiffSegment] = []
-        var afterSegs: [KnowledgeDiffSegment] = []
-
-        func append(_ text: String, changed: Bool, to list: inout [KnowledgeDiffSegment]) {
-            if let last = list.last, last.isChanged == changed {
-                list[list.count - 1].text += text
-            } else {
-                list.append(KnowledgeDiffSegment(text: text, isChanged: changed))
-            }
-        }
-
-        for op in ops {
-            switch op {
-            case .unchanged(let tok):
-                append(tok, changed: false, to: &beforeSegs)
-                append(tok, changed: false, to: &afterSegs)
-            case .removed(let tok):
-                append(tok, changed: true, to: &beforeSegs)
-            case .added(let tok):
-                append(tok, changed: true, to: &afterSegs)
-            }
-        }
-        return (beforeSegs, afterSegs)
-    }
-
-    private enum DiffOp<T> {
-        case unchanged(T)
-        case removed(T)
-        case added(T)
-    }
-
-    private static func lcsDiff<T: Equatable>(_ a: [T], _ b: [T]) -> [DiffOp<T>] {
-        let m = a.count
-        let n = b.count
-        if m == 0 { return b.map { .added($0) } }
-        if n == 0 { return a.map { .removed($0) } }
-
-        // Guard against quadratic blowup on huge inputs by falling back to whole-block replacement.
-        if m * n > 250_000 {
-            return a.map { .removed($0) } + b.map { .added($0) }
-        }
-
-        var dp = Array(repeating: Array(repeating: 0, count: n + 1), count: m + 1)
-        for i in stride(from: m - 1, through: 0, by: -1) {
-            for j in stride(from: n - 1, through: 0, by: -1) {
-                if a[i] == b[j] {
-                    dp[i][j] = dp[i + 1][j + 1] + 1
-                } else {
-                    dp[i][j] = max(dp[i + 1][j], dp[i][j + 1])
-                }
-            }
-        }
-
-        var ops: [DiffOp<T>] = []
-        var i = 0
-        var j = 0
-        while i < m && j < n {
-            if a[i] == b[j] {
-                ops.append(.unchanged(a[i]))
-                i += 1
-                j += 1
-            } else if dp[i + 1][j] >= dp[i][j + 1] {
-                ops.append(.removed(a[i]))
-                i += 1
-            } else {
-                ops.append(.added(b[j]))
-                j += 1
-            }
-        }
-        while i < m {
-            ops.append(.removed(a[i]))
-            i += 1
-        }
-        while j < n {
-            ops.append(.added(b[j]))
-            j += 1
-        }
-        return ops
-    }
-
-    private static func tokenizeWords(_ text: String) -> [String] {
-        guard !text.isEmpty else { return [] }
-        var tokens: [String] = []
-        var current = ""
-        var currentIsSpace: Bool?
-        for ch in text {
-            let isSpace = ch.isWhitespace
-            if let prev = currentIsSpace, prev != isSpace {
-                tokens.append(current)
-                current = String(ch)
-                currentIsSpace = isSpace
-            } else {
-                current.append(ch)
-                currentIsSpace = isSpace
-            }
-        }
-        if !current.isEmpty { tokens.append(current) }
-        return tokens
+        let json = knPanelsCall(op: "panels.diff_words", inputJson: RustBridge.encode(DiffReq(before: before, after: after)))
+        guard let res = RustBridge.decode(DiffWordsRes.self, from: json) else { return ([], []) }
+        return (res.before, res.after)
     }
 
     public static func pendingChanges(in page: KnowledgePage) -> [KnowledgePendingChange] {
-        var items: [KnowledgePendingChange] = []
-        for review in page.reviews {
-            for (offset, change) in review.changes.enumerated() {
-                let state = (change.state ?? "").lowercased()
-                guard state == "pending" || state == "stale" else { continue }
-                items.append(KnowledgePendingChange(
-                    reviewId: review.id,
-                    changeIndex: change.index ?? offset,
-                    change: change,
-                    authorId: review.authorId,
-                    createdAt: review.createdAt,
-                    isStale: state == "stale"
-                ))
-            }
+        let json = knPanelsCall(
+            op: "panels.pending_changes",
+            inputJson: RustBridge.encode(ReviewsReq(reviews: encodeReviews(page.reviews)))
+        )
+        let refs = RustBridge.decode([PendingRefDTO].self, from: json, fallback: [])
+        let reviewsById = Dictionary(page.reviews.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        return refs.compactMap { ref in
+            guard let review = reviewsById[ref.reviewId],
+                  ref.changeOffset < review.changes.count else { return nil }
+            return KnowledgePendingChange(
+                reviewId: ref.reviewId,
+                changeIndex: ref.changeIndex,
+                change: review.changes[ref.changeOffset],
+                authorId: ref.authorId,
+                createdAt: ref.createdAt,
+                isStale: ref.isStale
+            )
         }
-        return items
     }
 
     public static func pastReviews(in page: KnowledgePage) -> [KnowledgeReview] {
-        page.reviews.filter { review in
-            !review.changes.contains { c in
-                let s = (c.state ?? "").lowercased()
-                return s == "pending" || s == "stale"
-            }
-        }
+        let json = knPanelsCall(
+            op: "panels.past_review_ids",
+            inputJson: RustBridge.encode(ReviewsReq(reviews: encodeReviews(page.reviews)))
+        )
+        let ids = Set(RustBridge.decode(IdsRes.self, from: json)?.ids ?? [])
+        return page.reviews.filter { ids.contains($0.id) }
     }
 
     public static func bulkDecisions(
         for page: KnowledgePage,
         accept: Bool
     ) -> [(reviewId: String, decisions: [KnowledgeReviewDecision])] {
-        var batches: [(reviewId: String, decisions: [KnowledgeReviewDecision])] = []
-        for review in page.reviews {
-            let decisions: [KnowledgeReviewDecision] = review.changes.enumerated().compactMap { offset, change in
-                guard (change.state ?? "").lowercased() == "pending" else { return nil }
-                return KnowledgeReviewDecision(index: change.index ?? offset, accept: accept)
-            }
-            if !decisions.isEmpty {
-                batches.append((review.id, decisions))
-            }
+        let json = knPanelsCall(
+            op: "panels.bulk_decisions",
+            inputJson: RustBridge.encode(BulkReq(reviews: encodeReviews(page.reviews), accept: accept))
+        )
+        return RustBridge.decode([BulkBatchDTO].self, from: json, fallback: []).map { batch in
+            (
+                batch.reviewId,
+                batch.decisions.map { KnowledgeReviewDecision(index: $0.index, accept: $0.accept, reason: $0.reason) }
+            )
         }
-        return batches
     }
 
     public static func singleDecision(
@@ -709,8 +452,13 @@ public enum KnowledgePanelsLogic: Sendable {
         accept: Bool,
         reason: String? = nil
     ) -> KnowledgeReviewDecision {
-        let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalReason = accept ? nil : (trimmed?.isEmpty == false ? trimmed : nil)
-        return KnowledgeReviewDecision(index: item.changeIndex, accept: accept, reason: finalReason)
+        let json = knPanelsCall(
+            op: "panels.single_decision",
+            inputJson: RustBridge.encode(SingleDecisionReq(changeIndex: item.changeIndex, accept: accept, reason: reason))
+        )
+        if let dto = RustBridge.decode(DecisionDTO.self, from: json) {
+            return KnowledgeReviewDecision(index: dto.index, accept: dto.accept, reason: dto.reason)
+        }
+        return KnowledgeReviewDecision(index: item.changeIndex, accept: accept, reason: nil)
     }
 }
