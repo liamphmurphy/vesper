@@ -13,30 +13,33 @@ use std::collections::{HashMap, HashSet};
 
 pub use geometry::{SlAlignOp, SlBox, SlPathSeg, SlShapeGeom, SlSnapResult, SlZOrder};
 pub use layout::{
-    SlAssetBytes, SlDrawOp, SlLaidSlide, SlMeasuredWidth, SlPptxEntry, SlReviewChange,
-    SlReviewChangeKind, SlReviewDecision, SlReviewDecisionEntry, SlRotation, SlTextLayoutResult,
+    SlAssetBytes, SlDeckReviewChange, SlDrawOp, SlLaidSlide, SlMeasuredWidth, SlPptxEntry,
+    SlReviewChange, SlReviewChangeKind, SlReviewDecision, SlReviewDecisionEntry, SlRotation,
+    SlTextLayoutResult,
 };
 pub use schema::{
-    SlContrastIssue, SlCrop, SlDash, SlError, SlFill, SlFontSlot, SlFrame, SlGradient,
-    SlGradientLine, SlLayoutKind, SlResolvedPaint, SlRgba, SlShapeKind, SlTheme, SlThemeColorKey,
-    SlThemeColors, SlThemeFonts,
+    SlAsset, SlBackground, SlContrastIssue, SlCrop, SlDash, SlDeck, SlDeckSize, SlElement, SlError,
+    SlFill, SlFontSlot, SlFrame, SlGradient, SlGradientLine, SlGroupElement, SlImageElement,
+    SlLayoutKind, SlLineElement, SlParagraph, SlResolvedPaint, SlRgba, SlRun, SlShapeElement,
+    SlShapeKind, SlSlide, SlTextBox, SlTextElement, SlTheme, SlThemeColorKey, SlThemeColors,
+    SlThemeFonts,
 };
 
 use schema::{
     Slide, SlideDeck, SlideElement, SlideFill, SlideGroupElement, SlideParagraph, SlideTextBox,
 };
 
-/// Result of duplicating or ungrouping elements (JSON-encoded elements + resulting IDs).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// Result of duplicating or ungrouping elements (typed elements + resulting IDs).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SlElementsWithIds {
-    pub elements_json: String,
+    pub elements: Vec<SlElement>,
     pub ids: Vec<String>,
 }
 
-/// Result of grouping elements (JSON-encoded elements + new group ID).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// Result of grouping elements (typed elements + new group ID).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SlGroupResult {
-    pub elements_json: String,
+    pub elements: Vec<SlElement>,
     pub group_id: String,
 }
 
@@ -61,9 +64,17 @@ pub fn sl_new_id(prefix: String) -> String {
 }
 
 #[uniffi::export]
-pub fn sl_parse_deck_json(json: String) -> Result<String, SlError> {
+pub fn sl_parse_deck(json: String) -> Result<SlDeck, SlError> {
     let deck = schema::parse_deck(&json)?;
-    schema::encode_deck(&deck)
+    Ok(deck.into())
+}
+
+#[uniffi::export]
+pub fn sl_encode_deck(deck: SlDeck) -> Result<String, SlError> {
+    let raw: SlideDeck = deck.into();
+    let encoded = schema::encode_deck(&raw)?;
+    let canonical = schema::parse_deck(&encoded)?;
+    schema::encode_deck(&canonical)
 }
 
 #[uniffi::export]
@@ -96,38 +107,28 @@ pub fn sl_gradient_line(angle: f64, x: f64, y: f64, w: f64, h: f64) -> SlGradien
 }
 
 #[uniffi::export]
-pub fn sl_placeholders_json(layout: SlLayoutKind, title: String) -> Result<String, SlError> {
-    let els = schema::placeholders(layout, &title);
-    serde_json::to_string(&els).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })
+pub fn sl_placeholders(layout: SlLayoutKind, title: String) -> Vec<SlElement> {
+    schema::placeholders(layout, &title)
+        .into_iter()
+        .map(Into::into)
+        .collect()
 }
 
 #[uniffi::export]
-pub fn sl_new_slide_json(layout: SlLayoutKind) -> Result<String, SlError> {
-    let slide = schema::new_slide(layout);
-    serde_json::to_string(&slide).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })
+pub fn sl_new_slide(layout: SlLayoutKind) -> SlSlide {
+    schema::new_slide(layout).into()
 }
 
 #[uniffi::export]
-pub fn sl_relayout_json(slide_json: String, layout: SlLayoutKind) -> Result<String, SlError> {
-    let slide: Slide = serde_json::from_str(&slide_json).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })?;
-    let next = schema::relayout(&slide, layout);
-    serde_json::to_string(&next).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })
+pub fn sl_relayout(slide: SlSlide, layout: SlLayoutKind) -> SlSlide {
+    let s: Slide = slide.into();
+    schema::relayout(&s, layout).into()
 }
 
 #[uniffi::export]
-pub fn sl_slide_title(slide_json: String) -> Result<String, SlError> {
-    let slide: Slide = serde_json::from_str(&slide_json).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })?;
-    Ok(schema::slide_title(&slide))
+pub fn sl_slide_title(slide: SlSlide) -> String {
+    let s: Slide = slide.into();
+    schema::slide_title(&s)
 }
 
 #[uniffi::export]
@@ -158,21 +159,15 @@ pub fn sl_svg_path(segs: Vec<SlPathSeg>) -> String {
 }
 
 #[uniffi::export]
-pub fn sl_line_height(paragraph_json: String) -> Result<f64, SlError> {
-    let p: SlideParagraph =
-        serde_json::from_str(&paragraph_json).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?;
-    Ok(geometry::line_height(&p))
+pub fn sl_line_height(paragraph: SlParagraph) -> f64 {
+    let p: SlideParagraph = paragraph.into();
+    geometry::line_height(&p)
 }
 
 #[uniffi::export]
-pub fn sl_text_frame(element_json: String) -> Result<SlFrame, SlError> {
-    let el: SlideElement =
-        serde_json::from_str(&element_json).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?;
-    Ok(geometry::text_frame(&el))
+pub fn sl_text_frame(element: SlElement) -> SlFrame {
+    let el: SlideElement = element.into();
+    geometry::text_frame(&el)
 }
 
 #[uniffi::export]
@@ -196,40 +191,24 @@ pub fn sl_union_box(frames: Vec<SlFrame>) -> Option<SlBox> {
 }
 
 #[uniffi::export]
-pub fn sl_reorder_json(
-    elements_json: String,
-    ids: Vec<String>,
-    op: SlZOrder,
-) -> Result<String, SlError> {
-    let els: Vec<SlideElement> =
-        serde_json::from_str(&elements_json).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?;
+pub fn sl_reorder(elements: Vec<SlElement>, ids: Vec<String>, op: SlZOrder) -> Vec<SlElement> {
+    let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
     let id_set: HashSet<String> = ids.into_iter().collect();
-    let out = geometry::reorder(&els, &id_set, op);
-    serde_json::to_string(&out).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })
+    geometry::reorder(&els, &id_set, op)
+        .into_iter()
+        .map(Into::into)
+        .collect()
 }
 
 #[uniffi::export]
-pub fn sl_duplicate_json(
-    elements_json: String,
-    ids: Vec<String>,
-    offset: f64,
-) -> Result<SlElementsWithIds, SlError> {
-    let els: Vec<SlideElement> =
-        serde_json::from_str(&elements_json).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?;
+pub fn sl_duplicate(elements: Vec<SlElement>, ids: Vec<String>, offset: f64) -> SlElementsWithIds {
+    let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
     let id_set: HashSet<String> = ids.into_iter().collect();
     let (out, new_ids) = geometry::duplicate(&els, &id_set, offset);
-    Ok(SlElementsWithIds {
-        elements_json: serde_json::to_string(&out).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?,
+    SlElementsWithIds {
+        elements: out.into_iter().map(Into::into).collect(),
         ids: new_ids,
-    })
+    }
 }
 
 #[uniffi::export]
@@ -261,103 +240,65 @@ pub fn sl_snap_move(
 }
 
 #[uniffi::export]
-pub fn sl_fit_group_json(group_json: String) -> Result<String, SlError> {
-    let g: SlideGroupElement =
-        serde_json::from_str(&group_json).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?;
-    let fitted = geometry::fit_group(&g);
-    serde_json::to_string(&fitted).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })
+pub fn sl_fit_group(group: SlGroupElement) -> SlGroupElement {
+    let g: SlideGroupElement = group.into();
+    geometry::fit_group(&g).into()
 }
 
 #[uniffi::export]
-pub fn sl_with_frame_json(element_json: String, frame: SlFrame) -> Result<String, SlError> {
-    let el: SlideElement =
-        serde_json::from_str(&element_json).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?;
-    let next = geometry::with_frame(&el, frame);
-    serde_json::to_string(&next).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })
+pub fn sl_with_frame(element: SlElement, frame: SlFrame) -> SlElement {
+    let el: SlideElement = element.into();
+    geometry::with_frame(&el, frame).into()
 }
 
 #[uniffi::export]
-pub fn sl_group_elements_json(
-    elements_json: String,
-    ids: Vec<String>,
-) -> Result<Option<SlGroupResult>, SlError> {
-    let els: Vec<SlideElement> =
-        serde_json::from_str(&elements_json).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?;
+pub fn sl_group_elements(elements: Vec<SlElement>, ids: Vec<String>) -> Option<SlGroupResult> {
+    let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
     let id_set: HashSet<String> = ids.into_iter().collect();
-    let Some((out, group_id)) = geometry::group_elements(&els, &id_set) else {
-        return Ok(None);
-    };
-    Ok(Some(SlGroupResult {
-        elements_json: serde_json::to_string(&out).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?,
+    let (out, group_id) = geometry::group_elements(&els, &id_set)?;
+    Some(SlGroupResult {
+        elements: out.into_iter().map(Into::into).collect(),
         group_id,
-    }))
+    })
 }
 
 #[uniffi::export]
-pub fn sl_ungroup_elements_json(
-    elements_json: String,
-    ids: Vec<String>,
-) -> Result<SlElementsWithIds, SlError> {
-    let els: Vec<SlideElement> =
-        serde_json::from_str(&elements_json).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?;
+pub fn sl_ungroup_elements(elements: Vec<SlElement>, ids: Vec<String>) -> SlElementsWithIds {
+    let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
     let id_set: HashSet<String> = ids.into_iter().collect();
     let (out, freed) = geometry::ungroup_elements(&els, &id_set);
-    Ok(SlElementsWithIds {
-        elements_json: serde_json::to_string(&out).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?,
+    SlElementsWithIds {
+        elements: out.into_iter().map(Into::into).collect(),
         ids: freed,
-    })
+    }
 }
 
 #[uniffi::export]
-pub fn sl_remove_deep_json(elements_json: String, ids: Vec<String>) -> Result<String, SlError> {
-    let els: Vec<SlideElement> =
-        serde_json::from_str(&elements_json).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?;
+pub fn sl_remove_deep(elements: Vec<SlElement>, ids: Vec<String>) -> Vec<SlElement> {
+    let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
     let id_set: HashSet<String> = ids.into_iter().collect();
-    let out = geometry::remove_deep(&els, &id_set);
-    serde_json::to_string(&out).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })
+    geometry::remove_deep(&els, &id_set)
+        .into_iter()
+        .map(Into::into)
+        .collect()
 }
 
 #[uniffi::export]
-pub fn sl_flatten_json(elements_json: String) -> Result<String, SlError> {
-    let els: Vec<SlideElement> =
-        serde_json::from_str(&elements_json).map_err(|e| SlError::InvalidJson {
-            message: e.to_string(),
-        })?;
-    let out = geometry::flatten(&els);
-    serde_json::to_string(&out).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })
+pub fn sl_flatten(elements: Vec<SlElement>) -> Vec<SlElement> {
+    let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
+    geometry::flatten(&els)
+        .into_iter()
+        .map(Into::into)
+        .collect()
 }
 
 #[uniffi::export]
-pub fn sl_applying_plain_text_json(text: String, box_json: String) -> Result<String, SlError> {
-    let tb: SlideTextBox = serde_json::from_str(&box_json).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })?;
-    let paras = geometry::applying_plain_text(&text, &tb);
-    serde_json::to_string(&paras).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })
+pub fn sl_applying_plain_text(text: String, text_box: SlTextBox) -> Vec<SlParagraph> {
+    let tb: SlideTextBox = text_box.into();
+    geometry::applying_plain_text(&text, &tb)
+        .into_iter()
+        .map(Into::into)
+        .collect()
 }
 
 // MARK: - Layout, Review & PPTX UniFFI Exports
@@ -365,97 +306,74 @@ pub fn sl_applying_plain_text_json(text: String, box_json: String) -> Result<Str
 #[uniffi::export]
 pub fn sl_layout_text(
     theme: SlTheme,
-    box_json: String,
+    text_box: SlTextBox,
     frame: SlFrame,
     measured_widths: Vec<SlMeasuredWidth>,
     el: String,
     rot: Option<SlRotation>,
-) -> Result<SlTextLayoutResult, SlError> {
-    let tb: SlideTextBox = serde_json::from_str(&box_json).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })?;
+) -> SlTextLayoutResult {
+    let tb: SlideTextBox = text_box.into();
     let table = layout::MeasureTable::from_entries(&measured_widths);
-    Ok(layout::layout_text(
+    layout::layout_text(
         &theme,
         &tb,
         frame,
         &|t, s, b, i, sz| table.measure(t, s, b, i, sz),
         &el,
         rot,
-    ))
+    )
 }
 
 #[uniffi::export]
 pub fn sl_layout_slide(
-    deck_json: String,
-    slide_json: String,
+    deck: SlDeck,
+    slide: SlSlide,
     measured_widths: Vec<SlMeasuredWidth>,
-) -> Result<SlLaidSlide, SlError> {
-    let deck = schema::parse_deck(&deck_json)?;
-    let slide: Slide = serde_json::from_str(&slide_json).map_err(|e| SlError::InvalidJson {
-        message: e.to_string(),
-    })?;
+) -> SlLaidSlide {
+    let d: SlideDeck = deck.into();
+    let s: Slide = slide.into();
     let table = layout::MeasureTable::from_entries(&measured_widths);
-    Ok(layout::layout_slide(&deck, &slide, &|t, s, b, i, sz| {
-        table.measure(t, s, b, i, sz)
-    }))
+    layout::layout_slide(&d, &s, &|t, s, b, i, sz| table.measure(t, s, b, i, sz))
 }
 
 #[uniffi::export]
-pub fn sl_deck_changes(
-    base_json: String,
-    head_json: String,
-) -> Result<Vec<SlReviewChange>, SlError> {
-    let base = schema::parse_deck(&base_json)?;
-    let head = schema::parse_deck(&head_json)?;
-    layout::deck_changes(&base, &head)
+pub fn sl_deck_changes(base: SlDeck, head: SlDeck) -> Vec<SlDeckReviewChange> {
+    let b: SlideDeck = base.into();
+    let h: SlideDeck = head.into();
+    layout::deck_changes_typed(&b, &h)
 }
 
 #[uniffi::export]
 pub fn sl_resolve_deck(
-    base_json: String,
-    head_json: String,
-    changes: Vec<SlReviewChange>,
+    base: SlDeck,
+    head: SlDeck,
+    changes: Vec<SlDeckReviewChange>,
     decisions: Vec<SlReviewDecisionEntry>,
-) -> Result<String, SlError> {
-    let base = schema::parse_deck(&base_json)?;
-    let head = schema::parse_deck(&head_json)?;
-    let resolved = layout::resolve_deck(&base, &head, &changes, &decisions)?;
-    schema::encode_deck(&resolved)
+) -> SlDeck {
+    let b: SlideDeck = base.into();
+    let h: SlideDeck = head.into();
+    layout::resolve_deck_typed(&b, &h, &changes, &decisions).into()
 }
 
 #[uniffi::export]
-pub fn sl_merge_decks(
-    base_json: String,
-    mine_json: String,
-    theirs_json: String,
-) -> Result<Option<String>, SlError> {
-    let base = schema::parse_deck(&base_json)?;
-    let mine = schema::parse_deck(&mine_json)?;
-    let theirs = schema::parse_deck(&theirs_json)?;
-    let Some(merged) = layout::merge_decks(&base, &mine, &theirs) else {
-        return Ok(None);
-    };
-    Ok(Some(schema::encode_deck(&merged)?))
+pub fn sl_merge_decks(base: SlDeck, mine: SlDeck, theirs: SlDeck) -> Option<SlDeck> {
+    let b: SlideDeck = base.into();
+    let m: SlideDeck = mine.into();
+    let t: SlideDeck = theirs.into();
+    layout::merge_decks(&b, &m, &t).map(Into::into)
 }
 
 #[uniffi::export]
-pub fn sl_build_pptx_entries(
-    deck_json: String,
-    assets: Vec<SlAssetBytes>,
-) -> Result<Vec<SlPptxEntry>, SlError> {
-    let deck = schema::parse_deck(&deck_json)?;
-    Ok(layout::build_pptx_entries(&deck, &assets))
+pub fn sl_build_pptx_entries(deck: SlDeck, assets: Vec<SlAssetBytes>) -> Vec<SlPptxEntry> {
+    let d: SlideDeck = deck.into();
+    layout::build_pptx_entries(&d, &assets)
 }
 
 #[uniffi::export]
-pub fn sl_export_pptx_zip(
-    deck_json: String,
-    assets: Vec<SlAssetBytes>,
-) -> Result<Vec<u8>, SlError> {
-    let deck: SlideDeck = schema::parse_deck(&deck_json)?;
-    let entries = layout::build_pptx_entries(&deck, &assets);
-    Ok(layout::zip_store_entries(&entries))
+pub fn sl_export_pptx_zip(deck: SlDeck, assets: Vec<SlAssetBytes>) -> Vec<u8> {
+    let d: SlideDeck = deck.into();
+    let entries = layout::build_pptx_entries(&d, &assets);
+    layout::zip_store_entries(&entries)
 }
 
 #[cfg(test)]

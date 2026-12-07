@@ -277,13 +277,7 @@ public struct BrowserCoPilotCommand: Codable, Sendable, Equatable, Hashable, Ide
     }
 
     public var explicitMaxElementsArg: Int? {
-        struct Req: Encodable { let raw: Int? }
-        struct Resp: Decodable { let value: Int? }
-        let json = brCoreCall(
-            op: "copilot.clamp_explicit_max_elements",
-            inputJson: RustBridge.encode(Req(raw: intArg("max_elements")))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value
+        brCopilotClampExplicitMaxElements(raw: intArg("max_elements").map(Int64.init)).map(Int.init)
     }
 
     public var maxElementsArg: Int {
@@ -534,10 +528,7 @@ public struct BrowserCoPilotActionOutput: Codable, Sendable, Equatable {
 
 public enum BrowserCoPilotAPI {
     private static func apiPath(_ route: String, id: String? = nil) -> String {
-        struct Req: Encodable { let route: String; let id: String? }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(op: "copilot.api_path", inputJson: RustBridge.encode(Req(route: route, id: id)))
-        return RustBridge.decode(Resp.self, from: json)?.value ?? ""
+        brCopilotApiPath(route: route, id: id)
     }
 
     public static func setCoPilot(
@@ -613,52 +604,19 @@ public enum BrowserCoPilotLogic {
     public static let defaultMaxElements = 120
     public static let maxElementsLimit = 200
 
-    /// Maps a server action-gate reason to a user-facing title, SF Symbol icon, and semantic tint name.
     public static func gateDescription(reason: String, summary: String) -> (title: String, icon: String, tint: String) {
-        struct Req: Encodable { let reason: String; let summary: String }
-        struct Resp: Decodable { let title: String; let icon: String; let tint: String }
-        let json = brCoreCall(
-            op: "copilot.gate_description",
-            inputJson: RustBridge.encode(Req(reason: reason, summary: summary))
-        )
-        guard let resp = RustBridge.decode(Resp.self, from: json) else {
-            return ("Approval Required", "shield.lefthalf.filled", "orange")
-        }
-        return (resp.title, resp.icon, resp.tint)
+        let desc = brCopilotGateDescription(reason: reason, summary: summary)
+        return (desc.title, desc.icon, desc.tint)
     }
 
-    /// Short live status text shown in `BrowserCoPilotBanner` while executing a command.
     public static func actionStatusText(for command: BrowserCoPilotCommand) -> String {
-        struct Req: Encodable { let kind: String; let markId: Int? }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(
-            op: "copilot.action_status_text",
-            inputJson: RustBridge.encode(Req(kind: command.kind, markId: command.markId))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? "Working…"
+        brCopilotActionStatusText(kind: command.kind, markId: command.markId.map(Int64.init))
     }
 
-    /// Self-contained JavaScript that walks visible interactive DOM elements (including open
-    /// Shadow DOM roots and accessible same-origin iframes), resolves visually hidden checkboxes,
-    /// radios, and file inputs to their visible `<label>`, prioritizes open dropdown overlays,
-    /// active modals, and main-content controls ahead of toolbars and header/footer chrome, flags
-    /// sensitive inputs without ever reading their `.value`, detects CAPTCHA / anti-bot challenges,
-    /// renders numbered Set-of-Mark badges `[1]`, `[2]`, …, and returns a JSON string matching
-    /// `BrowserCoPilotObserveOutput`.
     public static func observeJavaScript(maxElements: Int = BrowserCoPilotLogic.defaultMaxElements) -> String {
-        struct Req: Encodable { let maxElements: Int }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(
-            op: "copilot.observe_javascript",
-            inputJson: RustBridge.encode(Req(maxElements: maxElements))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? ""
+        brCopilotObserveJavascript(maxElements: Int64(maxElements))
     }
 
-    /// Self-contained JavaScript that highlights and executes one Co-Pilot DOM action
-    /// (`click`, `type`, `select`, `scroll`), defensively refusing sensitive/password fields,
-    /// dispatching full pointer/mouse sequences for legacy and modern custom widgets (such as
-    /// Select2 v3), and returns a JSON string matching `BrowserCoPilotActionOutput`.
     public static func executeActionJavaScript(
         kind: String,
         markId: Int?,
@@ -667,33 +625,17 @@ public enum BrowserCoPilotLogic {
         submit: Bool = false,
         deltaY: Int? = nil
     ) -> String {
-        struct Req: Encodable {
-            let kind: String
-            let markId: Int?
-            let text: String?
-            let value: String?
-            let submit: Bool
-            let deltaY: Int?
-        }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(
-            op: "copilot.execute_action_javascript",
-            inputJson: RustBridge.encode(Req(
-                kind: kind,
-                markId: markId,
-                text: text,
-                value: value,
-                submit: submit,
-                deltaY: deltaY
-            ))
+        brCopilotExecuteActionJavascript(
+            kind: kind,
+            markId: markId.map(Int64.init),
+            text: text,
+            value: value,
+            submit: submit,
+            deltaY: deltaY.map(Int64.init)
         )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? ""
     }
 
-    /// Removes the Set-of-Mark overlay, active highlight ring, and `data-vesper-som-id` markers.
     public static func clearOverlayJavaScript() -> String {
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(op: "copilot.clear_overlay_javascript", inputJson: "{}")
-        return RustBridge.decode(Resp.self, from: json)?.value ?? ""
+        brCopilotClearOverlayJavascript()
     }
 }

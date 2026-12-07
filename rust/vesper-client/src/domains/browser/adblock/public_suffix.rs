@@ -169,6 +169,36 @@ pub fn domain_group(raw_host: &str) -> String {
     registrable_domain(&host).unwrap_or(host)
 }
 
+#[uniffi::export]
+pub fn br_psl_normalize_host(raw: String) -> Option<String> {
+    normalize_host(&raw)
+}
+
+#[uniffi::export]
+pub fn br_psl_is_ip_address(host: String) -> bool {
+    is_ip_address(&host)
+}
+
+#[uniffi::export]
+pub fn br_psl_public_suffix(raw_host: String) -> Option<String> {
+    public_suffix(&raw_host)
+}
+
+#[uniffi::export]
+pub fn br_psl_is_public_suffix(raw_host: String) -> bool {
+    is_public_suffix(&raw_host)
+}
+
+#[uniffi::export]
+pub fn br_psl_registrable_domain(raw_host: String) -> Option<String> {
+    registrable_domain(&raw_host)
+}
+
+#[uniffi::export]
+pub fn br_psl_domain_group(raw_host: String) -> String {
+    domain_group(&raw_host)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HostReq {

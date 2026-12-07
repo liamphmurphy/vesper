@@ -1,7 +1,7 @@
 //! Auto Dark Mode resolution logic & isolated WebKit script generation
 //! (`BrowserDarkMode.swift` & `BrowserDarkModeScripts.swift`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -603,6 +603,266 @@ pub fn make_live_update_js(state: &DarkModeEffectiveState) -> String {
   return false;
 }})();"#
     )
+}
+
+// MARK: - Typed UniFFI Exports
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum BrDarkModeMode {
+    Auto,
+    Always,
+    Off,
+}
+
+impl From<DarkModeMode> for BrDarkModeMode {
+    fn from(v: DarkModeMode) -> Self {
+        match v {
+            DarkModeMode::Auto => Self::Auto,
+            DarkModeMode::Always => Self::Always,
+            DarkModeMode::Off => Self::Off,
+        }
+    }
+}
+
+impl From<BrDarkModeMode> for DarkModeMode {
+    fn from(v: BrDarkModeMode) -> Self {
+        match v {
+            BrDarkModeMode::Auto => Self::Auto,
+            BrDarkModeMode::Always => Self::Always,
+            BrDarkModeMode::Off => Self::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum BrDarkModeTheme {
+    Default,
+    Midnight,
+    Slate,
+    Sepia,
+}
+
+impl From<DarkModeTheme> for BrDarkModeTheme {
+    fn from(v: DarkModeTheme) -> Self {
+        match v {
+            DarkModeTheme::Default => Self::Default,
+            DarkModeTheme::Midnight => Self::Midnight,
+            DarkModeTheme::Slate => Self::Slate,
+            DarkModeTheme::Sepia => Self::Sepia,
+        }
+    }
+}
+
+impl From<BrDarkModeTheme> for DarkModeTheme {
+    fn from(v: BrDarkModeTheme) -> Self {
+        match v {
+            BrDarkModeTheme::Default => Self::Default,
+            BrDarkModeTheme::Midnight => Self::Midnight,
+            BrDarkModeTheme::Slate => Self::Slate,
+            BrDarkModeTheme::Sepia => Self::Sepia,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum BrDarkModeSiteOverride {
+    Inherit,
+    On,
+    Off,
+}
+
+impl From<DarkModeSiteOverride> for BrDarkModeSiteOverride {
+    fn from(v: DarkModeSiteOverride) -> Self {
+        match v {
+            DarkModeSiteOverride::Inherit => Self::Inherit,
+            DarkModeSiteOverride::On => Self::On,
+            DarkModeSiteOverride::Off => Self::Off,
+        }
+    }
+}
+
+impl From<BrDarkModeSiteOverride> for DarkModeSiteOverride {
+    fn from(v: BrDarkModeSiteOverride) -> Self {
+        match v {
+            BrDarkModeSiteOverride::Inherit => Self::Inherit,
+            BrDarkModeSiteOverride::On => Self::On,
+            BrDarkModeSiteOverride::Off => Self::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum BrDarkModePageStatus {
+    Inactive,
+    Applied,
+    SkippedNative,
+}
+
+impl From<BrDarkModePageStatus> for DarkModePageStatus {
+    fn from(v: BrDarkModePageStatus) -> Self {
+        match v {
+            BrDarkModePageStatus::Inactive => Self::Inactive,
+            BrDarkModePageStatus::Applied => Self::Applied,
+            BrDarkModePageStatus::SkippedNative => Self::SkippedNative,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BrDarkModeConfig {
+    pub mode: BrDarkModeMode,
+    pub theme: BrDarkModeTheme,
+    pub respect_native_dark_mode: bool,
+    pub dim_images: bool,
+    pub brightness: f64,
+    pub contrast: f64,
+}
+
+impl From<BrDarkModeConfig> for DarkModeConfig {
+    fn from(c: BrDarkModeConfig) -> Self {
+        Self {
+            mode: c.mode.into(),
+            theme: c.theme.into(),
+            respect_native_dark_mode: c.respect_native_dark_mode,
+            dim_images: c.dim_images,
+            brightness: c.brightness,
+            contrast: c.contrast,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BrDarkModeEffectiveState {
+    pub enabled: bool,
+    pub force_override: bool,
+    pub theme: BrDarkModeTheme,
+    pub respect_native_dark_mode: bool,
+    pub dim_images: bool,
+    pub brightness: f64,
+    pub contrast: f64,
+}
+
+impl From<DarkModeEffectiveState> for BrDarkModeEffectiveState {
+    fn from(s: DarkModeEffectiveState) -> Self {
+        Self {
+            enabled: s.enabled,
+            force_override: s.force_override,
+            theme: s.theme.into(),
+            respect_native_dark_mode: s.respect_native_dark_mode,
+            dim_images: s.dim_images,
+            brightness: s.brightness,
+            contrast: s.contrast,
+        }
+    }
+}
+
+impl From<BrDarkModeEffectiveState> for DarkModeEffectiveState {
+    fn from(s: BrDarkModeEffectiveState) -> Self {
+        Self {
+            enabled: s.enabled,
+            force_override: s.force_override,
+            theme: s.theme.into(),
+            respect_native_dark_mode: s.respect_native_dark_mode,
+            dim_images: s.dim_images,
+            brightness: s.brightness,
+            contrast: s.contrast,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn br_dark_mode_clamp_brightness(value: f64) -> f64 {
+    clamp_brightness(value)
+}
+
+#[uniffi::export]
+pub fn br_dark_mode_clamp_contrast(value: f64) -> f64 {
+    clamp_contrast(value)
+}
+
+#[uniffi::export]
+pub fn br_dark_mode_has_custom_adjustments(brightness: f64, contrast: f64) -> bool {
+    has_custom_adjustments(brightness, contrast)
+}
+
+#[uniffi::export]
+pub fn br_dark_mode_site_override(
+    url_string: String,
+    overrides: HashMap<String, BrDarkModeSiteOverride>,
+) -> BrDarkModeSiteOverride {
+    let map: BTreeMap<String, DarkModeSiteOverride> =
+        overrides.into_iter().map(|(k, v)| (k, v.into())).collect();
+    site_override(&url_string, &map).into()
+}
+
+#[uniffi::export]
+pub fn br_dark_mode_is_globally_active(config: BrDarkModeConfig, system_is_dark: bool) -> bool {
+    let cfg: DarkModeConfig = config.into();
+    is_globally_active(&cfg, system_is_dark)
+}
+
+#[uniffi::export]
+pub fn br_dark_mode_effective_state(
+    url_string: String,
+    config: BrDarkModeConfig,
+    system_is_dark: bool,
+    site_overrides: HashMap<String, BrDarkModeSiteOverride>,
+) -> BrDarkModeEffectiveState {
+    let cfg: DarkModeConfig = config.into();
+    let map: BTreeMap<String, DarkModeSiteOverride> = site_overrides
+        .into_iter()
+        .map(|(k, v)| (k, v.into()))
+        .collect();
+    effective_state(&url_string, &cfg, system_is_dark, &map).into()
+}
+
+#[uniffi::export]
+pub fn br_dark_mode_updating_site_override(
+    override_val: BrDarkModeSiteOverride,
+    raw_host: String,
+    overrides: HashMap<String, BrDarkModeSiteOverride>,
+) -> HashMap<String, BrDarkModeSiteOverride> {
+    let map: BTreeMap<String, DarkModeSiteOverride> =
+        overrides.into_iter().map(|(k, v)| (k, v.into())).collect();
+    updating_site_override(override_val.into(), &raw_host, &map)
+        .into_iter()
+        .map(|(k, v)| (k, v.into()))
+        .collect()
+}
+
+#[uniffi::export]
+pub fn br_dark_mode_toggled_site_override(
+    url_string: String,
+    config: BrDarkModeConfig,
+    system_is_dark: bool,
+    site_overrides: HashMap<String, BrDarkModeSiteOverride>,
+    current_status: BrDarkModePageStatus,
+) -> BrDarkModeSiteOverride {
+    let cfg: DarkModeConfig = config.into();
+    let map: BTreeMap<String, DarkModeSiteOverride> = site_overrides
+        .into_iter()
+        .map(|(k, v)| (k, v.into()))
+        .collect();
+    toggled_site_override(
+        &url_string,
+        &cfg,
+        system_is_dark,
+        &map,
+        current_status.into(),
+    )
+    .into()
+}
+
+#[uniffi::export]
+pub fn br_dark_mode_make_user_script_source(state: BrDarkModeEffectiveState) -> String {
+    let internal: DarkModeEffectiveState = state.into();
+    make_user_script_source(&internal)
+}
+
+#[uniffi::export]
+pub fn br_dark_mode_make_live_update_js(state: BrDarkModeEffectiveState) -> String {
+    let internal: DarkModeEffectiveState = state.into();
+    make_live_update_js(&internal)
 }
 
 #[derive(Deserialize)]

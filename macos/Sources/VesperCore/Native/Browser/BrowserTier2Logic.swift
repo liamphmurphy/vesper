@@ -15,55 +15,28 @@ public enum BrowserProfileLogic {
         "terminal.fill",
     ]
 
-    /// Creates a new profile with a guaranteed-unique `dataStoreID` separate from all existing
-    /// profiles and from the default Personal store.
     public static func makeProfile(
         name: String,
         icon: String = "briefcase.fill",
         color: BrowserProfileColor = .purple,
         existing: [BrowserProfile]
     ) -> BrowserProfile {
-        struct Req: Encodable {
-            let name: String
-            let icon: String
-            let existingCount: Int
-        }
-        struct Resp: Decodable {
-            let name: String
-            let icon: String
-        }
-        let json = brCoreCall(
-            op: "tier2.profile_defaults",
-            inputJson: RustBridge.encode(Req(name: name, icon: icon, existingCount: existing.count))
-        )
-        let resolved = RustBridge.decode(Resp.self, from: json)
-        let finalName = resolved?.name ?? "Profile \(existing.count + 1)"
-        let finalIcon = resolved?.icon ?? "person.crop.circle"
-
+        let resolved = brTier2ProfileDefaults(name: name, icon: icon, existingCount: Int64(existing.count))
         let usedStores = Set(existing.map(\.dataStoreID)).union([BrowserProfile.defaultDataStoreID])
         var storeID = UUID()
         while usedStores.contains(storeID) {
             storeID = UUID()
         }
         return BrowserProfile(
-            name: finalName,
-            icon: finalIcon,
+            name: resolved.name,
+            icon: resolved.icon,
             color: color,
             dataStoreID: storeID
         )
     }
 
     public static func canDeleteProfile(id: UUID, in profiles: [BrowserProfile]) -> Bool {
-        struct Req: Encodable { let id: String; let profileIds: [String] }
-        struct Resp: Decodable { let value: Bool }
-        let json = brCoreCall(
-            op: "tier2.can_delete_profile",
-            inputJson: RustBridge.encode(Req(
-                id: id.uuidString,
-                profileIds: profiles.map { $0.id.uuidString }
-            ))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? false
+        brTier2CanDeleteProfile(id: id.uuidString, profileIds: profiles.map { $0.id.uuidString })
     }
 }
 
@@ -75,134 +48,79 @@ public struct BrowserSplitState: Sendable, Equatable {
     public var ratio: Double
 
     public init(primaryTabId: UUID?, secondaryTabId: UUID?, ratio: Double = 0.5) {
-        struct Req: Encodable { let ratio: Double }
-        struct Resp: Decodable { let value: Double }
         self.primaryTabId = primaryTabId
         self.secondaryTabId = secondaryTabId
-        if ratio.isFinite {
-            let json = brCoreCall(op: "tier2.clamp_split_ratio", inputJson: RustBridge.encode(Req(ratio: ratio)))
-            self.ratio = RustBridge.decode(Resp.self, from: json)?.value ?? min(0.8, max(0.2, ratio))
-        } else {
-            self.ratio = 0.5
-        }
+        self.ratio = ratio.isFinite ? brTier2ClampSplitRatio(ratio: ratio) : 0.5
     }
 
     public var isSplit: Bool {
         primaryTabId != nil && secondaryTabId != nil && primaryTabId != secondaryTabId
     }
+
+    fileprivate var wire: BrSplitStateWire {
+        BrSplitStateWire(
+            primaryTabId: primaryTabId?.uuidString,
+            secondaryTabId: secondaryTabId?.uuidString,
+            ratio: ratio
+        )
+    }
+
+    fileprivate init(wire: BrSplitStateWire) {
+        self.init(
+            primaryTabId: wire.primaryTabId.flatMap(UUID.init(uuidString:)),
+            secondaryTabId: wire.secondaryTabId.flatMap(UUID.init(uuidString:)),
+            ratio: wire.ratio
+        )
+    }
 }
 
 public enum BrowserTabGroupLogic {
-    private struct SplitWire: Codable {
-        let primaryTabId: String?
-        let secondaryTabId: String?
-        let ratio: Double
-
-        init(_ s: BrowserSplitState) {
-            self.primaryTabId = s.primaryTabId?.uuidString
-            self.secondaryTabId = s.secondaryTabId?.uuidString
-            self.ratio = s.ratio
-        }
-
-        func toModel() -> BrowserSplitState {
-            BrowserSplitState(
-                primaryTabId: primaryTabId.flatMap(UUID.init(uuidString:)),
-                secondaryTabId: secondaryTabId.flatMap(UUID.init(uuidString:)),
-                ratio: ratio
-            )
-        }
-    }
-
-    private struct MoveIndicesReq: Encodable {
-        let ids: [String]
-        let sourceId: String
-        let targetId: String
-    }
-    private struct TabGroupItemWire: Encodable {
-        let isPinned: Bool
-        let groupId: String?
-    }
-    private struct TabGroupOrderReq: Encodable {
-        let tabs: [TabGroupItemWire]
-        let groupIds: [String]
-    }
-    private struct IndicesResp: Decodable { let indices: [Int] }
-
-    /// Moves `sourceID` immediately before `targetID` in the array, returning the reordered array.
     public static func move<T: Identifiable>(_ sourceID: T.ID, before targetID: T.ID, in items: [T]) -> [T] {
-        let json = brCoreCall(
-            op: "tier2.move_indices",
-            inputJson: RustBridge.encode(MoveIndicesReq(
-                ids: items.map { String(describing: $0.id) },
-                sourceId: String(describing: sourceID),
-                targetId: String(describing: targetID)
-            ))
+        let indices = brTier2MoveIndices(
+            ids: items.map { String(describing: $0.id) },
+            sourceId: String(describing: sourceID),
+            targetId: String(describing: targetID)
         )
-        guard let indices = RustBridge.decode(IndicesResp.self, from: json)?.indices else { return items }
-        return indices.compactMap { $0 < items.count ? items[$0] : nil }
+        return indices.compactMap { idx in
+            let i = Int(idx)
+            return i >= 0 && i < items.count ? items[i] : nil
+        }
     }
 
-    /// Computes sidebar display order for tabs: pinned tabs first, then grouped tabs (in group order),
-    /// then ungrouped regular tabs. Keeps `⌘⌃1`–`⌘⌃9` visually aligned with the sidebar.
     public static func displayOrder<T>(
         tabs: [T],
         groups: [BrowserTabGroup],
         isPinned: (T) -> Bool,
         groupId: (T) -> UUID?
     ) -> [T] {
-        let json = brCoreCall(
-            op: "tier2.tab_group_display_order",
-            inputJson: RustBridge.encode(TabGroupOrderReq(
-                tabs: tabs.map { TabGroupItemWire(isPinned: isPinned($0), groupId: groupId($0)?.uuidString) },
-                groupIds: groups.map { $0.id.uuidString }
-            ))
+        let indices = brTier2TabGroupDisplayOrder(
+            tabs: tabs.map { BrTabOrderItem(isPinned: isPinned($0), groupId: groupId($0)?.uuidString) },
+            groupIds: groups.map { $0.id.uuidString }
         )
-        guard let indices = RustBridge.decode(IndicesResp.self, from: json)?.indices else { return tabs }
-        return indices.compactMap { $0 < tabs.count ? tabs[$0] : nil }
+        return indices.compactMap { idx in
+            let i = Int(idx)
+            return i >= 0 && i < tabs.count ? tabs[i] : nil
+        }
     }
 
-    /// Reconciles split view state after a tab is closed.
-    /// - If the secondary tab closes, split view ends and primary stays active.
-    /// - If the primary tab closes while split, the secondary tab is promoted to primary and split ends.
     public static func reconcileSplitAfterClose(
         closedTabId: UUID,
         state: BrowserSplitState,
         remainingTabIds: [UUID]
     ) -> BrowserSplitState {
-        struct Req: Encodable {
-            let closedTabId: String
-            let state: SplitWire
-            let remainingTabIds: [String]
-        }
-        let json = brCoreCall(
-            op: "tier2.reconcile_split_after_close",
-            inputJson: RustBridge.encode(Req(
-                closedTabId: closedTabId.uuidString,
-                state: SplitWire(state),
-                remainingTabIds: remainingTabIds.map(\.uuidString)
-            ))
-        )
-        return RustBridge.decode(SplitWire.self, from: json)?.toModel() ?? state
+        BrowserSplitState(wire: brTier2ReconcileSplitAfterClose(
+            closedTabId: closedTabId.uuidString,
+            state: state.wire,
+            remainingTabIds: remainingTabIds.map(\.uuidString)
+        ))
     }
 
-    /// Opens `tabId` as the secondary split pane beside `currentPrimary`.
     public static func openInSplit(tabId: UUID, current: BrowserSplitState) -> BrowserSplitState {
-        struct Req: Encodable { let tabId: String; let current: SplitWire }
-        let json = brCoreCall(
-            op: "tier2.open_in_split",
-            inputJson: RustBridge.encode(Req(tabId: tabId.uuidString, current: SplitWire(current)))
-        )
-        return RustBridge.decode(SplitWire.self, from: json)?.toModel() ?? current
+        BrowserSplitState(wire: brTier2OpenInSplit(tabId: tabId.uuidString, current: current.wire))
     }
 
-    /// Swaps the left (primary) and right (secondary) split panes.
     public static func swapPanes(_ current: BrowserSplitState) -> BrowserSplitState {
-        struct Req: Encodable { let current: SplitWire }
-        let json = brCoreCall(
-            op: "tier2.swap_panes",
-            inputJson: RustBridge.encode(Req(current: SplitWire(current)))
-        )
-        return RustBridge.decode(SplitWire.self, from: json)?.toModel() ?? current
+        BrowserSplitState(wire: brTier2SwapPanes(current: current.wire))
     }
 }
 
@@ -231,121 +149,69 @@ public struct BrowserCredential: Codable, Sendable, Equatable, Hashable, Identif
         self.label = label
         self.updatedAt = updatedAt
     }
-}
 
-public struct BrowserPendingCredentialSave: Codable, Sendable, Equatable {
-    public var host: String
-    public var username: String
-    public var password: String
-    public var existingCredentialId: String?
-
-    public init(host: String, username: String, password: String, existingCredentialId: String? = nil) {
-        self.host = host
-        self.username = username
-        self.password = password
-        self.existingCredentialId = existingCredentialId
+    fileprivate var wire: BrCredentialWire {
+        BrCredentialWire(
+            id: id,
+            host: host,
+            username: username,
+            password: password,
+            label: label,
+            updatedAt: updatedAt.timeIntervalSince1970
+        )
     }
 
+    fileprivate init(wire: BrCredentialWire) {
+        self.init(
+            id: wire.id,
+            host: wire.host,
+            username: wire.username,
+            password: wire.password,
+            label: wire.label,
+            updatedAt: Date(timeIntervalSince1970: wire.updatedAt)
+        )
+    }
+}
+
+public typealias BrowserPendingCredentialSave = BrPendingCredentialSave
+
+extension BrPendingCredentialSave {
     public var isUpdate: Bool { existingCredentialId != nil }
+
+    public init(host: String, username: String, password: String) {
+        self.init(host: host, username: username, password: password, existingCredentialId: nil)
+    }
 }
 
 public enum BrowserAutofillLogic {
-    private struct CredWire: Codable {
-        let id: String
-        let host: String
-        let username: String
-        let password: String
-        let label: String
-        let updatedAt: Double
-
-        init(_ c: BrowserCredential) {
-            self.id = c.id
-            self.host = c.host
-            self.username = c.username
-            self.password = c.password
-            self.label = c.label
-            self.updatedAt = c.updatedAt.timeIntervalSince1970
-        }
-
-        func toModel() -> BrowserCredential {
-            BrowserCredential(
-                id: id,
-                host: host,
-                username: username,
-                password: password,
-                label: label,
-                updatedAt: Date(timeIntervalSince1970: updatedAt)
-            )
-        }
-    }
-
-    /// AutoFill only activates on HTTPS origins or loopback development servers (localhost / 127.0.0.1 / ::1)
-    /// so credentials are never injected into unencrypted remote HTTP pages.
     public static func isSecureAutofillOrigin(_ urlString: String) -> Bool {
-        struct Req: Encodable { let value: String }
-        struct Resp: Decodable { let value: Bool }
-        let json = brCoreCall(op: "tier2.is_secure_autofill_origin", inputJson: RustBridge.encode(Req(value: urlString)))
-        return RustBridge.decode(Resp.self, from: json)?.value ?? false
+        brTier2IsSecureAutofillOrigin(urlString: urlString)
     }
 
-    /// Strict autofill guard: HTTPS pages must also report `hasOnlySecureContent == true` so
-    /// mixed-content pages cannot receive credentials; loopback HTTP dev servers remain allowed.
     public static func canAutofill(urlString: String, hasOnlySecureContent: Bool) -> Bool {
-        struct Req: Encodable { let urlString: String; let hasOnlySecureContent: Bool }
-        struct Resp: Decodable { let value: Bool }
-        let json = brCoreCall(
-            op: "tier2.can_autofill",
-            inputJson: RustBridge.encode(Req(urlString: urlString, hasOnlySecureContent: hasOnlySecureContent))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? false
+        brTier2CanAutofill(urlString: urlString, hasOnlySecureContent: hasOnlySecureContent)
     }
 
-    /// Parses standard Apple Passwords / Safari CSV exports (`Title,URL,Username,Password,Notes,OTPAuth`).
     public static func parseApplePasswordsCSV(_ csv: String) -> [BrowserCredential] {
-        struct Req: Encodable { let value: String }
-        struct ParsedRow: Decodable {
-            let host: String
-            let username: String
-            let password: String
-            let label: String
-        }
-        let json = brCoreCall(op: "tier2.parse_apple_passwords_csv", inputJson: RustBridge.encode(Req(value: csv)))
-        guard let rows = RustBridge.decode([ParsedRow].self, from: json) else { return [] }
-        return rows.map {
+        brTier2ParseApplePasswordsCsv(csv: csv).map {
             BrowserCredential(host: $0.host, username: $0.username, password: $0.password, label: $0.label)
         }
     }
 
-    /// Computes the Public Suffix List registrable domain (eTLD+1) for matching subdomains like
-    /// `accounts.github.com` with `github.com`, while isolating multi-tenant suffixes
-    /// (`alice.github.io` vs `evil.github.io`) and international public suffixes (`bank.co.in` vs `evil.co.in`).
-    /// Returns the full normalized host for IP literals, single-label hosts (`localhost`), and bare public suffixes.
     public static func domainGroup(for rawHost: String) -> String {
-        struct Req: Encodable { let value: String }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(op: "tier2.domain_group", inputJson: RustBridge.encode(Req(value: rawHost)))
-        return RustBridge.decode(Resp.self, from: json)?.value ?? PublicSuffixList.domainGroup(for: rawHost)
+        brTier2DomainGroup(rawHost: rawHost)
     }
 
-    /// Returns credentials matching `urlString`, ranking exact-host matches ahead of sibling subdomains
-    /// within the same PSL registrable domain. Never matches across bare public suffixes, different
-    /// registrable domains, or from an `https://` credential onto an `http://` page.
     public static func matchingCredentials(
         for urlString: String,
         in credentials: [BrowserCredential]
     ) -> [BrowserCredential] {
-        struct Req: Encodable {
-            let urlString: String
-            let credentials: [CredWire]
-        }
-        let json = brCoreCall(
-            op: "tier2.matching_credentials",
-            inputJson: RustBridge.encode(Req(urlString: urlString, credentials: credentials.map(CredWire.init)))
-        )
-        return RustBridge.decode([CredWire].self, from: json)?.map { $0.toModel() } ?? []
+        brTier2MatchingCredentials(
+            urlString: urlString,
+            credentials: credentials.map(\.wire)
+        ).map(BrowserCredential.init(wire:))
     }
 
-    /// Evaluates whether the browser should prompt the person to save or update a submitted login.
     public static func evaluateSavePrompt(
         urlString: String,
         username: String,
@@ -355,53 +221,28 @@ public enum BrowserAutofillLogic {
         neverSaveHosts: [String],
         existing: [BrowserCredential]
     ) -> BrowserPendingCredentialSave? {
-        struct Req: Encodable {
-            let urlString: String
-            let username: String
-            let password: String
-            let isPrivate: Bool
-            let autofillEnabled: Bool
-            let neverSaveHosts: [String]
-            let existing: [CredWire]
-        }
-        struct Resp: Decodable { let prompt: BrowserPendingCredentialSave? }
-        let json = brCoreCall(
-            op: "tier2.evaluate_save_prompt",
-            inputJson: RustBridge.encode(Req(
-                urlString: urlString,
-                username: username,
-                password: password,
-                isPrivate: isPrivate,
-                autofillEnabled: autofillEnabled,
-                neverSaveHosts: neverSaveHosts,
-                existing: existing.map(CredWire.init)
-            ))
+        brTier2EvaluateSavePrompt(
+            urlString: urlString,
+            username: username,
+            password: password,
+            isPrivate: isPrivate,
+            autofillEnabled: autofillEnabled,
+            neverSaveHosts: neverSaveHosts,
+            existing: existing.map(\.wire)
         )
-        return RustBridge.decode(Resp.self, from: json)?.prompt
     }
 
-    /// Generates a cryptographically strong random password guaranteeing at least one character
-    /// from each enabled class (uppercase, lowercase, digits, optional symbols).
     public static func generateStrongPassword(length: Int = 20, includeSymbols: Bool = true) -> String {
-        struct Req: Encodable { let length: Int; let includeSymbols: Bool }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(
-            op: "tier2.generate_strong_password",
-            inputJson: RustBridge.encode(Req(length: length, includeSymbols: includeSymbols))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? ""
+        brTier2GenerateStrongPassword(length: Int64(length), includeSymbols: includeSymbols)
     }
 }
 
 // MARK: - WebExtension Manifest Validation
 
-public struct BrowserExtensionManifestSummary: Codable, Sendable, Equatable {
-    public var name: String
-    public var version: String
-    public var manifestVersion: Int
-    public var description: String
-    public var permissions: [String]
-    public var hostPermissions: [String]
+public typealias BrowserExtensionManifestSummary = BrExtensionManifestSummary
+
+extension BrExtensionManifestSummary {
+    public var manifestVersion: Int { Int(rawManifestVersion) }
 
     public init(
         name: String,
@@ -411,12 +252,14 @@ public struct BrowserExtensionManifestSummary: Codable, Sendable, Equatable {
         permissions: [String] = [],
         hostPermissions: [String] = []
     ) {
-        self.name = name
-        self.version = version
-        self.manifestVersion = manifestVersion
-        self.description = description
-        self.permissions = permissions
-        self.hostPermissions = hostPermissions
+        self.init(
+            name: name,
+            version: version,
+            rawManifestVersion: Int64(manifestVersion),
+            description: description,
+            permissions: permissions,
+            hostPermissions: hostPermissions
+        )
     }
 }
 
@@ -441,21 +284,11 @@ public enum BrowserExtensionValidationError: Error, LocalizedError, Equatable, S
 }
 
 public enum BrowserExtensionLogic {
-    /// Parses and validates a WebExtension `manifest.json` payload.
     public static func parseManifest(data: Data) throws -> BrowserExtensionManifestSummary {
         guard let rawStr = String(data: data, encoding: .utf8) else {
             throw BrowserExtensionValidationError.invalidJSON
         }
-        struct Req: Encodable { let value: String }
-        struct Resp: Decodable {
-            let summary: BrowserExtensionManifestSummary?
-            let errorKind: String?
-            let unsupportedVersion: Int?
-        }
-        let json = brCoreCall(op: "tier2.parse_manifest", inputJson: RustBridge.encode(Req(value: rawStr)))
-        guard let resp = RustBridge.decode(Resp.self, from: json) else {
-            throw BrowserExtensionValidationError.invalidJSON
-        }
+        let resp = brTier2ParseManifest(jsonStr: rawStr)
         if let summary = resp.summary {
             return summary
         }
@@ -463,13 +296,12 @@ public enum BrowserExtensionLogic {
         case "missing_name":
             throw BrowserExtensionValidationError.missingName
         case "unsupported_manifest_version":
-            throw BrowserExtensionValidationError.unsupportedManifestVersion(resp.unsupportedVersion ?? 0)
+            throw BrowserExtensionValidationError.unsupportedManifestVersion(Int(resp.unsupportedVersion ?? 0))
         default:
             throw BrowserExtensionValidationError.invalidJSON
         }
     }
 
-    /// Validates an unpacked extension directory containing `manifest.json`.
     public static func validateUnpackedDirectory(_ dir: URL) throws -> BrowserExtensionManifestSummary {
         let manifestURL = dir.appendingPathComponent("manifest.json")
         guard let data = try? Data(contentsOf: manifestURL) else {

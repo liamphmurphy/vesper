@@ -45,9 +45,7 @@ public enum BrowserHighlightColor: String, Codable, Sendable, CaseIterable, Hash
 
 public struct BrowserWebHighlight: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: UUID
-    /// Canonical normalized URL key (no fragment, no tracking params, no leading www.).
     public var url: String
-    /// Original URL when the highlight was captured.
     public var originalURL: String
     public var quote: String
     public var prefix: String
@@ -82,14 +80,8 @@ public struct BrowserWebHighlight: Codable, Sendable, Equatable, Hashable, Ident
     }
 
     enum CodingKeys: String, CodingKey {
-        case id
-        case url
+        case id, url, quote, prefix, suffix, note, color
         case originalURL = "original_url"
-        case quote
-        case prefix
-        case suffix
-        case note
-        case color
         case knowledgePageId = "knowledge_page_id"
         case createdAt = "created_at"
     }
@@ -110,24 +102,18 @@ public struct BrowserWebHighlight: Codable, Sendable, Equatable, Hashable, Ident
 }
 
 public enum BrowserURLNormalizer {
-    /// Produces a stable canonical key for http(s) URLs so fragments, `www.`, trailing slashes,
-    /// and tracking query params don't split Knowledge backlinks or web highlights.
     public static func canonicalPageKey(for rawURL: String) -> String? {
-        struct Req: Encodable { let value: String }
-        struct Resp: Decodable { let value: String? }
-        let json = brCoreCall(op: "synergy.canonical_page_key", inputJson: RustBridge.encode(Req(value: rawURL)))
-        return RustBridge.decode(Resp.self, from: json)?.value
+        brSynergyCanonicalPageKey(rawUrl: rawURL)
     }
 
     public static func hostKey(for rawURL: String) -> String? {
-        struct Req: Encodable { let value: String }
-        struct Resp: Decodable { let value: String? }
-        let json = brCoreCall(op: "synergy.host_key", inputJson: RustBridge.encode(Req(value: rawURL)))
-        return RustBridge.decode(Resp.self, from: json)?.value
+        brSynergyHostKey(rawUrl: rawURL)
     }
 }
 
-public struct BrowserKnowledgeBacklink: Sendable, Equatable, Hashable, Identifiable {
+public typealias BrowserKnowledgeBacklink = BrKnowledgeBacklink
+
+extension BrKnowledgeBacklink: Identifiable {
     public enum MatchKind: Int, Sendable, Equatable, Hashable, Comparable {
         case exactURL = 0
         case sameDomain = 1
@@ -144,12 +130,11 @@ public struct BrowserKnowledgeBacklink: Sendable, Equatable, Hashable, Identifia
         }
     }
 
-    public var id: String
-    public var title: String
-    public var path: String
-    public var matchKind: MatchKind
-    public var sourceURL: String?
-    public var updatedAt: String
+    public var matchKind: MatchKind {
+        MatchKind(rawValue: Int(rawMatchKind)) ?? .sameDomain
+    }
+
+    public var sourceURL: String? { sourceUrl }
 
     public init(
         id: String,
@@ -159,46 +144,24 @@ public struct BrowserKnowledgeBacklink: Sendable, Equatable, Hashable, Identifia
         sourceURL: String? = nil,
         updatedAt: String = ""
     ) {
-        self.id = id
-        self.title = title
-        self.path = path
-        self.matchKind = matchKind
-        self.sourceURL = sourceURL
-        self.updatedAt = updatedAt
+        self.init(
+            id: id,
+            title: title,
+            path: path,
+            rawMatchKind: Int64(matchKind.rawValue),
+            sourceUrl: sourceURL,
+            updatedAt: updatedAt
+        )
     }
 }
 
 public enum BrowserKnowledgeMatcher {
-    /// Finds Knowledge pages linked to the current web page via `source` / `url` / `source_site`
-    /// properties, prioritizing exact page matches ahead of same-domain notes.
     public static func matchingPages(
         for urlString: String,
         in pages: [KnowledgePageRow]
     ) -> [BrowserKnowledgeBacklink] {
-        struct PageWire: Encodable {
-            let id: String
-            let title: String
-            let path: String
-            let source: String?
-            let url: String?
-            let sourceSite: String?
-            let updatedAt: String
-        }
-        struct Req: Encodable {
-            let urlString: String
-            let pages: [PageWire]
-        }
-        struct BacklinkWire: Decodable {
-            let id: String
-            let title: String
-            let path: String
-            let matchKind: Int
-            let sourceUrl: String?
-            let updatedAt: String
-        }
-
-        let wirePages = pages.map { page in
-            PageWire(
+        let inputs = pages.map { page in
+            BrKnowledgePageInput(
                 id: page.id,
                 title: page.title,
                 path: page.path,
@@ -208,22 +171,7 @@ public enum BrowserKnowledgeMatcher {
                 updatedAt: page.updatedAt
             )
         }
-        let json = brCoreCall(
-            op: "synergy.matching_pages",
-            inputJson: RustBridge.encode(Req(urlString: urlString, pages: wirePages))
-        )
-        guard let decoded = RustBridge.decode([BacklinkWire].self, from: json) else { return [] }
-        return decoded.compactMap { row in
-            guard let kind = BrowserKnowledgeBacklink.MatchKind(rawValue: row.matchKind) else { return nil }
-            return BrowserKnowledgeBacklink(
-                id: row.id,
-                title: row.title,
-                path: row.path,
-                matchKind: kind,
-                sourceURL: row.sourceUrl,
-                updatedAt: row.updatedAt
-            )
-        }
+        return brSynergyMatchingPages(urlString: urlString, pages: inputs)
     }
 
     private static func stringProperty(_ key: String, in props: [String: JSONValue]) -> String? {
@@ -238,59 +186,31 @@ public enum BrowserHighlightFormatter {
     }
 
     public static func highlightBlock(for highlight: BrowserWebHighlight) -> String {
-        struct Req: Encodable {
-            let id: String
-            let quote: String
-            let note: String?
-            let color: String
-            let timestampIso8601: String
-        }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(
-            op: "synergy.highlight_block",
-            inputJson: RustBridge.encode(Req(
-                id: highlight.id.uuidString.lowercased(),
-                quote: highlight.quote,
-                note: highlight.note,
-                color: highlight.color.rawValue,
-                timestampIso8601: isoTimestamp(for: highlight.createdAt)
-            ))
+        brSynergyHighlightBlock(
+            id: highlight.id.uuidString.lowercased(),
+            quote: highlight.quote,
+            note: highlight.note,
+            color: highlight.color.rawValue,
+            timestampIso8601: isoTimestamp(for: highlight.createdAt)
         )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? ""
     }
 
-    /// Creates or appends a highlight blockquote under `## Highlights` in a Knowledge literature note.
     public static func appendHighlightMarkdown(
         existingBody: String?,
         pageTitle: String,
         pageURL: String,
         highlight: BrowserWebHighlight
     ) -> String {
-        struct Req: Encodable {
-            let existingBody: String?
-            let pageTitle: String
-            let pageUrl: String
-            let id: String
-            let quote: String
-            let note: String?
-            let color: String
-            let timestampIso8601: String
-        }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(
-            op: "synergy.append_highlight_markdown",
-            inputJson: RustBridge.encode(Req(
-                existingBody: existingBody,
-                pageTitle: pageTitle,
-                pageUrl: pageURL,
-                id: highlight.id.uuidString.lowercased(),
-                quote: highlight.quote,
-                note: highlight.note,
-                color: highlight.color.rawValue,
-                timestampIso8601: isoTimestamp(for: highlight.createdAt)
-            ))
+        brSynergyAppendHighlightMarkdown(
+            existingBody: existingBody,
+            pageTitle: pageTitle,
+            pageUrl: pageURL,
+            id: highlight.id.uuidString.lowercased(),
+            quote: highlight.quote,
+            note: highlight.note,
+            color: highlight.color.rawValue,
+            timestampIso8601: isoTimestamp(for: highlight.createdAt)
         )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? ""
     }
 
     public static func noteBodyForClip(
@@ -298,38 +218,18 @@ public enum BrowserHighlightFormatter {
         url: String,
         selection: String
     ) -> String {
-        struct Req: Encodable { let title: String; let url: String; let selection: String }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(
-            op: "synergy.note_body_for_clip",
-            inputJson: RustBridge.encode(Req(title: title, url: url, selection: selection))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? ""
+        brSynergyNoteBodyForClip(title: title, url: url, selection: selection)
     }
 }
 
 public enum BrowserHighlightScripts {
-    private struct StringResp: Decodable { let value: String }
-
-    /// Captures the current page text selection plus surrounding prefix/suffix context for
-    /// reliable re-highlighting when the user revisits the page.
     public static var extractSelectionContextJS: String {
-        let json = brCoreCall(op: "synergy.extract_selection_context_js", inputJson: "{}")
-        return RustBridge.decode(StringResp.self, from: json)?.value ?? ""
+        brSynergyExtractSelectionContextJs()
     }
 
-    /// Generates an idempotent JS snippet that wraps matching text passages in `<mark data-vesper-highlight="...">`.
     public static func applyHighlightsJS(highlights: [BrowserWebHighlight]) -> String {
-        struct ItemWire: Encodable {
-            let id: String
-            let quote: String
-            let prefix: String
-            let suffix: String
-            let color: String
-        }
-        struct Req: Encodable { let highlights: [ItemWire] }
         let items = highlights.map {
-            ItemWire(
+            BrHighlightScriptItem(
                 id: $0.id.uuidString.lowercased(),
                 quote: $0.quote,
                 prefix: $0.prefix,
@@ -337,55 +237,23 @@ public enum BrowserHighlightScripts {
                 color: $0.color.rawValue
             )
         }
-        let json = brCoreCall(
-            op: "synergy.apply_highlights_js",
-            inputJson: RustBridge.encode(Req(highlights: items))
-        )
-        return RustBridge.decode(StringResp.self, from: json)?.value ?? "0;"
+        return brSynergyApplyHighlightsJs(highlights: items)
     }
 
     public static func scrollToHighlightJS(id: UUID) -> String {
-        struct Req: Encodable { let value: String }
-        let json = brCoreCall(
-            op: "synergy.scroll_to_highlight_js",
-            inputJson: RustBridge.encode(Req(value: id.uuidString.lowercased()))
-        )
-        return RustBridge.decode(StringResp.self, from: json)?.value ?? "false;"
+        brSynergyScrollToHighlightJs(id: id.uuidString.lowercased())
     }
 
     public static func removeHighlightJS(id: UUID) -> String {
-        struct Req: Encodable { let value: String }
-        let json = brCoreCall(
-            op: "synergy.remove_highlight_js",
-            inputJson: RustBridge.encode(Req(value: id.uuidString.lowercased()))
-        )
-        return RustBridge.decode(StringResp.self, from: json)?.value ?? "0;"
+        brSynergyRemoveHighlightJs(id: id.uuidString.lowercased())
     }
 }
 
 // MARK: - Space-Bound Tab Groups & Smart Clip Routing
 
-public struct BrowserSpaceSummary: Sendable, Equatable, Hashable {
-    public var id: String
-    public var name: String
-    public var personaId: String?
-    public var defaultKnowledgeFolder: String?
-    public var firstKnowledgeFolder: String?
+public typealias BrowserSpaceSummary = BrSpaceSummary
 
-    public init(
-        id: String,
-        name: String,
-        personaId: String? = nil,
-        defaultKnowledgeFolder: String? = nil,
-        firstKnowledgeFolder: String? = nil
-    ) {
-        self.id = id
-        self.name = name
-        self.personaId = personaId
-        self.defaultKnowledgeFolder = defaultKnowledgeFolder
-        self.firstKnowledgeFolder = firstKnowledgeFolder
-    }
-
+extension BrSpaceSummary {
     public init(space: API.ChatSpace) {
         let folderLinks = (space.knowledgeLinks ?? []).filter { $0.kind == .folder && !$0.path.isEmpty }
         let defaultFolder = folderLinks.first(where: \.isDefaultTarget)?.path
@@ -401,59 +269,20 @@ public struct BrowserSpaceSummary: Sendable, Equatable, Hashable {
 }
 
 public enum BrowserSpaceRoutingLogic {
-    private struct SpaceWire: Encodable {
-        let id: String
-        let name: String
-        let personaId: String?
-        let defaultKnowledgeFolder: String?
-        let firstKnowledgeFolder: String?
-
-        init(_ s: BrowserSpaceSummary) {
-            self.id = s.id
-            self.name = s.name
-            self.personaId = s.personaId
-            self.defaultKnowledgeFolder = s.defaultKnowledgeFolder
-            self.firstKnowledgeFolder = s.firstKnowledgeFolder
-        }
-    }
-
-    /// Resolves the bound Vesper Space for a tab: Tab Group binding takes precedence over Profile binding.
     public static func resolvedSpaceId(
         for tab: BrowserTabRecord,
         tabGroups: [BrowserTabGroup],
         profileSpaceId: String?
     ) -> String? {
-        struct GroupWire: Encodable { let id: String; let spaceId: String? }
-        struct Req: Encodable {
-            let tabGroupId: String?
-            let tabGroups: [GroupWire]
-            let profileSpaceId: String?
-        }
-        struct Resp: Decodable { let value: String? }
-        let json = brCoreCall(
-            op: "synergy.resolved_space_id",
-            inputJson: RustBridge.encode(Req(
-                tabGroupId: tab.groupId?.uuidString,
-                tabGroups: tabGroups.map { GroupWire(id: $0.id.uuidString, spaceId: $0.spaceId) },
-                profileSpaceId: profileSpaceId
-            ))
+        brSynergyResolvedSpaceId(
+            tabGroupId: tab.groupId?.uuidString,
+            tabGroups: tabGroups.map { BrTabGroupSpaceInput(id: $0.id.uuidString, spaceId: $0.spaceId) },
+            profileSpaceId: profileSpaceId
         )
-        return RustBridge.decode(Resp.self, from: json)?.value
     }
 
-    /// Determines the destination Knowledge folder for clippings and screenshots:
-    /// 1. Bound Space's default linked Knowledge folder (`isDefaultTarget`)
-    /// 2. Bound Space's first linked Knowledge folder
-    /// 3. `Spaces/<SpaceName>/Clippings`
-    /// 4. `Clippings` when no Space is bound.
     public static func clipFolder(for space: BrowserSpaceSummary?) -> String {
-        struct Req: Encodable { let space: SpaceWire? }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(
-            op: "synergy.clip_folder",
-            inputJson: RustBridge.encode(Req(space: space.map(SpaceWire.init)))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? "Clippings"
+        brSynergyClipFolder(space: space)
     }
 
     public static func clipProperties(
@@ -463,82 +292,50 @@ public enum BrowserSpaceRoutingLogic {
         space: BrowserSpaceSummary?,
         clippedFrom: String = "browser"
     ) -> [String: JSONValue] {
-        struct Req: Encodable {
-            let url: String
-            let title: String
-            let host: String
-            let space: SpaceWire?
-            let clippedFrom: String
-        }
-        let json = brCoreCall(
-            op: "synergy.clip_properties",
-            inputJson: RustBridge.encode(Req(
-                url: url,
-                title: title,
-                host: host,
-                space: space.map(SpaceWire.init),
-                clippedFrom: clippedFrom
-            ))
-        )
-        return RustBridge.decode([String: JSONValue].self, from: json) ?? [:]
+        brSynergyClipProperties(
+            url: url,
+            title: title,
+            host: host,
+            space: space,
+            clippedFrom: clippedFrom
+        ).mapValues(JSONValue.string)
     }
 
-    /// Picks the best default share target in the Share popover for a tab.
     public static func defaultShareTarget(
         space: BrowserSpaceSummary?,
         companionChatId: String?,
         personas: [BrowserExtensionPersona]
     ) -> String {
-        struct Req: Encodable {
-            let space: SpaceWire?
-            let companionChatId: String?
-            let personas: [BrowserExtensionPersona]
-        }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(
-            op: "synergy.default_share_target",
-            inputJson: RustBridge.encode(Req(
-                space: space.map(SpaceWire.init),
-                companionChatId: companionChatId,
-                personas: personas
-            ))
+        brSynergyDefaultShareTarget(
+            space: space,
+            companionChatId: companionChatId,
+            personas: personas.map { BrExtensionPersonaInput(id: $0.id, name: $0.name, isDefault: $0.isDefault) }
         )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? "companion"
     }
 
     public static func safeFolderSegment(_ raw: String) -> String {
-        struct Req: Encodable { let value: String }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(op: "synergy.safe_folder_segment", inputJson: RustBridge.encode(Req(value: raw)))
-        return RustBridge.decode(Resp.self, from: json)?.value ?? "Space"
+        brSynergySafeFolderSegment(raw: raw)
     }
 }
 
 // MARK: - Companion Auto-Follow & Multi-Tab Sharing
 
-public struct BrowserMultiTabInput: Sendable, Equatable {
-    public var tabId: UUID
-    public var url: String
-    public var title: String
-    public var text: String
-    public var isPrivate: Bool
+public typealias BrowserMultiTabInput = BrMultiTabInput
+public typealias BrowserMultiTabBundle = BrMultiTabBundle
+
+extension BrMultiTabInput {
+    public var tabId: UUID { UUID(uuidString: rawTabId) ?? UUID() }
 
     public init(tabId: UUID, url: String, title: String, text: String, isPrivate: Bool = false) {
-        self.tabId = tabId
-        self.url = url
-        self.title = title
-        self.text = text
-        self.isPrivate = isPrivate
+        self.init(rawTabId: tabId.uuidString, url: url, title: title, text: text, isPrivate: isPrivate)
     }
 }
 
-public struct BrowserMultiTabBundle: Sendable, Equatable {
-    public var primaryURL: String
-    public var title: String
-    public var combinedText: String
-    public var includedCount: Int
-    public var skippedCount: Int
-    public var includedTabIDs: [UUID]
+extension BrMultiTabBundle {
+    public var primaryURL: String { primaryUrl }
+    public var includedCount: Int { Int(rawIncludedCount) }
+    public var skippedCount: Int { Int(rawSkippedCount) }
+    public var includedTabIDs: [UUID] { rawIncludedTabIds.compactMap(UUID.init(uuidString:)) }
 
     public init(
         primaryURL: String,
@@ -548,91 +345,40 @@ public struct BrowserMultiTabBundle: Sendable, Equatable {
         skippedCount: Int,
         includedTabIDs: [UUID]
     ) {
-        self.primaryURL = primaryURL
-        self.title = title
-        self.combinedText = combinedText
-        self.includedCount = includedCount
-        self.skippedCount = skippedCount
-        self.includedTabIDs = includedTabIDs
+        self.init(
+            primaryUrl: primaryURL,
+            title: title,
+            combinedText: combinedText,
+            rawIncludedCount: Int64(includedCount),
+            rawSkippedCount: Int64(skippedCount),
+            rawIncludedTabIds: includedTabIDs.map(\.uuidString)
+        )
     }
 }
 
 public enum BrowserMultiTabShareLogic {
-    /// Leaves comfortable headroom below the server's 200,000-rune snapshot cap.
     public static let maxCombinedRunes = 185_000
     public static let maxPerTabRunes = 45_000
 
-    /// Returns whether a tab may be automatically pushed to Companion Chat under Follow Active Tab.
-    /// Private tabs, empty tabs, non-http(s) URLs, and never-share hosts are always excluded.
     public static func isAutoFollowEligible(
         urlString: String,
         isPrivate: Bool,
         isCompanionOpen: Bool,
         neverShare: BrowserNeverShareLists
     ) -> Bool {
-        struct Req: Encodable {
-            let urlString: String
-            let isPrivate: Bool
-            let isCompanionOpen: Bool
-            let neverShare: BrowserNeverShareLists
-        }
-        struct Resp: Decodable { let value: Bool }
-        let json = brCoreCall(
-            op: "synergy.is_auto_follow_eligible",
-            inputJson: RustBridge.encode(Req(
-                urlString: urlString,
-                isPrivate: isPrivate,
-                isCompanionOpen: isCompanionOpen,
-                neverShare: neverShare
-            ))
+        brSynergyIsAutoFollowEligible(
+            urlString: urlString,
+            isPrivate: isPrivate,
+            isCompanionOpen: isCompanionOpen,
+            neverShare: neverShare
         )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? false
     }
 
-    /// Combines multiple open browser tabs into one cleanly structured, redacted snapshot payload
-    /// compatible with Vesper's `browser_snapshot` tool, skipping private & never-share tabs.
     public static func buildBundle(
         tabs: [BrowserMultiTabInput],
         groupName: String? = nil,
         neverShare: BrowserNeverShareLists = BrowserNeverShareLists()
     ) -> BrowserMultiTabBundle? {
-        struct TabWire: Encodable {
-            let tabId: String
-            let url: String
-            let title: String
-            let text: String
-            let isPrivate: Bool
-        }
-        struct Req: Encodable {
-            let tabs: [TabWire]
-            let groupName: String?
-            let neverShare: BrowserNeverShareLists
-        }
-        struct BundleWire: Decodable {
-            let primaryUrl: String
-            let title: String
-            let combinedText: String
-            let includedCount: Int
-            let skippedCount: Int
-            let includedTabIds: [String]
-        }
-        struct Resp: Decodable { let bundle: BundleWire? }
-
-        let wireTabs = tabs.map {
-            TabWire(tabId: $0.tabId.uuidString, url: $0.url, title: $0.title, text: $0.text, isPrivate: $0.isPrivate)
-        }
-        let json = brCoreCall(
-            op: "synergy.build_multi_tab_bundle",
-            inputJson: RustBridge.encode(Req(tabs: wireTabs, groupName: groupName, neverShare: neverShare))
-        )
-        guard let b = RustBridge.decode(Resp.self, from: json)?.bundle else { return nil }
-        return BrowserMultiTabBundle(
-            primaryURL: b.primaryUrl,
-            title: b.title,
-            combinedText: b.combinedText,
-            includedCount: b.includedCount,
-            skippedCount: b.skippedCount,
-            includedTabIDs: b.includedTabIds.compactMap(UUID.init(uuidString:))
-        )
+        brSynergyBuildMultiTabBundle(tabs: tabs, groupName: groupName, neverShare: neverShare)
     }
 }

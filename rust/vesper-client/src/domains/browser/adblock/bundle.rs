@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::models::AdBlockCategory;
+use super::models::{AdBlockCategory, BrAdBlockCategory};
 
 pub const ADS_LIST: &str = include_str!("lists/ads.txt");
 pub const TRACKERS_LIST: &str = include_str!("lists/trackers.txt");
@@ -16,6 +16,11 @@ pub const fn bundled_list_text(category: AdBlockCategory) -> &'static str {
         AdBlockCategory::Annoyances => ANNOYANCES_LIST,
         AdBlockCategory::Scriptlets => SCRIPTLETS_LIST,
     }
+}
+
+#[uniffi::export]
+pub fn br_adblock_bundled_list_text(category: BrAdBlockCategory) -> String {
+    bundled_list_text(category.into()).to_string()
 }
 
 pub fn all_bundled_lists() -> [(AdBlockCategory, &'static str); 4] {

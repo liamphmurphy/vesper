@@ -3,10 +3,45 @@ import VesperClient
 
 // MARK: - Auto Dark Mode Models
 
-public enum BrowserDarkModeMode: String, Codable, Sendable, CaseIterable, Identifiable, Hashable {
-    case auto
-    case always
-    case off
+public typealias BrowserDarkModeMode = BrDarkModeMode
+public typealias BrowserDarkModeTheme = BrDarkModeTheme
+public typealias BrowserDarkModeSiteOverride = BrDarkModeSiteOverride
+public typealias BrowserDarkModePageStatus = BrDarkModePageStatus
+public typealias BrowserDarkModeConfig = BrDarkModeConfig
+public typealias BrowserDarkModeEffectiveState = BrDarkModeEffectiveState
+
+extension BrDarkModeMode: Codable, CaseIterable, Identifiable {
+    public static let allCases: [BrDarkModeMode] = [.auto, .always, .off]
+
+    public var rawValue: String {
+        switch self {
+        case .auto: "auto"
+        case .always: "always"
+        case .off: "off"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "auto": self = .auto
+        case "always": self = .always
+        case "off": self = .off
+        default: return nil
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        guard let v = Self(rawValue: raw) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown BrDarkModeMode: \(raw)"))
+        }
+        self = v
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
 
     public var id: String { rawValue }
 
@@ -27,11 +62,40 @@ public enum BrowserDarkModeMode: String, Codable, Sendable, CaseIterable, Identi
     }
 }
 
-public enum BrowserDarkModeTheme: String, Codable, Sendable, CaseIterable, Identifiable, Hashable {
-    case `default`
-    case midnight
-    case slate
-    case sepia
+extension BrDarkModeTheme: Codable, CaseIterable, Identifiable {
+    public static let allCases: [BrDarkModeTheme] = [.default, .midnight, .slate, .sepia]
+
+    public var rawValue: String {
+        switch self {
+        case .default: "default"
+        case .midnight: "midnight"
+        case .slate: "slate"
+        case .sepia: "sepia"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "default": self = .default
+        case "midnight": self = .midnight
+        case "slate": self = .slate
+        case "sepia": self = .sepia
+        default: return nil
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        guard let v = Self(rawValue: raw) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown BrDarkModeTheme: \(raw)"))
+        }
+        self = v
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
 
     public var id: String { rawValue }
 
@@ -44,7 +108,6 @@ public enum BrowserDarkModeTheme: String, Codable, Sendable, CaseIterable, Ident
         }
     }
 
-    /// Background canvas hex used for root overscroll / transparent page canvas.
     public var backgroundHex: String {
         switch self {
         case .default: "#181a1b"
@@ -54,7 +117,6 @@ public enum BrowserDarkModeTheme: String, Codable, Sendable, CaseIterable, Ident
         }
     }
 
-    /// Swatch preview accent hex for UI chips.
     public var swatchBorderHex: String {
         switch self {
         case .default: "#3a3e42"
@@ -64,7 +126,6 @@ public enum BrowserDarkModeTheme: String, Codable, Sendable, CaseIterable, Ident
         }
     }
 
-    /// Base CSS filter multiplier applied on top of user brightness/contrast.
     public var baseBrightness: Double {
         switch self {
         case .default: 0.94
@@ -85,28 +146,52 @@ public enum BrowserDarkModeTheme: String, Codable, Sendable, CaseIterable, Ident
 
     public var sepiaAmount: Double {
         switch self {
-        case .default: 0.0
-        case .midnight: 0.0
-        case .slate: 0.0
+        case .default, .midnight, .slate: 0.0
         case .sepia: 0.18
         }
     }
 
-    /// Optional subtle hue nudge (in degrees, relative to the 180° inversion rotation).
     public var hueOffsetDegrees: Double {
         switch self {
-        case .default: 0
-        case .midnight: 0
+        case .default, .midnight: 0
         case .slate: 8
         case .sepia: -4
         }
     }
 }
 
-public enum BrowserDarkModeSiteOverride: String, Codable, Sendable, CaseIterable, Identifiable, Hashable {
-    case inherit
-    case on
-    case off
+extension BrDarkModeSiteOverride: Codable, CaseIterable, Identifiable {
+    public static let allCases: [BrDarkModeSiteOverride] = [.inherit, .on, .off]
+
+    public var rawValue: String {
+        switch self {
+        case .inherit: "inherit"
+        case .on: "on"
+        case .off: "off"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "inherit": self = .inherit
+        case "on": self = .on
+        case "off": self = .off
+        default: return nil
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        guard let v = Self(rawValue: raw) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown BrDarkModeSiteOverride: \(raw)"))
+        }
+        self = v
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
 
     public var id: String { rawValue }
 
@@ -119,107 +204,96 @@ public enum BrowserDarkModeSiteOverride: String, Codable, Sendable, CaseIterable
     }
 }
 
-public enum BrowserDarkModePageStatus: String, Codable, Sendable, Equatable, Hashable {
-    case inactive
-    case applied
-    case skippedNative = "skipped_native"
+extension BrDarkModePageStatus: Codable {
+    public var rawValue: String {
+        switch self {
+        case .inactive: "inactive"
+        case .applied: "applied"
+        case .skippedNative: "skipped_native"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "inactive": self = .inactive
+        case "applied": self = .applied
+        case "skipped_native": self = .skippedNative
+        default: return nil
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        guard let v = Self(rawValue: raw) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown BrDarkModePageStatus: \(raw)"))
+        }
+        self = v
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
 }
 
-public struct BrowserDarkModeConfig: Codable, Sendable, Equatable, Hashable {
+extension BrDarkModeConfig: Codable {
     public static let minBrightness: Double = 0.85
     public static let maxBrightness: Double = 1.15
     public static let minContrast: Double = 0.85
     public static let maxContrast: Double = 1.25
 
-    public var mode: BrowserDarkModeMode
-    public var theme: BrowserDarkModeTheme
-    /// Automatically backs off on websites that already render a native dark theme.
-    public var respectNativeDarkMode: Bool
-    /// Slightly dims bright images and videos in dark mode (restores on hover).
-    public var dimImages: Bool
-    public var brightness: Double
-    public var contrast: Double
-
-    public static let `default` = BrowserDarkModeConfig()
-
-    public init(
-        mode: BrowserDarkModeMode = .auto,
-        theme: BrowserDarkModeTheme = .default,
-        respectNativeDarkMode: Bool = true,
-        dimImages: Bool = true,
-        brightness: Double = 1.0,
-        contrast: Double = 1.0
-    ) {
-        self.mode = mode
-        self.theme = theme
-        self.respectNativeDarkMode = respectNativeDarkMode
-        self.dimImages = dimImages
-        self.brightness = Self.clampBrightness(brightness)
-        self.contrast = Self.clampContrast(contrast)
-    }
+    public static let `default` = BrDarkModeConfig(
+        mode: .auto,
+        theme: .default,
+        respectNativeDarkMode: true,
+        dimImages: true,
+        brightness: 1.0,
+        contrast: 1.0
+    )
 
     public static func clampBrightness(_ value: Double) -> Double {
-        struct Req: Encodable { let value: Double? }
-        struct Resp: Decodable { let value: Double }
-        let json = brCoreCall(
-            op: "dark_mode.clamp_brightness",
-            inputJson: RustBridge.encode(Req(value: value.isFinite ? value : nil))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? 1.0
+        brDarkModeClampBrightness(value: value)
     }
 
     public static func clampContrast(_ value: Double) -> Double {
-        struct Req: Encodable { let value: Double? }
-        struct Resp: Decodable { let value: Double }
-        let json = brCoreCall(
-            op: "dark_mode.clamp_contrast",
-            inputJson: RustBridge.encode(Req(value: value.isFinite ? value : nil))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? 1.0
+        brDarkModeClampContrast(value: value)
     }
 
     public var hasCustomAdjustments: Bool {
-        struct Req: Encodable { let brightness: Double; let contrast: Double }
-        struct Resp: Decodable { let value: Bool }
-        let json = brCoreCall(
-            op: "dark_mode.has_custom_adjustments",
-            inputJson: RustBridge.encode(Req(brightness: brightness, contrast: contrast))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? false
+        brDarkModeHasCustomAdjustments(brightness: brightness, contrast: contrast)
     }
 
     enum CodingKeys: String, CodingKey {
-        case mode
-        case theme
+        case mode, theme, brightness, contrast
         case respectNativeDarkMode = "respect_native_dark_mode"
         case dimImages = "dim_images"
-        case brightness
-        case contrast
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        mode = try c.decodeIfPresent(BrowserDarkModeMode.self, forKey: .mode) ?? .auto
-        theme = try c.decodeIfPresent(BrowserDarkModeTheme.self, forKey: .theme) ?? .default
-        respectNativeDarkMode = try c.decodeIfPresent(Bool.self, forKey: .respectNativeDarkMode) ?? true
-        dimImages = try c.decodeIfPresent(Bool.self, forKey: .dimImages) ?? true
-        brightness = Self.clampBrightness(try c.decodeIfPresent(Double.self, forKey: .brightness) ?? 1.0)
-        contrast = Self.clampContrast(try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 1.0)
+        self.init(
+            mode: try c.decodeIfPresent(BrowserDarkModeMode.self, forKey: .mode) ?? .auto,
+            theme: try c.decodeIfPresent(BrowserDarkModeTheme.self, forKey: .theme) ?? .default,
+            respectNativeDarkMode: try c.decodeIfPresent(Bool.self, forKey: .respectNativeDarkMode) ?? true,
+            dimImages: try c.decodeIfPresent(Bool.self, forKey: .dimImages) ?? true,
+            brightness: Self.clampBrightness(try c.decodeIfPresent(Double.self, forKey: .brightness) ?? 1.0),
+            contrast: Self.clampContrast(try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 1.0)
+        )
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(mode, forKey: .mode)
+        try c.encode(theme, forKey: .theme)
+        try c.encode(respectNativeDarkMode, forKey: .respectNativeDarkMode)
+        try c.encode(dimImages, forKey: .dimImages)
+        try c.encode(brightness, forKey: .brightness)
+        try c.encode(contrast, forKey: .contrast)
     }
 }
 
-/// Resolved per-page dark mode parameters passed to the WebKit user script and live-update bridge.
-public struct BrowserDarkModeEffectiveState: Codable, Sendable, Equatable, Hashable {
-    public var enabled: Bool
-    /// True when the user explicitly selected `.on` for this host, bypassing native dark detection.
-    public var forceOverride: Bool
-    public var theme: BrowserDarkModeTheme
-    public var respectNativeDarkMode: Bool
-    public var dimImages: Bool
-    public var brightness: Double
-    public var contrast: Double
-
-    public static let disabled = BrowserDarkModeEffectiveState(
+extension BrDarkModeEffectiveState {
+    public static let disabled = BrDarkModeEffectiveState(
         enabled: false,
         forceOverride: false,
         theme: .default,
@@ -228,108 +302,47 @@ public struct BrowserDarkModeEffectiveState: Codable, Sendable, Equatable, Hasha
         brightness: 1.0,
         contrast: 1.0
     )
-
-    public init(
-        enabled: Bool,
-        forceOverride: Bool,
-        theme: BrowserDarkModeTheme,
-        respectNativeDarkMode: Bool,
-        dimImages: Bool,
-        brightness: Double,
-        contrast: Double
-    ) {
-        self.enabled = enabled
-        self.forceOverride = forceOverride
-        self.theme = theme
-        self.respectNativeDarkMode = respectNativeDarkMode
-        self.dimImages = dimImages
-        self.brightness = BrowserDarkModeConfig.clampBrightness(brightness)
-        self.contrast = BrowserDarkModeConfig.clampContrast(contrast)
-    }
 }
 
 // MARK: - Pure Resolution Logic
 
 public enum BrowserDarkModeLogic {
-    /// Looks up the per-site dark mode override for a URL or host string.
     public static func siteOverride(
         for urlString: String,
         overrides: [String: BrowserDarkModeSiteOverride]
     ) -> BrowserDarkModeSiteOverride {
-        struct Req: Encodable {
-            let urlString: String
-            let overrides: [String: BrowserDarkModeSiteOverride]
-        }
-        struct Resp: Decodable { let value: BrowserDarkModeSiteOverride }
-        let json = brCoreCall(
-            op: "dark_mode.site_override",
-            inputJson: RustBridge.encode(Req(urlString: urlString, overrides: overrides))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? .inherit
+        brDarkModeSiteOverride(urlString: urlString, overrides: overrides)
     }
 
-    /// Computes whether dark mode is globally active for the given config and app appearance.
     public static func isGloballyActive(
         config: BrowserDarkModeConfig,
         systemIsDark: Bool
     ) -> Bool {
-        struct Req: Encodable {
-            let config: BrowserDarkModeConfig
-            let systemIsDark: Bool
-        }
-        struct Resp: Decodable { let value: Bool }
-        let json = brCoreCall(
-            op: "dark_mode.is_globally_active",
-            inputJson: RustBridge.encode(Req(config: config, systemIsDark: systemIsDark))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? false
+        brDarkModeIsGloballyActive(config: config, systemIsDark: systemIsDark)
     }
 
-    /// Resolves the exact dark mode state to apply to a given URL.
     public static func effectiveState(
         for urlString: String,
         config: BrowserDarkModeConfig,
         systemIsDark: Bool,
         siteOverrides: [String: BrowserDarkModeSiteOverride]
     ) -> BrowserDarkModeEffectiveState {
-        struct Req: Encodable {
-            let urlString: String
-            let config: BrowserDarkModeConfig
-            let systemIsDark: Bool
-            let siteOverrides: [String: BrowserDarkModeSiteOverride]
-        }
-        let json = brCoreCall(
-            op: "dark_mode.effective_state",
-            inputJson: RustBridge.encode(Req(
-                urlString: urlString,
-                config: config,
-                systemIsDark: systemIsDark,
-                siteOverrides: siteOverrides
-            ))
+        brDarkModeEffectiveState(
+            urlString: urlString,
+            config: config,
+            systemIsDark: systemIsDark,
+            siteOverrides: siteOverrides
         )
-        return RustBridge.decode(BrowserDarkModeEffectiveState.self, from: json) ?? .disabled
     }
 
-    /// Updates a per-site overrides dictionary cleanly, removing `.inherit` entries.
     public static func updatingSiteOverride(
         _ override: BrowserDarkModeSiteOverride,
         for rawHost: String,
         in overrides: [String: BrowserDarkModeSiteOverride]
     ) -> [String: BrowserDarkModeSiteOverride] {
-        struct Req: Encodable {
-            let `override`: BrowserDarkModeSiteOverride
-            let rawHost: String
-            let overrides: [String: BrowserDarkModeSiteOverride]
-        }
-        struct Resp: Decodable { let overrides: [String: BrowserDarkModeSiteOverride] }
-        let json = brCoreCall(
-            op: "dark_mode.updating_site_override",
-            inputJson: RustBridge.encode(Req(override: override, rawHost: rawHost, overrides: overrides))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.overrides ?? overrides
+        brDarkModeUpdatingSiteOverride(overrideVal: override, rawHost: rawHost, overrides: overrides)
     }
 
-    /// Computes the next per-site override when the user triggers a 1-click toggle (e.g. `⌥⌘D`).
     public static func toggledSiteOverride(
         for urlString: String,
         config: BrowserDarkModeConfig,
@@ -337,24 +350,12 @@ public enum BrowserDarkModeLogic {
         siteOverrides: [String: BrowserDarkModeSiteOverride],
         currentStatus: BrowserDarkModePageStatus
     ) -> BrowserDarkModeSiteOverride {
-        struct Req: Encodable {
-            let urlString: String
-            let config: BrowserDarkModeConfig
-            let systemIsDark: Bool
-            let siteOverrides: [String: BrowserDarkModeSiteOverride]
-            let currentStatus: BrowserDarkModePageStatus
-        }
-        struct Resp: Decodable { let value: BrowserDarkModeSiteOverride }
-        let json = brCoreCall(
-            op: "dark_mode.toggled_site_override",
-            inputJson: RustBridge.encode(Req(
-                urlString: urlString,
-                config: config,
-                systemIsDark: systemIsDark,
-                siteOverrides: siteOverrides,
-                currentStatus: currentStatus
-            ))
+        brDarkModeToggledSiteOverride(
+            urlString: urlString,
+            config: config,
+            systemIsDark: systemIsDark,
+            siteOverrides: siteOverrides,
+            currentStatus: currentStatus
         )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? .inherit
     }
 }

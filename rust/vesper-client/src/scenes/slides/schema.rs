@@ -140,8 +140,47 @@ impl From<SlFill> for SlideFill {
     fn from(value: SlFill) -> Self {
         match value {
             SlFill::Solid { color } => SlideFill::Solid(color),
-            SlFill::Gradient { gradient } => SlideFill::Gradient(gradient),
+            SlFill::Gradient { gradient } => SlideFill::Gradient(SlGradient {
+                kind: gradient.kind,
+                angle: finite(gradient.angle, 90.0),
+                stops: gradient.stops,
+            }),
         }
+    }
+}
+
+impl From<SlideFill> for SlFill {
+    fn from(value: SlideFill) -> Self {
+        match value {
+            SlideFill::Solid(color) => SlFill::Solid { color },
+            SlideFill::Gradient(gradient) => SlFill::Gradient { gradient },
+        }
+    }
+}
+
+fn finite(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() { v } else { fallback }
+}
+
+fn finite_opt(v: Option<f64>) -> Option<f64> {
+    v.map(|x| if x.is_finite() { x } else { 0.0 })
+}
+
+fn sanitize_frame(f: SlFrame) -> SlFrame {
+    SlFrame {
+        x: finite(f.x, 0.0),
+        y: finite(f.y, 0.0),
+        w: finite(f.w, 0.0),
+        h: finite(f.h, 0.0),
+    }
+}
+
+fn sanitize_crop(c: SlCrop) -> SlCrop {
+    SlCrop {
+        l: finite(c.l, 0.0),
+        t: finite(c.t, 0.0),
+        r: finite(c.r, 0.0),
+        b: finite(c.b, 0.0),
     }
 }
 
@@ -210,9 +249,13 @@ pub struct SlFrame {
 /// Image crop fractions (0..1 per edge).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, uniffi::Record)]
 pub struct SlCrop {
+    #[uniffi(default = 0.0)]
     pub l: f64,
+    #[uniffi(default = 0.0)]
     pub t: f64,
+    #[uniffi(default = 0.0)]
     pub r: f64,
+    #[uniffi(default = 0.0)]
     pub b: f64,
 }
 
@@ -728,6 +771,545 @@ pub struct SlideDeck {
     pub theme: SlTheme,
     pub assets: BTreeMap<String, SlideAsset>,
     pub slides: Vec<Slide>,
+}
+
+// MARK: - Typed UniFFI Deck AST (`Sl*`)
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlRun {
+    pub text: String,
+    #[uniffi(default = 44.0)]
+    pub size: f64,
+    #[uniffi(default = None)]
+    pub bold: Option<bool>,
+    #[uniffi(default = None)]
+    pub italic: Option<bool>,
+    #[uniffi(default = None)]
+    pub underline: Option<bool>,
+    #[uniffi(default = None)]
+    pub strike: Option<bool>,
+    #[uniffi(default = None)]
+    pub color: Option<String>,
+    #[uniffi(default = None)]
+    pub highlight: Option<String>,
+    #[uniffi(default = None)]
+    pub font: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlParagraph {
+    pub runs: Vec<SlRun>,
+    pub align: Option<String>,
+    pub bullet: Option<String>,
+    pub level_raw: Option<i64>,
+    pub space_before: Option<f64>,
+    pub line_spacing: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlTextBox {
+    pub paragraphs: Vec<SlParagraph>,
+    #[uniffi(default = None)]
+    pub valign: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlTextElement {
+    pub id: String,
+    pub frame: SlFrame,
+    #[uniffi(default = None)]
+    pub rotation: Option<f64>,
+    #[uniffi(default = None)]
+    pub placeholder: Option<String>,
+    pub paragraphs: Vec<SlParagraph>,
+    #[uniffi(default = None)]
+    pub valign: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlShapeElement {
+    pub id: String,
+    pub frame: SlFrame,
+    #[uniffi(default = None)]
+    pub rotation: Option<f64>,
+    #[uniffi(default = None)]
+    pub placeholder: Option<String>,
+    pub shape: SlShapeKind,
+    #[uniffi(default = None)]
+    pub fill: Option<SlFill>,
+    #[uniffi(default = None)]
+    pub fill_opacity: Option<f64>,
+    #[uniffi(default = None)]
+    pub stroke: Option<String>,
+    #[uniffi(default = None)]
+    pub stroke_width: Option<f64>,
+    #[uniffi(default = None)]
+    pub stroke_opacity: Option<f64>,
+    #[uniffi(default = None)]
+    pub dash: Option<SlDash>,
+    #[uniffi(default = None)]
+    pub radius: Option<f64>,
+    #[uniffi(default = None)]
+    pub text: Option<SlTextBox>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlLineElement {
+    pub id: String,
+    pub frame: SlFrame,
+    #[uniffi(default = None)]
+    pub rotation: Option<f64>,
+    #[uniffi(default = None)]
+    pub placeholder: Option<String>,
+    #[uniffi(default = "accent")]
+    pub stroke: String,
+    #[uniffi(default = 6.0)]
+    pub stroke_width: f64,
+    #[uniffi(default = None)]
+    pub stroke_opacity: Option<f64>,
+    #[uniffi(default = None)]
+    pub dash: Option<SlDash>,
+    #[uniffi(default = None)]
+    pub end_arrow: Option<bool>,
+    #[uniffi(default = None)]
+    pub start_arrow: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlImageElement {
+    pub id: String,
+    pub frame: SlFrame,
+    #[uniffi(default = None)]
+    pub rotation: Option<f64>,
+    #[uniffi(default = None)]
+    pub placeholder: Option<String>,
+    pub asset: String,
+    #[uniffi(default = None)]
+    pub crop: Option<SlCrop>,
+    #[uniffi(default = None)]
+    pub alt: Option<String>,
+    #[uniffi(default = None)]
+    pub opacity: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlGroupElement {
+    pub id: String,
+    pub frame: SlFrame,
+    #[uniffi(default = None)]
+    pub rotation: Option<f64>,
+    #[uniffi(default = None)]
+    pub placeholder: Option<String>,
+    pub elements: Vec<SlElement>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum SlElement {
+    Text { value: SlTextElement },
+    Shape { value: SlShapeElement },
+    Line { value: SlLineElement },
+    Image { value: SlImageElement },
+    Group { value: SlGroupElement },
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlBackground {
+    pub color: SlFill,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlSlide {
+    pub id: String,
+    pub layout: SlLayoutKind,
+    #[uniffi(default = None)]
+    pub background: Option<SlBackground>,
+    #[uniffi(default = None)]
+    pub notes: Option<String>,
+    #[uniffi(default = None)]
+    pub hidden: Option<bool>,
+    pub elements: Vec<SlElement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SlAsset {
+    pub mime: String,
+    pub w_raw: i64,
+    pub h_raw: i64,
+    pub alt: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct SlDeckSize {
+    #[uniffi(default = 1920.0)]
+    pub w: f64,
+    #[uniffi(default = 1080.0)]
+    pub h: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlDeck {
+    pub schema_raw: i64,
+    pub size: SlDeckSize,
+    pub theme: SlTheme,
+    pub assets: HashMap<String, SlAsset>,
+    pub slides: Vec<SlSlide>,
+}
+
+impl From<SlideRun> for SlRun {
+    fn from(r: SlideRun) -> Self {
+        Self {
+            text: r.text,
+            size: r.size,
+            bold: r.bold,
+            italic: r.italic,
+            underline: r.underline,
+            strike: r.strike,
+            color: r.color,
+            highlight: r.highlight,
+            font: r.font,
+        }
+    }
+}
+
+impl From<SlRun> for SlideRun {
+    fn from(r: SlRun) -> Self {
+        Self {
+            text: r.text,
+            size: finite(r.size, 44.0),
+            bold: r.bold,
+            italic: r.italic,
+            underline: r.underline,
+            strike: r.strike,
+            color: r.color,
+            highlight: r.highlight,
+            font: r.font,
+        }
+    }
+}
+
+impl From<SlideParagraph> for SlParagraph {
+    fn from(p: SlideParagraph) -> Self {
+        Self {
+            runs: p.runs.into_iter().map(Into::into).collect(),
+            align: p.align,
+            bullet: p.bullet,
+            level_raw: p.level,
+            space_before: p.space_before,
+            line_spacing: p.line_spacing,
+        }
+    }
+}
+
+impl From<SlParagraph> for SlideParagraph {
+    fn from(p: SlParagraph) -> Self {
+        Self {
+            runs: p.runs.into_iter().map(Into::into).collect(),
+            align: p.align,
+            bullet: p.bullet,
+            level: p.level_raw,
+            space_before: finite_opt(p.space_before),
+            line_spacing: finite_opt(p.line_spacing),
+        }
+    }
+}
+
+impl From<SlideTextBox> for SlTextBox {
+    fn from(tb: SlideTextBox) -> Self {
+        Self {
+            paragraphs: tb.paragraphs.into_iter().map(Into::into).collect(),
+            valign: tb.valign,
+        }
+    }
+}
+
+impl From<SlTextBox> for SlideTextBox {
+    fn from(tb: SlTextBox) -> Self {
+        Self {
+            paragraphs: tb.paragraphs.into_iter().map(Into::into).collect(),
+            valign: tb.valign,
+        }
+    }
+}
+
+impl From<SlideTextElement> for SlTextElement {
+    fn from(e: SlideTextElement) -> Self {
+        Self {
+            id: e.id,
+            frame: e.frame,
+            rotation: e.rotation,
+            placeholder: e.placeholder,
+            paragraphs: e.paragraphs.into_iter().map(Into::into).collect(),
+            valign: e.valign,
+        }
+    }
+}
+
+impl From<SlTextElement> for SlideTextElement {
+    fn from(e: SlTextElement) -> Self {
+        Self {
+            id: e.id,
+            frame: sanitize_frame(e.frame),
+            rotation: finite_opt(e.rotation),
+            placeholder: e.placeholder,
+            paragraphs: e.paragraphs.into_iter().map(Into::into).collect(),
+            valign: e.valign,
+        }
+    }
+}
+
+impl From<SlideShapeElement> for SlShapeElement {
+    fn from(e: SlideShapeElement) -> Self {
+        Self {
+            id: e.id,
+            frame: e.frame,
+            rotation: e.rotation,
+            placeholder: e.placeholder,
+            shape: e.shape,
+            fill: e.fill.map(Into::into),
+            fill_opacity: e.fill_opacity,
+            stroke: e.stroke,
+            stroke_width: e.stroke_width,
+            stroke_opacity: e.stroke_opacity,
+            dash: e.dash,
+            radius: e.radius,
+            text: e.text.map(Into::into),
+        }
+    }
+}
+
+impl From<SlShapeElement> for SlideShapeElement {
+    fn from(e: SlShapeElement) -> Self {
+        Self {
+            id: e.id,
+            frame: sanitize_frame(e.frame),
+            rotation: finite_opt(e.rotation),
+            placeholder: e.placeholder,
+            shape: e.shape,
+            fill: e.fill.map(Into::into),
+            fill_opacity: finite_opt(e.fill_opacity),
+            stroke: e.stroke,
+            stroke_width: finite_opt(e.stroke_width),
+            stroke_opacity: finite_opt(e.stroke_opacity),
+            dash: e.dash,
+            radius: finite_opt(e.radius),
+            text: e.text.map(Into::into),
+        }
+    }
+}
+
+impl From<SlideLineElement> for SlLineElement {
+    fn from(e: SlideLineElement) -> Self {
+        Self {
+            id: e.id,
+            frame: e.frame,
+            rotation: e.rotation,
+            placeholder: e.placeholder,
+            stroke: e.stroke,
+            stroke_width: e.stroke_width,
+            stroke_opacity: e.stroke_opacity,
+            dash: e.dash,
+            end_arrow: e.end_arrow,
+            start_arrow: e.start_arrow,
+        }
+    }
+}
+
+impl From<SlLineElement> for SlideLineElement {
+    fn from(e: SlLineElement) -> Self {
+        Self {
+            id: e.id,
+            frame: sanitize_frame(e.frame),
+            rotation: finite_opt(e.rotation),
+            placeholder: e.placeholder,
+            stroke: e.stroke,
+            stroke_width: finite(e.stroke_width, 6.0),
+            stroke_opacity: finite_opt(e.stroke_opacity),
+            dash: e.dash,
+            end_arrow: e.end_arrow,
+            start_arrow: e.start_arrow,
+        }
+    }
+}
+
+impl From<SlideImageElement> for SlImageElement {
+    fn from(e: SlideImageElement) -> Self {
+        Self {
+            id: e.id,
+            frame: e.frame,
+            rotation: e.rotation,
+            placeholder: e.placeholder,
+            asset: e.asset,
+            crop: e.crop,
+            alt: e.alt,
+            opacity: e.opacity,
+        }
+    }
+}
+
+impl From<SlImageElement> for SlideImageElement {
+    fn from(e: SlImageElement) -> Self {
+        Self {
+            id: e.id,
+            frame: sanitize_frame(e.frame),
+            rotation: finite_opt(e.rotation),
+            placeholder: e.placeholder,
+            asset: e.asset,
+            crop: e.crop.map(sanitize_crop),
+            alt: e.alt,
+            opacity: finite_opt(e.opacity),
+        }
+    }
+}
+
+impl From<SlideGroupElement> for SlGroupElement {
+    fn from(e: SlideGroupElement) -> Self {
+        Self {
+            id: e.id,
+            frame: e.frame,
+            rotation: e.rotation,
+            placeholder: e.placeholder,
+            elements: e.elements.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<SlGroupElement> for SlideGroupElement {
+    fn from(e: SlGroupElement) -> Self {
+        Self {
+            id: e.id,
+            frame: sanitize_frame(e.frame),
+            rotation: finite_opt(e.rotation),
+            placeholder: e.placeholder,
+            elements: e.elements.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<SlideElement> for SlElement {
+    fn from(e: SlideElement) -> Self {
+        match e {
+            SlideElement::Text(v) => Self::Text { value: v.into() },
+            SlideElement::Shape(v) => Self::Shape { value: v.into() },
+            SlideElement::Line(v) => Self::Line { value: v.into() },
+            SlideElement::Image(v) => Self::Image { value: v.into() },
+            SlideElement::Group(v) => Self::Group { value: v.into() },
+        }
+    }
+}
+
+impl From<SlElement> for SlideElement {
+    fn from(e: SlElement) -> Self {
+        match e {
+            SlElement::Text { value } => Self::Text(value.into()),
+            SlElement::Shape { value } => Self::Shape(value.into()),
+            SlElement::Line { value } => Self::Line(value.into()),
+            SlElement::Image { value } => Self::Image(value.into()),
+            SlElement::Group { value } => Self::Group(value.into()),
+        }
+    }
+}
+
+impl From<SlideBackground> for SlBackground {
+    fn from(b: SlideBackground) -> Self {
+        Self {
+            color: b.color.into(),
+        }
+    }
+}
+
+impl From<SlBackground> for SlideBackground {
+    fn from(b: SlBackground) -> Self {
+        Self {
+            color: b.color.into(),
+        }
+    }
+}
+
+impl From<Slide> for SlSlide {
+    fn from(s: Slide) -> Self {
+        Self {
+            id: s.id,
+            layout: s.layout,
+            background: s.background.map(Into::into),
+            notes: s.notes,
+            hidden: s.hidden,
+            elements: s.elements.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<SlSlide> for Slide {
+    fn from(s: SlSlide) -> Self {
+        Self {
+            id: s.id,
+            layout: s.layout,
+            background: s.background.map(Into::into),
+            notes: s.notes,
+            hidden: s.hidden,
+            elements: s.elements.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<SlideAsset> for SlAsset {
+    fn from(a: SlideAsset) -> Self {
+        Self {
+            mime: a.mime,
+            w_raw: a.w,
+            h_raw: a.h,
+            alt: a.alt,
+        }
+    }
+}
+
+impl From<SlAsset> for SlideAsset {
+    fn from(a: SlAsset) -> Self {
+        Self {
+            mime: a.mime,
+            w: a.w_raw,
+            h: a.h_raw,
+            alt: a.alt,
+        }
+    }
+}
+
+impl From<SlideDeckSize> for SlDeckSize {
+    fn from(sz: SlideDeckSize) -> Self {
+        Self { w: sz.w, h: sz.h }
+    }
+}
+
+impl From<SlDeckSize> for SlideDeckSize {
+    fn from(sz: SlDeckSize) -> Self {
+        Self {
+            w: finite(sz.w, SLIDE_WIDTH),
+            h: finite(sz.h, SLIDE_HEIGHT),
+        }
+    }
+}
+
+impl From<SlideDeck> for SlDeck {
+    fn from(d: SlideDeck) -> Self {
+        Self {
+            schema_raw: d.schema,
+            size: d.size.into(),
+            theme: d.theme,
+            assets: d.assets.into_iter().map(|(k, v)| (k, v.into())).collect(),
+            slides: d.slides.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<SlDeck> for SlideDeck {
+    fn from(d: SlDeck) -> Self {
+        Self {
+            schema: d.schema_raw,
+            size: d.size.into(),
+            theme: d.theme,
+            assets: d.assets.into_iter().map(|(k, v)| (k, v.into())).collect(),
+            slides: d.slides.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 // MARK: - Built-in Themes, ID Generation & Schema Helpers

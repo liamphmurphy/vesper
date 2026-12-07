@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::geometry::{SlPathSeg, flatten, image_source, line_height, shape_geometry, text_frame};
 use super::schema::{
     BULLET_INDENT, SLIDE_INSET, SlDash, SlError, SlFontSlot, SlFrame, SlResolvedPaint, SlShapeKind,
-    SlTheme, SlThemeColorKey, Slide, SlideDeck, SlideElement, SlideFill, SlideRun, SlideTextBox,
-    resolve_color, resolve_paint, slide_title, slot_of,
+    SlSlide, SlTheme, SlThemeColorKey, Slide, SlideDeck, SlideElement, SlideFill, SlideRun,
+    SlideTextBox, resolve_color, resolve_paint, slide_title, slot_of,
 };
 
 // MARK: - Display List Types
@@ -992,6 +992,191 @@ pub fn resolve_deck(
         assets: merged_assets,
         slides,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlDeckReviewChange {
+    pub id_raw: i64,
+    pub kind: SlReviewChangeKind,
+    pub slide_id: Option<String>,
+    pub before: Option<SlSlide>,
+    pub after: Option<SlSlide>,
+    pub position_raw: i64,
+    pub title: String,
+    pub details: Vec<String>,
+}
+
+pub fn deck_changes_typed(base: &SlideDeck, head: &SlideDeck) -> Vec<SlDeckReviewChange> {
+    let mut out = Vec::new();
+    let mut next_id: i64 = 0;
+
+    if base.theme != head.theme {
+        let suffix = if base.theme.name == head.theme.name {
+            " (colours or fonts changed)"
+        } else {
+            ""
+        };
+        out.push(SlDeckReviewChange {
+            id_raw: next_id,
+            kind: SlReviewChangeKind::Theme,
+            slide_id: None,
+            before: None,
+            after: None,
+            position_raw: 0,
+            title: "Theme".into(),
+            details: vec![format!(
+                "{} → {}{}",
+                base.theme.name, head.theme.name, suffix
+            )],
+        });
+        next_id += 1;
+    }
+
+    let mut base_by_id: HashMap<&str, &Slide> = HashMap::new();
+    for s in &base.slides {
+        base_by_id.insert(s.id.as_str(), s);
+    }
+    let head_ids: HashSet<&str> = head.slides.iter().map(|s| s.id.as_str()).collect();
+    let base_order: Vec<&str> = base.slides.iter().map(|s| s.id.as_str()).collect();
+    let head_order: Vec<&str> = head.slides.iter().map(|s| s.id.as_str()).collect();
+    let moved = moved_ids(&base_order, &head_order);
+
+    for (idx, s) in head.slides.iter().enumerate() {
+        let Some(&old) = base_by_id.get(s.id.as_str()) else {
+            out.push(SlDeckReviewChange {
+                id_raw: next_id,
+                kind: SlReviewChangeKind::Added,
+                slide_id: Some(s.id.clone()),
+                before: None,
+                after: Some(s.clone().into()),
+                position_raw: idx as i64 + 1,
+                title: slide_title(s),
+                details: vec![format!("New {} slide", s.layout.label())],
+            });
+            next_id += 1;
+            continue;
+        };
+
+        let diff = if old == s {
+            Vec::new()
+        } else {
+            describe_slide_diff(old, s)
+        };
+        if !diff.is_empty() || moved.contains(s.id.as_str()) {
+            let mut details = Vec::new();
+            if moved.contains(s.id.as_str())
+                && let Some(old_idx) = base.slides.iter().position(|b| b.id == s.id)
+            {
+                details.push(format!(
+                    "Moved from position {} to {}",
+                    old_idx + 1,
+                    idx + 1
+                ));
+            }
+            details.extend(diff.iter().cloned());
+            out.push(SlDeckReviewChange {
+                id_raw: next_id,
+                kind: if diff.is_empty() {
+                    SlReviewChangeKind::Moved
+                } else {
+                    SlReviewChangeKind::Modified
+                },
+                slide_id: Some(s.id.clone()),
+                before: Some(old.clone().into()),
+                after: Some(s.clone().into()),
+                position_raw: idx as i64 + 1,
+                title: slide_title(s),
+                details,
+            });
+            next_id += 1;
+        }
+    }
+
+    for (idx, s) in base.slides.iter().enumerate() {
+        if !head_ids.contains(s.id.as_str()) {
+            out.push(SlDeckReviewChange {
+                id_raw: next_id,
+                kind: SlReviewChangeKind::Removed,
+                slide_id: Some(s.id.clone()),
+                before: Some(s.clone().into()),
+                after: None,
+                position_raw: idx as i64 + 1,
+                title: slide_title(s),
+                details: vec!["Slide removed".into()],
+            });
+            next_id += 1;
+        }
+    }
+
+    out
+}
+
+pub fn resolve_deck_typed(
+    base: &SlideDeck,
+    head: &SlideDeck,
+    changes: &[SlDeckReviewChange],
+    decisions: &[SlReviewDecisionEntry],
+) -> SlideDeck {
+    let dec_map: HashMap<i64, SlReviewDecision> =
+        decisions.iter().map(|d| (d.id, d.decision)).collect();
+    let mut slides = head.slides.clone();
+    let mut theme = head.theme.clone();
+    let base_order: Vec<String> = base.slides.iter().map(|s| s.id.clone()).collect();
+
+    for c in changes {
+        if dec_map.get(&c.id_raw) != Some(&SlReviewDecision::Reject) {
+            continue;
+        }
+        match c.kind {
+            SlReviewChangeKind::Theme => {
+                theme = base.theme.clone();
+            }
+            SlReviewChangeKind::Added => {
+                if let Some(sid) = c.slide_id.as_deref() {
+                    slides.retain(|s| s.id != sid);
+                }
+            }
+            SlReviewChangeKind::Removed => {
+                if let Some(ref before) = c.before {
+                    slides = place_after_predecessor(slides, before.clone().into(), &base_order);
+                }
+            }
+            SlReviewChangeKind::Modified | SlReviewChangeKind::Moved => {
+                if let Some(ref before_sl) = c.before {
+                    let before: Slide = before_sl.clone().into();
+                    if let Some(sid) = c.slide_id.as_deref() {
+                        for s in &mut slides {
+                            if s.id == sid {
+                                *s = before.clone();
+                            }
+                        }
+                    }
+                    if c.details.iter().any(|d| d.starts_with("Moved from")) {
+                        slides = place_after_predecessor(slides, before, &base_order);
+                    }
+                }
+            }
+        }
+    }
+
+    if slides.is_empty()
+        && let Some(first) = base.slides.first()
+    {
+        slides.push(first.clone());
+    }
+
+    let mut merged_assets = base.assets.clone();
+    for (k, v) in &head.assets {
+        merged_assets.insert(k.clone(), v.clone());
+    }
+
+    SlideDeck {
+        schema: head.schema,
+        size: head.size,
+        theme,
+        assets: merged_assets,
+        slides,
+    }
 }
 
 pub fn merge_decks(base: &SlideDeck, mine: &SlideDeck, theirs: &SlideDeck) -> Option<SlideDeck> {

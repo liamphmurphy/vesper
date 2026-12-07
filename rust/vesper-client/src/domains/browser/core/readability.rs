@@ -331,6 +331,38 @@ pub fn extract_article(html: &str, url: &str) -> ReadableArticle {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrReadableArticle {
+    pub title: String,
+    pub byline: Option<String>,
+    pub excerpt: Option<String>,
+    pub text_content: String,
+    pub markdown: String,
+    pub raw_word_count: i64,
+    pub raw_reading_minutes: i64,
+    pub url: String,
+}
+
+impl From<ReadableArticle> for BrReadableArticle {
+    fn from(a: ReadableArticle) -> Self {
+        Self {
+            title: a.title,
+            byline: a.byline,
+            excerpt: a.excerpt,
+            text_content: a.text_content,
+            markdown: a.markdown,
+            raw_word_count: i64::try_from(a.word_count).unwrap_or(i64::MAX),
+            raw_reading_minutes: i64::try_from(a.reading_minutes).unwrap_or(i64::MAX),
+            url: a.url,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn br_readability_extract_article(html: String, url: String) -> BrReadableArticle {
+    extract_article(&html, &url).into()
+}
+
 #[derive(Deserialize)]
 struct ExtractArticleReq {
     html: String,

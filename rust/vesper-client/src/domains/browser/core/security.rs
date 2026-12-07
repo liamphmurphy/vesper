@@ -516,6 +516,147 @@ pub fn proxy_is_configured(mode: &str, host: &str, port: i64) -> bool {
     mode != "none" && !host.trim().is_empty() && (1..=65535).contains(&port)
 }
 
+// MARK: - Typed UniFFI Exports
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrHostSecurityDisplay {
+    pub display_host: String,
+    pub is_suspicious_idn: bool,
+    pub warning_reason: Option<String>,
+}
+
+impl From<HostSecurityDisplay> for BrHostSecurityDisplay {
+    fn from(v: HostSecurityDisplay) -> Self {
+        Self {
+            display_host: v.display_host,
+            is_suspicious_idn: v.is_suspicious_idn,
+            warning_reason: v.warning_reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrTrackingStripResult {
+    pub url: String,
+    pub removed_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum BrConnectionSecurity {
+    InternalPage,
+    Secure,
+    MixedContent,
+    LocalHttp,
+    InsecureHttp,
+    TlsError { message: String },
+}
+
+#[uniffi::export]
+pub fn br_security_proxy_is_configured(mode: String, host: String, port: i64) -> bool {
+    proxy_is_configured(&mode, &host, port)
+}
+
+#[uniffi::export]
+pub fn br_security_idn_inspect_url(url_string: String) -> BrHostSecurityDisplay {
+    idn_inspect_url(&url_string).into()
+}
+
+#[uniffi::export]
+pub fn br_security_idn_inspect_host(raw_host: String) -> BrHostSecurityDisplay {
+    idn_inspect_host(&raw_host).into()
+}
+
+#[uniffi::export]
+pub fn br_security_is_tracking_parameter(name: String) -> bool {
+    is_tracking_parameter(&name)
+}
+
+#[uniffi::export]
+pub fn br_security_strip_tracking_params(url_string: String) -> BrTrackingStripResult {
+    let res = strip_tracking_params(&url_string);
+    BrTrackingStripResult {
+        url: res.url,
+        removed_count: i64::try_from(res.removed_count).unwrap_or(0),
+    }
+}
+
+#[uniffi::export]
+pub fn br_security_is_local_or_private_host(raw_host: String) -> bool {
+    is_local_or_private_host(&raw_host)
+}
+
+#[uniffi::export]
+pub fn br_security_upgraded_https_url(
+    url: String,
+    https_only_enabled: bool,
+    exceptions: Vec<String>,
+) -> Option<String> {
+    upgraded_https_url(&url, https_only_enabled, &exceptions)
+}
+
+#[uniffi::export]
+pub fn br_security_should_block_navigation(
+    url: String,
+    is_main_frame: bool,
+    block_top_level_data: bool,
+) -> bool {
+    should_block_navigation(&url, is_main_frame, block_top_level_data)
+}
+
+#[uniffi::export]
+pub fn br_security_connection_security(
+    url_string: String,
+    has_only_secure_content: bool,
+    tls_error: Option<String>,
+) -> BrConnectionSecurity {
+    let res = connection_security(&url_string, has_only_secure_content, tls_error.as_deref());
+    match res.kind.as_str() {
+        "secure" => BrConnectionSecurity::Secure,
+        "mixed_content" => BrConnectionSecurity::MixedContent,
+        "local_http" => BrConnectionSecurity::LocalHttp,
+        "insecure_http" => BrConnectionSecurity::InsecureHttp,
+        "tls_error" => BrConnectionSecurity::TlsError {
+            message: res.tls_error.unwrap_or_default(),
+        },
+        _ => BrConnectionSecurity::InternalPage,
+    }
+}
+
+#[uniffi::export]
+pub fn br_security_is_lockdown_active(
+    url_string: String,
+    global_enabled: bool,
+    enabled_hosts: Vec<String>,
+    disabled_hosts: Vec<String>,
+) -> bool {
+    is_lockdown_active(&url_string, global_enabled, &enabled_hosts, &disabled_hosts)
+}
+
+#[uniffi::export]
+pub fn br_security_is_javascript_allowed(url_string: String, disabled_hosts: Vec<String>) -> bool {
+    is_javascript_allowed(&url_string, &disabled_hosts)
+}
+
+#[uniffi::export]
+pub fn br_security_is_tls_error(domain: String, code: i64) -> bool {
+    is_tls_error(&domain, code)
+}
+
+#[uniffi::export]
+pub fn br_security_is_risky_filename(filename: String) -> bool {
+    is_risky_filename(&filename)
+}
+
+#[uniffi::export]
+pub fn br_security_risk_warning(filename: String) -> Option<String> {
+    risk_warning(&filename)
+}
+
+#[uniffi::export]
+pub fn br_security_safari_user_agent(major_version: i64, minor_version: i64) -> String {
+    safari_user_agent(major_version, minor_version)
+}
+
 #[derive(Deserialize)]
 struct ProxyConfiguredReq {
     mode: String,

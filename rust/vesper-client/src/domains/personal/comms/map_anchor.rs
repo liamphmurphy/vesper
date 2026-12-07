@@ -378,6 +378,171 @@ struct IndicesRes {
     indices: Vec<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct PeMapCoordinate {
+    pub lat: f64,
+    pub lng: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PeMapAnchorSource {
+    DatedStay,
+    CalendarLodging,
+    CurrentLocation,
+    Home,
+    FirstStopOutOfTown,
+    FirstStopNoHome,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PeMapResolvedAnchor {
+    pub source: PeMapAnchorSource,
+    pub label: String,
+    pub subtitle: String,
+    pub coordinate: Option<PeMapCoordinate>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeMapAnchorEventInput {
+    pub title: String,
+    pub location: String,
+    pub location_title: String,
+    pub location_lat: Option<f64>,
+    pub location_lng: Option<f64>,
+    pub all_day: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeMapAnchorSavedPlaceInput {
+    pub label: String,
+    pub kind: String,
+    pub location_title: String,
+    pub address: String,
+    pub lat: f64,
+    pub lng: f64,
+    pub active_from: Option<String>,
+    pub active_to: Option<String>,
+}
+
+impl From<PeMapCoordinate> for Coord {
+    fn from(c: PeMapCoordinate) -> Self {
+        Self {
+            lat: c.lat,
+            lng: c.lng,
+        }
+    }
+}
+
+impl From<Coord> for PeMapCoordinate {
+    fn from(c: Coord) -> Self {
+        Self {
+            lat: c.lat,
+            lng: c.lng,
+        }
+    }
+}
+
+impl From<PeMapAnchorEventInput> for AnchorEventInput {
+    fn from(ev: PeMapAnchorEventInput) -> Self {
+        Self {
+            title: ev.title,
+            location: ev.location,
+            location_title: ev.location_title,
+            location_lat: ev.location_lat,
+            location_lng: ev.location_lng,
+            all_day: ev.all_day,
+        }
+    }
+}
+
+impl From<PeMapAnchorSavedPlaceInput> for AnchorSavedPlaceInput {
+    fn from(place: PeMapAnchorSavedPlaceInput) -> Self {
+        Self {
+            label: place.label,
+            kind: place.kind,
+            location_title: place.location_title,
+            address: place.address,
+            lat: place.lat,
+            lng: place.lng,
+            active_from: place.active_from,
+            active_to: place.active_to,
+        }
+    }
+}
+
+fn anchor_source_from_str(s: &str) -> PeMapAnchorSource {
+    match s {
+        "datedStay" => PeMapAnchorSource::DatedStay,
+        "calendarLodging" => PeMapAnchorSource::CalendarLodging,
+        "currentLocation" => PeMapAnchorSource::CurrentLocation,
+        "home" => PeMapAnchorSource::Home,
+        "firstStopOutOfTown" => PeMapAnchorSource::FirstStopOutOfTown,
+        _ => PeMapAnchorSource::FirstStopNoHome,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_map_haversine_miles(a: PeMapCoordinate, b: PeMapCoordinate) -> f64 {
+    if !a.lat.is_finite() || !a.lng.is_finite() || !b.lat.is_finite() || !b.lng.is_finite() {
+        return 0.0;
+    }
+    haversine_miles(a.into(), b.into())
+}
+
+#[uniffi::export]
+pub fn pe_map_is_virtual_location(location: String) -> bool {
+    is_virtual_location(&location)
+}
+
+#[uniffi::export]
+pub fn pe_map_is_lodging_event(event: PeMapAnchorEventInput) -> bool {
+    let ev: AnchorEventInput = event.into();
+    is_lodging_event(&ev)
+}
+
+#[uniffi::export]
+pub fn pe_map_resolve_day_anchor(
+    day_key: String,
+    is_today: bool,
+    events: Vec<PeMapAnchorEventInput>,
+    saved_places: Vec<PeMapAnchorSavedPlaceInput>,
+    current_location: Option<PeMapCoordinate>,
+) -> PeMapResolvedAnchor {
+    let evs: Vec<AnchorEventInput> = events.into_iter().map(Into::into).collect();
+    let places: Vec<AnchorSavedPlaceInput> = saved_places.into_iter().map(Into::into).collect();
+    let cur = current_location
+        .filter(|c| c.lat.is_finite() && c.lng.is_finite())
+        .map(Into::into);
+    let out = resolve_day_anchor(&day_key, is_today, &evs, &places, cur);
+    PeMapResolvedAnchor {
+        source: anchor_source_from_str(&out.source),
+        label: out.label,
+        subtitle: out.subtitle,
+        coordinate: out.coordinate.map(Into::into),
+    }
+}
+
+#[uniffi::export]
+pub fn pe_map_optimize_stop_order(
+    coords: Vec<PeMapCoordinate>,
+    origin: Option<PeMapCoordinate>,
+) -> Vec<u32> {
+    let cs: Vec<Coord> = coords
+        .into_iter()
+        .map(|c| Coord {
+            lat: if c.lat.is_finite() { c.lat } else { 0.0 },
+            lng: if c.lng.is_finite() { c.lng } else { 0.0 },
+        })
+        .collect();
+    let orig = origin
+        .filter(|c| c.lat.is_finite() && c.lng.is_finite())
+        .map(Into::into);
+    optimize_stop_order(&cs, orig)
+        .into_iter()
+        .filter_map(|i| u32::try_from(i).ok())
+        .collect()
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "map_anchor.haversine_miles" => {

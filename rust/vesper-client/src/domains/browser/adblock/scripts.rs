@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::models::AdvancedBlockingBundle;
+use super::models::{AdvancedBlockingBundle, BrAdvancedBlockingBundle};
 
 pub const METRICS_HANDLER_NAME: &str = "vesperAdBlockMetrics";
 const METRICS_EVENT_NAME: &str = "__vesper_ab_hit__";
@@ -1036,6 +1036,17 @@ pub fn make_page_runtime_source(bundle: &AdvancedBlockingBundle) -> Option<Strin
     out.push_str(&safe_json);
     out.push_str(RUNTIME_BODY);
     Some(out)
+}
+
+#[uniffi::export]
+pub fn br_adblock_metrics_bridge_source() -> String {
+    metrics_bridge_script_source()
+}
+
+#[uniffi::export]
+pub fn br_adblock_make_page_runtime_source(bundle: BrAdvancedBlockingBundle) -> Option<String> {
+    let internal: AdvancedBlockingBundle = bundle.into();
+    make_page_runtime_source(&internal)
 }
 
 #[derive(Deserialize)]

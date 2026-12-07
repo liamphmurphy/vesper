@@ -731,6 +731,299 @@ pub fn parse_manifest(json_str: &str) -> ParseManifestResult {
     }
 }
 
+// MARK: - Typed UniFFI Exports
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrProfileDefaults {
+    pub name: String,
+    pub icon: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BrSplitStateWire {
+    pub primary_tab_id: Option<String>,
+    pub secondary_tab_id: Option<String>,
+    pub ratio: f64,
+}
+
+impl From<BrSplitStateWire> for SplitStateWire {
+    fn from(v: BrSplitStateWire) -> Self {
+        Self {
+            primary_tab_id: v.primary_tab_id,
+            secondary_tab_id: v.secondary_tab_id,
+            ratio: v.ratio,
+        }
+    }
+}
+
+impl From<SplitStateWire> for BrSplitStateWire {
+    fn from(v: SplitStateWire) -> Self {
+        Self {
+            primary_tab_id: v.primary_tab_id,
+            secondary_tab_id: v.secondary_tab_id,
+            ratio: v.ratio,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrTabOrderItem {
+    pub is_pinned: bool,
+    pub group_id: Option<String>,
+}
+
+impl From<BrTabOrderItem> for TabOrderItem {
+    fn from(v: BrTabOrderItem) -> Self {
+        Self {
+            is_pinned: v.is_pinned,
+            group_id: v.group_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BrCredentialWire {
+    pub id: String,
+    pub host: String,
+    pub username: String,
+    pub password: String,
+    pub label: String,
+    pub updated_at: f64,
+}
+
+impl From<BrCredentialWire> for CredentialWire {
+    fn from(v: BrCredentialWire) -> Self {
+        Self {
+            id: v.id,
+            host: v.host,
+            username: v.username,
+            password: v.password,
+            label: v.label,
+            updated_at: v.updated_at,
+        }
+    }
+}
+
+impl From<CredentialWire> for BrCredentialWire {
+    fn from(v: CredentialWire) -> Self {
+        Self {
+            id: v.id,
+            host: v.host,
+            username: v.username,
+            password: v.password,
+            label: v.label,
+            updated_at: v.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrParsedCredentialRow {
+    pub host: String,
+    pub username: String,
+    pub password: String,
+    pub label: String,
+}
+
+impl From<ParsedCsvCredential> for BrParsedCredentialRow {
+    fn from(v: ParsedCsvCredential) -> Self {
+        Self {
+            host: v.host,
+            username: v.username,
+            password: v.password,
+            label: v.label,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrPendingCredentialSave {
+    pub host: String,
+    pub username: String,
+    pub password: String,
+    pub existing_credential_id: Option<String>,
+}
+
+impl From<PendingCredentialSave> for BrPendingCredentialSave {
+    fn from(v: PendingCredentialSave) -> Self {
+        Self {
+            host: v.host,
+            username: v.username,
+            password: v.password,
+            existing_credential_id: v.existing_credential_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrExtensionManifestSummary {
+    pub name: String,
+    pub version: String,
+    pub raw_manifest_version: i64,
+    pub description: String,
+    pub permissions: Vec<String>,
+    pub host_permissions: Vec<String>,
+}
+
+impl From<ExtensionManifestSummary> for BrExtensionManifestSummary {
+    fn from(v: ExtensionManifestSummary) -> Self {
+        Self {
+            name: v.name,
+            version: v.version,
+            raw_manifest_version: v.manifest_version,
+            description: v.description,
+            permissions: v.permissions,
+            host_permissions: v.host_permissions,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrParseManifestResult {
+    pub summary: Option<BrExtensionManifestSummary>,
+    pub error_kind: Option<String>,
+    pub unsupported_version: Option<i64>,
+}
+
+#[uniffi::export]
+pub fn br_tier2_profile_defaults(
+    name: String,
+    icon: String,
+    existing_count: i64,
+) -> BrProfileDefaults {
+    let count = usize::try_from(existing_count).unwrap_or(0);
+    let (resolved_name, resolved_icon) = profile_defaults(&name, &icon, count);
+    BrProfileDefaults {
+        name: resolved_name,
+        icon: resolved_icon,
+    }
+}
+
+#[uniffi::export]
+pub fn br_tier2_can_delete_profile(id: String, profile_ids: Vec<String>) -> bool {
+    can_delete_profile(&id, &profile_ids)
+}
+
+#[uniffi::export]
+pub fn br_tier2_clamp_split_ratio(ratio: f64) -> f64 {
+    clamp_split_ratio(ratio)
+}
+
+#[uniffi::export]
+pub fn br_tier2_move_indices(ids: Vec<String>, source_id: String, target_id: String) -> Vec<i64> {
+    move_indices(&ids, &source_id, &target_id)
+        .into_iter()
+        .map(|i| i64::try_from(i).unwrap_or(0))
+        .collect()
+}
+
+#[uniffi::export]
+pub fn br_tier2_tab_group_display_order(
+    tabs: Vec<BrTabOrderItem>,
+    group_ids: Vec<String>,
+) -> Vec<i64> {
+    let internal: Vec<TabOrderItem> = tabs.into_iter().map(Into::into).collect();
+    tab_group_display_order(&internal, &group_ids)
+        .into_iter()
+        .map(|i| i64::try_from(i).unwrap_or(0))
+        .collect()
+}
+
+#[uniffi::export]
+pub fn br_tier2_reconcile_split_after_close(
+    closed_tab_id: String,
+    state: BrSplitStateWire,
+    remaining_tab_ids: Vec<String>,
+) -> BrSplitStateWire {
+    let internal: SplitStateWire = state.into();
+    reconcile_split_after_close(&closed_tab_id, &internal, &remaining_tab_ids).into()
+}
+
+#[uniffi::export]
+pub fn br_tier2_open_in_split(tab_id: String, current: BrSplitStateWire) -> BrSplitStateWire {
+    let internal: SplitStateWire = current.into();
+    open_in_split(&tab_id, &internal).into()
+}
+
+#[uniffi::export]
+pub fn br_tier2_swap_panes(current: BrSplitStateWire) -> BrSplitStateWire {
+    let internal: SplitStateWire = current.into();
+    swap_panes(&internal).into()
+}
+
+#[uniffi::export]
+pub fn br_tier2_is_secure_autofill_origin(url_string: String) -> bool {
+    is_secure_autofill_origin(&url_string)
+}
+
+#[uniffi::export]
+pub fn br_tier2_can_autofill(url_string: String, has_only_secure_content: bool) -> bool {
+    can_autofill(&url_string, has_only_secure_content)
+}
+
+#[uniffi::export]
+pub fn br_tier2_parse_apple_passwords_csv(csv: String) -> Vec<BrParsedCredentialRow> {
+    parse_apple_passwords_csv(&csv)
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn br_tier2_domain_group(raw_host: String) -> String {
+    domain_group(&raw_host)
+}
+
+#[uniffi::export]
+pub fn br_tier2_matching_credentials(
+    url_string: String,
+    credentials: Vec<BrCredentialWire>,
+) -> Vec<BrCredentialWire> {
+    let internal: Vec<CredentialWire> = credentials.into_iter().map(Into::into).collect();
+    matching_credentials(&url_string, &internal)
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn br_tier2_evaluate_save_prompt(
+    url_string: String,
+    username: String,
+    password: String,
+    is_private: bool,
+    autofill_enabled: bool,
+    never_save_hosts: Vec<String>,
+    existing: Vec<BrCredentialWire>,
+) -> Option<BrPendingCredentialSave> {
+    let internal: Vec<CredentialWire> = existing.into_iter().map(Into::into).collect();
+    evaluate_save_prompt(
+        &url_string,
+        &username,
+        &password,
+        is_private,
+        autofill_enabled,
+        &never_save_hosts,
+        &internal,
+    )
+    .map(Into::into)
+}
+
+#[uniffi::export]
+pub fn br_tier2_generate_strong_password(length: i64, include_symbols: bool) -> String {
+    generate_strong_password(length, include_symbols)
+}
+
+#[uniffi::export]
+pub fn br_tier2_parse_manifest(json_str: String) -> BrParseManifestResult {
+    let res = parse_manifest(&json_str);
+    BrParseManifestResult {
+        summary: res.summary.map(Into::into),
+        error_kind: res.error_kind,
+        unsupported_version: res.unsupported_version,
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProfileDefaultsReq {

@@ -21,14 +21,7 @@ public enum BrowserSearchEngine: String, Codable, Sendable, CaseIterable, Hashab
     }
 
     public func searchURL(for query: String) -> URL? {
-        struct Req: Encodable { let engine: String; let query: String }
-        struct Resp: Decodable { let value: String }
-        let json = brCoreCall(
-            op: "models.search_url",
-            inputJson: RustBridge.encode(Req(engine: rawValue, query: query))
-        )
-        guard let str = RustBridge.decode(Resp.self, from: json)?.value else { return nil }
-        return URL(string: str)
+        URL(string: brModelsSearchUrl(engine: rawValue, query: query))
     }
 }
 
@@ -456,27 +449,11 @@ public struct BrowserLayoutConfig: Codable, Sendable, Equatable, Hashable {
     }
 
     public static func clampZoom(_ value: Double) -> Double {
-        struct Req: Encodable { let value: Double? }
-        struct Resp: Decodable { let value: Double }
-        let json = brCoreCall(
-            op: "models.clamp_zoom",
-            inputJson: RustBridge.encode(Req(value: value.isFinite ? value : nil))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? 1.0
+        brModelsClampZoom(value: value)
     }
 
     public func effectiveZoom(for host: String?, siteZooms: [String: Double]) -> Double {
-        struct Req: Encodable {
-            let defaultZoom: Double
-            let host: String?
-            let siteZooms: [String: Double]
-        }
-        struct Resp: Decodable { let value: Double }
-        let json = brCoreCall(
-            op: "models.effective_zoom",
-            inputJson: RustBridge.encode(Req(defaultZoom: defaultZoom, host: host, siteZooms: siteZooms))
-        )
-        return RustBridge.decode(Resp.self, from: json)?.value ?? Self.clampZoom(defaultZoom)
+        brModelsEffectiveZoom(defaultZoom: defaultZoom, host: host, siteZooms: siteZooms)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -667,8 +644,10 @@ public enum BrowserStorage {
         guard let stateData = try? encoder.encode(state),
               let stateJSON = String(data: stateData, encoding: .utf8)
         else { return state }
-        let inputJSON = "{\"state\":\(stateJSON),\"maxHistoryEntries\":\(maxHistoryEntries)}"
-        let outputJSON = brCoreCall(op: "models.sanitize_persisted_state", inputJson: inputJSON)
+        let outputJSON = brModelsSanitizePersistedStateJson(
+            stateJson: stateJSON,
+            maxHistoryEntries: Int64(maxHistoryEntries)
+        )
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode(BrowserPersistedState.self, from: Data(outputJSON.utf8))) ?? state

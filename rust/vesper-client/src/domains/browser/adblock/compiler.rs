@@ -5,8 +5,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::models::{
-    AdBlockCategory, AdvancedBlockingBundle, ChunkKind, CompilationResult, CompilationStats,
-    CompiledRuleChunk, ExtendedCssRule, FilterSource, InjectedStyleRule, ScriptletRule,
+    AdBlockCategory, AdvancedBlockingBundle, BrAdBlockCompilationResult, BrAdBlockFilterSource,
+    ChunkKind, CompilationResult, CompilationStats, CompiledRuleChunk, ExtendedCssRule,
+    FilterSource, InjectedStyleRule, ScriptletRule,
 };
 
 /// Stay comfortably below WebKit's hard 150,000-rule limit per `WKContentRuleList`.
@@ -2093,6 +2094,39 @@ pub fn stable_fnv1a_hex(input: &str) -> String {
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     format!("{hash:016x}")
+}
+
+// MARK: - Typed UniFFI Exports
+
+#[uniffi::export]
+pub fn br_adblock_compile(
+    sources: Vec<BrAdBlockFilterSource>,
+    youtube_ad_shield_enabled: bool,
+    max_rules_per_chunk: i64,
+) -> BrAdBlockCompilationResult {
+    let internal_sources: Vec<FilterSource> = sources.into_iter().map(Into::into).collect();
+    let max_rules = usize::try_from(max_rules_per_chunk).unwrap_or(DEFAULT_MAX_RULES_PER_CHUNK);
+    compile(&internal_sources, youtube_ad_shield_enabled, max_rules).into()
+}
+
+#[uniffi::export]
+pub fn br_adblock_compile_url_pattern(raw_pattern: String) -> Option<String> {
+    compile_url_pattern_to_webkit_regex(&raw_pattern)
+}
+
+#[uniffi::export]
+pub fn br_adblock_is_valid_webkit_url_filter(filter: String) -> bool {
+    is_valid_webkit_url_filter(&filter)
+}
+
+#[uniffi::export]
+pub fn br_adblock_is_valid_standard_css_selector(selector: String) -> bool {
+    is_valid_standard_css_selector(&selector)
+}
+
+#[uniffi::export]
+pub fn br_adblock_stable_fnv1a_hex(input: String) -> String {
+    stable_fnv1a_hex(&input)
 }
 
 // MARK: - FFI Dispatch
