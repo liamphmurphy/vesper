@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// Every activity scene a chat turn can show: the 59 `ChatStatusKind` values ported from the web's
-/// `chat-ui.ts`, `script`, the ten feature scenes in `ActivitySceneCatalog+Features.swift`, and `machine`.
+/// `chat-ui.ts`, `script`, the ten feature scenes in `rust/vesper-client/src/scenes/catalog/features.rs`, and `machine`.
 public enum ActivitySceneKind: String, CaseIterable, Sendable, Hashable, Codable {
     case thinking
     case nextStep = "next-step"
@@ -65,7 +65,7 @@ public enum ActivitySceneKind: String, CaseIterable, Sendable, Hashable, Codable
     case choices
     /// A Code Mode `run_script` call fanning out to tools in parallel.
     case script
-    /// Person-facing features that arrived after the web port (`ActivitySceneCatalog+Features.swift`).
+    /// Person-facing features that arrived after the web port (`rust/vesper-client/src/scenes/catalog/features.rs`).
     case mail
     case sheets
     case calendar

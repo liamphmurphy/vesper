@@ -1,58 +1,21 @@
 import Foundation
+import VesperClient
 
 // MARK: - Planning and design rich blocks
 //
 // estimate, decision and positions here; palette, gauge and annotate in
-// ChatRichBlocksPlanning+Design.swift. Everything the cards compute (totals, formatting, contrast
-// ratios, progress fractions, the decision's Knowledge page) lives in these files so it's
-// unit-tested; the cards in the app only draw it.
+// ChatRichBlocksPlanning+Design.swift. The Rust core parses the fence bodies
+// (`rust/vesper-client/src/rich_blocks/planning`); everything the cards compute from the result
+// (totals, formatting, contrast ratios, progress fractions, the decision's Knowledge page) lives in
+// these files so it's unit-tested; the cards in the app only draw it.
 
 // MARK: - Shared helpers
 
-/// Parsing and formatting bits the planning kinds share.
+/// Formatting bits the planning kinds share.
 enum PlanParse {
-    /// A block title, nil when missing or blank so the card falls back to the kind's name.
-    static func title(_ obj: [String: JSONValue]) -> String? {
-        ChatRichBlockJSON.string(obj, "title")
-    }
-
-    /// A 0–100 confidence, clamped; a 0–1 fraction is read as a probability.
-    static func confidence(_ obj: [String: JSONValue]) -> Int? {
-        guard let raw = ChatRichBlockJSON.number(obj, "confidence"), raw.isFinite else { return nil }
-        let pct = raw > 0 && raw < 1 ? raw * 100 : raw
-        return whole(min(100, max(0, pct)))
-    }
-
-    /// Below this a figure still fits an `Int` once scaled and summed; anything larger is a typo
-    /// or an attack, not an estimate.
-    static let saneLimit = 1e12
-
-    /// A figure the cards can format: finite, not negative and below `saneLimit`, else nil.
-    /// `Double("inf")` and `1e30` both parse, and `Int(_:)` traps on them.
-    static func sane(_ value: Double?) -> Double? {
-        guard let value, value.isFinite, value >= 0, value < saneLimit else { return nil }
-        return value
-    }
-
     /// `value` rounded to an `Int`, clamped so the conversion can never trap; NaN reads 0.
     static func whole(_ value: Double) -> Int {
         value.isNaN ? 0 : Int(min(9e18, max(-9e18, value.rounded())))
-    }
-
-    /// A raw JSON array, for lists whose entries may be objects or plain values.
-    static func array(_ obj: [String: JSONValue], _ key: String) -> [JSONValue]? {
-        obj[key]?.arrayVal
-    }
-
-    /// A number from a loose JSON value (int, double or numeric string).
-    static func number(_ value: JSONValue?) -> Double? {
-        guard let value else { return nil }
-        switch value {
-        case .int(let n): return Double(n)
-        case .double(let d): return d
-        case .string(let s): return Double(s.trimmingCharacters(in: .whitespaces))
-        default: return nil
-        }
     }
 
     /// A markdown table cell: pipes escaped and line breaks flattened so the row stays one line.
@@ -95,17 +58,8 @@ public struct ChatEstimateRange: Sendable, Equatable, Hashable {
         self.init(low: value, high: value)
     }
 
-    /// A number, a numeric string, or a [low, high] array; nil for anything else, negatives,
-    /// infinities and absurdly large values (see `PlanParse.sane`).
-    static func parse(_ value: JSONValue?) -> ChatEstimateRange? {
-        guard let value else { return nil }
-        if let arr = value.arrayVal {
-            let numbers = arr.compactMap { PlanParse.sane(PlanParse.number($0)) }
-            guard let first = numbers.first else { return nil }
-            return ChatEstimateRange(low: first, high: numbers.count > 1 ? numbers[1] : first)
-        }
-        guard let n = PlanParse.sane(PlanParse.number(value)) else { return nil }
-        return ChatEstimateRange(n)
+    init(_ rb: RbEstimateRange) {
+        self.init(low: rb.low, high: rb.high)
     }
 }
 
@@ -115,12 +69,11 @@ public enum ChatEstimateRisk: Int, Sendable, Equatable, Hashable, Comparable, Ca
     case medium
     case high
 
-    init?(loose raw: String?) {
-        switch raw?.trimmingCharacters(in: .whitespaces).lowercased() {
-        case "low", "l", "minor": self = .low
-        case "medium", "med", "m", "moderate": self = .medium
-        case "high", "h", "major": self = .high
-        default: return nil
+    init(_ rb: RbEstimateRisk) {
+        switch rb {
+        case .low: self = .low
+        case .medium: self = .medium
+        case .high: self = .high
         }
     }
 
@@ -211,31 +164,22 @@ public struct ChatEstimateSpec: ChatRichBlockSpec {
     }
 
     public static func parse(_ code: String) -> Result<ChatEstimateSpec, ChatVisualizationError> {
-        ChatRichBlockJSON.object(code, kind: .estimate).flatMap { obj in
-            let raw = ChatRichBlockJSON.objects(obj, "items")
-            guard !raw.isEmpty else {
-                return .failure(ChatVisualizationError("An estimate block needs an items list."))
-            }
-            let items = raw.compactMap { item -> ChatEstimateItem? in
-                guard let task = ChatRichBlockJSON.string(item, "task", "name", "title") else { return nil }
-                return ChatEstimateItem(
-                    task: task,
-                    agentMinutes: ChatEstimateRange.parse(item["agentMinutes"]),
-                    reviewMinutes: ChatEstimateRange.parse(item["reviewMinutes"]),
-                    tokens: PlanParse.sane(ChatRichBlockJSON.number(item, "tokens")),
-                    costUsd: PlanParse.sane(ChatRichBlockJSON.number(item, "costUsd", "cost")),
-                    risk: ChatEstimateRisk(loose: ChatRichBlockJSON.string(item, "risk")),
-                    note: ChatRichBlockJSON.string(item, "note")
-                )
-            }
-            guard !items.isEmpty else {
-                return .failure(ChatVisualizationError("Each estimate item needs a task."))
-            }
-            return .success(ChatEstimateSpec(
-                title: PlanParse.title(obj),
-                items: items,
-                notes: ChatRichBlockJSON.string(obj, "notes", "note")
-            ))
+        RustRichBlock.parse({ try parseRbEstimate(source: code) }) { rb in
+            ChatEstimateSpec(
+                title: rb.title,
+                items: rb.items.map { item in
+                    ChatEstimateItem(
+                        task: item.task,
+                        agentMinutes: item.agentMinutes.map { ChatEstimateRange($0) },
+                        reviewMinutes: item.reviewMinutes.map { ChatEstimateRange($0) },
+                        tokens: item.tokens,
+                        costUsd: item.costUsd,
+                        risk: item.risk.map { ChatEstimateRisk($0) },
+                        note: item.note
+                    )
+                },
+                notes: rb.notes
+            )
         }
     }
 
@@ -420,34 +364,18 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
     }
 
     public static func parse(_ code: String) -> Result<ChatDecisionSpec, ChatVisualizationError> {
-        ChatRichBlockJSON.object(code, kind: .decision).flatMap { obj in
-            let raw = ChatRichBlockJSON.objects(obj, "options")
-            guard !raw.isEmpty else {
-                return .failure(ChatVisualizationError("A decision block needs an options list."))
-            }
-            let options = raw.compactMap { option -> ChatDecisionOption? in
-                guard let name = ChatRichBlockJSON.string(option, "name", "option", "title") else { return nil }
-                return ChatDecisionOption(
-                    name: name,
-                    chosen: ChatRichBlockJSON.bool(option, "chosen", "selected") ?? false,
-                    pros: ChatRichBlockJSON.strings(option, "pros"),
-                    cons: ChatRichBlockJSON.strings(option, "cons")
-                )
-            }
-            guard options.count >= 2 else {
-                return .failure(ChatVisualizationError("A decision block needs at least two named options."))
-            }
-            return .success(ChatDecisionSpec(
-                title: PlanParse.title(obj),
-                question: ChatRichBlockJSON.string(obj, "question"),
-                options: options,
-                rationale: ChatRichBlockJSON.string(obj, "rationale"),
-                confidence: PlanParse.confidence(obj).map { min(99, max(1, $0)) },
-                reviewInDays: ChatRichBlockJSON.int(obj, "reviewInDays").flatMap { $0 > 0 ? $0 : nil },
-                killCriteria: ChatRichBlockJSON.string(obj, "killCriteria"),
-                path: ChatRichBlockJSON.string(obj, "path"),
-                rawSource: code.trimmingCharacters(in: .whitespacesAndNewlines)
-            ))
+        RustRichBlock.parse({ try parseRbDecision(source: code) }) { rb in
+            ChatDecisionSpec(
+                title: rb.title,
+                question: rb.question,
+                options: rb.options.map { ChatDecisionOption(name: $0.name, chosen: $0.chosen, pros: $0.pros, cons: $0.cons) },
+                rationale: rb.rationale,
+                confidence: rb.confidence.map { Int($0) },
+                reviewInDays: rb.reviewInDays.map { Int($0) },
+                killCriteria: rb.killCriteria,
+                path: rb.path,
+                rawSource: rb.rawSource
+            )
         }
     }
 
@@ -614,6 +542,16 @@ public enum ChatStanceSide: Int, Sendable, Equatable, Hashable, Comparable {
         }
     }
 
+    init(_ rb: RbStanceSide) {
+        switch rb {
+        case .forSide: self = .forSide
+        case .against: self = .against
+        case .mixed: self = .mixed
+        case .neutral: self = .neutral
+        case .other: self = .other
+        }
+    }
+
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
@@ -627,23 +565,6 @@ public struct ChatStance: Sendable, Equatable, Hashable {
         self.side = side
     }
 
-    /// for/support/yes read as "for", against/oppose/no as "against"; mixed and neutral as
-    /// themselves; any other phrase is kept as written.
-    public static func normalize(_ raw: String) -> ChatStance {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch trimmed.lowercased() {
-        case "for", "support", "supports", "supportive", "yes", "pro", "in favor", "in favour", "agree":
-            return ChatStance(label: "for", side: .forSide)
-        case "against", "oppose", "opposes", "opposed", "no", "con", "disagree":
-            return ChatStance(label: "against", side: .against)
-        case "mixed", "split", "partial", "partly":
-            return ChatStance(label: "mixed", side: .mixed)
-        case "neutral", "undecided", "abstain", "unsure":
-            return ChatStance(label: "neutral", side: .neutral)
-        default:
-            return ChatStance(label: trimmed, side: .other)
-        }
-    }
 }
 
 public struct ChatPosition: Sendable, Equatable, Hashable {
@@ -688,31 +609,20 @@ public struct ChatPositionsSpec: ChatRichBlockSpec {
     }
 
     public static func parse(_ code: String) -> Result<ChatPositionsSpec, ChatVisualizationError> {
-        ChatRichBlockJSON.object(code, kind: .positions).flatMap { obj in
-            let raw = ChatRichBlockJSON.objects(obj, "positions")
-            guard !raw.isEmpty else {
-                return .failure(ChatVisualizationError("A positions block needs a positions list."))
-            }
-            let positions = raw.compactMap { entry -> ChatPosition? in
-                guard let who = ChatRichBlockJSON.string(entry, "who", "name"),
-                      let stance = ChatRichBlockJSON.string(entry, "stance")
-                else { return nil }
-                return ChatPosition(
-                    who: who,
-                    stance: .normalize(stance),
-                    summary: ChatRichBlockJSON.string(entry, "summary"),
-                    confidence: PlanParse.confidence(entry)
-                )
-            }
-            guard !positions.isEmpty else {
-                return .failure(ChatVisualizationError("Each position needs who and stance."))
-            }
-            return .success(ChatPositionsSpec(
-                title: PlanParse.title(obj),
-                question: ChatRichBlockJSON.string(obj, "question"),
-                positions: positions,
-                verdict: ChatRichBlockJSON.string(obj, "verdict")
-            ))
+        RustRichBlock.parse({ try parseRbPositions(source: code) }) { rb in
+            ChatPositionsSpec(
+                title: rb.title,
+                question: rb.question,
+                positions: rb.positions.map { position in
+                    ChatPosition(
+                        who: position.who,
+                        stance: ChatStance(label: position.stance.label, side: ChatStanceSide(position.stance.side)),
+                        summary: position.summary,
+                        confidence: position.confidence.map { Int($0) }
+                    )
+                },
+                verdict: rb.verdict
+            )
         }
     }
 

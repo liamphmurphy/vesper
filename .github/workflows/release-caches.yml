@@ -78,7 +78,11 @@ jobs:
         with:
           path: macos/.build
           key: mac-release-build-${{ runner.os }}-${{ steps.swift.outputs.version }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift', 'macos/scripts/build-app.sh') }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.build.outputs.cache-hit != 'true'
+        with:
+          targets: aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
       - name: Build the app (release)
         if: steps.build.outputs.cache-hit != 'true'
         working-directory: macos
-        run: swift build -c release --product Vesper
+        run: ../scripts/build-rust-apple.sh && swift build -c release --product Vesper

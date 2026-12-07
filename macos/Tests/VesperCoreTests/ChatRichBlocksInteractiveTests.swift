@@ -366,7 +366,6 @@ final class ChatRichBlocksInteractiveTests: XCTestCase {
         XCTAssertEqual(ChatRecipeSpec.formatQuantity(12.5), "12.5")
         XCTAssertEqual(ChatRecipeSpec.formatQuantity(200), "200")
         XCTAssertEqual(ChatRecipeSpec.formatQuantity(133.333), "133.3")
-        XCTAssertEqual(ChatRecipeSpec.parseQuantity("1 1/2"), 1.5)
     }
 
     func testRecipeErrorsAndLenience() throws {

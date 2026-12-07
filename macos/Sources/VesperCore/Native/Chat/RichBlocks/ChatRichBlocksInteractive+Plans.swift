@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - week
 
@@ -56,48 +57,43 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
         parse(code, defaultTimeZone: .current)
     }
 
-    /// Parses with `defaultTimeZone` standing in for a missing or unknown `timezone`.
+    /// Parses with `defaultTimeZone` standing in for a missing or unknown `timezone`. The Rust core
+    /// reads the fence body; dates need the zone database and the calendar, so they're placed here.
     static func parse(_ code: String, defaultTimeZone: TimeZone) -> Result<ChatWeekSpec, ChatVisualizationError> {
-        let obj: [String: JSONValue]
-        switch ChatRichBlockJSON.object(code, kind: .week) {
-        case .success(let o): obj = o
-        case .failure(let e): return .failure(e)
-        }
-        guard let startText = ChatRichBlockJSON.string(obj, "start", "startDate") else {
-            return .failure(ChatVisualizationError("A week block needs a start date (yyyy-MM-dd)."))
-        }
-        let zone = ChatRichBlockJSON.string(obj, "timezone", "timeZone").flatMap(TimeZone.init(identifier:)) ?? defaultTimeZone
+        RustRichBlock.parse({ try parseRbWeek(source: code) }, map: { $0 })
+            .flatMap { layOut($0, defaultTimeZone: defaultTimeZone) }
+    }
+
+    private static func layOut(_ week: RbWeek, defaultTimeZone: TimeZone) -> Result<ChatWeekSpec, ChatVisualizationError> {
+        let zone = week.timeZone.flatMap(TimeZone.init(identifier:)) ?? defaultTimeZone
         let calendar = ActDay.gregorian(zone)
-        let dayText = String(startText.prefix(10))
+        let dayText = String(week.start.prefix(10))
         guard let first = ActDay.date(dayText, calendar: calendar) else {
             return .failure(ChatVisualizationError("This week block's start isn't a yyyy-MM-dd date."))
         }
-        let days = min(7, max(1, ChatRichBlockJSON.int(obj, "days") ?? 7))
-        var startHour = min(23, max(0, ChatRichBlockJSON.int(obj, "dayStartHour") ?? 8))
-        var endHour = min(24, max(1, ChatRichBlockJSON.int(obj, "dayEndHour") ?? 18))
-        if endHour <= startHour { (startHour, endHour) = (8, 18) }
+        let days = Int(week.days)
 
         let bounds = (0...days).compactMap { calendar.date(byAdding: .day, value: $0, to: first) }
         var items: [Item] = []
-        for (prefix, key, isSuggestion) in [("e", "events", false), ("s", "suggestions", true)] {
-            for (i, raw) in ChatRichBlockJSON.objects(obj, key).enumerated() {
-                guard let title = ChatRichBlockJSON.string(raw, "title"),
-                      let span = span(raw, calendar: calendar),
+        let lists: [(String, [RbWeekEntry], Bool)] = [("e", week.events, false), ("s", week.suggestions, true)]
+        for (prefix, entries, isSuggestion) in lists {
+            for entry in entries {
+                guard let span = span(entry, calendar: calendar),
                       let lo = bounds.first, let hi = bounds.last, span.start < hi, span.end > lo
                 else { continue }
                 items.append(Item(
-                    id: "\(prefix)\(i)", title: title, start: span.start, end: span.end,
-                    note: ChatRichBlockJSON.string(raw, "note"), isSuggestion: isSuggestion, allDay: span.allDay
+                    id: "\(prefix)\(entry.index)", title: entry.title, start: span.start, end: span.end,
+                    note: entry.note, isSuggestion: isSuggestion, allDay: span.allDay
                 ))
             }
         }
         return .success(ChatWeekSpec(
-            title: ChatRichBlockJSON.string(obj, "title"),
+            title: week.title,
             start: ActDay.string(first, calendar: calendar),
             days: days,
             timeZoneID: zone.identifier,
-            dayStartHour: startHour,
-            dayEndHour: endHour,
+            dayStartHour: Int(week.dayStartHour),
+            dayEndHour: Int(week.dayEndHour),
             items: items,
             dayBlocks: layout(items: items, dayBounds: bounds, calendar: calendar),
             allDayBars: allDayBars(items: items, dayBounds: bounds)
@@ -108,12 +104,12 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
     /// when its start is a bare date, or when it runs from one midnight to a later one, which is
     /// how an all-day event reads as times. All-day items cover whole days: a bare end date
     /// includes that day, and with no end the item is the start's day alone.
-    static func span(_ raw: [String: JSONValue], calendar: Calendar) -> (start: Date, end: Date, allDay: Bool)? {
+    static func span(_ entry: RbWeekEntry, calendar: Calendar) -> (start: Date, end: Date, allDay: Bool)? {
         let zone = calendar.timeZone
-        guard let startText = ChatRichBlockJSON.string(raw, "start") else { return nil }
-        let endText = ChatRichBlockJSON.string(raw, "end")
+        let startText = entry.start
+        let endText = entry.end
         let startDay = ActDay.date(startText, calendar: calendar)
-        if startDay != nil || ChatRichBlockJSON.bool(raw, "allDay", "all_day") == true {
+        if startDay != nil || entry.allDay {
             guard let s = startDay ?? localTime(startText, timeZone: zone).map(calendar.startOfDay(for:)) else { return nil }
             let end: Date?
             if let endText {
@@ -368,82 +364,18 @@ public struct ChatRecipeSpec: ChatRichBlockSpec {
     public var nutrition: [Nutrient]
 
     public static func parse(_ code: String) -> Result<ChatRecipeSpec, ChatVisualizationError> {
-        let obj: [String: JSONValue]
-        switch ChatRichBlockJSON.object(code, kind: .recipe) {
-        case .success(let o): obj = o
-        case .failure(let e): return .failure(e)
-        }
-        guard obj["ingredients"]?.arrayVal?.isEmpty == false else {
-            return .failure(ChatVisualizationError("A recipe block needs an ingredients list."))
-        }
-        guard obj["steps"]?.arrayVal?.isEmpty == false else {
-            return .failure(ChatVisualizationError("A recipe block needs a steps list."))
-        }
-        let ingredients = obj["ingredients"]?.arrayVal?.compactMap(ingredient) ?? []
-        guard !ingredients.isEmpty else {
-            return .failure(ChatVisualizationError("None of this recipe block's ingredients has an item."))
-        }
-        let steps = (obj["steps"]?.arrayVal ?? []).compactMap { entry -> Step? in
-            if let text = entry.trimmedString, !text.isEmpty { return Step(text: text) }
-            guard let o = entry.objectVal, let text = ChatRichBlockJSON.string(o, "text") else { return nil }
-            return Step(text: text, minutes: ChatRichBlockJSON.number(o, "minutes").flatMap { $0 > 0 ? $0 : nil })
-        }
-        guard !steps.isEmpty else {
-            return .failure(ChatVisualizationError("None of this recipe block's steps has text."))
-        }
-        return .success(ChatRecipeSpec(
-            title: ChatRichBlockJSON.string(obj, "title"),
-            servings: ChatRichBlockJSON.int(obj, "servings").flatMap { $0 > 0 ? $0 : nil },
-            prepMinutes: ChatRichBlockJSON.int(obj, "prepMinutes").flatMap { $0 > 0 ? $0 : nil },
-            cookMinutes: ChatRichBlockJSON.int(obj, "cookMinutes").flatMap { $0 > 0 ? $0 : nil },
-            tags: ActJSON.labels(obj, "tags"),
-            ingredients: ingredients,
-            steps: steps,
-            nutrition: nutrition(obj["nutrition"]?.objectVal ?? [:])
-        ))
-    }
-
-    private static func ingredient(_ entry: JSONValue) -> Ingredient? {
-        if let text = entry.trimmedString, !text.isEmpty { return Ingredient(item: text) }
-        guard let o = entry.objectVal, let item = ChatRichBlockJSON.string(o, "item", "name") else { return nil }
-        var unit = ChatRichBlockJSON.string(o, "unit")
-        var quantity = ChatRichBlockJSON.number(o, "quantity", "amount")
-        if quantity == nil, let written = ChatRichBlockJSON.string(o, "quantity", "amount") {
-            // "1 1/2" scales; "a pinch" stays as written beside the unit.
-            quantity = parseQuantity(written)
-            if quantity == nil { unit = [written, unit].compactMap { $0 }.joined(separator: " ") }
-        }
-        return Ingredient(item: item, quantity: quantity.flatMap { $0 > 0 ? $0 : nil }, unit: unit)
-    }
-
-    /// "1/2", "1 1/2" or "1.5" as a number.
-    static func parseQuantity(_ text: String) -> Double? {
-        let parts = text.trimmingCharacters(in: .whitespaces).split(separator: " ")
-        guard (1...2).contains(parts.count) else { return nil }
-        var total = 0.0
-        for part in parts {
-            let fraction = part.split(separator: "/")
-            if fraction.count == 2, let n = Double(fraction[0]), let d = Double(fraction[1]), d != 0 {
-                total += n / d
-            } else if let n = Double(part) {
-                total += n
-            } else {
-                return nil
-            }
-        }
-        return total
-    }
-
-    /// Nutrition keys in the usual label order, anything else alphabetically after.
-    private static func nutrition(_ obj: [String: JSONValue]) -> [Nutrient] {
-        let order = ["calories", "kcal", "protein", "carbs", "carbohydrates", "fat", "saturatedfat", "fiber", "sugar", "sodium"]
-        func rank(_ key: String) -> Int { order.firstIndex(of: key.lowercased().filter(\.isLetter)) ?? order.count }
-        return obj.keys
-            .sorted { (rank($0), $0.lowercased()) < (rank($1), $1.lowercased()) }
-            .compactMap { key in
-                guard let value = ActJSON.text(obj, key) else { return nil }
-                return Nutrient(name: key.prefix(1).uppercased() + key.dropFirst(), value: value)
-            }
+        RustRichBlock.parse({ try parseRbRecipe(source: code) }, map: { recipe in
+            ChatRecipeSpec(
+                title: recipe.title,
+                servings: recipe.servings.map { Int($0) },
+                prepMinutes: recipe.prepMinutes.map { Int($0) },
+                cookMinutes: recipe.cookMinutes.map { Int($0) },
+                tags: recipe.tags,
+                ingredients: recipe.ingredients.map { Ingredient(item: $0.item, quantity: $0.quantity, unit: $0.unit) },
+                steps: recipe.steps.map { Step(text: $0.text, minutes: $0.minutes) },
+                nutrition: recipe.nutrition.map { Nutrient(name: $0.name, value: $0.value) }
+            )
+        })
     }
 
     // MARK: Scaling
@@ -580,36 +512,22 @@ public struct ChatItinerarySpec: ChatRichBlockSpec {
     public var days: [Day]
 
     public static func parse(_ code: String) -> Result<ChatItinerarySpec, ChatVisualizationError> {
-        let obj: [String: JSONValue]
-        switch ChatRichBlockJSON.object(code, kind: .itinerary) {
-        case .success(let o): obj = o
-        case .failure(let e): return .failure(e)
-        }
-        let raws = ChatRichBlockJSON.objects(obj, "days")
-        guard !raws.isEmpty else {
-            return .failure(ChatVisualizationError("An itinerary block needs a days list."))
-        }
-        let days = raws.enumerated().compactMap { position, raw -> Day? in
-            let items = ChatRichBlockJSON.objects(raw, "items").compactMap { o -> Item? in
-                guard let title = ChatRichBlockJSON.string(o, "title") else { return nil }
-                return Item(
-                    time: ActJSON.text(o, "time"),
-                    title: title,
-                    place: ChatRichBlockJSON.string(o, "place", "location"),
-                    lat: ChatRichBlockJSON.number(o, "lat", "latitude"),
-                    lon: ChatRichBlockJSON.number(o, "lon", "lng", "longitude"),
-                    kind: Kind(rawValue: ChatRichBlockJSON.string(o, "kind", "type")?.lowercased() ?? "") ?? .other,
-                    confirmation: ActJSON.text(o, "confirmation"),
-                    note: ChatRichBlockJSON.string(o, "note")
-                )
-            }
-            guard !items.isEmpty else { return nil }
-            return Day(number: position + 1, date: ChatRichBlockJSON.string(raw, "date"), label: ChatRichBlockJSON.string(raw, "label", "title"), items: items)
-        }
-        guard !days.isEmpty else {
-            return .failure(ChatVisualizationError("None of this itinerary block's days has an item with a title."))
-        }
-        return .success(ChatItinerarySpec(title: ChatRichBlockJSON.string(obj, "title"), days: days))
+        RustRichBlock.parse({ try parseRbItinerary(source: code) }, map: { itinerary in
+            ChatItinerarySpec(title: itinerary.title, days: itinerary.days.map { day in
+                Day(number: Int(day.number), date: day.date, label: day.label, items: day.items.map { item in
+                    Item(
+                        time: item.time,
+                        title: item.title,
+                        place: item.place,
+                        lat: item.lat,
+                        lon: item.lon,
+                        kind: Kind(item.kind),
+                        confirmation: item.confirmation,
+                        note: item.note
+                    )
+                })
+            })
+        })
     }
 
     /// A day's header: "Fri 12 Mar · Arrive", the raw date when it isn't yyyy-MM-dd, or "Day 2"
@@ -637,5 +555,20 @@ public struct ChatItinerarySpec: ChatRichBlockSpec {
             return "**\(heading(i))**\n" + lines.joined(separator: "\n")
         }
         .joined(separator: "\n\n")
+    }
+}
+
+extension ChatItinerarySpec.Kind {
+    init(_ rust: RbItineraryKind) {
+        switch rust {
+        case .flight: self = .flight
+        case .train: self = .train
+        case .car: self = .car
+        case .stay: self = .stay
+        case .food: self = .food
+        case .sight: self = .sight
+        case .meeting: self = .meeting
+        case .other: self = .other
+        }
     }
 }

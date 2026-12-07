@@ -261,16 +261,6 @@ final class ChatRichBlocksPlanningTests: XCTestCase {
         XCTAssertTrue(md.contains("**Verdict:** Ship in-memory first"))
     }
 
-    func testStanceNormalization() {
-        XCTAssertEqual(ChatStance.normalize("Support").side, .forSide)
-        XCTAssertEqual(ChatStance.normalize("yes").label, "for")
-        XCTAssertEqual(ChatStance.normalize(" Oppose ").side, .against)
-        XCTAssertEqual(ChatStance.normalize("no").label, "against")
-        XCTAssertEqual(ChatStance.normalize("MIXED").side, .mixed)
-        XCTAssertEqual(ChatStance.normalize("neutral").side, .neutral)
-        XCTAssertEqual(ChatStance.normalize("for, with a budget cap"), ChatStance(label: "for, with a budget cap", side: .other))
-    }
-
     func testPositionsTallyGroupsOtherPhrasesLast() throws {
         let spec = try ChatPositionsSpec.parse(#"{"positions":[{"who":"A","stance":"later"},{"who":"B","stance":"no"},{"who":"C","stance":"yes"},{"who":"D","stance":"Later"},{"who":"E"}]}"#).get()
         XCTAssertEqual(spec.positions.count, 4)
@@ -309,8 +299,9 @@ final class ChatRichBlocksPlanningTests: XCTestCase {
         XCTAssertTrue(md.contains("Dark hex"))
     }
 
-    func testContrastRatiosAndLevels() throws {
-        let grey = try XCTUnwrap(ChatPaletteRGB(hex: "#767676"))
+    func testContrastRatiosAndLevels() {
+        // #767676, the lightest grey that passes AA on white. Hex parsing is the Rust core's now.
+        let grey = ChatPaletteRGB(red: 0x76 / 255, green: 0x76 / 255, blue: 0x76 / 255)
         XCTAssertEqual(grey.contrast(with: .white), 4.54, accuracy: 0.01)
         XCTAssertEqual(ChatPaletteRGB.black.contrast(with: .white), 21, accuracy: 0.0001)
         XCTAssertEqual(ChatPaletteRGB.white.contrast(with: .white), 1, accuracy: 0.0001)
@@ -324,15 +315,6 @@ final class ChatRichBlocksPlanningTests: XCTestCase {
         XCTAssertEqual(ChatContrastLevel.formatRatio(21), "21")
         XCTAssertEqual(ChatContrastLevel.formatRatio(4.54), "4.5")
         XCTAssertEqual(ChatContrastLevel.formatRatio(4.49), "4.4")
-    }
-
-    func testHexNormalization() {
-        XCTAssertEqual(ChatPaletteRGB(hex: "#fff")?.hex, "#FFFFFF")
-        XCTAssertEqual(ChatPaletteRGB(hex: "a1b")?.hex, "#AA11BB")
-        XCTAssertEqual(ChatPaletteRGB(hex: " 6b4eff ")?.hex, "#6B4EFF")
-        XCTAssertNil(ChatPaletteRGB(hex: "#12345"))
-        XCTAssertNil(ChatPaletteRGB(hex: "#GGGGGG"))
-        XCTAssertNil(ChatPaletteRGB(hex: "red"))
     }
 
     func testPaletteDropsInvalidColorsAndUnknownPairs() throws {

@@ -1,10 +1,12 @@
 import Foundation
+import VesperClient
 
 // MARK: - Interactive and everyday rich blocks
 //
-// ask, quiz and workout live here; week, recipe and itinerary in the `+Plans` file beside it. All
-// the logic the cards need (answer replies, set expansion, timers, week layout, scaling) is here so
-// it can be tested without a view.
+// ask, quiz and workout live here; week, recipe and itinerary in the `+Plans` file beside it. The
+// Rust core parses each fence body (`rust/vesper-client/src/rich_blocks/interactive`); the logic
+// the cards need on top (answer replies, timers, week layout, scaling) is here so it can be tested
+// without a view.
 
 // MARK: - Shared helpers
 
@@ -91,38 +93,6 @@ enum ActDay {
     }
 }
 
-/// Loose readers for values personas write either as a string or a number.
-enum ActJSON {
-    /// A trimmed string, or a number written as text ("10" for 10).
-    static func text(_ obj: [String: JSONValue], _ keys: String...) -> String? {
-        for key in keys {
-            switch obj[key] {
-            case .string(let s):
-                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !t.isEmpty { return t }
-            case .int(let n): return String(n)
-            case .double(let d): return ActNumber.format(d)
-            default: continue
-            }
-        }
-        return nil
-    }
-
-    /// Strings from an array whose entries are strings or objects with a label or value.
-    static func labels(_ obj: [String: JSONValue], _ key: String) -> [String] {
-        guard let arr = obj[key]?.arrayVal else { return [] }
-        var seen = Set<String>()
-        return arr.compactMap { entry -> String? in
-            switch entry {
-            case .string, .int, .double: return text(["v": entry], "v")
-            case .object(let o): return text(o, "label", "value", "title")
-            default: return nil
-            }
-        }
-        .filter { seen.insert($0).inserted }
-    }
-}
-
 // MARK: - ask
 
 /// Several questions answered together and sent back as one reply.
@@ -179,78 +149,9 @@ public struct ChatAskSpec: ChatRichBlockSpec {
     // MARK: Parsing
 
     public static func parse(_ code: String) -> Result<ChatAskSpec, ChatVisualizationError> {
-        let obj: [String: JSONValue]
-        switch ChatRichBlockJSON.object(code, kind: .ask) {
-        case .success(let o): obj = o
-        case .failure(let e): return .failure(e)
-        }
-        let raws = ChatRichBlockJSON.objects(obj, "fields", "questions")
-        guard !raws.isEmpty else {
-            return .failure(ChatVisualizationError("An ask block needs a fields list."))
-        }
-        var seen = Set<String>()
-        var fields: [Field] = []
-        for raw in raws {
-            guard let id = ChatRichBlockJSON.string(raw, "id", "name"), !seen.contains(id) else { continue }
-            let type = FieldType(rawValue: ChatRichBlockJSON.string(raw, "type")?.lowercased() ?? "") ?? .text
-            let options = ActJSON.labels(raw, "options")
-            if (type == .single || type == .multi) && options.isEmpty { continue }
-            seen.insert(id)
-            var field = Field(
-                id: id,
-                label: ChatRichBlockJSON.string(raw, "label", "question") ?? id,
-                type: type,
-                options: options,
-                defaultAnswer: nil,
-                placeholder: ChatRichBlockJSON.string(raw, "placeholder"),
-                help: ChatRichBlockJSON.string(raw, "help"),
-                required: ChatRichBlockJSON.bool(raw, "required") ?? false,
-                min: ChatRichBlockJSON.number(raw, "min"),
-                max: ChatRichBlockJSON.number(raw, "max"),
-                step: ChatRichBlockJSON.number(raw, "step")
-            )
-            field.defaultAnswer = raw["default"].flatMap { defaultAnswer($0, for: field) }
-            fields.append(field)
-        }
-        guard !fields.isEmpty else {
-            return .failure(ChatVisualizationError("None of this ask block's fields can be shown: each needs an id, a label and a type (single and multi need options)."))
-        }
-        return .success(ChatAskSpec(title: ChatRichBlockJSON.string(obj, "title"), fields: fields))
-    }
-
-    /// A field's `default`, kept only when it fits the field's type and options.
-    private static func defaultAnswer(_ value: JSONValue, for field: Field) -> Answer? {
-        func option(_ v: JSONValue) -> String? {
-            guard let s = ActJSON.text(["v": v], "v") else { return nil }
-            return field.options.first { $0.caseInsensitiveCompare(s) == .orderedSame }
-        }
-        switch field.type {
-        case .single:
-            return option(value).map { .choices([$0]) }
-        case .multi:
-            let picks = (value.arrayVal ?? [value]).compactMap(option)
-            return picks.isEmpty ? nil : .choices(field.options.filter(picks.contains))
-        case .text, .longtext:
-            return ActJSON.text(["v": value], "v").map(Answer.text)
-        case .number:
-            return ChatRichBlockJSON.number(["v": value], "v").map(Answer.number)
-        case .slider:
-            guard let n = ChatRichBlockJSON.number(["v": value], "v") else { return nil }
-            let range = field.sliderRange
-            return .number(Swift.min(range.upperBound, Swift.max(range.lowerBound, n)))
-        case .date:
-            guard let s = value.trimmedString,
-                  ActDay.date(s, calendar: ActDay.gregorian(TimeZone(secondsFromGMT: 0)!)) != nil
-            else { return nil }
-            return .date(s)
-        case .toggle:
-            if let b = value.boolVal { return .toggle(b) }
-            switch value.trimmedString?.lowercased() {
-            case "yes", "true", "on": return .toggle(true)
-            case "no", "false", "off": return .toggle(false)
-            default: return nil
-            }
-        }
+        RustRichBlock.parse({ try parseRbAsk(source: code) }, map: { ask in
+            ChatAskSpec(title: ask.title, fields: ask.fields.map { Field($0) })
+        })
     }
 
     // MARK: Answers
@@ -433,6 +334,50 @@ extension ChatAskSpec.Answer {
         else if case .bool(let b)? = obj["toggle"] { self = .toggle(b) }
         else { return nil }
     }
+
+    /// A default the Rust parser kept.
+    init(_ rust: RbAskAnswer) {
+        switch rust {
+        case .text(let value): self = .text(value)
+        case .choices(let values): self = .choices(values)
+        case .number(let value): self = .number(value)
+        case .date(let value): self = .date(value)
+        case .toggle(let value): self = .toggle(value)
+        }
+    }
+}
+
+extension ChatAskSpec.Field {
+    init(_ rust: RbAskField) {
+        self.init(
+            id: rust.id,
+            label: rust.label,
+            type: ChatAskSpec.FieldType(rust.kind),
+            options: rust.options,
+            defaultAnswer: rust.defaultAnswer.map { ChatAskSpec.Answer($0) },
+            placeholder: rust.placeholder,
+            help: rust.help,
+            required: rust.required,
+            min: rust.min,
+            max: rust.max,
+            step: rust.step
+        )
+    }
+}
+
+extension ChatAskSpec.FieldType {
+    init(_ rust: RbAskFieldKind) {
+        switch rust {
+        case .single: self = .single
+        case .multi: self = .multi
+        case .text: self = .text
+        case .longtext: self = .longtext
+        case .number: self = .number
+        case .slider: self = .slider
+        case .date: self = .date
+        case .toggle: self = .toggle
+        }
+    }
 }
 
 // MARK: - quiz
@@ -463,29 +408,13 @@ public struct ChatQuizSpec: ChatRichBlockSpec {
     }
 
     public static func parse(_ code: String) -> Result<ChatQuizSpec, ChatVisualizationError> {
-        let obj: [String: JSONValue]
-        switch ChatRichBlockJSON.object(code, kind: .quiz) {
-        case .success(let o): obj = o
-        case .failure(let e): return .failure(e)
-        }
-        let raws = ChatRichBlockJSON.objects(obj, "cards")
-        guard !raws.isEmpty else {
-            return .failure(ChatVisualizationError("A quiz block needs a cards list."))
-        }
-        let cards = raws.compactMap { raw -> Card? in
-            guard let front = ChatRichBlockJSON.string(raw, "front", "question"),
-                  let back = ChatRichBlockJSON.string(raw, "back", "answer")
-            else { return nil }
-            return Card(front: front, back: back, cardId: ChatRichBlockJSON.string(raw, "cardId", "card_id"))
-        }
-        guard !cards.isEmpty else {
-            return .failure(ChatVisualizationError("None of this quiz block's cards has both a front and a back."))
-        }
-        return .success(ChatQuizSpec(
-            title: ChatRichBlockJSON.string(obj, "title"),
-            deck: ChatRichBlockJSON.string(obj, "deck"),
-            cards: cards
-        ))
+        RustRichBlock.parse({ try parseRbQuiz(source: code) }, map: { quiz in
+            ChatQuizSpec(
+                title: quiz.title,
+                deck: quiz.deck,
+                cards: quiz.cards.map { Card(front: $0.front, back: $0.back, cardId: $0.cardId) }
+            )
+        })
     }
 
     /// The deck unsaved cards are added to.
@@ -543,64 +472,28 @@ public struct ChatWorkoutSpec: ChatRichBlockSpec {
 
     /// Rest when neither the exercise nor the block sets one.
     public static let defaultRestSeconds = 90
-    static let maxSets = 30
 
     public var title: String?
     public var restSeconds: Int?
     public var exercises: [Exercise]
 
     public static func parse(_ code: String) -> Result<ChatWorkoutSpec, ChatVisualizationError> {
-        let obj: [String: JSONValue]
-        switch ChatRichBlockJSON.object(code, kind: .workout) {
-        case .success(let o): obj = o
-        case .failure(let e): return .failure(e)
-        }
-        let raws = ChatRichBlockJSON.objects(obj, "exercises")
-        guard !raws.isEmpty else {
-            return .failure(ChatVisualizationError("A workout block needs an exercises list."))
-        }
-        let exercises = raws.compactMap(exercise)
-        guard !exercises.isEmpty else {
-            return .failure(ChatVisualizationError("None of this workout block's exercises has a name."))
-        }
-        return .success(ChatWorkoutSpec(
-            title: ChatRichBlockJSON.string(obj, "title"),
-            restSeconds: ChatRichBlockJSON.int(obj, "restSeconds", "rest").map { max(0, $0) },
-            exercises: exercises
-        ))
-    }
-
-    private static func exercise(_ raw: [String: JSONValue]) -> Exercise? {
-        guard let name = ChatRichBlockJSON.string(raw, "name") else { return nil }
-        let reps = ActJSON.text(raw, "reps").map(dashed)
-        let weight = ActJSON.text(raw, "weight")
-        var rows: [SetRow] = []
-        if let list = raw["sets"]?.arrayVal {
-            for entry in list.prefix(maxSets) {
-                if let o = entry.objectVal {
-                    rows.append(SetRow(reps: ActJSON.text(o, "reps").map(dashed) ?? reps, weight: ActJSON.text(o, "weight") ?? weight))
-                } else if let r = ActJSON.text(["v": entry], "v") {
-                    rows.append(SetRow(reps: dashed(r), weight: weight))
+        RustRichBlock.parse({ try parseRbWorkout(source: code) }, map: { workout in
+            ChatWorkoutSpec(
+                title: workout.title,
+                restSeconds: workout.restSeconds.map { Int($0) },
+                exercises: workout.exercises.map { exercise in
+                    Exercise(
+                        name: exercise.name,
+                        sets: exercise.sets.map { SetRow(reps: $0.reps, weight: $0.weight) },
+                        reps: exercise.reps,
+                        weight: exercise.weight,
+                        restSeconds: exercise.restSeconds.map { Int($0) },
+                        note: exercise.note
+                    )
                 }
-            }
-        }
-        if rows.isEmpty {
-            let count = min(maxSets, max(1, ChatRichBlockJSON.int(raw, "sets") ?? 1))
-            rows = Array(repeating: SetRow(reps: reps, weight: weight), count: count)
-        }
-        return Exercise(
-            name: name,
-            sets: rows,
-            reps: reps,
-            weight: weight,
-            restSeconds: ChatRichBlockJSON.int(raw, "restSeconds", "rest").map { max(0, $0) },
-            note: ChatRichBlockJSON.string(raw, "note")
-        )
-    }
-
-    /// "6-8" as "6–8": a hyphen between numbers reads as a range.
-    static func dashed(_ reps: String) -> String {
-        reps.replacingOccurrences(of: #"(\d)\s*-\s*(\d)"#, with: "$1–$2", options: .regularExpression)
+            )
+        })
     }
 
     // MARK: Derived

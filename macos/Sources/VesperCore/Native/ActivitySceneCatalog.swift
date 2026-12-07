@@ -1,14 +1,22 @@
 import Foundation
+import VesperClient
 
-/// Registry of all 71 native activity scenes (`68` unique definitions + `3` split aliases). The core,
-/// creation and tools scenes were ported 1:1 from the web's `activity-scene.tsx` and `globals.css`.
+/// Registry of all 71 native activity scenes (`68` unique definitions + `3` split aliases). The
+/// scenes themselves live in the Rust client core (`rust/vesper-client/src/scenes/catalog`), ported
+/// from the web's `activity-scene.tsx` and `globals.css`; this maps its records onto the Swift scene
+/// model the renderer paints.
 public enum ActivitySceneCatalog {
     public static let definitions: [ActivitySceneKind: ActivitySceneDefinition] = {
         var map: [ActivitySceneKind: ActivitySceneDefinition] = [:]
-        for (k, v) in coreDefinitions { map[k] = v }
-        for (k, v) in creationDefinitions { map[k] = v }
-        for (k, v) in toolsDefinitions { map[k] = v }
-        for (k, v) in featureDefinitions { map[k] = v }
+        for record in activitySceneDefinitions() {
+            // A kind this build doesn't know yet (a newer core) has nothing to show it.
+            guard let kind = ActivitySceneKind(rawValue: record.kind) else { continue }
+            map[kind] = ActivitySceneDefinition(
+                kind: kind,
+                rootAnimation: record.rootAnimation.map(motionAnimation),
+                nodes: record.nodes.map(sceneNode)
+            )
+        }
         return map
     }()
 
@@ -17,137 +25,163 @@ public enum ActivitySceneCatalog {
         return definitions[base] ?? ActivitySceneDefinition(kind: base, nodes: [])
     }
 
-    // MARK: - Shared SVG Geometry Helpers (activity-scene.tsx)
+    // MARK: - Rust records → Swift scene model
 
-    static func badgeCheck(x: Double, y: Double) -> SceneNode {
-        .path(
-            d: "M\(fmt(x - 2.4)) \(fmt(y))l1.7 1.7 3.2-3.4",
-            style: SceneStyle(
-                fill: nil,
-                stroke: .surface,
-                strokeWidth: 1.6,
-                lineCap: .round,
-                lineJoin: .round
+    private static func sceneNode(_ node: ScNode) -> SceneNode {
+        switch node {
+        case let .rect(x, y, width, height, rx, ry, style):
+            .rect(x: x, y: y, width: width, height: height, rx: rx, ry: ry, style: sceneStyle(style))
+        case let .circle(cx, cy, r, style):
+            .circle(cx: cx, cy: cy, r: r, style: sceneStyle(style))
+        case let .ellipse(cx, cy, rx, ry, style):
+            .ellipse(cx: cx, cy: cy, rx: rx, ry: ry, style: sceneStyle(style))
+        case let .line(x1, y1, x2, y2, style):
+            .line(x1: x1, y1: y1, x2: x2, y2: y2, style: sceneStyle(style))
+        case let .polyline(points, style):
+            .polyline(points: points.map { ScenePoint($0.x, $0.y) }, style: sceneStyle(style))
+        case let .polygon(points, style):
+            .polygon(points: points.map { ScenePoint($0.x, $0.y) }, style: sceneStyle(style))
+        case let .path(d, style):
+            .path(d: d, style: sceneStyle(style))
+        case let .text(x, y, string, fontSize, fontWeight, anchor, fill, style):
+            .text(
+                x: x,
+                y: y,
+                string: string,
+                fontSize: fontSize,
+                fontWeight: Int(fontWeight),
+                anchor: textAnchor(anchor),
+                fill: colorToken(fill),
+                style: sceneStyle(style)
             )
-        )
-    }
-
-    static func doneBadge(x: Double, y: Double) -> [SceneNode] {
-        [
-            .circle(cx: x, cy: y, r: 5.5, style: .done),
-            badgeCheck(x: x, y: y),
-        ]
-    }
-
-    static func sparklePath(x: Double, y: Double, s: Double) -> String {
-        let a = fmt(s * 0.25)
-        let b = fmt(s * 0.75)
-        let na = fmt(-s * 0.25)
-        let nb = fmt(-s * 0.75)
-        return "M\(fmt(x)) \(fmt(y - s))l\(a) \(b)l\(b) \(a)l\(nb) \(a)l\(na) \(b)l\(na) \(nb)l\(nb) \(na)l\(b) \(na)z"
-    }
-
-    static func folderNodes(x: Double) -> [SceneNode] {
-        [
-            .rect(x: x + 2, y: 15, width: 12, height: 7, rx: 1.5, style: .paper),
-            .rect(x: x, y: 19, width: 30, height: 25, rx: 2.5, style: .paper),
-            .path(
-                d: "M\(fmt(x + 6)) 28H\(fmt(x + 22)) M\(fmt(x + 6)) 35H\(fmt(x + 16))",
-                style: SceneStyle.line.withStrokeWidth(1.5)
-            ),
-        ]
-    }
-
-    static func shelfTile(x: Double, y: Double, thumb: [SceneNode]) -> [SceneNode] {
-        [.rect(x: x, y: y, width: 22, height: 19, rx: 2, style: .paper)] + thumb
-    }
-
-    static func fmt(_ v: Double) -> String {
-        if v == v.rounded() { return String(Int(v)) }
-        var s = String(format: "%.6g", v)
-        if s.contains(".") {
-            while s.hasSuffix("0") { s.removeLast() }
-            if s.hasSuffix(".") { s.removeLast() }
+        case let .group(style, children):
+            .group(style: sceneStyle(style), children: children.map(sceneNode))
+        case let .viewport(x, y, width, height, children):
+            .viewport(x: x, y: y, width: width, height: height, children: children.map(sceneNode))
         }
-        return s
     }
 
-    // MARK: - Shared Animations (globals.css)
-
-    static let sceneLink = MotionAnimation(
-        name: "scene-link",
-        duration: 4.0,
-        easing: .easeInOut,
-        fillMode: .both,
-        keyframes: [
-            .at(0.0, dashOffset: 1),
-            .at(0.25, opacity: 1, dashOffset: 0),
-            .at(0.8, opacity: 1, dashOffset: 0),
-            .at(1.0, opacity: 0, dashOffset: 0),
-        ]
-    )
-
-    static let sceneNode = MotionAnimation(
-        name: "scene-node",
-        duration: 2.4,
-        easing: .easeInOut,
-        keyframes: [
-            .at(0.5, scale: 1.25),
-        ]
-    )
-
-    static let scenePlug = MotionAnimation(
-        name: "scene-plug",
-        duration: 2.4,
-        easing: .easeInOut,
-        keyframes: [
-            .at(0.0, tx: 0),
-            .at(0.5, tx: 14),
-            .at(1.0, tx: 0),
-        ]
-    )
-
-    static let sceneCaret = MotionAnimation(
-        name: "scene-caret",
-        duration: 0.8,
-        easing: .steps(1),
-        keyframes: [
-            .at(0.5, opacity: 0),
-        ]
-    )
-
-    static let sceneSpin = MotionAnimation(
-        name: "scene-spin",
-        duration: 4.0,
-        easing: .linear,
-        keyframes: [
-            .at(1.0, rot: 360),
-        ]
-    )
-
-    static let sceneSpinReverse = MotionAnimation(
-        name: "scene-spin",
-        duration: 4.0,
-        easing: .linear,
-        direction: .reverse,
-        keyframes: [
-            .at(1.0, rot: 360),
-        ]
-    )
-
-    static func storyAnim(
-        _ name: String,
-        easing: MotionEasing = .easeOut,
-        delay: Double = 0,
-        _ keyframes: [MotionKeyframe]
-    ) -> MotionAnimation {
-        MotionAnimation(
-            name: name,
-            duration: 4.8,
-            delay: delay,
-            easing: easing,
-            fillMode: .both,
-            keyframes: keyframes
+    private static func sceneStyle(_ style: ScStyle) -> SceneStyle {
+        SceneStyle(
+            fill: style.fill.map(colorToken),
+            fillOpacity: style.fillOpacity,
+            stroke: style.stroke.map(colorToken),
+            strokeOpacity: style.strokeOpacity,
+            strokeWidth: style.strokeWidth,
+            lineCap: lineCap(style.lineCap),
+            lineJoin: lineJoin(style.lineJoin),
+            dashArray: style.dashArray,
+            pathLengthOne: style.pathLengthOne,
+            opacity: style.opacity,
+            baseDashOffset: style.baseDashOffset,
+            baseTransform: motionTransform(style.baseTransform),
+            transformOrigin: transformOrigin(style.transformOrigin),
+            animation: style.animation.map(motionAnimation)
         )
+    }
+
+    private static func motionAnimation(_ animation: ScAnimation) -> MotionAnimation {
+        MotionAnimation(
+            name: animation.name,
+            duration: animation.duration,
+            delay: animation.delay,
+            easing: motionEasing(animation.easing),
+            direction: motionDirection(animation.direction),
+            fillMode: motionFillMode(animation.fillMode),
+            keyframes: animation.keyframes.map { keyframe in
+                MotionKeyframe(
+                    offset: keyframe.offset,
+                    transform: keyframe.transform.map(motionTransform),
+                    opacity: keyframe.opacity,
+                    dashOffset: keyframe.dashOffset,
+                    blur: keyframe.blur,
+                    fill: keyframe.fill.map(colorToken)
+                )
+            }
+        )
+    }
+
+    private static func motionTransform(_ t: ScTransform) -> MotionTransform {
+        MotionTransform(tx: t.tx, ty: t.ty, rot: t.rot, sx: t.sx, sy: t.sy)
+    }
+
+    private static func motionEasing(_ easing: ScEasing) -> MotionEasing {
+        switch easing {
+        case .linear: .linear
+        case .ease: .ease
+        case .easeIn: .easeIn
+        case .easeOut: .easeOut
+        case .easeInOut: .easeInOut
+        case let .cubicBezier(x1, y1, x2, y2): .cubicBezier(x1, y1, x2, y2)
+        case let .steps(count): .steps(Int(count))
+        }
+    }
+
+    private static func motionDirection(_ direction: ScDirection) -> MotionDirection {
+        switch direction {
+        case .normal: .normal
+        case .reverse: .reverse
+        case .alternate: .alternate
+        case .alternateReverse: .alternateReverse
+        }
+    }
+
+    private static func motionFillMode(_ fillMode: ScFillMode) -> MotionFillMode {
+        switch fillMode {
+        case .none: .none
+        case .forwards: .forwards
+        case .backwards: .backwards
+        case .both: .both
+        }
+    }
+
+    private static func colorToken(_ token: ScColorToken) -> SceneColorToken {
+        switch token {
+        case .accent: .accent
+        case .stateDone: .stateDone
+        case .stateProgress: .stateProgress
+        case .text: .text
+        case .textTertiary: .textTertiary
+        case .surface: .surface
+        case .surfaceRaised: .surfaceRaised
+        case .surfaceSunken: .surfaceSunken
+        case .borderSubtle: .borderSubtle
+        case .borderStrong: .borderStrong
+        }
+    }
+
+    private static func transformOrigin(_ origin: ScTransformOrigin) -> SceneTransformOrigin {
+        switch origin {
+        case .zero: .zero
+        case .center: .center
+        case .leftCenter: .leftCenter
+        case .centerBottom: .centerBottom
+        case .leftBottom: .leftBottom
+        case let .point(x, y): .point(x: x, y: y)
+        }
+    }
+
+    private static func lineCap(_ cap: ScLineCap) -> SceneLineCap {
+        switch cap {
+        case .butt: .butt
+        case .round: .round
+        case .square: .square
+        }
+    }
+
+    private static func lineJoin(_ join: ScLineJoin) -> SceneLineJoin {
+        switch join {
+        case .miter: .miter
+        case .round: .round
+        case .bevel: .bevel
+        }
+    }
+
+    private static func textAnchor(_ anchor: ScTextAnchor) -> SceneTextAnchor {
+        switch anchor {
+        case .start: .start
+        case .middle: .middle
+        case .end: .end
+        }
     }
 }

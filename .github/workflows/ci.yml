@@ -148,6 +148,13 @@ jobs:
           restore-keys: |
             swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift') }}-
             swiftpm-ci-${{ runner.os }}-
+      # VesperCore links rust/vesper-client (scripts/build-rust-apple.sh, run by the make targets).
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
       - name: Build and test
         run: make test-mac
       - name: Build iOS companion (Simulator)
@@ -156,10 +163,6 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
       - name: Build Rust sidecars for live stack E2E
         run: cargo build --manifest-path rust/Cargo.toml --bins
       - name: Swift VesperCore ↔ live Go stack + fake-harness E2E

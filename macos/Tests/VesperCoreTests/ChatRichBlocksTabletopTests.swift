@@ -238,11 +238,6 @@ final class ChatRichBlocksTabletopTests: XCTestCase {
         for (cr, value) in xp {
             XCTAssertEqual(TabRules.experience(cr: cr), value, "CR \(cr)")
         }
-        XCTAssertEqual(TabRules.crText(.double(0.25)), "1/4")
-        XCTAssertEqual(TabRules.crText(.double(0.125)), "1/8")
-        XCTAssertEqual(TabRules.crText(.int(5)), "5")
-        XCTAssertEqual(TabRules.crText(.string("½")), "1/2")
-        XCTAssertEqual(TabRules.crText(.string("3 (XP 700)")), "3")
     }
 
     // MARK: Dice

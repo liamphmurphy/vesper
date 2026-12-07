@@ -1,9 +1,14 @@
 import CoreGraphics
 import Foundation
 import os
+import VesperClient
 
-/// Pure SVG path `d` parser (`M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `S/s`, `Q/q`, `T/t`, `A/a`, `Z/z`)
+/// SVG path `d` parser (`M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `S/s`, `Q/q`, `T/t`, `A/a`, `Z/z`)
 /// and exact arc-length trimmer for `pathLength=1` `stroke-dashoffset` animations.
+///
+/// The grammar (arcs included) lives in the Rust client core (`rust/vesper-client`,
+/// `scenes::svg_path`): one FFI call per distinct `d`, whose result `parse` caches, so drawing
+/// never crosses FFI. Trimming stays here: it runs per frame on the cached `CGPath`.
 public enum SVGPathParser {
     private struct SendablePathBox: @unchecked Sendable {
         let path: CGPath
@@ -23,182 +28,22 @@ public enum SVGPathParser {
     /// Parses an SVG `d` string without touching the shared cache.
     public static func parseUncached(_ d: String) -> CGPath {
         let path = CGMutablePath()
-        var scanner = Scanner(d)
-        var current = CGPoint.zero
-        var subpathStart = CGPoint.zero
-        var lastCubicCP: CGPoint?
-        var lastQuadCP: CGPoint?
-        var prevCommand: Character?
-        var command: Character?
-
-        while true {
-            scanner.skipSeparators()
-            if let cmd = scanner.peekCommand() {
-                scanner.advance()
-                command = cmd
-            } else if let currentCmd = command, scanner.hasNumberStart() {
-                // Repeated implicit coordinates; `M`/`m` turn into `L`/`l`.
-                if currentCmd == "M" { command = "L" }
-                else if currentCmd == "m" { command = "l" }
-            } else {
-                break
-            }
-
-            guard let active = command else { break }
-
-            switch active {
-            case "M", "m":
-                guard let x = scanner.readNumber(), let y = scanner.readNumber() else {
-                    command = nil
-                    break
-                }
-                let pt = active == "m" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                path.move(to: pt)
-                current = pt
-                subpathStart = pt
-                lastCubicCP = nil
-                lastQuadCP = nil
-                prevCommand = active
-
-            case "L", "l":
-                guard let x = scanner.readNumber(), let y = scanner.readNumber() else {
-                    command = nil
-                    break
-                }
-                let pt = active == "l" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                path.addLine(to: pt)
-                current = pt
-                lastCubicCP = nil
-                lastQuadCP = nil
-                prevCommand = active
-
-            case "H", "h":
-                guard let x = scanner.readNumber() else {
-                    command = nil
-                    break
-                }
-                let pt = CGPoint(x: active == "h" ? current.x + x : x, y: current.y)
-                path.addLine(to: pt)
-                current = pt
-                lastCubicCP = nil
-                lastQuadCP = nil
-                prevCommand = active
-
-            case "V", "v":
-                guard let y = scanner.readNumber() else {
-                    command = nil
-                    break
-                }
-                let pt = CGPoint(x: current.x, y: active == "v" ? current.y + y : y)
-                path.addLine(to: pt)
-                current = pt
-                lastCubicCP = nil
-                lastQuadCP = nil
-                prevCommand = active
-
-            case "C", "c":
-                guard let x1 = scanner.readNumber(), let y1 = scanner.readNumber(),
-                      let x2 = scanner.readNumber(), let y2 = scanner.readNumber(),
-                      let x = scanner.readNumber(), let y = scanner.readNumber() else {
-                    command = nil
-                    break
-                }
-                let rel = active == "c"
-                let cp1 = rel ? CGPoint(x: current.x + x1, y: current.y + y1) : CGPoint(x: x1, y: y1)
-                let cp2 = rel ? CGPoint(x: current.x + x2, y: current.y + y2) : CGPoint(x: x2, y: y2)
-                let end = rel ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                path.addCurve(to: end, control1: cp1, control2: cp2)
-                current = end
-                lastCubicCP = cp2
-                lastQuadCP = nil
-                prevCommand = active
-
-            case "S", "s":
-                guard let x2 = scanner.readNumber(), let y2 = scanner.readNumber(),
-                      let x = scanner.readNumber(), let y = scanner.readNumber() else {
-                    command = nil
-                    break
-                }
-                let cp1: CGPoint = if let prev = prevCommand, "CcSs".contains(prev), let last = lastCubicCP {
-                    CGPoint(x: 2 * current.x - last.x, y: 2 * current.y - last.y)
-                } else {
-                    current
-                }
-                let rel = active == "s"
-                let cp2 = rel ? CGPoint(x: current.x + x2, y: current.y + y2) : CGPoint(x: x2, y: y2)
-                let end = rel ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                path.addCurve(to: end, control1: cp1, control2: cp2)
-                current = end
-                lastCubicCP = cp2
-                lastQuadCP = nil
-                prevCommand = active
-
-            case "Q", "q":
-                guard let x1 = scanner.readNumber(), let y1 = scanner.readNumber(),
-                      let x = scanner.readNumber(), let y = scanner.readNumber() else {
-                    command = nil
-                    break
-                }
-                let rel = active == "q"
-                let cp = rel ? CGPoint(x: current.x + x1, y: current.y + y1) : CGPoint(x: x1, y: y1)
-                let end = rel ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                path.addQuadCurve(to: end, control: cp)
-                current = end
-                lastQuadCP = cp
-                lastCubicCP = nil
-                prevCommand = active
-
-            case "T", "t":
-                guard let x = scanner.readNumber(), let y = scanner.readNumber() else {
-                    command = nil
-                    break
-                }
-                let cp: CGPoint = if let prev = prevCommand, "QqTt".contains(prev), let last = lastQuadCP {
-                    CGPoint(x: 2 * current.x - last.x, y: 2 * current.y - last.y)
-                } else {
-                    current
-                }
-                let end = active == "t" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                path.addQuadCurve(to: end, control: cp)
-                current = end
-                lastQuadCP = cp
-                lastCubicCP = nil
-                prevCommand = active
-
-            case "A", "a":
-                guard let rx = scanner.readNumber(), let ry = scanner.readNumber(),
-                      let rot = scanner.readNumber(),
-                      let largeArc = scanner.readFlag(), let sweep = scanner.readFlag(),
-                      let x = scanner.readNumber(), let y = scanner.readNumber() else {
-                    command = nil
-                    break
-                }
-                let end = active == "a" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                appendArc(
-                    to: path,
-                    from: current,
-                    to: end,
-                    rx: rx,
-                    ry: ry,
-                    xAxisRotation: rot,
-                    largeArc: largeArc,
-                    sweep: sweep
+        for command in parseSvgPath(d: d) {
+            switch command {
+            case .moveTo(let x, let y):
+                path.move(to: CGPoint(x: x, y: y))
+            case .lineTo(let x, let y):
+                path.addLine(to: CGPoint(x: x, y: y))
+            case .quadTo(let cx, let cy, let x, let y):
+                path.addQuadCurve(to: CGPoint(x: x, y: y), control: CGPoint(x: cx, y: cy))
+            case .cubicTo(let c1x, let c1y, let c2x, let c2y, let x, let y):
+                path.addCurve(
+                    to: CGPoint(x: x, y: y),
+                    control1: CGPoint(x: c1x, y: c1y),
+                    control2: CGPoint(x: c2x, y: c2y)
                 )
-                current = end
-                lastCubicCP = nil
-                lastQuadCP = nil
-                prevCommand = active
-
-            case "Z", "z":
+            case .close:
                 path.closeSubpath()
-                current = subpathStart
-                lastCubicCP = nil
-                lastQuadCP = nil
-                prevCommand = active
-                command = nil
-
-            default:
-                command = nil
             }
         }
         return path
@@ -240,100 +85,6 @@ public enum SVGPathParser {
             seg.appendSlice(from: u0, to: u1, into: out, cursor: &cursor)
         }
         return out
-    }
-
-    // MARK: - Elliptical Arc Conversion (W3C SVG 1.1 F.6.5 / F.6.6)
-
-    private static func appendArc(
-        to path: CGMutablePath,
-        from p0: CGPoint,
-        to p1: CGPoint,
-        rx rawRx: CGFloat,
-        ry rawRy: CGFloat,
-        xAxisRotation: CGFloat,
-        largeArc: Bool,
-        sweep: Bool
-    ) {
-        if abs(p0.x - p1.x) < 1e-9 && abs(p0.y - p1.y) < 1e-9 { return }
-        var rx = abs(rawRx)
-        var ry = abs(rawRy)
-        if rx < 1e-9 || ry < 1e-9 {
-            path.addLine(to: p1)
-            return
-        }
-
-        let phi = Double(xAxisRotation) * .pi / 180
-        let cosPhi = cos(phi)
-        let sinPhi = sin(phi)
-
-        let dx2 = Double(p0.x - p1.x) * 0.5
-        let dy2 = Double(p0.y - p1.y) * 0.5
-        let x1p = cosPhi * dx2 + sinPhi * dy2
-        let y1p = -sinPhi * dx2 + cosPhi * dy2
-
-        var rxd = Double(rx)
-        var ryd = Double(ry)
-        let lambda = (x1p * x1p) / (rxd * rxd) + (y1p * y1p) / (ryd * ryd)
-        if lambda > 1 {
-            let scale = sqrt(lambda)
-            rxd *= scale
-            ryd *= scale
-            rx = CGFloat(rxd)
-            ry = CGFloat(ryd)
-        }
-
-        let rx2 = rxd * rxd
-        let ry2 = ryd * ryd
-        let x1p2 = x1p * x1p
-        let y1p2 = y1p * y1p
-        let num = max(0, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2)
-        let den = rx2 * y1p2 + ry2 * x1p2
-        let factor = (den > 0 ? sqrt(num / den) : 0) * (largeArc == sweep ? -1.0 : 1.0)
-        let cxp = factor * (rxd * y1p / ryd)
-        let cyp = factor * (-ryd * x1p / rxd)
-
-        let cx = cosPhi * cxp - sinPhi * cyp + Double(p0.x + p1.x) * 0.5
-        let cy = sinPhi * cxp + cosPhi * cyp + Double(p0.y + p1.y) * 0.5
-
-        func vectorAngle(_ ux: Double, _ uy: Double, _ vx: Double, _ vy: Double) -> Double {
-            let dot = ux * vx + uy * vy
-            let len = sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy))
-            let cosVal = len > 0 ? min(1, max(-1, dot / len)) : 1
-            let sign = (ux * vy - uy * vx) < 0 ? -1.0 : 1.0
-            return sign * acos(cosVal)
-        }
-
-        let ux = (x1p - cxp) / rxd
-        let uy = (y1p - cyp) / ryd
-        let vx = (-x1p - cxp) / rxd
-        let vy = (-y1p - cyp) / ryd
-
-        let theta1 = vectorAngle(1, 0, ux, uy)
-        var dTheta = vectorAngle(ux, uy, vx, vy)
-        if !sweep && dTheta > 0 { dTheta -= 2 * .pi }
-        if sweep && dTheta < 0 { dTheta += 2 * .pi }
-
-        let segments = max(1, Int(ceil(abs(dTheta) / (.pi * 0.5))))
-        let delta = dTheta / Double(segments)
-        let alpha = (4.0 / 3.0) * tan(delta * 0.25)
-
-        func mapPoint(_ x: Double, _ y: Double) -> CGPoint {
-            CGPoint(
-                x: cx + cosPhi * rxd * x - sinPhi * ryd * y,
-                y: cy + sinPhi * rxd * x + cosPhi * ryd * y
-            )
-        }
-
-        for i in 0..<segments {
-            let t1 = theta1 + Double(i) * delta
-            let t2 = t1 + delta
-            let x1 = cos(t1), y1 = sin(t1)
-            let x2 = cos(t2), y2 = sin(t2)
-            let cp1 = mapPoint(x1 - alpha * y1, y1 + alpha * x1)
-            let cp2 = mapPoint(x2 + alpha * y2, y2 - alpha * x2)
-            let end = i == segments - 1 ? p1 : mapPoint(x2, y2)
-            path.addCurve(to: end, control1: cp1, control2: cp2)
-        }
     }
 
     // MARK: - Path Flattening & Trimming
@@ -511,106 +262,5 @@ public enum SVGPathParser {
         let p123 = lerp(p12, p23, t)
         let p0123 = lerp(p012, p123, t)
         return ((p0, p01, p012, p0123), (p0123, p123, p23, p3))
-    }
-
-    // MARK: - Compact SVG `d` Token Scanner
-
-    private struct Scanner {
-        private let bytes: [UInt8]
-        private var index = 0
-
-        init(_ string: String) {
-            self.bytes = Array(string.utf8)
-        }
-
-        mutating func skipSeparators() {
-            while index < bytes.count {
-                let b = bytes[index]
-                if b == 0x2C /* , */ || b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
-                    index += 1
-                } else {
-                    break
-                }
-            }
-        }
-
-        func peekCommand() -> Character? {
-            guard index < bytes.count else { return nil }
-            let b = bytes[index]
-            if (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) {
-                let ch = Character(UnicodeScalar(b))
-                return "MmLlHhVvCcSsQqTtAaZz".contains(ch) ? ch : nil
-            }
-            return nil
-        }
-
-        mutating func advance() {
-            index += 1
-        }
-
-        func hasNumberStart() -> Bool {
-            guard index < bytes.count else { return false }
-            let b = bytes[index]
-            return (b >= 0x30 && b <= 0x39) || b == 0x2B /* + */ || b == 0x2D /* - */ || b == 0x2E /* . */
-        }
-
-        mutating func readFlag() -> Bool? {
-            skipSeparators()
-            guard index < bytes.count else { return nil }
-            let b = bytes[index]
-            if b == 0x30 /* 0 */ {
-                index += 1
-                return false
-            }
-            if b == 0x31 /* 1 */ {
-                index += 1
-                return true
-            }
-            return nil
-        }
-
-        mutating func readNumber() -> CGFloat? {
-            skipSeparators()
-            guard index < bytes.count else { return nil }
-            let start = index
-            if bytes[index] == 0x2B || bytes[index] == 0x2D {
-                index += 1
-            }
-            var sawDigit = false
-            while index < bytes.count, bytes[index] >= 0x30 && bytes[index] <= 0x39 {
-                sawDigit = true
-                index += 1
-            }
-            if index < bytes.count, bytes[index] == 0x2E /* . */ {
-                index += 1
-                while index < bytes.count, bytes[index] >= 0x30 && bytes[index] <= 0x39 {
-                    sawDigit = true
-                    index += 1
-                }
-            }
-            guard sawDigit else {
-                index = start
-                return nil
-            }
-            if index < bytes.count, bytes[index] == 0x65 /* e */ || bytes[index] == 0x45 /* E */ {
-                let expStart = index
-                index += 1
-                if index < bytes.count, bytes[index] == 0x2B || bytes[index] == 0x2D {
-                    index += 1
-                }
-                var expDigits = false
-                while index < bytes.count, bytes[index] >= 0x30 && bytes[index] <= 0x39 {
-                    expDigits = true
-                    index += 1
-                }
-                if !expDigits { index = expStart }
-            }
-            guard let str = String(bytes: bytes[start..<index], encoding: .utf8),
-                  let val = Double(str) else {
-                index = start
-                return nil
-            }
-            return CGFloat(val)
-        }
     }
 }

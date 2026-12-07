@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - cron
 
@@ -21,6 +22,15 @@ public struct ChatCronSpec: ChatRichBlockSpec {
             case .success(let s): parsed = s
             case .failure(let e): error = e.message
             }
+        }
+
+        /// An entry the Rust parser already read the schedule of.
+        init(_ entry: RbCronEntry) {
+            schedule = entry.schedule
+            label = entry.label
+            command = entry.command
+            parsed = entry.parsed.map { Schedule($0) }
+            error = entry.error
         }
 
         /// The row's heading: the label, else the command, else the schedule.
@@ -53,55 +63,9 @@ public struct ChatCronSpec: ChatRichBlockSpec {
     // MARK: Parsing
 
     public static func parse(_ code: String) -> Result<ChatCronSpec, ChatVisualizationError> {
-        if !ChatRichBlockJSON.looksLikeJSON(code) { return parseCrontab(code) }
-        switch ChatRichBlockJSON.object(code, kind: .cron) {
-        case .failure(let error): return .failure(error)
-        case .success(let obj):
-            let entries = (obj["entries"]?.arrayVal ?? []).compactMap { item -> Entry? in
-                if let schedule = item.trimmedString { return Entry(schedule: schedule) }
-                guard let e = item.objectVal, let schedule = ChatRichBlockJSON.string(e, "schedule", "expression", "cron") else { return nil }
-                return Entry(
-                    schedule: schedule,
-                    label: ChatRichBlockJSON.string(e, "label", "name"),
-                    command: ChatRichBlockJSON.string(e, "command")
-                )
-            }
-            guard !entries.isEmpty else {
-                return .failure(ChatVisualizationError("A cron block needs entries, each with a schedule."))
-            }
-            return .success(ChatCronSpec(
-                title: ChatRichBlockJSON.string(obj, "title"),
-                timezone: ChatRichBlockJSON.string(obj, "timezone", "timeZone", "tz"),
-                entries: entries
-            ))
+        RustRichBlock.parse({ try parseRbCron(source: code) }) { (r: RbCron) in
+            ChatCronSpec(title: r.title, timezone: r.timezone, entries: r.entries.map { Entry($0) })
         }
-    }
-
-    /// Crontab lines: five fields or a macro, then the command. Blank lines, `#` comments and
-    /// `NAME=value` settings are skipped, except `CRON_TZ=` and `TZ=`, which set the time zone.
-    private static func parseCrontab(_ code: String) -> Result<ChatCronSpec, ChatVisualizationError> {
-        var entries: [Entry] = []
-        var timezone: String?
-        for raw in EngText.lines(code) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
-            if let m = line.wholeMatch(of: /([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)/) {
-                if m.1 == "CRON_TZ" || m.1 == "TZ" {
-                    let value = m.2.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
-                    if !value.isEmpty { timezone = value }
-                }
-                continue
-            }
-            let tokens = line.split(whereSeparator: \.isWhitespace)
-            let fieldCount = tokens.first?.hasPrefix("@") == true ? 1 : min(5, tokens.count)
-            let schedule = tokens.prefix(fieldCount).joined(separator: " ")
-            let command = tokens.dropFirst(fieldCount).joined(separator: " ")
-            entries.append(Entry(schedule: schedule, command: command.isEmpty ? nil : command))
-        }
-        guard !entries.isEmpty else {
-            return .failure(ChatVisualizationError("A cron block needs at least one schedule line."))
-        }
-        return .success(ChatCronSpec(timezone: timezone, entries: entries))
     }
 
     // MARK: Formatting
@@ -170,105 +134,9 @@ extension ChatCronSpec {
         public var dowStar: Bool
         public var isReboot: Bool
 
-        static let macros: [String: String] = [
-            "@yearly": "0 0 1 1 *",
-            "@annually": "0 0 1 1 *",
-            "@monthly": "0 0 1 * *",
-            "@weekly": "0 0 * * 0",
-            "@daily": "0 0 * * *",
-            "@midnight": "0 0 * * *",
-            "@hourly": "0 * * * *",
-        ]
-
-        static let monthNames = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
-        static let dayNames = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
-
+        /// Reads a five-field schedule, a macro (`@daily`) or `@reboot` with the Rust parser.
         public static func parse(_ text: String) -> Result<Schedule, ChatVisualizationError> {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.lowercased() == "@reboot" {
-                return .success(Schedule(minutes: [], hours: [], daysOfMonth: [], months: [], daysOfWeek: [], minuteStar: false, hourStar: false, domStar: false, dowStar: false, isReboot: true))
-            }
-            var expression = trimmed
-            if trimmed.hasPrefix("@") {
-                guard let expanded = macros[trimmed.lowercased()] else {
-                    return .failure(ChatVisualizationError("\(trimmed) isn't a cron macro (use @hourly, @daily, @weekly, @monthly, @yearly or @reboot)."))
-                }
-                expression = expanded
-            }
-            let fields = expression.split(whereSeparator: \.isWhitespace).map(String.init)
-            guard fields.count == 5 else {
-                return .failure(ChatVisualizationError("A cron schedule has five fields (minute hour day month weekday); this one has \(fields.count)."))
-            }
-            do {
-                let minutes = try values(fields[0], name: "minute", bounds: 0 ... 59, names: [])
-                let hours = try values(fields[1], name: "hour", bounds: 0 ... 23, names: [])
-                let doms = try values(fields[2], name: "day of the month", bounds: 1 ... 31, names: [])
-                let months = try values(fields[3], name: "month", bounds: 1 ... 12, names: monthNames, firstName: 1)
-                let weekdays = try values(fields[4], name: "day of the week", bounds: 0 ... 7, names: dayNames, firstName: 0)
-                let dows = Array(Set(weekdays.map { $0 % 7 })).sorted()
-                return .success(Schedule(
-                    minutes: minutes,
-                    hours: hours,
-                    daysOfMonth: doms,
-                    months: months,
-                    daysOfWeek: dows,
-                    minuteStar: fields[0].hasPrefix("*"),
-                    hourStar: fields[1].hasPrefix("*"),
-                    domStar: fields[2].hasPrefix("*"),
-                    dowStar: fields[4].hasPrefix("*"),
-                    isReboot: false
-                ))
-            } catch let error as ChatVisualizationError {
-                return .failure(error)
-            } catch {
-                return .failure(ChatVisualizationError("This cron schedule couldn't be read."))
-            }
-        }
-
-        /// One field's values, sorted: `*`, `5`, `1,15`, `9-17`, `*/15`, `1-30/2`, `5/10`, names.
-        private static func values(_ field: String, name: String, bounds: ClosedRange<Int>, names: [String], firstName: Int = 0) throws -> [Int] {
-            func number(_ token: Substring) throws -> Int {
-                if let n = Int(token) {
-                    guard bounds.contains(n) else {
-                        throw ChatVisualizationError("\(n) is outside the \(name) field's \(bounds.lowerBound)–\(bounds.upperBound).")
-                    }
-                    return n
-                }
-                if let i = names.firstIndex(of: token.uppercased()) { return i + firstName }
-                throw ChatVisualizationError("Can't read \"\(token)\" in the \(name) field.")
-            }
-            var out = Set<Int>()
-            for part in field.split(separator: ",", omittingEmptySubsequences: false) {
-                let pieces = part.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
-                var step = 1
-                if pieces.count == 2 {
-                    guard let s = Int(pieces[1]), s > 0 else {
-                        throw ChatVisualizationError("Can't read the step \"\(pieces[1])\" in the \(name) field.")
-                    }
-                    step = s
-                }
-                let base = pieces[0]
-                var low: Int
-                var high: Int
-                if base == "*" {
-                    low = bounds.lowerBound
-                    high = bounds.upperBound
-                    // `*` in the weekday field is Sunday to Saturday once; 7 only repeats Sunday.
-                    if name == "day of the week" { high = 6 }
-                } else if let dash = base.firstIndex(of: "-"), dash != base.startIndex {
-                    low = try number(base[..<dash])
-                    high = try number(base[base.index(after: dash)...])
-                    guard low <= high else {
-                        throw ChatVisualizationError("The \(name) range \(base) runs backwards.")
-                    }
-                } else {
-                    guard !base.isEmpty else { throw ChatVisualizationError("The \(name) field has an empty item.") }
-                    low = try number(base)
-                    high = pieces.count == 2 ? bounds.upperBound : low
-                }
-                for v in stride(from: low, through: high, by: step) { out.insert(v) }
-            }
-            return out.sorted()
+            RustRichBlock.parse({ try parseRbCronSchedule(schedule: text) }) { Schedule($0) }
         }
 
         // MARK: Matching
@@ -517,5 +385,23 @@ extension ChatCronSpec {
             if case .range(let a, let b) = shape { return "\(Self.monthName(a)) through \(Self.monthName(b))" }
             return EngText.list(months.map(Self.monthName))
         }
+    }
+}
+
+// The schedule from the Rust parser's record, in an extension so the memberwise initializer stays.
+extension ChatCronSpec.Schedule {
+    init(_ s: RbCronSchedule) {
+        self.init(
+            minutes: s.minutes.map { Int($0) },
+            hours: s.hours.map { Int($0) },
+            daysOfMonth: s.daysOfMonth.map { Int($0) },
+            months: s.months.map { Int($0) },
+            daysOfWeek: s.daysOfWeek.map { Int($0) },
+            minuteStar: s.minuteStar,
+            hourStar: s.hourStar,
+            domStar: s.domStar,
+            dowStar: s.dowStar,
+            isReboot: s.isReboot
+        )
     }
 }
