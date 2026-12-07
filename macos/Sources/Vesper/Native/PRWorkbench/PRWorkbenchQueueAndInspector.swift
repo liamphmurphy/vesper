@@ -501,6 +501,20 @@ extension PRWorkbenchScreen {
                     .foregroundStyle(p.tertiaryText)
             }
 
+            if !pr.statuses.isEmpty {
+                HStack {
+                    Text("Commit Statuses")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.text)
+                    Spacer()
+                    Text("\(pr.statuses.count)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                PRCommitStatusRows(statuses: pr.statuses)
+                Divider().overlay(p.border)
+            }
+
             if pr.checkRuns.isEmpty {
                 Text("No GitHub Actions or check runs reported for `\(String(pr.headSha.prefix(7)))`.")
                     .font(.system(size: 11))
@@ -513,7 +527,7 @@ extension PRWorkbenchScreen {
                         Task { await loadCheckLog(target: target, checkId: check.id) }
                     } label: {
                         HStack(spacing: 8) {
-                            checkIcon(check, p: p)
+                            PRCheckRunIcon(check: check)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(check.name)
                                     .font(.system(size: 12, weight: .medium))

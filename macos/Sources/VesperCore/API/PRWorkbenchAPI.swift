@@ -351,6 +351,94 @@ public struct PRCheckRun: Codable, Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
+/// One legacy commit status on the PR head (Vercel, CircleCI, Buildkite, …).
+public struct PRCommitStatus: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var context: String
+    /// `pending`, `success`, `failure` or `error`.
+    public var state: String
+    public var description: String
+    public var targetUrl: String
+    public var updatedAt: String?
+
+    public var id: String { context }
+
+    enum CodingKeys: String, CodingKey {
+        case context, state, description
+        case targetUrl = "target_url"
+        case updatedAt = "updated_at"
+    }
+
+    public init(context: String = "", state: String = "", description: String = "", targetUrl: String = "", updatedAt: String? = nil) {
+        self.context = context
+        self.state = state
+        self.description = description
+        self.targetUrl = targetUrl
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        context = try c.decodeIfPresent(String.self, forKey: .context) ?? ""
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        targetUrl = try c.decodeIfPresent(String.self, forKey: .targetUrl) ?? ""
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+}
+
+/// The head commit's check runs and commit statuses rolled up into one state.
+public struct PRCISummary: Codable, Sendable, Equatable, Hashable {
+    /// `passing`, `failing`, `pending` or `none`.
+    public var state: String
+    public var total: Int
+    public var passing: Int
+    public var failing: Int
+    public var pending: Int
+    public var skipped: Int
+
+    public init(state: String = "none", total: Int = 0, passing: Int = 0, failing: Int = 0, pending: Int = 0, skipped: Int = 0) {
+        self.state = state
+        self.total = total
+        self.passing = passing
+        self.failing = failing
+        self.pending = pending
+        self.skipped = skipped
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "none"
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        passing = try c.decodeIfPresent(Int.self, forKey: .passing) ?? 0
+        failing = try c.decodeIfPresent(Int.self, forKey: .failing) ?? 0
+        pending = try c.decodeIfPresent(Int.self, forKey: .pending) ?? 0
+        skipped = try c.decodeIfPresent(Int.self, forKey: .skipped) ?? 0
+    }
+}
+
+/// GitHub's answer to `POST .../merge`.
+public struct PRMergeResult: Codable, Sendable, Equatable, Hashable {
+    public var merged: Bool
+    public var sha: String
+    public var message: String
+    public var method: String
+
+    public init(merged: Bool = false, sha: String = "", message: String = "", method: String = "") {
+        self.merged = merged
+        self.sha = sha
+        self.message = message
+        self.method = method
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        merged = try c.decodeIfPresent(Bool.self, forKey: .merged) ?? false
+        sha = try c.decodeIfPresent(String.self, forKey: .sha) ?? ""
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        method = try c.decodeIfPresent(String.self, forKey: .method) ?? ""
+    }
+}
+
 /// Sanitized log or check-run output returned by `GET .../checks/{check_id}/log`.
 public struct PRCheckRunLog: Codable, Sendable, Equatable, Hashable {
     public var checkRunId: Int64
@@ -594,13 +682,23 @@ public struct PRDetail: Codable, Sendable, Equatable, Hashable {
     public var commits: [PRCommit]
     public var files: [PRFile]
     public var checkRuns: [PRCheckRun]
+    /// Legacy commit statuses on the head commit, from CI that doesn't use check runs.
+    public var statuses: [PRCommitStatus]
+    /// The server's rollup of `checkRuns` and `statuses`.
+    public var ci: PRCISummary
+    /// Merge methods the repository allows, preferred first; empty when GitHub didn't say.
+    public var mergeMethods: [String]
+    /// Whether the GitHub token can merge here; nil when GitHub didn't say.
+    public var viewerCanMerge: Bool?
     public var reviews: [PRReviewSummary]
     public var comments: [PRReviewCommentItem]
     public var threads: [PRReviewThreadItem]
 
     enum CodingKeys: String, CodingKey {
         case owner, repo, repository, number, title, body, url, state, draft, merged, mergeable
-        case additions, deletions, commits, files, reviews, comments, threads
+        case additions, deletions, commits, files, reviews, comments, threads, statuses, ci
+        case mergeMethods = "merge_methods"
+        case viewerCanMerge = "viewer_can_merge"
         case mergeableState = "mergeable_state"
         case authorLogin = "author_login"
         case authorAvatarUrl = "author_avatar_url"
@@ -641,6 +739,10 @@ public struct PRDetail: Codable, Sendable, Equatable, Hashable {
         commits: [PRCommit] = [],
         files: [PRFile] = [],
         checkRuns: [PRCheckRun] = [],
+        statuses: [PRCommitStatus] = [],
+        ci: PRCISummary = PRCISummary(),
+        mergeMethods: [String] = [],
+        viewerCanMerge: Bool? = nil,
         reviews: [PRReviewSummary] = [],
         comments: [PRReviewCommentItem] = [],
         threads: [PRReviewThreadItem] = []
@@ -671,6 +773,10 @@ public struct PRDetail: Codable, Sendable, Equatable, Hashable {
         self.commits = commits
         self.files = files
         self.checkRuns = checkRuns
+        self.statuses = statuses
+        self.ci = ci
+        self.mergeMethods = mergeMethods
+        self.viewerCanMerge = viewerCanMerge
         self.reviews = reviews
         self.comments = comments
         self.threads = threads
@@ -704,6 +810,10 @@ public struct PRDetail: Codable, Sendable, Equatable, Hashable {
         commits = try c.decodeIfPresent([PRCommit].self, forKey: .commits) ?? []
         files = try c.decodeIfPresent([PRFile].self, forKey: .files) ?? []
         checkRuns = try c.decodeIfPresent([PRCheckRun].self, forKey: .checkRuns) ?? []
+        statuses = try c.decodeIfPresent([PRCommitStatus].self, forKey: .statuses) ?? []
+        ci = try c.decodeIfPresent(PRCISummary.self, forKey: .ci) ?? PRCISummary()
+        mergeMethods = try c.decodeIfPresent([String].self, forKey: .mergeMethods) ?? []
+        viewerCanMerge = try c.decodeIfPresent(Bool.self, forKey: .viewerCanMerge)
         reviews = try c.decodeIfPresent([PRReviewSummary].self, forKey: .reviews) ?? []
         comments = try c.decodeIfPresent([PRReviewCommentItem].self, forKey: .comments) ?? []
         threads = try c.decodeIfPresent([PRReviewThreadItem].self, forKey: .threads) ?? []
@@ -1663,6 +1773,16 @@ private struct PRResolveThreadBody: Codable, Sendable, Equatable {
     }
 }
 
+private struct PRMergeBody: Codable, Sendable, Equatable {
+    var method: String
+    var expectedHeadSha: String
+
+    enum CodingKeys: String, CodingKey {
+        case method
+        case expectedHeadSha = "expected_head_sha"
+    }
+}
+
 private struct PRFileViewedBody: Codable, Sendable, Equatable {
     var path: String
     var patchHash: String
@@ -1880,6 +2000,22 @@ public enum PRWorkbenchAPI {
     }
 
     /// 12. `POST /api/v1/github/prs/{owner}/{repo}/{number}/fix-loop`
+    /// Merges the PR at `expectedHeadSha`, the head the person reviewed: GitHub refuses
+    /// it if the branch has moved since.
+    public static func mergePR(
+        owner: String,
+        repo: String,
+        number: Int,
+        method: String,
+        expectedHeadSha: String
+    ) -> APIRequest<PRMergeResult> {
+        APIRequest.post(
+            "/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/merge",
+            template: "/github/prs/{owner}/{repo}/{number}/merge",
+            body: .json(PRMergeBody(method: method, expectedHeadSha: expectedHeadSha))
+        )
+    }
+
     public static func launchFixLoop(
         owner: String,
         repo: String,
