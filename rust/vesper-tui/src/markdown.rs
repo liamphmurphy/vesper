@@ -70,6 +70,10 @@ fn render_block(block: &MdBlock, indent: &str, max_width: usize, out: &mut Vec<L
             }
         }
         MdBlock::Code { info, code } => {
+            if let Some(rich) = crate::rich_blocks::try_render_rich_block(info, code, indent) {
+                out.extend(rich);
+                return;
+            }
             let lang = info
                 .split_whitespace()
                 .next()

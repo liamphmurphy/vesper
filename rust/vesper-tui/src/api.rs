@@ -66,6 +66,19 @@ pub struct ChatMessageItem {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushRequestSummary {
+    pub id: String,
+    pub branch: String,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub gate_status: Option<String>,
+}
+
 /// Supported harnesses (Vesper is harness-agnostic).
 pub const HARNESS_CHOICES: &[(&str, &str)] = &[
     ("claude", "Claude Code"),
@@ -333,6 +346,77 @@ impl TuiApi {
                 })
             })
             .collect())
+    }
+
+    pub async fn list_push_requests(&self, chat_id: &str) -> Result<Vec<PushRequestSummary>> {
+        let path = format!("/api/v1/chats/{chat_id}/push-requests");
+        let val: Value = self
+            .http
+            .request_json(Method::GET, &path, Option::<&()>::None, &[])
+            .await?;
+        Ok(extract_list(&val, &["push_requests", "items"])
+            .into_iter()
+            .filter_map(|v| {
+                let id = v.get("id")?.as_str()?.to_string();
+                let branch = v
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let title = v
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let body = v
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let state = v
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("pending")
+                    .to_string();
+                let gate_status = v
+                    .get("gate_status")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                Some(PushRequestSummary {
+                    id,
+                    branch,
+                    title,
+                    body,
+                    state,
+                    gate_status,
+                })
+            })
+            .collect())
+    }
+
+    pub async fn resolve_push_request(&self, id: &str, approve: bool) -> Result<()> {
+        let path = format!("/api/v1/push-requests/{id}");
+        let payload = json!({ "action": if approve { "approve" } else { "decline" } });
+        let _ = self
+            .http
+            .request_bytes(Method::POST, &path, Some(&payload), &[])
+            .await?;
+        Ok(())
+    }
+
+    pub async fn start_chat_workflow(
+        &self,
+        chat_id: &str,
+        workflow_id: &str,
+        input: &str,
+    ) -> Result<()> {
+        let path = format!("/api/v1/chats/{chat_id}/workflows");
+        let payload = json!({ "workflow_id": workflow_id, "input": input });
+        let _ = self
+            .http
+            .request_bytes(Method::POST, &path, Some(&payload), &[])
+            .await?;
+        Ok(())
     }
 
     pub async fn list_repositories(&self) -> Result<Vec<RepositorySummary>> {
