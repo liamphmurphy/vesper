@@ -309,9 +309,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             }
             animateInspector(collapsed: targetCollapsed, widthClass: widthClass, applyDesiredWidth: applyDesired)
             send(.inspectorVisibility(open: !targetCollapsed))
-            if !targetCollapsed {
-                app.browser.scheduleAutoFollowSync()
-            }
         } else {
             send(.command(.toggleCompanion))
         }
@@ -652,15 +649,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window?.title = tab.displayTitle
     }
 
-    var webView: WKWebView? { content.webView ?? activeBrowserWebView }
-
-    var isBrowserActive: Bool {
-        kind == .vesper && state.currentArea == .browser
-    }
-
-    var activeBrowserWebView: WKWebView? {
-        isBrowserActive ? app.browser.activeTab?.webView : nil
-    }
+    var webView: WKWebView? { content.webView }
 
     var companionChatId: String? {
         inspectorController?.companionStore.currentChatId
@@ -701,48 +690,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if isInspectorCollapsed {
             toggleInspector(nil)
         }
-        app.browser.scheduleAutoFollowSync()
     }
 
     /// Opens an http(s) URL, routing GitHub PR links into Vesper's PR Review Workbench when enabled
-    /// (unless `bypassPRWorkbench` is true or ⌥ is held), otherwise Vesper's Browser or the system browser.
+    /// (unless `bypassPRWorkbench` is true or ⌥ is held), otherwise the system browser.
     func openExternalURL(_ url: URL, bypassPRWorkbench: Bool = false) {
         let optionHeld = NSEvent.modifierFlags.contains(.option)
         let destination = PRWorkbenchLogic.resolveExternalURL(
             url,
             openPRsInWorkbench: !bypassPRWorkbench && app.settings.settings.deepLinks.openGitHubPRsInWorkbench,
-            openLinksInBrowser: app.browser.openExternalLinksInBrowser,
             optionHeld: optionHeld
         )
         switch destination {
         case .prWorkbench(let prPath):
             send(.navigate(path: prPath))
-        case .vesperBrowser(let target):
-            openInBrowser(target)
         case .systemBrowser(let target):
             NSWorkspace.shared.open(target)
-        }
-    }
-
-    /// Opens an http(s) URL in Vesper's internal Browser, switching to an existing Browser tab in
-    /// this window if one is already open, or opening `/browser` otherwise.
-    func openInBrowser(_ url: URL) {
-        guard BrowserURLResolver.isWebURL(url) else { return }
-        app.browser.openURL(url, inNewTab: true, reuseExisting: true)
-        if isBrowserActive {
-            window?.makeKeyAndOrderFront(nil)
-            return
-        }
-        if compact, let existing = tabs.list.items.first(where: { $0.kind == .vesper && $0.state.currentArea == .browser }) {
-            selectTab(existing)
-            window?.makeKeyAndOrderFront(nil)
-            return
-        }
-        if compact {
-            app.openVesperTab(path: "/browser", nextTo: window)
-        } else {
-            content.navigate(path: "/browser")
-            window?.makeKeyAndOrderFront(nil)
         }
     }
 

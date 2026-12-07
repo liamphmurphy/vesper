@@ -8,7 +8,7 @@ import VesperCore
 /// 0. Greeting
 /// 1. About you (profile name, role/work memory, optional email & photo)
 /// 2. Connect a harness (Claude Code, Codex, Antigravity via native Sign-In or key/login + Verify)
-/// 3. Tour of Vesper's default apps (Chat, Spaces, Knowledge, Library, Browser, Apps & Tools)
+/// 3. Tour of Vesper's default apps (Chat, Spaces, Knowledge, Library, Apps & Tools)
 /// 4. Your first persona (natural-language drafting and iterative refinement with the default Assistant)
 ///
 /// When `mode == .harnessOnly` (already onboarded, but no harness is currently connected), only step 2
@@ -272,7 +272,7 @@ private struct WelcomeGreetingStep: View {
     private let items: [PreviewItem] = [
         PreviewItem(id: "profile", icon: "users", title: "Create your profile", detail: "Tell personas your name, what you do, and an optional photo."),
         PreviewItem(id: "harness", icon: "agents", title: "Connect an AI harness", detail: "Wire up Claude Code, Codex, Antigravity, or any mix."),
-        PreviewItem(id: "tour", icon: "dashboard", title: "Tour Vesper’s built-in apps", detail: "See Chat, Spaces, Knowledge, Library, Browser, and workbench tools."),
+        PreviewItem(id: "tour", icon: "dashboard", title: "Tour Vesper’s built-in apps", detail: "See Chat, Spaces, Knowledge, Library, and workbench tools."),
         PreviewItem(id: "persona", icon: "msg", title: "Craft your first persona", detail: "Describe who you want to talk to in plain English—I’ll draft them for you."),
     ]
 

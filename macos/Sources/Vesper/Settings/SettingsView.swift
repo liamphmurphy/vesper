@@ -17,6 +17,7 @@ extension SettingsPane: Identifiable {
         case .secrets: return "Credentials & API Secrets"
         case .connectors: return "Connectors"
         case .mail: return "Mail Butler"
+        case .calendar: return "Calendar & Reminders"
         case .messagingBridge: return "Messaging Bridge"
         case .repositories: return "Repositories"
         case .workspace: return "Workspace"
@@ -48,6 +49,7 @@ extension SettingsPane: Identifiable {
         case .secrets: return "key"
         case .connectors: return "powerplug"
         case .mail: return "envelope.badge.shield.half.filled"
+        case .calendar: return "calendar.badge.clock"
         case .messagingBridge: return "message.badge.waveform"
         case .repositories: return "chevron.left.forwardslash.chevron.right"
         case .workspace: return "building.2"
@@ -78,7 +80,7 @@ private struct SettingsSidebarGroup: Identifiable {
 
 private let settingsSidebarGroups: [SettingsSidebarGroup] = [
     SettingsSidebarGroup(id: "personal", title: "Personal", panes: [.you, .appearance, .memory, .promptTemplates, .personas]),
-    SettingsSidebarGroup(id: "integrations", title: "Integrations", panes: [.secrets, .connectors, .mail, .messagingBridge, .repositories]),
+    SettingsSidebarGroup(id: "integrations", title: "Integrations", panes: [.secrets, .connectors, .mail, .calendar, .messagingBridge, .repositories]),
     SettingsSidebarGroup(id: "workspace", title: "Workspace", panes: [.workspace, .localModels, .runners, .devWorkspace, .spaces, .signIn]),
     SettingsSidebarGroup(id: "mac-app", title: "Mac App", panes: [.general, .notifications, .shortcuts, .files, .workspaces, .power, .backups, .security, .companion, .updates]),
 ]
@@ -213,6 +215,8 @@ struct SettingsView: View {
             SettingsConnectorsPane(aux: aux)
         case .mail:
             SettingsMailPane(aux: aux)
+        case .calendar:
+            SettingsCalendarPane(aux: aux)
         case .messagingBridge:
             SettingsMessagingBridgePane(aux: aux)
         case .repositories:

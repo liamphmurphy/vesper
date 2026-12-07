@@ -156,20 +156,6 @@ pub fn sh_br_deep_link_parse(raw: String) -> ShBrDeepLinkResult {
                     },
                 };
             }
-            "calendar" => {
-                return ShBrDeepLinkResult::Ok {
-                    target: ShBrDeepLinkTarget::Navigate {
-                        path: "/calendar".to_string(),
-                    },
-                };
-            }
-            "maps" => {
-                return ShBrDeepLinkResult::Ok {
-                    target: ShBrDeepLinkTarget::Navigate {
-                        path: "/maps".to_string(),
-                    },
-                };
-            }
             "capture" => {
                 return ShBrDeepLinkResult::Ok {
                     target: ShBrDeepLinkTarget::Capture,
@@ -222,8 +208,6 @@ pub fn sh_br_deep_link_href_to_vesper(href: String) -> Option<String> {
         "/inbox" => return Some(format!("{VESPER_SCHEME}://inbox")),
         "/mission" => return Some(format!("{VESPER_SCHEME}://mission")),
         "/spaces" => return Some(format!("{VESPER_SCHEME}://spaces")),
-        "/calendar" => return Some(format!("{VESPER_SCHEME}://calendar")),
-        "/maps" => return Some(format!("{VESPER_SCHEME}://maps")),
         _ => {}
     }
     for route in ID_ROUTES {
@@ -305,6 +289,9 @@ mod tests {
             "vesper://ticket/PAY-1%2F..%2F..%2Fsettings",
             "vesper://ticket/..%2F..%2Fsettings",
             "vesper://settings",
+            "vesper://calendar",
+            "vesper://maps",
+            "vesper://browser",
             &format!("vesper://user:pass@run/{RUN}"),
             &format!("vesper://run:8080/{RUN}"),
             &format!("vesper://run/{RUN}%00"),

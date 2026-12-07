@@ -2,12 +2,9 @@
 
 pub mod animation_policy;
 pub mod api_date;
-pub mod calendar_nav;
 pub mod chat_nav;
-pub mod codegraph_nav;
 pub mod command_input;
 pub mod command_routing;
-pub mod db_studio_nav;
 pub mod evals_nav;
 pub mod find;
 pub mod global_shortcut;
@@ -16,14 +13,11 @@ pub mod hover_tooltip;
 pub mod http_client_nav;
 pub mod inspector;
 pub mod learn_nav;
-pub mod mail_nav;
-pub mod map_places_nav;
 pub mod native_routes;
 pub mod quick_look;
 pub mod rail;
 pub mod recorder_nav;
 pub mod routing;
-pub mod sheets_nav;
 pub mod shortcuts_catalog;
 pub mod sidebar_tree;
 pub mod split_pane;

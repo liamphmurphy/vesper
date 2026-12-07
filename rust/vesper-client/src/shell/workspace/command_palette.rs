@@ -455,15 +455,7 @@ pub fn sh_ws_cp_page_scope(raw_path: String, search: Option<String>) -> Option<S
     let q = search.as_deref().unwrap_or(inline_q);
     let query_items = parse_query_items(q);
 
-    let knowledge_prefixes = [
-        "/knowledge",
-        "/wiki",
-        "/sheets",
-        "/apps/docs",
-        "/apps/slides",
-        "/apps/designs",
-        "/apps/sheets",
-    ];
+    let knowledge_prefixes = ["/knowledge", "/wiki", "/apps/slides", "/apps/designs"];
     if knowledge_prefixes.iter().any(|p| matches_prefix(path, p)) {
         return Some(ShWsCpScopeTarget::Knowledge);
     }

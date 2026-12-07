@@ -157,7 +157,7 @@ final class WebDownloads: NSObject, WKDownloadDelegate {
             if let recID = self.recordIDs[key], let idx = self.recentDownloads.firstIndex(where: { $0.id == recID }) {
                 self.recentDownloads[idx].filename = dest.lastPathComponent
                 self.recentDownloads[idx].destinationURL = dest
-                self.recentDownloads[idx].isRisky = BrowserDownloadGuard.isRiskyFilename(dest.lastPathComponent)
+                self.recentDownloads[idx].isRisky = Self.isRiskyFilename(dest.lastPathComponent)
             }
             vlog("download: -> \(dest.path)")
             completionHandler(dest)
@@ -205,6 +205,17 @@ final class WebDownloads: NSObject, WKDownloadDelegate {
         }
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         DownloadNotice.show("Download failed: \(ns.localizedDescription)", revealing: nil, over: window, isError: true)
+    }
+
+    private static let riskyExtensions: Set<String> = [
+        "app", "dmg", "pkg", "mpkg", "command", "sh", "zsh", "bash", "csh",
+        "mobileconfig", "jar", "jnlp", "exe", "msi", "scr", "bat", "cmd",
+        "vbs", "ps1", "scpt", "applescript", "workflow", "action", "terminal", "inetloc",
+    ]
+
+    private static func isRiskyFilename(_ filename: String) -> Bool {
+        let ext = (filename as NSString).pathExtension.lowercased()
+        return !ext.isEmpty && riskyExtensions.contains(ext)
     }
 }
 

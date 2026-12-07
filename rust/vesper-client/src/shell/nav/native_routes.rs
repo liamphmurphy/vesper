@@ -36,14 +36,14 @@ pub fn sh_nav_native_screen_area(screen: String) -> Option<String> {
     let area = match screen.as_str() {
         "home" | "workflows" | "workflowEditor" | "workflowRun" | "scheduled" | "learn"
         | "learnCourse" | "reports" | "http" | "dev" | "appsRedirect" | "customApp"
-        | "calendar" | "maps" | "recorder" | "mail" | "evals" | "prWorkbench"
-        | "prWorkbenchDetail" | "warRoom" | "warRoomDetail" | "codegraph" | "dbStudio" => "home",
+        | "recorder" | "evals" | "prWorkbench" | "prWorkbenchDetail" | "warRoom"
+        | "warRoomDetail" => "home",
         "chat" | "chatDetail" | "rootLanding" => "chat",
         "spacesHome" | "spaceNew" | "spaceDetail" => "spaces",
-        "knowledge" | "knowledgeGraph" | "knowledgePage" | "docEditor" | "slidesEditor"
-        | "designEditor" | "sheetDetail" => "knowledge",
+        "knowledge" | "knowledgeGraph" | "knowledgePage" | "slidesEditor" | "designEditor" => {
+            "knowledge"
+        }
         "library" | "artifactDetail" | "artifactReview" => "library",
-        "browser" => "browser",
         _ => return None,
     };
     Some(area.to_string())
@@ -187,13 +187,16 @@ mod tests {
         assert_eq!(sh_nav_native_screen_host_group("chatDetail".into()), "chat");
         assert_eq!(sh_nav_native_screen_host_group("home".into()), "home");
         assert_eq!(
-            sh_nav_native_screen_area("calendar".into()),
+            sh_nav_native_screen_area("http".into()),
             Some("home".into())
         );
         assert_eq!(
-            sh_nav_native_screen_area("sheetDetail".into()),
+            sh_nav_native_screen_area("slidesEditor".into()),
             Some("knowledge".into())
         );
+        assert_eq!(sh_nav_native_screen_area("browser".into()), None);
+        assert_eq!(sh_nav_native_screen_area("calendar".into()), None);
+        assert_eq!(sh_nav_native_screen_area("sheetDetail".into()), None);
         assert_eq!(sh_nav_native_screen_area("inbox".into()), None);
     }
 

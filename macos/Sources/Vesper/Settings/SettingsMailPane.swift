@@ -55,9 +55,6 @@ struct SettingsMailPane: View {
                 "Mail Butler",
                 subtitle: "Opt-in background IMAP/CardDAV organizer for iCloud Mail. Keeps Apple Contacts and important notices in Inbox, files noise into folders synced to Apple Mail, and uses an idle VM with your default persona's fast model for unknown senders."
             ) {
-                Button("Open Mail & Drafts") {
-                    aux.openInMainWindow("/mail")
-                }
                 Button(busy ? "Saving…" : "Save") {
                     Task { await saveAccount() }
                 }
@@ -77,7 +74,7 @@ struct SettingsMailPane: View {
 
             SettingsCard("Connected Mail Accounts") {
                 HStack {
-                    Text("Connect multiple iCloud, Fastmail, Gmail (OAuth2), JMAP, or custom IMAP accounts for the native Mail client.")
+                    Text("Connect multiple iCloud, Fastmail, Gmail (OAuth2), JMAP, or custom IMAP accounts for background mail sync and chat tools.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -709,6 +706,294 @@ struct SettingsMailPane: View {
             statusMessage = pinSender ? "Moved back to Inbox and pinned sender." : "Moved back to Inbox."
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Multi-Account Add Account Sheet
+
+struct MailAddAccountSheet: View {
+    @Environment(\.vesperTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+
+    let client: APIClient?
+    let presets: [MailProviderPreset]
+    let onCreated: (MailAccountSummary) -> Void
+
+    @State private var selectedProviderId = "icloud"
+    @State private var displayName = ""
+    @State private var email = ""
+    @State private var password = ""
+    @State private var authMode = "password"
+    @State private var imapHost = "imap.mail.me.com"
+    @State private var imapPort = "993"
+    @State private var smtpHost = "smtp.mail.me.com"
+    @State private var smtpPort = "587"
+    @State private var carddavUrl = "https://contacts.icloud.com/"
+    @State private var isPrimary = false
+    @State private var dryRun = true
+    @State private var showServerFields = false
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    private static let fallbackPresets: [MailProviderPreset] = [
+        MailProviderPreset(
+            id: "icloud",
+            label: "iCloud Mail",
+            imapHost: "imap.mail.me.com",
+            imapPort: 993,
+            smtpHost: "smtp.mail.me.com",
+            smtpPort: 587,
+            carddavUrl: "https://contacts.icloud.com/",
+            authMode: "password",
+            notes: "Use an Apple App-Specific Password from appleid.apple.com."
+        ),
+        MailProviderPreset(
+            id: "fastmail",
+            label: "Fastmail",
+            imapHost: "imap.fastmail.com",
+            imapPort: 993,
+            smtpHost: "smtp.fastmail.com",
+            smtpPort: 465,
+            carddavUrl: "https://carddav.fastmail.com/",
+            authMode: "password",
+            notes: "Use a Fastmail App Password with Mail + Contacts access."
+        ),
+        MailProviderPreset(
+            id: "gmail_oauth",
+            label: "Gmail (OAuth2)",
+            imapHost: "imap.gmail.com",
+            imapPort: 993,
+            smtpHost: "smtp.gmail.com",
+            smtpPort: 587,
+            carddavUrl: "",
+            authMode: "oauth2",
+            notes: "Uses SASL XOAUTH2 with an OAuth2 access token (or switch to password for a Gmail App Password)."
+        ),
+        MailProviderPreset(
+            id: "jmap",
+            label: "JMAP",
+            imapHost: "imap.fastmail.com",
+            imapPort: 993,
+            smtpHost: "smtp.fastmail.com",
+            smtpPort: 465,
+            carddavUrl: "",
+            authMode: "password",
+            notes: "Connects via IMAP/SMTP bridge endpoints alongside JMAP-compatible providers."
+        ),
+        MailProviderPreset(
+            id: "imap",
+            label: "Custom IMAP",
+            imapHost: "",
+            imapPort: 993,
+            smtpHost: "",
+            smtpPort: 587,
+            carddavUrl: "",
+            authMode: "password",
+            notes: "Specify your provider\u{2019}s IMAP and SMTP hostnames and ports."
+        ),
+    ]
+
+    private var effectivePresets: [MailProviderPreset] {
+        presets.isEmpty ? Self.fallbackPresets : presets
+    }
+
+    private var activePreset: MailProviderPreset? {
+        effectivePresets.first { $0.id == selectedProviderId }
+    }
+
+    var body: some View {
+        let p = theme.palette
+
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Connect Mail Account")
+                    .vesperText(.heading, theme)
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(.vesper())
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            // Provider Preset Cards
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Provider Preset")
+                    .vesperText(.small, theme)
+                    .foregroundStyle(p.secondaryText)
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 8)], spacing: 8) {
+                    ForEach(effectivePresets) { preset in
+                        let selected = selectedProviderId == preset.id
+                        Button {
+                            applyPreset(preset)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(preset.label)
+                                    .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                                    .foregroundStyle(selected ? p.accent : p.text)
+                                    .lineLimit(1)
+                                Text(preset.authMode == "oauth2" ? "OAuth2" : "IMAP / SMTP")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(p.tertiaryText)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(selected ? p.selected : p.surface, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? p.accent : p.border))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if let notes = activePreset?.notes, !notes.isEmpty {
+                    Text(notes)
+                        .vesperText(.small, theme)
+                        .foregroundStyle(p.secondaryText)
+                }
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .vesperText(.small, theme)
+                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                formRow("Label") {
+                    TextField("Work, Personal, etc. (optional)", text: $displayName)
+                        .textFieldStyle(.roundedBorder)
+                }
+                formRow("Email") {
+                    TextField("you@example.com", text: $email)
+                        .textFieldStyle(.roundedBorder)
+                }
+                formRow(authMode == "oauth2" ? "Access Token" : "App Password") {
+                    SecureField(
+                        authMode == "oauth2" ? "OAuth2 bearer token" : "App-specific password",
+                        text: $password
+                    )
+                    .textFieldStyle(.roundedBorder)
+                }
+                formRow("Auth Mode") {
+                    Picker("", selection: $authMode) {
+                        Text("Password / App Password").tag("password")
+                        Text("OAuth2 (XOAUTH2)").tag("oauth2")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                }
+            }
+
+            DisclosureGroup("Server Settings (IMAP / SMTP / CardDAV)", isExpanded: $showServerFields) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        TextField("IMAP Host", text: $imapHost)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("Port", text: $imapPort)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 72)
+                    }
+                    HStack(spacing: 8) {
+                        TextField("SMTP Host", text: $smtpHost)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("Port", text: $smtpPort)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 72)
+                    }
+                    TextField("CardDAV URL (optional)", text: $carddavUrl)
+                        .textFieldStyle(.roundedBorder)
+                }
+                .padding(.top, 6)
+            }
+            .vesperText(.small, theme)
+
+            HStack(spacing: 16) {
+                Toggle("Set as Primary", isOn: $isPrimary)
+                Toggle("Start in Dry-Run", isOn: $dryRun)
+            }
+            .vesperText(.small, theme)
+
+            HStack {
+                Text("Credentials are encrypted at rest (AES-256-GCM).")
+                    .vesperText(.small, theme)
+                    .foregroundStyle(p.tertiaryText)
+                Spacer()
+                Button(saving ? "Connecting\u{2026}" : "Connect Account") {
+                    Task { await submit() }
+                }
+                .buttonStyle(.vesper(.primary))
+                .disabled(
+                    saving
+                        || email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+            }
+        }
+        .padding(20)
+        .frame(width: 540)
+        .background(p.background)
+        .onAppear {
+            if let first = effectivePresets.first(where: { $0.id == selectedProviderId }) ?? effectivePresets.first {
+                applyPreset(first)
+            }
+        }
+    }
+
+    private func formRow<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .vesperText(.small, theme)
+                .foregroundStyle(theme.palette.secondaryText)
+                .frame(width: 88, alignment: .trailing)
+            content()
+        }
+    }
+
+    private func applyPreset(_ preset: MailProviderPreset) {
+        selectedProviderId = preset.id
+        authMode = preset.authMode
+        imapHost = preset.imapHost
+        imapPort = String(preset.imapPort)
+        smtpHost = preset.smtpHost
+        smtpPort = String(preset.smtpPort)
+        carddavUrl = preset.carddavUrl
+        if preset.id == "imap" {
+            showServerFields = true
+        }
+    }
+
+    private func submit() async {
+        guard let client else {
+            errorMessage = "Not connected to Vesper server."
+            return
+        }
+        saving = true
+        errorMessage = nil
+        defer { saving = false }
+
+        let input = MailCreateAccountInput(
+            displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+            provider: selectedProviderId,
+            authMode: authMode,
+            isPrimary: isPrimary,
+            enabled: true,
+            dryRun: dryRun,
+            email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+            password: password.trimmingCharacters(in: .whitespacesAndNewlines),
+            imapHost: imapHost.trimmingCharacters(in: .whitespacesAndNewlines),
+            imapPort: Int(imapPort) ?? 993,
+            smtpHost: smtpHost.trimmingCharacters(in: .whitespacesAndNewlines),
+            smtpPort: Int(smtpPort) ?? 587,
+            carddavUrl: carddavUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+
+        do {
+            let created = try await client.send(MailClientAPI.createAccount(input))
+            onCreated(created)
+            dismiss()
+        } catch {
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
         }
     }
 }

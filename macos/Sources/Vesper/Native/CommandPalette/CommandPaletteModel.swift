@@ -111,15 +111,6 @@ final class CommandPaletteModel {
     @ObservationIgnored var onToast: ((_ title: String, _ tone: ToastTone) -> Void)?
     @ObservationIgnored var storeProvider: (() -> QueryStore?)?
     @ObservationIgnored var clientProvider: (() -> APIClient?)?
-    @ObservationIgnored var browserTabsProvider: (() -> [BrowserTabRecord])?
-    @ObservationIgnored var browserProfilesProvider: (() -> [(id: UUID, name: String, isActive: Bool)])?
-    @ObservationIgnored var onSelectBrowserTab: ((_ tabId: UUID) -> Void)?
-    @ObservationIgnored var onOpenInBrowser: ((_ queryOrURL: String) -> Void)?
-    @ObservationIgnored var onSwitchBrowserProfile: ((_ profileId: UUID) -> Void)?
-    @ObservationIgnored var onToggleBrowserSplitView: (() -> Void)?
-    @ObservationIgnored var onOpenBrowserExtensions: (() -> Void)?
-    @ObservationIgnored var onOpenBrowserAutofill: (() -> Void)?
-    @ObservationIgnored var onUpdateBrowserAdBlockLists: (() -> Void)?
 
     // Theme & focus trigger
     var theme: ThemeTokens = ThemeTokens(mode: .dark)
@@ -1111,22 +1102,16 @@ final class CommandPaletteModel {
             AppJump(label: "Inbox", href: "/inbox", aliases: "needs you approvals", kind: "app", sfSymbol: "tray"),
             AppJump(label: "Knowledge", href: "/knowledge", aliases: "wiki notes pages", kind: "app", sfSymbol: "book"),
             AppJump(label: "Library", href: "/library", aliases: "files images links", kind: "app", sfSymbol: "books.vertical"),
-            AppJump(label: "Browser", href: "/browser", aliases: "web safari internet tabs bookmarks", kind: "app", sfSymbol: "safari"),
             AppJump(label: "Learn", href: "/learn", aliases: "courses study", kind: "app", sfSymbol: "graduationcap"),
             AppJump(label: "Workflows", href: "/workflows", aliases: "automations", kind: "app", sfSymbol: "point.3.connected.trianglepath.dotted"),
             AppJump(label: "Scheduled", href: "/scheduled", aliases: "cron tasks", kind: "app", sfSymbol: "clock"),
             AppJump(label: "HTTP Client", href: "/http", aliases: "bruno api curl rest requests", kind: "tool", sfSymbol: "network"),
-            AppJump(label: "Calendar & Reminders", href: "/calendar", aliases: "schedule events focus eventkit caldav", kind: "app", sfSymbol: "calendar"),
             AppJump(label: "Meeting Recorder", href: "/recorder", aliases: "audio voice memo transcript recording", kind: "app", sfSymbol: "mic"),
-            AppJump(label: "Mail & Drafts", href: "/mail", aliases: "email inbox compose reply smtp imap radar snooze newsletters", kind: "app", sfSymbol: "envelope"),
             AppJump(label: "PR Review Workbench", href: "/prs", aliases: "github pull requests pr diff review ci checks prereview", kind: "tool", sfSymbol: "arrow.triangle.pull"),
             AppJump(label: "Blind War Room", href: "/war-room", aliases: "war room debate red team decision ledger calibration brier personas", kind: "app", sfSymbol: "scalemass"),
-            AppJump(label: "CodeGraph Explorer", href: "/codegraph", aliases: "code graph architecture dependencies cycles blast radius dead code symbols", kind: "tool", sfSymbol: "point.3.connected.trianglepath.dotted"),
-            AppJump(label: "Database Studio", href: "/db-studio", aliases: "sql postgres sqlite erd schema explain analyze custom app database", kind: "tool", sfSymbol: "cylinder.split.1x2"),
             AppJump(label: "Eval Lab", href: "/evals", aliases: "benchmark replay regression harness compare", kind: "tool", sfSymbol: "rectangle.split.2x1"),
             AppJump(label: "Local & Offline Models", href: "/settings?section=local-models", aliases: "ollama mlx apple intelligence foundation models privacy lock", kind: "settings", sfSymbol: "cpu"),
             AppJump(label: "Documents", href: "/knowledge?kind=document", aliases: "docs", kind: "in Knowledge", sfSymbol: "doc.text"),
-            AppJump(label: "Sheets", href: "/knowledge?kind=sheet", aliases: "spreadsheet excel tables formulas csv budget", kind: "in Knowledge", sfSymbol: "tablecells"),
             AppJump(label: "Slides", href: "/knowledge?kind=deck", aliases: "decks presentations", kind: "in Knowledge", sfSymbol: "rectangle.stack"),
             AppJump(label: "Designs", href: "/knowledge?kind=design", aliases: "mockups wireframes", kind: "in Knowledge", sfSymbol: "square.on.circle"),
         ]
@@ -1285,45 +1270,7 @@ final class CommandPaletteModel {
         // Fallback actions when searching globally
         if !searchText.isEmpty && scopedType == nil {
             let trimmed = searchText
-            let needle = trimmed.lowercased()
-            let matchingBrowserTabs = (browserTabsProvider?() ?? []).filter { tab in
-                !tab.url.isEmpty && (tab.title.lowercased().contains(needle) || tab.url.lowercased().contains(needle))
-            }
-            if !matchingBrowserTabs.isEmpty {
-                let tabRows = matchingBrowserTabs.prefix(5).map { tab in
-                    PaletteRow(
-                        id: "browser-tab-\(tab.id.uuidString)",
-                        title: tab.title.isEmpty ? BrowserURLResolver.displayHost(for: tab.url) : tab.title,
-                        subtitle: "Open web tab · \(BrowserURLResolver.displayHost(for: tab.url))",
-                        sfSymbol: tab.isPrivate ? "eye.slash" : "safari",
-                        tone: .neutral,
-                        highlightTitle: true,
-                        perform: { [weak self] in
-                            self?.onSelectBrowserTab?(tab.id)
-                        }
-                    )
-                }
-                result.append(PaletteSection(id: "browser-tabs", label: "Browser tabs", count: matchingBrowserTabs.count, rows: tabRows))
-            }
             let fallbacks: [PaletteRow] = [
-                PaletteRow(
-                    id: "fallback-browser",
-                    title: "Open or search in Browser: “\(trimmed)”",
-                    subtitle: "Launch directly in Vesper's internal browser",
-                    sfSymbol: "safari",
-                    tone: .neutral,
-                    preview: .command(PaletteCommandPreview(
-                        category: "Browser",
-                        title: "Open in Browser",
-                        description: "Opens “\(trimmed)” as a URL or web search in Vesper's internal Browser.",
-                        shortcut: "↵",
-                        contextLabel: "Query",
-                        contextValue: trimmed
-                    )),
-                    perform: { [weak self] in
-                        self?.onOpenInBrowser?(trimmed)
-                    }
-                ),
                 PaletteRow(
                     id: "fallback-ask",
                     title: "Ask \(defaultPersona?.name ?? "Assistant"): “\(trimmed)”",
@@ -1624,86 +1571,6 @@ final class CommandPaletteModel {
                 }
             ),
             PaletteRow(
-                id: "cmd-browser-split",
-                title: "Browser: Toggle Split View",
-                subtitle: "View two web pages side-by-side inside Vesper Browser",
-                shortcut: "⌘⌃\\",
-                sfSymbol: "rectangle.split.2x1",
-                highlightTitle: true,
-                preview: .command(PaletteCommandPreview(
-                    category: "Command · Browser",
-                    title: "Toggle Browser Split View",
-                    description: "Splits the internal Browser pane side-by-side or closes Split View.",
-                    shortcut: "⌘⌃\\",
-                    contextLabel: "Scope",
-                    contextValue: "Browser"
-                )),
-                perform: { [weak self] in
-                    self?.close(restoreFocus: false)
-                    self?.onToggleBrowserSplitView?()
-                }
-            ),
-            PaletteRow(
-                id: "cmd-browser-extensions",
-                title: "Browser: Manage WebExtensions",
-                subtitle: "Install, enable, or inspect WebExtensions for the active profile",
-                shortcut: "⌘⌃E",
-                sfSymbol: "puzzlepiece.extension",
-                highlightTitle: true,
-                preview: .command(PaletteCommandPreview(
-                    category: "Command · Browser",
-                    title: "Manage WebExtensions",
-                    description: "Opens the WebExtensions manager in Vesper Browser.",
-                    shortcut: "⌘⌃E",
-                    contextLabel: "Scope",
-                    contextValue: "Browser"
-                )),
-                perform: { [weak self] in
-                    self?.close(restoreFocus: false)
-                    self?.onOpenBrowserExtensions?()
-                }
-            ),
-            PaletteRow(
-                id: "cmd-browser-autofill",
-                title: "Browser: AutoFill & Password Generator",
-                subtitle: "Fill a Keychain login or generate a strong password",
-                shortcut: "⌘⇧A",
-                sfSymbol: "key.fill",
-                highlightTitle: true,
-                preview: .command(PaletteCommandPreview(
-                    category: "Command · Browser",
-                    title: "Keychain AutoFill",
-                    description: "Opens Keychain AutoFill and the Strong Password Generator in Browser.",
-                    shortcut: "⌘⇧A",
-                    contextLabel: "Scope",
-                    contextValue: "Browser"
-                )),
-                perform: { [weak self] in
-                    self?.close(restoreFocus: false)
-                    self?.onOpenBrowserAutofill?()
-                }
-            ),
-            PaletteRow(
-                id: "cmd-browser-adblock-update",
-                title: "Browser: Update Ad-Block Filter Lists",
-                subtitle: "Refresh EasyList, EasyPrivacy, Fanboy Annoyances & uBlock scriptlets",
-                shortcut: nil,
-                sfSymbol: "shield.lefthalf.filled",
-                highlightTitle: true,
-                preview: .command(PaletteCommandPreview(
-                    category: "Command · Browser",
-                    title: "Update Ad-Block Filter Lists",
-                    description: "Downloads the latest upstream filter lists and recompiles WebKit rules and scriptlets.",
-                    shortcut: nil,
-                    contextLabel: "Scope",
-                    contextValue: "Browser"
-                )),
-                perform: { [weak self] in
-                    self?.close(restoreFocus: false)
-                    self?.onUpdateBrowserAdBlockLists?()
-                }
-            ),
-            PaletteRow(
                 id: "cmd-appearance",
                 title: "Appearance & Theme Settings",
                 subtitle: "Palette, text size, dark or light mode",
@@ -1763,27 +1630,6 @@ final class CommandPaletteModel {
                 )),
                 customAppSlug: app.customAppSlug
             )
-        }
-        for profile in browserProfilesProvider?() ?? [] where !profile.isActive {
-            goToRows.append(PaletteRow(
-                id: "cmd-browser-profile-\(profile.id.uuidString)",
-                title: "Browser: Switch to \(profile.name) Profile",
-                subtitle: "Isolated tabs, cookies, extensions, and Keychain passwords",
-                sfSymbol: "person.crop.circle",
-                highlightTitle: true,
-                preview: .command(PaletteCommandPreview(
-                    category: "Command · Browser",
-                    title: "Switch Browser Profile",
-                    description: "Switches Vesper Browser to the \(profile.name) profile.",
-                    shortcut: "↵",
-                    contextLabel: "Profile",
-                    contextValue: profile.name
-                )),
-                perform: { [weak self] in
-                    self?.close(restoreFocus: false)
-                    self?.onSwitchBrowserProfile?(profile.id)
-                }
-            ))
         }
         for app in customApps {
             goToRows.append(PaletteRow(

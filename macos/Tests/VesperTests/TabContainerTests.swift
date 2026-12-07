@@ -303,7 +303,7 @@ struct TabContainerTests {
 
         let app = AppModel(dataDirectory: tempDir, stack: nil, devConnection: nil)
         let tabA = app.makeTab(kind: .vesper, path: "/chat")
-        let tabB = app.makeTab(kind: .vesper, path: "/mail")
+        let tabB = app.makeTab(kind: .vesper, path: "/knowledge")
         let windowController = MainWindowController(app: app, compact: false, tabs: [tabA])
         defer {
             windowController.window?.close()

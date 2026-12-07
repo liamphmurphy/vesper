@@ -130,44 +130,6 @@ enum MainMenu {
             item("Forward", #selector(AppDelegate.goForward(_:)), "]"),
         ])
 
-        // Browser
-        var browserItems: [NSMenuItem] = [
-            item("Focus Address Bar", #selector(AppDelegate.focusBrowserAddressBar(_:)), "l"),
-            item("New Private Web Tab", #selector(AppDelegate.newPrivateBrowserTab(_:)), "p", [.command, .shift]),
-            item("New Tab Group", #selector(AppDelegate.newBrowserTabGroup(_:)), "g", [.command, .control]),
-            sep(),
-            item("Toggle Split View", #selector(AppDelegate.toggleBrowserSplitView(_:)), "\\", [.command, .control]),
-            item("Swap Split Panes", #selector(AppDelegate.swapBrowserSplitPanes(_:))),
-            item("Toggle Focus Mode", #selector(AppDelegate.toggleBrowserFocusMode(_:)), "f", [.command, .shift]),
-            item("Mute / Unmute Tab", #selector(AppDelegate.toggleBrowserTabMute(_:)), "m", [.command, .option]),
-            item("Toggle Reader Mode", #selector(AppDelegate.toggleBrowserReaderMode(_:)), "r", [.command, .option]),
-            item("Toggle Auto Dark Mode", #selector(AppDelegate.toggleBrowserDarkMode(_:)), "d", [.command, .option]),
-            item("Bookmark Page", #selector(AppDelegate.toggleBrowserBookmark(_:)), "b", [.command, .shift]),
-            item("Highlight Selection to Knowledge", #selector(AppDelegate.highlightBrowserSelection(_:)), "h", [.command, .shift]),
-            item("Toggle Companion Auto-Follow", #selector(AppDelegate.toggleBrowserAutoFollow(_:))),
-            item("Capture Region Screenshot…", #selector(AppDelegate.captureBrowserRegionScreenshot(_:))),
-            item("Open Page in Safari", #selector(AppDelegate.openBrowserPageInSafari(_:)), "o", [.command, .option]),
-            sep(),
-            item("AutoFill from Keychain…", #selector(AppDelegate.openBrowserAutofill(_:)), "a", [.command, .shift]),
-            item("Manage WebExtensions…", #selector(AppDelegate.openBrowserExtensions(_:)), "e", [.command, .control]),
-            sep(),
-            item("Next Web Tab", #selector(AppDelegate.nextBrowserTab(_:)), "]", [.command, .control]),
-            item("Previous Web Tab", #selector(AppDelegate.previousBrowserTab(_:)), "[", [.command, .control]),
-            sep(),
-        ]
-        for n in 1...9 {
-            browserItems.append(
-                item(
-                    n == 9 ? "Last Web Tab" : "Web Tab \(n)",
-                    #selector(AppDelegate.selectBrowserTab(_:)),
-                    "\(n)",
-                    [.command, .control],
-                    tag: n
-                )
-            )
-        }
-        _ = add("Browser", browserItems)
-
         // Window
         var windowItems: [NSMenuItem] = [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", target: nil),

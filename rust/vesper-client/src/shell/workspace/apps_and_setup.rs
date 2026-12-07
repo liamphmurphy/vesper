@@ -126,34 +126,10 @@ pub fn sh_ws_apps_tool_entries(
             tier: "secondary".into(),
         },
         ShWsToolEntry {
-            href: "/codegraph".into(),
-            label: "CodeGraph".into(),
-            icon: "graph".into(),
-            tier: "secondary".into(),
-        },
-        ShWsToolEntry {
-            href: "/db-studio".into(),
-            label: "Database Studio".into(),
-            icon: "database".into(),
-            tier: "secondary".into(),
-        },
-        ShWsToolEntry {
-            href: "/calendar".into(),
-            label: "Calendar & Reminders".into(),
-            icon: "calendar".into(),
-            tier: "core".into(),
-        },
-        ShWsToolEntry {
             href: "/recorder".into(),
             label: "Meeting Recorder".into(),
             icon: "mic".into(),
             tier: "secondary".into(),
-        },
-        ShWsToolEntry {
-            href: "/mail".into(),
-            label: "Mail & Drafts".into(),
-            icon: "mail".into(),
-            tier: "core".into(),
         },
         ShWsToolEntry {
             href: "/workflows".into(),
@@ -376,7 +352,7 @@ mod tests {
 
         let core = sh_ws_apps_tool_entries(true, false);
         let hrefs: Vec<&str> = core.iter().map(|t| t.href.as_str()).collect();
-        assert_eq!(hrefs, vec!["/mission", "/calendar", "/mail", "/workflows"]);
+        assert_eq!(hrefs, vec!["/mission", "/workflows"]);
 
         let opted = sh_ws_apps_visible_secondary_tools(
             false,

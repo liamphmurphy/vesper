@@ -97,7 +97,7 @@ public typealias MapCanvasOverlayRoute = RbMapCanvasOverlayRoute
 extension RbMapCanvasOverlayRoute: Identifiable {}
 
 /// Flexible ` ```map ` specification extracted from a persona reply to draw live pins and
-/// MapKit-routed polylines on `MapPlacesScreen`. Accepts exact coordinates as well as
+/// MapKit-routed polylines in inline map cards. Accepts exact coordinates as well as
 /// `query`/`address` strings that native MapKit (`MKLocalSearch`) geocodes on-device.
 public typealias MapCanvasOverlaySpec = RbMapCanvasOverlaySpec
 

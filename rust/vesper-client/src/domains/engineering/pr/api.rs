@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::domains::browser::core::url_util::percent_encode_path_segment;
+use super::url_util::percent_encode_path_segment;
 
 /// Builds the API path (relative to `/api/v1`) for a PR Workbench endpoint.
 pub fn route_path(

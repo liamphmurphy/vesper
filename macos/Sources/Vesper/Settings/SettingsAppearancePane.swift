@@ -175,7 +175,7 @@ struct SettingsAppearancePane: View {
                 subtitle: "Keep Home calm by surfacing specialized tools only when you opt in."
             ) {
                 Toggle("Show secondary & experimental tools in Home sidebar", isOn: $showSecondaryTools)
-                Text("Specialized tools (War Room, CodeGraph, DB Studio, Eval Lab, HTTP Client, Recorder, etc.) stay tucked away until opted in, and remain accessible anytime via \u{2318}K or More tools in the Home sidebar.")
+                Text("Specialized tools (War Room, Eval Lab, HTTP Client, Recorder, etc.) stay tucked away until opted in, and remain accessible anytime via \u{2318}K or More tools in the Home sidebar.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 

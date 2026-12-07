@@ -170,12 +170,6 @@ struct KnowledgeExplorerView: View {
                     Label("New Document", systemImage: "doc.text")
                 }
 
-                Button {
-                    controller.createSheet(in: context)
-                } label: {
-                    Label("New Sheet", systemImage: "tablecells")
-                }
-
                 Menu {
                     Button("Blank") {
                         controller.createDeck(in: context)

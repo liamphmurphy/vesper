@@ -1291,9 +1291,9 @@ struct MissionControlScreen: View {
 
             HStack(spacing: 8) {
                 Button {
-                    context.navigate("/mail")
+                    context.navigate("/settings?section=mail")
                 } label: {
-                    keyedLabel("Open Mail", key: "\u{21B5}")
+                    keyedLabel("Mail Settings", key: "\u{21B5}")
                 }
                 .buttonStyle(.bordered)
 
