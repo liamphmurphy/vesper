@@ -79,7 +79,7 @@
         <h1>${settingUp ? "Set up Vesper" : "Sign in to Vesper"}</h1>
         <p>${settingUp ? "Choose the username and password you\u2019ll sign in with." : "Enter your username and password."}</p>
         <form id="f">
-          <label>Username<input name="username" autocomplete="username" required autofocus></label>
+          <label>Username<input name="login" autocomplete="username" required autofocus></label>
           <label>Password<input name="password" type="password" autocomplete="${settingUp ? "new-password" : "current-password"}" required></label>
           <div class="error" id="err" hidden></div>
           <button type="submit">${settingUp ? "Create sign-in" : "Sign in"}</button>
