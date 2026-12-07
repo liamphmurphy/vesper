@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// A candidate HTTPS endpoint for reaching the paired Mac, tagged with its transport.
 public struct CompanionCandidateEndpoint: Sendable, Equatable {
@@ -25,20 +26,19 @@ public enum CompanionEndpointResolver {
         port: Int,
         bonjourLANHosts: [String] = []
     ) -> [CompanionCandidateEndpoint] {
-        var result: [CompanionCandidateEndpoint] = []
-        var seen = Set<String>()
-
-        func append(_ host: String, transport: CompanionTransportKind) {
-            let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { return }
-            guard let url = makeHTTPSURL(host: trimmed, port: port) else { return }
-            result.append(CompanionCandidateEndpoint(url: url, transport: transport))
+        apiCompanionCandidates(
+            lanHosts: lanHosts,
+            tailscaleHosts: tailscaleHosts,
+            port: Int64(port),
+            bonjourLanHosts: bonjourLANHosts
+        ).compactMap { candidate in
+            guard let url = URL(string: candidate.url) else { return nil }
+            let transport: CompanionTransportKind = switch candidate.transport {
+            case .lan: .lan
+            case .tailscale: .tailscale
+            }
+            return CompanionCandidateEndpoint(url: url, transport: transport)
         }
-
-        for h in bonjourLANHosts { append(h, transport: .lan) }
-        for h in lanHosts { append(h, transport: .lan) }
-        for h in tailscaleHosts { append(h, transport: .tailscale) }
-        return result
     }
 
     /// Probes candidates in priority order (LAN first, then Tailscale) and returns the first

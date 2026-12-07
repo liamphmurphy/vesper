@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Yields the lines of an event-stream response. Tests inject a stub.
 public typealias SSEConnector = @Sendable (URLRequest) async throws -> AsyncThrowingStream<String, Error>
@@ -7,55 +8,44 @@ public enum SSE {
     /// The event type of one stream line: Vesper sends `data: {"type":"run.updated",…}`. Nil for
     /// comments, other fields and malformed frames.
     public static func eventType(fromLine line: String) -> String? {
-        event(fromLine: line)?.type
+        seParseSseEventType(line: line)
     }
 
     /// The whole hint of one stream line: its type, ids, and optional ephemeral streaming payload.
     public static func event(fromLine line: String) -> ServerEvent? {
-        guard line.hasPrefix("data:") else { return nil }
-        let raw = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-        guard !raw.isEmpty, let data = raw.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = object["type"] as? String
-        else { return nil }
-        let ids = (object["ids"] as? [Any])?.compactMap { $0 as? String } ?? []
+        seParseSseLine(line: line).map(serverEvent(from:))
+    }
 
-        if type == "chat.delta", let chatId = object["chat_id"] as? String, !chatId.isEmpty {
-            let payload = ChatDeltaPayload(
-                chatId: chatId,
-                runId: object["run_id"] as? String ?? "",
-                turnId: object["turn_id"] as? String ?? "",
-                seq: object["seq"] as? Int ?? 0,
-                delta: object["delta"] as? String ?? "",
-                reset: object["reset"] as? Bool ?? false,
-                done: object["done"] as? Bool ?? false
+    static func serverEvent(from raw: SeServerEvent) -> ServerEvent {
+        let chatDelta = raw.chatDelta.map { d in
+            ChatDeltaPayload(
+                chatId: d.chatId,
+                runId: d.runId,
+                turnId: d.turnId,
+                seq: Int(d.seq),
+                delta: d.delta,
+                reset: d.reset,
+                done: d.done
             )
-            return ServerEvent(type: type, ids: ids, chatDelta: payload)
         }
-
-        if type == "run.event",
-           let runId = object["run_id"] as? String, !runId.isEmpty,
-           let eventType = object["event_type"] as? String, !eventType.isEmpty {
-            let at = object["at"] as? String ?? ""
-            let chatId = (object["chat_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            var decodedPayload: [String: JSONValue] = [:]
-            if let rawPayload = object["payload"],
-               JSONSerialization.isValidJSONObject(rawPayload),
-               let payloadData = try? JSONSerialization.data(withJSONObject: rawPayload),
-               let parsed = try? JSONDecoder().decode([String: JSONValue].self, from: payloadData) {
+        let runEvent = raw.runEvent.map { r in
+            let decodedPayload: [String: JSONValue]
+            if r.payloadJson != "{}",
+               let data = r.payloadJson.data(using: .utf8),
+               let parsed = try? JSONDecoder().decode([String: JSONValue].self, from: data) {
                 decodedPayload = parsed
+            } else {
+                decodedPayload = [:]
             }
-            let payload = RunEventPushPayload(
-                runId: runId,
-                chatId: chatId,
-                eventType: eventType,
-                at: at,
+            return RunEventPushPayload(
+                runId: r.runId,
+                chatId: r.chatId,
+                eventType: r.eventType,
+                at: r.at,
                 payload: decodedPayload
             )
-            return ServerEvent(type: type, ids: ids, runEvent: payload)
         }
-
-        return ServerEvent(type: type, ids: ids)
+        return ServerEvent(type: raw.eventType, ids: raw.ids, chatDelta: chatDelta, runEvent: runEvent)
     }
 
     /// Builds an `SSEConnector` backed by a custom `URLSession` (e.g. a TLS-pinned companion session).
@@ -130,25 +120,41 @@ public final class EventStream {
             ownedSession = session
             activeConnector = SSE.urlSessionConnector(session: session)
         }
-        let delay = reconnectDelay
+        let baseDelayMs = Self.durationToMillis(reconnectDelay)
+        let policy = SeReconnectPolicy(baseDelayMs: baseDelayMs, maxDelayMs: baseDelayMs, jitterPct: 0)
         task = Task { [weak self] in
-            var hadConnected = false
+            var reconnectState = seReconnectStateNew()
+            var attemptSeed: UInt64 = 0
             while !Task.isCancelled {
                 guard self != nil else { return }
                 do {
                     guard let url = URL(string: "/events", relativeTo: client.baseURL)?.absoluteURL else { return }
                     var request = URLRequest(url: url, timeoutInterval: 3600)
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    if let lastId = reconnectState.lastEventId, !lastId.isEmpty {
+                        request.setValue(lastId, forHTTPHeaderField: "Last-Event-ID")
+                    }
                     client.authorize(&request)
                     let lines = try await activeConnector(request)
                     if Task.isCancelled { return }
-                    if hadConnected {
+                    let connectOutcome = seReconnectOnConnected(state: reconnectState)
+                    reconnectState = connectOutcome.state
+                    if connectOutcome.shouldFireReconnect {
                         self?.onReconnect?()
                     }
-                    hadConnected = true
+                    var parserState = seSseParserNew()
                     for try await line in lines {
                         if Task.isCancelled { return }
-                        if let event = SSE.event(fromLine: line) {
+                        let step = seSseParserPushLine(state: parserState, line: line)
+                        parserState = step.state
+                        if let lastId = parserState.lastEventId {
+                            reconnectState.lastEventId = lastId
+                        }
+                        if let retryMs = parserState.retryMs {
+                            reconnectState.serverRetryMs = retryMs
+                        }
+                        if let rawEvent = step.event {
+                            let event = SSE.serverEvent(from: rawEvent)
                             self?.onEvent?(event.type)
                             self?.onServerEvent?(event)
                         }
@@ -160,7 +166,14 @@ public final class EventStream {
                     self?.onDisconnect?(error)
                 }
                 if Task.isCancelled { return }
-                try? await Task.sleep(for: delay)
+                attemptSeed &+= 1
+                let disconnectOutcome = seReconnectOnDisconnected(
+                    state: reconnectState,
+                    policy: policy,
+                    jitterSeed: attemptSeed
+                )
+                reconnectState = disconnectOutcome.state
+                try? await Task.sleep(for: .milliseconds(Int64(disconnectOutcome.delayMs)))
             }
         }
     }
@@ -170,5 +183,11 @@ public final class EventStream {
         task = nil
         ownedSession?.invalidateAndCancel()
         ownedSession = nil
+    }
+
+    private static func durationToMillis(_ duration: Duration) -> UInt64 {
+        let (seconds, attoseconds) = duration.components
+        let total = seconds * 1_000 + attoseconds / 1_000_000_000_000_000
+        return total > 0 ? UInt64(total) : 0
     }
 }

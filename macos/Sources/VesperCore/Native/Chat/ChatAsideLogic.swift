@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// What aside placement needs from a chat session; `API.ChatSession` conforms.
 public protocol ChatAsideLike {
@@ -33,16 +34,23 @@ public struct ChatAsideContent: Equatable, Sendable {
 }
 
 /// Asides under the chat's replies (`asidesInWindow` and `asides.tsx` in web).
+/// Backed by the Rust core (`store/chat_stream/aside.rs`).
 public enum ChatAsideLogic {
     /// The generic asides asked between `since` and `until` (open-ended when nil). Threads and
     /// second opinions belong to their anchor or card, not the turn's aside rail.
     public static func asidesInWindow<A: ChatAsideLike>(_ asides: [A], since: String?, until: String?) -> [A] {
-        guard !asides.isEmpty, let since, let from = APIDate.parse(since) else { return [] }
-        let to = until.flatMap(APIDate.parse) ?? .distantFuture
-        return asides.filter { aside in
-            if aside.anchorMessageId != nil || aside.secondOpinion == true { return false }
-            guard let at = APIDate.parse(aside.createdAt) else { return false }
-            return at >= from && at < to
+        guard !asides.isEmpty, since != nil else { return [] }
+        let inputs = asides.map {
+            CsAsideInput(
+                createdAt: $0.createdAt,
+                anchorMessageId: $0.anchorMessageId,
+                secondOpinion: $0.secondOpinion
+            )
+        }
+        let indices = csAsidesInWindowIndices(asides: inputs, since: since, until: until)
+        return indices.compactMap { idx in
+            let i = Int(idx)
+            return i < asides.count ? asides[i] : nil
         }
     }
 
@@ -54,18 +62,40 @@ public enum ChatAsideLogic {
         running: Bool,
         runningSince: String?
     ) -> [String: [A]] {
-        guard !asides.isEmpty else { return [:] }
+        guard !asides.isEmpty, !turnWindows.isEmpty else { return [:] }
+        let inputs = asides.map {
+            CsAsideInput(
+                createdAt: $0.createdAt,
+                anchorMessageId: $0.anchorMessageId,
+                secondOpinion: $0.secondOpinion
+            )
+        }
+        let windows = turnWindows.map { replyId, window in
+            CsReplyTurnWindow(replyId: replyId, since: window.since, until: window.until)
+        }
+        let grouped = csAsidesByReplyIndices(
+            asides: inputs,
+            turnWindows: windows,
+            running: running,
+            runningSince: runningSince
+        )
         var out: [String: [A]] = [:]
-        for (replyId, window) in turnWindows {
-            let asked = asidesInWindow(asides, since: window.since, until: window.until ?? (running ? runningSince : nil))
-            if !asked.isEmpty { out[replyId] = asked }
+        out.reserveCapacity(grouped.count)
+        for entry in grouped {
+            let matched = entry.indices.compactMap { idx -> A? in
+                let i = Int(idx)
+                return i < asides.count ? asides[i] : nil
+            }
+            if !matched.isEmpty {
+                out[entry.replyId] = matched
+            }
         }
         return out
     }
 
     /// "2 asides", "1 aside".
     public static func countLabel(_ n: Int) -> String {
-        "\(n) aside\(n == 1 ? "" : "s")"
+        csAsidesCountLabel(n: Int64(n))
     }
 
     /// The card's question and answer from the aside's own messages, falling back to its title
@@ -77,21 +107,20 @@ public enum ChatAsideLogic {
         failed: Bool,
         error: String?
     ) -> ChatAsideContent {
-        let question = messages.first(where: { $0.roleName == "user" })?.bodyMd
-            ?? (title.hasPrefix("Aside: ") ? String(title.dropFirst("Aside: ".count)) : title)
+        let raw = csAsidesContent(
+            messages: messages.map { CsAsideMessageInput(roleName: $0.roleName, bodyMd: $0.bodyMd) },
+            title: title,
+            running: running,
+            failed: failed,
+            error: error
+        )
         let status: ChatAsideContent.Status
-        if let answer = messages.last(where: { $0.roleName == "assistant" }) {
-            status = .answered(answer.bodyMd)
-        } else if failed {
-            let reason = messages.last(where: { $0.roleName == "system" })?.bodyMd
-                ?? (error?.isEmpty == false ? error : nil)
-                ?? "The aside couldn\u{2019}t answer."
-            status = .failed(reason)
-        } else if running {
-            status = .answering
-        } else {
-            status = .stopped
+        switch raw.status {
+        case .answered(let body): status = .answered(body)
+        case .failed(let reason): status = .failed(reason)
+        case .answering: status = .answering
+        case .stopped: status = .stopped
         }
-        return ChatAsideContent(question: question, status: status)
+        return ChatAsideContent(question: raw.question, status: status)
     }
 }

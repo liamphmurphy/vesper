@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Ephemeral token chunk streamed in memory over GET /events while a chat turn writes.
 public struct ChatDeltaPayload: Sendable, Equatable {
@@ -73,108 +74,24 @@ public struct ServerEvent: Sendable, Equatable {
     }
 }
 
-/// Which cached queries a server change hint makes stale: the Swift port of web/lib/live-updates.ts,
-/// so native screens refresh on the same hints the web ones do. Keep the two tables in step.
+/// Which cached queries a server change hint makes stale: backed by the Rust `vesper-client`
+/// `LiveUpdates` router so native shells refresh on the same hints the web does.
 public enum LiveUpdates {
-    /// The web's query key roots per hint entity ("ticket" of "ticket.updated").
-    static let prefixes: [String: [String]] = [
-        "planning": ["planning", "inbox", "bootstrap"],
-        "metrics": ["dashboard", "agent-overviews"],
-        "ticket": ["planning", "tickets", "boards", "inbox", "bootstrap", "knowledge", "search"],
-        "epic": ["projects", "planning", "bootstrap", "tickets", "boards", "epics", "inbox", "search"],
-        "activity": ["tickets", "inbox", "bootstrap"],
-        "approval": ["tickets", "runs", "chats", "inbox", "bootstrap", "vm-deps", "home"],
-        "run": ["planning", "runs", "boards", "tickets", "agents", "inbox", "bootstrap", "runner", "search", "dock", "courses", "home"],
-        "course": ["courses", "learn"],
-        "learning": ["courses", "learn"],
-        "agent": ["agents", "bootstrap", "search"],
-        "artifact": ["artifacts", "wiki", "knowledge", "inbox", "bootstrap", "search", "home"],
-        "knowledge": ["knowledge", "wiki", "home"],
-        "project": ["projects", "planning", "bootstrap", "tickets", "boards", "inbox", "search"],
-        "inbox": ["inbox", "bootstrap", "home"],
-        "home": ["home"],
-        "chat": ["chats", "canvases", "videos", "audio", "push-requests", "pr-gate-proposals", "calendar", "mission", "dock", "inbox", "home"],
-        "calendar": ["calendar", "home"],
-        "design": ["canvases"],
-        "video": ["videos"],
-        "audio": ["audio"],
-        "playground": ["playgrounds"],
-        "code_review": ["code-review", "spaces"],
-        "push_request": ["push-requests", "mission", "spaces", "home"],
-        "pr_feedback": ["tickets", "push-requests", "mission", "inbox", "bootstrap", "spaces", "home"],
-        "persona": ["personas", "chats", "dock"],
-        "browser_share": ["browser-shares"],
-        "custom_app": ["custom-apps", "home"],
-        "profile": ["me", "bootstrap"],
-        "memory": ["memories"],
-        "secret": ["secrets", "chat-models", "image-engine"],
-        "api_secret": ["api-secrets"],
-        "connector": ["connectors"],
-        "repository": ["repositories", "repository-push-policies"],
-        "runner": ["runner", "vm-deps"],
-        "dev_workspace": ["dev-workspace"],
-        "space": ["spaces", "chat-spaces"],
-        "image_engine": ["image-engine"],
-        "http": ["http"],
-        "mail": ["mail", "home"],
-        "workflow_run": ["workflow-runs", "workflows"],
-        "scheduled": ["scheduled-tasks", "chats", "inbox", "bootstrap", "home"],
-        "skill_proposal": ["skill-proposals", "active-skills", "inbox", "bootstrap"],
-        "skill_mining": ["skill-mining-jobs", "skill-proposals"],
-    ]
-
-    /// Hints that change one narrow thing, so they don't also refresh the dashboards.
-    static let quiet: Set<String> = [
-        "video.updated", "audio.updated", "code_review.updated", "push_request.updated", "pr_feedback.updated",
-        "custom_app.updated", "browser_share.updated", "http.updated", "skill_mining.updated",
-    ]
-
-    /// Web key roots that aren't a literal segment of the API paths they cache, mapped to the
-    /// segments that are. A root not listed here is its own segment (`tickets`, `runs`, `inbox`…).
-    static let resourceAliases: [String: [String]] = [
-        "boards": ["board"],
-        "dock": ["persona-dock"],
-        "planning": ["planning-sessions"],
-        "search": ["search", "chat-search"],
-        "chats": ["chats", "chat-search", "highlights", "chat-spaces"],
-        "playgrounds": ["playground", "playgrounds"],
-        "spaces": ["chat-spaces", "spaces"],
-    ]
-
     /// The web query key roots a hint invalidates (web `invalidatedBy`).
     public static func invalidatedRoots(_ type: String) -> [String] {
-        if type == "chat.delta" || type == "run.event" { return [] }
-        if type == "run.events" { return ["runs"] }
-        let entity = String(type.split(separator: ".", maxSplits: 1).first ?? "")
-        let keys = prefixes[entity] ?? []
-        return quiet.contains(type) ? keys : keys + ["dashboard", "epics", "agent-overviews"]
+        seLiveUpdateInvalidatedRoots(eventType: type)
     }
 
     /// What a hint makes stale in `QueryStore`: path resources, exact path prefixes for
     /// `run.events` with run ids, and ID-scoped entity invalidation for `chat.*` / `run.*`
     /// so an update to chat A never refetches unrelated chat B's 200-message transcript.
     public static func invalidation(for event: ServerEvent) -> QueryInvalidation {
-        if event.type == "chat.delta" || event.type == "run.event" {
-            return QueryInvalidation()
-        }
-        let ids = event.ids.filter { !$0.isEmpty }
-        if event.type == "run.events" {
-            if !ids.isEmpty { return QueryInvalidation(prefixes: ids.map { ["runs", $0] }) }
-        }
-        var resources = Set<String>()
-        for root in invalidatedRoots(event.type) {
-            resources.formUnion(resourceAliases[root] ?? [root])
-        }
-        var scopedEntities: [String: Set<String>] = [:]
-        if !ids.isEmpty {
-            let entity = String(event.type.split(separator: ".", maxSplits: 1).first ?? "")
-            if entity == "chat" {
-                scopedEntities["chats"] = Set(ids)
-            } else if entity == "run" {
-                scopedEntities["runs"] = Set(ids)
-            }
-        }
-        return QueryInvalidation(resources: resources, scopedEntities: scopedEntities)
+        let raw = seLiveUpdateInvalidation(eventType: event.type, ids: event.ids)
+        return QueryInvalidation(
+            resources: Set(raw.resources),
+            prefixes: raw.prefixes,
+            scopedEntities: raw.scopedEntities.mapValues { Set($0) }
+        )
     }
 }
 
@@ -198,11 +115,15 @@ public struct QueryInvalidation: Sendable, Equatable {
     }
 
     public func matches(_ key: QueryKey) -> Bool {
-        if key.segments.count >= 2, let allowed = scopedEntities[key.segments[0]] {
-            let targetID = key.segments[1].removingPercentEncoding ?? key.segments[1]
-            return allowed.contains(targetID)
-        }
-        return !key.resources.isDisjoint(with: resources) || prefixes.contains { key.hasPrefix($0) }
+        seQueryInvalidationMatches(
+            invalidation: SeQueryInvalidation(
+                resources: Array(resources),
+                prefixes: prefixes,
+                scopedEntities: scopedEntities.mapValues { Array($0) }
+            ),
+            keySegments: key.segments,
+            keyResources: Array(key.resources)
+        )
     }
 
     public var isEmpty: Bool { resources.isEmpty && prefixes.isEmpty && scopedEntities.isEmpty }

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import VesperClient
 
 /// Why a mermaid fence can't be drawn natively. The chat shows the fence's code for every case.
 public enum NativeMermaidError: Error, Equatable, Sendable {
@@ -12,24 +13,22 @@ public enum NativeMermaidError: Error, Equatable, Sendable {
     /// Longer than `NativeMermaid.maxSource`, or more nodes, edges or rows than a chat
     /// diagram can sensibly lay out.
     case tooLarge
+
+    init(_ em: EmMermaidError) {
+        switch em {
+        case .UnsupportedDiagram(let keyword): self = .unsupportedDiagram(keyword)
+        case .Syntax(let line, let message): self = .syntax(line: Int(line), message: message)
+        case .TooLarge: self = .tooLarge
+        }
+    }
 }
 
-/// Mermaid diagrams drawn without WebKit: the fence is parsed here, laid out (elkjs in
-/// JavaScriptCore for graph-shaped diagrams, simple deterministic layouts for the rest) and written
-/// as an SVG in mockup SVG profile v1 (docs/dev/mockup-svg-profile.md), so `MockupSVGRenderer`
-/// draws it and Save to Library keeps the same picture.
-///
-/// Text is measured with the same CoreText fonts the renderer resolves for the SVG's
-/// `font-family`, so boxes fit their labels. The output is deterministic: the same source and
-/// palette give byte-identical SVG.
+/// Mermaid diagrams drawn without WebKit: parsing, shape geometry, and profile-v1 SVG emission
+/// live in Rust (`vesper-client`); graph-shaped diagrams run `MermaidLayered.layout` in between.
 public enum NativeMermaid {
-    /// Graph-shaped diagrams with more nodes than this would be unreadable in a chat bubble and slow
-    /// to lay out.
     static let maxNodes = 400
     static let maxEdges = 800
-    /// Sequence messages, gantt tasks, pie slices.
     static let maxRows = 600
-    /// A longer fence stays code: the web's limit, kept so the same fence behaves the same everywhere.
     public static let maxSource = 20_000
 
     /// The diagram as an SVG string sized to its content.
@@ -39,26 +38,28 @@ public enum NativeMermaid {
 
     /// The SVG and what was drawn, for tests.
     static func render(_ source: String, palette: VizPalette) throws(NativeMermaidError) -> MermaidDrawing {
-        guard source.count <= maxSource else { throw .tooLarge }
-        let doc = try MermaidSource(source)
-        let theme = MermaidTheme(palette)
-        switch doc.keyword {
-        case "flowchart", "graph", "flowchart-elk":
-            return try MermaidFlowchart.parse(doc).draw(theme, title: doc.title)
-        case "sequenceDiagram":
-            return try MermaidSequence.parse(doc).draw(theme)
-        case "pie":
-            return try MermaidPie.parse(doc).draw(theme)
-        case "gantt":
-            return try MermaidGantt.parse(doc).draw(theme)
-        case "stateDiagram", "stateDiagram-v2":
-            return try MermaidState.parse(doc).draw(theme, title: doc.title)
-        case "erDiagram":
-            return try MermaidER.parse(doc).draw(theme, title: doc.title)
-        case "classDiagram", "classDiagram-v2":
-            return try MermaidClass.parse(doc).draw(theme, title: doc.title)
-        default:
-            throw .unsupportedDiagram(doc.keyword)
+        let plan: EmMermaidPlan
+        do {
+            plan = try emMermaidPlan(source: source, palette: palette.emValue)
+        } catch let e as EmMermaidError {
+            throw NativeMermaidError(e)
+        } catch {
+            throw .unsupportedDiagram("")
+        }
+        switch plan {
+        case .direct(let drawing):
+            return MermaidDrawing(drawing)
+        case .layered(let diagram, let emInput):
+            let input = MermaidGraphInput(emInput)
+            let laid = try MermaidLayered.layout(input, diagram: diagram)
+            let emLayout = EmGraphLayout(laid)
+            do {
+                return MermaidDrawing(try emMermaidRenderLayered(source: source, palette: palette.emValue, layout: emLayout))
+            } catch let e as EmMermaidError {
+                throw NativeMermaidError(e)
+            } catch {
+                throw .unsupportedDiagram(diagram)
+            }
         }
     }
 }
@@ -69,6 +70,18 @@ struct MermaidDrawing {
     var svg: String
     var nodeFrames: [CGRect] = []
     var texts: [String] = []
+
+    init(svg: String, nodeFrames: [CGRect] = [], texts: [String] = []) {
+        self.svg = svg
+        self.nodeFrames = nodeFrames
+        self.texts = texts
+    }
+
+    init(_ em: EmMermaidDrawing) {
+        self.svg = em.svg
+        self.nodeFrames = em.nodeFrames.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+        self.texts = em.texts
+    }
 }
 
 /// One statement line of a fence with its 1-based line number in the original source.
@@ -81,57 +94,27 @@ struct MermaidLine {
 /// (`---\ntitle: …\n---`), `%%{init}%%` directives and `%%` comments removed.
 struct MermaidSource {
     let keyword: String
-    /// The header line after the keyword (`TD` in `flowchart TD`, `showData` in `pie showData`).
     let headerRest: String
     let headerLine: Int
     let lines: [MermaidLine]
     let title: String?
+    let emSource: EmMermaidSource
 
     init(_ source: String) throws(NativeMermaidError) {
-        let raw = source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var i = 0
-        var title: String?
-        // Front matter: only when it opens the fence.
-        while i < raw.count, raw[i].trimmingCharacters(in: .whitespaces).isEmpty { i += 1 }
-        if i < raw.count, raw[i].trimmingCharacters(in: .whitespaces) == "---" {
-            let open = i
-            i += 1
-            var closed = false
-            while i < raw.count {
-                let t = raw[i].trimmingCharacters(in: .whitespaces)
-                i += 1
-                if t == "---" { closed = true; break }
-                // Only the top-level title matters; config is mermaid's and ignored.
-                if raw[i - 1].hasPrefix("title:") {
-                    title = MermaidText.unquote(String(t.dropFirst("title:".count)).trimmingCharacters(in: .whitespaces))
-                }
-            }
-            if !closed { throw .syntax(line: open + 1, message: "front matter isn't closed with ---") }
+        let parsed: EmMermaidSource
+        do {
+            parsed = try emMermaidParseSource(source: source)
+        } catch let e as EmMermaidError {
+            throw NativeMermaidError(e)
+        } catch {
+            throw .syntax(line: 1, message: "failed to parse diagram")
         }
-        var lines: [MermaidLine] = []
-        var inDirective = false
-        for n in i..<raw.count {
-            let t = raw[n].trimmingCharacters(in: .whitespaces)
-            if inDirective {
-                if t.contains("}%%") { inDirective = false }
-                continue
-            }
-            if t.hasPrefix("%%{") {
-                if !t.contains("}%%") { inDirective = true }
-                continue
-            }
-            if t.isEmpty || t.hasPrefix("%%") { continue }
-            lines.append(MermaidLine(number: n + 1, text: t))
-        }
-        guard let first = lines.first else { throw .syntax(line: max(1, raw.count), message: "the diagram is empty") }
-        let head = first.text
-        let end = head.firstIndex(where: { $0 == " " || $0 == "\t" || $0 == ";" }) ?? head.endIndex
-        keyword = String(head[..<end])
-        headerRest = String(head[end...]).trimmingCharacters(in: .whitespaces)
-        headerLine = first.number
-        self.lines = Array(lines.dropFirst())
-        self.title = title.flatMap { $0.isEmpty ? nil : $0 }
+        self.emSource = parsed
+        self.keyword = parsed.keyword
+        self.headerRest = parsed.headerRest
+        self.headerLine = Int(parsed.headerLine)
+        self.lines = parsed.lines.map { MermaidLine(number: Int($0.number), text: $0.text) }
+        self.title = parsed.title
     }
 }
 
@@ -154,22 +137,74 @@ struct MermaidTheme {
     let isDark: Bool
 
     init(_ p: VizPalette) {
-        let fallback = p.isDark ? VizPalette.dark.series : VizPalette.light.series
-        series = p.series.count >= 8 ? p.series : p.series + fallback.dropFirst(p.series.count)
-        background = p.surface
-        nodeFill = p.panel
-        nodeStroke = series[0]
-        text = p.ink
-        muted = p.muted
-        line = p.line
-        grid = p.grid
-        clusterFill = p.surface
-        clusterStroke = p.line
-        edgeLabelBackground = p.surface
-        noteFill = p.panel
-        noteStroke = p.line
-        isDark = p.isDark
+        let em = emMermaidTheme(palette: p.emValue)
+        background = em.background
+        nodeFill = em.nodeFill
+        nodeStroke = em.nodeStroke
+        text = em.text
+        muted = em.muted
+        line = em.line
+        grid = em.grid
+        clusterFill = em.clusterFill
+        clusterStroke = em.clusterStroke
+        edgeLabelBackground = em.edgeLabelBackground
+        noteFill = em.noteFill
+        noteStroke = em.noteStroke
+        series = em.series
+        isDark = em.isDark
     }
 
     func series(_ i: Int) -> String { series[((i % series.count) + series.count) % series.count] }
+}
+
+// MARK: - Rust FFI Layout Bridges
+
+private extension MermaidGraphInput.Direction {
+    init(_ em: EmGraphDirection) {
+        switch em {
+        case .down: self = .down
+        case .up: self = .up
+        case .right: self = .right
+        case .left: self = .left
+        }
+    }
+}
+
+private extension MermaidGraphInput {
+    init(_ em: EmGraphInput) {
+        self.init(
+            direction: Direction(em.direction),
+            nodes: em.nodes.map {
+                Node(id: $0.id, size: CGSize(width: $0.size.width, height: $0.size.height), parent: $0.parent, seq: Int($0.seq))
+            },
+            clusters: em.clusters.map {
+                Cluster(id: $0.id, parent: $0.parent, header: $0.header, minWidth: $0.minWidth, seq: Int($0.seq))
+            },
+            edges: em.edges.map {
+                Edge(id: $0.id, source: $0.source, target: $0.target, label: $0.label.map { CGSize(width: $0.width, height: $0.height) })
+            },
+            nodeSpacing: em.nodeSpacing,
+            layerSpacing: em.layerSpacing
+        )
+    }
+}
+
+private extension EmGraphLayout {
+    init(_ laid: MermaidGraphLayout) {
+        self.init(
+            nodes: laid.nodes.map {
+                EmLayoutRectEntry(id: $0.key, rect: EmMermaidRect(x: $0.value.minX, y: $0.value.minY, width: $0.value.width, height: $0.value.height))
+            },
+            clusters: laid.clusters.map {
+                EmLayoutRectEntry(id: $0.key, rect: EmMermaidRect(x: $0.value.minX, y: $0.value.minY, width: $0.value.width, height: $0.value.height))
+            },
+            edges: laid.edges.map {
+                EmLayoutEdgeEntry(id: $0.key, points: $0.value.map { EmMermaidPoint(x: $0.x, y: $0.y) })
+            },
+            labels: laid.labels.map {
+                EmLayoutRectEntry(id: $0.key, rect: EmMermaidRect(x: $0.value.minX, y: $0.value.minY, width: $0.value.width, height: $0.value.height))
+            },
+            size: EmMermaidSize(width: laid.size.width, height: laid.size.height)
+        )
+    }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Platform-Neutral Geometry
 
@@ -82,15 +83,15 @@ public struct NodeGraphViewport: Codable, Sendable, Equatable {
     }
 
     public static func clampScale(_ value: Double) -> Double {
-        min(maxScale, max(minScale, value))
+        ngViewportClampScale(value: value)
     }
 
     public func graphToScreen(_ point: GraphPoint) -> GraphPoint {
-        GraphPoint(x: point.x * scale + offset.x, y: point.y * scale + offset.y)
+        GraphPoint(ngViewportGraphToScreen(vp: ngValue, point: point.ngValue))
     }
 
     public func screenToGraph(_ point: GraphPoint) -> GraphPoint {
-        GraphPoint(x: (point.x - offset.x) / scale, y: (point.y - offset.y) / scale)
+        GraphPoint(ngViewportScreenToGraph(vp: ngValue, point: point.ngValue))
     }
 
     public mutating func pan(by delta: GraphPoint) {
@@ -100,12 +101,7 @@ public struct NodeGraphViewport: Codable, Sendable, Equatable {
 
     /// Zooms by `factor` while keeping `screenAnchor` stationary on screen.
     public mutating func zoom(factor: Double, around screenAnchor: GraphPoint) {
-        let target = Self.clampScale(scale * factor)
-        guard abs(target - scale) > 1e-6 else { return }
-        let graphAnchor = screenToGraph(screenAnchor)
-        scale = target
-        offset.x = screenAnchor.x - graphAnchor.x * scale
-        offset.y = screenAnchor.y - graphAnchor.y * scale
+        apply(ngViewportZoom(vp: ngValue, factor: factor, around: screenAnchor.ngValue))
     }
 
     public mutating func setZoom(_ newScale: Double, around screenAnchor: GraphPoint) {
@@ -116,18 +112,9 @@ public struct NodeGraphViewport: Codable, Sendable, Equatable {
     /// Advances inertial pan momentum; returns true while velocity remains non-trivial.
     @discardableResult
     public mutating func stepMomentum(dt: Double, damping: Double = 0.90) -> Bool {
-        guard dt > 0 else { return false }
-        let speed = hypot(velocity.x, velocity.y)
-        if speed < 1.0 {
-            velocity = .zero
-            return false
-        }
-        offset.x += velocity.x * dt
-        offset.y += velocity.y * dt
-        let decay = pow(damping, dt * 60.0)
-        velocity.x *= decay
-        velocity.y *= decay
-        return hypot(velocity.x, velocity.y) >= 1.0
+        let res = ngViewportStepMomentum(vp: ngValue, dt: dt, damping: damping)
+        apply(res.viewport)
+        return res.active
     }
 
     /// Centers and scales `contentBounds` inside `viewportSize` with `padding`.
@@ -137,21 +124,13 @@ public struct NodeGraphViewport: Codable, Sendable, Equatable {
         padding: Double = 36,
         maxFitScale: Double = 1.15
     ) {
-        guard contentBounds.size.width > 0, contentBounds.size.height > 0,
-              viewportSize.width > padding * 2, viewportSize.height > padding * 2 else {
-            return
-        }
-        let availW = viewportSize.width - padding * 2
-        let availH = viewportSize.height - padding * 2
-        let fit = min(availW / contentBounds.size.width, availH / contentBounds.size.height, maxFitScale)
-        scale = Self.clampScale(fit)
-        let scaledW = contentBounds.size.width * scale
-        let scaledH = contentBounds.size.height * scale
-        offset = GraphPoint(
-            x: (viewportSize.width - scaledW) * 0.5 - contentBounds.minX * scale,
-            y: (viewportSize.height - scaledH) * 0.5 - contentBounds.minY * scale
-        )
-        velocity = .zero
+        apply(ngViewportFitToView(
+            vp: ngValue,
+            contentBounds: contentBounds.ngValue,
+            viewportSize: viewportSize.ngValue,
+            padding: padding,
+            maxFitScale: maxFitScale
+        ))
     }
 }
 
@@ -292,8 +271,7 @@ public struct NodeGraphDocument: Sendable, Equatable {
     }
 
     public var contentBounds: GraphRect? {
-        guard let first = nodes.first else { return nil }
-        return nodes.dropFirst().reduce(first.frame) { $0.union($1.frame) }
+        ngDocumentContentBounds(doc: ngValue).map(GraphRect.init)
     }
 
     public func node(id: String) -> NodeGraphNodeModel? {
@@ -313,26 +291,13 @@ public struct NodeGraphDocument: Sendable, Equatable {
         portRadius: Double = 10,
         edgeTolerance: Double = 8
     ) -> NodeGraphHitTarget {
-        if interactive {
-            for node in nodes.reversed() {
-                if node.hasOutputPort, graphPoint.distance(to: node.outputPortPosition) <= portRadius {
-                    return .port(nodeId: node.id, kind: .output)
-                }
-                if node.hasInputPort, graphPoint.distance(to: node.inputPortPosition) <= portRadius {
-                    return .port(nodeId: node.id, kind: .input)
-                }
-            }
-        }
-        for node in nodes.reversed() where node.frame.contains(graphPoint) {
-            return .node(id: node.id)
-        }
-        for edge in edges.reversed() {
-            let pts = edgePolyline(edge)
-            if pts.count >= 2, Self.distanceToPolyline(point: graphPoint, polyline: pts) <= edgeTolerance {
-                return .edge(id: edge.id)
-            }
-        }
-        return .none
+        NodeGraphHitTarget(ngDocumentHitTest(
+            doc: ngValue,
+            graphPoint: graphPoint.ngValue,
+            interactive: interactive,
+            portRadius: portRadius,
+            edgeTolerance: edgeTolerance
+        ))
     }
 
     public mutating func selectNode(_ id: String?) {
@@ -361,17 +326,7 @@ public struct NodeGraphDocument: Sendable, Equatable {
 
     /// Returns true if connecting `from -> to` is valid and does not introduce a cycle.
     public func canConnect(from: String, to: String) -> Bool {
-        guard from != to,
-              let a = node(id: from),
-              let b = node(id: to),
-              a.hasOutputPort,
-              b.hasInputPort else {
-            return false
-        }
-        if edges.contains(where: { $0.from == from && $0.to == to }) {
-            return false
-        }
-        return !hasPath(from: to, to: from)
+        ngDocumentCanConnect(doc: ngValue, from: from, to: to)
     }
 
     @discardableResult
@@ -405,16 +360,7 @@ public struct NodeGraphDocument: Sendable, Equatable {
     }
 
     public func hasPath(from start: String, to goal: String) -> Bool {
-        var visited: Set<String> = [start]
-        var stack: [String] = [start]
-        while let current = stack.popLast() {
-            if current == goal { return true }
-            for edge in edges where edge.from == current && !visited.contains(edge.to) {
-                visited.insert(edge.to)
-                stack.append(edge.to)
-            }
-        }
-        return false
+        ngDocumentHasPath(doc: ngValue, start: start, goal: goal)
     }
 
     /// Applies ELK layout output coordinates and edge sections back onto this document.
@@ -434,21 +380,192 @@ public struct NodeGraphDocument: Sendable, Equatable {
     }
 
     public static func distanceToPolyline(point: GraphPoint, polyline: [GraphPoint]) -> Double {
-        guard polyline.count >= 2 else { return .infinity }
-        var best = Double.infinity
-        for i in 0..<(polyline.count - 1) {
-            best = min(best, distanceToSegment(point: point, a: polyline[i], b: polyline[i + 1]))
-        }
-        return best
+        ngDistanceToPolyline(point: point.ngValue, polyline: polyline.map(\.ngValue))
     }
 
     public static func distanceToSegment(point: GraphPoint, a: GraphPoint, b: GraphPoint) -> Double {
-        let dx = b.x - a.x
-        let dy = b.y - a.y
-        let lenSq = dx * dx + dy * dy
-        if lenSq <= 1e-9 { return point.distance(to: a) }
-        let t = max(0, min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lenSq))
-        let proj = GraphPoint(x: a.x + t * dx, y: a.y + t * dy)
-        return point.distance(to: proj)
+        ngDistanceToSegment(point: point.ngValue, a: a.ngValue, b: b.ngValue)
+    }
+}
+
+// MARK: - Rust FFI Adapters (VesperClient)
+
+extension GraphPoint {
+    var ngValue: NgPoint { NgPoint(x: x, y: y) }
+    init(_ ng: NgPoint) { self.init(x: ng.x, y: ng.y) }
+}
+
+extension GraphSize {
+    var ngValue: NgSize { NgSize(width: width, height: height) }
+    init(_ ng: NgSize) { self.init(width: ng.width, height: ng.height) }
+}
+
+extension GraphRect {
+    var ngValue: NgRect { NgRect(origin: origin.ngValue, size: size.ngValue) }
+    init(_ ng: NgRect) { self.init(origin: GraphPoint(ng.origin), size: GraphSize(ng.size)) }
+}
+
+extension NodeGraphViewport {
+    var ngValue: NgViewport { NgViewport(offset: offset.ngValue, scale: scale, velocity: velocity.ngValue) }
+    mutating func apply(_ ng: NgViewport) {
+        offset = GraphPoint(ng.offset)
+        scale = ng.scale
+        velocity = GraphPoint(ng.velocity)
+    }
+}
+
+extension NodeGraphPortKind {
+    init(_ ng: NgPortKind) {
+        switch ng {
+        case .input: self = .input
+        case .output: self = .output
+        }
+    }
+}
+
+extension NodeGraphShape {
+    var ngValue: NgShape {
+        switch self {
+        case .card: .card
+        case .diamond: .diamond
+        case .pill: .pill
+        }
+    }
+    init(_ ng: NgShape) {
+        switch ng {
+        case .card: self = .card
+        case .diamond: self = .diamond
+        case .pill: self = .pill
+        }
+    }
+}
+
+extension NodeGraphTone {
+    var ngValue: NgTone {
+        switch self {
+        case .neutral: .neutral
+        case .accent: .accent
+        case .done: .done
+        case .human: .human
+        case .blocked: .blocked
+        }
+    }
+    init(_ ng: NgTone) {
+        switch ng {
+        case .neutral: self = .neutral
+        case .accent: self = .accent
+        case .done: self = .done
+        case .human: self = .human
+        case .blocked: self = .blocked
+        }
+    }
+}
+
+extension NodeGraphDiffKind {
+    var ngValue: NgDiffKind {
+        switch self {
+        case .added: .added
+        case .changed: .changed
+        case .removed: .removed
+        }
+    }
+    init(_ ng: NgDiffKind) {
+        switch ng {
+        case .added: self = .added
+        case .changed: self = .changed
+        case .removed: self = .removed
+        }
+    }
+}
+
+extension NodeGraphNodeModel {
+    var ngValue: NgNode {
+        NgNode(
+            id: id,
+            eyebrow: eyebrow,
+            title: title,
+            subtitle: subtitle,
+            frame: frame.ngValue,
+            shape: shape.ngValue,
+            tone: tone.ngValue,
+            isLive: isLive,
+            isDashed: isDashed,
+            diff: diff?.ngValue,
+            hasInputPort: hasInputPort,
+            hasOutputPort: hasOutputPort,
+            deletable: deletable
+        )
+    }
+    init(_ ng: NgNode) {
+        self.init(
+            id: ng.id,
+            eyebrow: ng.eyebrow,
+            title: ng.title,
+            subtitle: ng.subtitle,
+            frame: GraphRect(ng.frame),
+            shape: NodeGraphShape(ng.shape),
+            tone: NodeGraphTone(ng.tone),
+            isLive: ng.isLive,
+            isDashed: ng.isDashed,
+            diff: ng.diff.map(NodeGraphDiffKind.init),
+            hasInputPort: ng.hasInputPort,
+            hasOutputPort: ng.hasOutputPort,
+            deletable: ng.deletable
+        )
+    }
+}
+
+extension NodeGraphEdgeModel {
+    var ngValue: NgEdge {
+        NgEdge(
+            id: id,
+            from: from,
+            to: to,
+            label: label,
+            tone: tone.ngValue,
+            isDashed: isDashed,
+            points: points.map(\.ngValue)
+        )
+    }
+    init(_ ng: NgEdge) {
+        self.init(
+            id: ng.id,
+            from: ng.from,
+            to: ng.to,
+            label: ng.label,
+            tone: NodeGraphTone(ng.tone),
+            isDashed: ng.isDashed,
+            points: ng.points.map(GraphPoint.init)
+        )
+    }
+}
+
+extension NodeGraphHitTarget {
+    init(_ ng: NgHitTarget) {
+        switch ng {
+        case .port(let nodeId, let kind): self = .port(nodeId: nodeId, kind: NodeGraphPortKind(kind))
+        case .node(let id): self = .node(id: id)
+        case .edge(let id): self = .edge(id: id)
+        case .none: self = .none
+        }
+    }
+}
+
+extension NodeGraphDocument {
+    var ngValue: NgDocument {
+        NgDocument(
+            nodes: nodes.map(\.ngValue),
+            edges: edges.map(\.ngValue),
+            selectedNodeId: selectedNodeId,
+            selectedEdgeId: selectedEdgeId
+        )
+    }
+    init(_ ng: NgDocument) {
+        self.init(
+            nodes: ng.nodes.map(NodeGraphNodeModel.init),
+            edges: ng.edges.map(NodeGraphEdgeModel.init),
+            selectedNodeId: ng.selectedNodeId,
+            selectedEdgeId: ng.selectedEdgeId
+        )
     }
 }

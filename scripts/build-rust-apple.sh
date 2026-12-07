@@ -37,7 +37,7 @@ input_stamp() {
     cd "${repo_root}"
     {
       find rust/vesper-client -path rust/vesper-client/target -prune -o -type f \( -name '*.rs' -o -name '*.toml' \) -print
-      printf '%s\n' rust/Cargo.toml rust/Cargo.lock scripts/build-rust-apple.sh
+      printf '%s\n' rust/Cargo.toml rust/Cargo.lock api/openapi.yaml macos/Sources/VesperCore/Resources/designs/inter-metrics.json scripts/build-rust-apple.sh
     } | LC_ALL=C sort | while IFS= read -r f; do sha256 "$f"; done | sha256 | cut -c1-64
   )
 }

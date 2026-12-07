@@ -4,6 +4,7 @@
 //!
 //! `protocol/markdown/` holds the fixtures both this parser and the web's must agree on.
 
+pub mod highlight;
 mod parse;
 mod source;
 #[cfg(test)]

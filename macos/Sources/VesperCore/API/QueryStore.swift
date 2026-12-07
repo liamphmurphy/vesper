@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import VesperClient
 
 /// One cached query: the last answer, the last error, and whether a fetch is in flight. Views read
 /// it directly; it is `@Observable`, so they redraw when it changes.
@@ -17,11 +18,6 @@ public final class QueryEntry<Value: Sendable> {
 
     @ObservationIgnored let method: String
     @ObservationIgnored let fetch: @Sendable (APIClient) async throws -> (Value, Data)
-    /// Bumped by every local write (optimistic update, rollback, `setData`); a fetch that started
-    /// before the write is older than it and is dropped.
-    @ObservationIgnored var generation = 0
-    @ObservationIgnored var lastAttempt: Date?
-    @ObservationIgnored var refetchWhenDone = false
     @ObservationIgnored var observers = 0
     /// Observers held by mounted-but-hidden tab scopes; they keep entries alive across GC and
     /// session switches without triggering background refetches until the tab is visible again.
@@ -109,6 +105,8 @@ final class QueryStoreBacking {
     var sessionGeneration = 0
 
     @ObservationIgnored var entries: [QueryKey: any StoredQuery] = [:]
+    @ObservationIgnored var entriesByCanonical: [String: any StoredQuery] = [:]
+    @ObservationIgnored let coordinator: QsQueryCoordinator
     @ObservationIgnored let staleAfter: TimeInterval
     @ObservationIgnored let now: () -> Date
     @ObservationIgnored let snapshotCache: QuerySnapshotCache?
@@ -122,9 +120,14 @@ final class QueryStoreBacking {
     ) {
         self.client = client
         self.staleAfter = staleAfter
+        self.coordinator = QsQueryCoordinator(staleAfterMs: Int64((staleAfter * 1000.0).rounded()))
         self.now = now
         self.snapshotCache = snapshotCache
         self.hasConnectedOnce = client != nil
+    }
+
+    func nowMs() -> Int64 {
+        Int64((now().timeIntervalSince1970 * 1000.0).rounded())
     }
 }
 
@@ -188,22 +191,36 @@ public final class QueryStore {
     public func setActive(_ active: Bool) {
         guard isScoped, active != scopeActive else { return }
         scopeActive = active
-        if active {
-            for (key, count) in scopeObserved where count > 0 {
-                guard let entry = backing.entries[key] else { continue }
+        var keys: [String] = []
+        var counts: [UInt32] = []
+        keys.reserveCapacity(scopeObserved.count)
+        counts.reserveCapacity(scopeObserved.count)
+        for (key, count) in scopeObserved where count > 0 {
+            keys.append(key.description)
+            counts.append(UInt32(count))
+            guard let entry = backing.entries[key] else { continue }
+            if active {
                 entry.inactiveObservers = max(0, entry.inactiveObservers - count)
                 entry.observers += count
-                entry.revalidateIfNeeded(in: self)
-            }
-        } else {
-            for (key, count) in scopeObserved where count > 0 {
-                guard let entry = backing.entries[key] else { continue }
+            } else {
                 entry.observers = max(0, entry.observers - count)
                 entry.inactiveObservers += count
                 if entry.observers == 0 {
                     entry.pendingLoad = false
                 }
             }
+        }
+        if active {
+            let toRevalidate = backing.coordinator.activateScopeKeys(
+                keys: keys,
+                counts: counts,
+                nowMs: backing.nowMs()
+            )
+            for canonical in toRevalidate {
+                backing.entriesByCanonical[canonical]?.revalidateIfNeeded(in: self)
+            }
+        } else {
+            backing.coordinator.deactivateScopeKeys(keys: keys, counts: counts)
         }
     }
 
@@ -213,6 +230,9 @@ public final class QueryStore {
         let held = scopeObserved
         scopeObserved.removeAll()
         for (key, count) in held where count > 0 {
+            for _ in 0..<count {
+                backing.coordinator.removeObserver(key: key.description, active: scopeActive)
+            }
             guard let entry = backing.entries[key] else { continue }
             if scopeActive {
                 entry.observers = max(0, entry.observers - count)
@@ -245,9 +265,10 @@ public final class QueryStore {
         if backing.snapshotCache != nil && !backing.hasConnectedOnce && backing.client == nil && client != nil && sameNamespace {
             backing.client = client
             backing.hasConnectedOnce = true
+            let refetchKeys = Set(backing.coordinator.reconcileColdStart())
             for entry in backing.entries.values {
                 entry.markInvalidated()
-                if entry.observers > 0 || entry.pendingLoad {
+                if refetchKeys.contains(entry.key.description) {
                     entry.refetch(in: self)
                 }
             }
@@ -257,22 +278,32 @@ public final class QueryStore {
         let previous = Array(backing.entries.values)
         for entry in previous { entry.cancel() }
         backing.entries.removeAll()
+        backing.entriesByCanonical.removeAll()
         backing.client = client
         if client != nil {
             backing.hasConnectedOnce = true
         }
         let timestamp = backing.now()
-        for old in previous where old.observers > 0 || old.inactiveObservers > 0 || old.pendingLoad {
+        let reset = backing.coordinator.resetForSessionSwitch(
+            nowMs: Int64((timestamp.timeIntervalSince1970 * 1000.0).rounded()),
+            hasClient: client != nil
+        )
+        let retainedSet = Set(reset.retainedKeys)
+        let inactiveInvalidatedSet = Set(reset.invalidatedInactiveKeys)
+        let refetchSet = Set(reset.refetchKeys)
+
+        for old in previous where retainedSet.contains(old.key.description) {
             let fresh = old.makeReplacement(now: timestamp)
-            if old.inactiveObservers > 0 && old.observers == 0 {
+            if inactiveInvalidatedSet.contains(fresh.key.description) {
                 fresh.markInvalidated()
             }
             backing.entries[fresh.key] = fresh
-            if client != nil && (fresh.observers > 0 || fresh.pendingLoad) {
+            backing.entriesByCanonical[fresh.key.description] = fresh
+            if refetchSet.contains(fresh.key.description) {
                 fresh.refetch(in: self)
             }
         }
-        backing.sessionGeneration += 1
+        backing.sessionGeneration = Int(reset.sessionGeneration)
     }
 
     // MARK: Reading
@@ -283,9 +314,11 @@ public final class QueryStore {
     public func entry<V: Sendable>(_ request: APIRequest<V>) -> QueryEntry<V> {
         _ = backing.sessionGeneration
         if let entry = existingEntry(request) { return entry }
-        let entry = QueryEntry<V>(key: request.key, method: request.method, now: backing.now()) { client in
+        let now = backing.now()
+        let entry = QueryEntry<V>(key: request.key, method: request.method, now: now) { client in
             try await client.sendWithRawData(request)
         }
+        var hydrated = false
         if let cache = backing.snapshotCache,
            QueryCachePolicy.isCacheable(method: request.method, key: request.key),
            let cached = cache.load(key: request.key),
@@ -294,8 +327,17 @@ public final class QueryStore {
             entry.updatedAt = cached.updatedAt
             entry.isFromCache = true
             entry.isInvalidated = true
+            hydrated = true
         }
         backing.entries[request.key] = entry
+        backing.entriesByCanonical[request.key.description] = entry
+        backing.coordinator.registerEntry(
+            key: request.key.description,
+            segments: request.key.segments,
+            resources: Array(request.key.resources),
+            nowMs: Int64((now.timeIntervalSince1970 * 1000.0).rounded()),
+            hydratedFromCache: hydrated
+        )
         return entry
     }
 
@@ -304,7 +346,12 @@ public final class QueryStore {
     @discardableResult
     public func load<V: Sendable>(_ request: APIRequest<V>) -> QueryEntry<V> {
         let entry = entry(request)
-        entry.lastUsed = backing.now()
+        let now = backing.now()
+        entry.lastUsed = now
+        backing.coordinator.touchEntry(
+            key: entry.key.description,
+            nowMs: Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+        )
         // A hidden scope defers fetches until it becomes active, unless it has never loaded data.
         if isScoped && !scopeActive && entry.hasData {
             return entry
@@ -317,10 +364,13 @@ public final class QueryStore {
     @discardableResult
     public func refetch<V: Sendable>(_ request: APIRequest<V>) async -> QueryEntry<V> {
         let entry = entry(request)
-        entry.lastUsed = backing.now()
-        if entry.isFetching {
-            entry.refetchWhenDone = true
-        } else {
+        let now = backing.now()
+        entry.lastUsed = now
+        backing.coordinator.touchEntry(
+            key: entry.key.description,
+            nowMs: Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+        )
+        if backing.coordinator.requestRefetch(key: entry.key.description) {
             startFetch(entry)
         }
         while let task = entry.task {
@@ -333,6 +383,8 @@ public final class QueryStore {
     /// While observed, an entry refetches as soon as it's invalidated. Pair every call with `stopObserving`.
     public func observe<V: Sendable>(_ request: APIRequest<V>) {
         let e = entry(request)
+        let active = !isScoped || scopeActive
+        backing.coordinator.addObserver(key: request.key.description, active: active)
         if isScoped {
             scopeObserved[request.key, default: 0] += 1
             if scopeActive {
@@ -354,6 +406,7 @@ public final class QueryStore {
             } else {
                 scopeObserved[key] = prev - 1
             }
+            backing.coordinator.removeObserver(key: key.description, active: scopeActive)
             guard let entry = backing.entries[key] else { return }
             if scopeActive {
                 let wasObserved = entry.observers > 0
@@ -366,6 +419,7 @@ public final class QueryStore {
             }
             return
         }
+        backing.coordinator.removeObserver(key: key.description, active: true)
         guard let entry = backing.entries[key] else { return }
         let wasObserved = entry.observers > 0
         entry.observers = max(0, entry.observers - 1)
@@ -379,15 +433,16 @@ public final class QueryStore {
     }
 
     private func needsFetch<V>(_ entry: QueryEntry<V>) -> Bool {
-        guard !entry.isFetching else { return false }
-        if entry.isInvalidated { return true }
-        if entry.error != nil { return true }
-        guard let last = entry.lastAttempt else { return true }
-        return backing.now().timeIntervalSince(last) >= backing.staleAfter
+        backing.coordinator.needsFetch(key: entry.key.description, nowMs: backing.nowMs())
     }
 
     func revalidateIfNeeded<V: Sendable>(_ entry: QueryEntry<V>) {
-        entry.lastUsed = backing.now()
+        let now = backing.now()
+        entry.lastUsed = now
+        backing.coordinator.touchEntry(
+            key: entry.key.description,
+            nowMs: Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+        )
         if needsFetch(entry) {
             startFetch(entry)
         }
@@ -396,12 +451,15 @@ public final class QueryStore {
     private func startFetch<V: Sendable>(_ entry: QueryEntry<V>) {
         guard let client = backing.client else {
             entry.pendingLoad = true
+            backing.coordinator.markPendingLoad(key: entry.key.description)
             return
         }
         entry.pendingLoad = false
         entry.isFetching = true
-        entry.lastAttempt = backing.now()
-        let generation = entry.generation
+        let generation = backing.coordinator.beginFetch(
+            key: entry.key.description,
+            nowMs: backing.nowMs()
+        )
         let fetch = entry.fetch
         entry.task = Task { [weak self, weak entry] in
             let result: Result<(V, Data), any Error>
@@ -411,12 +469,39 @@ public final class QueryStore {
         }
     }
 
-    private func finish<V: Sendable>(_ entry: QueryEntry<V>, result: Result<(V, Data), any Error>, generation: Int, client: APIClient) {
+    private func finish<V: Sendable>(
+        _ entry: QueryEntry<V>,
+        result: Result<(V, Data), any Error>,
+        generation: UInt64,
+        client: APIClient
+    ) {
         if entry.isFetching { entry.isFetching = false }
         entry.task = nil
         // A newer session, or a local write since this fetch began, makes the answer outdated.
         guard backing.client === client, (backing.entries[entry.key] as AnyObject?) === entry else { return }
-        if generation == entry.generation {
+
+        let succeeded: Bool
+        let isCancellation: Bool
+        switch result {
+        case .success:
+            succeeded = true
+            isCancellation = false
+        case .failure(is CancellationError):
+            succeeded = false
+            isCancellation = true
+        case .failure:
+            succeeded = false
+            isCancellation = false
+        }
+
+        let completion = backing.coordinator.completeFetch(
+            key: entry.key.description,
+            fetchGeneration: generation,
+            succeeded: succeeded,
+            isCancellation: isCancellation
+        )
+
+        if completion.accepted {
             switch result {
             case .success(let (value, rawData)):
                 // Skip writing identical Equatable payloads so SSE refetches while a persona is
@@ -446,8 +531,7 @@ public final class QueryStore {
                 if entry.error != .unreachable { entry.error = .unreachable }
             }
         }
-        if entry.refetchWhenDone {
-            entry.refetchWhenDone = false
+        if completion.shouldRefetch {
             startFetch(entry)
         }
     }
@@ -467,15 +551,36 @@ public final class QueryStore {
     /// Marks every matching entry stale; observed ones refetch now, the rest when next loaded.
     public func invalidate(_ invalidation: QueryInvalidation) {
         guard !invalidation.isEmpty else { return }
-        for entry in backing.entries.values where invalidation.matches(entry.key) {
-            markStale(entry)
+        let rustInvalidation = QsInvalidation(
+            resources: Array(invalidation.resources),
+            prefixes: invalidation.prefixes,
+            scopedEntities: invalidation.scopedEntities.map {
+                QsScopedEntity(entity: $0.key, ids: Array($0.value))
+            }
+        )
+        let effect = backing.coordinator.invalidate(
+            invalidation: rustInvalidation,
+            nowMs: backing.nowMs(),
+            gcIdleMs: 300_000
+        )
+        for canonical in effect.invalidatedKeys {
+            backing.entriesByCanonical[canonical]?.markInvalidated()
         }
-        collectGarbage()
+        for canonical in effect.refetchKeys {
+            backing.entriesByCanonical[canonical]?.refetch(in: self)
+        }
+        for canonical in effect.garbageCollectedKeys {
+            if let dropped = backing.entriesByCanonical.removeValue(forKey: canonical) {
+                backing.entries.removeValue(forKey: dropped.key)
+            }
+        }
     }
 
     private func markStale(_ entry: any StoredQuery) {
         entry.markInvalidated()
-        if entry.observers > 0 { entry.refetch(in: self) }
+        if backing.coordinator.markInvalidated(key: entry.key.description) {
+            entry.refetch(in: self)
+        }
     }
 
     /// Feed every /events hint here.
@@ -484,19 +589,21 @@ public final class QueryStore {
     }
 
     func refetchNow<V: Sendable>(_ entry: QueryEntry<V>) {
-        if entry.isFetching {
-            entry.refetchWhenDone = true
-        } else {
+        if backing.coordinator.requestRefetch(key: entry.key.description) {
             startFetch(entry)
         }
     }
 
     /// Drops entries nobody has observed or loaded for `idle` seconds.
     public func collectGarbage(idle: TimeInterval = 300) {
-        let cutoff = backing.now().addingTimeInterval(-idle)
-        for (key, entry) in backing.entries
-        where entry.observers == 0 && entry.inactiveObservers == 0 && !entry.isFetching && entry.lastUsed < cutoff {
-            backing.entries[key] = nil
+        let dropped = backing.coordinator.collectGarbage(
+            nowMs: backing.nowMs(),
+            idleMs: Int64((idle * 1000.0).rounded())
+        )
+        for canonical in dropped {
+            if let entry = backing.entriesByCanonical.removeValue(forKey: canonical) {
+                backing.entries.removeValue(forKey: entry.key)
+            }
         }
     }
 
@@ -510,7 +617,7 @@ public final class QueryStore {
     }
 
     func write<V: Sendable>(_ value: V, to entry: QueryEntry<V>) {
-        entry.generation += 1
+        _ = backing.coordinator.recordLocalWrite(key: entry.key.description)
         entry.data = value
         entry.error = nil
         entry.updatedAt = backing.now()

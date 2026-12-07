@@ -1,12 +1,13 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import VesperClient
 
 /// A conforming mockup, compiled once for drawing, geometry and hit testing.
 ///
-/// Compiling resolves everything the renderer would otherwise redo per frame: inherited styles,
-/// percentages, shape paths, `<use>` instances and text layout. The document is immutable, so one
-/// can be drawn from any thread.
+/// Parsing, profile validation, viewport/aspect-ratio metadata and definition-path extraction live
+/// in `rust/vesper-client` (`scenes::mockup_svg::document`). CoreGraphics/CoreText render-node
+/// compilation stays here so `MockupSVGRenderer` and `MockupSVGText` can draw from any thread.
 public final class MockupSVGDocument: @unchecked Sendable {
     public struct NotConforming: Error, Sendable {
         public let violations: [MockupSVGViolation]
@@ -24,45 +25,46 @@ public final class MockupSVGDocument: @unchecked Sendable {
     public let drawablePaths: [String]
 
     public convenience init(source: String) throws {
-        let violations = MockupSVGProfile.violations(source)
-        guard violations.isEmpty else { throw NotConforming(violations: violations) }
-        try self.init(trusted: MockupSVGTree.parse(source))
+        switch msParseDocument(source: source) {
+        case .notConforming(let violations):
+            throw NotConforming(violations: violations.map(MockupSVGViolation.init(ms:)))
+        case .ok(let doc):
+            self.init(tree: MockupSVGTree(ms: doc.tree), meta: doc.meta)
+        }
     }
 
     /// Compiles a tree without the profile check, for SVG another whitelist already restricted to
     /// what the renderer draws: persona characters (`PersonaCharacterSanitizer`), whose `data-*`
     /// rig attributes and glyph `rotate` the mockup profile rejects.
-    public init(trusted tree: MockupSVGTree) {
+    public convenience init(trusted tree: MockupSVGTree) {
+        self.init(tree: tree, meta: msInspectDocumentTree(tree: tree.toMsTree()))
+    }
+
+    private init(tree: MockupSVGTree, meta: MsDocumentMeta?) {
         self.tree = tree
         let r = tree.root
         let vb: CGRect
-        if let raw = r.attribute("viewBox"), let parsed = MockupSVGValues.viewBox(raw) {
-            vb = parsed
+        if let meta {
+            vb = CGRect(x: meta.viewBox.x, y: meta.viewBox.y, width: meta.viewBox.width, height: meta.viewBox.height)
+            intrinsicSize = CGSize(width: meta.intrinsicWidth, height: meta.intrinsicHeight)
+            aspect = MockupSVGValues.AspectRatio(ms: meta.aspect)
         } else {
-            vb = CGRect(x: 0, y: 0, width: Self.number(r.attribute("width")) ?? 300, height: Self.number(r.attribute("height")) ?? 150)
+            vb = CGRect(x: 0, y: 0, width: 300, height: 150)
+            intrinsicSize = vb.size
+            aspect = .default
         }
         viewBox = vb
-        let w = Self.number(r.attribute("width")), h = Self.number(r.attribute("height"))
-        // A size in percent or missing takes the viewBox's, as an <img> of the file would.
-        switch (w, h) {
-        case let (w?, h?): intrinsicSize = CGSize(width: w, height: h)
-        case let (w?, nil): intrinsicSize = CGSize(width: w, height: w * vb.height / max(vb.width, 1))
-        case let (nil, h?): intrinsicSize = CGSize(width: h * vb.width / max(vb.height, 1), height: h)
-        default: intrinsicSize = vb.size
-        }
-        aspect = r.attribute("preserveAspectRatio").flatMap(MockupSVGValues.aspectRatio) ?? .default
 
         var defs: [String: MockupSVGNode] = [:]
         var defPaths: [String: String] = [:]
-        func collect(_ n: MockupSVGNode, _ path: String) {
-            if MockupSVGProfile.ignoredElements.contains(n.localName) { return }
-            if let id = n.attribute("id"), defs[id] == nil {
-                defs[id] = n
-                defPaths[id] = path
+        if let meta {
+            for entry in meta.definitionPaths {
+                if let node = tree.node(at: entry.path) {
+                    defs[entry.id] = node
+                    defPaths[entry.id] = entry.path
+                }
             }
-            for (i, c) in n.children.enumerated() where c.isElement { collect(c, MockupSVGTree.childPath(path, i)) }
         }
-        collect(r, "")
         definitions = defs
         definitionPaths = defPaths
 
@@ -70,11 +72,6 @@ public final class MockupSVGDocument: @unchecked Sendable {
         root = compiler.compile(r, path: "", parentStyle: .initial, parentCTM: .identity, instanceOf: nil, depth: 0)
         nodesByPath = compiler.byPath
         drawablePaths = compiler.drawable
-    }
-
-    static func number(_ raw: String?) -> Double? {
-        guard let raw, case .number(let v)? = MockupSVGValues.length(raw, percent: false), v > 0 else { return nil }
-        return v
     }
 
     func node(at path: String) -> MockupSVGRenderNode? { nodesByPath[path] }
@@ -347,8 +344,6 @@ struct MockupSVGCompiler {
                 if ref.localName == "symbol" {
                     let w = n.attribute("width").flatMap { MockupSVGValues.length($0, percent: true) }?.resolve(viewBox.width) ?? viewBox.width
                     let h = n.attribute("height").flatMap { MockupSVGValues.length($0, percent: true) }?.resolve(viewBox.height) ?? viewBox.height
-                    // The symbol inherits from the use; opacity and the other non-inherited
-                    // properties stay on the use, or they'd apply twice.
                     var symStyle = style.inherited()
                     Self.apply(ref, to: &symStyle, viewBox: viewBox)
                     var mapping = CGAffineTransform.identity
@@ -380,7 +375,6 @@ struct MockupSVGCompiler {
             return node
         }
 
-        // Text content belongs to the layout; definitions are compiled so references can draw them.
         if name != "text", !MockupSVGProfile.ignoredElements.contains(name) {
             for (i, c) in n.children.enumerated() where c.isElement {
                 if MockupSVGProfile.ignoredElements.contains(c.localName) { continue }
@@ -454,7 +448,6 @@ struct MockupSVGCompiler {
             switch v {
             case "normal": s.fontWeight = 400
             case "bold": s.fontWeight = 700
-            // CSS Fonts' relative weights.
             case "bolder": s.fontWeight = s.fontWeight < 350 ? 400 : s.fontWeight < 550 ? 700 : 900
             case "lighter": s.fontWeight = s.fontWeight < 550 ? 100 : s.fontWeight < 750 ? 400 : 700
             default: s.fontWeight = Int(v) ?? 400
@@ -484,7 +477,6 @@ struct MockupSVGCompiler {
             let x = l("x", vb.width) ?? 0, y = l("y", vb.height) ?? 0
             let w = l("width", vb.width) ?? 0, h = l("height", vb.height) ?? 0
             guard w > 0, h > 0 else { return p }
-            // rx/ry: a missing or auto one takes the other's value; both clamp to half the side.
             var rx = n.attribute("rx") == "auto" ? nil : l("rx", vb.width)
             var ry = n.attribute("ry") == "auto" ? nil : l("ry", vb.height)
             if rx == nil { rx = ry }

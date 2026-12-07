@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import VesperClient
 
 /// A chat fence the native transcript draws as an embed rather than markdown text or a code box:
 /// the web's `visualFence` (components/domain/visuals.tsx) and `isAppFence` (lib/chat-app.ts), plus
@@ -22,26 +22,38 @@ public enum EmbeddedBlockKind: String, Sendable, CaseIterable, Hashable {
     /// The kind for a fence's info string, nil for a fence that stays a code block. Like the web, only
     /// the first word counts and case doesn't.
     public static func classify(info: String?) -> EmbeddedBlockKind? {
-        let word = (info ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0.isWhitespace }).first.map { $0.lowercased() } ?? ""
-        switch word {
-        case "math": return .math
-        case "mermaid": return .mermaid
-        case "svg-image": return .svgImage
-        case "svg-steps": return .svgSteps
-        case "app", "html-app": return .app
-        case "mockup": return .mockup
-        default: return nil
+        emBlockClassify(info: info).map(EmbeddedBlockKind.init)
+    }
+
+    private init(_ em: EmBlockKind) {
+        switch em {
+        case .math: self = .math
+        case .mermaid: self = .mermaid
+        case .svgImage: self = .svgImage
+        case .svgSteps: self = .svgSteps
+        case .app: self = .app
+        case .mockup: self = .mockup
+        }
+    }
+
+    private var emValue: EmBlockKind {
+        switch self {
+        case .math: .math
+        case .mermaid: .mermaid
+        case .svgImage: .svgImage
+        case .svgSteps: .svgSteps
+        case .app: .app
+        case .mockup: .mockup
         }
     }
 
     /// Whether the block is drawn once into a vector image (everything but apps, which stay live, and
     /// mockup cards, which load their version from the server).
-    public var isRenderedOnce: Bool { self != .app && self != .mockup }
+    public var isRenderedOnce: Bool { emBlockIsRenderedOnce(kind: emValue) }
 
     /// Whether "Save to Library" applies: the diagrams (POST /library/diagrams takes any SVG document
     /// from an assistant reply). Math and apps aren't diagrams.
-    public var savesToLibrary: Bool { self == .mermaid || self == .svgImage || self == .svgSteps }
+    public var savesToLibrary: Bool { emBlockSavesToLibrary(kind: emValue) }
 }
 
 /// What a rendered embed is cached under: the message it's in, the theme it was drawn with, and the
@@ -66,6 +78,6 @@ public struct EmbedCacheKey: Sendable, Hashable, CustomStringConvertible {
 
     /// Hex SHA-256 of the UTF-8 source.
     public static func hash(_ source: String) -> String {
-        SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
+        emSha256Hex(source: source)
     }
 }

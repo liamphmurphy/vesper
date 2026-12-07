@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure Swift port of `web/lib/workflows.ts`, `web/lib/native-shell/models/workflows.ts`,
 /// and `web/lib/native-shell/models/workflow-inspector.ts`.
@@ -34,170 +35,93 @@ public enum WorkflowsLogic {
         }
     }
 
-    public static let palette: [PaletteGroup] = [
-        PaletteGroup(group: "Steps", items: [
-            PaletteItem(type: .enrich, label: "Enrich prompt"),
-            PaletteItem(type: .agent, label: "Agent step"),
-            PaletteItem(type: .branch, label: "Branch / condition"),
-            PaletteItem(type: .gate, label: "Human gate"),
-        ]),
-        PaletteGroup(group: "Actions", items: [
-            PaletteItem(type: .action, label: "Deterministic action"),
-        ]),
-        PaletteGroup(group: "Outputs", items: [
-            PaletteItem(type: .wiki, label: "Add to wiki"),
-            PaletteItem(type: .library, label: "Add to library"),
-            PaletteItem(type: .ticket, label: "Create ticket"),
-            PaletteItem(type: .chat, label: "Post to chat"),
-        ]),
-    ]
+    public static let palette: [PaletteGroup] = ngWorkflowPalette().map { group in
+        PaletteGroup(
+            group: group.group,
+            items: group.items.map { item in
+                PaletteItem(type: API.WorkflowNode.TypeValue(rawValue: item.nodeType), label: item.label)
+            }
+        )
+    }
 
     public static func nodeLabel(_ type: API.WorkflowNode.TypeValue) -> String {
-        switch type {
-        case .trigger: "Trigger"
-        case .enrich: "Enrich"
-        case .agent: "Agent step"
-        case .branch: "Branch"
-        case .action: "Action"
-        case .gate: "Human gate"
-        case .wiki, .library, .ticket, .chat: "Output"
-        default: type.rawValue.capitalized
-        }
+        ngWorkflowNodeLabel(nodeType: type.rawValue)
     }
 
     public static func isOutput(_ type: API.WorkflowNode.TypeValue) -> Bool {
-        type == .wiki || type == .library || type == .ticket || type == .chat
+        ngWorkflowIsOutput(nodeType: type.rawValue)
     }
 
     public static func imageEngineName(_ engine: String?) -> String {
-        switch engine {
-        case "codex": "Codex"
-        case "antigravity": "Antigravity"
-        case "gemini": "Gemini API"
-        case "auto": "Auto engine"
-        default: "default engine"
-        }
+        ngWorkflowImageEngineName(engine: engine)
+    }
+
+    private static func configFingerprint<T: Encodable>(_ config: T) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(config),
+              let str = String(data: data, encoding: .utf8) else { return "" }
+        return str
+    }
+
+    private static func projectNode(_ n: API.WorkflowNode) -> NgWorkflowNodeInput {
+        let c = n.config
+        return NgWorkflowNodeInput(
+            id: n.id,
+            title: n.title,
+            nodeType: n.type.rawValue,
+            x: n.x,
+            y: n.y,
+            triggerKind: c.triggerKind,
+            check: c.check,
+            retryFrom: c.retryFrom,
+            images: c.images,
+            imageEngine: c.imageEngine,
+            harnessOverride: c.harnessOverride,
+            web: c.web,
+            toolScopes: c.toolScopes ?? [],
+            conditionOp: c.conditionOp,
+            conditionField: c.conditionField,
+            conditionValue: c.conditionValue,
+            actionKind: c.actionKind,
+            requiresCheck: c.requiresCheck,
+            maxAttempts: c.maxAttempts.map(Int64.init),
+            show: c.show ?? [],
+            path: c.path,
+            itemTitle: c.title,
+            configFingerprint: configFingerprint(c)
+        )
+    }
+
+    private static func projectEdge(_ e: API.WorkflowEdge) -> NgWorkflowEdgeInput {
+        NgWorkflowEdgeInput(from: e.from, to: e.to, label: e.label, condition: e.condition)
+    }
+
+    private static func projectGraph(_ g: API.WorkflowGraph) -> NgWorkflowGraphInput {
+        NgWorkflowGraphInput(nodes: g.nodes.map(projectNode), edges: g.edges.map(projectEdge))
     }
 
     public static func nodeSummary(_ node: API.WorkflowNode) -> String {
-        let c = node.config
-        switch node.type {
-        case .trigger:
-            if let tk = c.triggerKind, !tk.isEmpty, tk != "chat" {
-                return AutomationsCatalog.triggerMeta(for: tk).shortLabel
-            }
-            return "outputs: input"
-        case .enrich:
-            return "Sharpens the request"
-        case .agent:
-            if c.check == true {
-                if let retry = c.retryFrom, !retry.isEmpty { return "Check · re-runs \(retry)" }
-                return "Check"
-            }
-            if c.images == true {
-                return "Persona · images · \(imageEngineName(c.imageEngine))"
-            }
-            var parts: [String] = []
-            if let harness = c.harnessOverride, !harness.isEmpty {
-                parts.append(harness == "local" ? "Local" : harness.capitalized)
-            } else {
-                parts.append("Persona")
-            }
-            if c.web == true {
-                parts.append("web")
-            } else if let scopes = c.toolScopes, !scopes.isEmpty {
-                parts.append("\(scopes.count) \(scopes.count == 1 ? "tool" : "tools")")
-            } else {
-                parts.append("read-only")
-            }
-            return parts.joined(separator: " · ")
-        case .branch:
-            let op = c.conditionOp ?? "contains"
-            if op == "json_field", let field = c.conditionField, !field.isEmpty {
-                if let val = c.conditionValue, !val.isEmpty {
-                    return "\(field) == \(val)"
-                }
-                return "switch \(field)"
-            }
-            if let val = c.conditionValue, !val.isEmpty {
-                return "\(op) “\(val)”"
-            }
-            return AutomationsCatalog.conditionOpLabel(op)
-        case .action:
-            if let meta = AutomationsCatalog.actionMeta(for: c.actionKind) {
-                return meta.approvalGated ? "\(meta.label) · gated" : meta.label
-            }
-            return "Choose action"
-        case .gate:
-            if let req = c.requiresCheck, !req.isEmpty { return "Needs \(req) to pass" }
-            if let retry = c.retryFrom, !retry.isEmpty { return "Can re-run \(retry)" }
-            return "Approve or reject"
-        case .wiki:
-            return (c.path?.isEmpty == false) ? c.path! : "No path yet"
-        case .library, .ticket:
-            return (c.title?.isEmpty == false) ? c.title! : "No title yet"
-        case .chat:
-            return "Posts a message"
-        default:
-            return ""
-        }
+        ngWorkflowNodeSummary(node: projectNode(node))
     }
 
     public static func edgeDisplayLabel(_ edge: API.WorkflowEdge) -> String? {
-        if let label = edge.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
-            return label
-        }
-        guard let cond = edge.condition?.trimmingCharacters(in: .whitespacesAndNewlines), !cond.isEmpty else {
-            return nil
-        }
-        switch cond.lowercased() {
-        case "true": return "True"
-        case "false": return "False"
-        case "default": return "Else"
-        default:
-            if cond.lowercased().hasPrefix("match:") {
-                return "= \(cond.dropFirst(6))"
-            }
-            return cond
-        }
+        ngWorkflowEdgeDisplayLabel(label: edge.label, condition: edge.condition)
     }
 
     public static func newNodeId(in graph: API.WorkflowGraph, type: API.WorkflowNode.TypeValue) -> String {
-        let existing = Set(graph.nodes.map(\.id))
-        var i = 1
-        while true {
-            let candidate = "\(type.rawValue)_\(i)"
-            if !existing.contains(candidate) { return candidate }
-            i += 1
-        }
+        ngWorkflowNewNodeId(existingIds: graph.nodes.map(\.id), nodeType: type.rawValue)
     }
 
     /// Every node that runs before `id`.
     public static func ancestors(in graph: API.WorkflowGraph, of id: String) -> [API.WorkflowNode] {
-        var seen: Set<String> = []
-        var stack: [String] = [id]
-        while let cur = stack.popLast() {
-            for e in graph.edges where e.to == cur && !seen.contains(e.from) {
-                seen.insert(e.from)
-                stack.append(e.from)
-            }
-        }
-        return graph.nodes.filter { seen.contains($0.id) }
+        let ids = Set(ngWorkflowAncestors(graph: projectGraph(graph), id: id))
+        return graph.nodes.filter { ids.contains($0.id) }
     }
 
     /// Whether connecting `from -> to` is allowed (no self-loop, no output source, no trigger target, no cycle).
     public static func canConnect(in graph: API.WorkflowGraph, from: String, to: String) -> Bool {
-        guard from != to,
-              let a = graph.nodes.first(where: { $0.id == from }),
-              let b = graph.nodes.first(where: { $0.id == to }),
-              !isOutput(a.type),
-              b.type != .trigger else {
-            return false
-        }
-        if graph.edges.contains(where: { $0.from == from && $0.to == to }) {
-            return false
-        }
-        return !ancestors(in: graph, of: from).contains(where: { $0.id == to })
+        ngWorkflowCanConnect(graph: projectGraph(graph), from: from, to: to)
     }
 
     /// Removes a node, its incident edges, and any `retryFrom`/`requiresCheck`/`show` references to it.
@@ -225,68 +149,42 @@ public enum WorkflowsLogic {
     }
 
     public static func diffGraphs(base: API.WorkflowGraph, next: API.WorkflowGraph) -> GraphDiff {
+        let res = ngWorkflowDiffGraphs(base: projectGraph(base), next: projectGraph(next))
         var nodeDiffs: [String: NodeGraphDiffKind] = [:]
-        let baseById = Dictionary(base.nodes.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let nextIds = Set(next.nodes.map(\.id))
-
-        for n in next.nodes {
-            if let old = baseById[n.id] {
-                if old.type != n.type || old.title != n.title || old.config != n.config {
-                    nodeDiffs[n.id] = .changed
-                }
-            } else {
-                nodeDiffs[n.id] = .added
-            }
+        for entry in res.nodeDiffs {
+            nodeDiffs[entry.nodeId] = NodeGraphDiffKind(entry.kind)
         }
-        let removedNodes = base.nodes.filter { !nextIds.contains($0.id) }
-        for n in removedNodes { nodeDiffs[n.id] = .removed }
-
-        func hasEdge(_ g: API.WorkflowGraph, _ e: API.WorkflowEdge) -> Bool {
-            g.edges.contains { $0.from == e.from && $0.to == e.to }
-        }
+        let removedIds = Set(res.removedNodeIds)
+        let removedNodes = base.nodes.filter { removedIds.contains($0.id) }
+        let addedKeys = Set(res.addedEdges.map { "\($0.from)->\($0.to)" })
+        let removedKeys = Set(res.removedEdges.map { "\($0.from)->\($0.to)" })
         return GraphDiff(
             nodeDiffs: nodeDiffs,
             removedNodes: removedNodes,
-            addedEdges: next.edges.filter { !hasEdge(base, $0) },
-            removedEdges: base.edges.filter { !hasEdge(next, $0) }
+            addedEdges: next.edges.filter { addedKeys.contains("\($0.from)->\($0.to)") },
+            removedEdges: base.edges.filter { removedKeys.contains("\($0.from)->\($0.to)") }
         )
     }
 
     public static func runActive(_ state: API.WorkflowRun.State) -> Bool {
-        state == .running || state == .waiting
+        ngWorkflowRunActive(state: state.rawValue)
     }
 
     public static func runStateLabel(_ state: API.WorkflowRun.State) -> String {
-        switch state {
-        case .running: "Running"
-        case .waiting: "Needs you"
-        case .done: "Done"
-        case .failed: "Failed"
-        case .stopped: "Stopped"
-        default: state.rawValue.capitalized
-        }
+        ngWorkflowRunStateLabel(state: state.rawValue)
     }
 
     public static func runStateTone(_ state: API.WorkflowRun.State) -> String {
-        switch state {
-        case .waiting: "human"
-        case .done: "done"
-        case .failed: "blocked"
-        default: "neutral"
-        }
+        ngWorkflowRunStateTone(state: state.rawValue)
     }
 
     public static func gateSources(in graph: API.WorkflowGraph, gate: API.WorkflowNode) -> [String] {
-        if let show = gate.config.show, !show.isEmpty { return show }
-        return graph.edges.filter { $0.to == gate.id }.map(\.from)
+        ngWorkflowGateSources(graph: projectGraph(graph), gateId: gate.id, gateShow: gate.config.show ?? [])
     }
 
     public static func parentChecks(in graph: API.WorkflowGraph, of id: String) -> [API.WorkflowNode] {
-        graph.nodes.filter { node in
-            node.type == .agent
-                && node.config.check == true
-                && graph.edges.contains(where: { $0.from == node.id && $0.to == id })
-        }
+        let ids = Set(ngWorkflowParentChecks(graph: projectGraph(graph), id: id))
+        return graph.nodes.filter { ids.contains($0.id) }
     }
 
     public static func failedGateCheck(
@@ -294,10 +192,10 @@ public enum WorkflowsLogic {
         gate: API.WorkflowNode,
         steps: [API.WorkflowStep]
     ) -> API.WorkflowNode? {
-        guard let checkId = gate.config.requiresCheck, !checkId.isEmpty else { return nil }
-        if let step = steps.first(where: { $0.nodeId == checkId }),
-           step.state == .done,
-           step.checkResult == "passed" {
+        let projectedSteps = steps.map {
+            NgWorkflowStepInput(nodeId: $0.nodeId, state: $0.state.rawValue, checkResult: $0.checkResult)
+        }
+        guard let checkId = ngWorkflowFailedGateCheck(requiresCheck: gate.config.requiresCheck, steps: projectedSteps) else {
             return nil
         }
         return graph.nodes.first(where: { $0.id == checkId })
@@ -305,8 +203,11 @@ public enum WorkflowsLogic {
     }
 
     public static func canRequestChanges(gate: API.WorkflowNode, attempt: Int) -> Bool {
-        guard let retry = gate.config.retryFrom, !retry.isEmpty else { return false }
-        return attempt < (gate.config.maxAttempts ?? 3)
+        ngWorkflowCanRequestChanges(
+            retryFrom: gate.config.retryFrom,
+            maxAttempts: gate.config.maxAttempts.map(Int64.init),
+            attempt: Int64(attempt)
+        )
     }
 
     public static func imagesByAttempt(_ images: [API.WorkflowImage]) -> [(attempt: Int, images: [API.WorkflowImage])] {
@@ -323,84 +224,22 @@ public enum WorkflowsLogic {
         stepStatusByNodeId: [String: API.WorkflowStep.State] = [:],
         diff: GraphDiff? = nil
     ) -> NodeGraphDocument {
-        let allNodes = graph.nodes + (diff?.removedNodes ?? [])
-        let allEdges = graph.edges + (diff?.removedEdges ?? [])
-        let addedEdgeKeys = Set((diff?.addedEdges ?? []).map { "\($0.from)->\($0.to)" })
-        let removedEdgeKeys = Set((diff?.removedEdges ?? []).map { "\($0.from)->\($0.to)" })
-
-        let docNodes = allNodes.enumerated().map { idx, n -> NodeGraphNodeModel in
-            let x = n.x ?? Double(idx) * (defaultNodeWidth + 48) + 24
-            let y = n.y ?? 80
-            let status = stepStatusByNodeId[n.id]
-            let d = diff?.nodeDiffs[n.id]
-            let tone: NodeGraphTone
-            switch status {
-            case .running: tone = .accent
-            case .waiting: tone = .human
-            case .done: tone = .done
-            case .failed: tone = .blocked
-            case .skipped: tone = .neutral
-            default:
-                if d == .added || d == .changed { tone = .accent }
-                else if d == .removed { tone = .blocked }
-                else if n.type == .gate || n.type == .branch { tone = .human }
-                else if n.type == .action { tone = .done }
-                else { tone = .neutral }
-            }
-            let diffPrefix = d == .added ? "+ " : d == .changed ? "~ " : d == .removed ? "− " : ""
-            let subtitle: String = {
-                if status == .waiting { return "Waiting for you" }
-                if status == .skipped { return "Skipped · branch not taken" }
-                return nodeSummary(n)
-            }()
-            return NodeGraphNodeModel(
-                id: n.id,
-                eyebrow: "\(diffPrefix)\(nodeLabel(n.type).uppercased())",
-                title: n.title.isEmpty ? "Untitled" : n.title,
-                subtitle: subtitle,
-                frame: GraphRect(x: x, y: y, width: defaultNodeWidth, height: defaultNodeHeight),
-                shape: .card,
-                tone: tone,
-                isLive: status == .running,
-                isDashed: d == .added || d == .removed || status == .skipped,
-                diff: d,
-                hasInputPort: n.type != .trigger,
-                hasOutputPort: !isOutput(n.type),
-                deletable: n.type != .trigger
+        let statuses = stepStatusByNodeId.map { NgNodeStepStatus(nodeId: $0.key, status: $0.value.rawValue) }
+        let overlay = diff.map { d in
+            NgWorkflowDiffOverlay(
+                nodeDiffs: d.nodeDiffs.map { NgNodeDiffEntry(nodeId: $0.key, kind: $0.value.ngValue) },
+                removedNodes: d.removedNodes.map(projectNode),
+                addedEdges: d.addedEdges.map(projectEdge),
+                removedEdges: d.removedEdges.map(projectEdge)
             )
         }
-
-        let docEdges = allEdges.map { e -> NodeGraphEdgeModel in
-            let key = "\(e.from)->\(e.to)"
-            let isAdded = addedEdgeKeys.contains(key)
-            let isRemoved = removedEdgeKeys.contains(key)
-            let edgeTone: NodeGraphTone = {
-                if isAdded { return .accent }
-                if isRemoved { return .blocked }
-                switch e.condition?.lowercased() {
-                case "true": return .done
-                case "false": return .blocked
-                case "default": return .neutral
-                case let c? where c.hasPrefix("match:"): return .accent
-                default: return .neutral
-                }
-            }()
-            return NodeGraphEdgeModel(
-                id: key,
-                from: e.from,
-                to: e.to,
-                label: edgeDisplayLabel(e),
-                tone: edgeTone,
-                isDashed: isAdded || isRemoved
-            )
-        }
-
-        return NodeGraphDocument(
-            nodes: docNodes,
-            edges: docEdges,
+        return NodeGraphDocument(ngWorkflowToDocument(
+            graph: projectGraph(graph),
             selectedNodeId: selectedNodeId,
-            selectedEdgeId: selectedEdgeId
-        )
+            selectedEdgeId: selectedEdgeId,
+            stepStatuses: statuses,
+            diff: overlay
+        ))
     }
 
     public static func toELKGraph(_ graph: API.WorkflowGraph) -> ELKGraph {
@@ -696,24 +535,25 @@ public enum WorkflowsLogic {
     // MARK: - Publish State
 
     public static func canPublish(workflow: API.Workflow, publishing: Bool, preview: Bool) -> Bool {
-        workflow.issues.isEmpty && !publishing && !preview && workflow.unpublishedChanges
+        ngWorkflowCanPublish(
+            issuesCount: Int64(workflow.issues.count),
+            publishing: publishing,
+            preview: preview,
+            unpublishedChanges: workflow.unpublishedChanges
+        )
     }
 
     public static func publishButtonLabel(publishing: Bool) -> String {
-        publishing ? "Publishing…" : "Publish"
+        ngWorkflowPublishButtonLabel(publishing: publishing)
     }
 
     public static func publishHelpText(workflow: API.Workflow, publishing: Bool, preview: Bool) -> String {
-        if publishing { return "Publishing workflow…" }
-        if preview { return "Apply or discard the suggested changes before publishing." }
-        if let firstIssue = workflow.issues.first {
-            return "Fix before publishing: \(firstIssue.message)"
-        }
-        if !workflow.unpublishedChanges {
-            return "Published version v\(workflow.publishedVersion) is up to date."
-        }
-        return workflow.publishedVersion == 0
-            ? "Publish this draft so you can run it from chat."
-            : "Publish your draft changes as v\(workflow.publishedVersion + 1)."
+        ngWorkflowPublishHelpText(
+            publishedVersion: Int64(workflow.publishedVersion),
+            unpublishedChanges: workflow.unpublishedChanges,
+            firstIssue: workflow.issues.first?.message,
+            publishing: publishing,
+            preview: preview
+        )
     }
 }

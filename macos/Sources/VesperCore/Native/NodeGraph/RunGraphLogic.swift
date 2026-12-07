@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure Swift port of `web/lib/run-graph.ts` and `web/lib/run-graph-layout.ts`.
 /// Builds a DAG of turns, human gates, errors, delegated runs, and outcome from `API.RunDetail`,
@@ -253,29 +254,12 @@ public enum RunGraphLogic {
 
     // MARK: - Helpers
 
-    private static let endedStates: Set<String> = ["completed", "failed", "cancelled"]
-    private static let activeStatuses: Set<NodeStatus> = [.running, .waiting, .pending]
-
     public static func runStatus(_ state: String) -> NodeStatus {
-        switch state {
-        case "queued", "starting": .pending
-        case "running": .running
-        case "completed": .done
-        case "failed": .failed
-        case "cancelled": .cancelled
-        default: .waiting
-        }
+        NodeStatus(ngRunStatus(state: state))
     }
 
     public static func subagentJobStatus(_ status: String) -> NodeStatus {
-        switch status {
-        case "queued": .pending
-        case "running": .running
-        case "completed": .done
-        case "failed": .failed
-        case "canceled", "cancelled": .cancelled
-        default: .pending
-        }
+        NodeStatus(ngSubagentJobStatus(status: status))
     }
 
     public static func subagentFlags(
@@ -287,24 +271,15 @@ public enum RunGraphLogic {
         durationMs: Double?,
         serialInTurn: Bool
     ) -> [SubagentFlag] {
-        var flags: [SubagentFlag] = []
-        if !requestedTier.isEmpty && !tier.isEmpty && requestedTier != tier { flags.append(.capped) }
-        if status == "failed" { flags.append(.failed) }
-        if toolCalls >= 20 { flags.append(.spinning) }
-        if let q = queuedMs, q >= 5_000, durationMs == nil || q > (durationMs ?? 0) { flags.append(.queueBound) }
-        if serialInTurn { flags.append(.serial) }
-        return flags
-    }
-
-    private static func turnStatus(_ turn: API.RunTurn, run: API.Run, isLast: Bool) -> NodeStatus {
-        if turn.status.rawValue == "done" {
-            if let exit = turn.exitCode, exit != 0 { return .failed }
-            return isLast && run.state.rawValue == "failed" ? .failed : .done
-        }
-        if endedStates.contains(run.state.rawValue) {
-            return run.state.rawValue == "completed" ? .done : runStatus(run.state.rawValue)
-        }
-        return turn.status.rawValue == "pending" ? .pending : .running
+        ngSubagentFlags(
+            requestedTier: requestedTier,
+            tier: tier,
+            status: status,
+            toolCalls: Int64(toolCalls),
+            queuedMs: queuedMs,
+            durationMs: durationMs,
+            serialInTurn: serialInTurn
+        ).map(SubagentFlag.init)
     }
 
     private static func jsonString(_ value: JSONValue?) -> String {
@@ -342,265 +317,99 @@ public enum RunGraphLogic {
         }
     }
 
-    private static func normalizedToolName(_ raw: String) -> String {
-        guard raw.hasPrefix("mcp__") else { return raw }
-        let rest = raw.dropFirst(5)
-        guard let sep = rest.range(of: "__") else { return raw }
-        return "\(rest[..<sep.lowerBound]).\(rest[sep.upperBound...])"
+    private static func projectEvent(_ e: API.RunEvent) -> NgRunEventInput {
+        let hasKind = e.payload["kind"] != nil && e.payload["kind"] != .null
+        let scope = jsonString(e.payload["scope"])
+        let artifactId = jsonString(e.payload["artifact_id"])
+        let message = jsonString(e.payload["message"])
+        let error = jsonString(e.payload["error"])
+        let text = jsonString(e.payload["text"])
+        return NgRunEventInput(
+            seq: Int64(e.seq),
+            eventType: e.type.rawValue,
+            at: e.at,
+            state: e.payload["state"]?.stringValue,
+            turn: jsonInt(e.payload["turn"]).map(Int64.init),
+            reason: e.payload["reason"]?.stringValue,
+            scope: scope.isEmpty ? nil : scope,
+            artifactId: artifactId.isEmpty ? nil : artifactId,
+            message: message.isEmpty ? nil : message,
+            error: error.isEmpty ? nil : error,
+            subagentId: e.payload["subagent_id"]?.stringValue,
+            hasKind: hasKind,
+            text: text.isEmpty ? nil : text
+        )
     }
 
     public static func turnByEvent(_ events: [API.RunEvent]) -> [Int: Int] {
         var out: [Int: Int] = [:]
-        var turn = 0
-        for e in events.sorted(by: { $0.seq < $1.seq }) {
-            if e.type.rawValue == "lifecycle",
-               e.payload["state"]?.stringValue == "turn_started",
-               let t = jsonInt(e.payload["turn"]) {
-                turn = t
-            }
-            out[e.seq] = turn
+        for pair in ngTurnByEvent(events: events.map(projectEvent)) {
+            out[Int(pair.seq)] = Int(pair.turn)
         }
         return out
     }
 
     public static func finalMessage(_ events: [API.RunEvent]) -> String? {
-        for e in events.sorted(by: { $0.seq > $1.seq }) {
-            if e.type.rawValue == "message",
-               e.payload["kind"] == nil || e.payload["kind"] == .null {
-                let text = jsonString(e.payload["text"]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty { return text }
-            }
-        }
-        return nil
-    }
-
-    private static func turnStarts(_ events: [API.RunEvent]) -> [(turn: Int, at: TimeInterval)] {
-        events.compactMap { e in
-            guard e.type.rawValue == "lifecycle",
-                  e.payload["state"]?.stringValue == "turn_started",
-                  let turn = jsonInt(e.payload["turn"]) else { return nil }
-            return (turn, APIDate.epoch(e.at))
-        }
-    }
-
-    private static func turnAt(_ starts: [(turn: Int, at: TimeInterval)], at iso: String) -> Int {
-        let t = APIDate.epoch(iso)
-        var turn = 0
-        for s in starts where s.at <= t && s.turn >= turn { turn = s.turn }
-        return turn
+        ngFinalMessage(events: events.map(projectEvent))
     }
 
     // MARK: - Build Graph
 
     public static func buildRunGraph(detail: API.RunDetail, loaded: [API.RunDetail] = []) -> RunGraph {
         _ = loaded
-        var nodes: [GraphNode] = []
-        var edges: [GraphEdge] = []
-        func addEdge(_ kind: EdgeKind, _ from: String, _ to: String) {
-            edges.append(GraphEdge(id: "\(kind.rawValue):\(from)->\(to)", kind: kind, from: from, to: to))
-        }
-
-        let run = detail.run
-        let events = detail.events.sorted { $0.seq < $1.seq }
-        let byEvent = turnByEvent(events)
-
-        var turns = detail.turns.sorted { $0.seq < $1.seq }
-        if turns.isEmpty && (!events.isEmpty || !(detail.subagentJobs ?? []).isEmpty) {
-            turns.append(API.RunTurn(
-                endedAt: run.endedAt,
-                exitCode: nil,
-                hasLog: false,
-                inputMessage: "",
-                processStartedAt: nil,
-                seq: 0,
-                startedAt: run.startedAt,
-                status: .init(rawValue: endedStates.contains(run.state.rawValue) ? "done" : "running"),
-                trigger: .init(rawValue: "start"),
-                usage: nil
-            ))
-        }
-
-        let turnIds = Set(turns.map(\.seq))
-        func turnOf(_ n: Int) -> Int? {
-            if turnIds.contains(n) { return n }
-            var best = turns.first?.seq
-            for t in turns where t.seq <= n { best = t.seq }
-            return best
-        }
-
-        var waits: [Int: [String: JSONValue]] = [:]
-        for e in events where e.type.rawValue == "lifecycle" && e.payload["state"]?.stringValue == "waiting" {
-            waits[byEvent[e.seq] ?? 0] = e.payload
-        }
-
-        func addGate(after prev: Int, kind: GateKind, state: GateState) -> String {
-            let w = waits[prev]
-            var detailStr: String?
-            if let w, w["reason"]?.stringValue == kind.rawValue {
-                let s = jsonString(w["scope"] ?? w["artifact_id"])
-                if !s.isEmpty { detailStr = s }
+        let input = NgRunDetailInput(
+            run: NgRunInput(
+                state: detail.run.state.rawValue,
+                waitReason: detail.run.waitReason?.rawValue,
+                startedAt: detail.run.startedAt,
+                endedAt: detail.run.endedAt,
+                outcome: detail.run.outcome
+            ),
+            turns: detail.turns.map { t in
+                NgRunTurnInput(
+                    seq: Int64(t.seq),
+                    trigger: t.trigger.rawValue,
+                    status: t.status.rawValue,
+                    exitCode: t.exitCode.map(Int64.init),
+                    startedAt: t.startedAt,
+                    endedAt: t.endedAt,
+                    costUsd: jsonDouble(t.usage?["cost_usd"])
+                )
+            },
+            events: detail.events.map(projectEvent),
+            subagentJobs: (detail.subagentJobs ?? []).map { j in
+                NgSubagentJobInput(
+                    id: j.id,
+                    batchId: j.batchId?.value,
+                    agentType: j.agentType.rawValue,
+                    role: j.role,
+                    reason: j.reason,
+                    requestedTier: j.requestedTier,
+                    tier: j.tier,
+                    model: j.model,
+                    effort: j.effort,
+                    status: j.status.rawValue,
+                    toolCalls: Int64(j.toolCalls),
+                    inputTokens: Int64(j.inputTokens),
+                    outputTokens: Int64(j.outputTokens),
+                    cachedTokens: Int64(j.cachedTokens),
+                    costUsd: j.costUsd?.value,
+                    createdAt: j.createdAt,
+                    startedAt: j.startedAt?.value,
+                    completedAt: j.completedAt?.value,
+                    prompt: j.prompt,
+                    resultText: j.resultText,
+                    error: j.error
+                )
             }
-            let gate = GateNode(id: NodeID.gate(afterTurn: prev), gate: kind, state: state, afterTurn: prev, detail: detailStr)
-            nodes.append(.gate(gate))
-            return gate.id
-        }
-
-        var prevId: String?
-        for (i, t) in turns.enumerated() {
-            let id = NodeID.turn(t.seq)
-            let durationMs: Double? = t.endedAt.map { (APIDate.epoch($0) - APIDate.epoch(t.startedAt)) * 1000.0 }
-            let costUsd = jsonDouble(t.usage?["cost_usd"])
-            nodes.append(.turn(TurnNode(
-                id: id,
-                turn: t.seq,
-                trigger: t.trigger.rawValue,
-                status: turnStatus(t, run: run, isLast: i == turns.count - 1),
-                startedAt: t.startedAt,
-                endedAt: t.endedAt,
-                durationMs: durationMs,
-                costUsd: costUsd
-            )))
-            if let prevId {
-                let prevSeq = turns[i - 1].seq
-                let gateKind: GateKind?
-                if t.trigger.rawValue == "comment" {
-                    gateKind = .humanReply
-                } else if t.trigger.rawValue == "approval" {
-                    gateKind = waits[prevSeq]?["reason"]?.stringValue == "mockup_review" ? .mockupReview : .approval
-                } else {
-                    gateKind = nil
-                }
-                if let gateKind {
-                    let gId = addGate(after: prevSeq, kind: gateKind, state: .resolved)
-                    addEdge(.sequence, prevId, gId)
-                    addEdge(.resume, gId, id)
-                } else {
-                    addEdge(.sequence, prevId, id)
-                }
-            }
-            prevId = id
-        }
-
-        if let last = turns.last,
-           run.state.rawValue == "waiting",
-           let reason = run.waitReason?.rawValue,
-           let gateKind = GateKind(rawValue: reason) {
-            let gId = addGate(after: last.seq, kind: gateKind, state: .pending)
-            addEdge(.sequence, NodeID.turn(last.seq), gId)
-        }
-
-        for e in events where e.type.rawValue == "error" {
-            let turn = turnOf(byEvent[e.seq] ?? 0) ?? 0
-            let msg = jsonString(e.payload["message"] ?? e.payload["error"])
-            let id = NodeID.error(e.seq)
-            nodes.append(.error(ErrorNode(id: id, turn: turn, seq: e.seq, message: msg.isEmpty ? "error" : msg)))
-            if turnIds.contains(turn) { addEdge(.sequence, NodeID.turn(turn), id) }
-        }
-
-        let starts = turnStarts(events)
-
-        // In-turn explorer/helper subagent jobs: attach via their first lifecycle event
-        // (or timestamp fallback), preserve creation order, and compute batching/anomaly flags.
-        var jobTurn: [String: Int] = [:]
-        for e in events where e.type.rawValue == "lifecycle" {
-            let state = e.payload["state"]?.stringValue
-            guard state == "subagent_queued" || state == "subagent_started" else { continue }
-            let sid = e.payload["subagent_id"]?.stringValue ?? ""
-            if !sid.isEmpty && jobTurn[sid] == nil {
-                jobTurn[sid] = byEvent[e.seq] ?? 0
-            }
-        }
-        let sortedJobs = (detail.subagentJobs ?? []).sorted { a, b in
-            let ta = APIDate.epoch(a.createdAt), tb = APIDate.epoch(b.createdAt)
-            return ta == tb ? a.id < b.id : ta < tb
-        }
-        var batchCount: [String: Int] = [:]
-        for j in sortedJobs {
-            if let bid = j.batchId?.value, !bid.isEmpty {
-                batchCount[bid, default: 0] += 1
-            }
-        }
-        let resolvedJobs: [(job: API.SubagentJob, turn: Int)] = sortedJobs.compactMap { j in
-            let rawTurn = jobTurn[j.id] ?? turnAt(starts, at: j.createdAt)
-            guard let turn = turnOf(rawTurn) else { return nil }
-            return (j, turn)
-        }
-        var unbatchedPerTurn: [Int: Int] = [:]
-        for item in resolvedJobs {
-            if item.job.batchId?.value?.isEmpty ?? true {
-                unbatchedPerTurn[item.turn, default: 0] += 1
-            }
-        }
-        for (j, turn) in resolvedJobs {
-            let id = NodeID.job(j.id)
-            let createdEpoch = APIDate.epoch(j.createdAt)
-            let startedAt = j.startedAt?.value
-            let completedAt = j.completedAt?.value
-            let queuedMs: Double? = startedAt.map { max(0, (APIDate.epoch($0) - createdEpoch) * 1000.0) }
-            let durationMs: Double? = (startedAt != nil && completedAt != nil)
-                ? max(0, (APIDate.epoch(completedAt!) - APIDate.epoch(startedAt!)) * 1000.0)
-                : nil
-            let batchId = (j.batchId?.value).flatMap { $0.isEmpty ? nil : $0 }
-            let batchSize = batchId.flatMap { batchCount[$0] } ?? 1
-            let status = subagentJobStatus(j.status.rawValue)
-            let flags = subagentFlags(
-                requestedTier: j.requestedTier,
-                tier: j.tier,
-                status: j.status.rawValue,
-                toolCalls: j.toolCalls,
-                queuedMs: queuedMs,
-                durationMs: durationMs,
-                serialInTurn: batchId == nil && (unbatchedPerTurn[turn] ?? 0) >= 3
-            )
-            nodes.append(.subagentJob(SubagentJobNode(
-                id: id,
-                jobId: j.id,
-                turn: turn,
-                batchId: batchId,
-                batchSize: batchSize,
-                agentType: j.agentType.rawValue,
-                role: j.role,
-                reason: j.reason,
-                requestedTier: j.requestedTier,
-                tier: j.tier,
-                model: j.model,
-                effort: j.effort,
-                status: status,
-                toolCalls: j.toolCalls,
-                inputTokens: j.inputTokens,
-                outputTokens: j.outputTokens,
-                cachedTokens: j.cachedTokens,
-                costUsd: j.costUsd?.value,
-                createdAt: j.createdAt,
-                startedAt: startedAt,
-                completedAt: completedAt,
-                queuedMs: queuedMs,
-                durationMs: durationMs,
-                prompt: j.prompt,
-                resultText: j.resultText,
-                error: j.error,
-                flags: flags
-            )))
-            addEdge(.delegation, NodeID.turn(turn), id)
-        }
-
-        if endedStates.contains(run.state.rawValue) {
-            nodes.append(.outcome(OutcomeNode(id: NodeID.outcome, status: runStatus(run.state.rawValue), text: run.outcome ?? "")))
-            if let last = turns.last {
-                addEdge(.sequence, NodeID.turn(last.seq), NodeID.outcome)
-            }
-        }
-
-        return RunGraph(nodes: nodes, edges: edges)
+        )
+        return RunGraph(ngBuildRunGraph(detail: input))
     }
 
     // MARK: - Column & Branch Layout
 
     public static func groupStatus(_ turns: [TurnNode]) -> NodeStatus {
-        for s in [NodeStatus.failed, .running, .waiting, .pending, .cancelled] {
-            if turns.contains(where: { $0.status == s }) { return s }
-        }
-        return .done
+        NodeStatus(ngGroupStatus(turns: turns.map(\.ngValue)))
     }
 
     public static func layoutRunGraph(
@@ -609,254 +418,29 @@ public enum RunGraphLogic {
         keep: Set<String> = [],
         threshold: Int = groupThreshold
     ) -> GraphLayout {
-        let byId = Dictionary(graph.nodes.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        var out: [String: [String]] = [:]
-        for e in graph.edges { out[e.from, default: []].append(e.to) }
-
-        func countRuns(_ ids: [String]) -> Int {
-            ids.reduce(0) { sum, kid in
-                let subKids = (out[kid] ?? []).filter { if case .subagentRun = byId[$0] { true } else { false } }
-                return sum + 1 + countRuns(subKids)
-            }
-        }
-
-        func branchOf(_ turnId: String) -> [BranchItem] {
-            var items: [BranchItem] = []
-            func walk(_ runNodeId: String, depth: Int) {
-                guard let node = byId[runNodeId] else { return }
-                items.append(.node(node, depth: depth))
-                let kids = (out[runNodeId] ?? []).filter { if case .subagentRun = byId[$0] { true } else { false } }
-                guard !kids.isEmpty else { return }
-                if depth >= 1 && !expanded.contains(runNodeId) {
-                    items.append(.more(id: NodeID.more(runNodeId), parent: runNodeId, count: countRuns(kids), depth: depth + 1))
-                    return
-                }
-                for kid in kids { walk(kid, depth: depth + 1) }
-            }
-            let targets = out[turnId] ?? []
-            for k in targets {
-                if case .subagentRun = byId[k] { walk(k, depth: 1) }
-            }
-            for k in targets {
-                if let n = byId[k], case .subagentJob = n {
-                    items.append(.node(n, depth: 1))
-                }
-            }
-            for k in targets {
-                if let n = byId[k], case .error = n {
-                    items.append(.node(n, depth: 1))
-                }
-            }
-            return items
-        }
-
-        let turns: [TurnNode] = graph.nodes.compactMap {
-            if case .turn(let t) = $0 { return t }
-            return nil
-        }.sorted { $0.turn < $1.turn }
-
-        var gateAfter: [Int: GraphNode] = [:]
-        for n in graph.nodes {
-            if case .gate(let g) = n { gateAfter[g.afterTurn] = n }
-        }
-
-        let grouping = turns.count > threshold
-        var columns: [Column] = []
-        var pendingQuiet: [TurnNode] = []
-
-        func flush() {
-            guard let first = pendingQuiet.first else { return }
-            let gId = NodeID.group(first.turn)
-            if pendingQuiet.count >= minGroup && !expanded.contains(gId) {
-                columns.append(Column(main: .group(GroupItem(id: gId, turns: pendingQuiet, status: groupStatus(pendingQuiet))), branch: []))
-            } else {
-                for t in pendingQuiet {
-                    columns.append(Column(main: .node(.turn(t)), branch: []))
-                }
-            }
-            pendingQuiet = []
-        }
-
-        for (i, t) in turns.enumerated() {
-            let branch = branchOf(t.id)
-            let quiet = grouping && i < turns.count - 1 && branch.isEmpty && !activeStatuses.contains(t.status) && !keep.contains(t.id)
-            if quiet {
-                pendingQuiet.append(t)
-            } else {
-                flush()
-                columns.append(Column(main: .node(.turn(t)), branch: branch))
-            }
-            if let gate = gateAfter[t.turn] {
-                flush()
-                columns.append(Column(main: .node(gate), branch: []))
-            }
-        }
-        flush()
-
-        if let outcome = graph.nodes.first(where: { if case .outcome = $0 { true } else { false } }) {
-            columns.append(Column(main: .node(outcome), branch: []))
-        }
-
-        let placed = Set(columns.flatMap { [$0.main.id] + $0.branch.map(\.id) })
-        var stray = graph.nodes.filter {
-            if case .error = $0 { return !placed.contains($0.id) }
-            return false
-        }
-        if !stray.isEmpty {
-            if columns.isEmpty {
-                let first = stray.removeFirst()
-                columns.append(Column(main: .node(first), branch: []))
-            }
-            columns[0].branch.append(contentsOf: stray.map { .node($0, depth: 1) })
-        }
-
-        return GraphLayout(columns: columns, turnCount: turns.count)
+        GraphLayout(ngLayoutRunGraph(
+            graph: graph.ngValue,
+            expanded: Array(expanded),
+            keep: Array(keep),
+            threshold: Int64(threshold)
+        ))
     }
 
     public static func labels(for item: MainItem) -> ItemLabels {
-        switch item {
-        case .group(let g):
-            let first = g.turns.first?.turn ?? 0
-            let last = g.turns.last?.turn ?? first
-            return ItemLabels(title: "Turns \(first)–\(last)", subtitle: "\(g.turns.count) \(g.status.label) · expand", status: g.status)
-        case .node(let n):
-            return labels(for: n)
-        }
+        ItemLabels(ngRunGraphMainLabels(item: item.ngValue))
     }
 
     public static func labels(for item: BranchItem) -> ItemLabels {
-        switch item {
-        case .more(_, _, let count, _):
-            return ItemLabels(title: "+\(count) nested run\(count == 1 ? "" : "s")", subtitle: "expand", status: .pending)
-        case .node(let n, _):
-            return labels(for: n)
-        }
+        ItemLabels(ngRunGraphBranchLabels(item: item.ngValue))
     }
 
     public static func labels(for node: GraphNode) -> ItemLabels {
-        switch node {
-        case .turn(let n):
-            let timing = n.status == .running
-                ? "live"
-                : (n.durationMs != nil ? APIDate.duration(since: n.startedAt, until: n.endedAt) : n.status.label)
-            return ItemLabels(title: "Turn \(n.turn)", subtitle: "\(n.trigger) · \(timing)", status: n.status)
-        case .subagentRun(let n):
-            let cost = String(format: "$%.2f", n.costUsd)
-            return ItemLabels(title: "↳ \(n.agent)", subtitle: "\(n.status.label) · \(cost)", status: n.status)
-        case .subagentJob(let n):
-            let name = n.role.isEmpty ? n.agentType : n.role
-            let timing: String
-            if n.status == .running {
-                timing = "live"
-            } else if n.durationMs != nil {
-                timing = APIDate.duration(since: n.startedAt ?? n.createdAt, until: n.completedAt)
-            } else {
-                timing = n.status.label
-            }
-            let tierPart = n.tier.isEmpty ? n.agentType : n.tier
-            let flagSuffix = n.flags.isEmpty ? "" : " · \(n.flags.map(\.label).joined(separator: " "))"
-            return ItemLabels(title: "↳ \(name)", subtitle: "\(tierPart) · \(timing)\(flagSuffix)", status: n.status)
-        case .gate(let n):
-            let suffix = n.state == .pending ? "?" : " ✓"
-            return ItemLabels(
-                title: "\(n.gate.label)\(suffix)",
-                subtitle: n.state == .pending ? "waiting on you" : "resolved",
-                status: n.state == .pending ? .waiting : .pending
-            )
-        case .error(let n):
-            return ItemLabels(title: "Error", subtitle: n.message, status: .failed)
-        case .outcome(let n):
-            return ItemLabels(title: "Outcome", subtitle: n.status.label, status: n.status)
-        }
+        ItemLabels(ngRunGraphNodeLabels(node: node.ngValue))
     }
 
     /// Builds a `NodeGraphDocument` using deterministic lane positions matching the web's RunGraphView.
     public static func buildDocument(from layout: GraphLayout, selectedId: String? = nil) -> NodeGraphDocument {
-        var nodes: [NodeGraphNodeModel] = []
-        var edges: [NodeGraphEdgeModel] = []
-
-        func colX(_ col: Int) -> Double { 16 + Double(col) * columnStep }
-        func branchX(_ col: Int, depth: Int) -> Double { colX(col) + 16 + Double(max(0, depth - 1)) * branchIndent }
-        func rowY(_ row: Int) -> Double { branchY + Double(row) * rowStep }
-
-        for (colIdx, col) in layout.columns.enumerated() {
-            let lbl = labels(for: col.main)
-            let shape: NodeGraphShape
-            let isDashed: Bool
-            switch col.main {
-            case .group:
-                shape = .card
-                isDashed = true
-            case .node(.gate):
-                shape = .diamond
-                isDashed = false
-            case .node(.outcome):
-                shape = .pill
-                isDashed = false
-            default:
-                shape = .card
-                isDashed = lbl.status == .cancelled
-            }
-            let x = colX(colIdx)
-            nodes.append(NodeGraphNodeModel(
-                id: col.main.id,
-                title: lbl.title,
-                subtitle: lbl.subtitle,
-                frame: GraphRect(x: x, y: mainY, width: nodeWidth, height: nodeHeight),
-                shape: shape,
-                tone: lbl.status.tone,
-                isLive: lbl.status == .running,
-                isDashed: isDashed,
-                hasInputPort: colIdx > 0,
-                hasOutputPort: colIdx < layout.columns.count - 1,
-                deletable: false
-            ))
-
-            if colIdx > 0 {
-                let prev = layout.columns[colIdx - 1].main.id
-                let p0 = GraphPoint(x: colX(colIdx - 1) + nodeWidth, y: mainY + nodeHeight * 0.5)
-                let p1 = GraphPoint(x: x, y: mainY + nodeHeight * 0.5)
-                edges.append(NodeGraphEdgeModel(id: "seq:\(prev)->\(col.main.id)", from: prev, to: col.main.id, points: [p0, p1]))
-            }
-
-            for (rowIdx, b) in col.branch.enumerated() {
-                let bLbl = labels(for: b)
-                let bx = branchX(colIdx, depth: b.depth)
-                let by = rowY(rowIdx)
-                let h = if case .more = b { moreHeight } else { nodeHeight }
-                let isErr = if case .node(.error, _) = b { true } else { false }
-                let isMore = if case .more = b { true } else { false }
-                nodes.append(NodeGraphNodeModel(
-                    id: b.id,
-                    title: bLbl.title,
-                    subtitle: bLbl.subtitle,
-                    frame: GraphRect(x: bx, y: by, width: nodeWidth, height: h),
-                    shape: .card,
-                    tone: bLbl.status.tone,
-                    isLive: bLbl.status == .running,
-                    isDashed: isMore || bLbl.status == .cancelled,
-                    hasInputPort: true,
-                    hasOutputPort: false,
-                    deletable: false
-                ))
-                let stemX = x + 10
-                let midY = by + h * 0.5
-                edges.append(NodeGraphEdgeModel(
-                    id: "br:\(col.main.id)->\(b.id)",
-                    from: col.main.id,
-                    to: b.id,
-                    tone: isErr ? .blocked : .neutral,
-                    isDashed: !isErr,
-                    points: [
-                        GraphPoint(x: stemX, y: mainY + nodeHeight),
-                        GraphPoint(x: stemX, y: midY),
-                        GraphPoint(x: bx, y: midY),
-                    ]
-                ))
-            }
-        }
-
-        return NodeGraphDocument(nodes: nodes, edges: edges, selectedNodeId: selectedId)
+        NodeGraphDocument(ngRunGraphBuildDocument(layout: layout.ngValue, selectedId: selectedId))
     }
 
     /// Exports the laid-out run graph to an `ELKGraph` for `ELKLayoutEngine`.
@@ -865,5 +449,286 @@ public enum RunGraphLogic {
         let elkNodes = doc.nodes.map { ELKNode(id: $0.id, width: $0.frame.size.width, height: $0.frame.size.height) }
         let elkEdges = doc.edges.map { ELKEdge(id: $0.id, sources: [$0.from], targets: [$0.to]) }
         return ELKGraph(id: "run-graph", layoutOptions: ELKGraph.defaultLayeredOptions, children: elkNodes, edges: elkEdges)
+    }
+}
+
+// MARK: - Rust FFI Adapters (VesperClient)
+
+private extension RunGraphLogic.NodeStatus {
+    var ngValue: NgNodeStatus {
+        switch self {
+        case .pending: .pending
+        case .running: .running
+        case .waiting: .waiting
+        case .done: .done
+        case .failed: .failed
+        case .cancelled: .cancelled
+        }
+    }
+    init(_ ng: NgNodeStatus) {
+        switch ng {
+        case .pending: self = .pending
+        case .running: self = .running
+        case .waiting: self = .waiting
+        case .done: self = .done
+        case .failed: self = .failed
+        case .cancelled: self = .cancelled
+        }
+    }
+}
+
+private extension RunGraphLogic.GateKind {
+    var ngValue: NgGateKind {
+        switch self {
+        case .approval: .approval
+        case .humanReply: .humanReply
+        case .mockupReview: .mockupReview
+        }
+    }
+    init(_ ng: NgGateKind) {
+        switch ng {
+        case .approval: self = .approval
+        case .humanReply: self = .humanReply
+        case .mockupReview: self = .mockupReview
+        }
+    }
+}
+
+private extension RunGraphLogic.GateState {
+    var ngValue: NgGateState {
+        switch self {
+        case .pending: .pending
+        case .resolved: .resolved
+        }
+    }
+    init(_ ng: NgGateState) {
+        switch ng {
+        case .pending: self = .pending
+        case .resolved: self = .resolved
+        }
+    }
+}
+
+private extension RunGraphLogic.SubagentFlag {
+    var ngValue: NgSubagentFlag {
+        switch self {
+        case .capped: .capped
+        case .spinning: .spinning
+        case .queueBound: .queueBound
+        case .serial: .serial
+        case .failed: .failed
+        }
+    }
+    init(_ ng: NgSubagentFlag) {
+        switch ng {
+        case .capped: self = .capped
+        case .spinning: self = .spinning
+        case .queueBound: self = .queueBound
+        case .serial: self = .serial
+        case .failed: self = .failed
+        }
+    }
+}
+
+private extension RunGraphLogic.TurnNode {
+    var ngValue: NgTurnNode {
+        NgTurnNode(
+            id: id, turn: Int64(turn), trigger: trigger, status: status.ngValue,
+            startedAt: startedAt, endedAt: endedAt, durationMs: durationMs, costUsd: costUsd
+        )
+    }
+    init(_ ng: NgTurnNode) {
+        self.init(
+            id: ng.id, turn: Int(ng.turn), trigger: ng.trigger, status: .init(ng.status),
+            startedAt: ng.startedAt, endedAt: ng.endedAt, durationMs: ng.durationMs, costUsd: ng.costUsd
+        )
+    }
+}
+
+private extension RunGraphLogic.SubagentNode {
+    var ngValue: NgSubagentNode {
+        NgSubagentNode(
+            id: id, runId: runId, agent: agent, status: status.ngValue,
+            costUsd: costUsd, depth: Int64(depth), childCount: Int64(childCount), expanded: expanded
+        )
+    }
+    init(_ ng: NgSubagentNode) {
+        self.init(
+            id: ng.id, runId: ng.runId, agent: ng.agent, status: .init(ng.status),
+            costUsd: ng.costUsd, depth: Int(ng.depth), childCount: Int(ng.childCount), expanded: ng.expanded
+        )
+    }
+}
+
+private extension RunGraphLogic.SubagentJobNode {
+    var ngValue: NgSubagentJobNode {
+        NgSubagentJobNode(
+            id: id, jobId: jobId, turn: Int64(turn), batchId: batchId, batchSize: Int64(batchSize),
+            agentType: agentType, role: role, reason: reason, requestedTier: requestedTier, tier: tier,
+            model: model, effort: effort, status: status.ngValue, toolCalls: Int64(toolCalls),
+            inputTokens: Int64(inputTokens), outputTokens: Int64(outputTokens), cachedTokens: Int64(cachedTokens),
+            costUsd: costUsd, createdAt: createdAt, startedAt: startedAt, completedAt: completedAt,
+            queuedMs: queuedMs, durationMs: durationMs, prompt: prompt, resultText: resultText,
+            error: error, flags: flags.map(\.ngValue)
+        )
+    }
+    init(_ ng: NgSubagentJobNode) {
+        self.init(
+            id: ng.id, jobId: ng.jobId, turn: Int(ng.turn), batchId: ng.batchId, batchSize: Int(ng.batchSize),
+            agentType: ng.agentType, role: ng.role, reason: ng.reason, requestedTier: ng.requestedTier, tier: ng.tier,
+            model: ng.model, effort: ng.effort, status: .init(ng.status), toolCalls: Int(ng.toolCalls),
+            inputTokens: Int(ng.inputTokens), outputTokens: Int(ng.outputTokens), cachedTokens: Int(ng.cachedTokens),
+            costUsd: ng.costUsd, createdAt: ng.createdAt, startedAt: ng.startedAt, completedAt: ng.completedAt,
+            queuedMs: ng.queuedMs, durationMs: ng.durationMs, prompt: ng.prompt, resultText: ng.resultText,
+            error: ng.error, flags: ng.flags.map(RunGraphLogic.SubagentFlag.init)
+        )
+    }
+}
+
+private extension RunGraphLogic.GateNode {
+    var ngValue: NgGateNode {
+        NgGateNode(id: id, gate: gate.ngValue, state: state.ngValue, afterTurn: Int64(afterTurn), detail: detail)
+    }
+    init(_ ng: NgGateNode) {
+        self.init(id: ng.id, gate: .init(ng.gate), state: .init(ng.state), afterTurn: Int(ng.afterTurn), detail: ng.detail)
+    }
+}
+
+private extension RunGraphLogic.ErrorNode {
+    var ngValue: NgErrorNode {
+        NgErrorNode(id: id, turn: Int64(turn), seq: Int64(seq), message: message)
+    }
+    init(_ ng: NgErrorNode) {
+        self.init(id: ng.id, turn: Int(ng.turn), seq: Int(ng.seq), message: ng.message)
+    }
+}
+
+private extension RunGraphLogic.OutcomeNode {
+    var ngValue: NgOutcomeNode {
+        NgOutcomeNode(id: id, status: status.ngValue, text: text)
+    }
+    init(_ ng: NgOutcomeNode) {
+        self.init(id: ng.id, status: .init(ng.status), text: ng.text)
+    }
+}
+
+private extension RunGraphLogic.GraphNode {
+    var ngValue: NgRunGraphNode {
+        switch self {
+        case .turn(let n): .turn(node: n.ngValue)
+        case .subagentRun(let n): .subagentRun(node: n.ngValue)
+        case .subagentJob(let n): .subagentJob(node: n.ngValue)
+        case .gate(let n): .gate(node: n.ngValue)
+        case .error(let n): .error(node: n.ngValue)
+        case .outcome(let n): .outcome(node: n.ngValue)
+        }
+    }
+    init(_ ng: NgRunGraphNode) {
+        switch ng {
+        case .turn(let n): self = .turn(.init(n))
+        case .subagentRun(let n): self = .subagentRun(.init(n))
+        case .subagentJob(let n): self = .subagentJob(.init(n))
+        case .gate(let n): self = .gate(.init(n))
+        case .error(let n): self = .error(.init(n))
+        case .outcome(let n): self = .outcome(.init(n))
+        }
+    }
+}
+
+private extension RunGraphLogic.EdgeKind {
+    var ngValue: NgEdgeKind {
+        switch self {
+        case .sequence: .sequence
+        case .delegation: .delegation
+        case .resume: .resume
+        }
+    }
+    init(_ ng: NgEdgeKind) {
+        switch ng {
+        case .sequence: self = .sequence
+        case .delegation: self = .delegation
+        case .resume: self = .resume
+        }
+    }
+}
+
+private extension RunGraphLogic.GraphEdge {
+    var ngValue: NgRunGraphEdge {
+        NgRunGraphEdge(id: id, kind: kind.ngValue, from: from, to: to)
+    }
+    init(_ ng: NgRunGraphEdge) {
+        self.init(id: ng.id, kind: .init(ng.kind), from: ng.from, to: ng.to)
+    }
+}
+
+private extension RunGraphLogic.RunGraph {
+    var ngValue: NgRunGraph {
+        NgRunGraph(nodes: nodes.map(\.ngValue), edges: edges.map(\.ngValue))
+    }
+    init(_ ng: NgRunGraph) {
+        self.init(nodes: ng.nodes.map(RunGraphLogic.GraphNode.init), edges: ng.edges.map(RunGraphLogic.GraphEdge.init))
+    }
+}
+
+private extension RunGraphLogic.GroupItem {
+    var ngValue: NgGroupItem {
+        NgGroupItem(id: id, turns: turns.map(\.ngValue), status: status.ngValue)
+    }
+    init(_ ng: NgGroupItem) {
+        self.init(id: ng.id, turns: ng.turns.map(RunGraphLogic.TurnNode.init), status: .init(ng.status))
+    }
+}
+
+private extension RunGraphLogic.MainItem {
+    var ngValue: NgMainItem {
+        switch self {
+        case .node(let n): .node(node: n.ngValue)
+        case .group(let g): .group(group: g.ngValue)
+        }
+    }
+    init(_ ng: NgMainItem) {
+        switch ng {
+        case .node(let n): self = .node(.init(n))
+        case .group(let g): self = .group(.init(g))
+        }
+    }
+}
+
+private extension RunGraphLogic.BranchItem {
+    var ngValue: NgBranchItem {
+        switch self {
+        case .node(let n, let d): .node(node: n.ngValue, depth: Int64(d))
+        case .more(let id, let parent, let count, let d): .more(id: id, parent: parent, count: Int64(count), depth: Int64(d))
+        }
+    }
+    init(_ ng: NgBranchItem) {
+        switch ng {
+        case .node(let n, let d): self = .node(.init(n), depth: Int(d))
+        case .more(let id, let parent, let count, let d): self = .more(id: id, parent: parent, count: Int(count), depth: Int(d))
+        }
+    }
+}
+
+private extension RunGraphLogic.Column {
+    var ngValue: NgColumn {
+        NgColumn(main: main.ngValue, branch: branch.map(\.ngValue))
+    }
+    init(_ ng: NgColumn) {
+        self.init(main: .init(ng.main), branch: ng.branch.map(RunGraphLogic.BranchItem.init))
+    }
+}
+
+private extension RunGraphLogic.GraphLayout {
+    var ngValue: NgRunGraphLayout {
+        NgRunGraphLayout(columns: columns.map(\.ngValue), turnCount: Int64(turnCount))
+    }
+    init(_ ng: NgRunGraphLayout) {
+        self.init(columns: ng.columns.map(RunGraphLogic.Column.init), turnCount: Int(ng.turnCount))
+    }
+}
+
+private extension RunGraphLogic.ItemLabels {
+    init(_ ng: NgItemLabels) {
+        self.init(title: ng.title, subtitle: ng.subtitle, status: .init(ng.status))
     }
 }

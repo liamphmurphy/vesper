@@ -1,7 +1,7 @@
 import Foundation
-import JavaScriptCore
+import VesperClient
 
-/// Platform-neutral ELK graph input and layout output types (matching `elkjs` JSON schema).
+/// Platform-neutral ELK graph input and layout output types (matching ELK JSON schema).
 public struct ELKPoint: Codable, Sendable, Equatable, Hashable {
     public var x: Double
     public var y: Double
@@ -169,7 +169,7 @@ public enum ELKLayoutError: Error, Sendable, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .bundleMissing(let msg): "ELK bundle missing: \(msg)"
-        case .contextInitFailed(let msg): "ELK JSContext init failed: \(msg)"
+        case .contextInitFailed(let msg): "ELK init failed: \(msg)"
         case .encodingFailed(let msg): "ELK input encoding failed: \(msg)"
         case .layoutFailed(let msg): "ELK layout failed: \(msg)"
         case .decodingFailed(let msg): "ELK output decoding failed: \(msg)"
@@ -177,26 +177,26 @@ public enum ELKLayoutError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
-/// Runs bundled `elk.bundled.js` offline inside JavaScriptCore off the main thread.
-/// Uses lightweight timer/microtask shims so `JSContext` executes `elk.layout(graph)` deterministically
-/// with zero remote SwiftPM dependencies.
+/// Runs the native Rust Sugiyama layered DAG layout engine (`rust/vesper-client`, `layout` module)
+/// offline off the main thread.
 public actor ELKLayoutEngine {
     public static let shared = ELKLayoutEngine()
 
-    private let scriptURL: URL?
-    private var context: JSContext?
+    /// Retained for source compatibility; always nil for the compiled-in Rust layout engine.
     public private(set) var loadError: String?
 
-    public init(scriptURL: URL? = ELKLayoutEngine.bundledScript()) {
-        self.scriptURL = scriptURL
+    /// `scriptURL` is ignored and kept only for source compatibility.
+    public init(scriptURL: URL? = nil) {
+        _ = scriptURL
     }
 
     /// Computes node coordinates (`x`, `y`) and routed edge sections for `graph`.
     public func layout(graph: ELKGraph) throws -> ELKGraph {
-        let context = try loadedContext()
         let encoded: String
         do {
-            let data = try JSONEncoder().encode(graph)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let data = try encoder.encode(graph)
             guard let text = String(data: data, encoding: .utf8) else {
                 throw ELKLayoutError.encodingFailed("UTF-8 conversion failed")
             }
@@ -207,37 +207,15 @@ public actor ELKLayoutEngine {
             throw ELKLayoutError.encodingFailed(error.localizedDescription)
         }
 
-        guard let runner = context.objectForKeyedSubscript("__vesperLayout"), runner.isObject else {
-            throw ELKLayoutError.contextInitFailed("__vesperLayout bridge missing")
+        let resolvedJSON: String
+        do {
+            resolvedJSON = try elkLayoutJson(graphJson: encoded)
+        } catch {
+            throw ELKLayoutError.layoutFailed(error.localizedDescription)
         }
 
-        var resolvedJSON: String?
-        var rejectedMessage: String?
-
-        let onResolve: @convention(block) (String) -> Void = { json in
-            resolvedJSON = json
-        }
-        let onReject: @convention(block) (String) -> Void = { message in
-            rejectedMessage = message
-        }
-
-        context.exception = nil
-        _ = runner.call(withArguments: [
-            encoded,
-            unsafeBitCast(onResolve, to: AnyObject.self),
-            unsafeBitCast(onReject, to: AnyObject.self),
-        ])
-
-        if let exception = context.exception {
-            let msg = exception.toString() ?? "Unknown JS exception"
-            context.exception = nil
-            throw ELKLayoutError.layoutFailed(msg)
-        }
-        if let rejectedMessage {
-            throw ELKLayoutError.layoutFailed(rejectedMessage)
-        }
-        guard let resolvedJSON, let data = resolvedJSON.data(using: .utf8) else {
-            throw ELKLayoutError.layoutFailed("ELK layout promise did not resolve synchronously")
+        guard let data = resolvedJSON.data(using: .utf8) else {
+            throw ELKLayoutError.decodingFailed("UTF-8 conversion failed")
         }
 
         do {
@@ -245,89 +223,5 @@ public actor ELKLayoutEngine {
         } catch {
             throw ELKLayoutError.decodingFailed(error.localizedDescription)
         }
-    }
-
-    private func loadedContext() throws -> JSContext {
-        if let context { return context }
-        if let loadError { throw ELKLayoutError.contextInitFailed(loadError) }
-
-        guard let scriptURL, let source = try? String(contentsOf: scriptURL, encoding: .utf8) else {
-            let msg = scriptURL?.path ?? "not found"
-            loadError = "ELK bundle missing (\(msg))"
-            throw ELKLayoutError.bundleMissing(msg)
-        }
-        guard let ctx = JSContext() else {
-            loadError = "Unable to allocate JSContext"
-            throw ELKLayoutError.contextInitFailed("Unable to allocate JSContext")
-        }
-
-        // JSContext lacks browser/Node timer & global aliases that elkjs (GWT) expects.
-        let shims = """
-        var self = this;
-        var window = this;
-        var setTimeout = function(fn) { fn(); return 0; };
-        var clearTimeout = function() {};
-        var queueMicrotask = function(fn) { fn(); };
-        """
-        ctx.evaluateScript(shims)
-        if let ex = ctx.exception {
-            let msg = ex.toString() ?? "shim error"
-            loadError = msg
-            throw ELKLayoutError.contextInitFailed(msg)
-        }
-
-        ctx.evaluateScript(source, withSourceURL: scriptURL)
-        if let ex = ctx.exception {
-            let msg = ex.toString() ?? "elk.bundled.js evaluation error"
-            loadError = msg
-            throw ELKLayoutError.contextInitFailed(msg)
-        }
-
-        let bridge = """
-        var __vesperELK = new ELK();
-        function __vesperLayout(graphJson, onResolve, onReject) {
-            try {
-                var g = JSON.parse(graphJson);
-                __vesperELK.layout(g).then(
-                    function(res) { onResolve(JSON.stringify(res)); },
-                    function(err) { onReject(String(err && err.message ? err.message : err)); }
-                );
-            } catch (e) {
-                onReject(String(e && e.message ? e.message : e));
-            }
-        }
-        """
-        ctx.evaluateScript(bridge)
-        if let ex = ctx.exception {
-            let msg = ex.toString() ?? "bridge init error"
-            loadError = msg
-            throw ELKLayoutError.contextInitFailed(msg)
-        }
-
-        self.context = ctx
-        return ctx
-    }
-
-    /// Locates `Resources/elk/elk.bundled.js` in `Vesper_VesperCore.bundle` without trapping on `Bundle.module`.
-    public static func bundledScript() -> URL? {
-        let name = "Vesper_VesperCore.bundle"
-        var dirs: [URL] = [
-            Bundle.main.resourceURL,
-            Bundle.main.bundleURL,
-            Bundle.main.executableURL?.deletingLastPathComponent(),
-        ].compactMap { $0 }
-        dirs += Bundle.allBundles.map { $0.bundleURL.deletingLastPathComponent() }
-        for dir in dirs {
-            let bundleURL = dir.appendingPathComponent(name)
-            if let bundle = Bundle(url: bundleURL),
-               let url = bundle.url(forResource: "elk.bundled", withExtension: "js", subdirectory: "elk") {
-                return url
-            }
-            let flat = bundleURL.appendingPathComponent("elk/elk.bundled.js")
-            if FileManager.default.fileExists(atPath: flat.path) {
-                return flat
-            }
-        }
-        return nil
     }
 }

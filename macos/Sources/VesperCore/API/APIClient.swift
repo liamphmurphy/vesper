@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// How the shell's own calls fail. 401 and 403 are `.unauthorized` (the session is gone).
 public enum APIError: Error, Equatable, Sendable {
@@ -88,24 +89,26 @@ public final class APIClient: Sendable {
     // MARK: Requests
 
     public func makeURL(_ path: String) throws -> URL {
-        guard path.hasPrefix("/api/v1/"), !path.contains(".."),
-              var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
-              let parsed = URLComponents(string: path)
-        else { throw APIError.invalidPath(path) }
-        comps.percentEncodedPath = parsed.percentEncodedPath
-        comps.percentEncodedQuery = parsed.percentEncodedQuery
-        guard let url = comps.url else { throw APIError.invalidPath(path) }
+        let built: String
+        do {
+            built = try apiBuildUrl(baseUrl: baseURL.absoluteString, path: path)
+        } catch {
+            throw APIError.invalidPath(path)
+        }
+        guard let url = URL(string: built) else { throw APIError.invalidPath(path) }
         return url
     }
 
     /// Adds the session cookie or companion bearer token to a request (also used by the SSE stream).
     public func authorize(_ request: inout URLRequest) {
+        let header: ApiHeaderPair
         switch auth {
         case .cookie(let token):
-            request.setValue("\(StackSession.cookieName)=\(token)", forHTTPHeaderField: "Cookie")
+            header = apiAuthHeader(auth: .cookie(cookieName: StackSession.cookieName, token: token))
         case .bearer(let token):
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            header = apiAuthHeader(auth: .bearer(token: token))
         }
+        request.setValue(header.value, forHTTPHeaderField: header.name)
     }
 
     /// Executes a prebuilt URLRequest through this client's transport (used by `OwnerAuthAPI` where
@@ -140,11 +143,14 @@ public final class APIClient: Sendable {
         } catch {
             throw APIError.unreachable
         }
-        if response.statusCode == 401 || response.statusCode == 403 { throw APIError.unauthorized }
-        if !(200..<300).contains(response.statusCode) {
-            throw APIError.http(status: response.statusCode, message: Self.errorMessage(status: response.statusCode, body: data))
+        switch apiClassifyHttpError(status: Int32(response.statusCode), body: data) {
+        case .success:
+            return data
+        case .unauthorized:
+            throw APIError.unauthorized
+        case .httpError(let status, let message):
+            throw APIError.http(status: Int(status), message: message)
         }
-        return data
     }
 
     public func get<T: Decodable>(_ path: String, as type: T.Type = T.self, timeout: TimeInterval = 15) async throws -> T {
@@ -188,16 +194,6 @@ public final class APIClient: Sendable {
 
     /// The API's error body is { code, message }; fall back to the status.
     public static func errorMessage(status: Int, body: Data) -> String {
-        if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-           let message = (object["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty
-        {
-            return String(message.prefix(300))
-        }
-        switch status {
-        case 401, 403: return "Vesper isn't signed in."
-        case 404: return "It's no longer there."
-        case 409: return "It has already changed; open Vesper to see it."
-        default: return "The server answered \(status)."
-        }
+        apiErrorMessage(status: Int32(status), body: body)
     }
 }
