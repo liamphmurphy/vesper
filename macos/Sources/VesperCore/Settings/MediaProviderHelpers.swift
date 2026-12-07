@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Status pill representation for a registered media provider.
 public struct MediaProviderStatus: Sendable, Equatable {
@@ -36,30 +37,37 @@ public struct MediaCapabilityGroup: Sendable, Equatable, Identifiable {
     }
 }
 
-/// Pure helpers for schema-driven media provider settings (Swift counterpart of `web/lib/media-providers.ts`).
+/// Pure helpers for schema-driven media provider settings (Swift adapter over Rust `shell/settings/media_provider.rs`).
 public enum MediaProviderHelpers {
+    private static func ffiField(_ field: API.MediaFieldSpec) -> ShSetMediaFieldSpec {
+        ShSetMediaFieldSpec(
+            key: field.key,
+            isSecret: field.kind == .secret,
+            defaultValue: field.default,
+            showWhen: field.showWhen
+        )
+    }
+
+    private static func ffiProvider(_ provider: API.MediaProvider) -> ShSetMediaProviderInput {
+        ShSetMediaProviderInput(
+            id: provider.id,
+            capabilities: provider.capabilities.map(\.rawValue),
+            available: provider.available,
+            enabled: provider.enabled,
+            comingSoon: provider.comingSoon,
+            settings: provider.settings,
+            fields: provider.fields.map(ffiField)
+        )
+    }
+
     /// Human-readable label for a capability pill or heading.
     public static func capabilityLabel(_ cap: API.MediaCapability) -> String {
-        switch cap {
-        case .image: return "Image"
-        case .music: return "Music"
-        case .video: return "Video"
-        case .tts: return "Voice (TTS)"
-        case .script: return "Podcast script"
-        default: return cap.rawValue
-        }
+        shSetMediaCapabilityLabel(capability: cap.rawValue)
     }
 
     /// Short pill label shown on provider cards.
     public static func capabilityPillLabel(_ cap: API.MediaCapability) -> String {
-        switch cap {
-        case .image: return "Image"
-        case .music: return "Music"
-        case .video: return "Video"
-        case .tts: return "TTS"
-        case .script: return "Script"
-        default: return cap.rawValue
-        }
+        shSetMediaCapabilityPillLabel(capability: cap.rawValue)
     }
 
     /// Merges field defaults, saved settings, and unsaved draft edits for non-secret fields.
@@ -67,31 +75,16 @@ public enum MediaProviderHelpers {
         for provider: API.MediaProvider,
         draftSettings: [String: String] = [:]
     ) -> [String: String] {
-        var out: [String: String] = [:]
-        for field in provider.fields {
-            if field.kind == .secret { continue }
-            if let def = field.default, !def.isEmpty {
-                out[field.key] = def
-            }
-        }
-        for (k, v) in provider.settings {
-            out[k] = v
-        }
-        for (k, v) in draftSettings {
-            out[k] = v
-        }
-        return out
+        shSetMediaEffectiveSettings(
+            fields: provider.fields.map(ffiField),
+            savedSettings: provider.settings,
+            draftSettings: draftSettings
+        )
     }
 
     /// True when every condition in `field.showWhen` matches the effective setting value.
     public static func isFieldVisible(_ field: API.MediaFieldSpec, settings: [String: String]) -> Bool {
-        guard let conditions = field.showWhen, !conditions.isEmpty else { return true }
-        for (key, expected) in conditions {
-            if (settings[key] ?? "") != expected {
-                return false
-            }
-        }
-        return true
+        shSetMediaIsFieldVisible(showWhen: field.showWhen, settings: settings)
     }
 
     /// Visible fields in descriptor order for the given effective settings.
@@ -99,7 +92,8 @@ public enum MediaProviderHelpers {
         for provider: API.MediaProvider,
         settings: [String: String]
     ) -> [API.MediaFieldSpec] {
-        provider.fields.filter { isFieldVisible($0, settings: settings) }
+        let indices = shSetMediaVisibleFieldIndices(fields: provider.fields.map(ffiField), settings: settings)
+        return indices.map { provider.fields[Int($0)] }
     }
 
     /// All providers advertising `capability`, in server registration order.
@@ -116,58 +110,42 @@ public enum MediaProviderHelpers {
         for capability: API.MediaCapability,
         in data: API.MediaProvidersResponse?
     ) -> API.MediaProvider? {
-        let list = providers(for: capability, in: data)
-        if let defId = data?.defaults[capability.rawValue], !defId.isEmpty,
-           let chosen = list.first(where: { $0.id == defId && $0.available && $0.enabled && !$0.comingSoon })
-        {
-            return chosen
-        }
-        return list.first(where: { $0.available && $0.enabled && !$0.comingSoon })
+        guard let data else { return nil }
+        let idx = shSetMediaActiveProviderIndex(
+            capability: capability.rawValue,
+            providers: data.providers.map(ffiProvider),
+            defaults: data.defaults
+        )
+        return idx.map { data.providers[Int($0)] }
     }
 
     /// Capability groups in display order for every capability with at least one registered provider.
     public static func capabilityGroups(in data: API.MediaProvidersResponse?) -> [MediaCapabilityGroup] {
         guard let data else { return [] }
-        var seen = Set<String>()
-        var ordered: [API.MediaCapability] = []
-        for cap in API.MediaCapability.allKnown {
-            if seen.insert(cap.rawValue).inserted {
-                ordered.append(cap)
-            }
-        }
-        for provider in data.providers {
-            for cap in provider.capabilities where seen.insert(cap.rawValue).inserted {
-                ordered.append(cap)
-            }
-        }
-        return ordered.compactMap { cap in
-            let list = providers(for: cap, in: data)
-            guard !list.isEmpty else { return nil }
-            let active = activeProvider(for: cap, in: data)
-            let explicit = data.defaults[cap.rawValue]
-            let selectedId = (explicit?.isEmpty == false ? explicit : nil) ?? active?.id
-            return MediaCapabilityGroup(
-                capability: cap,
-                label: capabilityLabel(cap),
-                providers: list,
-                active: active,
-                selectedId: selectedId
+        let plans = shSetMediaCapabilityGroups(
+            knownCapabilities: API.MediaCapability.allKnown.map(\.rawValue),
+            providers: data.providers.map(ffiProvider),
+            defaults: data.defaults
+        )
+        return plans.map { plan in
+            MediaCapabilityGroup(
+                capability: API.MediaCapability(rawValue: plan.capability),
+                label: plan.label,
+                providers: plan.providerIndices.map { data.providers[Int($0)] },
+                active: plan.activeIndex.map { data.providers[Int($0)] },
+                selectedId: plan.selectedId
             )
         }
     }
 
     /// Status badge tone and label for a provider card.
     public static func providerStatus(_ provider: API.MediaProvider) -> MediaProviderStatus {
-        if provider.comingSoon {
-            return MediaProviderStatus(tone: .neutral, label: "Coming soon")
-        }
-        if !provider.enabled {
-            return MediaProviderStatus(tone: .neutral, label: "Disabled")
-        }
-        if provider.available {
-            return MediaProviderStatus(tone: .done, label: "Connected")
-        }
-        return MediaProviderStatus(tone: .human, label: "Not configured")
+        let s = shSetMediaProviderStatus(
+            available: provider.available,
+            enabled: provider.enabled,
+            comingSoon: provider.comingSoon
+        )
+        return MediaProviderStatus(tone: SettingsBadgeTone(ffi: s.tone), label: s.label)
     }
 
     /// True when any non-secret effective value differs from the saved config or any secret draft has non-whitespace input.
@@ -176,18 +154,12 @@ public enum MediaProviderHelpers {
         draftSettings: [String: String],
         draftSecrets: [String: String]
     ) -> Bool {
-        if draftSecrets.values.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-            return true
-        }
-        if draftSettings.isEmpty { return false }
-        let saved = effectiveSettings(for: provider)
-        let current = effectiveSettings(for: provider, draftSettings: draftSettings)
-        for field in provider.fields where field.kind != .secret {
-            if (current[field.key] ?? "") != (saved[field.key] ?? "") {
-                return true
-            }
-        }
-        return false
+        shSetMediaHasDirtyChanges(
+            fields: provider.fields.map(ffiField),
+            savedSettings: provider.settings,
+            draftSettings: draftSettings,
+            draftSecrets: draftSecrets
+        )
     }
 
     /// Builds a `PUT /media/providers/{id}` payload, omitting `secrets` when no secret draft is non-empty.
@@ -196,23 +168,12 @@ public enum MediaProviderHelpers {
         draftSettings: [String: String],
         draftSecrets: [String: String]
     ) -> API.UpdateMediaProviderRequest {
-        let merged = effectiveSettings(for: provider, draftSettings: draftSettings)
-        var settings: [String: String] = [:]
-        for field in provider.fields where field.kind != .secret {
-            if let val = merged[field.key] {
-                settings[field.key] = val
-            }
-        }
-        var secrets: [String: String] = [:]
-        for field in provider.fields where field.kind == .secret {
-            let trimmed = (draftSecrets[field.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                secrets[field.key] = trimmed
-            }
-        }
-        return API.UpdateMediaProviderRequest(
-            secrets: secrets.isEmpty ? nil : secrets,
-            settings: settings
+        let patch = shSetMediaBuildProviderPatch(
+            fields: provider.fields.map(ffiField),
+            savedSettings: provider.settings,
+            draftSettings: draftSettings,
+            draftSecrets: draftSecrets
         )
+        return API.UpdateMediaProviderRequest(secrets: patch.secrets, settings: patch.settings)
     }
 }

@@ -1,8 +1,9 @@
 #if os(macOS)
 import Foundation
+import VesperClient
 
 // The release feed request behind Updates (desktop/src/native.ts checkForUpdates). The feed is public,
-// so nothing about the person is sent; the pure parts are in Updates.swift.
+// so nothing about the person is sent; the pure parts are in Updates.swift and Rust `shell/settings/updates.rs`.
 
 public typealias UpdateTransport = @Sendable (URLRequest) async throws -> Data
 
@@ -20,10 +21,11 @@ public enum UpdateCheck {
         guard let url = URL(string: feedURL) else { throw BackupImportError("The update feed isn't a valid address.") }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Vesper-Mac/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        request.setValue(shSetUpdatesUserAgent(currentVersion: currentVersion), forHTTPHeaderField: "User-Agent")
         let data = try await transport(request)
-        let release = try? JSONSerialization.jsonObject(with: data)
-        return Updates.pickUpdate(currentVersion: currentVersion, feedURL: feedURL, release: release)
+        guard let json = String(data: data, encoding: .utf8) else { return nil }
+        return shSetUpdatesPick(currentVersion: currentVersion, feedUrl: feedURL, releaseJson: json)
+            .map(UpdateInfo.init(ffi:))
     }
 }
 #endif
