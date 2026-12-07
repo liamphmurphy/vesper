@@ -5,6 +5,7 @@ members = [
     "vesper-codegraph",
     "vesper-client",
     "vesper-transport",
+    "vesper-tui",
 ]
 
 [workspace.package]

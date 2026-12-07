@@ -18,4 +18,5 @@ pub use auth::{
 pub use config::{AuthConfig, Profile, TransportConfig};
 pub use error::{Result, TransportError};
 pub use http::VesperHttpClient;
+pub use reqwest::Method;
 pub use sse::{SseConfig, SseEvent, SseHandle, spawn_sse_stream};
