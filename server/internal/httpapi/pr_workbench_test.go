@@ -142,6 +142,9 @@ func TestPRWorkbenchHTTPPreReviewGatingAndMCPFlow(t *testing.T) {
 	if code != 200 || len(checksOut["check_runs"].([]any)) != 1 || len(checksOut["logs"].([]any)) != 1 {
 		t.Fatalf("list_pr_checks %d %v", code, checksOut)
 	}
+	if ci, _ := checksOut["ci"].(map[string]any); ci["state"] != "failing" || ci["failing"] != float64(1) {
+		t.Fatalf("list_pr_checks ci = %v, want the failing go test rolled up", checksOut["ci"])
+	}
 	code, propOut := e.tool(token, "propose_pr_review", map[string]any{
 		"owner": "acme", "repo": "vesper", "number": 42,
 		"event": "REQUEST_CHANGES",

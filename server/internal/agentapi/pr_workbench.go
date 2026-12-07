@@ -234,11 +234,17 @@ func listPRChecksTool(ctx context.Context, d Deps, c agents.Caller, in ListPRChe
 	}
 
 	return map[string]any{
-		"repository": detail.Repository,
-		"number":     detail.Number,
-		"head_sha":   detail.HeadSHA,
-		"check_runs": detail.CheckRuns,
-		"logs":       logs,
+		"repository":      detail.Repository,
+		"number":          detail.Number,
+		"state":           detail.State,
+		"head_sha":        detail.HeadSHA,
+		"ci":              detail.CI,
+		"check_runs":      detail.CheckRuns,
+		"statuses":        detail.Statuses,
+		"mergeable":       detail.Mergeable,
+		"mergeable_state": detail.MergeableState,
+		"merge_methods":   detail.MergeMethods,
+		"logs":            logs,
 	}, nil
 }
 
