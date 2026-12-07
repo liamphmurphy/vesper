@@ -91,9 +91,11 @@ type Server struct {
 	skillProposalsSvc  *skillproposals.Service
 	skillProposalsOnce sync.Once
 	// Push delivers direct APNs notifications to paired companion devices; lazily constructed when nil.
-	Push     *push.Service
-	pushSvc  *push.Service
-	pushOnce sync.Once
+	Push        *push.Service
+	pushSvc     *push.Service
+	pushOnce    sync.Once
+	cliAuthOnce sync.Once
+	cliAuth     *cliAuthStore
 	// PublicURL is how agents reach this server (the /mcp link shown with tokens).
 	PublicURL      string
 	Blobs          *blob.Store
@@ -212,6 +214,7 @@ func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.browserCoPilotRoutes(mux)
 	s.speechRoutes(mux)
 	s.companionRoutes(mux)
+	s.cliAuthRoutes(mux)
 	s.readerRetentionRoutes(mux)
 	s.sheetsRoutes(mux)
 	s.sheetsDataRoutes(mux)
@@ -313,7 +316,7 @@ func personFacing(path string) bool {
 		return true
 	case !strings.HasPrefix(path, "/api/"):
 		return false
-	case path == "/api/v1/health", path == SignInPath, path == AuthStatusPath, path == AuthSetupPath, path == AuthLoginPath, path == CompanionPairPath, path == connectors.CallbackPath, strings.HasPrefix(path, "/api/v1/agent/"):
+	case path == "/api/v1/health", path == SignInPath, path == AuthStatusPath, path == AuthSetupPath, path == AuthLoginPath, path == CompanionPairPath, path == CLIAuthStartPath, strings.HasPrefix(path, CLIAuthPollPrefix), path == connectors.CallbackPath, strings.HasPrefix(path, "/api/v1/agent/"):
 		return false
 	case strings.HasPrefix(path, browserExtensionPrefix):
 		// The built-in browser: its own bearer token (browserExtensionAuth), not a session.
