@@ -3,9 +3,11 @@
 
 pub mod api;
 pub mod app;
+pub mod approvals;
 pub mod composer;
 pub mod editor;
 pub mod markdown;
 pub mod picker;
+pub mod rich_blocks;
 pub mod terminal;
 pub mod ui;

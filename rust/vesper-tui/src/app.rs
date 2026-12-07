@@ -11,8 +11,10 @@ use vesper_client::store::sse_monitors::sse::SeServerEvent;
 use vesper_client::store::turn_activity::{TaRunEvent, TaTurnActivity, ta_fold_turn_activity};
 
 use crate::api::{
-    ChatMessageItem, ChatSummary, HARNESS_CHOICES, PersonaSummary, RepositorySummary, SpaceSummary,
+    ChatMessageItem, ChatSummary, HARNESS_CHOICES, PersonaSummary, PushRequestSummary,
+    RepositorySummary, SpaceSummary,
 };
+use crate::approvals::{ApprovalAction, ApprovalModal, extract_actionable_modal};
 use crate::composer::{Composer, ComposerAction, ComposerMode};
 use crate::picker::{PickerAction, PickerItem, PickerKind, PickerState};
 
@@ -40,6 +42,13 @@ pub enum Focus {
     Composer,
     Transcript,
     Picker,
+    Approval,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawerTab {
+    Plan,
+    Trace,
 }
 
 /// Side effects emitted by [`App`] so the state machine stays 100% deterministic and testable.
@@ -69,6 +78,17 @@ pub enum AppEffect {
     CancelRun {
         run_id: String,
     },
+    ResolvePush {
+        id: String,
+        approve: bool,
+    },
+    StartWorkflow {
+        chat_id: String,
+        workflow_id: String,
+        input: String,
+    },
+    YankToClipboard(String),
+    NotifyBell(String),
     OpenExternalEditor,
     Quit,
 }
@@ -90,6 +110,10 @@ pub struct App {
     pub live_text: Option<String>,
     pub active_run_id: Option<String>,
     pub activity_expanded: bool,
+    pub drawer_open: bool,
+    pub drawer_tab: DrawerTab,
+    pub pending_push_requests: Vec<PushRequestSummary>,
+    pub approval_modal: Option<ApprovalModal>,
     pub transcript_scroll: usize,
     pub follow_bottom: bool,
     pub composer: Composer,
@@ -119,6 +143,10 @@ impl App {
             live_text: None,
             active_run_id: None,
             activity_expanded: true,
+            drawer_open: false,
+            drawer_tab: DrawerTab::Plan,
+            pending_push_requests: Vec::new(),
+            approval_modal: None,
             transcript_scroll: 0,
             follow_bottom: true,
             composer: Composer::new(),
@@ -206,6 +234,7 @@ impl App {
                     self.live_text = Some(turn.raw_text);
                 }
                 if delta.done {
+                    effects.push(AppEffect::NotifyBell("Vesper turn complete".to_string()));
                     effects.push(AppEffect::LoadChat {
                         chat_id: delta.chat_id,
                     });
@@ -379,6 +408,16 @@ impl App {
                     self.activity_expanded = !self.activity_expanded;
                     return Vec::new();
                 }
+                KeyCode::Char('b') => {
+                    self.ctrl_c_armed = false;
+                    self.drawer_open = !self.drawer_open;
+                    return Vec::new();
+                }
+                KeyCode::Char('a') => {
+                    self.ctrl_c_armed = false;
+                    self.open_active_approval();
+                    return Vec::new();
+                }
                 KeyCode::Char('r') if self.focus == Focus::Transcript => {
                     self.ctrl_c_armed = false;
                     if let (Some(chat), Some(body)) =
@@ -399,8 +438,88 @@ impl App {
 
         match self.focus {
             Focus::Picker => self.handle_picker_key(key),
+            Focus::Approval => self.handle_approval_key(key),
             Focus::Composer => self.handle_composer_key(key),
             Focus::Transcript => self.handle_transcript_key(key),
+        }
+    }
+
+    pub fn open_active_approval(&mut self) {
+        if let Some(push) = self
+            .pending_push_requests
+            .iter()
+            .find(|p| p.state == "pending" || p.state == "staging" || p.state.is_empty())
+            .cloned()
+        {
+            self.approval_modal = Some(ApprovalModal::Push(push));
+            self.focus = Focus::Approval;
+            return;
+        }
+        for msg in self.messages.iter().rev() {
+            if let Some(modal) = extract_actionable_modal(&msg.body_md) {
+                self.approval_modal = Some(modal);
+                self.focus = Focus::Approval;
+                return;
+            }
+        }
+        self.status_notice = Some("No pending approval or interactive prompt".to_string());
+    }
+
+    fn handle_approval_key(&mut self, key: KeyEvent) -> Vec<AppEffect> {
+        let Some(modal) = self.approval_modal.as_mut() else {
+            self.focus = Focus::Composer;
+            return Vec::new();
+        };
+        match modal.handle_key(key) {
+            ApprovalAction::None => Vec::new(),
+            ApprovalAction::Close => {
+                self.approval_modal = None;
+                self.focus = Focus::Composer;
+                Vec::new()
+            }
+            ApprovalAction::ResolvePush { id, approve } => {
+                self.approval_modal = None;
+                self.focus = Focus::Composer;
+                self.pending_push_requests.retain(|p| p.id != id);
+                self.status_notice = Some(if approve {
+                    "Approved push request".to_string()
+                } else {
+                    "Declined push request".to_string()
+                });
+                vec![AppEffect::ResolvePush { id, approve }]
+            }
+            ApprovalAction::SendReply(body_md) => {
+                self.approval_modal = None;
+                self.focus = Focus::Composer;
+                if let Some(chat) = &self.active_chat {
+                    self.messages.push(ChatMessageItem {
+                        id: format!("local-{}", self.messages.len()),
+                        role: "user".to_string(),
+                        body_md: body_md.clone(),
+                        persona_name: None,
+                        run_id: None,
+                        created_at: String::new(),
+                    });
+                    return vec![AppEffect::SendMessage {
+                        chat_id: chat.id.clone(),
+                        body_md,
+                    }];
+                }
+                Vec::new()
+            }
+            ApprovalAction::StartWorkflow { workflow_id, input } => {
+                self.approval_modal = None;
+                self.focus = Focus::Composer;
+                if let Some(chat) = &self.active_chat {
+                    self.status_notice = Some(format!("Starting workflow {workflow_id}…"));
+                    return vec![AppEffect::StartWorkflow {
+                        chat_id: chat.id.clone(),
+                        workflow_id,
+                        input,
+                    }];
+                }
+                Vec::new()
+            }
         }
     }
 
@@ -562,6 +681,20 @@ impl App {
             }
             KeyCode::Enter => {
                 self.activity_expanded = !self.activity_expanded;
+                Vec::new()
+            }
+            KeyCode::Tab if self.drawer_open => {
+                self.drawer_tab = match self.drawer_tab {
+                    DrawerTab::Plan => DrawerTab::Trace,
+                    DrawerTab::Trace => DrawerTab::Plan,
+                };
+                Vec::new()
+            }
+            KeyCode::Char('y') => {
+                if let Some(msg) = self.messages.iter().rev().find(|m| m.role != "user") {
+                    self.status_notice = Some("Copied latest reply via OSC 52".to_string());
+                    return vec![AppEffect::YankToClipboard(msg.body_md.clone())];
+                }
                 Vec::new()
             }
             _ => Vec::new(),

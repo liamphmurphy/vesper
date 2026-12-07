@@ -5,12 +5,14 @@ use vesper_client::store::sse_monitors::sse::{
     SeChatDeltaPayload, SeRunEventPushPayload, SeServerEvent,
 };
 use vesper_tui::api::{
-    ChatMessageItem, ChatSummary, PersonaSummary, RepositorySummary, SpaceSummary,
+    ChatMessageItem, ChatSummary, PersonaSummary, PushRequestSummary, RepositorySummary,
+    SpaceSummary,
 };
-use vesper_tui::app::{App, AppEffect, ConnectionState, Focus};
+use vesper_tui::app::{App, AppEffect, ConnectionState, DrawerTab, Focus};
 use vesper_tui::composer::{Composer, ComposerAction, ComposerMode};
 use vesper_tui::markdown::render_markdown_lines;
 use vesper_tui::picker::PickerKind;
+use vesper_tui::terminal::osc52_copy_sequence;
 use vesper_tui::ui;
 
 fn key(code: KeyCode) -> KeyEvent {
@@ -290,4 +292,119 @@ fn streaming_deltas_tool_activity_cancel_and_testbackend_snapshots() {
     assert!(screen.contains("Claude Code"));
     assert!(screen.contains("Codex"));
     assert!(screen.contains("Antigravity"));
+}
+
+#[test]
+fn engineering_rich_blocks_and_tier3_fallback_render_cleanly() {
+    let md = concat!(
+        "```diff\n--- a/main.rs\n+++ b/main.rs\n@@ -1 +1 @@\n-old\n+new\n```\n\n",
+        "```run\n{\"title\":\"Unit tests\",\"runs\":[{\"command\":\"cargo test\",\"exitCode\":0,\"summary\":{\"passed\":5,\"failed\":0,\"skipped\":0}}]}\n```\n\n",
+        "```changeset\n{\"title\":\"M3\",\"files\":[{\"path\":\"flake.nix\",\"status\":\"added\",\"additions\":25}]}\n```\n\n",
+        "```logs\n{\"title\":\"api\",\"lines\":[{\"level\":\"error\",\"message\":\"connection refused\"}]}\n```\n\n",
+        "```chart\n{\"type\":\"bar\",\"title\":\"Latency\"}\n```\n"
+    );
+    let lines = render_markdown_lines(md, 100);
+    let rendered: String = lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("diff:"));
+    assert!(rendered.contains("+new"));
+    assert!(rendered.contains("run: Unit tests"));
+    assert!(rendered.contains("[PASS]"));
+    assert!(rendered.contains("changeset: M3"));
+    assert!(rendered.contains("flake.nix"));
+    assert!(rendered.contains("logs: api"));
+    assert!(rendered.contains("ERROR"));
+    assert!(rendered.contains("[ chart: Latency — view in Vesper.app ]"));
+}
+
+#[test]
+fn push_approval_choices_ask_workflow_drawer_and_osc52() {
+    let mut app = App::new("local", "http://127.0.0.1:8000");
+    let chat = ChatSummary {
+        id: "chat-1".to_string(),
+        title: "M3 Test".to_string(),
+        space_id: None,
+        persona_id: None,
+        persona_name: Some("Judy".to_string()),
+        harness: Some("claude".to_string()),
+        model: None,
+        repository_url: None,
+        active_run_id: None,
+    };
+    app.set_active_chat(
+        chat,
+        vec![ChatMessageItem {
+            id: "m-1".to_string(),
+            role: "assistant".to_string(),
+            body_md: "Pick one:\n```choices\nWhich option?\n- Alpha | first\n- Beta | second\n```"
+                .to_string(),
+            persona_name: Some("Judy".to_string()),
+            run_id: None,
+            created_at: String::new(),
+        }],
+    );
+
+    // 1. Push request takes priority on Ctrl-A.
+    app.pending_push_requests.push(PushRequestSummary {
+        id: "pr-1".to_string(),
+        branch: "feat/vesper-tui-m3".to_string(),
+        title: "Add M3".to_string(),
+        body: "All good".to_string(),
+        state: "pending".to_string(),
+        gate_status: Some("5/5 passed".to_string()),
+    });
+    app.handle_key(ctrl('a'));
+    assert_eq!(app.focus, Focus::Approval);
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
+    let screen = buffer_text(&terminal);
+    assert!(screen.contains("Approve Push / PR: feat/vesper-tui-m3"));
+    assert!(screen.contains("5/5 passed"));
+
+    let effects = app.handle_key(key(KeyCode::Char('a')));
+    assert_eq!(
+        effects,
+        vec![AppEffect::ResolvePush {
+            id: "pr-1".to_string(),
+            approve: true,
+        }]
+    );
+
+    // 2. Next Ctrl-A opens the `choices` modal from the latest message; pressing '2' replies "Beta".
+    app.handle_key(ctrl('a'));
+    assert_eq!(app.focus, Focus::Approval);
+    let effects = app.handle_key(key(KeyCode::Char('2')));
+    assert_eq!(
+        effects,
+        vec![AppEffect::SendMessage {
+            chat_id: "chat-1".to_string(),
+            body_md: "Beta".to_string(),
+        }]
+    );
+
+    // 3. Plan/Trace side drawer toggles via Ctrl-B and switches tabs via Tab in Transcript focus.
+    app.handle_key(ctrl('b'));
+    assert!(app.drawer_open);
+    assert_eq!(app.drawer_tab, DrawerTab::Plan);
+    app.focus = Focus::Transcript;
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.drawer_tab, DrawerTab::Trace);
+    terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
+    assert!(buffer_text(&terminal).contains("Run Trace"));
+
+    // 4. 'y' in Transcript yanks latest assistant reply via OSC 52.
+    let effects = app.handle_key(key(KeyCode::Char('y')));
+    assert!(matches!(
+        effects.as_slice(),
+        [AppEffect::YankToClipboard(_)]
+    ));
+    assert!(osc52_copy_sequence("hi").starts_with("\x1b]52;c;"));
 }

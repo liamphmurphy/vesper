@@ -11,7 +11,7 @@ use vesper_transport::{
 use vesper_tui::api::TuiApi;
 use vesper_tui::app::{App, AppEffect, ConnectionState};
 use vesper_tui::editor::{edit_in_external_editor, try_open_browser};
-use vesper_tui::terminal::{enter_tui, leave_tui};
+use vesper_tui::terminal::{copy_to_clipboard_osc52, enter_tui, leave_tui, ring_bell_osc9};
 use vesper_tui::ui;
 
 #[derive(Debug, Parser)]
@@ -281,6 +281,9 @@ async fn event_loop(
                         let msgs = api.list_messages(&chat.id).await.unwrap_or_default();
                         let run_id = chat.active_run_id.clone();
                         app.set_active_chat(chat, msgs);
+                        if let Ok(pushes) = api.list_push_requests(&chat_id).await {
+                            app.pending_push_requests = pushes;
+                        }
                         if let Some(rid) = run_id
                             && let Ok(events) = api.list_run_events(&rid).await
                         {
@@ -352,6 +355,29 @@ async fn event_loop(
                         app.active_run_id = None;
                         app.status_notice = Some("Cancelled active turn".to_string());
                     }
+                }
+                AppEffect::ResolvePush { id, approve } => {
+                    if let Err(err) = api.resolve_push_request(&id, approve).await {
+                        app.status_notice = Some(format!("Push approval failed: {err}"));
+                    }
+                }
+                AppEffect::StartWorkflow {
+                    chat_id,
+                    workflow_id,
+                    input,
+                } => {
+                    if let Err(err) = api
+                        .start_chat_workflow(&chat_id, &workflow_id, &input)
+                        .await
+                    {
+                        app.status_notice = Some(format!("Workflow start failed: {err}"));
+                    }
+                }
+                AppEffect::YankToClipboard(text) => {
+                    let _ = copy_to_clipboard_osc52(&text);
+                }
+                AppEffect::NotifyBell(msg) => {
+                    let _ = ring_bell_osc9(&msg);
                 }
                 AppEffect::OpenExternalEditor => {
                     leave_tui(terminal)?;
