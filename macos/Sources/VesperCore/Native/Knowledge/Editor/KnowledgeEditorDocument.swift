@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Document Segments
 
@@ -165,6 +166,8 @@ private struct DocumentUndoEntry: Sendable, Equatable {
 
 /// Unified document model combining prose slices and embedded `MarkdownTableModel` instances,
 /// guaranteeing byte-for-byte round-trip preservation on no-op open/save and surgical edits.
+/// Segment splitting, selection copy, and unified Find are backed by the Rust client core
+/// (`domains/knowledge/editor/document.rs`).
 public struct KnowledgeEditorDocument: Sendable, Equatable {
     public static let defaultMaxUndoDepth = 200
 
@@ -204,52 +207,129 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         self.segments = Self.buildSegments(from: markdown)
     }
 
-    private struct ExtractedBlock {
-        let range: NSRange
-        let segment: KnowledgeDocumentSegment
+    // MARK: Rust DTOs
+
+    private struct RangeDTO: Codable {
+        let location: Int
+        let length: Int
+
+        init(_ r: NSRange) {
+            self.location = max(0, r.location)
+            self.length = max(0, r.length)
+        }
+
+        var nsRange: NSRange { NSRange(location: location, length: length) }
+    }
+
+    private struct SegmentDescriptorDTO: Decodable {
+        let type: String
+        let id: String?
+        let text: String?
+        let table: MarkdownTableModel.TableDTO?
+        let block: KnowledgeRichBlockModel.ScannedDTO?
+    }
+
+    private struct DocSegmentInputDTO: Encodable {
+        let type: String
+        let text: String?
+        let id: String?
+        let headers: [String]?
+        let rows: [[String]]?
+        let alignments: [String]?
+        let line_ending: String?
+        let body: String?
+        let serialized: String?
+
+        init(_ seg: KnowledgeDocumentSegment) {
+            switch seg {
+            case .prose(let p):
+                self.type = "prose"; self.text = p.text; self.id = nil; self.headers = nil
+                self.rows = nil; self.alignments = nil; self.line_ending = nil; self.body = nil; self.serialized = nil
+            case .table(let t):
+                self.type = "table"; self.text = nil; self.id = t.id; self.headers = t.headers
+                self.rows = t.rows; self.alignments = t.alignments.map(\.rawValue)
+                self.line_ending = t.lineEnding; self.body = nil; self.serialized = t.serialize()
+            case .richBlock(let b):
+                self.type = "richBlock"; self.text = nil; self.id = nil; self.headers = nil
+                self.rows = nil; self.alignments = nil; self.line_ending = nil
+                self.body = b.body; self.serialized = b.serialize()
+            }
+        }
+    }
+
+    private struct DocPositionDTO: Codable {
+        let type: String
+        let segment_index: Int
+        let row: Int?
+        let column: Int?
+        let utf16_offset: Int
+
+        init(_ p: DocumentPosition) {
+            switch p {
+            case .prose(let seg, let off):
+                self.type = "prose"; self.segment_index = max(0, seg); self.row = nil; self.column = nil; self.utf16_offset = max(0, off)
+            case .tableCell(let seg, let r, let c, let off):
+                self.type = "tableCell"; self.segment_index = max(0, seg); self.row = max(0, r); self.column = max(0, c); self.utf16_offset = max(0, off)
+            case .richBlock(let seg, let off):
+                self.type = "richBlock"; self.segment_index = max(0, seg); self.row = nil; self.column = nil; self.utf16_offset = max(0, off)
+            }
+        }
+
+        var model: DocumentPosition? {
+            switch type {
+            case "prose": return .prose(segmentIndex: segment_index, utf16Offset: utf16_offset)
+            case "tableCell": return .tableCell(segmentIndex: segment_index, row: row ?? 0, column: column ?? 0, utf16Offset: utf16_offset)
+            case "richBlock": return .richBlock(segmentIndex: segment_index, utf16Offset: utf16_offset)
+            default: return nil
+            }
+        }
+    }
+
+    private struct DocSelectionDTO: Encodable {
+        let anchor: DocPositionDTO
+        let focus: DocPositionDTO
+
+        init(_ s: DocumentSelection) {
+            self.anchor = DocPositionDTO(s.anchor)
+            self.focus = DocPositionDTO(s.focus)
+        }
+    }
+
+    private struct FindMatchDTO: Decodable {
+        let position: DocPositionDTO
+        let range: RangeDTO
+        let matched_text: String
+        let is_in_table: Bool
     }
 
     private static func buildSegments(from markdown: String) -> [KnowledgeDocumentSegment] {
-        let tables = MarkdownTableModel.parseTables(in: markdown)
-        let richBlocks = KnowledgeRichBlockModel.parseRichBlocks(in: markdown)
-        if tables.isEmpty && richBlocks.isEmpty {
+        struct Req: Encodable { let markdown: String }
+        let json = knEditorCall(op: "document.build_segments", inputJson: RustBridge.encode(Req(markdown: markdown)))
+        let dtos = RustBridge.decode([SegmentDescriptorDTO].self, from: json, fallback: [])
+        guard !dtos.isEmpty else {
             return [.prose(KnowledgeProseSegment(id: "prose-0", text: markdown))]
         }
-
-        var extracted: [ExtractedBlock] = []
-        extracted.reserveCapacity(tables.count + richBlocks.count)
-        for table in tables {
-            extracted.append(ExtractedBlock(range: table.sourceRange, segment: .table(table)))
-        }
-        for block in richBlocks {
-            extracted.append(ExtractedBlock(range: block.sourceRange, segment: .richBlock(block)))
-        }
-        extracted.sort { $0.range.location < $1.range.location }
-
-        let ns = markdown as NSString
         var result: [KnowledgeDocumentSegment] = []
-        var cursor = 0
-        var proseCounter = 0
-
-        for item in extracted {
-            let start = item.range.location
-            // Guard defensively against any overlapping ranges.
-            guard start >= cursor else { continue }
-            if start > cursor {
-                let text = ns.substring(with: NSRange(location: cursor, length: start - cursor))
-                result.append(.prose(KnowledgeProseSegment(id: "prose-\(proseCounter)", text: text)))
-                proseCounter += 1
+        result.reserveCapacity(dtos.count)
+        for dto in dtos {
+            switch dto.type {
+            case "prose":
+                result.append(.prose(KnowledgeProseSegment(id: dto.id ?? "prose-\(result.count)", text: dto.text ?? "")))
+            case "table":
+                if let tableDTO = dto.table {
+                    result.append(.table(tableDTO.model))
+                }
+            case "richBlock":
+                if let blockDTO = dto.block, let model = blockDTO.toModel() {
+                    result.append(.richBlock(model))
+                } else if let blockDTO = dto.block {
+                    result.append(.prose(KnowledgeProseSegment(id: "prose-\(result.count)", text: blockDTO.original_raw_text)))
+                }
+            default:
+                break
             }
-            result.append(item.segment)
-            cursor = start + item.range.length
         }
-
-        if cursor < ns.length {
-            let tail = ns.substring(with: NSRange(location: cursor, length: ns.length - cursor))
-            result.append(.prose(KnowledgeProseSegment(id: "prose-\(proseCounter)", text: tail)))
-        }
-
-        return result
+        return result.isEmpty ? [.prose(KnowledgeProseSegment(id: "prose-0", text: markdown))] : result
     }
 
     // MARK: Serialization & Inspection
@@ -295,12 +375,12 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
     /// Computes the current UTF-16 range of `segments[index]` within `serialize()`.
     public func serializedUTF16Range(ofSegment index: Int) -> NSRange? {
         guard index >= 0, index < segments.count else { return nil }
-        var offset = 0
-        for i in 0..<index {
-            offset += (segments[i].serializedText as NSString).length
-        }
-        let len = (segments[index].serializedText as NSString).length
-        return NSRange(location: offset, length: len)
+        struct Req: Encodable { let segment_texts: [String]; let index: Int }
+        let json = knEditorCall(
+            op: "document.serialized_utf16_range",
+            inputJson: RustBridge.encode(Req(segment_texts: segments.map(\.serializedText), index: index))
+        )
+        return RustBridge.decode(RangeDTO?.self, from: json, fallback: nil)?.nsRange
     }
 
     // MARK: Surgical Prose & Table Edits (with Unified Undo/Redo)
@@ -314,15 +394,18 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         newSelection: DocumentSelection? = nil
     ) -> Bool {
         guard segmentIndex >= 0, segmentIndex < segments.count,
+              range.location >= 0, range.length >= 0,
               case .prose(var prose) = segments[segmentIndex] else {
             return false
         }
-        let ns = prose.text as NSString
-        guard range.location >= 0, range.location + range.length <= ns.length else {
+        struct Req: Encodable { let text: String; let range: RangeDTO; let replacement: String }
+        let json = knEditorCall(
+            op: "document.replace_prose",
+            inputJson: RustBridge.encode(Req(text: prose.text, range: RangeDTO(range), replacement: replacement))
+        )
+        guard let updated = RustBridge.decode(String?.self, from: json, fallback: nil) else {
             return false
         }
-        let updated = ns.replacingCharacters(in: range, with: replacement)
-        guard updated != prose.text else { return false }
 
         pushUndo(kind: .proseEdit(segmentIndex: segmentIndex))
         prose.text = updated
@@ -476,11 +559,12 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         if segmentIndex > 0, segmentIndex < segments.count,
            case .prose(var prev) = segments[segmentIndex - 1],
            case .prose(let next) = segments[segmentIndex] {
-            var tail = next.text
-            if prev.text.hasSuffix("\n") && tail.hasPrefix("\n") {
-                tail.removeFirst()
-            }
-            prev.text += tail
+            struct Req: Encodable { let prev_text: String; let next_text: String }
+            let json = knEditorCall(
+                op: "document.coalesce_prose",
+                inputJson: RustBridge.encode(Req(prev_text: prev.text, next_text: next.text))
+            )
+            prev.text = RustBridge.decode(String.self, from: json, fallback: prev.text + next.text)
             segments[segmentIndex - 1] = .prose(prev)
             segments.remove(at: segmentIndex)
         }
@@ -523,150 +607,18 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
     /// prose and embedded table cells (for Copy / `⌘C`).
     public func selectedMarkdown(for selection: DocumentSelection) -> String {
         guard !selection.isCollapsed else { return "" }
-        let start = selection.start
-        let end = selection.end
-        guard start.segmentIndex >= 0, end.segmentIndex < segments.count else { return "" }
-
-        // Same-segment fast paths.
-        if start.segmentIndex == end.segmentIndex {
-            switch (segments[start.segmentIndex], start, end) {
-            case (.prose(let p), .prose(_, let sOff), .prose(_, let eOff)):
-                return utf16Substring(of: p.text, from: sOff, to: eOff)
-            case (.table(let t), .tableCell(_, let sRow, let sCol, let sOff), .tableCell(_, let eRow, let eCol, let eOff)):
-                if sRow == eRow && sCol == eCol {
-                    return utf16Substring(of: t.cellText(at: TableCellCoordinate(row: sRow, column: sCol)), from: sOff, to: eOff)
-                }
-                return serializeTableSlice(
-                    t,
-                    startCell: (sRow, sCol, sOff),
-                    endCell: (eRow, eCol, eOff)
-                )
-            case (.richBlock(let b), .richBlock(_, let sOff), .richBlock(_, let eOff)):
-                return utf16Substring(of: b.body, from: sOff, to: eOff)
-            default:
-                return ""
-            }
+        struct Req: Encodable {
+            let segments: [DocSegmentInputDTO]
+            let selection: DocSelectionDTO
         }
-
-        // Cross-segment selection spanning prose, tables, and/or rich blocks.
-        var pieces: [String] = []
-        for idx in start.segmentIndex...end.segmentIndex {
-            switch segments[idx] {
-            case .prose(let p):
-                let len = (p.text as NSString).length
-                let fromOff: Int
-                let toOff: Int
-                if idx == start.segmentIndex, case .prose(_, let sOff) = start {
-                    fromOff = sOff
-                } else {
-                    fromOff = 0
-                }
-                if idx == end.segmentIndex, case .prose(_, let eOff) = end {
-                    toOff = eOff
-                } else {
-                    toOff = len
-                }
-                pieces.append(utf16Substring(of: p.text, from: fromOff, to: toOff))
-
-            case .table(let t):
-                if idx > start.segmentIndex && idx < end.segmentIndex {
-                    pieces.append(t.serialize())
-                } else if idx == start.segmentIndex, case .tableCell(_, let sRow, let sCol, let sOff) = start {
-                    let lastRow = max(0, t.totalRowCount - 1)
-                    let lastCol = max(0, t.columnCount - 1)
-                    let lastCellLen = (t.cellText(at: TableCellCoordinate(row: lastRow, column: lastCol)) as NSString).length
-                    pieces.append(serializeTableSlice(
-                        t,
-                        startCell: (sRow, sCol, sOff),
-                        endCell: (lastRow, lastCol, lastCellLen)
-                    ))
-                } else if idx == end.segmentIndex, case .tableCell(_, let eRow, let eCol, let eOff) = end {
-                    pieces.append(serializeTableSlice(
-                        t,
-                        startCell: (0, 0, 0),
-                        endCell: (eRow, eCol, eOff)
-                    ))
-                } else {
-                    pieces.append(t.serialize())
-                }
-
-            case .richBlock(let b):
-                pieces.append(b.serialize())
-            }
-        }
-        return pieces.joined()
-    }
-
-    private func serializeTableSlice(
-        _ table: MarkdownTableModel,
-        startCell: (row: Int, col: Int, offset: Int),
-        endCell: (row: Int, col: Int, offset: Int)
-    ) -> String {
-        guard table.columnCount > 0 else { return "" }
-        let firstRow = max(0, min(startCell.row, table.totalRowCount - 1))
-        let lastRow = max(firstRow, min(endCell.row, table.totalRowCount - 1))
-
-        // Build a valid GFM table: always include the header row (sliced if selection begins on row 0)
-        // plus any selected body rows so the copied snippet is valid GFM markdown.
-        var headers = table.headers
-        if firstRow == 0 {
-            for col in 0..<table.columnCount {
-                if col < startCell.col {
-                    headers[col] = ""
-                } else if col == startCell.col && startCell.offset > 0 {
-                    let full = headers[col]
-                    let endOff = (lastRow == 0 && col == endCell.col) ? endCell.offset : (full as NSString).length
-                    headers[col] = utf16Substring(of: full, from: startCell.offset, to: endOff)
-                } else if lastRow == 0 && col == endCell.col {
-                    headers[col] = utf16Substring(of: headers[col], from: 0, to: endCell.offset)
-                } else if lastRow == 0 && col > endCell.col {
-                    headers[col] = ""
-                }
-            }
-        }
-
-        var bodyRows: [[String]] = []
-        if lastRow >= 1 {
-            let bodyStart = max(1, firstRow)
-            for r in bodyStart...lastRow {
-                var cells = table.rows[r - 1]
-                for col in 0..<table.columnCount {
-                    if r == firstRow && col < startCell.col {
-                        cells[col] = ""
-                    } else if r == firstRow && col == startCell.col && r == lastRow && col == endCell.col {
-                        cells[col] = utf16Substring(of: cells[col], from: startCell.offset, to: endCell.offset)
-                    } else if r == firstRow && col == startCell.col && startCell.offset > 0 {
-                        let full = cells[col]
-                        cells[col] = utf16Substring(of: full, from: startCell.offset, to: (full as NSString).length)
-                    } else if r == lastRow && col == endCell.col {
-                        cells[col] = utf16Substring(of: cells[col], from: 0, to: endCell.offset)
-                    } else if r == lastRow && col > endCell.col {
-                        cells[col] = ""
-                    }
-                }
-                bodyRows.append(cells)
-            }
-        }
-
-        let subTable = MarkdownTableModel(
-            id: "\(table.id)-slice",
-            sourceRange: NSRange(location: 0, length: 0),
-            utf8ByteRange: 0..<0,
-            originalRawText: "",
-            isDirty: true,
-            lineEnding: table.lineEnding,
-            headers: headers,
-            rows: bodyRows,
-            alignments: table.alignments
+        let json = knEditorCall(
+            op: "document.selected_markdown",
+            inputJson: RustBridge.encode(Req(
+                segments: segments.map(DocSegmentInputDTO.init),
+                selection: DocSelectionDTO(selection)
+            ))
         )
-        return subTable.serializeTiptapFormatted()
-    }
-
-    private func utf16Substring(of string: String, from startOffset: Int, to endOffset: Int) -> String {
-        let ns = string as NSString
-        let clampedStart = max(0, min(startOffset, ns.length))
-        let clampedEnd = max(clampedStart, min(endOffset, ns.length))
-        return ns.substring(with: NSRange(location: clampedStart, length: clampedEnd - clampedStart))
+        return RustBridge.decode(String.self, from: json, fallback: "")
     }
 
     // MARK: Hard Case 2 — Unified Find (`⌘F`) Across Prose & Table Cells
@@ -675,69 +627,28 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
     /// in strict document order.
     public func findMatches(query: String, caseSensitive: Bool = false) -> [DocumentFindMatch] {
         guard FindLogic.shouldSearch(query: query) else { return [] }
-        let options: NSString.CompareOptions = caseSensitive ? [] : [.caseInsensitive, .diacriticInsensitive]
-        var matches: [DocumentFindMatch] = []
-
-        for (segIdx, segment) in segments.enumerated() {
-            switch segment {
-            case .prose(let prose):
-                let ns = prose.text as NSString
-                for range in findRanges(of: query, in: ns, options: options) {
-                    matches.append(DocumentFindMatch(
-                        position: .prose(segmentIndex: segIdx, utf16Offset: range.location),
-                        range: range,
-                        matchedText: ns.substring(with: range),
-                        isInTable: false
-                    ))
-                }
-
-            case .table(let table):
-                for row in 0..<table.totalRowCount {
-                    for col in 0..<table.columnCount {
-                        let cell = table.cellText(at: TableCellCoordinate(row: row, column: col))
-                        let ns = cell as NSString
-                        for range in findRanges(of: query, in: ns, options: options) {
-                            matches.append(DocumentFindMatch(
-                                position: .tableCell(
-                                    segmentIndex: segIdx,
-                                    row: row,
-                                    column: col,
-                                    utf16Offset: range.location
-                                ),
-                                range: range,
-                                matchedText: ns.substring(with: range),
-                                isInTable: true
-                            ))
-                        }
-                    }
-                }
-
-            case .richBlock(let block):
-                let ns = block.body as NSString
-                for range in findRanges(of: query, in: ns, options: options) {
-                    matches.append(DocumentFindMatch(
-                        position: .richBlock(segmentIndex: segIdx, utf16Offset: range.location),
-                        range: range,
-                        matchedText: ns.substring(with: range),
-                        isInTable: false
-                    ))
-                }
-            }
+        struct Req: Encodable {
+            let segments: [DocSegmentInputDTO]
+            let query: String
+            let case_sensitive: Bool
         }
-
-        return matches
-    }
-
-    private func findRanges(of query: String, in ns: NSString, options: NSString.CompareOptions) -> [NSRange] {
-        var out: [NSRange] = []
-        var search = NSRange(location: 0, length: ns.length)
-        while search.length > 0 {
-            let found = ns.range(of: query, options: options, range: search)
-            if found.location == NSNotFound || found.length == 0 { break }
-            out.append(found)
-            let next = found.location + found.length
-            search = NSRange(location: next, length: ns.length - next)
+        let json = knEditorCall(
+            op: "document.find_matches",
+            inputJson: RustBridge.encode(Req(
+                segments: segments.map(DocSegmentInputDTO.init),
+                query: query,
+                case_sensitive: caseSensitive
+            ))
+        )
+        let dtos = RustBridge.decode([FindMatchDTO].self, from: json, fallback: [])
+        return dtos.compactMap { dto in
+            guard let pos = dto.position.model else { return nil }
+            return DocumentFindMatch(
+                position: pos,
+                range: dto.range.nsRange,
+                matchedText: dto.matched_text,
+                isInTable: dto.is_in_table
+            )
         }
-        return out
     }
 }

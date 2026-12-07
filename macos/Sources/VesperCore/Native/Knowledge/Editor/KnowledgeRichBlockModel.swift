@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Rich Block Payload
 
@@ -113,8 +114,10 @@ public enum KnowledgeRichBlockPayload: Sendable, Equatable, Hashable {
 
 // MARK: - Knowledge Rich Block Model
 
-/// Pure Foundation model for a fenced rich block embedded in `KnowledgeEditorDocument`,
+/// Model for a fenced rich block embedded in `KnowledgeEditorDocument`,
 /// with exact source-range tracking, byte-for-byte no-op round-trip preservation, and live re-parsing.
+/// Fence classification, scanning, and serialization are backed by the Rust client core
+/// (`domains/knowledge/editor/rich_block.rs`).
 public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiable {
     public let id: String
     /// UTF-16 range of the full fenced block in the original markdown (excluding trailing newline).
@@ -178,23 +181,38 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
     /// Returns `originalRawText` verbatim when untouched for byte-for-byte identity on no-op saves.
     public func serialize() -> String {
         guard isDirty else { return originalRawText }
-        let normalizedBody = normalizeLineEndings(body, to: lineEnding)
-        let safeFenceLen = max(fenceLength, Self.minimumSafeFenceLength(for: normalizedBody, char: fenceChar))
-        let marker = String(repeating: fenceChar, count: safeFenceLen)
-        let opener = "\(openingIndent)\(marker)\(infoString)"
-        let closer = "\(openingIndent)\(marker)"
-        if normalizedBody.isEmpty {
-            return "\(opener)\(lineEnding)\(closer)"
+        struct Req: Encodable {
+            let is_dirty: Bool
+            let original_raw_text: String
+            let body: String
+            let line_ending: String
+            let opening_indent: String
+            let fence_char: String
+            let fence_length: Int
+            let info_string: String
         }
-        return "\(opener)\(lineEnding)\(normalizedBody)\(lineEnding)\(closer)"
+        let json = knEditorCall(
+            op: "rich_block.serialize",
+            inputJson: RustBridge.encode(Req(
+                is_dirty: isDirty,
+                original_raw_text: originalRawText,
+                body: body,
+                line_ending: lineEnding,
+                opening_indent: openingIndent,
+                fence_char: String(fenceChar),
+                fence_length: fenceLength,
+                info_string: infoString
+            ))
+        )
+        return RustBridge.decode(String.self, from: json, fallback: originalRawText)
     }
 
     /// Replaces the inner body of the block and re-parses its payload.
     /// Returns `true` if the body changed.
     @discardableResult
     public mutating func applyBody(_ newBody: String) -> Bool {
-        let normalized = normalizeLineEndings(newBody, to: "\n")
-        let current = normalizeLineEndings(body, to: "\n")
+        let normalized = Self.normalizeLineEndings(newBody, to: "\n")
+        let current = Self.normalizeLineEndings(body, to: "\n")
         guard normalized != current else { return false }
         body = newBody
         payload = Self.parsePayload(info: infoString, body: newBody)
@@ -203,66 +221,50 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
         return true
     }
 
-    private func normalizeLineEndings(_ text: String, to target: String) -> String {
-        let lf = text.replacingOccurrences(of: "\r\n", with: "\n")
-        return target == "\r\n" ? lf.replacingOccurrences(of: "\n", with: "\r\n") : lf
+    private static func normalizeLineEndings(_ text: String, to target: String) -> String {
+        struct Req: Encodable { let text: String; let target: String }
+        let json = knEditorCall(
+            op: "rich_block.normalize_line_endings",
+            inputJson: RustBridge.encode(Req(text: text, target: target))
+        )
+        return RustBridge.decode(String.self, from: json, fallback: text)
     }
 
     /// Ensures the serialized fence marker is strictly longer than any matching fence run in `body`.
     public static func minimumSafeFenceLength(for body: String, char: Character) -> Int {
-        var longest = 0
-        for line in body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-            let trimmed = line.drop(while: { $0 == " " })
-            var run = 0
-            for c in trimmed {
-                if c == char { run += 1 } else { break }
-            }
-            if run > longest { longest = run }
-        }
-        return max(3, longest + 1)
+        struct Req: Encodable { let body: String; let fence_char: String }
+        let json = knEditorCall(
+            op: "rich_block.minimum_safe_fence_length",
+            inputJson: RustBridge.encode(Req(body: body, fence_char: String(char)))
+        )
+        return RustBridge.decode(Int.self, from: json, fallback: 3)
     }
 
     /// Formats a fenced markdown block with a fence marker guaranteed not to collide with `body`.
     public static func fencedMarkdown(tag: String, body: String, lineEnding: String = "\n") -> String {
-        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        let len = minimumSafeFenceLength(for: trimmed, char: "`")
-        let marker = String(repeating: "`", count: len)
-        if trimmed.isEmpty {
-            return "\(marker)\(tag)\(lineEnding)\(marker)"
-        }
-        return "\(marker)\(tag)\(lineEnding)\(trimmed)\(lineEnding)\(marker)"
+        struct Req: Encodable { let tag: String; let body: String; let line_ending: String }
+        let json = knEditorCall(
+            op: "rich_block.fenced_markdown",
+            inputJson: RustBridge.encode(Req(tag: tag, body: body, line_ending: lineEnding))
+        )
+        return RustBridge.decode(String.self, from: json, fallback: "")
     }
 
     // MARK: Tag Classification & Payload Parsing
 
     /// Returns `true` if `info` names a rich block fence supported in Knowledge and Docs.
     public static func isSupportedFenceInfo(_ info: String?) -> Bool {
-        let word = ChatFenceParsers.firstWord(of: info)
-        guard !word.isEmpty else { return false }
-        if word == "base" || word == "sheet-range" || word == "sheet-chart" { return true }
-        if EmbeddedBlockKind.classify(info: info) != nil { return true }
-        if let richKind = ChatRichBlockKind.classify(info: info), richKind != .ask { return true }
-        return ChatChartSpec.isChartFence(info)
-            || ChatStatsSpec.isStatsFence(info)
-            || ChatDiffSpec.isDiffFence(info)
-            || ChatCompareSpec.isCompareFence(info)
-            || ChatTimelineSpec.isTimelineFence(info)
-            || ChatTreeSpec.isTreeFence(info)
-            || ChatCompareImagesSpec.isCompareImagesFence(info)
-            || ChatGraphSpec.isGraphFence(info)
-            || ChatPlotSpec.isPlotFence(info)
-            || ChatMapSpec.isMapFence(info)
-            || ChatDataTableSpec.isDataTableFence(info)
-            || ChatCodeGroupSpec.isCodeGroupFence(info)
-            || ChatKVSpec.isKVFence(info)
-            || ChatJSONTreeSpec.isJSONTreeFence(info)
-            || ChatHTTPSpec.isHTTPFence(info)
-            || ChatTabsSpec.isTabsFence(info)
-            || ChatDetailsSpec.isDetailsFence(info)
+        struct Req: Encodable { let info: String? }
+        let json = knEditorCall(
+            op: "rich_block.is_supported_fence_info",
+            inputJson: RustBridge.encode(Req(info: info))
+        )
+        return RustBridge.decode(Bool.self, from: json, fallback: false)
     }
 
     /// Parses `body` according to `info`, returning `nil` if `info` is not a supported rich block tag.
     public static func parsePayload(info: String?, body: String) -> KnowledgeRichBlockPayload? {
+        guard isSupportedFenceInfo(info) else { return nil }
         let word = ChatFenceParsers.firstWord(of: info)
         guard !word.isEmpty else { return nil }
 
@@ -392,113 +394,55 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
 
     // MARK: Document Scanner
 
-    private static let fenceRegex = try! NSRegularExpression(pattern: "^( {0,3})(`{3,}|~{3,})(.*)$")
+    struct ScannedDTO: Decodable {
+        struct RangeDTO: Decodable {
+            let location: Int
+            let length: Int
+        }
+        let id: String
+        let source_range: RangeDTO
+        let utf8_byte_start: Int
+        let utf8_byte_end: Int
+        let original_raw_text: String
+        let line_ending: String
+        let opening_indent: String
+        let fence_char: String
+        let fence_length: Int
+        let info_string: String
+        let tag: String
+        let body: String
+
+        func toModel() -> KnowledgeRichBlockModel? {
+            guard let payload = KnowledgeRichBlockModel.parsePayload(info: info_string, body: body) else {
+                return nil
+            }
+            return KnowledgeRichBlockModel(
+                id: id,
+                sourceRange: NSRange(location: source_range.location, length: source_range.length),
+                utf8ByteRange: utf8_byte_start..<utf8_byte_end,
+                originalRawText: original_raw_text,
+                isDirty: false,
+                lineEnding: line_ending,
+                openingIndent: opening_indent,
+                fenceChar: fence_char.first ?? "`",
+                fenceLength: fence_length,
+                infoString: info_string,
+                tag: tag,
+                body: body,
+                payload: payload
+            )
+        }
+    }
 
     /// Scans `markdown` for closed fenced rich blocks outside YAML frontmatter and other fenced code blocks.
     /// Unclosed fences are skipped so a user typing a new fence in prose isn't interrupted.
     public static func parseRichBlocks(in markdown: String) -> [KnowledgeRichBlockModel] {
-        let lines = KnowledgeMarkdownSyntax.splitLines(markdown)
-        guard lines.count >= 2 else { return [] }
-
-        let ns = markdown as NSString
-        var blocks: [KnowledgeRichBlockModel] = []
-        var lineIndex = 0
-
-        // Skip YAML frontmatter on line 0.
-        if let first = lines.first, first.text == "---" {
-            var idx = 1
-            while idx < lines.count {
-                if lines[idx].text == "---" || lines[idx].text == "..." {
-                    lineIndex = idx + 1
-                    break
-                }
-                idx += 1
-            }
-        }
-
-        while lineIndex < lines.count {
-            let line = lines[lineIndex]
-            let lineNS = line.text as NSString
-            guard let match = fenceRegex.firstMatch(in: line.text, range: NSRange(location: 0, length: lineNS.length)) else {
-                lineIndex += 1
-                continue
-            }
-
-            let indent = lineNS.substring(with: match.range(at: 1))
-            let marker = lineNS.substring(with: match.range(at: 2))
-            let rawInfo = lineNS.substring(with: match.range(at: 3))
-            guard let fenceChar = marker.first else {
-                lineIndex += 1
-                continue
-            }
-            // CommonMark: backtick fence info strings cannot contain backticks.
-            if fenceChar == "`" && rawInfo.contains("`") {
-                lineIndex += 1
-                continue
-            }
-
-            // Scan forward for matching closing fence.
-            var closeIndex: Int?
-            var scan = lineIndex + 1
-            while scan < lines.count {
-                let candidate = lines[scan].text
-                let candNS = candidate as NSString
-                if let closeMatch = fenceRegex.firstMatch(in: candidate, range: NSRange(location: 0, length: candNS.length)) {
-                    let closeMarker = candNS.substring(with: closeMatch.range(at: 2))
-                    let closeInfo = candNS.substring(with: closeMatch.range(at: 3)).trimmingCharacters(in: .whitespaces)
-                    if closeMarker.first == fenceChar && closeMarker.count >= marker.count && closeInfo.isEmpty {
-                        closeIndex = scan
-                        break
-                    }
-                }
-                scan += 1
-            }
-
-            // Unclosed fence: consume through EOF as plain prose (do not extract partial rich blocks).
-            guard let endLineIndex = closeIndex else {
-                break
-            }
-
-            let infoTrimmed = rawInfo.trimmingCharacters(in: .whitespaces)
-            let tag = ChatFenceParsers.firstWord(of: infoTrimmed)
-            let bodyLines = (lineIndex + 1..<endLineIndex).map { lines[$0].text }
-            let bodyText = bodyLines.joined(separator: "\n")
-
-            if let payload = parsePayload(info: infoTrimmed, body: bodyText) {
-                let startUTF16 = lines[lineIndex].utf16Offset
-                let endUTF16 = lines[endLineIndex].utf16Offset + lines[endLineIndex].contentUTF16Length
-                let sourceRange = NSRange(location: startUTF16, length: endUTF16 - startUTF16)
-                let rawText = ns.substring(with: sourceRange)
-                let utf8Range = computeUTF8Range(for: sourceRange, in: markdown)
-                let lineEnding = rawText.contains("\r\n") ? "\r\n" : "\n"
-
-                blocks.append(KnowledgeRichBlockModel(
-                    id: "rich-\(blocks.count)-\(startUTF16)",
-                    sourceRange: sourceRange,
-                    utf8ByteRange: utf8Range,
-                    originalRawText: rawText,
-                    isDirty: false,
-                    lineEnding: lineEnding,
-                    openingIndent: indent,
-                    fenceChar: fenceChar,
-                    fenceLength: marker.count,
-                    infoString: infoTrimmed,
-                    tag: tag,
-                    body: bodyText,
-                    payload: payload
-                ))
-            }
-
-            lineIndex = endLineIndex + 1
-        }
-
-        return blocks
-    }
-
-    private static func computeUTF8Range(for nsRange: NSRange, in text: String) -> Range<Int> {
-        guard let swiftRange = Range(nsRange, in: text) else { return 0..<0 }
-        let start = text.utf8.distance(from: text.startIndex, to: swiftRange.lowerBound)
-        let end = text.utf8.distance(from: text.startIndex, to: swiftRange.upperBound)
-        return start..<end
+        struct Req: Encodable { let markdown: String }
+        let json = knEditorCall(
+            op: "rich_block.parse_rich_blocks",
+            inputJson: RustBridge.encode(Req(markdown: markdown))
+        )
+        let dtos = RustBridge.decode([ScannedDTO].self, from: json, fallback: [])
+        return dtos.compactMap { $0.toModel() }
     }
 }
