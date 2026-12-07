@@ -512,6 +512,24 @@ func (s *Server) prWorkbenchRoutes(mux *http.ServeMux) {
 		return map[string]any{"thread_node_id": body.ThreadNodeID, "resolved": body.Resolved}, nil
 	})
 
+	// 11b. Merge the pull request at the head commit the person reviewed.
+	handle("POST /api/v1/github/prs/{owner}/{repo}/{number}/merge", http.StatusOK, func(r *http.Request) (any, error) {
+		_, _, ws := me(r.Context())
+		owner, repo, number, err := parsePRPathParams(r)
+		if err != nil {
+			return nil, err
+		}
+		var body githubpr.MergeInput
+		if err := decodeWorkbenchJSON(r, &body, false); err != nil {
+			return nil, err
+		}
+		token, err := s.requireGitHubToken(r.Context(), ws)
+		if err != nil {
+			return nil, err
+		}
+		return s.githubPRService().MergePR(r.Context(), token, owner, repo, number, body)
+	})
+
 	// 12. Closed-loop Fix-CI / Address-Review endpoint.
 	handle("POST /api/v1/github/prs/{owner}/{repo}/{number}/fix-loop", http.StatusCreated, func(r *http.Request) (any, error) {
 		u, _, ws := me(r.Context())
