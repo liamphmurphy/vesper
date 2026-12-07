@@ -60,7 +60,6 @@ struct PRDiffView: View {
 
     static let coordinateSpace = "pr-diff"
 
-    @State private var hoveredRowId: String?
     @State private var composerTarget: ComposerTarget?
     @State private var composerText = ""
     @State private var submittingComposer = false
@@ -255,14 +254,14 @@ struct PRDiffView: View {
                 case .unified:
                     ForEach(hunk.rows.filter { $0.kind != .hunk && $0.kind != .meta }) { row in
                         unifiedRowSection(
-                            hunkId: hunk.id, row: row, tokens: tokens(row), changed: changes[row.id] ?? [],
+                            row: row, tokens: tokens(row), changed: changes[row.id] ?? [],
                             annotationsByLine: annotationsByLine, palette: palette, p: p
                         )
                     }
                 case .split:
                     ForEach(parsed.splitRows[hunk.id] ?? []) { splitRow in
                         splitRowSection(
-                            hunkId: hunk.id, splitRow: splitRow, tokens: tokens, changes: changes,
+                            splitRow: splitRow, tokens: tokens, changes: changes,
                             annotationsByLine: annotationsByLine, palette: palette, p: p
                         )
                     }
@@ -321,7 +320,6 @@ struct PRDiffView: View {
 
     @ViewBuilder
     private func unifiedRowSection(
-        hunkId: Int,
         row: RunFilesLogic.DiffRow,
         tokens: [CodeToken]?,
         changed: [Range<Int>],
@@ -334,24 +332,22 @@ struct PRDiffView: View {
         let key = PRDiffReadingLogic.anchorKey(side: side, line: line)
         let bucket = line > 0 ? (annotationsByLine[line]?.matching(side: side) ?? PRLineAnnotationBucket()) : PRLineAnnotationBucket()
         let composing = line > 0 && composerTarget == ComposerTarget(line: line, side: side)
-        let rowKey = "\(hunkId):\(row.id)"
 
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                commentButton(rowKey: rowKey, line: line, side: side, hasNotes: !bucket.isEmpty, p: p)
-                lineNumber(row.oldLine, p: p)
-                lineNumber(row.newLine, p: p)
-                changeMarker(row.kind)
-                codeText(row.text, tokens: tokens, changed: changed, kind: row.kind, palette: palette)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.trailing, 16)
-                Spacer(minLength: 0)
-            }
-            .padding(.vertical, 2.5)
-            .background(rowBackground(row.kind, focused: focusedAnchor == key, p: p))
-            .overlay(alignment: .leading) { changeBar(row.kind, focused: focusedAnchor == key, p: p) }
-            .onHover { hovering in
-                if hovering { hoveredRowId = rowKey } else if hoveredRowId == rowKey { hoveredRowId = nil }
+            PRDiffHoverRow { hovered in
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    commentButton(hovered: hovered, line: line, side: side, hasNotes: !bucket.isEmpty, p: p)
+                    lineNumber(row.oldLine, p: p)
+                    lineNumber(row.newLine, p: p)
+                    changeMarker(row.kind)
+                    codeText(row.text, tokens: tokens, changed: changed, kind: row.kind, palette: palette)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.trailing, 16)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 2.5)
+                .background(rowBackground(row.kind, focused: focusedAnchor == key, p: p))
+                .overlay(alignment: .leading) { changeBar(row.kind, focused: focusedAnchor == key, p: p) }
             }
             .background { if notesInMargin && !bucket.isEmpty { anchorReporter([key]) } }
             .id(Self.scrollId(file.filename, key))
@@ -371,7 +367,6 @@ struct PRDiffView: View {
 
     @ViewBuilder
     private func splitRowSection(
-        hunkId: Int,
         splitRow: PRDiffReadingLogic.SplitRow,
         tokens: (RunFilesLogic.DiffRow) -> [CodeToken]?,
         changes: [Int: [Range<Int>]],
@@ -399,10 +394,10 @@ struct PRDiffView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 0) {
-                splitCell(splitRow.left, side: "LEFT", key: leftKey, rowKey: "\(hunkId):\(splitRow.id):L",
+                splitCell(splitRow.left, side: "LEFT", key: leftKey,
                           hasNotes: !leftBucket.isEmpty, tokens: tokens, changes: changes, palette: palette, p: p)
                 Rectangle().fill(p.border).frame(width: 1)
-                splitCell(splitRow.right, side: "RIGHT", key: rightKey, rowKey: "\(hunkId):\(splitRow.id):R",
+                splitCell(splitRow.right, side: "RIGHT", key: rightKey,
                           hasNotes: !rightBucket.isEmpty, tokens: tokens, changes: changes, palette: palette, p: p)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -426,7 +421,6 @@ struct PRDiffView: View {
         _ row: RunFilesLogic.DiffRow?,
         side: String,
         key: String,
-        rowKey: String,
         hasNotes: Bool,
         tokens: (RunFilesLogic.DiffRow) -> [CodeToken]?,
         changes: [Int: [Range<Int>]],
@@ -437,21 +431,21 @@ struct PRDiffView: View {
             let line = (side == "LEFT" ? row.oldLine : row.newLine) ?? 0
             let commentSide = side == "LEFT" && row.kind == .context ? "RIGHT" : side
             let commentLine = commentSide == "RIGHT" ? (row.newLine ?? line) : line
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                commentButton(rowKey: rowKey, line: commentLine, side: commentSide, hasNotes: hasNotes, p: p)
-                lineNumber(line, p: p)
-                changeMarker(row.kind)
-                codeText(row.text, tokens: tokens(row), changed: changes[row.id] ?? [], kind: row.kind, palette: palette)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, 10)
-            }
-            .padding(.vertical, 2.5)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(rowBackground(row.kind, focused: focusedAnchor == key, p: p))
-            .overlay(alignment: .leading) { changeBar(row.kind, focused: focusedAnchor == key, p: p) }
-            .onHover { hovering in
-                if hovering { hoveredRowId = rowKey } else if hoveredRowId == rowKey { hoveredRowId = nil }
+            let rowTokens = tokens(row)
+            PRDiffHoverRow { hovered in
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    commentButton(hovered: hovered, line: commentLine, side: commentSide, hasNotes: hasNotes, p: p)
+                    lineNumber(line, p: p)
+                    changeMarker(row.kind)
+                    codeText(row.text, tokens: rowTokens, changed: changes[row.id] ?? [], kind: row.kind, palette: palette)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.trailing, 10)
+                }
+                .padding(.vertical, 2.5)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(rowBackground(row.kind, focused: focusedAnchor == key, p: p))
+                .overlay(alignment: .leading) { changeBar(row.kind, focused: focusedAnchor == key, p: p) }
             }
             .id(Self.scrollId(file.filename, key))
         } else {
@@ -464,9 +458,8 @@ struct PRDiffView: View {
     // MARK: Row parts
 
     @ViewBuilder
-    private func commentButton(rowKey: String, line: Int, side: String, hasNotes: Bool, p: NativePalette) -> some View {
+    private func commentButton(hovered: Bool, line: Int, side: String, hasNotes: Bool, p: NativePalette) -> some View {
         if line > 0 {
-            let hovered = hoveredRowId == rowKey
             Button {
                 composerTarget = ComposerTarget(line: line, side: side)
                 composerText = ""
@@ -1150,6 +1143,18 @@ struct PRDiffView: View {
         case "done": theme.swiftUIColor("state-done", fallback: .green)
         default: p.secondaryText
         }
+    }
+}
+
+/// One diff row that tracks its own hover. Scrolling slides rows under a still pointer, firing
+/// hover on each one it crosses; kept here, that redraws the row rather than the whole file.
+private struct PRDiffHoverRow<Content: View>: View {
+    @ViewBuilder var content: (_ hovered: Bool) -> Content
+    @State private var hovered = false
+
+    var body: some View {
+        content(hovered)
+            .onHover { hovered = $0 }
     }
 }
 
