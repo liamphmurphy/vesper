@@ -148,8 +148,7 @@ final class NativeScreenContext {
     var undoManager: UndoManager? { window()?.window?.undoManager }
 
     /// Opens an http(s) link: routes GitHub PR links into Vesper's PR Review Workbench when enabled
-    /// (unless `bypassPRWorkbench` is true or ⌥ is held), otherwise opens in Vesper's internal Browser
-    /// when enabled (hold ⌥ to open in the system browser instead).
+    /// (unless `bypassPRWorkbench` is true or ⌥ is held), otherwise opens in the system browser.
     func openExternal(_ href: String, bypassPRWorkbench: Bool = false) {
         guard let url = URL(string: href), url.scheme == "https" || url.scheme == "http" else { return }
         let optionHeld = NSEvent.modifierFlags.contains(.option)
@@ -157,14 +156,11 @@ final class NativeScreenContext {
         let destination = PRWorkbenchLogic.resolveExternalURL(
             url,
             openPRsInWorkbench: !bypassPRWorkbench && (win?.app.settings.settings.deepLinks.openGitHubPRsInWorkbench ?? true),
-            openLinksInBrowser: win?.app.browser.openExternalLinksInBrowser ?? false,
             optionHeld: optionHeld
         )
         switch destination {
         case .prWorkbench(let prPath):
             navigate(prPath)
-        case .vesperBrowser(let target):
-            win?.openInBrowser(target)
         case .systemBrowser(let target):
             NSWorkspace.shared.open(target)
         }
@@ -251,7 +247,6 @@ struct NativeScreenRoot: View {
         case .inbox: InboxConsolidatedRedirectView()
         case .mission: MissionControlScreen()
         case .library: LibraryScreen()
-        case .browser: BrowserScreen()
         case .pdf: PDFScreen()
         case .markdownDebug: MarkdownDebugScreen()
         case .scenesDebug: ScenesDebugScreen()
@@ -274,7 +269,6 @@ struct NativeScreenRoot: View {
         case .spaceDetail: SpaceScreen()
         case .artifactDetail: ArtifactDetailScreen()
         case .artifactReview: ArtifactReviewScreen()
-        case .docEditor: DocEditorScreen()
         case .slidesEditor: SlidesEditorScreen()
         case .slidesPresent: SlidesPresentScreen()
         case .designEditor: DesignEditorScreen()
@@ -282,16 +276,10 @@ struct NativeScreenRoot: View {
         case .customApp: CustomAppScreen()
         case .printKnowledge: PrintKnowledgeScreen()
         case .printArtifact: PrintArtifactScreen()
-        case .sheetDetail: SheetsScreen()
-        case .calendar: CalendarScreen()
-        case .maps: MapPlacesScreen()
         case .recorder: RecorderScreen()
-        case .mail: MailScreen()
         case .evals: EvalsScreen()
         case .prWorkbench, .prWorkbenchDetail: PRWorkbenchScreen()
         case .warRoom, .warRoomDetail: WarRoomScreen()
-        case .codegraph: CodeGraphScreen()
-        case .dbStudio: DBStudioScreen()
         }
     }
 }

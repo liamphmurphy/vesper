@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 import VesperCore
 
@@ -44,22 +45,6 @@ struct InlineSheetRangeBlockView: View {
                 }
 
                 Spacer(minLength: 6)
-
-                if let spec = parsedSpec {
-                    Button {
-                        context.navigate("/sheets/\(spec.workbookId)")
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("Open in Sheets")
-                                .font(.system(size: theme.pointSize(.micro), weight: .medium))
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.system(size: 10))
-                        }
-                        .foregroundStyle(p.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Open source workbook in Sheets")
-                }
 
                 Button {
                     Task { await load() }
@@ -260,22 +245,6 @@ struct InlineSheetChartBlockView: View {
 
                 Spacer(minLength: 6)
 
-                if let spec = parsedSpec {
-                    Button {
-                        context.navigate("/sheets/\(spec.workbookId)")
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("Open in Sheets")
-                                .font(.system(size: theme.pointSize(.micro), weight: .medium))
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.system(size: 10))
-                        }
-                        .foregroundStyle(p.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Open source workbook in Sheets")
-                }
-
                 Button {
                     Task { await load() }
                 } label: {
@@ -361,5 +330,323 @@ struct InlineSheetChartBlockView: View {
         } catch {
             loadError = (error as? APIError)?.userMessage ?? error.localizedDescription
         }
+    }
+}
+
+// MARK: - Native SwiftUI Charts Renderer
+
+/// Pure native SwiftUI `Charts` renderer for `SheetEvaluatedChart`, supporting
+/// `line`, `bar`, `stacked_bar`, `area`, `waterfall`, and `pie` (donut).
+struct SheetNativeChartView: View {
+    @Environment(\.vesperTheme) private var theme
+
+    let evaluated: SheetEvaluatedChart
+    var height: CGFloat = 220
+    var showLegend: Bool = true
+
+    private var viz: ChatVizPalette { ChatVizPalette(theme: theme) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if isEmptyData {
+                emptyState
+            } else {
+                if showLegend && evaluated.chart.chartType != .pie && evaluated.chart.chartType != .waterfall && evaluated.series.count > 1 {
+                    seriesLegend
+                }
+
+                switch evaluated.chart.chartType {
+                case .line:
+                    axisDecorated(lineChart)
+                case .bar:
+                    axisDecorated(barChart)
+                case .stackedBar:
+                    axisDecorated(stackedBarChart)
+                case .area:
+                    axisDecorated(areaChart)
+                case .waterfall:
+                    axisDecorated(waterfallChart)
+                case .pie:
+                    pieChartView
+                }
+            }
+        }
+    }
+
+    private var isEmptyData: Bool {
+        switch evaluated.chart.chartType {
+        case .waterfall:
+            return evaluated.waterfall.isEmpty && evaluated.categories.isEmpty
+        case .pie:
+            return evaluated.slices.isEmpty && evaluated.categories.isEmpty
+        default:
+            return evaluated.categories.isEmpty || evaluated.series.isEmpty
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 6) {
+            Image(systemName: evaluated.chart.chartType.sfSymbol)
+                .font(.system(size: 20, weight: .light))
+                .foregroundStyle(theme.palette.tertiaryText)
+            Text("No numeric data in range")
+                .vesperText(.small, theme)
+                .foregroundStyle(theme.palette.secondaryText)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: max(120, height * 0.7))
+    }
+
+    private func seriesColor(for series: SheetChartSeries, index: Int) -> Color {
+        if let hint = Color(cssHex: series.colorHint) {
+            return hint
+        }
+        return viz.seriesColor(at: index)
+    }
+
+    private func sliceColor(for slice: SheetPieSlice, index: Int) -> Color {
+        if let hint = Color(cssHex: slice.colorHint) {
+            return hint
+        }
+        return viz.seriesColor(at: index)
+    }
+
+    private var seriesLegend: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(Array(evaluated.series.enumerated()), id: \.offset) { idx, series in
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(seriesColor(for: series, index: idx))
+                            .frame(width: 8, height: 8)
+                        Text(series.name.isEmpty ? "Series \(idx + 1)" : series.name)
+                            .font(.system(size: theme.pointSize(.small)))
+                            .foregroundStyle(theme.palette.secondaryText)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+    }
+
+    private func axisDecorated<C: View>(_ chart: C) -> some View {
+        chart
+            .frame(height: height)
+            .chartLegend(.hidden)
+            .chartYAxis {
+                AxisMarks(position: .leading) { value in
+                    AxisGridLine()
+                        .foregroundStyle(theme.palette.rowBorder)
+                    AxisValueLabel {
+                        if let v = value.as(Double.self) {
+                            Text(SheetNumberFormatter.compact(v))
+                                .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                .foregroundStyle(theme.palette.tertiaryText)
+                        }
+                    }
+                }
+            }
+            .chartXAxis {
+                AxisMarks { _ in
+                    AxisValueLabel()
+                        .font(.system(size: theme.pointSize(.micro)))
+                        .foregroundStyle(theme.palette.secondaryText)
+                }
+            }
+    }
+
+    // MARK: - Series Data Points
+
+    private struct ChartPoint: Identifiable {
+        let id: String
+        let category: String
+        let seriesName: String
+        let seriesIndex: Int
+        let value: Double
+    }
+
+    private var chartPoints: [ChartPoint] {
+        var points: [ChartPoint] = []
+        for (sIdx, series) in evaluated.series.enumerated() {
+            let sName = series.name.isEmpty ? "Series \(sIdx + 1)" : series.name
+            for (cIdx, cat) in evaluated.categories.enumerated() where cIdx < series.values.count {
+                points.append(ChartPoint(
+                    id: "\(sIdx)-\(cIdx)",
+                    category: cat,
+                    seriesName: sName,
+                    seriesIndex: sIdx,
+                    value: series.values[cIdx]
+                ))
+            }
+        }
+        return points
+    }
+
+    private var lineChart: some View {
+        Chart(chartPoints) { item in
+            let color = seriesColor(for: evaluated.series[item.seriesIndex], index: item.seriesIndex)
+            LineMark(
+                x: .value("Category", item.category),
+                y: .value("Value", item.value),
+                series: .value("Series", item.seriesName)
+            )
+            .foregroundStyle(color)
+            .lineStyle(StrokeStyle(lineWidth: 2))
+
+            PointMark(
+                x: .value("Category", item.category),
+                y: .value("Value", item.value)
+            )
+            .foregroundStyle(color)
+            .symbolSize(26)
+        }
+    }
+
+    private var barChart: some View {
+        Chart(chartPoints) { item in
+            let color = seriesColor(for: evaluated.series[item.seriesIndex], index: item.seriesIndex)
+            if evaluated.series.count > 1 {
+                BarMark(
+                    x: .value("Category", item.category),
+                    y: .value("Value", item.value)
+                )
+                .foregroundStyle(color)
+                .position(by: .value("Series", item.seriesName))
+                .cornerRadius(3)
+            } else {
+                BarMark(
+                    x: .value("Category", item.category),
+                    y: .value("Value", item.value)
+                )
+                .foregroundStyle(color)
+                .cornerRadius(3)
+            }
+        }
+    }
+
+    private var stackedBarChart: some View {
+        Chart(chartPoints) { item in
+            let color = seriesColor(for: evaluated.series[item.seriesIndex], index: item.seriesIndex)
+            BarMark(
+                x: .value("Category", item.category),
+                y: .value("Value", item.value),
+                stacking: .standard
+            )
+            .foregroundStyle(color)
+        }
+    }
+
+    private var areaChart: some View {
+        Chart(chartPoints) { item in
+            let color = seriesColor(for: evaluated.series[item.seriesIndex], index: item.seriesIndex)
+            AreaMark(
+                x: .value("Category", item.category),
+                y: .value("Value", item.value),
+                series: .value("Series", item.seriesName),
+                stacking: .unstacked
+            )
+            .foregroundStyle(color.opacity(0.24))
+
+            LineMark(
+                x: .value("Category", item.category),
+                y: .value("Value", item.value),
+                series: .value("Series", item.seriesName)
+            )
+            .foregroundStyle(color)
+            .lineStyle(StrokeStyle(lineWidth: 2))
+        }
+    }
+
+    // MARK: - Waterfall
+
+    private var waterfallChart: some View {
+        let posColor = theme.swiftUIColor("state-done", fallback: .green)
+        let negColor = theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+        let totalColor = theme.palette.accent
+
+        return Chart(Array(evaluated.waterfall.enumerated()), id: \.offset) { _, step in
+            let lo = min(step.start, step.end)
+            let hi = max(step.start, step.end)
+            let barColor: Color = step.isTotal ? totalColor : (step.delta >= 0 ? posColor : negColor)
+            BarMark(
+                x: .value("Step", step.label),
+                yStart: .value("Start", lo),
+                yEnd: .value("End", hi)
+            )
+            .foregroundStyle(barColor)
+            .cornerRadius(3)
+        }
+    }
+
+    // MARK: - Pie / Donut
+
+    private var pieChartView: some View {
+        HStack(alignment: .center, spacing: 16) {
+            Chart(Array(evaluated.slices.enumerated()), id: \.offset) { idx, slice in
+                SectorMark(
+                    angle: .value("Value", max(0, slice.value)),
+                    innerRadius: .ratio(0.56),
+                    angularInset: 1.5
+                )
+                .foregroundStyle(sliceColor(for: slice, index: idx))
+                .cornerRadius(3)
+            }
+            .chartLegend(.hidden)
+            .frame(width: min(height, 190), height: min(height, 190))
+            .overlay {
+                VStack(spacing: 1) {
+                    Text("Total")
+                        .font(.system(size: theme.pointSize(.micro)))
+                        .foregroundStyle(theme.palette.tertiaryText)
+                    Text(SheetNumberFormatter.compact(evaluated.total))
+                        .font(.system(size: theme.pointSize(.body), weight: .semibold, design: .monospaced))
+                        .foregroundStyle(theme.palette.text)
+                }
+            }
+
+            if showLegend {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(evaluated.slices.enumerated()), id: \.offset) { idx, slice in
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(sliceColor(for: slice, index: idx))
+                                    .frame(width: 8, height: 8)
+                                Text(slice.label)
+                                    .font(.system(size: theme.pointSize(.small)))
+                                    .foregroundStyle(theme.palette.text)
+                                    .lineLimit(1)
+                                Spacer(minLength: 6)
+                                Text("\(String(format: "%.1f", slice.percent))%")
+                                    .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                    .foregroundStyle(theme.palette.secondaryText)
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: min(height, 190))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private enum SheetNumberFormatter {
+    static func compact(_ value: Double) -> String {
+        guard value.isFinite else { return "0" }
+        let absVal = abs(value)
+        if absVal >= 1_000_000_000 {
+            return String(format: "%.1fB", value / 1_000_000_000)
+        }
+        if absVal >= 1_000_000 {
+            return String(format: "%.1fM", value / 1_000_000)
+        }
+        if absVal >= 10_000 {
+            return String(format: "%.1fk", value / 1_000)
+        }
+        if value == value.rounded() && absVal < 1_000_000 {
+            return String(Int(value))
+        }
+        return String(format: "%.2f", value)
     }
 }

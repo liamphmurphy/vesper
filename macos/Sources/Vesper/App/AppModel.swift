@@ -37,8 +37,6 @@ final class AppModel {
     @ObservationIgnored lazy var nativeRoutes = NativeRouteRegistry.standard(debug: NativeDebug.isEnabled)
     /// Settings, Quick Capture, Screenshot, files in, Import Backup, backups, updates, login item.
     @ObservationIgnored lazy var aux = AuxWindows(app: self)
-    /// App-wide internal Browser tabs, bookmarks, history, ad-block, and live persona sharing.
-    @ObservationIgnored lazy var browser = BrowserStore(app: self, dataDirectory: dataDirectory)
     @ObservationIgnored private var appearanceMonitor: AppearanceMonitor?
 
     var sessionFileURL: URL { SessionStore.fileURL(dataDirectory: dataDirectory) }
@@ -84,7 +82,6 @@ final class AppModel {
         }
         aux.commandPalette.sendAppearance(cmd)
         aux.broadcastAppearanceToCustomAppWindows(cmd)
-        browser.handleAppAppearanceChanged()
     }
 
     @discardableResult
@@ -270,19 +267,8 @@ final class AppModel {
     }
 
     /// Creates a companion tab when splitting a shell pane (`⌘D` / `⇧⌘D`).
-    /// For Browser panes, picks or opens a second web tab so both panes display distinct pages.
     func makeSplitCompanionTab(for tab: WebContentController) -> WebContentController {
-        if tab.kind == .vesper && tab.state.currentArea == .browser {
-            let currentWebId = browser.activeTab?.id
-            let targetWebTab: BrowserTabSession
-            if let other = browser.orderedTabs.first(where: { $0.id != currentWebId }) {
-                targetWebTab = other
-            } else {
-                targetWebTab = browser.newTab(isPrivate: browser.activeTab?.isPrivate ?? false, select: false)
-            }
-            return makeTab(kind: .vesper, path: "/browser?tab=\(targetWebTab.id.uuidString)")
-        }
-        return makeCopy(of: tab) ?? makeTab(kind: .vesper, path: DockModel.newChatHref())
+        makeCopy(of: tab) ?? makeTab(kind: .vesper, path: DockModel.newChatHref())
     }
 
     /// A fresh tab at `tab`'s page: its Vesper path with the query, or its playground URL.
@@ -371,7 +357,6 @@ final class AppModel {
 
     func saveSessionNow() {
         saveTask?.cancel()
-        browser.saveNow()
         let ref = (NSApp.keyWindow?.windowController as? MainWindowController) ?? windows.first
         guard let refWindow = ref?.window, let ref else { return }
         let urls: [String?]

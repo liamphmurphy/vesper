@@ -834,7 +834,7 @@ pub fn sh_ws_mission_build_queue(
                 can_approve: false,
                 can_deny: false,
                 can_undo: false,
-                open_href: Some("/mail".into()),
+                open_href: Some("/settings?section=mail".into()),
             }
         })
         .collect();

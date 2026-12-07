@@ -786,9 +786,9 @@ extension RecorderScreen {
                 context.navigate("/recorder")
             }
         case "mail":
-            context.navigate("/mail")
+            context.navigate("/settings?section=mail")
         case "calendar":
-            context.navigate("/calendar")
+            context.navigate("/settings?section=calendar")
         case "chat":
             if !hint.sourceId.isEmpty {
                 context.navigate("/chat/\(hint.sourceId)")

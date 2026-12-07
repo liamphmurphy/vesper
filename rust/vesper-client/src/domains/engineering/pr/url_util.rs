@@ -1,5 +1,7 @@
 //! Lightweight, zero-dependency URL parsing, host normalization, and percent-encoding helpers
-//! used across `domains/browser/core`.
+//! used across `domains/engineering/pr`.
+
+#![allow(dead_code)]
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedUrl {

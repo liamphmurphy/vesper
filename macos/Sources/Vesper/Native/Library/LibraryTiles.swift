@@ -253,7 +253,10 @@ struct ExportSourceLine: View {
                 if source.status.rawValue == "deleted" {
                     Text(app.label)
                 } else {
-                    Button("\(app.label) \u{203A} \(source.title ?? "")") { context.navigate("\(app.href)/\(source.id)") }.buttonStyle(.plain)
+                    Button("\(app.label) \u{203A} \(source.title ?? "")") {
+                        let dest = app.href == "/apps/docs" ? "/knowledge?kind=document" : "\(app.href)/\(source.id)"
+                        context.navigate(dest)
+                    }.buttonStyle(.plain)
                 }
                 Text(" (\(LibraryLogic.exportSourceNote(source.status)))")
             }

@@ -98,18 +98,6 @@ pub fn sh_nav_shortcuts_all_sections() -> Vec<ShNavShortcutSection> {
             ],
         ),
         section(
-            "Mail",
-            &[
-                ("Next / previous message", &["J", "K"]),
-                ("Archive message", &["E"]),
-                ("Toggle read / unread", &["U"]),
-                ("Toggle flag", &["F"]),
-                ("Reply to message", &["R"]),
-                ("Snooze thread", &["S"]),
-                ("Mark waiting for reply", &["W"]),
-            ],
-        ),
-        section(
             "Palette",
             &[
                 ("Move / open / close", &["↑", "↓", "↵", "Esc"]),
@@ -174,24 +162,6 @@ pub fn sh_nav_shortcuts_all_sections() -> Vec<ShNavShortcutSection> {
                 ("Close all tabs", &["⌥", "⇧", "W"]),
             ],
         ),
-        section(
-            "Browser",
-            &[
-                ("Focus address bar", &["⌘", "L"]),
-                ("Switch to web tab 1–8 / last", &["⌘", "⌃", "1–9"]),
-                ("Next / previous web tab", &["⌘", "⌃", "]", "⌘⌃["]),
-                ("New / close / reopen web tab", &["⌘", "T", "⌘W", "⇧⌘T"]),
-                ("New private web tab", &["⌘", "⇧", "P"]),
-                ("Toggle Split View", &["⌘", "⌃", "\\"]),
-                ("New tab group", &["⌘", "⌃", "G"]),
-                ("Mute / unmute active tab", &["⌘", "⌥", "M"]),
-                ("AutoFill from Keychain", &["⌘", "⇧", "A"]),
-                ("Extensions manager", &["⌘", "⌃", "E"]),
-                ("Toggle Reader Mode", &["⌘", "⌥", "R"]),
-                ("Bookmark current page", &["⌘", "⇧", "B"]),
-                ("Open current page in Safari", &["⌘", "⌥", "O"]),
-            ],
-        ),
     ]
 }
 
@@ -239,10 +209,10 @@ mod tests {
     #[test]
     fn catalog_and_filter() {
         let all = sh_nav_shortcuts_all_sections();
-        assert_eq!(all.len(), 13);
-        let filtered = sh_nav_shortcuts_filter(all.clone(), "safari".into());
+        assert_eq!(all.len(), 11);
+        let filtered = sh_nav_shortcuts_filter(all.clone(), "daily note".into());
         assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].title, "Browser");
+        assert_eq!(filtered[0].title, "Knowledge");
         assert_eq!(filtered[0].items.len(), 1);
 
         let by_title = sh_nav_shortcuts_filter(all, "PR Workbench".into());

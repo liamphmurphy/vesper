@@ -6,13 +6,12 @@ pub mod compose;
 pub(crate) mod date_util;
 pub mod mail;
 pub mod map_anchor;
-pub mod map_route;
 pub mod places;
 pub mod recordings;
 
 /// Coarse JSON FFI entry point for all Personal Comms & Maps operations:
 /// Mail Client, Mail Compose, Calendar & Reminders, Saved Places, Recordings,
-/// Map Anchor Resolution, and Map Route Query Parsing.
+/// and Map Anchor Resolution.
 #[uniffi::export]
 pub fn pe_comms_call(op: String, input_json: String) -> String {
     let result = if op.starts_with("mail.") {
@@ -27,8 +26,6 @@ pub fn pe_comms_call(op: String, input_json: String) -> String {
         recordings::dispatch(&op, &input_json)
     } else if op.starts_with("map_anchor.") {
         map_anchor::dispatch(&op, &input_json)
-    } else if op.starts_with("map_route.") {
-        map_route::dispatch(&op, &input_json)
     } else {
         Err(format!("unknown pe_comms_call op: {op}"))
     };
@@ -80,12 +77,6 @@ mod tests {
             r#"{"location":"https://zoom.us/j/123"}"#.to_string(),
         );
         assert!(anchor_res.contains("true"));
-
-        let route_res = pe_comms_call(
-            "map_route.parse".to_string(),
-            r#"{"raw":"drive from Home to Seattle"}"#.to_string(),
-        );
-        assert!(route_res.contains("Seattle"));
 
         let unknown = pe_comms_call("nope.op".to_string(), "{}".to_string());
         assert!(unknown.contains("error"));

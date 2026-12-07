@@ -89,8 +89,8 @@ mod tests {
     #[test]
     fn domain_schemas_generate_and_round_trip_serde() {
         const {
-            assert!(domain_schemas::DOMAIN_STRUCT_COUNT >= 450);
-            assert!(domain_schemas::DOMAIN_ENUM_COUNT >= 40);
+            assert!(domain_schemas::DOMAIN_STRUCT_COUNT >= 400);
+            assert!(domain_schemas::DOMAIN_ENUM_COUNT >= 35);
         }
         let ev: domain_schemas::CalendarEvent = serde_json::from_str(
             r#"{"id":"ev-1","source_id":"src-1","title":"Standup","all_day":false}"#,

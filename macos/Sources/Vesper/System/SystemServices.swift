@@ -172,7 +172,6 @@ final class SystemServices {
         nativeRail.stop()
         dock.stopPersonaRefresh()
         power.reset()
-        BrowserShareToken.reset()
         items = []
         railInbox.items = []
         liveRuns = []

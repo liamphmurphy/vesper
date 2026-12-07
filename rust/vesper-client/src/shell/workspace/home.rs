@@ -166,6 +166,7 @@ pub fn sh_ws_home_build_nav_model(
     show_secondary_tools: bool,
     opted_in_tool_hrefs: Vec<String>,
 ) -> ShWsHomeNavModel {
+    let _ = (overdue_reminders, today_reminders);
     let waiting_badge = if total_waiting > 0 {
         Some(total_waiting.to_string())
     } else {
@@ -173,12 +174,6 @@ pub fn sh_ws_home_build_nav_model(
     };
     let events_badge = if today_events_count > 0 {
         Some(today_events_count.to_string())
-    } else {
-        None
-    };
-    let rem_total = overdue_reminders + today_reminders;
-    let rem_badge = if rem_total > 0 {
-        Some(rem_total.to_string())
     } else {
         None
     };
@@ -214,38 +209,20 @@ pub fn sh_ws_home_build_nav_model(
             is_tool: false,
         },
         ShWsHomeNavItem {
-            id: "nav:/calendar".into(),
+            id: "nav:/settings?section=calendar".into(),
             title: "Calendar".into(),
             icon: "calendar".into(),
             trailing: events_badge,
-            href: "/calendar".into(),
+            href: "/settings?section=calendar".into(),
             is_app: false,
             is_tool: false,
         },
         ShWsHomeNavItem {
-            id: "nav:/maps".into(),
-            title: "Map & Places".into(),
-            icon: "map".into(),
-            trailing: None,
-            href: "/maps".into(),
-            is_app: false,
-            is_tool: false,
-        },
-        ShWsHomeNavItem {
-            id: "nav:/reminders".into(),
-            title: "Reminders".into(),
-            icon: "checklist".into(),
-            trailing: rem_badge,
-            href: "/calendar".into(),
-            is_app: false,
-            is_tool: false,
-        },
-        ShWsHomeNavItem {
-            id: "nav:/mail".into(),
+            id: "nav:/settings?section=mail".into(),
             title: "Mail Butler".into(),
             icon: "mail".into(),
             trailing: mail_badge,
-            href: "/mail".into(),
+            href: "/settings?section=mail".into(),
             is_app: false,
             is_tool: false,
         },
@@ -414,9 +391,6 @@ pub fn sh_ws_home_build_nav_model(
 }
 
 fn path_from_item_id(item_id: &str) -> Option<String> {
-    if item_id == "nav:/reminders" {
-        return Some("/calendar".to_string());
-    }
     item_id.strip_prefix(ITEM_PREFIX).map(|s| s.to_string())
 }
 
