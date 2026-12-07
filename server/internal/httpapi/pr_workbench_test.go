@@ -142,6 +142,9 @@ func TestPRWorkbenchHTTPPreReviewGatingAndMCPFlow(t *testing.T) {
 	if code != 200 || len(checksOut["check_runs"].([]any)) != 1 || len(checksOut["logs"].([]any)) != 1 {
 		t.Fatalf("list_pr_checks %d %v", code, checksOut)
 	}
+	if ci, _ := checksOut["ci"].(map[string]any); ci["state"] != "failing" || ci["failing"] != float64(1) {
+		t.Fatalf("list_pr_checks ci = %v, want the failing go test rolled up", checksOut["ci"])
+	}
 	code, propOut := e.tool(token, "propose_pr_review", map[string]any{
 		"owner": "acme", "repo": "vesper", "number": 42,
 		"event": "REQUEST_CHANGES",
@@ -416,5 +419,84 @@ func TestPRWorkbenchConcurrentSubmitAndRetryAfterFailure(t *testing.T) {
 	}
 	if revFinal.Status != "submitted" {
 		t.Fatalf("final review status = %q, want submitted", revFinal.Status)
+	}
+}
+
+func TestPRWorkbenchMergeAtReviewedHead(t *testing.T) {
+	t.Parallel()
+	var mergeCalls atomic.Int32
+	var mergedMethod atomic.Value
+	ghServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/vesper/pulls/7":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 7, "title": "Add merge", "state": "open", "mergeable": true, "mergeable_state": "clean",
+				"user": map[string]any{"login": "liam"},
+				"head": map[string]any{"ref": "feat/merge", "sha": "head777"},
+				"base": map[string]any{"ref": "main", "sha": "base000"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/vesper/commits/head777/check-runs":
+			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []map[string]any{
+				{"id": 1, "name": "go test", "status": "completed", "conclusion": "success"},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/vesper/commits/head777/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{"statuses": []any{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/vesper":
+			_ = json.NewEncoder(w).Encode(map[string]any{"allow_squash_merge": true, "allow_merge_commit": true, "allow_rebase_merge": true, "permissions": map[string]any{"push": true}})
+		case r.Method == http.MethodPut && r.URL.Path == "/repos/acme/vesper/pulls/7/merge":
+			mergeCalls.Add(1)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["sha"] != "head777" {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"message": "Head branch was modified. Review and try the merge again."})
+				return
+			}
+			mergedMethod.Store(body["merge_method"])
+			_ = json.NewEncoder(w).Encode(map[string]any{"sha": "merged999", "merged": true, "message": "Pull Request successfully merged"})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/vesper/pulls/7/"):
+			_ = json.NewEncoder(w).Encode([]any{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghServer.Close()
+
+	rawKey := make([]byte, 32)
+	_, _ = rand.Read(rawKey)
+	box, err := secrets.NewBox(base64.StdEncoding.EncodeToString(rawKey))
+	if err != nil {
+		t.Fatalf("secrets box: %v", err)
+	}
+	e := newChatEnvServer(t, nil, func(s *Server) {
+		s.Secrets = &secrets.Service{Q: s.Q, Box: box}
+		s.GitHubAPIURL = ghServer.URL
+		s.GitHubPR = &githubpr.Service{BaseURL: ghServer.URL, HTTP: ghServer.Client()}
+	})
+	e.want("PUT", "/secrets", map[string]any{"name": "git:pat", "value": "ghp_testtoken1234567890"}, http.StatusOK)
+
+	detail := e.want("GET", "/github/prs/acme/vesper/7", nil, http.StatusOK)
+	pr := detail["pr"].(map[string]any)
+	if ci := pr["ci"].(map[string]any); ci["state"] != "passing" || ci["total"] != float64(1) {
+		t.Fatalf("detail ci = %v, want one passing check", ci)
+	}
+	if methods := pr["merge_methods"].([]any); len(methods) != 3 || methods[0] != "squash" {
+		t.Fatalf("detail merge_methods = %v, want squash first of three", methods)
+	}
+
+	// Without the reviewed head there's nothing to pin the merge to, so it never reaches GitHub.
+	e.want("POST", "/github/prs/acme/vesper/7/merge", map[string]any{"method": "squash"}, http.StatusUnprocessableEntity)
+	if mergeCalls.Load() != 0 {
+		t.Fatalf("a merge without expected_head_sha reached GitHub")
+	}
+	// A head that moved since review is refused as a conflict.
+	e.want("POST", "/github/prs/acme/vesper/7/merge", map[string]any{"method": "squash", "expected_head_sha": "older1"}, http.StatusConflict)
+
+	res := e.want("POST", "/github/prs/acme/vesper/7/merge", map[string]any{"method": "squash", "expected_head_sha": "head777"}, http.StatusOK)
+	if res["merged"] != true || res["sha"] != "merged999" || res["method"] != "squash" || mergedMethod.Load() != "squash" {
+		t.Fatalf("merge response = %v (GitHub saw method %v)", res, mergedMethod.Load())
 	}
 }

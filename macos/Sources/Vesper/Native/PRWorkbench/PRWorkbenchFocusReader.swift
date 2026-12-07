@@ -42,7 +42,7 @@ extension PRWorkbenchScreen {
             panelPopover { preReviewPanel(target: target, active: active, p: p) }
         }
 
-        let checks = checksStatus(pr)
+        let checks = PRMergeLogic.ciHeadline(pr.ci)
         Button {
             openPanel = .checks
         } label: {
@@ -66,6 +66,8 @@ extension PRWorkbenchScreen {
             .controlSize(.small)
         }
 
+        mergeButton(target: target, pr: pr, p: p)
+
         Button("Submit review\u{2026}") {
             openPanel = .review
         }
@@ -76,7 +78,7 @@ extension PRWorkbenchScreen {
         }
     }
 
-    private func panelBinding(_ panel: Panel) -> Binding<Bool> {
+    func panelBinding(_ panel: Panel) -> Binding<Bool> {
         Binding(
             get: { openPanel == panel },
             set: { isOpen in
@@ -89,22 +91,13 @@ extension PRWorkbenchScreen {
         )
     }
 
-    private func panelPopover<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    func panelPopover<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {
             content()
                 .padding(14)
         }
         .frame(width: 400)
         .frame(minHeight: 200, maxHeight: 600)
-    }
-
-    private func checksStatus(_ pr: PRDetail) -> (label: String, symbol: String, tone: String) {
-        let failing = pr.checkRuns.filter { $0.status == "completed" && PRWorkbenchLogic.isCheckFailure($0.conclusion) }.count
-        let running = pr.checkRuns.filter { $0.status != "completed" }.count
-        if failing > 0 { return ("\(failing) failing", "xmark.octagon.fill", "blocked") }
-        if running > 0 { return ("\(running) running", "clock", "review") }
-        if pr.checkRuns.isEmpty { return ("Checks", "checklist", "neutral") }
-        return ("Checks pass", "checkmark.circle.fill", "done")
     }
 
     // MARK: - Reader

@@ -69,10 +69,14 @@ struct PRGuidedReviewRenderTests {
         return PRDetailEnvelope(
             pr: PRDetail(
                 owner: "acme", repo: "vesper", repository: "acme/vesper", number: 7,
-                title: "Refresh sessions in the background", authorLogin: "julia",
+                title: "Refresh sessions in the background", mergeableState: "unstable", authorLogin: "julia",
                 headRef: "feat/session-refresh", baseRef: "main", additions: 8, deletions: 4,
                 files: files,
                 checkRuns: [PRCheckRun(id: 1, name: "go test", status: "completed", conclusion: "failure")],
+                statuses: [PRCommitStatus(context: "vercel", state: "success", description: "Preview ready")],
+                ci: PRCISummary(state: "failing", total: 2, passing: 1, failing: 1),
+                mergeMethods: ["squash", "merge"],
+                viewerCanMerge: true,
                 threads: [thread]
             ),
             activeReview: PRActiveReviewState(comments: [suggestion]),

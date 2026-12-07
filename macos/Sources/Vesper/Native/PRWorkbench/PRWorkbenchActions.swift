@@ -433,26 +433,6 @@ extension PRWorkbenchScreen {
             .frame(width: 8, height: 8)
     }
 
-    func checkIcon(_ check: PRCheckRun, p: NativePalette) -> some View {
-        let conclusion = check.conclusion.lowercased()
-        let status = check.status.lowercased()
-        let (symbol, color): (String, Color) = {
-            if status != "completed" {
-                return ("clock.fill", theme.swiftUIColor("state-human", fallback: .orange))
-            }
-            if PRWorkbenchLogic.isCheckFailure(conclusion) {
-                return ("xmark.circle.fill", theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-            }
-            if conclusion == "success" {
-                return ("checkmark.circle.fill", theme.swiftUIColor("state-done", fallback: .green))
-            }
-            return ("minus.circle.fill", p.tertiaryText)
-        }()
-        return Image(systemName: symbol)
-            .font(.system(size: 13))
-            .foregroundStyle(color)
-    }
-
     func prStateLabel(_ pr: PRDetail) -> String {
         if pr.merged { return "Merged" }
         if pr.draft { return "Draft" }

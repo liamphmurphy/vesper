@@ -169,6 +169,10 @@ type PRDetail struct {
 	Commits         []PRCommit            `json:"commits"`
 	Files           []PRFile              `json:"files"`
 	CheckRuns       []PRCheckRun          `json:"check_runs"`
+	Statuses        []PRCommitStatus      `json:"statuses"`
+	CI              PRCISummary           `json:"ci"`
+	MergeMethods    []string              `json:"merge_methods"`              // allowed by the repo, preferred first; empty when unknown
+	ViewerCanMerge  *bool                 `json:"viewer_can_merge,omitempty"` // token has write access; nil when GitHub didn't say
 	Reviews         []PRReviewSummary     `json:"reviews"`
 	Comments        []PRReviewCommentItem `json:"comments"`
 	Threads         []PRReviewThreadItem  `json:"threads"`
@@ -730,6 +734,8 @@ func (s *Service) GetPRDetail(ctx context.Context, token, owner, repo string, nu
 		Commits:         []PRCommit{},
 		Files:           []PRFile{},
 		CheckRuns:       []PRCheckRun{},
+		Statuses:        []PRCommitStatus{},
+		MergeMethods:    []string{},
 		Reviews:         []PRReviewSummary{},
 		Comments:        []PRReviewCommentItem{},
 		Threads:         []PRReviewThreadItem{},
@@ -864,6 +870,37 @@ func (s *Service) GetPRDetail(ctx context.Context, token, owner, repo string, nu
 		}()
 	}
 
+	// Commit statuses (best-effort, like check runs)
+	if detail.HeadSHA != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			statuses, err := s.fetchCommitStatuses(ctx, token, owner, repo, detail.HeadSHA)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			detail.Statuses = statuses
+			mu.Unlock()
+		}()
+	}
+
+	// Repository merge settings (best-effort: the merge itself is the authority)
+	if detail.State == "open" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			settings, err := s.fetchRepoMergeSettings(ctx, token, owner, repo)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			detail.MergeMethods = settings.methods
+			detail.ViewerCanMerge = settings.canMerge
+			mu.Unlock()
+		}()
+	}
+
 	// Reviews
 	wg.Add(1)
 	go func() {
@@ -991,6 +1028,7 @@ func (s *Service) GetPRDetail(ctx context.Context, token, owner, repo string, nu
 	} else {
 		detail.Threads = groupCommentsIntoThreads(detail.Comments)
 	}
+	detail.CI = SummarizeCI(detail.CheckRuns, detail.Statuses)
 	return detail, nil
 }
 

@@ -74,6 +74,7 @@ struct PRWorkbenchScreen: View {
     @State var showPRDescription = false
     @State var openPanel: Panel? = nil
     @AppStorage("prWorkbench.diffMode") var diffModeRaw = PRDiffView.Mode.unified.rawValue
+    @AppStorage("prWorkbench.mergeMethod") var lastMergeMethod = "squash"
     /// The change (`PRDiffReadingLogic.changeStops`) J and K last moved to in the open file.
     @State var changeIndex: Int? = nil
     @State var commentRequest: PRDiffView.CommentRequest? = nil
@@ -87,6 +88,11 @@ struct PRWorkbenchScreen: View {
     @State var savingDraft = false
     @State var submittingReview = false
     @State var pendingSubmitConfirm: SubmitConfirmation? = nil
+
+    // Merge
+    @State var mergeMethod: String? = nil
+    @State var merging = false
+    @State var pendingMerge: MergeConfirmation? = nil
 
     // Persona-proposed review expansion
     @State private var expandedPendingReviewIds: Set<String> = []
@@ -152,6 +158,7 @@ struct PRWorkbenchScreen: View {
         case review
         case checks
         case preReview
+        case merge
     }
 
     enum FixLoopMode: String, CaseIterable, Identifiable {
@@ -235,6 +242,15 @@ struct PRWorkbenchScreen: View {
             guard let target = activeTarget else { return }
             context.store.load(detailRequest(for: target))
         }
+        .task(id: "\(activeTarget?.key ?? "queue")|\(envelope.map { PRMergeLogic.shouldPoll($0.pr) } ?? false)") {
+            // GitHub doesn't tell Vesper when CI moves, so refetch while it's still running.
+            guard let target = activeTarget, let envelope, PRMergeLogic.shouldPoll(envelope.pr) else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: PRMergeLogic.pollInterval)
+                guard !Task.isCancelled else { return }
+                context.store.invalidate(PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number))
+            }
+        }
         .onChange(of: activeTarget?.key) { _, _ in
             selectedFilePath = nil
             focusedLocation = nil
@@ -249,6 +265,8 @@ struct PRWorkbenchScreen: View {
             commentRequest = nil
             openPanel = nil
             markingViewed = []
+            mergeMethod = nil
+            pendingMerge = nil
         }
         .onChange(of: envelope?.activeReview.draft?.id) { _, _ in
             syncDraftFields(from: envelope?.activeReview.draft)
