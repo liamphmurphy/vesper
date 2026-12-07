@@ -1,7 +1,8 @@
 # Markdown fixtures
 
-Shared fixtures for the Mac app's native markdown renderer (`macos/Sources/VesperCore/Markdown`),
-checked against the web's renderer (`web/components/domain/markdown.tsx`).
+Shared fixtures for the native markdown parser (`rust/vesper-client/src/markdown`, used by the Mac
+app's renderer in `macos/Sources/VesperCore/Markdown`), checked against the web's renderer
+(`web/components/domain/markdown.tsx`).
 
 - `fixtures.json` lists the fixtures and how the web renders each: `chat` adds ChatMarkdown's
   rewrites (bare ticket keys become `[[links]]`, `[n]` becomes a citation for the numbers in
@@ -13,6 +14,8 @@ checked against the web's renderer (`web/components/domain/markdown.tsx`).
   produces, and `code` is Shiki's tokens for each highlighted code block, with the colours
   `lib/code-colors.ts` maps them to on the default light and dark palettes.
 
-`MarkdownSnapshotTests` (`make -C macos test`) parses every fixture natively and highlights its
-code in JavaScriptCore, and fails on any difference. After changing a fixture, the web renderer,
+`fixtures_parse_to_the_web_structure` (`make test-rust`, in `rust/vesper-client/src/markdown/tests.rs`)
+parses every fixture with the Rust parser and fails on any difference in `ast`.
+`MarkdownSnapshotTests` (`make -C macos test`) does the same through the Swift bindings and also
+highlights the code in JavaScriptCore against `code`. After changing a fixture, the web renderer,
 Shiki or the themes, regenerate `expected/` (and `macos/scripts/build-shiki-bundle.mjs` for Shiki).
