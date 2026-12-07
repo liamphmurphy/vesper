@@ -1,4 +1,59 @@
 import Foundation
+import VesperClient
+
+private enum MailClientRustBridge {
+    struct EffectiveDisplayNameReq: Encodable {
+        let displayName: String
+        let fallbackEmail: String
+    }
+
+    struct ProviderReq: Encodable {
+        let provider: String
+    }
+
+    struct FolderIdReq: Encodable {
+        let folderId: String?
+        let accountId: String?
+        let name: String
+    }
+
+    struct FollowupKindReq: Encodable {
+        let kind: String
+    }
+
+    struct FollowupStatusReq: Encodable {
+        let status: String
+        let kind: String
+    }
+
+    struct FollowupOverdueReq: Encodable {
+        let status: String
+        let dueAt: String
+        let nowEpochSecs: Double
+    }
+
+    struct SenderDisplayReq: Encodable {
+        let fromName: String
+        let fromEmail: String
+    }
+
+    struct UnsubscribeReq: Encodable {
+        let url: String
+        let postHeader: String
+    }
+
+    struct IsoReq: Encodable {
+        let epochSecs: Int64
+    }
+
+    struct TextRes: Decodable {
+        let text: String
+    }
+
+    struct BoolRes: Decodable {
+        let value: Bool
+    }
+}
 
 // MARK: - Provider Presets & Multi-Account Models
 
@@ -109,19 +164,21 @@ public struct MailAccountSummary: Codable, Sendable, Equatable, Hashable, Identi
     public var updatedAt: String
 
     public var effectiveDisplayName: String {
-        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? email : trimmed
+        let json = peCommsCall(
+            op: "mail.effective_display_name",
+            inputJson: RustBridge.encode(
+                MailClientRustBridge.EffectiveDisplayNameReq(displayName: displayName, fallbackEmail: email)
+            )
+        )
+        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? email
     }
 
     public var providerLabel: String {
-        switch provider.lowercased() {
-        case "icloud": return "iCloud"
-        case "fastmail": return "Fastmail"
-        case "gmail_oauth": return "Gmail"
-        case "jmap": return "JMAP"
-        case "imap": return "IMAP"
-        default: return provider.isEmpty ? "IMAP" : provider.uppercased()
-        }
+        let json = peCommsCall(
+            op: "mail.provider_label",
+            inputJson: RustBridge.encode(MailClientRustBridge.ProviderReq(provider: provider))
+        )
+        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? "IMAP"
     }
 
     enum CodingKeys: String, CodingKey {
@@ -481,10 +538,13 @@ public struct MailSyncResult: Codable, Sendable, Equatable, Hashable {
 /// One synced (or default fallback) mailbox folder.
 public struct MailFolderSummary: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String {
-        if let folderId, !folderId.isEmpty, folderId != "00000000-0000-0000-0000-000000000000" {
-            return folderId
-        }
-        return "\(accountId ?? "default"):\(name)"
+        let json = peCommsCall(
+            op: "mail.folder_id",
+            inputJson: RustBridge.encode(
+                MailClientRustBridge.FolderIdReq(folderId: folderId, accountId: accountId, name: name)
+            )
+        )
+        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? "\(accountId ?? "default"):\(name)"
     }
     public var folderId: String?
     public var accountId: String?
@@ -583,39 +643,52 @@ public struct MailFollowup: Codable, Sendable, Equatable, Hashable, Identifiable
     public var isSnooze: Bool { kind.lowercased() == "snooze" }
 
     public var displayCounterparty: String {
-        let trimmed = counterpartyName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? counterpartyEmail : trimmed
+        let json = peCommsCall(
+            op: "mail.effective_display_name",
+            inputJson: RustBridge.encode(
+                MailClientRustBridge.EffectiveDisplayNameReq(
+                    displayName: counterpartyName,
+                    fallbackEmail: counterpartyEmail
+                )
+            )
+        )
+        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? counterpartyEmail
     }
 
     public var kindLabel: String {
-        isWaitingFor ? "Waiting For" : "Snoozed"
+        let json = peCommsCall(
+            op: "mail.followup_kind_label",
+            inputJson: RustBridge.encode(MailClientRustBridge.FollowupKindReq(kind: kind))
+        )
+        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? "Snoozed"
     }
 
     public var statusLabel: String {
-        switch status.lowercased() {
-        case "due": return "Due Now"
-        case "active": return isWaitingFor ? "Waiting" : "Snoozed"
-        case "replied": return "Replied"
-        case "dismissed": return "Dismissed"
-        default: return status.capitalized
-        }
+        let json = peCommsCall(
+            op: "mail.followup_status_label",
+            inputJson: RustBridge.encode(MailClientRustBridge.FollowupStatusReq(status: status, kind: kind))
+        )
+        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? status
     }
 
     public var statusTone: String {
-        switch status.lowercased() {
-        case "due": return "blocked"
-        case "active": return isWaitingFor ? "human" : "review"
-        case "replied": return "done"
-        case "dismissed": return "neutral"
-        default: return "neutral"
-        }
+        let json = peCommsCall(
+            op: "mail.followup_status_tone",
+            inputJson: RustBridge.encode(MailClientRustBridge.FollowupStatusReq(status: status, kind: kind))
+        )
+        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? "neutral"
     }
 
     public func isOverdue(now: Date = Date()) -> Bool {
-        let st = status.lowercased()
-        if st == "due" { return true }
-        guard st == "active", let due = APIDate.parse(dueAt) else { return false }
-        return due <= now
+        let nowSecs = now.timeIntervalSince1970
+        let safeNow = nowSecs.isFinite ? nowSecs : 0
+        let json = peCommsCall(
+            op: "mail.followup_is_overdue",
+            inputJson: RustBridge.encode(
+                MailClientRustBridge.FollowupOverdueReq(status: status, dueAt: dueAt, nowEpochSecs: safeNow)
+            )
+        )
+        return RustBridge.decode(MailClientRustBridge.BoolRes.self, from: json)?.value ?? false
     }
 
     enum CodingKeys: String, CodingKey {
@@ -820,12 +893,23 @@ public struct MailMessageItem: Codable, Sendable, Equatable, Hashable, Identifia
     public var activeFollowup: MailFollowup?
 
     public var senderDisplayName: String {
-        let trimmed = fromName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? (fromEmail.isEmpty ? "Unknown sender" : fromEmail) : trimmed
+        let json = peCommsCall(
+            op: "mail.sender_display_name",
+            inputJson: RustBridge.encode(
+                MailClientRustBridge.SenderDisplayReq(fromName: fromName, fromEmail: fromEmail)
+            )
+        )
+        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? "Unknown sender"
     }
 
     public var hasOneClickUnsubscribe: Bool {
-        !listUnsubscribeUrl.isEmpty && listUnsubscribePost.lowercased().contains("list-unsubscribe=one-click")
+        let json = peCommsCall(
+            op: "mail.has_one_click_unsubscribe",
+            inputJson: RustBridge.encode(
+                MailClientRustBridge.UnsubscribeReq(url: listUnsubscribeUrl, postHeader: listUnsubscribePost)
+            )
+        )
+        return RustBridge.decode(MailClientRustBridge.BoolRes.self, from: json)?.value ?? false
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1058,8 +1142,13 @@ public struct MailNewsletterGroup: Codable, Sendable, Equatable, Hashable, Ident
     public var messages: [MailMessageItem]
 
     public var displayName: String {
-        let trimmed = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? senderEmail : trimmed
+        let json = peCommsCall(
+            op: "mail.effective_display_name",
+            inputJson: RustBridge.encode(
+                MailClientRustBridge.EffectiveDisplayNameReq(displayName: senderName, fallbackEmail: senderEmail)
+            )
+        )
+        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? senderEmail
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1220,16 +1309,14 @@ private struct UnsubscribeBody: Codable, Sendable, Equatable {
 // MARK: - RFC 3339 Formatting Helper
 
 public enum MailClientDate: Sendable {
-    nonisolated(unsafe) private static let formatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        f.timeZone = TimeZone(secondsFromGMT: 0)
-        return f
-    }()
-    private static let lock = NSLock()
-
     public static func iso8601String(from date: Date) -> String {
-        lock.withLock { formatter.string(from: date) }
+        let secs = date.timeIntervalSince1970
+        let epochSecs: Int64 = secs.isFinite ? Int64(floor(secs)) : 0
+        let json = peCommsCall(
+            op: "mail.iso8601_string",
+            inputJson: RustBridge.encode(MailClientRustBridge.IsoReq(epochSecs: epochSecs))
+        )
+        return RustBridge.decode(MailClientRustBridge.TextRes.self, from: json)?.text ?? ""
     }
 }
 

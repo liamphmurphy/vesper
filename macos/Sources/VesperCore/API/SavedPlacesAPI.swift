@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// A saved geographic place or routing anchor (Home, Work, favorite, or dated hotel/trip stay).
 public struct SavedPlace: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -153,123 +154,95 @@ public extension CalendarAPI {
 /// Pure matching and display helpers for saved places (Home, Work, stays, favorites)
 /// used by Calendar event location autocomplete and Map & Places search.
 public enum SavedPlaceMatcher: Sendable {
-    public static func kindPriority(_ kind: String) -> Int {
-        switch kind.lowercased() {
-        case "home": return 0
-        case "work": return 1
-        case "stay": return 2
-        default: return 3
+    private struct KindReq: Encodable { let kind: String }
+    private struct PlaceInput: Encodable {
+        let label: String
+        let kind: String
+        let locationTitle: String
+        let address: String
+    }
+    private struct PlacesReq: Encodable { let places: [PlaceInput] }
+    private struct ExactMatchReq: Encodable {
+        let query: String
+        let places: [PlaceInput]
+    }
+    private struct MatchingReq: Encodable {
+        let query: String
+        let places: [PlaceInput]
+        let limit: Int64
+    }
+    private struct IntRes: Decodable { let value: Int }
+    private struct TextRes: Decodable { let text: String }
+    private struct IndicesRes: Decodable { let indices: [Int] }
+    private struct IndexRes: Decodable { let index: Int? }
+
+    private static func wirePlaces(_ places: [SavedPlace]) -> [PlaceInput] {
+        places.map {
+            PlaceInput(label: $0.label, kind: $0.kind, locationTitle: $0.locationTitle, address: $0.address)
         }
+    }
+
+    public static func kindPriority(_ kind: String) -> Int {
+        let json = peCommsCall(
+            op: "places.kind_priority",
+            inputJson: RustBridge.encode(KindReq(kind: kind))
+        )
+        return RustBridge.decode(IntRes.self, from: json)?.value ?? 3
     }
 
     public static func kindLabel(_ kind: String) -> String {
-        switch kind.lowercased() {
-        case "home": return "Home"
-        case "work": return "Work"
-        case "stay": return "Trip Stay"
-        default: return "Favorite"
-        }
+        let json = peCommsCall(
+            op: "places.kind_label",
+            inputJson: RustBridge.encode(KindReq(kind: kind))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "Favorite"
     }
 
     public static func kindSymbol(_ kind: String) -> String {
-        switch kind.lowercased() {
-        case "home": return "house.fill"
-        case "work": return "briefcase.fill"
-        case "stay": return "bed.double.fill"
-        default: return "star.fill"
-        }
+        let json = peCommsCall(
+            op: "places.kind_symbol",
+            inputJson: RustBridge.encode(KindReq(kind: kind))
+        )
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "star.fill"
     }
 
     /// Returns saved places ordered for quick-pick chips (Home, Work, Stays, Favorites).
     public static func sortedForQuickPick(_ places: [SavedPlace]) -> [SavedPlace] {
-        places.sorted { lhs, rhs in
-            let lp = kindPriority(lhs.kind)
-            let rp = kindPriority(rhs.kind)
-            if lp != rp { return lp < rp }
-            return lhs.label.localizedCaseInsensitiveCompare(rhs.label) == .orderedAscending
+        let json = peCommsCall(
+            op: "places.sort_quick_pick",
+            inputJson: RustBridge.encode(PlacesReq(places: wirePlaces(places)))
+        )
+        guard let indices = RustBridge.decode(IndicesRes.self, from: json)?.indices else {
+            return places
         }
+        return indices.compactMap { places.indices.contains($0) ? places[$0] : nil }
     }
 
     /// Resolves an exact saved-place alias or label (e.g. `"Home"`, `"my home"`, `"Work"`,
     /// or an exact favorite label / title / address).
     public static func exactMatch(for rawQuery: String, in places: [SavedPlace]) -> SavedPlace? {
-        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let lower = trimmed.lowercased()
-
-        if (lower == "home" || lower == "my home"),
-           let home = places.first(where: { $0.kind.lowercased() == "home" }) {
-            return home
-        }
-        if (lower == "work" || lower == "my work" || lower == "office"),
-           let work = places.first(where: { $0.kind.lowercased() == "work" }) {
-            return work
-        }
-        if let labelMatch = places.first(where: { $0.label.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            return labelMatch
-        }
-        if let titleMatch = places.first(where: { !$0.locationTitle.isEmpty && $0.locationTitle.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            return titleMatch
-        }
-        if let addrMatch = places.first(where: { !$0.address.isEmpty && $0.address.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            return addrMatch
-        }
-        return nil
+        let json = peCommsCall(
+            op: "places.exact_match",
+            inputJson: RustBridge.encode(ExactMatchReq(query: rawQuery, places: wirePlaces(places)))
+        )
+        guard let idx = RustBridge.decode(IndexRes.self, from: json)?.index,
+              places.indices.contains(idx)
+        else { return nil }
+        return places[idx]
     }
 
     /// Returns saved places matching `rawQuery` (by label, kind alias, locationTitle, or address),
     /// ranked with exact matches first, then prefix matches, then substring matches.
     public static func matching(query rawQuery: String, in places: [SavedPlace], limit: Int = 5) -> [SavedPlace] {
-        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return Array(sortedForQuickPick(places).prefix(max(0, limit)))
+        let json = peCommsCall(
+            op: "places.matching",
+            inputJson: RustBridge.encode(
+                MatchingReq(query: rawQuery, places: wirePlaces(places), limit: Int64(limit))
+            )
+        )
+        guard let indices = RustBridge.decode(IndicesRes.self, from: json)?.indices else {
+            return []
         }
-        let lower = trimmed.lowercased()
-
-        struct Scored {
-            let place: SavedPlace
-            let score: Int
-        }
-
-        var scored: [Scored] = []
-        for place in places {
-            let label = place.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let kind = place.kind.lowercased()
-            let kindDisplay = kindLabel(kind).lowercased()
-            let title = place.locationTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let addr = place.address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-            var aliases: [String] = [label, kind, kindDisplay]
-            if kind == "home" { aliases.append("my home") }
-            if kind == "work" { aliases.append(contentsOf: ["my work", "office"]) }
-            if kind == "stay" { aliases.append("hotel") }
-            if !title.isEmpty { aliases.append(title) }
-
-            let rank: Int?
-            if aliases.contains(lower) || (!addr.isEmpty && addr == lower) {
-                rank = 0
-            } else if aliases.contains(where: { $0.hasPrefix(lower) }) {
-                rank = 1
-            } else if aliases.contains(where: { $0.contains(lower) }) || (!addr.isEmpty && addr.contains(lower)) {
-                rank = 2
-            } else {
-                rank = nil
-            }
-
-            if let rank {
-                scored.append(Scored(place: place, score: rank))
-            }
-        }
-
-        return scored
-            .sorted { lhs, rhs in
-                if lhs.score != rhs.score { return lhs.score < rhs.score }
-                let lp = kindPriority(lhs.place.kind)
-                let rp = kindPriority(rhs.place.kind)
-                if lp != rp { return lp < rp }
-                return lhs.place.label.localizedCaseInsensitiveCompare(rhs.place.label) == .orderedAscending
-            }
-            .prefix(max(0, limit))
-            .map(\.place)
+        return indices.compactMap { places.indices.contains($0) ? places[$0] : nil }
     }
 }
