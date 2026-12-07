@@ -1,11 +1,12 @@
 import Foundation
+import VesperClient
 
-// Planning and design rich blocks, continued: palette, gauge and annotate. Shared helpers
-// (`PlanParse`) are in ChatRichBlocksPlanning.swift.
+// Planning and design rich blocks, continued: palette, gauge and annotate. The Rust core parses
+// them; shared formatting helpers (`PlanParse`) are in ChatRichBlocksPlanning.swift.
 
 // MARK: - palette
 
-/// An sRGB color from a hex string, with what WCAG needs.
+/// An sRGB color, with what WCAG needs.
 public struct ChatPaletteRGB: Sendable, Equatable, Hashable {
     /// Components 0–1.
     public var red: Double
@@ -18,18 +19,8 @@ public struct ChatPaletteRGB: Sendable, Equatable, Hashable {
         self.blue = blue
     }
 
-    /// "#RGB" or "#RRGGBB", any case, "#" optional; nil for anything else.
-    public init?(hex raw: String) {
-        var digits = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if digits.hasPrefix("#") { digits.removeFirst() }
-        guard digits.count == 3 || digits.count == 6, digits.allSatisfy(\.isHexDigit) else { return nil }
-        if digits.count == 3 { digits = digits.map { "\($0)\($0)" }.joined() }
-        guard let value = UInt32(digits, radix: 16) else { return nil }
-        self.init(
-            red: Double((value >> 16) & 0xFF) / 255,
-            green: Double((value >> 8) & 0xFF) / 255,
-            blue: Double(value & 0xFF) / 255
-        )
+    init(_ rb: RbPaletteRgb) {
+        self.init(red: rb.red, green: rb.green, blue: rb.blue)
     }
 
     public static let white = ChatPaletteRGB(red: 1, green: 1, blue: 1)
@@ -154,55 +145,20 @@ public struct ChatPaletteSpec: ChatRichBlockSpec {
     }
 
     public static func parse(_ code: String) -> Result<ChatPaletteSpec, ChatVisualizationError> {
-        ChatRichBlockJSON.object(code, kind: .palette).flatMap { obj in
-            guard let raw = PlanParse.array(obj, "colors"), !raw.isEmpty else {
-                return .failure(ChatVisualizationError("A palette block needs a colors list."))
-            }
-            let colors = raw.compactMap { entry -> ChatPaletteColor? in
-                if let hex = entry.trimmedString {
-                    return ChatPaletteRGB(hex: hex).map { ChatPaletteColor(light: $0) }
-                }
-                guard let color = entry.objectVal,
-                      let light = ChatRichBlockJSON.string(color, "hex", "light", "color").flatMap(ChatPaletteRGB.init(hex:))
-                else { return nil }
-                return ChatPaletteColor(
-                    name: ChatRichBlockJSON.string(color, "name"),
-                    role: ChatRichBlockJSON.string(color, "role"),
-                    light: light,
-                    dark: ChatRichBlockJSON.string(color, "dark", "darkHex").flatMap(ChatPaletteRGB.init(hex:))
-                )
-            }
-            guard !colors.isEmpty else {
-                return .failure(ChatVisualizationError("None of the palette's colors has a valid hex (#RGB or #RRGGBB)."))
-            }
-            var spec = ChatPaletteSpec(title: PlanParse.title(obj), colors: colors)
-            spec.pairs = (PlanParse.array(obj, "pairs") ?? []).compactMap { entry -> ChatPalettePair? in
-                let names: [String]
-                if let arr = entry.arrayVal {
-                    names = arr.compactMap(\.trimmedString)
-                } else if let pair = entry.objectVal,
-                          let fg = ChatRichBlockJSON.string(pair, "fg", "foreground", "text"),
-                          let bg = ChatRichBlockJSON.string(pair, "bg", "background") {
-                    names = [fg, bg]
-                } else {
-                    return nil
-                }
-                guard names.count >= 2,
-                      let fg = spec.colorIndex(named: names[0]),
-                      let bg = spec.colorIndex(named: names[1])
-                else { return nil }
-                return ChatPalettePair(foreground: fg, background: bg)
-            }
-            return .success(spec)
+        RustRichBlock.parse({ try parseRbPalette(source: code) }) { rb in
+            ChatPaletteSpec(
+                title: rb.title,
+                colors: rb.colors.map { color in
+                    ChatPaletteColor(
+                        name: color.name,
+                        role: color.role,
+                        light: ChatPaletteRGB(color.light),
+                        dark: color.dark.map { ChatPaletteRGB($0) }
+                    )
+                },
+                pairs: rb.pairs.map { ChatPalettePair(foreground: Int($0.foreground), background: Int($0.background)) }
+            )
         }
-    }
-
-    /// A color by name (any case), or by hex for a pair that names one directly.
-    public func colorIndex(named name: String) -> Int? {
-        let key = name.trimmingCharacters(in: .whitespaces).lowercased()
-        if let i = colors.firstIndex(where: { $0.name?.lowercased() == key }) { return i }
-        guard let rgb = ChatPaletteRGB(hex: name) else { return nil }
-        return colors.firstIndex { $0.light == rgb }
     }
 
     /// Whether any color has its own dark hex, so the fallback adds the dark columns.
@@ -251,6 +207,14 @@ public enum ChatGaugeFormat: String, Sendable, Equatable, Hashable {
     case number
     case percent
     case currency
+
+    init(_ rb: RbGaugeFormat) {
+        switch rb {
+        case .number: self = .number
+        case .percent: self = .percent
+        case .currency: self = .currency
+        }
+    }
 }
 
 public struct ChatGaugeItem: Sendable, Equatable, Hashable {
@@ -355,34 +319,22 @@ public struct ChatGaugeSpec: ChatRichBlockSpec {
     }
 
     public static func parse(_ code: String) -> Result<ChatGaugeSpec, ChatVisualizationError> {
-        ChatRichBlockJSON.object(code, kind: .gauge).flatMap { obj in
-            let raw = ChatRichBlockJSON.objects(obj, "items")
-            guard !raw.isEmpty else {
-                return .failure(ChatVisualizationError("A gauge block needs an items list."))
-            }
-            let items = raw.compactMap { entry -> ChatGaugeItem? in
-                guard let label = ChatRichBlockJSON.string(entry, "label", "name"),
-                      let value = ChatRichBlockJSON.number(entry, "value", "current"),
-                      let target = ChatRichBlockJSON.number(entry, "target", "goal")
-                else { return nil }
-                let start = ChatRichBlockJSON.number(entry, "start", "baseline")
-                let format = ChatRichBlockJSON.string(entry, "format").flatMap { ChatGaugeFormat(rawValue: $0.lowercased()) }
-                return ChatGaugeItem(
-                    label: label,
-                    value: value,
-                    target: target,
-                    start: start,
-                    // A start above the target means the goal is to come down, even unstated.
-                    lowerIsBetter: ChatRichBlockJSON.bool(entry, "lowerIsBetter") ?? (start.map { $0 > target } ?? false),
-                    unit: ChatRichBlockJSON.string(entry, "unit"),
-                    format: format ?? .number,
-                    note: ChatRichBlockJSON.string(entry, "note")
-                )
-            }
-            guard !items.isEmpty else {
-                return .failure(ChatVisualizationError("Each gauge item needs a label, a value and a target."))
-            }
-            return .success(ChatGaugeSpec(title: PlanParse.title(obj), items: items))
+        RustRichBlock.parse({ try parseRbGauge(source: code) }) { rb in
+            ChatGaugeSpec(
+                title: rb.title,
+                items: rb.items.map { item in
+                    ChatGaugeItem(
+                        label: item.label,
+                        value: item.value,
+                        target: item.target,
+                        start: item.start,
+                        lowerIsBetter: item.lowerIsBetter,
+                        unit: item.unit,
+                        format: ChatGaugeFormat(item.format),
+                        note: item.note
+                    )
+                }
+            )
         }
     }
 
@@ -446,32 +398,13 @@ public struct ChatAnnotateSpec: ChatRichBlockSpec {
     }
 
     public static func parse(_ code: String) -> Result<ChatAnnotateSpec, ChatVisualizationError> {
-        ChatRichBlockJSON.object(code, kind: .annotate).flatMap { obj in
-            guard let image = ChatRichBlockJSON.string(obj, "image", "imageId", "src") else {
-                return .failure(ChatVisualizationError("An annotate block needs an image (a Library item or attachment id)."))
-            }
-            let raw = ChatRichBlockJSON.objects(obj, "marks")
-            guard !raw.isEmpty else {
-                return .failure(ChatVisualizationError("An annotate block needs a marks list."))
-            }
-            let marks = raw.compactMap { entry -> ChatAnnotateMark? in
-                guard let x = ChatRichBlockJSON.number(entry, "x"),
-                      let y = ChatRichBlockJSON.number(entry, "y"),
-                      let note = ChatRichBlockJSON.string(entry, "note", "text")
-                else { return nil }
-                return ChatAnnotateMark(
-                    x: x,
-                    y: y,
-                    w: ChatRichBlockJSON.number(entry, "w", "width"),
-                    h: ChatRichBlockJSON.number(entry, "h", "height"),
-                    label: ChatRichBlockJSON.string(entry, "label"),
-                    note: note
-                )
-            }
-            guard !marks.isEmpty else {
-                return .failure(ChatVisualizationError("Each mark needs x, y and a note."))
-            }
-            return .success(ChatAnnotateSpec(title: PlanParse.title(obj), image: image, marks: marks))
+        RustRichBlock.parse({ try parseRbAnnotate(source: code) }) { rb in
+            ChatAnnotateSpec(
+                title: rb.title,
+                image: rb.image,
+                // The initializer clamps each mark to the image; Rust passes them as written.
+                marks: rb.marks.map { ChatAnnotateMark(x: $0.x, y: $0.y, w: $0.w, h: $0.h, label: $0.label, note: $0.note) }
+            )
         }
     }
 
