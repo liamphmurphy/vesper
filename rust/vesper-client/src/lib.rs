@@ -6,5 +6,7 @@
 //! holding a lock (AGENTS.md, "Rust client core").
 
 pub mod markdown;
+pub mod rich_blocks;
+pub mod scenes;
 
 uniffi::setup_scaffolding!();
