@@ -92,33 +92,7 @@ public enum AnyJSONValue: Codable, Sendable, Equatable, Hashable {
 
 // MARK: - ERD Layout Models
 
-public struct ERDCardFrame: Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var table: DBTableSchema
-    public var x: Double
-    public var y: Double
-    public var width: Double
-    public var height: Double
-    public var clusterIndex: Int
-
-    public init(
-        id: String,
-        table: DBTableSchema,
-        x: Double,
-        y: Double,
-        width: Double,
-        height: Double,
-        clusterIndex: Int
-    ) {
-        self.id = id
-        self.table = table
-        self.x = x
-        self.y = y
-        self.width = width
-        self.height = height
-        self.clusterIndex = clusterIndex
-    }
-
+extension ERDCardFrame {
     public var minX: Double { x }
     public var maxX: Double { x + width }
     public var minY: Double { y }
@@ -127,24 +101,6 @@ public struct ERDCardFrame: Sendable, Equatable, Hashable, Identifiable {
     public var midY: Double { y + height / 2.0 }
 }
 
-public struct ERDLayoutResult: Sendable, Equatable {
-    public var frames: [ERDCardFrame]
-    public var framesById: [String: ERDCardFrame]
-    public var canvasWidth: Double
-    public var canvasHeight: Double
-
-    public init(
-        frames: [ERDCardFrame] = [],
-        framesById: [String: ERDCardFrame] = [:],
-        canvasWidth: Double = 800,
-        canvasHeight: Double = 600
-    ) {
-        self.frames = frames
-        self.framesById = framesById
-        self.canvasWidth = canvasWidth
-        self.canvasHeight = canvasHeight
-    }
-}
 
 // MARK: - EXPLAIN Tree Models
 

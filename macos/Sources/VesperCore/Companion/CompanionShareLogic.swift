@@ -4,18 +4,6 @@ import UniformTypeIdentifiers
 import VesperClient
 
 /// What the iPhone share sheet handed the share extension, already reduced to what Vesper uses.
-public struct CompanionSharedContent: Sendable, Equatable {
-    public var urls: [URL]
-    public var text: String
-    /// The page or item title the sharing app supplied, if any.
-    public var title: String?
-
-    public init(urls: [URL] = [], text: String = "", title: String? = nil) {
-        self.urls = urls
-        self.text = text
-        self.title = title
-    }
-}
 
 /// Builds the share extension's API calls and prefilled text, kept out of the extension so they
 /// can be tested.

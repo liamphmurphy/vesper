@@ -1,28 +1,6 @@
 import Foundation
 import VesperClient
 
-public struct OwnerAuthStatus: Codable, Sendable, Equatable {
-    public var claimed: Bool
-    public var passwordSet: Bool
-    public var signedIn: Bool
-
-    public init(claimed: Bool, passwordSet: Bool, signedIn: Bool) {
-        self.claimed = claimed
-        self.passwordSet = passwordSet
-        self.signedIn = signedIn
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case claimed
-        case passwordSet = "password_set"
-        case signedIn = "signed_in"
-    }
-}
-
-public enum OwnerAuthField: String, Sendable, Equatable {
-    case login
-    case password
-}
 
 public enum OwnerCredentialsResult: Sendable, Equatable {
     case success(OwnerAuthStatus)

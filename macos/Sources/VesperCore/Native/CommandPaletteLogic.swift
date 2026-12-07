@@ -5,28 +5,10 @@ import VesperClient
 
 /// A searchable item type in the command palette: a filter chip (or More menu entry),
 /// an `is:` filter token, and the `/search` kinds it maps to.
-public enum CommandPaletteType: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
-    case page
-    case chat
-    case space
-    case people
-    case workflow
-    case memory
-    case canvas
-    case course
-    case library
-    case scheduled
-    case artifact
-    case app
-
+extension CommandPaletteType: Identifiable {
     public var id: String { rawValue }
-
-    /// Primary filter chips shown in the top bar (cycled with `Tab` / `⇧Tab`).
     public static let chipTypes: [CommandPaletteType] = [.page, .chat, .space, .people, .workflow]
-
-    /// Secondary types shown inside the `More +` popover.
     public static let moreTypes: [CommandPaletteType] = allCases.filter { !chipTypes.contains($0) }
-
     public var label: String {
         switch self {
         case .page: "Pages"
@@ -43,7 +25,6 @@ public enum CommandPaletteType: String, Codable, Sendable, CaseIterable, Hashabl
         case .app: "Apps"
         }
     }
-
     public var singularLabel: String {
         switch self {
         case .page: "Page"
@@ -60,8 +41,6 @@ public enum CommandPaletteType: String, Codable, Sendable, CaseIterable, Hashabl
         case .app: "App"
         }
     }
-
-    /// Plural noun for "+ N more …" and empty-state copy.
     public var noun: String {
         switch self {
         case .page: "pages"
@@ -78,10 +57,7 @@ public enum CommandPaletteType: String, Codable, Sendable, CaseIterable, Hashabl
         case .app: "apps"
         }
     }
-
     public var token: String { "is:\(rawValue)" }
-
-    /// The `/search` kind strings covered by this type.
     public var searchKinds: [String] {
         switch self {
         case .page: ["page"]
@@ -98,13 +74,10 @@ public enum CommandPaletteType: String, Codable, Sendable, CaseIterable, Hashabl
         case .app: []
         }
     }
-
-    /// Single `API.SearchType` when one kind covers this type (nil for multi-kind `.people` or local `.app`).
     public var singleSearchType: API.SearchType? {
         guard searchKinds.count == 1, let first = searchKinds.first else { return nil }
         return API.SearchType(rawValue: first)
     }
-
     public var sfSymbol: String {
         switch self {
         case .page: "doc.text"
@@ -125,19 +98,6 @@ public enum CommandPaletteType: String, Codable, Sendable, CaseIterable, Hashabl
 
 // MARK: - Filter, Query & Link Models
 
-public struct CommandPaletteFilters: Sendable, Equatable {
-    public var text: String
-    public var types: [CommandPaletteType]
-    public var status: String?
-    public var tokens: [String]
-
-    public init(text: String = "", types: [CommandPaletteType] = [], status: String? = nil, tokens: [String] = []) {
-        self.text = text
-        self.types = types
-        self.status = status
-        self.tokens = tokens
-    }
-}
 
 public typealias CommandPaletteTextPart = ShWsCpTextPart
 public typealias CommandPaletteLink = ShWsCpLink

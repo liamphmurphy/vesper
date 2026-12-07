@@ -3,18 +3,7 @@ import VesperClient
 
 public typealias ChatContextMeterTone = CcChatContextMeterTone
 
-public struct ChatRolloverPreset: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let label: String
-    /// `nil` inherits server default (160k); `0` disables auto-compaction; `> 0` sets an explicit token threshold.
-    public let value: Int?
-
-    public init(id: String, label: String, value: Int?) {
-        self.id = id
-        self.label = label
-        self.value = value
-    }
-
+extension ChatRolloverPreset {
     fileprivate init(_ rust: CcChatRolloverPreset) {
         self.init(id: rust.id, label: rust.label, value: rust.value.map(Int.init))
     }

@@ -3,14 +3,8 @@ import VesperClient
 
 // MARK: - Security, Privacy & Proxy Configuration Models
 
-public enum BrowserPermissionKind: String, Codable, Sendable, CaseIterable, Identifiable, Hashable {
-    case camera
-    case microphone
-    case geolocation
-    case downloads
-
+extension BrowserPermissionKind: Identifiable {
     public var id: String { rawValue }
-
     public var label: String {
         switch self {
         case .camera: return "Camera"
@@ -19,7 +13,6 @@ public enum BrowserPermissionKind: String, Codable, Sendable, CaseIterable, Iden
         case .downloads: return "Downloads"
         }
     }
-
     public var icon: String {
         switch self {
         case .camera: return "video"
@@ -30,13 +23,8 @@ public enum BrowserPermissionKind: String, Codable, Sendable, CaseIterable, Iden
     }
 }
 
-public enum BrowserPermissionSetting: String, Codable, Sendable, CaseIterable, Identifiable, Hashable {
-    case ask
-    case allow
-    case deny
-
+extension BrowserPermissionSetting: Identifiable {
     public var id: String { rawValue }
-
     public var label: String {
         switch self {
         case .ask: return "Ask"
@@ -46,13 +34,8 @@ public enum BrowserPermissionSetting: String, Codable, Sendable, CaseIterable, I
     }
 }
 
-public enum BrowserProxyMode: String, Codable, Sendable, CaseIterable, Identifiable, Hashable {
-    case none
-    case httpConnect
-    case socks5
-
+extension BrowserProxyMode: Identifiable {
     public var id: String { rawValue }
-
     public var label: String {
         switch self {
         case .none: return "System Default"
@@ -62,88 +45,15 @@ public enum BrowserProxyMode: String, Codable, Sendable, CaseIterable, Identifia
     }
 }
 
-public struct BrowserProxyConfig: Codable, Sendable, Equatable, Hashable {
-    public var mode: BrowserProxyMode
-    public var host: String
-    public var port: Int
-    public var applyToPrivateTabs: Bool
-
-    public init(
-        mode: BrowserProxyMode = .none,
-        host: String = "",
-        port: Int = 1080,
-        applyToPrivateTabs: Bool = true
-    ) {
-        self.mode = mode
-        self.host = host
-        self.port = port
-        self.applyToPrivateTabs = applyToPrivateTabs
-    }
-
+extension BrowserProxyConfig {
     public static let none = BrowserProxyConfig()
-
     public var isConfigured: Bool {
         brSecurityProxyIsConfigured(mode: mode.rawValue, host: host, port: Int64(port))
     }
-
-    enum CodingKeys: String, CodingKey {
-        case mode, host, port
-        case applyToPrivateTabs = "apply_to_private_tabs"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        mode = try c.decodeIfPresent(BrowserProxyMode.self, forKey: .mode) ?? .none
-        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
-        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 1080
-        applyToPrivateTabs = try c.decodeIfPresent(Bool.self, forKey: .applyToPrivateTabs) ?? true
-    }
 }
 
-public struct BrowserSecurityConfig: Codable, Sendable, Equatable, Hashable {
-    public var httpsOnlyMode: Bool
-    public var lockdownModeEnabled: Bool
-    public var stripTrackingParameters: Bool
-    public var requireTouchIDForAutofill: Bool
-    public var confirmDownloads: Bool
-    public var blockTopLevelDataNavigations: Bool
-
-    public init(
-        httpsOnlyMode: Bool = false,
-        lockdownModeEnabled: Bool = false,
-        stripTrackingParameters: Bool = true,
-        requireTouchIDForAutofill: Bool = false,
-        confirmDownloads: Bool = true,
-        blockTopLevelDataNavigations: Bool = true
-    ) {
-        self.httpsOnlyMode = httpsOnlyMode
-        self.lockdownModeEnabled = lockdownModeEnabled
-        self.stripTrackingParameters = stripTrackingParameters
-        self.requireTouchIDForAutofill = requireTouchIDForAutofill
-        self.confirmDownloads = confirmDownloads
-        self.blockTopLevelDataNavigations = blockTopLevelDataNavigations
-    }
-
+extension BrowserSecurityConfig {
     public static let `default` = BrowserSecurityConfig()
-
-    enum CodingKeys: String, CodingKey {
-        case httpsOnlyMode = "https_only_mode"
-        case lockdownModeEnabled = "lockdown_mode_enabled"
-        case stripTrackingParameters = "strip_tracking_parameters"
-        case requireTouchIDForAutofill = "require_touch_id_for_autofill"
-        case confirmDownloads = "confirm_downloads"
-        case blockTopLevelDataNavigations = "block_top_level_data_navigations"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        httpsOnlyMode = try c.decodeIfPresent(Bool.self, forKey: .httpsOnlyMode) ?? false
-        lockdownModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .lockdownModeEnabled) ?? false
-        stripTrackingParameters = try c.decodeIfPresent(Bool.self, forKey: .stripTrackingParameters) ?? true
-        requireTouchIDForAutofill = try c.decodeIfPresent(Bool.self, forKey: .requireTouchIDForAutofill) ?? false
-        confirmDownloads = try c.decodeIfPresent(Bool.self, forKey: .confirmDownloads) ?? true
-        blockTopLevelDataNavigations = try c.decodeIfPresent(Bool.self, forKey: .blockTopLevelDataNavigations) ?? true
-    }
 }
 
 // MARK: - Connection Security & Certificate Summary
@@ -175,30 +85,6 @@ public enum BrowserConnectionSecurity: Sendable, Equatable {
     }
 }
 
-public struct BrowserCertificateSummary: Sendable, Equatable {
-    public var subject: String
-    public var issuer: String
-    public var validFrom: Date?
-    public var validUntil: Date?
-    public var chainCount: Int
-    public var isTrusted: Bool
-
-    public init(
-        subject: String,
-        issuer: String = "",
-        validFrom: Date? = nil,
-        validUntil: Date? = nil,
-        chainCount: Int = 1,
-        isTrusted: Bool = true
-    ) {
-        self.subject = subject
-        self.issuer = issuer
-        self.validFrom = validFrom
-        self.validUntil = validUntil
-        self.chainCount = chainCount
-        self.isTrusted = isTrusted
-    }
-}
 
 // MARK: - IDN / Punycode Homograph Guard
 

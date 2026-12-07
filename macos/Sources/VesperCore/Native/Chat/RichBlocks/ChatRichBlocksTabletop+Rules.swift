@@ -252,20 +252,6 @@ extension CcChatTabDiceExpression {
 }
 
 /// One die thrown in a roll.
-public struct TabDieRoll: Sendable, Equatable, Hashable, Codable {
-    public var sides: Int
-    public var value: Int
-    /// The lower (or higher) d20 that Advantage (or Disadvantage) set aside.
-    public var dropped: Bool
-    public var negative: Bool
-
-    public init(sides: Int, value: Int, dropped: Bool = false, negative: Bool = false) {
-        self.sides = sides
-        self.value = value
-        self.dropped = dropped
-        self.negative = negative
-    }
-}
 
 /// A finished roll, as the card's recent-rolls strip shows it.
 public struct TabRollResult: Sendable, Equatable, Hashable, Codable {

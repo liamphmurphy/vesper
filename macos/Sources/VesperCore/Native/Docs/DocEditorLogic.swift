@@ -34,29 +34,10 @@ public enum DocReviewSegment: Sendable, Equatable, Identifiable {
     }
 }
 
-public struct DocHeadingItem: Sendable, Equatable, Hashable, Identifiable, Codable {
-    public let index: Int
-    public let level: Int
-    public let text: String
-
+extension DocHeadingItem: Identifiable {
     public var id: String { "doc-h-\(index)" }
-
-    public init(index: Int, level: Int, text: String) {
-        self.index = index
-        self.level = level
-        self.text = text
-    }
 }
 
-public struct DocQuoteRange: Sendable, Equatable, Codable {
-    public let start: Int
-    public let end: Int
-
-    public init(start: Int, end: Int) {
-        self.start = start
-        self.end = end
-    }
-}
 
 public struct DocPersonaMention: Sendable, Equatable {
     public let instruction: String

@@ -16,37 +16,6 @@ public enum Tone: String, Codable, Sendable, Hashable {
     }
 }
 
-public enum ColorMode: String, Codable, Sendable, Hashable {
-    case dark, light
-}
-
-public struct MenuItem: Codable, Sendable, Hashable, Identifiable {
-    public var id: String
-    public var label: String?
-    public var icon: String?
-    public var separator: Bool?
-    public var destructive: Bool?
-    public var disabled: Bool?
-    public var checked: Bool?
-    public var shortcut: String?
-    public var children: [MenuItem]?
-
-    public init(id: String, label: String? = nil, icon: String? = nil, separator: Bool? = nil, destructive: Bool? = nil,
-                disabled: Bool? = nil, checked: Bool? = nil, shortcut: String? = nil, children: [MenuItem]? = nil) {
-        self.id = id; self.label = label; self.icon = icon; self.separator = separator; self.destructive = destructive
-        self.disabled = disabled; self.checked = checked; self.shortcut = shortcut; self.children = children
-    }
-}
-
-public struct Avatar: Codable, Sendable, Hashable {
-    public var initials: String
-    public var color: String?
-    public var imageUrl: String?
-
-    public init(initials: String, color: String? = nil, imageUrl: String? = nil) {
-        self.initials = initials; self.color = color; self.imageUrl = imageUrl
-    }
-}
 
 public struct NavBadge: Codable, Sendable, Hashable {
     public var text: String
@@ -79,22 +48,6 @@ public struct NavItem: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-public struct NavAction: Codable, Sendable, Hashable, Identifiable {
-    public var id: String
-    public var label: String
-    public var icon: String
-    public var accent: Bool?
-    public var disabled: Bool?
-    public var menu: [MenuItem]?
-    public var showsLabel: Bool?
-
-    public init(id: String, label: String, icon: String, accent: Bool? = nil, disabled: Bool? = nil, menu: [MenuItem]? = nil,
-                showsLabel: Bool? = nil) {
-        self.id = id; self.label = label; self.icon = icon; self.accent = accent; self.disabled = disabled; self.menu = menu
-        self.showsLabel = showsLabel
-    }
-}
-
 public struct NavSection: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var title: String?
@@ -112,50 +65,7 @@ public struct NavSection: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-public struct NavPickerOption: Codable, Sendable, Hashable {
-    public var value: String
-    public var label: String
-    public var icon: String?
 
-    public init(value: String, label: String, icon: String? = nil) { self.value = value; self.label = label; self.icon = icon }
-}
-
-public struct NavPicker: Codable, Sendable, Hashable {
-    public var id: String
-    public var value: String
-    public var options: [NavPickerOption]
-
-    public init(id: String, value: String, options: [NavPickerOption]) { self.id = id; self.value = value; self.options = options }
-}
-
-public struct NavFilterOption: Codable, Sendable, Hashable {
-    public var value: String
-    public var label: String
-    public var checked: Bool
-
-    public init(value: String, label: String, checked: Bool) { self.value = value; self.label = label; self.checked = checked }
-}
-
-/// A pull-down with check marks in the header row; choosing an option sends `nav.filter`.
-public struct NavFilterMenu: Codable, Sendable, Hashable, Identifiable {
-    public var id: String
-    public var label: String
-    public var icon: String?
-    public var options: [NavFilterOption]
-    public var multiple: Bool?
-
-    public init(id: String, label: String, icon: String? = nil, options: [NavFilterOption], multiple: Bool? = nil) {
-        self.id = id; self.label = label; self.icon = icon; self.options = options; self.multiple = multiple
-    }
-}
-
-public struct NavSearch: Codable, Sendable, Hashable {
-    public var id: String
-    public var placeholder: String
-    public var value: String
-
-    public init(id: String, placeholder: String, value: String) { self.id = id; self.placeholder = placeholder; self.value = value }
-}
 
 public struct NavModel: Codable, Sendable, Hashable, Identifiable {
     public var id: String
@@ -174,9 +84,6 @@ public struct NavModel: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-public enum AreaId: String, Codable, Sendable, Hashable {
-    case home, chat, spaces, knowledge, library, browser, apps
-}
 
 public struct AreaBadge: Codable, Sendable, Hashable {
     public var text: String?
@@ -194,17 +101,6 @@ public struct ShellArea: Codable, Sendable, Hashable, Identifiable {
 
     public init(id: AreaId, label: String, icon: String, href: String, badge: AreaBadge? = nil) {
         self.id = id; self.label = label; self.icon = icon; self.href = href; self.badge = badge
-    }
-}
-
-public struct ShellApp: Codable, Sendable, Hashable, Identifiable {
-    public var id: String
-    public var label: String
-    public var icon: String
-    public var href: String
-
-    public init(id: String, label: String, icon: String, href: String) {
-        self.id = id; self.label = label; self.icon = icon; self.href = href
     }
 }
 
@@ -228,38 +124,7 @@ public struct ShellModel: Codable, Sendable, Hashable {
     }
 }
 
-public enum ToolbarItemKind: String, Codable, Sendable, Hashable {
-    case button, menu, toggle
-}
 
-public struct ToolbarItem: Codable, Sendable, Hashable, Identifiable {
-    public var id: String
-    public var label: String
-    public var icon: String?
-    public var kind: ToolbarItemKind
-    public var menu: [MenuItem]?
-    public var on: Bool?
-    public var disabled: Bool?
-    public var accent: Bool?
-    /// Show the label as text next to the icon or avatar.
-    public var showsLabel: Bool?
-    /// A picture or initials instead of the icon.
-    public var avatar: Avatar?
-    /// Right after the title (or tabs), or (default) before the shell's own items.
-    public var placement: ToolbarPlacement?
-
-    public init(id: String, label: String, icon: String? = nil, kind: ToolbarItemKind, menu: [MenuItem]? = nil,
-                on: Bool? = nil, disabled: Bool? = nil, accent: Bool? = nil, showsLabel: Bool? = nil,
-                avatar: Avatar? = nil, placement: ToolbarPlacement? = nil) {
-        self.id = id; self.label = label; self.icon = icon; self.kind = kind; self.menu = menu
-        self.on = on; self.disabled = disabled; self.accent = accent
-        self.showsLabel = showsLabel; self.avatar = avatar; self.placement = placement
-    }
-}
-
-public enum ToolbarPlacement: String, Codable, Sendable, Hashable {
-    case leading, trailing
-}
 
 /// One button in the right rail (protocol.ts RailItem).
 public struct RailItem: Codable, Sendable, Hashable, Identifiable {
@@ -288,15 +153,6 @@ public struct RailItem: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-public struct RailCharacter: Codable, Sendable, Hashable {
-    /// "claude-code", "codex" or "antigravity"; any other name has no character.
-    public var harness: String
-    public var working: Bool
-    /// The small label under the character.
-    public var name: String?
-
-    public init(harness: String, working: Bool, name: String? = nil) { self.harness = harness; self.working = working; self.name = name }
-}
 
 public enum UsageTone: String, Codable, Sendable, Hashable {
     case normal, warn, limited
@@ -328,9 +184,6 @@ public struct RailUsage: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-public enum RailItemKind: String, Codable, Sendable, Hashable {
-    case button, needsYou
-}
 
 /// The right rail, top to bottom: the page's dock controls, then status, then links.
 public struct RailModel: Codable, Sendable, Hashable {
@@ -345,13 +198,6 @@ public struct RailModel: Codable, Sendable, Hashable {
 
 // MARK: - Native inspector
 
-public struct CompanionContext: Codable, Sendable, Hashable {
-    public var path: String?
-
-    public init(path: String? = nil) {
-        self.path = path
-    }
-}
 
 public enum InspectorTabKind: String, Codable, Sendable, Hashable {
     case native, companion, panel, web
@@ -368,16 +214,6 @@ public enum InspectorWidth: String, Codable, Sendable, Hashable {
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self = InspectorWidth(rawValue: raw) ?? .regular
-    }
-}
-
-public struct InspectorPanelSpec: Codable, Sendable, Hashable {
-    public var kind: String
-    public var key: String
-    public var propsJson: String
-
-    public init(kind: String, key: String, propsJson: String) {
-        self.kind = kind; self.key = key; self.propsJson = propsJson
     }
 }
 
@@ -409,23 +245,6 @@ public struct InspectorOption: Codable, Sendable, Hashable {
 
     public init(value: String, label: String, icon: String? = nil, tone: Tone? = nil) {
         self.value = value; self.label = label; self.icon = icon; self.tone = tone
-    }
-}
-
-public struct InspectorAction: Codable, Sendable, Hashable, Identifiable {
-    public var id: String
-    public var label: String
-    public var icon: String?
-    public var accent: Bool?
-    public var destructive: Bool?
-    public var active: Bool?
-    public var disabled: Bool?
-    public var menu: [MenuItem]?
-
-    public init(id: String, label: String, icon: String? = nil, accent: Bool? = nil, destructive: Bool? = nil,
-                active: Bool? = nil, disabled: Bool? = nil, menu: [MenuItem]? = nil) {
-        self.id = id; self.label = label; self.icon = icon; self.accent = accent; self.destructive = destructive
-        self.active = active; self.disabled = disabled; self.menu = menu
     }
 }
 
@@ -463,16 +282,6 @@ public struct InspectorStep: Codable, Sendable, Hashable, Identifiable {
 
     public init(id: String, text: String, state: InspectorStepState, interactive: Bool? = nil) {
         self.id = id; self.text = text; self.state = state; self.interactive = interactive
-    }
-}
-
-public struct InspectorBarPoint: Codable, Sendable, Hashable {
-    public var label: String
-    public var value: Double
-    public var secondary: Double?
-
-    public init(label: String, value: Double, secondary: Double? = nil) {
-        self.label = label; self.value = value; self.secondary = secondary
     }
 }
 
@@ -580,13 +389,6 @@ public struct InspectorModel: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-public enum ApprovalScope: String, Codable, Sendable, Hashable {
-    case runApprovals = "run_approvals"
-    case pushRequests = "push_requests"
-    case connectorApprovals = "connector_approvals"
-    case secretApprovals = "secret_approvals"
-    case vmCapabilities = "vm_capabilities"
-}
 
 public enum ToastTone: String, Codable, Sendable, Hashable {
     case neutral, success, error
@@ -597,42 +399,6 @@ public enum ToastTone: String, Codable, Sendable, Hashable {
     }
 }
 
-public enum ToastEventKind: String, Codable, Sendable, Hashable {
-    case action, dismissed, timeout
-}
-
-public enum CommandPaletteScope: String, Codable, Sendable, Hashable {
-    case all, page, knowledge, type
-}
-
-public struct CommandPaletteRequest: Codable, Sendable, Hashable {
-    public var path: String?
-    public var search: String?
-    public var scope: CommandPaletteScope?
-    public var scopeType: String?
-    public var scopeLabel: String?
-    public var includeAgent: Bool?
-    public var query: String?
-
-    public init(path: String? = nil, search: String? = nil, scope: CommandPaletteScope? = nil,
-                scopeType: String? = nil, scopeLabel: String? = nil, includeAgent: Bool? = nil,
-                query: String? = nil) {
-        self.path = path; self.search = search; self.scope = scope
-        self.scopeType = scopeType; self.scopeLabel = scopeLabel
-        self.includeAgent = includeAgent; self.query = query
-    }
-}
-
-public struct QuickLookItem: Codable, Sendable, Hashable {
-    public var url: String
-    public var title: String
-    public var filename: String?
-    public var contentType: String?
-
-    public init(url: String, title: String, filename: String? = nil, contentType: String? = nil) {
-        self.url = url; self.title = title; self.filename = filename; self.contentType = contentType
-    }
-}
 
 // MARK: - Page -> shell
 
@@ -782,9 +548,6 @@ public enum PageMessage: Sendable, Equatable, Decodable {
 
 // MARK: - Shell -> page
 
-public enum ShellCommandName: String, Codable, Sendable, Hashable, CaseIterable {
-    case openCommandMenu, newChat, toggleCompanion, showShortcuts, find, focusContent
-}
 
 /// Shell → page. Encoded to JSON and dispatched as the detail of a "vesper-native" CustomEvent.
 public enum NativeCommand: Sendable, Equatable, Codable {

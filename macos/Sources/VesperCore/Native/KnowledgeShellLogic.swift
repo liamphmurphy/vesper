@@ -487,27 +487,6 @@ public struct KnowledgeImportEntryClassification: Sendable, Equatable {
     }
 }
 
-public struct KnowledgeImportReportSummary: Sendable, Equatable {
-    public var createdOrUpdated: Int
-    public var unchanged: Int
-    public var conflicts: Int
-    public var skippedOrFailed: Int
-    public var failures: [KnowledgeImportResult]
-
-    public init(
-        createdOrUpdated: Int,
-        unchanged: Int,
-        conflicts: Int,
-        skippedOrFailed: Int,
-        failures: [KnowledgeImportResult]
-    ) {
-        self.createdOrUpdated = createdOrUpdated
-        self.unchanged = unchanged
-        self.conflicts = conflicts
-        self.skippedOrFailed = skippedOrFailed
-        self.failures = failures
-    }
-}
 
 // MARK: - Typed FFI Adapters (KnowledgeAPI <-> Kn*)
 

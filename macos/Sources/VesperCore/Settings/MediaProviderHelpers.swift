@@ -13,28 +13,8 @@ public struct MediaProviderStatus: Sendable, Equatable {
 }
 
 /// Active-engine overview for one media capability (music, video, tts, ...).
-public struct MediaCapabilityGroup: Sendable, Equatable, Identifiable {
-    public let capability: API.MediaCapability
-    public let label: String
-    public let providers: [API.MediaProvider]
-    public let active: API.MediaProvider?
-    public let selectedId: String?
-
+extension MediaCapabilityGroup: Identifiable {
     public var id: String { capability.rawValue }
-
-    public init(
-        capability: API.MediaCapability,
-        label: String,
-        providers: [API.MediaProvider],
-        active: API.MediaProvider?,
-        selectedId: String?
-    ) {
-        self.capability = capability
-        self.label = label
-        self.providers = providers
-        self.active = active
-        self.selectedId = selectedId
-    }
 }
 
 /// Pure helpers for schema-driven media provider settings (Swift adapter over Rust `shell/settings/media_provider.rs`).

@@ -28,15 +28,10 @@ private enum KnowledgeBasesRust {
 /// Dynamic JSON value for Knowledge Base properties, filters, and computed cells.
 public typealias KnowledgeBaseValue = JSONValue
 
-public enum KnowledgeBaseViewType: String, Codable, Sendable, CaseIterable, Hashable {
-    case table
-    case board
-    case gallery
-
+extension KnowledgeBaseViewType {
     public var label: String {
         KnowledgeBasesRust.viewMeta(self).label
     }
-
     public var sfSymbol: String {
         KnowledgeBasesRust.viewMeta(self).sfSymbol
     }
@@ -65,64 +60,9 @@ public struct KnowledgeBaseFilter: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-public struct KnowledgeBaseSort: Codable, Sendable, Equatable, Hashable {
-    public var field: String
-    public var dir: String
 
-    public init(field: String, dir: String = "asc") {
-        self.field = field
-        self.dir = dir
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        field = try c.decodeIfPresent(String.self, forKey: .field) ?? "title"
-        dir = try c.decodeIfPresent(String.self, forKey: .dir) ?? "asc"
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case field, dir
-    }
-}
-
-public struct KnowledgeBaseColumn: Codable, Sendable, Equatable, Hashable, Identifiable {
+extension KnowledgeBaseColumn: Identifiable {
     public var id: String { key }
-    public var key: String
-    public var label: String
-    public var type: String
-    public var formula: String?
-    public var width: Int?
-    public var hidden: Bool?
-
-    public init(
-        key: String,
-        label: String,
-        type: String = "text",
-        formula: String? = nil,
-        width: Int? = nil,
-        hidden: Bool? = nil
-    ) {
-        self.key = key
-        self.label = label
-        self.type = type
-        self.formula = formula
-        self.width = width
-        self.hidden = hidden
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        key = try c.decodeIfPresent(String.self, forKey: .key) ?? ""
-        label = try c.decodeIfPresent(String.self, forKey: .label) ?? key
-        type = try c.decodeIfPresent(String.self, forKey: .type) ?? "text"
-        formula = try c.decodeIfPresent(String.self, forKey: .formula)
-        width = try c.decodeIfPresent(Int.self, forKey: .width)
-        hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden)
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case key, label, type, formula, width, hidden
-    }
 }
 
 public struct KnowledgeBaseSpec: Codable, Sendable, Equatable, Hashable {
@@ -471,13 +411,6 @@ public struct KnowledgeBaseInput: Codable, Sendable, Equatable {
     }
 }
 
-public struct KnowledgeBaseDeleteResponse: Codable, Sendable, Equatable {
-    public var deleted: Bool
-
-    public init(deleted: Bool = true) {
-        self.deleted = deleted
-    }
-}
 
 public struct KnowledgeBaseQueryBody: Codable, Sendable, Equatable {
     public var spec: KnowledgeBaseSpec?

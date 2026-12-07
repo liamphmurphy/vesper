@@ -95,21 +95,8 @@ public struct ChatStreamingPacer: Sendable, Equatable {
 }
 
 /// One newly-revealed UTF-16 character range fading smoothly from 0 → 1 opacity.
-public struct StreamingFadeRun: Sendable, Equatable {
-    public var location: Int
-    public var length: Int
-    public var startedAt: TimeInterval
-    public var duration: TimeInterval
-
-    public init(location: Int, length: Int, startedAt: TimeInterval, duration: TimeInterval) {
-        self.location = location
-        self.length = length
-        self.startedAt = startedAt
-        self.duration = duration
-    }
-
+extension StreamingFadeRun {
     public var upperBound: Int { location + length }
-
     public var nsRange: NSRange { NSRange(location: location, length: length) }
 }
 

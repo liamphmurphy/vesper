@@ -22,19 +22,6 @@ extension CsStrippedContext {
 
 // MARK: - Sources & Citations (`web/lib/chat-sources.ts`)
 
-public struct ChatListedSource: Sendable, Equatable, Hashable {
-    public var title: String
-    public var url: String
-    public var number: Int?
-    public var ref: String?
-
-    public init(title: String, url: String, number: Int? = nil, ref: String? = nil) {
-        self.title = title
-        self.url = url
-        self.number = number
-        self.ref = ref
-    }
-}
 
 // MARK: - Transcript Segments
 

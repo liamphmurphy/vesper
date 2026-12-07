@@ -191,89 +191,8 @@ public struct SheetWorkbook: Codable, Sendable, Equatable, Hashable, Identifiabl
 }
 
 /// Lightweight listing entry for a workbook.
-public struct SheetWorkbookSummary: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var workspaceId: String
-    public var userId: String
-    public var spaceId: String?
-    public var title: String
-    public var description: String
-    public var version: Int
-    public var sheetCount: Int
-    public var sheetNames: [String]
-    public var createdAt: String
-    public var updatedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, title, description, version
-        case workspaceId = "workspace_id"
-        case userId = "user_id"
-        case spaceId = "space_id"
-        case sheetCount = "sheet_count"
-        case sheetNames = "sheet_names"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-
-    public init(
-        id: String = "",
-        workspaceId: String = "",
-        userId: String = "",
-        spaceId: String? = nil,
-        title: String = "",
-        description: String = "",
-        version: Int = 1,
-        sheetCount: Int = 0,
-        sheetNames: [String] = [],
-        createdAt: String = "",
-        updatedAt: String = ""
-    ) {
-        self.id = id
-        self.workspaceId = workspaceId
-        self.userId = userId
-        self.spaceId = spaceId
-        self.title = title
-        self.description = description
-        self.version = version
-        self.sheetCount = sheetCount
-        self.sheetNames = sheetNames
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        workspaceId = try c.decodeIfPresent(String.self, forKey: .workspaceId) ?? ""
-        userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
-        spaceId = try c.decodeIfPresent(String.self, forKey: .spaceId)
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
-        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
-        sheetCount = try c.decodeIfPresent(Int.self, forKey: .sheetCount) ?? 0
-        sheetNames = try c.decodeIfPresent([String].self, forKey: .sheetNames) ?? []
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
-    }
-}
 
 /// Response wrapper for `GET /api/v1/sheets`.
-public struct SheetWorkbookListResponse: Codable, Sendable, Equatable, Hashable {
-    public var workbooks: [SheetWorkbookSummary]
-
-    enum CodingKeys: String, CodingKey {
-        case workbooks
-    }
-
-    public init(workbooks: [SheetWorkbookSummary] = []) {
-        self.workbooks = workbooks
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        workbooks = try c.decodeIfPresent([SheetWorkbookSummary].self, forKey: .workbooks) ?? []
-    }
-}
 
 /// Computed output of a single evaluated cell.
 public struct EvaluatedSheetCell: Codable, Sendable, Equatable, Hashable {
@@ -492,52 +411,6 @@ public struct SheetOp: Codable, Sendable, Equatable, Hashable {
 }
 
 /// Cell-level before/after diff entry for proposal previews.
-public struct SheetCellDiff: Codable, Sendable, Equatable, Hashable {
-    public var sheet: String
-    public var cell: String
-    public var oldRaw: String
-    public var newRaw: String
-    public var oldDisplay: String
-    public var newDisplay: String
-    public var kind: String
-
-    enum CodingKeys: String, CodingKey {
-        case sheet, cell, kind
-        case oldRaw = "old_raw"
-        case newRaw = "new_raw"
-        case oldDisplay = "old_display"
-        case newDisplay = "new_display"
-    }
-
-    public init(
-        sheet: String = "",
-        cell: String = "",
-        oldRaw: String = "",
-        newRaw: String = "",
-        oldDisplay: String = "",
-        newDisplay: String = "",
-        kind: String = "modified"
-    ) {
-        self.sheet = sheet
-        self.cell = cell
-        self.oldRaw = oldRaw
-        self.newRaw = newRaw
-        self.oldDisplay = oldDisplay
-        self.newDisplay = newDisplay
-        self.kind = kind
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        sheet = try c.decodeIfPresent(String.self, forKey: .sheet) ?? ""
-        cell = try c.decodeIfPresent(String.self, forKey: .cell) ?? ""
-        oldRaw = try c.decodeIfPresent(String.self, forKey: .oldRaw) ?? ""
-        newRaw = try c.decodeIfPresent(String.self, forKey: .newRaw) ?? ""
-        oldDisplay = try c.decodeIfPresent(String.self, forKey: .oldDisplay) ?? ""
-        newDisplay = try c.decodeIfPresent(String.self, forKey: .newDisplay) ?? ""
-        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "modified"
-    }
-}
 
 /// Staged set of SheetOps proposed by a persona/agent for human review before applying.
 public struct SheetProposal: Codable, Sendable, Equatable, Hashable, Identifiable {

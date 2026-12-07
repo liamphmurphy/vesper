@@ -254,15 +254,6 @@ public struct DesignReviewChange: Sendable, Identifiable {
     public let needs: [Int]
 }
 
-public struct DesignOpDecision: Sendable, Equatable {
-    public var state: API.ResolveDesignProposalBody.DecisionsItem.State
-    public var reason: String?
-
-    public init(state: API.ResolveDesignProposalBody.DecisionsItem.State, reason: String? = nil) {
-        self.state = state
-        self.reason = reason
-    }
-}
 
 public enum DesignReviewLogic: Sendable {
     public static func dependencies(ops: [[String: JSONValue]]) -> [[Int]] {
@@ -336,31 +327,22 @@ public typealias DesignPrototypeScreen = DsPrototypeScreen
 
 extension DsPrototypeScreen: Identifiable {}
 
-public struct DesignPrototypePlayer: Sendable, Equatable {
-    public var at: String
-    public var back: [String]
-    public var start: String
-
+extension DesignPrototypePlayer {
     public init(start: String) {
-        self.at = start
-        self.back = []
-        self.start = start
+        self.init(at: start, back: [], start: start)
     }
-
     public mutating func follow(to: String) {
         guard to != at else { return }
         back.append(at)
         if back.count > 100 { back.removeFirst() }
         at = to
     }
-
     public mutating func goBack() -> String? {
         guard let prev = back.popLast() else { return nil }
         let from = at
         at = prev
         return from
     }
-
     public mutating func restart() {
         at = start
         back = []
@@ -407,9 +389,7 @@ public enum DesignPrototypeLogic: Sendable {
 
 // MARK: - Inspect Codegen (CSS / Tailwind / React) & SVG / PDF Exporters
 
-public enum DesignInspectTarget: String, Sendable, CaseIterable {
-    case css, tailwind, react
-
+extension DesignInspectTarget {
     public var label: String {
         switch self {
         case .css: "CSS"

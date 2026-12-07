@@ -3,43 +3,8 @@ import VesperClient
 
 // MARK: - Character State & Rig Vocabulary (web/lib/persona-character.ts)
 
-public enum CharacterMotion: String, CaseIterable, Sendable, Equatable, Hashable {
-    case none
-    case breathe
-    case float
-    case blink
-    case glance
-    case tilt
-    case nod
-    case sway
-    case wag
-    case wagFast = "wag-fast"
-    case tap
-    case type
-    case bounce
-    case wave
-    case scan
-    case orbit
-    case spark
-    case pulse
-    case shadow
-}
 
-public enum CharacterShowToken: String, CaseIterable, Sendable, Equatable, Hashable {
-    case idle
-    case working
-    case thinking
-    case reading
-    case coding
-    case creating
-    case needsYou = "needs-you"
-}
-
-public enum CharacterSpeed: String, CaseIterable, Sendable, Equatable, Hashable {
-    case slow
-    case normal
-    case fast
-
+extension CharacterSpeed {
     public var multiplierString: String {
         switch self {
         case .slow: "1.5"
@@ -93,65 +58,6 @@ extension ScCharacterState: CaseIterable, RawRepresentable {
     ]
 }
 
-public enum PersonaDockState: String, Sendable, Equatable {
-    case working
-    case replied
-    case needsYou = "needs_you"
-}
-
-public struct ResolvedCharacterNodeStyle: Sendable, Equatable {
-    public var motion: CharacterMotion?
-    public var hidden: Bool
-    public var transformOrigin: String?
-    public var animationDelay: String?
-    public var speedMultiplier: String?
-
-    public init(
-        motion: CharacterMotion? = nil,
-        hidden: Bool = false,
-        transformOrigin: String? = nil,
-        animationDelay: String? = nil,
-        speedMultiplier: String? = nil
-    ) {
-        self.motion = motion
-        self.hidden = hidden
-        self.transformOrigin = transformOrigin
-        self.animationDelay = animationDelay
-        self.speedMultiplier = speedMultiplier
-    }
-}
-
-public struct SanitizedSVGNode: Sendable, Equatable {
-    public var tag: String
-    public var attrs: [String: String]
-    public var children: [SanitizedSVGNode]
-    public var text: String?
-    public var path: String
-
-    public init(
-        tag: String,
-        attrs: [String: String] = [:],
-        children: [SanitizedSVGNode] = [],
-        text: String? = nil,
-        path: String = ""
-    ) {
-        self.tag = tag
-        self.attrs = attrs
-        self.children = children
-        self.text = text
-        self.path = path
-    }
-}
-
-public struct SanitizedSVGResult: Sendable, Equatable {
-    public var tree: SanitizedSVGNode?
-    public var skipped: Int
-
-    public init(tree: SanitizedSVGNode?, skipped: Int) {
-        self.tree = tree
-        self.skipped = skipped
-    }
-}
 
 // MARK: - Sanitizer, State Mapper & CSP HTML Serializer
 

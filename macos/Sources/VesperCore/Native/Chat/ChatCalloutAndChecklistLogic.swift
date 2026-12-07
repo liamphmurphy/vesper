@@ -87,44 +87,20 @@ public struct ChatCalloutBlock: Sendable, Equatable, Hashable {
 
 // MARK: - Interactive Checklists (LAZYAGENTS-324)
 
-public struct ChatChecklistItem: Sendable, Equatable, Hashable, Identifiable {
-    /// 0-based index across all task-list items in the message outside fenced code blocks,
-    /// matching `server/internal/runs/chat_checklists.go`.
-    public var index: Int
-    public var defaultChecked: Bool
-    public var indentLevel: Int
-    public var text: String
-
+extension ChatChecklistItem: Identifiable {
     public var id: Int { index }
-
-    public init(index: Int, defaultChecked: Bool, indentLevel: Int = 0, text: String) {
-        self.index = index
-        self.defaultChecked = defaultChecked
-        self.indentLevel = indentLevel
-        self.text = text
-    }
 }
 
-public struct ChatChecklistBlock: Sendable, Equatable, Hashable {
-    public var items: [ChatChecklistItem]
-
-    public init(items: [ChatChecklistItem]) {
-        self.items = items
-    }
-
+extension ChatChecklistBlock {
     public func isChecked(_ item: ChatChecklistItem, state: [String: Bool]?) -> Bool {
         if let override = state?[String(item.index)] {
             return override
         }
         return item.defaultChecked
     }
-
     public func completedCount(state: [String: Bool]?) -> Int {
         items.filter { isChecked($0, state: state) }.count
     }
-
-    /// Matches a GFM task-list line such as `- [ ] Do thing`, `  * [x] Done`, `1. [ ] Step`.
-    /// Parsed by the Rust core (`rich_blocks/cards/callout_checklist.rs`).
     public static func parseTaskLine(_ line: String) -> (indentLevel: Int, checked: Bool, text: String)? {
         guard let task = parseRbChecklistTaskLine(line: line) else { return nil }
         return (indentLevel: Int(task.indentLevel), checked: task.checked, text: task.text)

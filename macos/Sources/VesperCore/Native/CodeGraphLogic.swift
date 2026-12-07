@@ -3,39 +3,12 @@ import VesperClient
 
 // MARK: - Positioned Graph Types
 
-public struct CodeGraphPositionedNode: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var node: CodeGraphPackageNode
-    public var x: Double
-    public var y: Double
-    public var width: Double
-    public var height: Double
-    public var layer: Int
-    public var subsystem: String
-
+extension CodeGraphPositionedNode: Identifiable {
     public var id: String { node.id }
-
     public var minX: Double { x - width * 0.5 }
     public var maxX: Double { x + width * 0.5 }
     public var minY: Double { y - height * 0.5 }
     public var maxY: Double { y + height * 0.5 }
-
-    public init(
-        node: CodeGraphPackageNode,
-        x: Double,
-        y: Double,
-        width: Double,
-        height: Double,
-        layer: Int = 0,
-        subsystem: String = ""
-    ) {
-        self.node = node
-        self.x = x
-        self.y = y
-        self.width = width
-        self.height = height
-        self.layer = layer
-        self.subsystem = subsystem
-    }
 }
 
 public typealias CodeGraphBounds = EnTlCgGraphBounds
@@ -218,7 +191,6 @@ public struct CodeGraphViewport: Sendable, Equatable {
         guard value.isFinite else { return 1.0 }
         return enTlCgClampScale(value: value)
     }
-
     public static func basePixelsPerUnit(bounds: CodeGraphBounds, canvasWidth: Double, canvasHeight: Double) -> Double {
         enTlCgBasePixelsPerUnit(
             bounds: safeBounds(bounds),
@@ -226,11 +198,9 @@ public struct CodeGraphViewport: Sendable, Equatable {
             canvasHeight: safeFinite(canvasHeight, fallback: 600)
         )
     }
-
     public func effectiveScale(bounds: CodeGraphBounds, canvasWidth: Double, canvasHeight: Double) -> Double {
         Self.basePixelsPerUnit(bounds: bounds, canvasWidth: canvasWidth, canvasHeight: canvasHeight) * scale
     }
-
     public func worldToScreen(
         x: Double,
         y: Double,
@@ -250,7 +220,6 @@ public struct CodeGraphViewport: Sendable, Equatable {
         )
         return (pt.x, pt.y)
     }
-
     public func screenToWorld(
         x: Double,
         y: Double,
@@ -270,11 +239,9 @@ public struct CodeGraphViewport: Sendable, Equatable {
         )
         return (pt.x, pt.y)
     }
-
     public func panned(deltaX: Double, deltaY: Double) -> CodeGraphViewport {
         CodeGraphViewport(scale: scale, offsetX: offsetX + deltaX, offsetY: offsetY + deltaY)
     }
-
     public func zoomed(
         by factor: Double,
         aroundX anchorX: Double,

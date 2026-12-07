@@ -3,31 +3,9 @@ import VesperClient
 
 // MARK: - Live Turn Activity Folding (`rust/vesper-client`, `store::turn_activity`)
 
-public struct ChatRunEvent: Sendable, Equatable {
-    public var seq: Int
-    public var type: String
-    public var at: String
-    public var payload: [String: JSONValue]
-
-    public init(seq: Int, type: String, at: String, payload: [String: JSONValue] = [:]) {
-        self.seq = seq; self.type = type; self.at = at; self.payload = payload
-    }
-
+extension ChatRunEvent {
     public init(_ event: API.RunEvent) {
-        self.seq = event.seq; self.type = event.type.rawValue; self.at = event.at; self.payload = event.payload
-    }
-}
-
-public struct ChatToolCall: Sendable, Equatable {
-    public var key: Int
-    public var tool: String
-    public var input: JSONValue
-    public var done: Bool
-    public var output: String?
-    public var failed: Bool
-
-    public init(key: Int, tool: String, input: JSONValue = .object([:]), done: Bool = false, output: String? = nil, failed: Bool = false) {
-        self.key = key; self.tool = tool; self.input = input; self.done = done; self.output = output; self.failed = failed
+        self.init(seq: event.seq, type: event.type.rawValue, at: event.at, payload: event.payload)
     }
 }
 

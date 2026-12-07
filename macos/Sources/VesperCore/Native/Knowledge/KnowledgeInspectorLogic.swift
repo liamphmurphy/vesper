@@ -2,30 +2,8 @@ import Foundation
 import VesperClient
 
 /// A markdown heading discovered in a Knowledge page for the right-rail Outline inspector.
-public struct KnowledgeOutlineHeading: Sendable, Equatable, Hashable, Identifiable, Codable {
+extension KnowledgeOutlineHeading: Identifiable {
     public var id: String { "\(index):\(text)" }
-    public var index: Int
-    public var level: Int
-    public var text: String
-    public var segmentIndex: Int
-    public var utf16Location: Int
-    public var utf16Length: Int
-
-    public init(
-        index: Int,
-        level: Int,
-        text: String,
-        segmentIndex: Int,
-        utf16Location: Int,
-        utf16Length: Int
-    ) {
-        self.index = index
-        self.level = level
-        self.text = text
-        self.segmentIndex = segmentIndex
-        self.utf16Location = utf16Location
-        self.utf16Length = utf16Length
-    }
 }
 
 /// Pure right-rail / inspector model builders for the native Knowledge screen.

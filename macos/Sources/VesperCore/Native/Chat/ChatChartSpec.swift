@@ -106,33 +106,11 @@ extension RbChartAxis {
     }
 }
 
-public struct ChatHistogramBin: Sendable, Equatable, Hashable {
-    public var lower: Double
-    public var upper: Double
-    public var count: Int
-    public var label: String
-
-    public init(lower: Double, upper: Double, count: Int, label: String) {
-        self.lower = lower
-        self.upper = upper
-        self.count = count
-        self.label = label
-    }
-}
 
 public typealias ChatHeatmapData = RbChartHeatmapData
 public typealias ChatCalendarDay = RbChartCalendarDay
 
 /// Tabular view of a chart's underlying data (for the Show Table toggle).
-public struct ChatChartTable: Sendable, Equatable {
-    public var headers: [String]
-    public var rows: [[String]]
-
-    public init(headers: [String], rows: [[String]]) {
-        self.headers = headers
-        self.rows = rows
-    }
-}
 
 /// Pure Swift parser/validator/formatter for ```chart JSON specs (LAZYAGENTS-321).
 public struct ChatChartSpec: Sendable, Equatable, Hashable {
@@ -426,50 +404,11 @@ public struct ChatChartSpec: Sendable, Equatable, Hashable {
 
 // MARK: - Stat Tiles / KPI Row (`stats` fence, LAZYAGENTS-321)
 
-public struct ChatStatTile: Sendable, Equatable, Hashable, Identifiable {
-    public var id: Int
-    public var label: String
-    public var value: String
-    public var delta: String?
-    public var tone: String?
-    public var subtitle: String?
-    public var sparkline: [Double]
 
-    public init(
-        id: Int,
-        label: String,
-        value: String,
-        delta: String? = nil,
-        tone: String? = nil,
-        subtitle: String? = nil,
-        sparkline: [Double] = []
-    ) {
-        self.id = id
-        self.label = label
-        self.value = value
-        self.delta = delta
-        self.tone = tone
-        self.subtitle = subtitle
-        self.sparkline = sparkline
-    }
-}
-
-public struct ChatStatsSpec: Sendable, Equatable, Hashable {
-    public var title: String?
-    public var subtitle: String?
-    public var items: [ChatStatTile]
-
-    public init(title: String? = nil, subtitle: String? = nil, items: [ChatStatTile]) {
-        self.title = title
-        self.subtitle = subtitle
-        self.items = items
-    }
-
+extension ChatStatsSpec {
     public static func isStatsFence(_ info: String?) -> Bool {
         ChatFenceParsers.firstWord(of: info) == "stats"
     }
-
-    /// Parses and validates a ```stats JSON payload via the Rust core (`rich_blocks/charts/stats.rs`).
     public static func parse(_ code: String) -> Result<ChatStatsSpec, ChatChartError> {
         ChatChartError.parseRust({ try parseRbStats(source: code) }) { stats in
             ChatStatsSpec(

@@ -3,14 +3,8 @@ import VesperClient
 
 // MARK: - Search Engines
 
-public enum BrowserSearchEngine: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
-    case duckDuckGo = "duckduckgo"
-    case kagi = "kagi"
-    case brave = "brave"
-    case google = "google"
-
+extension BrowserSearchEngine: Identifiable {
     public var id: String { rawValue }
-
     public var label: String {
         switch self {
         case .duckDuckGo: "DuckDuckGo"
@@ -19,7 +13,6 @@ public enum BrowserSearchEngine: String, Codable, Sendable, CaseIterable, Hashab
         case .google: "Google"
         }
     }
-
     public func searchURL(for query: String) -> URL? {
         URL(string: brModelsSearchUrl(engine: rawValue, query: query))
     }
@@ -27,18 +20,8 @@ public enum BrowserSearchEngine: String, Codable, Sendable, CaseIterable, Hashab
 
 // MARK: - Profiles, Tab Groups & Extensions
 
-public enum BrowserProfileColor: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
-    case blue
-    case purple
-    case green
-    case orange
-    case pink
-    case teal
-    case indigo
-    case gray
-
+extension BrowserProfileColor: Identifiable {
     public var id: String { rawValue }
-
     public var label: String {
         switch self {
         case .blue: "Blue"
@@ -53,45 +36,6 @@ public enum BrowserProfileColor: String, Codable, Sendable, CaseIterable, Hashab
     }
 }
 
-public struct BrowserTabGroup: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: UUID
-    public var name: String
-    public var color: BrowserProfileColor
-    public var isCollapsed: Bool
-    /// Optional Vesper Space ID bound to this tab group for smart clip & persona routing.
-    public var spaceId: String?
-
-    public init(
-        id: UUID = UUID(),
-        name: String,
-        color: BrowserProfileColor = .blue,
-        isCollapsed: Bool = false,
-        spaceId: String? = nil
-    ) {
-        self.id = id
-        self.name = name
-        self.color = color
-        self.isCollapsed = isCollapsed
-        self.spaceId = spaceId
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case name
-        case color
-        case isCollapsed = "is_collapsed"
-        case spaceId = "space_id"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Group"
-        color = try c.decodeIfPresent(BrowserProfileColor.self, forKey: .color) ?? .blue
-        isCollapsed = try c.decodeIfPresent(Bool.self, forKey: .isCollapsed) ?? false
-        spaceId = try c.decodeIfPresent(String.self, forKey: .spaceId)
-    }
-}
 
 public struct BrowserExtensionRecord: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: UUID
@@ -155,103 +99,6 @@ public struct BrowserExtensionRecord: Codable, Sendable, Equatable, Hashable, Id
 
 // MARK: - Persisted Browser Records
 
-public struct BrowserTabRecord: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: UUID
-    public var url: String
-    public var title: String
-    public var isPinned: Bool
-    public var isPrivate: Bool
-    public var zoom: Double
-    public var groupId: UUID?
-    public var isMuted: Bool
-
-    public init(
-        id: UUID = UUID(),
-        url: String = "",
-        title: String = "New Tab",
-        isPinned: Bool = false,
-        isPrivate: Bool = false,
-        zoom: Double = 1.0,
-        groupId: UUID? = nil,
-        isMuted: Bool = false
-    ) {
-        self.id = id
-        self.url = url
-        self.title = title
-        self.isPinned = isPinned
-        self.isPrivate = isPrivate
-        self.zoom = zoom
-        self.groupId = groupId
-        self.isMuted = isMuted
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case url
-        case title
-        case isPinned
-        case isPrivate
-        case zoom
-        case groupId = "group_id"
-        case isMuted = "is_muted"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "New Tab"
-        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
-        isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
-        zoom = try c.decodeIfPresent(Double.self, forKey: .zoom) ?? 1.0
-        groupId = try c.decodeIfPresent(UUID.self, forKey: .groupId)
-        isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
-    }
-}
-
-public struct BrowserBookmark: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var url: String
-    public var title: String
-    public var folder: String?
-    public var createdAt: Date
-
-    public init(
-        id: String = UUID().uuidString.lowercased(),
-        url: String,
-        title: String,
-        folder: String? = nil,
-        createdAt: Date = Date()
-    ) {
-        self.id = id
-        self.url = url
-        self.title = title
-        self.folder = folder
-        self.createdAt = createdAt
-    }
-}
-
-public struct BrowserHistoryEntry: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var url: String
-    public var title: String
-    public var visitedAt: Date
-    public var visitCount: Int
-
-    public init(
-        id: String = UUID().uuidString.lowercased(),
-        url: String,
-        title: String,
-        visitedAt: Date = Date(),
-        visitCount: Int = 1
-    ) {
-        self.id = id
-        self.url = url
-        self.title = title
-        self.visitedAt = visitedAt
-        self.visitCount = visitCount
-    }
-}
 
 public struct BrowserProfile: Codable, Sendable, Equatable, Hashable, Identifiable {
     /// Stable data store UUID matching Tier 1's `BrowserWebViewFactory.browsingStoreID`, so

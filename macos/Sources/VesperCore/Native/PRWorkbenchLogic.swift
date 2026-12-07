@@ -4,54 +4,27 @@ import VesperClient
 // MARK: - Queue Scope
 
 /// Queue filter scopes for the PR Review Workbench.
-public enum PRQueueScope: String, CaseIterable, Codable, Sendable, Equatable, Hashable, Identifiable {
-    case all
-    case reviewRequested = "review_requested"
-    case authored
-    case failingCI = "failing_ci"
-
+extension PRQueueScope: Identifiable {
     public var id: String { rawValue }
-
     private var meta: EnPrScopeMeta {
         enPrWbScopeMeta(scope: rawValue)
     }
-
     public var label: String { meta.label }
     public var shortLabel: String { meta.shortLabel }
     public var icon: String { meta.icon }
-
-    /// Scope query parameter accepted by `GET /api/v1/github/prs`.
-    /// `failing_ci` fetches `"all"` and filters client-side so counts stay accurate.
     public var apiScope: String { meta.apiScope }
 }
 
 // MARK: - Inline Annotation Buckets & Metadata
 
 /// Annotations pinned to a single diff line inside a file.
-public struct PRLineAnnotationBucket: Sendable, Equatable {
-    public var suggestions: [PRReviewCommentRecord]
-    public var draftComments: [PRReviewCommentRecord]
-    public var threads: [PRReviewThreadItem]
-
+extension PRLineAnnotationBucket {
     public var isEmpty: Bool {
         suggestions.isEmpty && draftComments.isEmpty && threads.isEmpty
     }
-
     public var totalCount: Int {
         suggestions.count + draftComments.count + threads.count
     }
-
-    public init(
-        suggestions: [PRReviewCommentRecord] = [],
-        draftComments: [PRReviewCommentRecord] = [],
-        threads: [PRReviewThreadItem] = []
-    ) {
-        self.suggestions = suggestions
-        self.draftComments = draftComments
-        self.threads = threads
-    }
-
-    /// Returns a filtered bucket matching a specific diff side (`"LEFT"` or `"RIGHT"`).
     public func matching(side: String) -> PRLineAnnotationBucket {
         let resp = enPrWbFilterBucketSide(
             side: side,

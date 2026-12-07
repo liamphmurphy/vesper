@@ -46,11 +46,6 @@ public enum KnowledgePageKind: String, Codable, Sendable, CaseIterable, Hashable
     }
 }
 
-public enum KnowledgeImportPolicy: String, Codable, Sendable, CaseIterable, Hashable {
-    case skip
-    case replace
-    case keepBoth = "keep_both"
-}
 
 // MARK: - Pages, Embeds, Reviews & Versions
 
@@ -230,80 +225,22 @@ public struct KnowledgePageQuery: Encodable, Sendable, Equatable {
     }
 }
 
-public struct KnowledgeEmbed: Codable, Sendable, Equatable, Hashable {
-    public var ref: String
-    public var kind: String
-    public var title: String?
-    public var markdown: String?
-    public var url: String?
-    public var contentType: String?
-    public var available: Bool
-    public var data: [String: JSONValue]?
-
-    enum CodingKeys: String, CodingKey {
-        case ref, kind, title, markdown, url
-        case contentType = "content_type"
-        case available, data
-    }
-
-    public init(
-        ref: String,
-        kind: String,
-        title: String? = nil,
-        markdown: String? = nil,
-        url: String? = nil,
-        contentType: String? = nil,
-        available: Bool = false,
-        data: [String: JSONValue]? = nil
-    ) {
-        self.ref = ref
-        self.kind = kind
-        self.title = title
-        self.markdown = markdown
-        self.url = url
-        self.contentType = contentType
-        self.available = available
-        self.data = data
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        ref = try c.decode(String.self, forKey: .ref)
-        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "unresolved"
-        title = try c.decodeIfPresent(String.self, forKey: .title)
-        markdown = try c.decodeIfPresent(String.self, forKey: .markdown)
-        url = try c.decodeIfPresent(String.self, forKey: .url)
-        contentType = try c.decodeIfPresent(String.self, forKey: .contentType)
-        available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? false
-        data = try c.decodeIfPresent([String: JSONValue].self, forKey: .data)
-    }
-
-    /// True when this embed represents an image asset or library image with a loadable URL.
+extension KnowledgeEmbed {
     public var isImageEmbed: Bool {
         KnowledgeAPIRust.classify(self).isImage
     }
-
-    /// True when this embed represents a video attachment or library video with a loadable URL.
     public var isVideoEmbed: Bool {
         KnowledgeAPIRust.classify(self).isVideo
     }
-
-    /// True when this embed represents an audio attachment with a loadable URL.
     public var isAudioEmbed: Bool {
         KnowledgeAPIRust.classify(self).isAudio
     }
-
-    /// True when this embed represents a PDF attachment with a loadable URL.
     public var isPDFEmbed: Bool {
         KnowledgeAPIRust.classify(self).isPdf
     }
-
-    /// True when this embed represents a generic file attachment with a loadable URL.
     public var isFileEmbed: Bool {
         KnowledgeAPIRust.classify(self).isFile
     }
-
-    /// True when the native Knowledge editor renders an inline preview card for this embed.
     public var hasInlinePreview: Bool {
         KnowledgeAPIRust.classify(self).hasInlinePreview
     }
@@ -472,51 +409,6 @@ public struct PendingKnowledgeReviewsResponse: Codable, Sendable, Equatable {
     }
 }
 
-public struct KnowledgeVersion: Codable, Sendable, Equatable, Identifiable {
-    public var id: String
-    public var seq: Int
-    public var label: String
-    public var note: String
-    public var authorType: String
-    public var authorId: String
-    public var createdAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, seq, label, note
-        case authorType = "author_type"
-        case authorId = "author_id"
-        case createdAt = "created_at"
-    }
-
-    public init(
-        id: String,
-        seq: Int,
-        label: String = "",
-        note: String = "",
-        authorType: String = "user",
-        authorId: String = "",
-        createdAt: String = ""
-    ) {
-        self.id = id
-        self.seq = seq
-        self.label = label
-        self.note = note
-        self.authorType = authorType
-        self.authorId = authorId
-        self.createdAt = createdAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        seq = try c.decodeIfPresent(Int.self, forKey: .seq) ?? 0
-        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
-        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
-        authorType = try c.decodeIfPresent(String.self, forKey: .authorType) ?? "user"
-        authorId = try c.decodeIfPresent(String.self, forKey: .authorId) ?? ""
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-    }
-}
 
 public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
     public var id: String
@@ -617,56 +509,6 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-public struct KnowledgePageInput: Encodable, Sendable, Equatable {
-    public var title: String?
-    public var path: String?
-    public var bodyMd: String?
-    public var properties: [String: JSONValue]?
-    public var audience: String?
-    public var baseVersionId: String?
-    public var note: String?
-    public var template: String?
-
-    enum CodingKeys: String, CodingKey {
-        case title, path
-        case bodyMd = "body_md"
-        case properties, audience
-        case baseVersionId = "base_version_id"
-        case note, template
-    }
-
-    public init(
-        title: String? = nil,
-        path: String? = nil,
-        bodyMd: String? = nil,
-        properties: [String: JSONValue]? = nil,
-        audience: String? = nil,
-        baseVersionId: String? = nil,
-        note: String? = nil,
-        template: String? = nil
-    ) {
-        self.title = title
-        self.path = path
-        self.bodyMd = bodyMd
-        self.properties = properties
-        self.audience = audience
-        self.baseVersionId = baseVersionId
-        self.note = note
-        self.template = template
-    }
-}
-
-public struct KnowledgeReviewDecision: Codable, Sendable, Equatable {
-    public var index: Int
-    public var accept: Bool
-    public var reason: String?
-
-    public init(index: Int, accept: Bool, reason: String? = nil) {
-        self.index = index
-        self.accept = accept
-        self.reason = reason
-    }
-}
 
 // MARK: - Network Graph
 
@@ -696,17 +538,6 @@ public struct KnowledgeNetworkNode: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-public struct KnowledgeNetworkLink: Codable, Sendable, Equatable, Hashable {
-    public var source: String
-    public var target: String?
-    public var unresolved: String?
-
-    public init(source: String, target: String? = nil, unresolved: String? = nil) {
-        self.source = source
-        self.target = target
-        self.unresolved = unresolved
-    }
-}
 
 public struct KnowledgeNetwork: Codable, Sendable, Equatable {
     public var nodes: [KnowledgeNetworkNode]
@@ -730,229 +561,9 @@ public struct KnowledgeNetwork: Codable, Sendable, Equatable {
 
 // MARK: - Vault Imports
 
-public struct KnowledgeVaultEntry: Codable, Sendable, Equatable {
-    public var source: String
-    public var path: String
-    public var kind: String
-    public var title: String?
-    public var renamed: Bool?
-    public var conflict: Bool?
-    public var duplicate: Bool?
-    public var originalTitle: String?
-    public var existingId: String?
-    public var tags: [String]?
-    public var daily: Bool?
-    public var error: String?
-    public var unsupported: Bool?
-
-    enum CodingKeys: String, CodingKey {
-        case source, path, kind, title, renamed, conflict, duplicate
-        case originalTitle = "original_title"
-        case existingId = "existing_id"
-        case tags, daily, error, unsupported
-    }
-
-    public init(
-        source: String,
-        path: String,
-        kind: String,
-        title: String? = nil,
-        renamed: Bool? = nil,
-        conflict: Bool? = nil,
-        duplicate: Bool? = nil,
-        originalTitle: String? = nil,
-        existingId: String? = nil,
-        tags: [String]? = nil,
-        daily: Bool? = nil,
-        error: String? = nil,
-        unsupported: Bool? = nil
-    ) {
-        self.source = source
-        self.path = path
-        self.kind = kind
-        self.title = title
-        self.renamed = renamed
-        self.conflict = conflict
-        self.duplicate = duplicate
-        self.originalTitle = originalTitle
-        self.existingId = existingId
-        self.tags = tags
-        self.daily = daily
-        self.error = error
-        self.unsupported = unsupported
-    }
-}
-
-public struct KnowledgeImportResult: Codable, Sendable, Equatable {
-    public var source: String
-    public var status: String
-    public var reason: String
-
-    enum CodingKeys: String, CodingKey {
-        case source, status, reason
-    }
-
-    public init(source: String, status: String, reason: String = "") {
-        self.source = source
-        self.status = status
-        self.reason = reason
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
-        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
-        reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
-    }
-}
-
-public struct KnowledgeVaultPlan: Codable, Sendable, Equatable {
-    public var entries: [KnowledgeVaultEntry]
-    public var notes: Int
-    public var attachments: Int
-    public var resolved: Int
-    public var unresolved: [String]
-    public var folders: [String]
-    public var tags: [String]
-
-    enum CodingKeys: String, CodingKey {
-        case entries, notes, attachments, resolved, unresolved, folders, tags
-    }
-
-    public init(
-        entries: [KnowledgeVaultEntry] = [],
-        notes: Int = 0,
-        attachments: Int = 0,
-        resolved: Int = 0,
-        unresolved: [String] = [],
-        folders: [String] = [],
-        tags: [String] = []
-    ) {
-        self.entries = entries
-        self.notes = notes
-        self.attachments = attachments
-        self.resolved = resolved
-        self.unresolved = unresolved
-        self.folders = folders
-        self.tags = tags
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        entries = try c.decodeIfPresent([KnowledgeVaultEntry].self, forKey: .entries) ?? []
-        notes = try c.decodeIfPresent(Int.self, forKey: .notes) ?? 0
-        attachments = try c.decodeIfPresent(Int.self, forKey: .attachments) ?? 0
-        resolved = try c.decodeIfPresent(Int.self, forKey: .resolved) ?? 0
-        unresolved = try c.decodeIfPresent([String].self, forKey: .unresolved) ?? []
-        folders = try c.decodeIfPresent([String].self, forKey: .folders) ?? []
-        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
-    }
-}
-
-public struct KnowledgeImportJob: Codable, Sendable, Equatable, Identifiable {
-    public var id: String
-    public var state: String
-    public var folder: String
-    public var policy: String?
-    public var plan: KnowledgeVaultPlan?
-    public var report: [KnowledgeImportResult]?
-    public var filesDone: Int
-    public var error: String?
-    public var createdAt: String
-    public var updatedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, state, folder, policy, plan, report
-        case filesDone = "files_done"
-        case error
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-
-    public init(
-        id: String,
-        state: String = "",
-        folder: String = "",
-        policy: String? = nil,
-        plan: KnowledgeVaultPlan? = nil,
-        report: [KnowledgeImportResult]? = nil,
-        filesDone: Int = 0,
-        error: String? = nil,
-        createdAt: String = "",
-        updatedAt: String = ""
-    ) {
-        self.id = id
-        self.state = state
-        self.folder = folder
-        self.policy = policy
-        self.plan = plan
-        self.report = report
-        self.filesDone = filesDone
-        self.error = error
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
-        folder = try c.decodeIfPresent(String.self, forKey: .folder) ?? ""
-        policy = try c.decodeIfPresent(String.self, forKey: .policy)
-        plan = try c.decodeIfPresent(KnowledgeVaultPlan.self, forKey: .plan)
-        report = try c.decodeIfPresent([KnowledgeImportResult].self, forKey: .report)
-        filesDone = try c.decodeIfPresent(Int.self, forKey: .filesDone) ?? 0
-        error = try c.decodeIfPresent(String.self, forKey: .error)
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
-    }
-}
 
 // MARK: - Supporting Responses & Request Bodies
 
-public struct KnowledgeDeleteResponse: Codable, Sendable, Equatable {
-    public var deleted: [String]
-}
-
-public struct KnowledgeMoveFolderResponse: Codable, Sendable, Equatable {
-    public var moved: [String]
-}
-
-public struct KnowledgeTemplatesResponse: Codable, Sendable, Equatable {
-    public var templates: [String: String]
-}
-
-public struct KnowledgeImportsListResponse: Codable, Sendable, Equatable {
-    public var imports: [KnowledgeImportJob]
-}
-
-public struct KnowledgeAssetSuggestion: Codable, Sendable, Equatable, Identifiable {
-    public var id: String
-    public var title: String
-    public var ref: String
-    public var contentType: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, title, ref
-        case contentType = "content_type"
-    }
-}
-
-public struct KnowledgeAssetsResponse: Codable, Sendable, Equatable {
-    public var images: [KnowledgeAssetSuggestion]
-}
-
-public struct KnowledgeAttachmentUsage: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var title: String
-    public var path: String
-
-    public init(id: String, title: String, path: String = "") {
-        self.id = id
-        self.title = title
-        self.path = path
-    }
-}
 
 public struct KnowledgeAttachment: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
@@ -1049,9 +660,6 @@ public struct KnowledgeAttachment: Codable, Sendable, Equatable, Hashable, Ident
     }
 }
 
-public struct KnowledgeAttachmentDeleteResponse: Codable, Sendable, Equatable {
-    public var deleted: String
-}
 
 public struct KnowledgeHeadingRow: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String { "\(pageId):\(position):\(anchor)" }
@@ -1133,39 +741,7 @@ public struct KnowledgeAttachmentsResponse: Codable, Sendable, Equatable {
     }
 }
 
-public struct KnowledgeUploadedAsset: Codable, Sendable, Equatable, Identifiable {
-    public var id: String
-    public var ref: String
-    public var url: String
-    public var filename: String?
-    public var path: String?
-    public var contentType: String?
-    public var sizeBytes: Int64?
-
-    enum CodingKeys: String, CodingKey {
-        case id, ref, url, filename, path
-        case contentType = "content_type"
-        case sizeBytes = "size_bytes"
-    }
-
-    public init(
-        id: String,
-        ref: String,
-        url: String,
-        filename: String? = nil,
-        path: String? = nil,
-        contentType: String? = nil,
-        sizeBytes: Int64? = nil
-    ) {
-        self.id = id
-        self.ref = ref
-        self.url = url
-        self.filename = filename
-        self.path = path
-        self.contentType = contentType
-        self.sizeBytes = sizeBytes
-    }
-
+extension KnowledgeUploadedAsset {
     public func asKnowledgeEmbed() -> KnowledgeEmbed {
         let e = knApiUploadedAssetAsEmbed(
             refVal: ref,
@@ -1185,10 +761,6 @@ public struct KnowledgeUploadedAsset: Codable, Sendable, Equatable, Identifiable
     }
 }
 
-public struct KnowledgeLegacyResponse: Codable, Sendable, Equatable {
-    public var id: String
-    public var url: String
-}
 
 private struct KnowledgeDailyBody: Encodable, Sendable {
     var date: String?

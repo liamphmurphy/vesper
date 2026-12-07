@@ -74,13 +74,11 @@ from the app's bundle).
 
 ## Rust client core (`rust/vesper-client`)
 
-Portable client logic moves out of `macos/Sources/VesperCore` into the Rust
-crate `rust/vesper-client`, step by step
+Portable client logic lives in the Rust crate `rust/vesper-client`
 (Knowledge: *Architecture/VesperCore to Rust migration plan*). The Mac app and
 the iPhone companion link it as `VesperClientFFI.xcframework` through the
-`VesperClient` Swift target. Markdown, the chat's rich-block parsers, the SVG
-path grammar, the persona character sanitizer and the activity scene catalog
-live there now.
+`VesperClient` Swift target, re-exported by `VesperCore` alongside build-time
+generated `VesperAPI` (`api/openapi.yaml` + `rust/vesper-client/domain-api-schemas.yaml`).
 
 - **What goes where.** Anything whose inputs are bytes, JSON, SSE events or user
   intents and whose outputs are typed models, ASTs or diffs goes in
@@ -88,19 +86,21 @@ live there now.
   views, WebKit, CoreGraphics drawing and Apple entitlements (Keychain, Touch
   ID, notifications) stay in Swift. `server/` stays Go.
 - **Coarse FFI only.** Export deep modules behind a few calls (one parse in, one
-  tree out). Don't cross FFI per field or per keystroke.
+  tree out). Don't cross FFI per field or per keystroke, and do not re-introduce
+  JSON-over-FFI (`RustBridge.swift` is retired and blocked by `make lint-macos`).
 - **Proc macros only.** `#[uniffi::export]`, `uniffi::Record`, `uniffi::Enum`;
-  no `.udl` files and no hand-written mirror types. Generated bindings are
-  build output (git-ignored), never committed.
+  no `.udl` files and no hand-written mirror types. Generated bindings
+  (`VesperClient` and `VesperAPI`) are build output (git-ignored), never committed.
 - **No callbacks under a lock.** Exports are synchronous pure transforms or
   one-way async calls Swift awaits. Never call into Swift (a callback
   interface, a `@MainActor` closure) while holding a Rust lock.
-- **Swift adapters stay thin.** VesperCore maps the Rust records onto its Swift
-  models (`Markdown/MarkdownParser.swift`) so views don't change. Name Rust
-  types so they don't collide with VesperCore's: a prefix per module (`Md*`
-  for markdown, `Rb*` for rich blocks, `Sc*` for scenes). A rich-block spec's
-  `parse` goes through `RustRichBlock.parse`, which turns `RbError` into the
-  card's error.
+- **Swift adapters stay thin.** Prefer `public typealias` directly onto
+  `VesperClient` UniFFI types plus small `extension` helpers (do not use
+  `@retroactive` on `VesperClient` or `VesperAPI` types—they share the `macos/`
+  Swift package). Name Rust types with a module prefix (`Md*`, `Rb*`, `Sc*`,
+  `Ng*`, `Sl*`, `Ds*`, `Sh*`, `Kn*`, `Ke*`, `Kl*`, `Br*`, `En*`, `Pe*`) to avoid
+  collisions. Add new domain wire DTOs to `rust/vesper-client/domain-api-schemas.yaml`
+  (or `api/openapi.yaml`) rather than hand-writing Swift `Codable` boilerplate.
 - **Build.** `scripts/build-rust-apple.sh` (`make build-rust-apple`) builds the
   three Apple static libraries (macOS, iOS, iOS Simulator; arm64) and the
   Swift bindings into `macos/staged/rust-ffi`. Every `swift build`/`swift test`

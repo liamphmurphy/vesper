@@ -77,10 +77,7 @@ public enum ChatContrastLevel: Sendable, Equatable, Hashable {
 }
 
 /// Light or dark appearance, for colors that have a dark variant.
-public enum ChatPaletteMode: String, Sendable, Equatable, Hashable, CaseIterable {
-    case light
-    case dark
-
+extension ChatPaletteMode {
     public var label: String { self == .light ? "Light" : "Dark" }
 }
 
@@ -100,15 +97,6 @@ extension RbPaletteColor {
 }
 
 /// A text-on-background combination to check, as indexes into `colors`.
-public struct ChatPalettePair: Sendable, Equatable, Hashable {
-    public var foreground: Int
-    public var background: Int
-
-    public init(foreground: Int, background: Int) {
-        self.foreground = foreground
-        self.background = background
-    }
-}
 
 public struct ChatPaletteSpec: ChatRichBlockSpec {
     public var title: String?

@@ -2,44 +2,7 @@ import Foundation
 import VesperClient
 
 /// Every section shown in the unified native Settings window (personal, personas, integrations, workspace, account, and Mac App).
-public enum SettingsPane: String, CaseIterable, Sendable, Hashable, Codable {
-    // Personal
-    case you
-    case appearance
-    case memory
-    case promptTemplates = "prompt-templates"
-    // Personas
-    case personas
-    // Integrations
-    case secrets
-    case connectors
-    case mail
-    case messagingBridge = "messaging-bridge"
-    case repositories
-    // Workspace
-    case workspace
-    case localModels = "local-models"
-    case runners
-    case devWorkspace = "dev-workspace"
-    case spaces
-    // Account
-    case signIn = "sign-in"
-    // Mac App
-    case general
-    case notifications
-    case shortcuts
-    case files
-    case workspaces
-    case power
-    case backups
-    case security
-    case companion
-    case updates
-}
 
-public enum SettingsSecretsTab: String, CaseIterable, Sendable, Equatable, Hashable {
-    case provider, api
-}
 
 /// Typed destination resolved from `/settings*`, `/customization*`, `/memory`, or `/personas`.
 public enum SettingsDestination: Sendable, Equatable {

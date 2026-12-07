@@ -2,12 +2,6 @@ import Foundation
 import VesperClient
 
 /// One group in the sidebar's Apps menu.
-public struct AppsMenuSection: Equatable, Sendable {
-    public let title: String
-    public let apps: [ShellApp]
-
-    public init(title: String, apps: [ShellApp]) { self.title = title; self.apps = apps }
-}
 
 /// Pure visibility and ancestor lookup for `NavModel` trees, shared by the native sidebar's
 /// selection binding, scroll-to-selection target, and stale-override cleanup.

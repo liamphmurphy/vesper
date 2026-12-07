@@ -38,15 +38,6 @@ public enum ChatSuggestedPromptsPreference {
 }
 
 /// Active follow-up suggestions anchored to the latest idle assistant reply.
-public struct ActiveSuggestedPrompts: Sendable, Equatable {
-    public let messageId: String
-    public let items: [API.ChatSuggestedPrompt]
-
-    public init(messageId: String, items: [API.ChatSuggestedPrompt]) {
-        self.messageId = messageId
-        self.items = items
-    }
-}
 
 /// Shared typography sizing for the suggested follow-up prompts rail, tied to both
 /// Settings → Appearance → Interface text size (`typeScale`) and Content text size (`contentScale`).

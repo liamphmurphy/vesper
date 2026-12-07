@@ -3,15 +3,8 @@ import VesperClient
 
 // MARK: - Persistent Web Highlights & Knowledge Backlinks
 
-public enum BrowserHighlightColor: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
-    case yellow
-    case green
-    case blue
-    case pink
-    case purple
-
+extension BrowserHighlightColor: Identifiable {
     public var id: String { rawValue }
-
     public var label: String {
         switch self {
         case .yellow: "Yellow"
@@ -21,7 +14,6 @@ public enum BrowserHighlightColor: String, Codable, Sendable, CaseIterable, Hash
         case .purple: "Purple"
         }
     }
-
     public var webBackgroundRGBA: String {
         switch self {
         case .yellow: "rgba(255, 224, 102, 0.45)"
@@ -31,7 +23,6 @@ public enum BrowserHighlightColor: String, Codable, Sendable, CaseIterable, Hash
         case .purple: "rgba(186, 148, 255, 0.40)"
         }
     }
-
     public var webBorderRGBA: String {
         switch self {
         case .yellow: "rgba(217, 163, 0, 0.72)"
@@ -43,18 +34,7 @@ public enum BrowserHighlightColor: String, Codable, Sendable, CaseIterable, Hash
     }
 }
 
-public struct BrowserWebHighlight: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: UUID
-    public var url: String
-    public var originalURL: String
-    public var quote: String
-    public var prefix: String
-    public var suffix: String
-    public var note: String?
-    public var color: BrowserHighlightColor
-    public var knowledgePageId: String?
-    public var createdAt: Date
-
+extension BrowserWebHighlight {
     public init(
         id: UUID = UUID(),
         url: String,
@@ -67,37 +47,18 @@ public struct BrowserWebHighlight: Codable, Sendable, Equatable, Hashable, Ident
         knowledgePageId: String? = nil,
         createdAt: Date = Date()
     ) {
-        self.id = id
-        self.url = url
-        self.originalURL = originalURL ?? url
-        self.quote = quote
-        self.prefix = prefix
-        self.suffix = suffix
-        self.note = note
-        self.color = color
-        self.knowledgePageId = knowledgePageId
-        self.createdAt = createdAt
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id, url, quote, prefix, suffix, note, color
-        case originalURL = "original_url"
-        case knowledgePageId = "knowledge_page_id"
-        case createdAt = "created_at"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
-        originalURL = try c.decodeIfPresent(String.self, forKey: .originalURL) ?? url
-        quote = try c.decodeIfPresent(String.self, forKey: .quote) ?? ""
-        prefix = try c.decodeIfPresent(String.self, forKey: .prefix) ?? ""
-        suffix = try c.decodeIfPresent(String.self, forKey: .suffix) ?? ""
-        note = try c.decodeIfPresent(String.self, forKey: .note)
-        color = try c.decodeIfPresent(BrowserHighlightColor.self, forKey: .color) ?? .yellow
-        knowledgePageId = try c.decodeIfPresent(String.self, forKey: .knowledgePageId)
-        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.init(
+            id: id,
+            url: url,
+            originalURL: originalURL ?? url,
+            quote: quote,
+            prefix: prefix,
+            suffix: suffix,
+            note: note,
+            color: color,
+            knowledgePageId: knowledgePageId,
+            createdAt: createdAt
+        )
     }
 }
 

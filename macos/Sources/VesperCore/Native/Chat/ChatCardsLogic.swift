@@ -352,20 +352,6 @@ public struct ChatStatusSlotEntry: Sendable, Equatable, Hashable {
     }
 }
 
-public enum ChatMediaStageState: String, Sendable, Equatable, Hashable {
-    case done, active, failed, pending
-}
-
-public struct ChatMediaStage: Sendable, Equatable, Hashable {
-    public var id: String
-    public var label: String
-    public var failed: String
-    public var retry: String
-
-    public init(id: String, label: String, failed: String, retry: String) {
-        self.id = id; self.label = label; self.failed = failed; self.retry = retry
-    }
-}
 
 public enum ChatCardDisplay {
     public static func stateBadge(for state: String) -> (label: String, tone: Tone) {

@@ -387,33 +387,6 @@ extension RbCompareMatrixOption: Identifiable {
     }
 }
 
-public struct ChatCompareCriterion: Sendable, Equatable, Hashable, Identifiable {
-    public var id: Int
-    public var name: String
-    public var weight: Double?
-    public var dealbreaker: Bool
-    public var winner: String?
-    public var values: [String: String]
-    public var scores: [String: Double]
-
-    public init(
-        id: Int,
-        name: String,
-        weight: Double? = nil,
-        dealbreaker: Bool = false,
-        winner: String? = nil,
-        values: [String: String] = [:],
-        scores: [String: Double] = [:]
-    ) {
-        self.id = id
-        self.name = name
-        self.weight = weight
-        self.dealbreaker = dealbreaker
-        self.winner = winner
-        self.values = values
-        self.scores = scores
-    }
-}
 
 public struct ChatCompareSpec: Sendable, Equatable, Hashable {
     public var title: String?

@@ -3,17 +3,6 @@ import VesperClient
 
 // MARK: - Memory helpers (`web/lib/memory-ui.ts`)
 
-public struct MemoryImportParseResult: Sendable, Equatable {
-    public var entries: [API.MemoryImportEntry]
-    public var skipped: Int
-    public var error: String?
-
-    public init(entries: [API.MemoryImportEntry], skipped: Int, error: String? = nil) {
-        self.entries = entries
-        self.skipped = skipped
-        self.error = error
-    }
-}
 
 public enum MemoryUIHelpers {
     public static let memoryTypes: [String] = shSetMemoryTypes()
@@ -64,11 +53,7 @@ public enum MemoryUIHelpers {
 
 // MARK: - Persona helpers (`web/lib/persona-ui.ts`)
 
-public struct PersonaToneInfo: Sendable, Equatable, Identifiable {
-    public let value: API.PersonaTone
-    public let label: String
-    public let hint: String
-    public let sample: [String]
+extension PersonaToneInfo: Identifiable {
     public var id: String { value.rawValue }
 }
 
@@ -158,15 +143,7 @@ public enum PersonaUIHelpers {
 
 // MARK: - Provider & API Secrets helpers (`web/lib/settings.ts` & `web/lib/secrets-ui.ts`)
 
-public struct ProviderConnection: Sendable, Equatable, Identifiable {
-    public let name: String
-    public let label: String
-    public let symbolName: String
-    public let unlocks: [String]
-    public let without: String
-    public let required: Bool
-    public let signIn: API.SignInProvider?
-
+extension ProviderConnection: Identifiable {
     public var id: String { name }
 }
 
@@ -329,10 +306,7 @@ public typealias SetupChecklistItem = ShSetSetupChecklistItem
 
 extension ShSetSetupChecklistItem: Identifiable {}
 
-public struct ImageEngineChoice: Sendable, Equatable, Identifiable {
-    public let value: API.ImageEngineSettings.Engine
-    public let label: String
-    public let detail: String
+extension ImageEngineChoice: Identifiable {
     public var id: String { value.rawValue }
 }
 

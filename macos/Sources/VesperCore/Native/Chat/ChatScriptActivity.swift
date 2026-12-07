@@ -24,26 +24,7 @@ extension TaScriptStatus {
 }
 
 /// One tool call a script made, from its `script` run events with `phase: "call"`.
-public struct ChatScriptCall: Sendable, Equatable, Identifiable {
-    public var id: Int
-    public var tool: String
-    /// The call's arguments as the server clipped them (at most 200 characters of JSON).
-    public var args: String?
-    /// When the call started, from the start of the script.
-    public var startedMs: Int
-    public var durationMs: Int?
-    public var done: Bool
-    public var ok: Bool
-    public var error: String?
-
-    public init(
-        id: Int, tool: String, args: String? = nil, startedMs: Int = 0, durationMs: Int? = nil,
-        done: Bool = false, ok: Bool = false, error: String? = nil
-    ) {
-        self.id = id; self.tool = tool; self.args = args; self.startedMs = startedMs
-        self.durationMs = durationMs; self.done = done; self.ok = ok; self.error = error
-    }
-
+extension ChatScriptCall {
     init(_ c: TaScriptCall) {
         self.init(
             id: Int(c.id),

@@ -108,13 +108,6 @@ public struct ChatEstimateTotals: Sendable, Equatable, Hashable {
 }
 
 /// Which optional columns have data in at least one row; the others are hidden.
-public struct ChatEstimateColumns: Sendable, Equatable, Hashable {
-    public var agentTime: Bool
-    public var tokens: Bool
-    public var cost: Bool
-    public var risk: Bool
-    public var review: Bool
-}
 
 public typealias ChatEstimateSpec = RbEstimate
 

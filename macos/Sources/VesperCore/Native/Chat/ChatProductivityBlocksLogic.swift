@@ -216,40 +216,11 @@ public struct ChatCodeGroupSpec: Sendable, Equatable, Hashable {
 
 // MARK: - Structured Key-Value Spec Card (LAZYAGENTS-330)
 
-public struct ChatKVItem: Sendable, Equatable, Hashable, Identifiable {
-    public var id: Int
-    public var key: String
-    public var value: String
-    public var tone: String?
-    public var mono: Bool
-    public var section: String?
 
-    public init(id: Int, key: String, value: String, tone: String? = nil, mono: Bool = false, section: String? = nil) {
-        self.id = id
-        self.key = key
-        self.value = value
-        self.tone = tone
-        self.mono = mono
-        self.section = section
-    }
-}
-
-public struct ChatKVSpec: Sendable, Equatable, Hashable {
-    public var title: String?
-    public var subtitle: String?
-    public var items: [ChatKVItem]
-
-    public init(title: String? = nil, subtitle: String? = nil, items: [ChatKVItem]) {
-        self.title = title
-        self.subtitle = subtitle
-        self.items = items
-    }
-
+extension ChatKVSpec {
     public static func isKVFence(_ info: String?) -> Bool {
         ChatFenceParsers.firstWord(of: info) == "kv"
     }
-
-    /// Parsed by the Rust core (`rich_blocks/data/kv.rs`).
     public static func parse(_ code: String) -> Result<ChatKVSpec, ChatVisualizationError> {
         RustRichBlock.parse({ try parseRbKv(source: code) }) { kv in
             ChatKVSpec(
@@ -440,32 +411,11 @@ public struct ChatHTTPSpec: Sendable, Equatable, Hashable {
 
 // MARK: - Tabs & Collapsible Details Blocks (LAZYAGENTS-332)
 
-public struct ChatMarkdownTab: Sendable, Equatable, Hashable, Identifiable {
-    public var id: Int
-    public var label: String
-    public var body: String
 
-    public init(id: Int, label: String, body: String) {
-        self.id = id
-        self.label = label
-        self.body = body
-    }
-}
-
-public struct ChatTabsSpec: Sendable, Equatable, Hashable {
-    public var title: String?
-    public var tabs: [ChatMarkdownTab]
-
-    public init(title: String? = nil, tabs: [ChatMarkdownTab]) {
-        self.title = title
-        self.tabs = tabs
-    }
-
+extension ChatTabsSpec {
     public static func isTabsFence(_ info: String?) -> Bool {
         ChatFenceParsers.firstWord(of: info) == "tabs"
     }
-
-    /// Parsed by the Rust core (`rich_blocks/data/tabs.rs`).
     public static func parse(_ code: String) -> Result<ChatTabsSpec, ChatVisualizationError> {
         RustRichBlock.parse({ try parseRbTabs(source: code) }) { spec in
             ChatTabsSpec(

@@ -69,50 +69,6 @@ public struct SkillProposal: Codable, Sendable, Equatable, Identifiable {
     public var scopeDisplayLabel: String { displayInfo.scopeDisplayLabel }
 }
 
-public struct ActiveSkill: Codable, Sendable, Equatable, Identifiable {
-    public let id: String
-    public let workspaceId: String
-    public let scope: String
-    public let targetId: String
-    public let name: String
-    public let description: String
-    public let body: String
-    public let enabled: Bool
-    public let sourceProposalId: String?
-    public let createdAt: String
-    public let updatedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, scope, name, description, body, enabled
-        case workspaceId = "workspace_id"
-        case targetId = "target_id"
-        case sourceProposalId = "source_proposal_id"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-}
-
-public struct SkillMiningPayload: Codable, Sendable, Equatable {
-    public let triggerSummary: String?
-    public let failureContext: String?
-    public let userCorrection: String?
-    public let resolutionSummary: String?
-    public let changedFiles: [String]?
-    public let chatTitle: String?
-    public let spaceName: String?
-    public let personaName: String?
-
-    enum CodingKeys: String, CodingKey {
-        case triggerSummary = "trigger_summary"
-        case failureContext = "failure_context"
-        case userCorrection = "user_correction"
-        case resolutionSummary = "resolution_summary"
-        case changedFiles = "changed_files"
-        case chatTitle = "chat_title"
-        case spaceName = "space_name"
-        case personaName = "persona_name"
-    }
-}
 
 public struct SkillMiningJob: Codable, Sendable, Equatable, Identifiable {
     public let id: String
@@ -179,14 +135,6 @@ public struct SkillProposalResolveResponse: Codable, Sendable, Equatable {
     public let proposal: SkillProposal
 }
 
-public struct ActiveSkillListResponse: Codable, Sendable, Equatable {
-    public let skills: [ActiveSkill]
-}
-
-public struct ActiveSkillDisableResponse: Codable, Sendable, Equatable {
-    public let disabled: Bool
-    public let id: String
-}
 
 public struct SkillMiningJobListResponse: Codable, Sendable, Equatable {
     public let jobs: [SkillMiningJob]
@@ -197,17 +145,6 @@ public struct SkillMiningTriggerResponse: Codable, Sendable, Equatable {
     public let created: Bool
 }
 
-public struct SkillCuratorSkillInput: Codable, Sendable, Equatable {
-    public let name: String
-    public let description: String
-    public let body: String
-
-    public init(name: String, description: String, body: String) {
-        self.name = name
-        self.description = description
-        self.body = body
-    }
-}
 
 /// Pure UI state derivation for the live skill-learning indicator in chat headers and banners.
 public enum SkillLearningDisplay {

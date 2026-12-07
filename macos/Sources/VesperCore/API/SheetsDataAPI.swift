@@ -134,115 +134,10 @@ public struct SheetBaseBindResult: Codable, Sendable, Equatable, Hashable {
 }
 
 /// Describes a cell edit on a Base-bound sheet to write back to Knowledge frontmatter.
-public struct SheetBasePushEdit: Codable, Sendable, Equatable, Hashable {
-    public var cell: String?
-    public var row: Int?
-    public var column: String?
-    public var value: JSONValue?
-    public var asPersona: Bool?
-
-    enum CodingKeys: String, CodingKey {
-        case cell, row, column, value
-        case asPersona = "as_persona"
-    }
-
-    public init(
-        cell: String? = nil,
-        row: Int? = nil,
-        column: String? = nil,
-        value: JSONValue? = nil,
-        asPersona: Bool? = nil
-    ) {
-        self.cell = cell
-        self.row = row
-        self.column = column
-        self.value = value
-        self.asPersona = asPersona
-    }
-}
 
 /// Outcome of a single two-way writeback cell edit.
-public struct SheetBasePushEditOutcome: Codable, Sendable, Equatable, Hashable {
-    public var cell: String
-    public var pagePath: String?
-    public var property: String?
-    public var status: String // applied|suggested|paused|refused
-    public var reason: String?
-
-    enum CodingKeys: String, CodingKey {
-        case cell, property, status, reason
-        case pagePath = "page_path"
-    }
-
-    public init(
-        cell: String = "",
-        pagePath: String? = nil,
-        property: String? = nil,
-        status: String = "applied",
-        reason: String? = nil
-    ) {
-        self.cell = cell
-        self.pagePath = pagePath
-        self.property = property
-        self.status = status
-        self.reason = reason
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        cell = try c.decodeIfPresent(String.self, forKey: .cell) ?? ""
-        pagePath = try c.decodeIfPresent(String.self, forKey: .pagePath)
-        property = try c.decodeIfPresent(String.self, forKey: .property)
-        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "refused"
-        reason = try c.decodeIfPresent(String.self, forKey: .reason)
-    }
-}
 
 /// Summarizes a batch of two-way writeback edits from Sheets to Knowledge.
-public struct SheetBasePushResult: Codable, Sendable, Equatable, Hashable {
-    public var bindingId: String
-    public var sheetName: String
-    public var results: [SheetBasePushEditOutcome]
-    public var applied: Int
-    public var suggested: Int
-    public var paused: Int
-    public var refused: Int
-
-    enum CodingKeys: String, CodingKey {
-        case results, applied, suggested, paused, refused
-        case bindingId = "binding_id"
-        case sheetName = "sheet_name"
-    }
-
-    public init(
-        bindingId: String = "",
-        sheetName: String = "",
-        results: [SheetBasePushEditOutcome] = [],
-        applied: Int = 0,
-        suggested: Int = 0,
-        paused: Int = 0,
-        refused: Int = 0
-    ) {
-        self.bindingId = bindingId
-        self.sheetName = sheetName
-        self.results = results
-        self.applied = applied
-        self.suggested = suggested
-        self.paused = paused
-        self.refused = refused
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        bindingId = try c.decodeIfPresent(String.self, forKey: .bindingId) ?? ""
-        sheetName = try c.decodeIfPresent(String.self, forKey: .sheetName) ?? ""
-        results = try c.decodeIfPresent([SheetBasePushEditOutcome].self, forKey: .results) ?? []
-        applied = try c.decodeIfPresent(Int.self, forKey: .applied) ?? 0
-        suggested = try c.decodeIfPresent(Int.self, forKey: .suggested) ?? 0
-        paused = try c.decodeIfPresent(Int.self, forKey: .paused) ?? 0
-        refused = try c.decodeIfPresent(Int.self, forKey: .refused) ?? 0
-    }
-}
 
 // MARK: - Embedded Sheet Range Query
 
@@ -353,164 +248,13 @@ public struct SheetRangeResult: Codable, Sendable, Equatable, Hashable {
 // MARK: - Smart Import & Refreshable Data Feeds
 
 /// Deterministic rule mapping transaction/row text to a category label.
-public struct SheetCategoryRule: Codable, Sendable, Equatable, Hashable, Identifiable {
+extension SheetCategoryRule: Identifiable {
     public var id: String { "\(matchMode):\(field ?? ""):\(pattern)->\(category)" }
-    public var pattern: String
-    public var matchMode: String // contains|regex|exact
-    public var category: String
-    public var field: String?
-
-    enum CodingKeys: String, CodingKey {
-        case pattern, category, field
-        case matchMode = "match_mode"
-    }
-
-    public init(
-        pattern: String = "",
-        matchMode: String = "contains",
-        category: String = "",
-        field: String? = nil
-    ) {
-        self.pattern = pattern
-        self.matchMode = matchMode
-        self.category = category
-        self.field = field
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        pattern = try c.decodeIfPresent(String.self, forKey: .pattern) ?? ""
-        matchMode = try c.decodeIfPresent(String.self, forKey: .matchMode) ?? "contains"
-        category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
-        field = try c.decodeIfPresent(String.self, forKey: .field)
-    }
 }
 
 /// Saved refreshable data feed attached to a workbook sheet.
-public struct SheetDataFeed: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var workspaceId: String
-    public var userId: String
-    public var workbookId: String
-    public var sheetName: String
-    public var name: String
-    public var kind: String // csv|ofx|qif|pdf_statement|http_request
-    public var httpRequestId: String?
-    public var jsonPath: String
-    public var dedupColumns: [String]
-    public var categoryRules: [SheetCategoryRule]
-    public var autoCategorizeLocal: Bool
-    public var scheduleMinutes: Int
-    public var lastRunAt: String?
-    public var lastStatus: String
-    public var lastError: String
-    public var rowsImported: Int
-    public var createdAt: String
-    public var updatedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, name, kind
-        case workspaceId = "workspace_id"
-        case userId = "user_id"
-        case workbookId = "workbook_id"
-        case sheetName = "sheet_name"
-        case httpRequestId = "http_request_id"
-        case jsonPath = "json_path"
-        case dedupColumns = "dedup_columns"
-        case categoryRules = "category_rules"
-        case autoCategorizeLocal = "auto_categorize_local"
-        case scheduleMinutes = "schedule_minutes"
-        case lastRunAt = "last_run_at"
-        case lastStatus = "last_status"
-        case lastError = "last_error"
-        case rowsImported = "rows_imported"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-
-    public init(
-        id: String = "",
-        workspaceId: String = "",
-        userId: String = "",
-        workbookId: String = "",
-        sheetName: String = "",
-        name: String = "",
-        kind: String = "http_request",
-        httpRequestId: String? = nil,
-        jsonPath: String = "",
-        dedupColumns: [String] = [],
-        categoryRules: [SheetCategoryRule] = [],
-        autoCategorizeLocal: Bool = false,
-        scheduleMinutes: Int = 0,
-        lastRunAt: String? = nil,
-        lastStatus: String = "",
-        lastError: String = "",
-        rowsImported: Int = 0,
-        createdAt: String = "",
-        updatedAt: String = ""
-    ) {
-        self.id = id
-        self.workspaceId = workspaceId
-        self.userId = userId
-        self.workbookId = workbookId
-        self.sheetName = sheetName
-        self.name = name
-        self.kind = kind
-        self.httpRequestId = httpRequestId
-        self.jsonPath = jsonPath
-        self.dedupColumns = dedupColumns
-        self.categoryRules = categoryRules
-        self.autoCategorizeLocal = autoCategorizeLocal
-        self.scheduleMinutes = scheduleMinutes
-        self.lastRunAt = lastRunAt
-        self.lastStatus = lastStatus
-        self.lastError = lastError
-        self.rowsImported = rowsImported
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        workspaceId = try c.decodeIfPresent(String.self, forKey: .workspaceId) ?? ""
-        userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
-        workbookId = try c.decodeIfPresent(String.self, forKey: .workbookId) ?? ""
-        sheetName = try c.decodeIfPresent(String.self, forKey: .sheetName) ?? ""
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "http_request"
-        httpRequestId = try c.decodeIfPresent(String.self, forKey: .httpRequestId)
-        jsonPath = try c.decodeIfPresent(String.self, forKey: .jsonPath) ?? ""
-        dedupColumns = try c.decodeIfPresent([String].self, forKey: .dedupColumns) ?? []
-        categoryRules = try c.decodeIfPresent([SheetCategoryRule].self, forKey: .categoryRules) ?? []
-        autoCategorizeLocal = try c.decodeIfPresent(Bool.self, forKey: .autoCategorizeLocal) ?? false
-        scheduleMinutes = try c.decodeIfPresent(Int.self, forKey: .scheduleMinutes) ?? 0
-        lastRunAt = try c.decodeIfPresent(String.self, forKey: .lastRunAt)
-        lastStatus = try c.decodeIfPresent(String.self, forKey: .lastStatus) ?? ""
-        lastError = try c.decodeIfPresent(String.self, forKey: .lastError) ?? ""
-        rowsImported = try c.decodeIfPresent(Int.self, forKey: .rowsImported) ?? 0
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
-    }
-}
 
 /// Response wrapper for `GET /api/v1/sheets/{id}/feeds`.
-public struct SheetDataFeedListResponse: Codable, Sendable, Equatable, Hashable {
-    public var feeds: [SheetDataFeed]
-
-    public init(feeds: [SheetDataFeed] = []) {
-        self.feeds = feeds
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        feeds = try c.decodeIfPresent([SheetDataFeed].self, forKey: .feeds) ?? []
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case feeds
-    }
-}
 
 /// Summary returned after a smart CSV/OFX/QIF/PDF import or HTTP feed ingestion run.
 public struct SheetSmartImportResult: Codable, Sendable, Equatable, Hashable {
@@ -715,99 +459,10 @@ public struct SheetChartListResponse: Codable, Sendable, Equatable, Hashable {
 }
 
 /// One numeric series evaluated from a chart's worksheet range.
-public struct SheetChartSeries: Codable, Sendable, Equatable, Hashable {
-    public var name: String
-    public var values: [Double]
-    public var colorHint: String
-
-    enum CodingKeys: String, CodingKey {
-        case name, values
-        case colorHint = "color_hint"
-    }
-
-    public init(name: String = "", values: [Double] = [], colorHint: String = "") {
-        self.name = name
-        self.values = values
-        self.colorHint = colorHint
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        values = try c.decodeIfPresent([Double].self, forKey: .values) ?? []
-        colorHint = try c.decodeIfPresent(String.self, forKey: .colorHint) ?? ""
-    }
-}
 
 /// One delta or total step in an evaluated waterfall chart.
-public struct SheetWaterfallStep: Codable, Sendable, Equatable, Hashable {
-    public var label: String
-    public var delta: Double
-    public var start: Double
-    public var end: Double
-    public var isTotal: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case label, delta, start, end
-        case isTotal = "is_total"
-    }
-
-    public init(
-        label: String = "",
-        delta: Double = 0,
-        start: Double = 0,
-        end: Double = 0,
-        isTotal: Bool = false
-    ) {
-        self.label = label
-        self.delta = delta
-        self.start = start
-        self.end = end
-        self.isTotal = isTotal
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
-        delta = try c.decodeIfPresent(Double.self, forKey: .delta) ?? 0
-        start = try c.decodeIfPresent(Double.self, forKey: .start) ?? 0
-        end = try c.decodeIfPresent(Double.self, forKey: .end) ?? 0
-        isTotal = try c.decodeIfPresent(Bool.self, forKey: .isTotal) ?? false
-    }
-}
 
 /// One slice in an evaluated pie / donut chart.
-public struct SheetPieSlice: Codable, Sendable, Equatable, Hashable {
-    public var label: String
-    public var value: Double
-    public var percent: Double
-    public var colorHint: String
-
-    enum CodingKeys: String, CodingKey {
-        case label, value, percent
-        case colorHint = "color_hint"
-    }
-
-    public init(
-        label: String = "",
-        value: Double = 0,
-        percent: Double = 0,
-        colorHint: String = ""
-    ) {
-        self.label = label
-        self.value = value
-        self.percent = percent
-        self.colorHint = colorHint
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
-        value = try c.decodeIfPresent(Double.self, forKey: .value) ?? 0
-        percent = try c.decodeIfPresent(Double.self, forKey: .percent) ?? 0
-        colorHint = try c.decodeIfPresent(String.self, forKey: .colorHint) ?? ""
-    }
-}
 
 /// Resolved chart data returned by `GET /api/v1/sheets/{id}/charts/{cid}/data`.
 public struct SheetEvaluatedChart: Codable, Sendable, Equatable, Hashable {
@@ -850,180 +505,21 @@ public struct SheetEvaluatedChart: Codable, Sendable, Equatable, Hashable {
 }
 
 /// Filter applied to worksheet rows before pivot aggregation.
-public struct SheetPivotFilter: Codable, Sendable, Equatable, Hashable {
-    public var field: String
-    public var op: String // eq|neq|contains|gt|gte|lt|lte
-    public var value: String
-
-    public init(field: String, op: String = "eq", value: String) {
-        self.field = field
-        self.op = op
-        self.value = value
-    }
-}
 
 /// Query payload for `POST /api/v1/sheets/{id}/pivot`.
-public struct SheetPivotQuery: Codable, Sendable, Equatable, Hashable {
-    public var sheetName: String?
-    public var rowField: String
-    public var colField: String?
-    public var valueField: String?
-    public var agg: String // sum|avg|count|min|max
-    public var filters: [SheetPivotFilter]?
-    public var sortBy: String?
-    public var sortDir: String?
-
-    enum CodingKeys: String, CodingKey {
-        case agg, filters
-        case sheetName = "sheet_name"
-        case rowField = "row_field"
-        case colField = "col_field"
-        case valueField = "value_field"
-        case sortBy = "sort_by"
-        case sortDir = "sort_dir"
-    }
-
-    public init(
-        sheetName: String? = nil,
-        rowField: String,
-        colField: String? = nil,
-        valueField: String? = nil,
-        agg: String = "sum",
-        filters: [SheetPivotFilter]? = nil,
-        sortBy: String? = nil,
-        sortDir: String? = nil
-    ) {
-        self.sheetName = sheetName
-        self.rowField = rowField
-        self.colField = colField
-        self.valueField = valueField
-        self.agg = agg
-        self.filters = filters
-        self.sortBy = sortBy
-        self.sortDir = sortDir
-    }
-}
 
 /// One grouped row in a `SheetPivotResult`.
-public struct SheetPivotRow: Codable, Sendable, Equatable, Hashable, Identifiable {
+extension SheetPivotRow: Identifiable {
     public var id: String { key }
-    public var key: String
-    public var values: [String: Double]
-    public var total: Double
-    public var count: Int
-
-    public init(key: String = "", values: [String: Double] = [:], total: Double = 0, count: Int = 0) {
-        self.key = key
-        self.values = values
-        self.total = total
-        self.count = count
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        key = try c.decodeIfPresent(String.self, forKey: .key) ?? ""
-        values = try c.decodeIfPresent([String: Double].self, forKey: .values) ?? [:]
-        total = try c.decodeIfPresent(Double.self, forKey: .total) ?? 0
-        count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 0
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case key, values, total, count
-    }
 }
 
 /// Computed pivot summary table with row, column, and grand totals.
-public struct SheetPivotResult: Codable, Sendable, Equatable, Hashable {
-    public var sheetName: String
-    public var rowField: String
-    public var colField: String?
-    public var valueField: String
-    public var agg: String
-    public var colKeys: [String]
-    public var rows: [SheetPivotRow]
-    public var colTotals: [String: Double]
-    public var grandTotal: Double
-    public var totalRows: Int
-
-    enum CodingKeys: String, CodingKey {
-        case agg, rows
-        case sheetName = "sheet_name"
-        case rowField = "row_field"
-        case colField = "col_field"
-        case valueField = "value_field"
-        case colKeys = "col_keys"
-        case colTotals = "col_totals"
-        case grandTotal = "grand_total"
-        case totalRows = "total_rows"
-    }
-
-    public init(
-        sheetName: String = "",
-        rowField: String = "",
-        colField: String? = nil,
-        valueField: String = "",
-        agg: String = "sum",
-        colKeys: [String] = [],
-        rows: [SheetPivotRow] = [],
-        colTotals: [String: Double] = [:],
-        grandTotal: Double = 0,
-        totalRows: Int = 0
-    ) {
-        self.sheetName = sheetName
-        self.rowField = rowField
-        self.colField = colField
-        self.valueField = valueField
-        self.agg = agg
-        self.colKeys = colKeys
-        self.rows = rows
-        self.colTotals = colTotals
-        self.grandTotal = grandTotal
-        self.totalRows = totalRows
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        sheetName = try c.decodeIfPresent(String.self, forKey: .sheetName) ?? ""
-        rowField = try c.decodeIfPresent(String.self, forKey: .rowField) ?? ""
-        colField = try c.decodeIfPresent(String.self, forKey: .colField)
-        valueField = try c.decodeIfPresent(String.self, forKey: .valueField) ?? ""
-        agg = try c.decodeIfPresent(String.self, forKey: .agg) ?? "sum"
-        colKeys = try c.decodeIfPresent([String].self, forKey: .colKeys) ?? []
-        rows = try c.decodeIfPresent([SheetPivotRow].self, forKey: .rows) ?? []
-        colTotals = try c.decodeIfPresent([String: Double].self, forKey: .colTotals) ?? [:]
-        grandTotal = try c.decodeIfPresent(Double.self, forKey: .grandTotal) ?? 0
-        totalRows = try c.decodeIfPresent(Int.self, forKey: .totalRows) ?? 0
-    }
-}
 
 // MARK: - Embedded Knowledge Block Spec Parser
 
 /// Parsed specification for ```` ```sheet-range ```` and ```` ```sheet-chart ```` fenced blocks
 /// embedded inside Knowledge pages. Supports both JSON objects and simple `key: value` YAML lines.
-public struct SheetEmbedSpec: Sendable, Equatable, Hashable {
-    public var workbookId: String
-    public var sheet: String?
-    public var range: String?
-    public var chartId: String?
-    public var title: String?
-    public var height: Double?
-
-    public init(
-        workbookId: String,
-        sheet: String? = nil,
-        range: String? = nil,
-        chartId: String? = nil,
-        title: String? = nil,
-        height: Double? = nil
-    ) {
-        self.workbookId = workbookId
-        self.sheet = sheet
-        self.range = range
-        self.chartId = chartId
-        self.title = title
-        self.height = height
-    }
-
+extension SheetEmbedSpec {
     public static func parse(_ raw: String) -> SheetEmbedSpec? {
         guard let dto = peShParseEmbedSpec(raw: raw) else {
             return nil

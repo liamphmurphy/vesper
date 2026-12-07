@@ -227,6 +227,28 @@ public extension SlFrame {
 
 public typealias SlideCrop = SlCrop
 
+extension SlCrop: Codable {
+    private enum CodingKeys: String, CodingKey { case l, t, r, b }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            l: try c.decodeIfPresent(Double.self, forKey: .l) ?? 0,
+            t: try c.decodeIfPresent(Double.self, forKey: .t) ?? 0,
+            r: try c.decodeIfPresent(Double.self, forKey: .r) ?? 0,
+            b: try c.decodeIfPresent(Double.self, forKey: .b) ?? 0
+        )
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(l, forKey: .l)
+        try c.encode(t, forKey: .t)
+        try c.encode(r, forKey: .r)
+        try c.encode(b, forKey: .b)
+    }
+}
+
 public typealias SlideShapeKind = SlShapeKind
 
 extension SlShapeKind: CaseIterable {

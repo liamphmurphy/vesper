@@ -6,12 +6,6 @@ import VesperClient
 // then swap in place; local ad-hoc builds fall back to opening the GitHub release page. The data
 // directory lives outside the bundle, so it survives every upgrade.
 
-public struct ParsedVersion: Sendable, Equatable {
-    public var major: Int
-    public var minor: Int
-    public var patch: Int
-    public var pre: String
-}
 
 public typealias UpdateInfo = ShSetUpdateInfo
 

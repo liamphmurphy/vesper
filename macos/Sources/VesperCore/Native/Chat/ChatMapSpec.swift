@@ -22,12 +22,6 @@ extension RbMapRoute: Identifiable {
     }
 }
 
-public struct ChatMapBounds: Sendable, Equatable {
-    public let centerLat: Double
-    public let centerLon: Double
-    public let latDelta: Double
-    public let lonDelta: Double
-}
 
 public typealias ChatMapSpec = RbMapSpec
 

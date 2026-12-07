@@ -3,89 +3,16 @@ import VesperClient
 
 /// A screen the Mac app draws natively instead of the web view. Each native-screen ticket adds its
 /// case and route; the placeholder only exists to prove the path end to end.
-public enum NativeScreen: String, Sendable, CaseIterable {
-    case home
-    case debugPlaceholder
-    case inbox
-    case mission
-    case library
-    case browser
-    case pdf
-    /// /native-debug/markdown: every markdown feature through `MarkdownView` (debug only).
-    case markdownDebug
-    /// /native-debug/scenes: all 59 activity scenes and the pooled persona character view (debug only).
-    case scenesDebug
-    /// /native-debug/embeds: chat embeds (math, mermaid, SVG, apps) in a lazy list (debug only).
-    case embedsDebug
-    case dev
-    case http
-    case learn
-    case learnCourse
-    case scheduled
-    case reports
-    case knowledge
-    case knowledgeGraph
-    case knowledgePage
-    case workflows
-    case workflowEditor
-    case workflowRun
-    case chat
-    case chatDetail
-    case rootLanding
-    case setup
-    case appsRedirect
-    case spacesHome
-    case spaceNew
-    case spaceDetail
-    case artifactDetail
-    case artifactReview
-    case docEditor
-    case slidesEditor
-    case slidesPresent
-    case designEditor
-    case designPresent
-    case customApp
-    case printKnowledge
-    case printArtifact
-    case sheetDetail
-    case calendar
-    case maps
-    case recorder
-    case mail
-    case evals
-    case prWorkbench
-    case prWorkbenchDetail
-    case warRoom
-    case warRoomDetail
-    case codegraph
-    case dbStudio
-
-    /// Screens sharing one SwiftUI root host so navigating between them preserves sidebar & chrome state.
+extension NativeScreen {
     public var hostGroup: NativeScreen {
         NativeScreen(rawValue: shNavNativeScreenHostGroup(screen: rawValue)) ?? self
     }
-
-    /// The sidebar area this screen belongs to: tools and Custom Apps live under Home,
-    /// Inbox and the PDF viewer under none.
     public var area: AreaId? {
         shNavNativeScreenArea(screen: rawValue).flatMap(AreaId.init(rawValue:))
     }
 }
 
 /// A path resolved to a native screen, with its path parameters and query items (decoded).
-public struct NativeRouteMatch: Sendable, Equatable {
-    public var screen: NativeScreen
-    public var path: String
-    public var params: [String: String]
-    public var query: [String: String]
-
-    public init(screen: NativeScreen, path: String, params: [String: String] = [:], query: [String: String] = [:]) {
-        self.screen = screen
-        self.path = path
-        self.params = params
-        self.query = query
-    }
-}
 
 /// One path pattern: literal segments, `:name` captures one segment, a trailing `*` captures the rest
 /// (as `params["*"]`).

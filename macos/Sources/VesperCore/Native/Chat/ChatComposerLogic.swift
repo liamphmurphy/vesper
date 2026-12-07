@@ -107,17 +107,6 @@ extension CcChatMentionCandidate: Identifiable {
     }
 }
 
-public struct ChatMentionTrigger: Sendable, Equatable, Hashable {
-    public let query: String
-    public let utf16Location: Int
-    public let utf16Length: Int
-
-    public init(query: String, utf16Location: Int, utf16Length: Int) {
-        self.query = query
-        self.utf16Location = utf16Location
-        self.utf16Length = utf16Length
-    }
-}
 
 public enum ChatMentionLogic {
     /// Detects an active `@query` mention immediately before `cursorUTF16`.
@@ -326,17 +315,6 @@ public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifia
 }
 
 /// Active `[[query` inline context-pinning trigger detected at the composer caret.
-public struct ChatWikiLinkTrigger: Sendable, Equatable {
-    public let startUTF16: Int
-    public let endUTF16: Int
-    public let query: String
-
-    public init(startUTF16: Int, endUTF16: Int, query: String) {
-        self.startUTF16 = startUTF16
-        self.endUTF16 = endUTF16
-        self.query = query
-    }
-}
 
 public enum ChatComposerContextLogic {
     public static let maxContextRefs = 20
@@ -487,17 +465,7 @@ public final class ChatDraftStore: @unchecked Sendable {
 
 /// Text another screen asks a composer to draft without sending, such as Knowledge's
 /// Ask a Persona PDF request. `token` grows with each request so a repeat is applied again.
-public struct ChatComposerPrefill: Sendable, Equatable {
-    public let token: Int
-    public let text: String
-
-    public init(token: Int, text: String) {
-        self.token = token
-        self.text = text
-    }
-
-    /// The draft after applying `prefill`: it fills an empty draft, is skipped when the draft
-    /// already holds it, and otherwise follows what the person typed after a blank line.
+extension ChatComposerPrefill {
     public static func merge(_ prefill: String, into draft: String) -> String {
         ccChatComposerMergePrefill(prefill: prefill, draft: draft)
     }
@@ -762,21 +730,6 @@ public enum ChatRoundtableLogic {
 
 // MARK: - Model & Reasoning Effort Picker
 
-public struct ChatModelEffortState: Equatable, Sendable {
-    public let availableGroups: [API.ChatHarnessModels]
-    public let currentModelId: String?
-    public let currentModel: API.ChatModel?
-    public let currentEffort: API.ChatEffort?
-    public let availableEfforts: [API.ChatEffort]
-    public let pillLabel: String
-}
-
-public struct ChatModelSelectionResult: Equatable, Sendable {
-    public let harness: API.Harness
-    public let model: String
-    public let effort: API.ChatEffort?
-    public let shouldDismiss: Bool
-}
 
 public enum ChatModelEffortPickerLogic {
     public static func effortLabel(_ effort: API.ChatEffort) -> String {

@@ -4,360 +4,7 @@ import VesperClient
 // MARK: - Calendar, Reminders & Focus Models
 
 /// A configured calendar/reminders source (native EventKit or CalDAV).
-public struct CalendarSource: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var workspaceId: String
-    public var userId: String
-    public var kind: String
-    public var name: String
-    public var caldavUrl: String
-    public var username: String
-    public var hasPassword: Bool
-    public var color: String
-    public var enabled: Bool
-    public var lastSyncedAt: String?
-    public var lastError: String
-    public var createdAt: String
-    public var updatedAt: String
 
-    enum CodingKeys: String, CodingKey {
-        case id, kind, name, username, color, enabled
-        case workspaceId = "workspace_id"
-        case userId = "user_id"
-        case caldavUrl = "caldav_url"
-        case hasPassword = "has_password"
-        case lastSyncedAt = "last_synced_at"
-        case lastError = "last_error"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-
-    public init(
-        id: String,
-        workspaceId: String = "",
-        userId: String = "",
-        kind: String = "caldav",
-        name: String = "",
-        caldavUrl: String = "",
-        username: String = "",
-        hasPassword: Bool = false,
-        color: String = "#6366F1",
-        enabled: Bool = true,
-        lastSyncedAt: String? = nil,
-        lastError: String = "",
-        createdAt: String = "",
-        updatedAt: String = ""
-    ) {
-        self.id = id
-        self.workspaceId = workspaceId
-        self.userId = userId
-        self.kind = kind
-        self.name = name
-        self.caldavUrl = caldavUrl
-        self.username = username
-        self.hasPassword = hasPassword
-        self.color = color
-        self.enabled = enabled
-        self.lastSyncedAt = lastSyncedAt
-        self.lastError = lastError
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        workspaceId = try c.decodeIfPresent(String.self, forKey: .workspaceId) ?? ""
-        userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
-        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "caldav"
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        caldavUrl = try c.decodeIfPresent(String.self, forKey: .caldavUrl) ?? ""
-        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
-        hasPassword = try c.decodeIfPresent(Bool.self, forKey: .hasPassword) ?? false
-        color = try c.decodeIfPresent(String.self, forKey: .color) ?? "#6366F1"
-        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        lastSyncedAt = try c.decodeIfPresent(String.self, forKey: .lastSyncedAt)
-        lastError = try c.decodeIfPresent(String.self, forKey: .lastError) ?? ""
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
-    }
-}
-
-public struct CalendarSourceListResponse: Codable, Sendable, Equatable, Hashable {
-    public var sources: [CalendarSource]
-
-    public init(sources: [CalendarSource] = []) {
-        self.sources = sources
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        sources = try c.decodeIfPresent([CalendarSource].self, forKey: .sources) ?? []
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case sources
-    }
-}
-
-public struct CalendarAttendee: Codable, Sendable, Equatable, Hashable {
-    public var email: String
-    public var name: String
-    public var status: String
-
-    enum CodingKeys: String, CodingKey {
-        case email, name, status
-    }
-
-    public init(email: String, name: String = "", status: String = "") {
-        self.email = email
-        self.name = name
-        self.status = status
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
-    }
-}
-
-public struct CalendarEvent: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var workspaceId: String
-    public var userId: String
-    public var sourceId: String?
-    public var externalId: String
-    public var calendarName: String
-    public var calendarColor: String
-    public var title: String
-    public var notes: String
-    public var location: String
-    public var locationTitle: String
-    public var locationLat: Double?
-    public var locationLng: Double?
-    public var url: String
-    public var startAt: String
-    public var endAt: String
-    public var allDay: Bool
-    public var timezone: String
-    public var status: String
-    public var attendees: [CalendarAttendee]
-    public var recurrenceRule: String
-    public var createdAt: String
-    public var updatedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, title, notes, location, url, timezone, status, attendees
-        case locationTitle = "location_title"
-        case locationLat = "location_lat"
-        case locationLng = "location_lng"
-        case workspaceId = "workspace_id"
-        case userId = "user_id"
-        case sourceId = "source_id"
-        case externalId = "external_id"
-        case calendarName = "calendar_name"
-        case calendarColor = "calendar_color"
-        case startAt = "start_at"
-        case endAt = "end_at"
-        case allDay = "all_day"
-        case recurrenceRule = "recurrence_rule"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-
-    public init(
-        id: String,
-        workspaceId: String = "",
-        userId: String = "",
-        sourceId: String? = nil,
-        externalId: String = "",
-        calendarName: String = "Calendar",
-        calendarColor: String = "#6366F1",
-        title: String = "",
-        notes: String = "",
-        location: String = "",
-        locationTitle: String = "",
-        locationLat: Double? = nil,
-        locationLng: Double? = nil,
-        url: String = "",
-        startAt: String = "",
-        endAt: String = "",
-        allDay: Bool = false,
-        timezone: String = "UTC",
-        status: String = "confirmed",
-        attendees: [CalendarAttendee] = [],
-        recurrenceRule: String = "",
-        createdAt: String = "",
-        updatedAt: String = ""
-    ) {
-        self.id = id
-        self.workspaceId = workspaceId
-        self.userId = userId
-        self.sourceId = sourceId
-        self.externalId = externalId
-        self.calendarName = calendarName
-        self.calendarColor = calendarColor
-        self.title = title
-        self.notes = notes
-        self.location = location
-        self.locationTitle = locationTitle
-        self.locationLat = locationLat
-        self.locationLng = locationLng
-        self.url = url
-        self.startAt = startAt
-        self.endAt = endAt
-        self.allDay = allDay
-        self.timezone = timezone
-        self.status = status
-        self.attendees = attendees
-        self.recurrenceRule = recurrenceRule
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        workspaceId = try c.decodeIfPresent(String.self, forKey: .workspaceId) ?? ""
-        userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
-        sourceId = try c.decodeIfPresent(String.self, forKey: .sourceId)
-        externalId = try c.decodeIfPresent(String.self, forKey: .externalId) ?? ""
-        calendarName = try c.decodeIfPresent(String.self, forKey: .calendarName) ?? "Calendar"
-        calendarColor = try c.decodeIfPresent(String.self, forKey: .calendarColor) ?? "#6366F1"
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
-        location = try c.decodeIfPresent(String.self, forKey: .location) ?? ""
-        locationTitle = try c.decodeIfPresent(String.self, forKey: .locationTitle) ?? ""
-        locationLat = try c.decodeIfPresent(Double.self, forKey: .locationLat)
-        locationLng = try c.decodeIfPresent(Double.self, forKey: .locationLng)
-        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
-        startAt = try c.decodeIfPresent(String.self, forKey: .startAt) ?? ""
-        endAt = try c.decodeIfPresent(String.self, forKey: .endAt) ?? ""
-        allDay = try c.decodeIfPresent(Bool.self, forKey: .allDay) ?? false
-        timezone = try c.decodeIfPresent(String.self, forKey: .timezone) ?? "UTC"
-        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "confirmed"
-        attendees = try c.decodeIfPresent([CalendarAttendee].self, forKey: .attendees) ?? []
-        recurrenceRule = try c.decodeIfPresent(String.self, forKey: .recurrenceRule) ?? ""
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
-    }
-}
-
-public struct CalendarEventListResponse: Codable, Sendable, Equatable, Hashable {
-    public var events: [CalendarEvent]
-
-    public init(events: [CalendarEvent] = []) {
-        self.events = events
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        events = try c.decodeIfPresent([CalendarEvent].self, forKey: .events) ?? []
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case events
-    }
-}
-
-public struct CalendarReminder: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var workspaceId: String
-    public var userId: String
-    public var sourceId: String?
-    public var externalId: String
-    public var listName: String
-    public var title: String
-    public var notes: String
-    public var dueAt: String?
-    public var priority: Int
-    public var completed: Bool
-    public var completedAt: String?
-    public var createdAt: String
-    public var updatedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, title, notes, priority, completed
-        case workspaceId = "workspace_id"
-        case userId = "user_id"
-        case sourceId = "source_id"
-        case externalId = "external_id"
-        case listName = "list_name"
-        case dueAt = "due_at"
-        case completedAt = "completed_at"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-
-    public init(
-        id: String,
-        workspaceId: String = "",
-        userId: String = "",
-        sourceId: String? = nil,
-        externalId: String = "",
-        listName: String = "Reminders",
-        title: String = "",
-        notes: String = "",
-        dueAt: String? = nil,
-        priority: Int = 0,
-        completed: Bool = false,
-        completedAt: String? = nil,
-        createdAt: String = "",
-        updatedAt: String = ""
-    ) {
-        self.id = id
-        self.workspaceId = workspaceId
-        self.userId = userId
-        self.sourceId = sourceId
-        self.externalId = externalId
-        self.listName = listName
-        self.title = title
-        self.notes = notes
-        self.dueAt = dueAt
-        self.priority = priority
-        self.completed = completed
-        self.completedAt = completedAt
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        workspaceId = try c.decodeIfPresent(String.self, forKey: .workspaceId) ?? ""
-        userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
-        sourceId = try c.decodeIfPresent(String.self, forKey: .sourceId)
-        externalId = try c.decodeIfPresent(String.self, forKey: .externalId) ?? ""
-        listName = try c.decodeIfPresent(String.self, forKey: .listName) ?? "Reminders"
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
-        dueAt = try c.decodeIfPresent(String.self, forKey: .dueAt)
-        priority = try c.decodeIfPresent(Int.self, forKey: .priority) ?? 0
-        completed = try c.decodeIfPresent(Bool.self, forKey: .completed) ?? false
-        completedAt = try c.decodeIfPresent(String.self, forKey: .completedAt)
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
-    }
-}
-
-public struct CalendarReminderListResponse: Codable, Sendable, Equatable, Hashable {
-    public var reminders: [CalendarReminder]
-
-    public init(reminders: [CalendarReminder] = []) {
-        self.reminders = reminders
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        reminders = try c.decodeIfPresent([CalendarReminder].self, forKey: .reminders) ?? []
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case reminders
-    }
-}
 
 public struct CalendarProposal: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
@@ -478,23 +125,6 @@ public struct CalendarApproveProposalResponse: Codable, Sendable, Equatable, Has
     }
 }
 
-public struct CalendarBatchApproveProposalsBody: Codable, Sendable, Equatable, Hashable {
-    public var ids: [String]
-
-    public init(ids: [String]) {
-        self.ids = ids
-    }
-}
-
-public struct CalendarBatchProposalError: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var error: String
-
-    public init(id: String, error: String) {
-        self.id = id
-        self.error = error
-    }
-}
 
 public struct CalendarBatchApproveProposalsResponse: Codable, Sendable, Equatable, Hashable {
     public var approved: [CalendarApproveProposalResponse]
@@ -515,800 +145,31 @@ public struct CalendarBatchApproveProposalsResponse: Codable, Sendable, Equatabl
     }
 }
 
-public struct CalendarProposalDetails: Sendable, Equatable, Hashable {
-    public var title: String
-    public var kindLabel: String
-    public var dateTimeText: String?
-    public var calendarName: String?
-    public var location: String?
-    public var notes: String?
-    public var reason: String?
-    public var isAllDay: Bool
 
-    public init(
-        title: String,
-        kindLabel: String,
-        dateTimeText: String? = nil,
-        calendarName: String? = nil,
-        location: String? = nil,
-        notes: String? = nil,
-        reason: String? = nil,
-        isAllDay: Bool = false
-    ) {
-        self.title = title
-        self.kindLabel = kindLabel
-        self.dateTimeText = dateTimeText
-        self.calendarName = calendarName
-        self.location = location
-        self.notes = notes
-        self.reason = reason
-        self.isAllDay = isAllDay
-    }
-}
-
-public struct CalendarFocusState: Codable, Sendable, Equatable, Hashable {
-    public var workspaceId: String
-    public var userId: String
-    public var mode: String
-    public var active: Bool
-    public var suppressNotifications: Bool
-    public var updatedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case mode, active
-        case workspaceId = "workspace_id"
-        case userId = "user_id"
-        case suppressNotifications = "suppress_notifications"
-        case updatedAt = "updated_at"
-    }
-
-    public init(
-        workspaceId: String = "",
-        userId: String = "",
-        mode: String = "",
-        active: Bool = false,
-        suppressNotifications: Bool = false,
-        updatedAt: String = ""
-    ) {
-        self.workspaceId = workspaceId
-        self.userId = userId
-        self.mode = mode
-        self.active = active
-        self.suppressNotifications = suppressNotifications
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        workspaceId = try c.decodeIfPresent(String.self, forKey: .workspaceId) ?? ""
-        userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
-        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? ""
-        active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? false
-        suppressNotifications = try c.decodeIfPresent(Bool.self, forKey: .suppressNotifications) ?? false
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
-    }
-}
-
-public struct CalendarFreeSlot: Codable, Sendable, Equatable, Hashable, Identifiable {
+extension CalendarFreeSlot: Identifiable {
     public var id: String { "\(startAt)|\(endAt)" }
-    public var startAt: String
-    public var endAt: String
-    public var durationMins: Int
-
-    enum CodingKeys: String, CodingKey {
-        case startAt = "start_at"
-        case endAt = "end_at"
-        case durationMins = "duration_mins"
-    }
-
-    public init(startAt: String, endAt: String, durationMins: Int = 0) {
-        self.startAt = startAt
-        self.endAt = endAt
-        self.durationMins = durationMins
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        startAt = try c.decodeIfPresent(String.self, forKey: .startAt) ?? ""
-        endAt = try c.decodeIfPresent(String.self, forKey: .endAt) ?? ""
-        durationMins = try c.decodeIfPresent(Int.self, forKey: .durationMins) ?? 0
-    }
 }
 
-public struct CalendarFreeSlotListResponse: Codable, Sendable, Equatable, Hashable {
-    public var slots: [CalendarFreeSlot]
-
-    public init(slots: [CalendarFreeSlot] = []) {
-        self.slots = slots
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        slots = try c.decodeIfPresent([CalendarFreeSlot].self, forKey: .slots) ?? []
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case slots
-    }
-}
-
-public struct CalendarDailyBriefing: Codable, Sendable, Equatable, Hashable {
-    public var date: String
-    public var events: [CalendarEvent]
-    public var overdueReminders: [CalendarReminder]
-    public var dueTodayReminders: [CalendarReminder]
-    public var pendingProposalsCount: Int
-    public var focus: CalendarFocusState
-
-    enum CodingKeys: String, CodingKey {
-        case date, events, focus
-        case overdueReminders = "overdue_reminders"
-        case dueTodayReminders = "due_today_reminders"
-        case pendingProposalsCount = "pending_proposals_count"
-    }
-
-    public init(
-        date: String = "",
-        events: [CalendarEvent] = [],
-        overdueReminders: [CalendarReminder] = [],
-        dueTodayReminders: [CalendarReminder] = [],
-        pendingProposalsCount: Int = 0,
-        focus: CalendarFocusState = CalendarFocusState()
-    ) {
-        self.date = date
-        self.events = events
-        self.overdueReminders = overdueReminders
-        self.dueTodayReminders = dueTodayReminders
-        self.pendingProposalsCount = pendingProposalsCount
-        self.focus = focus
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        date = try c.decodeIfPresent(String.self, forKey: .date) ?? ""
-        events = try c.decodeIfPresent([CalendarEvent].self, forKey: .events) ?? []
-        overdueReminders = try c.decodeIfPresent([CalendarReminder].self, forKey: .overdueReminders) ?? []
-        dueTodayReminders = try c.decodeIfPresent([CalendarReminder].self, forKey: .dueTodayReminders) ?? []
-        pendingProposalsCount = try c.decodeIfPresent(Int.self, forKey: .pendingProposalsCount) ?? 0
-        focus = try c.decodeIfPresent(CalendarFocusState.self, forKey: .focus) ?? CalendarFocusState()
-    }
-}
-
-public struct CalendarSyncResult: Codable, Sendable, Equatable, Hashable {
-    public var sourceId: String
-    public var eventsUpserted: Int
-    public var remindersUpserted: Int
-    public var syncedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case sourceId = "source_id"
-        case eventsUpserted = "events_upserted"
-        case remindersUpserted = "reminders_upserted"
-        case syncedAt = "synced_at"
-    }
-
-    public init(
-        sourceId: String = "",
-        eventsUpserted: Int = 0,
-        remindersUpserted: Int = 0,
-        syncedAt: String = ""
-    ) {
-        self.sourceId = sourceId
-        self.eventsUpserted = eventsUpserted
-        self.remindersUpserted = remindersUpserted
-        self.syncedAt = syncedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        sourceId = try c.decodeIfPresent(String.self, forKey: .sourceId) ?? ""
-        eventsUpserted = try c.decodeIfPresent(Int.self, forKey: .eventsUpserted) ?? 0
-        remindersUpserted = try c.decodeIfPresent(Int.self, forKey: .remindersUpserted) ?? 0
-        syncedAt = try c.decodeIfPresent(String.self, forKey: .syncedAt) ?? ""
-    }
-}
 
 // MARK: - EventKit Sync Payloads
 
-public struct EventKitSyncEventPayload: Codable, Sendable, Equatable, Hashable {
-    public var externalId: String
-    public var calendarName: String?
-    public var calendarColor: String?
-    public var title: String
-    public var notes: String?
-    public var location: String?
-    public var locationTitle: String?
-    public var locationLat: Double?
-    public var locationLng: Double?
-    public var url: String?
-    public var startAt: String
-    public var endAt: String
-    public var allDay: Bool
-    public var timezone: String?
-    public var status: String?
-    public var attendees: [CalendarAttendee]?
-    public var recurrenceRule: String?
-    /// Apple's last-modified date, which settles a conflict with a Vesper change still on its way.
-    public var lastModifiedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case title, notes, location, url, timezone, status, attendees
-        case locationTitle = "location_title"
-        case locationLat = "location_lat"
-        case locationLng = "location_lng"
-        case externalId = "external_id"
-        case calendarName = "calendar_name"
-        case calendarColor = "calendar_color"
-        case startAt = "start_at"
-        case endAt = "end_at"
-        case allDay = "all_day"
-        case recurrenceRule = "recurrence_rule"
-        case lastModifiedAt = "last_modified_at"
-    }
-
-    public init(
-        externalId: String,
-        calendarName: String? = nil,
-        calendarColor: String? = nil,
-        title: String,
-        notes: String? = nil,
-        location: String? = nil,
-        locationTitle: String? = nil,
-        locationLat: Double? = nil,
-        locationLng: Double? = nil,
-        url: String? = nil,
-        startAt: String,
-        endAt: String,
-        allDay: Bool = false,
-        timezone: String? = nil,
-        status: String? = nil,
-        attendees: [CalendarAttendee]? = nil,
-        recurrenceRule: String? = nil,
-        lastModifiedAt: String? = nil
-    ) {
-        self.lastModifiedAt = lastModifiedAt
-        self.externalId = externalId
-        self.calendarName = calendarName
-        self.calendarColor = calendarColor
-        self.title = title
-        self.notes = notes
-        self.location = location
-        self.locationTitle = locationTitle
-        self.locationLat = locationLat
-        self.locationLng = locationLng
-        self.url = url
-        self.startAt = startAt
-        self.endAt = endAt
-        self.allDay = allDay
-        self.timezone = timezone
-        self.status = status
-        self.attendees = attendees
-        self.recurrenceRule = recurrenceRule
-    }
-}
-
-public struct EventKitSyncReminderPayload: Codable, Sendable, Equatable, Hashable {
-    public var externalId: String
-    public var listName: String?
-    public var title: String
-    public var notes: String?
-    public var dueAt: String?
-    public var priority: Int
-    public var completed: Bool
-    public var completedAt: String?
-    /// Apple's last-modified date (see `EventKitSyncEventPayload.lastModifiedAt`).
-    public var lastModifiedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case title, notes, priority, completed
-        case externalId = "external_id"
-        case listName = "list_name"
-        case dueAt = "due_at"
-        case completedAt = "completed_at"
-        case lastModifiedAt = "last_modified_at"
-    }
-
-    public init(
-        externalId: String,
-        listName: String? = nil,
-        title: String,
-        notes: String? = nil,
-        dueAt: String? = nil,
-        priority: Int = 0,
-        completed: Bool = false,
-        completedAt: String? = nil,
-        lastModifiedAt: String? = nil
-    ) {
-        self.lastModifiedAt = lastModifiedAt
-        self.externalId = externalId
-        self.listName = listName
-        self.title = title
-        self.notes = notes
-        self.dueAt = dueAt
-        self.priority = priority
-        self.completed = completed
-        self.completedAt = completedAt
-    }
-}
-
-public struct EventKitSyncRequest: Codable, Sendable, Equatable, Hashable {
-    public var sourceName: String?
-    public var windowStart: String?
-    public var windowEnd: String?
-    public var events: [EventKitSyncEventPayload]
-    public var reminders: [EventKitSyncReminderPayload]
-    public var pruneMissingReminders: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case events, reminders
-        case sourceName = "source_name"
-        case windowStart = "window_start"
-        case windowEnd = "window_end"
-        case pruneMissingReminders = "prune_missing_reminders"
-    }
-
-    public init(
-        sourceName: String? = nil,
-        windowStart: String? = nil,
-        windowEnd: String? = nil,
-        events: [EventKitSyncEventPayload] = [],
-        reminders: [EventKitSyncReminderPayload] = [],
-        pruneMissingReminders: Bool = true
-    ) {
-        self.sourceName = sourceName
-        self.windowStart = windowStart
-        self.windowEnd = windowEnd
-        self.events = events
-        self.reminders = reminders
-        self.pruneMissingReminders = pruneMissingReminders
-    }
-}
-
-public struct EventKitSyncResponse: Codable, Sendable, Equatable, Hashable {
-    public var sourceId: String
-    public var eventsUpserted: Int
-    public var eventsDeleted: Int
-    public var remindersUpserted: Int
-    public var remindersDeleted: Int
-    /// Vesper changes waiting to be applied to Apple Calendar & Reminders.
-    public var writebacks: [CalendarWriteback]
-    /// Changes Apple refused too often to retry.
-    public var writebacksFailed: Int
-    public var syncedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case sourceId = "source_id"
-        case eventsUpserted = "events_upserted"
-        case eventsDeleted = "events_deleted"
-        case remindersUpserted = "reminders_upserted"
-        case remindersDeleted = "reminders_deleted"
-        case writebacks
-        case writebacksFailed = "writebacks_failed"
-        case syncedAt = "synced_at"
-    }
-
-    public init(
-        sourceId: String = "",
-        eventsUpserted: Int = 0,
-        eventsDeleted: Int = 0,
-        remindersUpserted: Int = 0,
-        remindersDeleted: Int = 0,
-        writebacks: [CalendarWriteback] = [],
-        writebacksFailed: Int = 0,
-        syncedAt: String = ""
-    ) {
-        self.sourceId = sourceId
-        self.eventsUpserted = eventsUpserted
-        self.eventsDeleted = eventsDeleted
-        self.remindersUpserted = remindersUpserted
-        self.remindersDeleted = remindersDeleted
-        self.writebacks = writebacks
-        self.writebacksFailed = writebacksFailed
-        self.syncedAt = syncedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        sourceId = try c.decodeIfPresent(String.self, forKey: .sourceId) ?? ""
-        eventsUpserted = try c.decodeIfPresent(Int.self, forKey: .eventsUpserted) ?? 0
-        eventsDeleted = try c.decodeIfPresent(Int.self, forKey: .eventsDeleted) ?? 0
-        remindersUpserted = try c.decodeIfPresent(Int.self, forKey: .remindersUpserted) ?? 0
-        remindersDeleted = try c.decodeIfPresent(Int.self, forKey: .remindersDeleted) ?? 0
-        writebacks = try c.decodeIfPresent([CalendarWriteback].self, forKey: .writebacks) ?? []
-        writebacksFailed = try c.decodeIfPresent(Int.self, forKey: .writebacksFailed) ?? 0
-        syncedAt = try c.decodeIfPresent(String.self, forKey: .syncedAt) ?? ""
-    }
-}
 
 /// One Vesper change for the EventKit bridge to apply to Apple Calendar or Reminders.
 /// `event` or `reminder` carries the item's current state for creates and updates.
-public struct CalendarWriteback: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    /// "event" or "reminder".
-    public var itemKind: String
-    /// "create", "update" or "delete".
-    public var op: String
-    /// Apple's identifier for updates and deletes.
-    public var externalId: String
-    /// Echoed back in the acknowledgement so a later Vesper edit isn't lost.
-    public var queuedAt: String
-    public var event: CalendarEvent?
-    public var reminder: CalendarReminder?
-
-    enum CodingKeys: String, CodingKey {
-        case id, op, event, reminder
-        case itemKind = "item_kind"
-        case externalId = "external_id"
-        case queuedAt = "queued_at"
-    }
-
-    public init(
-        id: String,
-        itemKind: String,
-        op: String,
-        externalId: String = "",
-        queuedAt: String,
-        event: CalendarEvent? = nil,
-        reminder: CalendarReminder? = nil
-    ) {
-        self.id = id
-        self.itemKind = itemKind
-        self.op = op
-        self.externalId = externalId
-        self.queuedAt = queuedAt
-        self.event = event
-        self.reminder = reminder
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        itemKind = try c.decode(String.self, forKey: .itemKind)
-        op = try c.decode(String.self, forKey: .op)
-        externalId = try c.decodeIfPresent(String.self, forKey: .externalId) ?? ""
-        queuedAt = try c.decode(String.self, forKey: .queuedAt)
-        event = try c.decodeIfPresent(CalendarEvent.self, forKey: .event)
-        reminder = try c.decodeIfPresent(CalendarReminder.self, forKey: .reminder)
-    }
-}
 
 /// How the EventKit bridge applied one `CalendarWriteback`.
-public struct CalendarWritebackAck: Codable, Sendable, Equatable, Hashable {
-    public var id: String
-    public var ok: Bool
-    public var queuedAt: String
-    /// Apple's identifier for a created item.
-    public var externalId: String?
-    /// The Apple calendar or list a created item landed in.
-    public var calendarName: String?
-    public var error: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, ok, error
-        case queuedAt = "queued_at"
-        case externalId = "external_id"
-        case calendarName = "calendar_name"
-    }
-
-    public init(id: String, ok: Bool, queuedAt: String, externalId: String? = nil, calendarName: String? = nil, error: String? = nil) {
-        self.id = id
-        self.ok = ok
-        self.queuedAt = queuedAt
-        self.externalId = externalId
-        self.calendarName = calendarName
-        self.error = error
-    }
-
-    /// Success for `writeback`, carrying Apple's identifier and calendar for a create.
+extension CalendarWritebackAck {
     public static func applied(_ writeback: CalendarWriteback, externalId: String? = nil, calendarName: String? = nil) -> Self {
         Self(id: writeback.id, ok: true, queuedAt: writeback.queuedAt, externalId: externalId, calendarName: calendarName)
     }
-
-    /// Failure for `writeback`; the server retries it a few times before giving up.
     public static func failed(_ writeback: CalendarWriteback, _ message: String) -> Self {
         Self(id: writeback.id, ok: false, queuedAt: writeback.queuedAt, error: message)
     }
 }
 
-public struct CalendarWritebackAckBody: Codable, Sendable, Equatable {
-    public var results: [CalendarWritebackAck]
-
-    public init(results: [CalendarWritebackAck]) {
-        self.results = results
-    }
-}
-
-public struct CalendarWritebackAckResponse: Codable, Sendable, Equatable {
-    public var applied: Int
-    public var failed: Int
-}
 
 // MARK: - Mutation Bodies
 
-public struct UpsertCalendarSourceBody: Codable, Sendable, Equatable {
-    public var id: String?
-    public var kind: String
-    public var name: String
-    public var caldavUrl: String?
-    public var username: String?
-    public var password: String?
-    public var color: String?
-    public var enabled: Bool?
-
-    enum CodingKeys: String, CodingKey {
-        case id, kind, name, username, password, color, enabled
-        case caldavUrl = "caldav_url"
-    }
-
-    public init(
-        id: String? = nil,
-        kind: String,
-        name: String,
-        caldavUrl: String? = nil,
-        username: String? = nil,
-        password: String? = nil,
-        color: String? = nil,
-        enabled: Bool? = nil
-    ) {
-        self.id = id
-        self.kind = kind
-        self.name = name
-        self.caldavUrl = caldavUrl
-        self.username = username
-        self.password = password
-        self.color = color
-        self.enabled = enabled
-    }
-}
-
-public struct SyncCalDAVSourceBody: Codable, Sendable, Equatable {
-    public var start: String?
-    public var end: String?
-
-    public init(start: String? = nil, end: String? = nil) {
-        self.start = start
-        self.end = end
-    }
-}
-
-public struct CreateCalendarEventBody: Codable, Sendable, Equatable {
-    public var sourceId: String?
-    public var externalId: String?
-    public var calendarName: String?
-    public var calendarColor: String?
-    public var title: String
-    public var notes: String?
-    public var location: String?
-    public var locationTitle: String?
-    public var locationLat: Double?
-    public var locationLng: Double?
-    public var url: String?
-    public var startAt: String
-    public var endAt: String
-    public var allDay: Bool
-    public var timezone: String?
-    public var status: String?
-    public var attendees: [CalendarAttendee]?
-    public var recurrenceRule: String?
-
-    enum CodingKeys: String, CodingKey {
-        case title, notes, location, url, timezone, status, attendees
-        case locationTitle = "location_title"
-        case locationLat = "location_lat"
-        case locationLng = "location_lng"
-        case sourceId = "source_id"
-        case externalId = "external_id"
-        case calendarName = "calendar_name"
-        case calendarColor = "calendar_color"
-        case startAt = "start_at"
-        case endAt = "end_at"
-        case allDay = "all_day"
-        case recurrenceRule = "recurrence_rule"
-    }
-
-    public init(
-        sourceId: String? = nil,
-        externalId: String? = nil,
-        calendarName: String? = nil,
-        calendarColor: String? = nil,
-        title: String,
-        notes: String? = nil,
-        location: String? = nil,
-        locationTitle: String? = nil,
-        locationLat: Double? = nil,
-        locationLng: Double? = nil,
-        url: String? = nil,
-        startAt: String,
-        endAt: String,
-        allDay: Bool = false,
-        timezone: String? = nil,
-        status: String? = nil,
-        attendees: [CalendarAttendee]? = nil,
-        recurrenceRule: String? = nil
-    ) {
-        self.sourceId = sourceId
-        self.externalId = externalId
-        self.calendarName = calendarName
-        self.calendarColor = calendarColor
-        self.title = title
-        self.notes = notes
-        self.location = location
-        self.locationTitle = locationTitle
-        self.locationLat = locationLat
-        self.locationLng = locationLng
-        self.url = url
-        self.startAt = startAt
-        self.endAt = endAt
-        self.allDay = allDay
-        self.timezone = timezone
-        self.status = status
-        self.attendees = attendees
-        self.recurrenceRule = recurrenceRule
-    }
-}
-
-public struct UpdateCalendarEventBody: Codable, Sendable, Equatable {
-    public var calendarName: String?
-    public var calendarColor: String?
-    public var title: String?
-    public var notes: String?
-    public var location: String?
-    public var locationTitle: String?
-    public var locationLat: Double?
-    public var locationLng: Double?
-    public var clearCoords: Bool?
-    public var url: String?
-    public var startAt: String?
-    public var endAt: String?
-    public var allDay: Bool?
-    public var timezone: String?
-    public var status: String?
-    public var attendees: [CalendarAttendee]?
-    public var recurrenceRule: String?
-
-    enum CodingKeys: String, CodingKey {
-        case title, notes, location, url, timezone, status, attendees
-        case locationTitle = "location_title"
-        case locationLat = "location_lat"
-        case locationLng = "location_lng"
-        case clearCoords = "clear_coords"
-        case calendarName = "calendar_name"
-        case calendarColor = "calendar_color"
-        case startAt = "start_at"
-        case endAt = "end_at"
-        case allDay = "all_day"
-        case recurrenceRule = "recurrence_rule"
-    }
-
-    public init(
-        calendarName: String? = nil,
-        calendarColor: String? = nil,
-        title: String? = nil,
-        notes: String? = nil,
-        location: String? = nil,
-        locationTitle: String? = nil,
-        locationLat: Double? = nil,
-        locationLng: Double? = nil,
-        clearCoords: Bool? = nil,
-        url: String? = nil,
-        startAt: String? = nil,
-        endAt: String? = nil,
-        allDay: Bool? = nil,
-        timezone: String? = nil,
-        status: String? = nil,
-        attendees: [CalendarAttendee]? = nil,
-        recurrenceRule: String? = nil
-    ) {
-        self.calendarName = calendarName
-        self.calendarColor = calendarColor
-        self.title = title
-        self.notes = notes
-        self.location = location
-        self.locationTitle = locationTitle
-        self.locationLat = locationLat
-        self.locationLng = locationLng
-        self.clearCoords = clearCoords
-        self.url = url
-        self.startAt = startAt
-        self.endAt = endAt
-        self.allDay = allDay
-        self.timezone = timezone
-        self.status = status
-        self.attendees = attendees
-        self.recurrenceRule = recurrenceRule
-    }
-}
-
-public struct CreateCalendarReminderBody: Codable, Sendable, Equatable {
-    public var sourceId: String?
-    public var externalId: String?
-    public var listName: String?
-    public var title: String
-    public var notes: String?
-    public var dueAt: String?
-    public var priority: Int
-    public var completed: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case title, notes, priority, completed
-        case sourceId = "source_id"
-        case externalId = "external_id"
-        case listName = "list_name"
-        case dueAt = "due_at"
-    }
-
-    public init(
-        sourceId: String? = nil,
-        externalId: String? = nil,
-        listName: String? = nil,
-        title: String,
-        notes: String? = nil,
-        dueAt: String? = nil,
-        priority: Int = 0,
-        completed: Bool = false
-    ) {
-        self.sourceId = sourceId
-        self.externalId = externalId
-        self.listName = listName
-        self.title = title
-        self.notes = notes
-        self.dueAt = dueAt
-        self.priority = priority
-        self.completed = completed
-    }
-}
-
-public struct UpdateCalendarReminderBody: Codable, Sendable, Equatable {
-    public var listName: String?
-    public var title: String?
-    public var notes: String?
-    public var dueAt: String?
-    public var clearDue: Bool?
-    public var priority: Int?
-    public var completed: Bool?
-
-    enum CodingKeys: String, CodingKey {
-        case title, notes, priority, completed
-        case listName = "list_name"
-        case dueAt = "due_at"
-        case clearDue = "clear_due"
-    }
-
-    public init(
-        listName: String? = nil,
-        title: String? = nil,
-        notes: String? = nil,
-        dueAt: String? = nil,
-        clearDue: Bool? = nil,
-        priority: Int? = nil,
-        completed: Bool? = nil
-    ) {
-        self.listName = listName
-        self.title = title
-        self.notes = notes
-        self.dueAt = dueAt
-        self.clearDue = clearDue
-        self.priority = priority
-        self.completed = completed
-    }
-}
-
-public struct SetCalendarFocusBody: Codable, Sendable, Equatable {
-    public var mode: String
-    public var active: Bool
-    public var suppressNotifications: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case mode, active
-        case suppressNotifications = "suppress_notifications"
-    }
-
-    public init(mode: String, active: Bool, suppressNotifications: Bool) {
-        self.mode = mode
-        self.active = active
-        self.suppressNotifications = suppressNotifications
-    }
-}
 
 // MARK: - API Request Builders
 
@@ -1917,21 +778,7 @@ public enum CalendarLogic: Sendable {
 
 /// Editable form draft for creating or editing a `CalendarEvent`, keeping payload construction
 /// (including clearing optional text fields and MapKit coordinates) testable in `VesperCore`.
-public struct CalendarEventDraft: Sendable, Equatable {
-    public var title: String
-    public var calendarName: String
-    public var calendarColor: String
-    public var location: String
-    public var locationTitle: String
-    public var locationLat: Double?
-    public var locationLng: Double?
-    public var url: String
-    public var notes: String
-    public var allDay: Bool
-    public var startDate: Date
-    public var endDate: Date
-    public var timezone: String
-
+extension CalendarEventDraft {
     public init(
         title: String = "",
         calendarName: String = "Calendar",
@@ -1947,25 +794,28 @@ public struct CalendarEventDraft: Sendable, Equatable {
         endDate: Date? = nil,
         timezone: String = TimeZone.current.identifier
     ) {
-        self.title = title
-        self.calendarName = calendarName
-        self.calendarColor = calendarColor
-        self.location = location
-        self.locationTitle = locationTitle
-        self.locationLat = locationLat
-        self.locationLng = locationLng
-        self.url = url
-        self.notes = notes
-        self.allDay = allDay
-        self.startDate = startDate
+        let resolvedEnd: Date
         if let endDate, endDate > startDate {
-            self.endDate = endDate
+            resolvedEnd = endDate
         } else {
-            self.endDate = startDate.addingTimeInterval(allDay ? 86_400 : 3600)
+            resolvedEnd = startDate.addingTimeInterval(allDay ? 86_400 : 3600)
         }
-        self.timezone = timezone
+        self.init(
+            title: title,
+            calendarName: calendarName,
+            calendarColor: calendarColor,
+            location: location,
+            locationTitle: locationTitle,
+            locationLat: locationLat,
+            locationLng: locationLng,
+            url: url,
+            notes: notes,
+            allDay: allDay,
+            startDate: startDate,
+            endDate: resolvedEnd,
+            timezone: timezone
+        )
     }
-
     public init(event: CalendarEvent, fallbackNow: Date = Date(), fallbackTimezone: String = TimeZone.current.identifier) {
         let parsedStart = APIDate.parse(event.startAt) ?? fallbackNow
         let defaultEnd = parsedStart.addingTimeInterval(event.allDay ? 86_400 : 3600)
@@ -1974,35 +824,31 @@ public struct CalendarEventDraft: Sendable, Equatable {
         let trimmedColor = event.calendarColor.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTZ = event.timezone.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        self.title = event.title
-        self.calendarName = trimmedCal.isEmpty ? "Calendar" : trimmedCal
-        self.calendarColor = trimmedColor.isEmpty ? "#6366F1" : trimmedColor
-        self.location = event.location
-        self.locationTitle = event.locationTitle
-        self.locationLat = event.locationLat
-        self.locationLng = event.locationLng
-        self.url = event.url
-        self.notes = event.notes
-        self.allDay = event.allDay
-        self.startDate = parsedStart
-        self.endDate = parsedEnd
-        self.timezone = trimmedTZ.isEmpty ? fallbackTimezone : trimmedTZ
+        self.init(
+            title: event.title,
+            calendarName: trimmedCal.isEmpty ? "Calendar" : trimmedCal,
+            calendarColor: trimmedColor.isEmpty ? "#6366F1" : trimmedColor,
+            location: event.location,
+            locationTitle: event.locationTitle,
+            locationLat: event.locationLat,
+            locationLng: event.locationLng,
+            url: event.url,
+            notes: event.notes,
+            allDay: event.allDay,
+            startDate: parsedStart,
+            endDate: parsedEnd,
+            timezone: trimmedTZ.isEmpty ? fallbackTimezone : trimmedTZ
+        )
     }
-
     public var trimmedTitle: String {
         title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-
     public var canSave: Bool {
         !trimmedTitle.isEmpty
     }
-
     public var effectiveEndDate: Date {
         endDate > startDate ? endDate : startDate.addingTimeInterval(allDay ? 86_400 : 3600)
     }
-
-    /// Shifts `endDate` forward when the user moves `startDate` to or past `endDate`,
-    /// preserving the prior duration (or a sensible minimum).
     public static func adjustedEndDate(oldStart: Date, newStart: Date, currentEnd: Date, allDay: Bool) -> Date {
         let oldS = oldStart.timeIntervalSince1970
         let newS = newStart.timeIntervalSince1970
@@ -2011,10 +857,6 @@ public struct CalendarEventDraft: Sendable, Equatable {
         let epoch = peCalAdjustedEndDate(oldStartEpoch: oldS, newStartEpoch: newS, currentEndEpoch: curE, allDay: allDay)
         return epoch.isFinite ? Date(timeIntervalSince1970: epoch) : currentEnd
     }
-
-    /// Computes a clean default start/end range for a newly created event:
-    /// - If `anchorDate` is today, rounds `now` up to the next 30-minute boundary (+1h duration).
-    /// - Otherwise, uses 9:00 AM – 10:00 AM on `anchorDate`.
     public static func defaultTimeRange(
         forAnchor anchorDate: Date,
         now: Date = Date(),
@@ -2048,9 +890,6 @@ public struct CalendarEventDraft: Sendable, Equatable {
         }
         return (anchorNineAm, anchorNineAm.addingTimeInterval(3600))
     }
-
-    /// Normalizes start and end dates when toggling the `All-day event` checkbox so all-day events
-    /// align cleanly to calendar days and toggling back to timed doesn't leave a 24-hour block.
     public static func normalizedDatesForAllDayToggle(
         allDay: Bool,
         startDate: Date,
@@ -2087,10 +926,6 @@ public struct CalendarEventDraft: Sendable, Equatable {
         }
         return (startDate, endDate)
     }
-
-    /// Builds a `PATCH /api/v1/calendar/events/{id}` body against the original event.
-    /// Sends explicit empty strings when optional text fields are cleared and sets `clearCoords = true`
-    /// whenever the original event had coordinates that were removed in the draft.
     public func makeUpdateBody(against original: CalendarEvent) -> UpdateCalendarEventBody {
         let safeLat = locationLat.flatMap { $0.isFinite ? $0 : nil }
         let safeLng = locationLng.flatMap { $0.isFinite ? $0 : nil }

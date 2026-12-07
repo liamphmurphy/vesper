@@ -30,44 +30,7 @@ public struct KnowledgeEmbedDimensions: Sendable, Equatable, Hashable {
 }
 
 /// Parsed target of a `[[link]]` or `![[embed]]` matching `web/lib/wikilinks.ts` and `web/lib/knowledge-editor.ts`.
-public struct KnowledgeWikiTarget: Sendable, Equatable, Hashable {
-    /// Whole token as written, e.g. `[[Folder/Note#Intro|Overview]]` or `![[diagram.png|400]]`.
-    public let raw: String
-    /// Inner text with escaped `\|` normalized to `|`, as sent to `/knowledge/resolve`.
-    public let ref: String
-    /// Page path or name before `#`, `^`, and `|`.
-    public let target: String
-    /// Heading section after `#` (when not a `^block` reference).
-    public let heading: String?
-    /// Block identifier after `^` or `#^` (without the leading `^`).
-    public let blockID: String?
-    /// Combined anchor (`heading` or `^blockID`), matching `web/lib/wikilinks.ts`.
-    public let anchor: String?
-    /// Optional display alias after `|`.
-    public let alias: String?
-    /// `true` for `![[embed]]`, `false` for `[[link]]`.
-    public let isEmbed: Bool
-
-    public init(
-        raw: String,
-        ref: String,
-        target: String,
-        heading: String? = nil,
-        blockID: String? = nil,
-        anchor: String? = nil,
-        alias: String? = nil,
-        isEmbed: Bool = false
-    ) {
-        self.raw = raw
-        self.ref = ref
-        self.target = target
-        self.heading = heading
-        self.blockID = blockID
-        self.anchor = anchor
-        self.alias = alias
-        self.isEmbed = isEmbed
-    }
-
+extension KnowledgeWikiTarget {
     var keTarget: KeWikiTarget {
         KeWikiTarget(
             raw: raw,
@@ -80,7 +43,6 @@ public struct KnowledgeWikiTarget: Sendable, Equatable, Hashable {
             isEmbed: isEmbed
         )
     }
-
     init(_ ke: KeWikiTarget) {
         self.init(
             raw: ke.raw,
@@ -93,14 +55,9 @@ public struct KnowledgeWikiTarget: Sendable, Equatable, Hashable {
             isEmbed: ke.isEmbed
         )
     }
-
-    /// Explicit width (and optional height) parsed from Obsidian-style embed sizing
-    /// (`![[img.png|400]]`, `![[img.png|400x260]]`, or `![[img.png|Alt text|400]]`).
     public var embedDimensions: KnowledgeEmbedDimensions? {
         keSyntaxWikiTargetEmbedDimensions(target: keTarget).map(KnowledgeEmbedDimensions.init)
     }
-
-    /// Display text matching `defaultLabel` in `web/lib/wikilinks.ts`.
     public func displayLabel(resolvedTitle: String? = nil) -> String {
         keSyntaxWikiTargetDisplayLabel(target: keTarget, resolvedTitle: resolvedTitle)
     }

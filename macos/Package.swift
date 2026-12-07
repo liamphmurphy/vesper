@@ -26,10 +26,10 @@ let package = Package(
             name: "VesperAPIRuntime",
             path: "Sources/VesperAPIRuntime"
         ),
-        // Generated from api/openapi.yaml by rust/vesper-client (uniffi-bindgen swift-api) into git-ignored staged/.
+        // Generated from api/openapi.yaml and domain-api-schemas.yaml by rust/vesper-client (uniffi-bindgen swift-api) into git-ignored staged/.
         .target(
             name: "VesperAPI",
-            dependencies: ["VesperAPIRuntime"],
+            dependencies: ["VesperAPIRuntime", "VesperClient"],
             path: "staged/rust-ffi/API"
         ),
         // The Rust client core (rust/vesper-client): ../scripts/build-rust-apple.sh stages the static

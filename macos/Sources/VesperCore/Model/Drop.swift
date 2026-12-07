@@ -5,39 +5,9 @@ import VesperClient
 // server's POST /api/v1/chat-attachments rules so the person hears about a file the server would
 // refuse before anything uploads (the server still checks every upload).
 
-public struct DroppedFile: Sendable, Equatable {
-    public var path: String
-    public var size: Int
-    public var isFile: Bool
-    public init(path: String, size: Int, isFile: Bool = true) {
-        self.path = path
-        self.size = size
-        self.isFile = isFile
-    }
-}
-
-public struct AcceptedFile: Sendable, Equatable {
-    public var path: String
-    public var name: String
-    public var size: Int
-    public var mime: String
-}
 
 public typealias RejectedFile = ShBrRejectedFile
 
-public struct SendFilesInput: Sendable {
-    /// "new" for a new chat (with personaId, or the default persona), or an existing chat id.
-    public var target: String
-    public var personaId: String?
-    public var message: String?
-    public var attachmentIds: [String]
-    public init(target: String, personaId: String? = nil, message: String? = nil, attachmentIds: [String]) {
-        self.target = target
-        self.personaId = personaId
-        self.message = message
-        self.attachmentIds = attachmentIds
-    }
-}
 
 public enum Drop {
     public static let maxAttachmentBytes = 25 * 1024 * 1024

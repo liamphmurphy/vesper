@@ -124,11 +124,6 @@ public func sessionState(urls: [String?], activeIndex: Int, bounds: WindowBounds
 }
 
 /// Live background activity badge shown in the compact toolbar tab strip.
-public enum TabActivityStatus: String, Equatable, Hashable, Sendable {
-    case running
-    case needsAttention
-    case unread
-}
 
 /// Pure status, tooltip, and horizontal overflow fade rules for `TabStripView`.
 public enum TabStripLogic: Sendable {
