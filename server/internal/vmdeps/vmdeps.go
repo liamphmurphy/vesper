@@ -40,8 +40,9 @@ const (
 
 // Request kinds for vm_dependency_requests.
 const (
-	KindNixPackages = "nix_packages"
-	KindCapability  = "capability"
+	KindNixPackages   = "nix_packages"
+	KindCapability    = "capability"
+	KindSpacePackages = "space_packages"
 )
 
 // Request lifecycle states for vm_dependency_requests.
@@ -59,6 +60,7 @@ const (
 const (
 	ScopeOnce    = "once"
 	ScopeRepo    = "repo"
+	ScopeSpace   = "space"
 	ScopeAlways  = "always"
 	ScopeChat    = "chat"
 	ScopePersona = "persona"
@@ -81,6 +83,7 @@ const (
 	MaxRefreshIntervalDays     = 90
 
 	MaxPreinstalledPackages = 32
+	MaxSpacePackages        = 64
 	MaxToolboxPackages      = 100
 	MaxRequestPackages      = 16
 	MaxReasonRunes          = 500
@@ -227,6 +230,127 @@ func (c PersonaConfig) WithCapabilityAllowed(capability string) PersonaConfig {
 		out.Mac = CapModeAllow
 	}
 	return out
+}
+
+// SpaceConfig stores Space-wide microVM Nix package dependencies in
+// chat_spaces.vm_deps (JSONB) so every VM started in a Space shares the same
+// pinned toolchain.
+type SpaceConfig struct {
+	NixPackages []string `json:"nix_packages"`
+}
+
+// DefaultSpaceConfig returns an empty SpaceConfig with a non-nil slice.
+func DefaultSpaceConfig() SpaceConfig {
+	return SpaceConfig{NixPackages: []string{}}
+}
+
+// ParseSpaceConfig decodes chat_spaces.vm_deps JSONB with safe defaults.
+func ParseSpaceConfig(raw []byte) SpaceConfig {
+	out := DefaultSpaceConfig()
+	if len(raw) == 0 {
+		return out
+	}
+	var wire struct {
+		NixPackages []string `json:"nix_packages"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return out
+	}
+	if clean, err := NormalizeNixPackageList(wire.NixPackages, MaxSpacePackages); err == nil {
+		out.NixPackages = clean
+	}
+	return out
+}
+
+// NormalizeSpaceConfig validates and normalizes user-submitted Space VM
+// dependency configuration.
+func NormalizeSpaceConfig(in SpaceConfig) (SpaceConfig, error) {
+	pkgs, err := NormalizeNixPackageList(in.NixPackages, MaxSpacePackages)
+	if err != nil {
+		return SpaceConfig{}, err
+	}
+	return SpaceConfig{NixPackages: pkgs}, nil
+}
+
+// AddPackages merges pkgs into c.NixPackages without duplicates, returning the
+// updated config and the slice of newly added package names.
+func (c SpaceConfig) AddPackages(pkgs []string) (SpaceConfig, []string, error) {
+	clean, err := NormalizeNixPackageList(pkgs, MaxSpacePackages)
+	if err != nil {
+		return c, nil, err
+	}
+	existing := make([]string, len(c.NixPackages))
+	copy(existing, c.NixPackages)
+	var added []string
+	for _, p := range clean {
+		if slices.Contains(existing, p) {
+			continue
+		}
+		if len(existing) >= MaxSpacePackages {
+			return c, nil, apperr.Invalid("packages", "space toolchain is full (max %d packages)", MaxSpacePackages)
+		}
+		existing = append(existing, p)
+		added = append(added, p)
+	}
+	sort.Strings(existing)
+	return SpaceConfig{NixPackages: existing}, added, nil
+}
+
+// ApplyPatch applies an add/remove or replace update to c.NixPackages and
+// reports whether the resulting package list changed and which packages were
+// newly added.
+func (c SpaceConfig) ApplyPatch(add, remove []string, replace bool) (SpaceConfig, []string, bool, error) {
+	cleanAdd, err := NormalizeNixPackageList(add, MaxSpacePackages)
+	if err != nil {
+		return c, nil, false, err
+	}
+	cleanRemove, err := NormalizeNixPackageList(remove, MaxSpacePackages)
+	if err != nil {
+		return c, nil, false, err
+	}
+	removeSet := make(map[string]bool, len(cleanRemove))
+	for _, r := range cleanRemove {
+		removeSet[r] = true
+	}
+
+	var next []string
+	if replace {
+		next = make([]string, 0, len(cleanAdd))
+		for _, p := range cleanAdd {
+			if !removeSet[p] {
+				next = append(next, p)
+			}
+		}
+	} else {
+		next = make([]string, 0, len(c.NixPackages)+len(cleanAdd))
+		for _, p := range c.NixPackages {
+			if !removeSet[p] {
+				next = append(next, p)
+			}
+		}
+		for _, p := range cleanAdd {
+			if removeSet[p] || slices.Contains(next, p) {
+				continue
+			}
+			if len(next) >= MaxSpacePackages {
+				return c, nil, false, apperr.Invalid("packages", "space toolchain is full (max %d packages)", MaxSpacePackages)
+			}
+			next = append(next, p)
+		}
+	}
+
+	if next == nil {
+		next = []string{}
+	}
+	sort.Strings(next)
+	var added []string
+	for _, p := range next {
+		if !slices.Contains(c.NixPackages, p) {
+			added = append(added, p)
+		}
+	}
+	changed := !slices.Equal(c.NixPackages, next)
+	return SpaceConfig{NixPackages: next}, added, changed, nil
 }
 
 // WorkspaceConfig stores workspace-wide nixpkgs pinning, auto-refresh policy,

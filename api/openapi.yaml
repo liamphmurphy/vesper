@@ -7253,6 +7253,7 @@ components:
         coordinator_default_tier: { $ref: "#/components/schemas/SpaceCoordinatorTier" }
         coordinator_thread_budget_tokens: { type: integer, format: int64, description: "Default per-child-thread soft token budget cap; absent when uncapped" }
         coordinator_max_parallel: { type: integer, description: "Maximum active parallel child threads in this space" }
+        vm_deps: { $ref: "#/components/schemas/SpaceVMDeps" }
         last_activity_at: { type: string, format: date-time, description: "Most recent chat activity or update in this space" }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -7282,6 +7283,7 @@ components:
         coordinator_default_tier: { $ref: "#/components/schemas/SpaceCoordinatorTier" }
         coordinator_thread_budget_tokens: { type: integer, format: int64, minimum: 1 }
         coordinator_max_parallel: { type: integer, minimum: 1, maximum: 16 }
+        vm_deps: { $ref: "#/components/schemas/SpaceVMDeps" }
     ChatSpacePatch:
       type: object
       properties:
@@ -7297,6 +7299,7 @@ components:
         coordinator_thread_budget_tokens: { type: integer, format: int64, minimum: 1 }
         clear_coordinator_thread_budget: { type: boolean, description: "Remove the default per-child-thread soft token cap" }
         coordinator_max_parallel: { type: integer, minimum: 1, maximum: 16 }
+        vm_deps: { $ref: "#/components/schemas/SpaceVMDeps" }
     SpaceCoordinatorTier:
       type: string
       enum: [auto, fast, standard, deep]
@@ -10759,15 +10762,21 @@ components:
         unfree: { $ref: "#/components/schemas/PersonaVMCapMode" }
         mac: { $ref: "#/components/schemas/PersonaVMCapMode" }
         preinstalled_packages: { type: array, items: { type: string } }
+    SpaceVMDeps:
+      type: object
+      description: Space-wide microVM Nix package dependencies installed in every VM for this space.
+      required: [nix_packages]
+      properties:
+        nix_packages: { type: array, items: { type: string } }
     VMDependencyKind:
       type: string
-      enum: [nix_packages, capability]
+      enum: [nix_packages, capability, space_packages]
     VMDependencyState:
       type: string
       enum: [pending, approved, installing, installed, denied, failed, expired]
     VMDependencyDecisionKind:
       type: string
-      enum: [once, repo, always, chat, persona, deny]
+      enum: [once, repo, space, always, chat, persona, deny]
     VMDependencyPackageProgress:
       type: object
       required: [name, status]
@@ -10795,9 +10804,13 @@ components:
         id: { type: string, format: uuid }
         chat_id: { type: string, format: uuid }
         run_id: { type: string, format: uuid }
+        space_id: { type: string, format: uuid }
+        space_name: { type: string }
         persona: { $ref: "#/components/schemas/PersonaSummary" }
         kind: { $ref: "#/components/schemas/VMDependencyKind" }
         packages: { type: array, items: { type: string } }
+        remove_packages: { type: array, items: { type: string } }
+        replace_packages: { type: boolean }
         capability: { type: string }
         boundary_notes: { type: array, items: { type: string } }
         flake_ref: { type: string }
@@ -10826,6 +10839,7 @@ components:
         flake_ref: { type: string }
         short_rev: { type: string }
         toolbox: { type: array, items: { type: string } }
+        space_packages: { type: array, items: { type: string } }
     VMDependencyDecision:
       type: object
       required: [decision]

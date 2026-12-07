@@ -245,7 +245,7 @@ func (q *Queries) DecideSpaceMemoryProposal(ctx context.Context, arg DecideSpace
 }
 
 const getSpaceByCoordinatorChatID = `-- name: GetSpaceByCoordinatorChatID :one
-SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces
+SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps FROM chat_spaces
 WHERE coordinator_chat_id = $1
 `
 
@@ -272,6 +272,7 @@ func (q *Queries) GetSpaceByCoordinatorChatID(ctx context.Context, coordinatorCh
 		&i.CoordinatorDefaultTier,
 		&i.CoordinatorThreadBudgetTokens,
 		&i.CoordinatorMaxParallel,
+		&i.VmDeps,
 	)
 	return i, err
 }
@@ -636,7 +637,7 @@ func (q *Queries) ListSpaceMemoryProposals(ctx context.Context, arg ListSpaceMem
 
 const lockChatSpace = `-- name: LockChatSpace :one
 
-SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces
+SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps FROM chat_spaces
 WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 FOR UPDATE
 `
@@ -672,6 +673,7 @@ func (q *Queries) LockChatSpace(ctx context.Context, arg LockChatSpaceParams) (C
 		&i.CoordinatorDefaultTier,
 		&i.CoordinatorThreadBudgetTokens,
 		&i.CoordinatorMaxParallel,
+		&i.VmDeps,
 	)
 	return i, err
 }
@@ -810,7 +812,7 @@ UPDATE chat_spaces SET
   coordinator_max_parallel = coalesce($6::int, coordinator_max_parallel),
   updated_at = now()
 WHERE id = $7 AND workspace_id = $8 AND user_id = $9
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel
+RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps
 `
 
 type SetChatSpaceCoordinatorParams struct {
@@ -858,6 +860,7 @@ func (q *Queries) SetChatSpaceCoordinator(ctx context.Context, arg SetChatSpaceC
 		&i.CoordinatorDefaultTier,
 		&i.CoordinatorThreadBudgetTokens,
 		&i.CoordinatorMaxParallel,
+		&i.VmDeps,
 	)
 	return i, err
 }

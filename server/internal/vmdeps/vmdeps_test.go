@@ -176,3 +176,53 @@ func TestWorkspaceConfigSelfHealsLegacyRevAndTracksAutoUpdate(t *testing.T) {
 		t.Fatal("rolled back config must pause auto_update so runner does not re-advance")
 	}
 }
+
+func TestSpaceConfigNormalizeAddAndApplyPatch(t *testing.T) {
+	cfg := ParseSpaceConfig(nil)
+	if len(cfg.NixPackages) != 0 {
+		t.Fatalf("empty ParseSpaceConfig = %v, want empty", cfg.NixPackages)
+	}
+
+	cfg, added, err := cfg.AddPackages([]string{"nixpkgs#rustc", "cargo", "rustc"})
+	if err != nil {
+		t.Fatalf("AddPackages: %v", err)
+	}
+	if len(added) != 2 || added[0] != "cargo" || added[1] != "rustc" {
+		t.Fatalf("added = %v, want [cargo rustc]", added)
+	}
+	if len(cfg.NixPackages) != 2 || cfg.NixPackages[0] != "cargo" || cfg.NixPackages[1] != "rustc" {
+		t.Fatalf("NixPackages = %v, want [cargo rustc]", cfg.NixPackages)
+	}
+
+	// Merge add + remove
+	next, newlyAdded, changed, err := cfg.ApplyPatch([]string{"pkg-config", "cargo"}, []string{"rustc"}, false)
+	if err != nil {
+		t.Fatalf("ApplyPatch merge: %v", err)
+	}
+	if !changed || len(newlyAdded) != 1 || newlyAdded[0] != "pkg-config" {
+		t.Fatalf("ApplyPatch merge added=%v changed=%v", newlyAdded, changed)
+	}
+	if len(next.NixPackages) != 2 || next.NixPackages[0] != "cargo" || next.NixPackages[1] != "pkg-config" {
+		t.Fatalf("after merge = %v, want [cargo pkg-config]", next.NixPackages)
+	}
+
+	// No-op merge reports changed=false
+	same, newlyAdded, changed, err := next.ApplyPatch([]string{"cargo"}, nil, false)
+	if err != nil || changed || len(newlyAdded) != 0 {
+		t.Fatalf("no-op ApplyPatch = %v added=%v changed=%v err=%v", same.NixPackages, newlyAdded, changed, err)
+	}
+
+	// Replace mode sets the exact list
+	replaced, newlyAdded, changed, err := next.ApplyPatch([]string{"go", "protobuf"}, nil, true)
+	if err != nil || !changed || len(newlyAdded) != 2 {
+		t.Fatalf("replace ApplyPatch = %v added=%v changed=%v err=%v", replaced.NixPackages, newlyAdded, changed, err)
+	}
+	if len(replaced.NixPackages) != 2 || replaced.NixPackages[0] != "go" || replaced.NixPackages[1] != "protobuf" {
+		t.Fatalf("after replace = %v, want [go protobuf]", replaced.NixPackages)
+	}
+
+	// Invalid nixpkgs attribute is rejected
+	if _, _, _, err := next.ApplyPatch([]string{"rustc; rm -rf /"}, nil, false); err == nil {
+		t.Fatal("expected invalid nixpkgs attr to fail")
+	}
+}

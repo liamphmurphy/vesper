@@ -71,7 +71,11 @@ WITH items AS (
  WHERE a.workspace_id=sqlc.arg(workspace_id) AND a.user_id=sqlc.arg(user_id) AND a.state='pending'
  UNION ALL
  SELECT 'vm_dep_approval:'||r.id,'vm_dep_approval',
- CASE WHEN r.kind='capability' THEN 'VM capability: '||r.capability ELSE 'Install '||coalesce(array_length(r.packages,1),0)::text||' Nix package(s)' END,
+ CASE
+   WHEN r.kind='capability' THEN 'VM capability: '||r.capability
+   WHEN r.kind='space_packages' THEN 'Update Space Nix packages'
+   ELSE 'Install '||coalesce(array_length(r.packages,1),0)::text||' Nix package(s)'
+ END,
  coalesce(nullif(r.reason,''), CASE WHEN r.kind='capability' THEN 'Wants to enable '||r.capability ELSE array_to_string(r.packages, ', ') END),
  '/chat/'||r.chat_id,'','',r.created_at,r.state<>'pending',NULL::uuid,r.run_id,NULL::uuid,cs.id::uuid,cs.space_id::uuid
  FROM vm_dependency_requests r LEFT JOIN chat_sessions cs ON cs.id=r.chat_id
