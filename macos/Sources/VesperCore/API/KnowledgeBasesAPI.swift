@@ -1,4 +1,43 @@
 import Foundation
+import VesperClient
+
+private enum KnowledgeBasesRust {
+    struct ViewTypeReq: Encodable { let view_type: String }
+    struct ViewTypeMetaResp: Decodable { let label: String; let sf_symbol: String }
+    struct BasePathReq: Encodable { let route: String; let id: String? }
+    struct ColumnReq: Encodable { let column: KnowledgeBaseColumn }
+    struct CellValueReq: Encodable { let row: KnowledgeBaseRow; let column: KnowledgeBaseColumn }
+    struct ValueReq: Encodable { let value: KnowledgeBaseValue? }
+    struct TargetPctReq: Encodable { let row: KnowledgeBaseRow; let column_key: String }
+    struct ParseEditReq: Encodable { let raw: String; let column_type: String }
+    struct FilterRowsReq: Encodable { let rows: [KnowledgeBaseRow]; let query: String }
+    struct FilterGroupsReq: Encodable { let groups: [KnowledgeBaseBoardGroup]; let query: String }
+    struct SortRowsReq: Encodable { let rows: [KnowledgeBaseRow]; let sort: KnowledgeBaseSort; let columns: [KnowledgeBaseColumn] }
+    struct SelectOptionsReq: Encodable { let key: String; let rows: [KnowledgeBaseRow]; let board_columns: [String]? }
+    struct GroupByOptionsReq: Encodable { let result: KnowledgeBaseQueryResult }
+    struct ApplyCellUpdateReq: Encodable { let result: KnowledgeBaseQueryResult; let page_id: String; let key: String; let value: KnowledgeBaseValue? }
+    struct MoveCardReq: Encodable { let result: KnowledgeBaseQueryResult; let row_id: String; let target_group_key: String; let group_by_field: String }
+    struct CellUpdateForMoveReq: Encodable { let row_id: String; let target_group_key: String; let group_by_field: String }
+
+    struct BoolResp: Decodable { let value: Bool }
+    struct StringResp: Decodable { let value: String }
+    struct OptValueResp: Decodable { let value: KnowledgeBaseValue? }
+    struct OptDoubleResp: Decodable { let value: Double? }
+    struct StringsResp: Decodable { let values: [String] }
+    struct RowsResp: Decodable { let rows: [KnowledgeBaseRow] }
+    struct GroupsResp: Decodable { let groups: [KnowledgeBaseBoardGroup] }
+
+    static func viewMeta(_ viewType: KnowledgeBaseViewType) -> ViewTypeMetaResp {
+        let json = knCoreCall(op: "bases.view_type_meta", inputJson: RustBridge.encode(ViewTypeReq(view_type: viewType.rawValue)))
+        return RustBridge.decode(ViewTypeMetaResp.self, from: json)
+            ?? ViewTypeMetaResp(label: "Table", sf_symbol: "tablecells")
+    }
+
+    static func buildPath(_ route: String, id: String? = nil) -> String {
+        let json = knCoreCall(op: "bases.build_path", inputJson: RustBridge.encode(BasePathReq(route: route, id: id)))
+        return RustBridge.decode(StringResp.self, from: json)?.value ?? "/knowledge/bases"
+    }
+}
 
 // MARK: - Knowledge Bases Models
 
@@ -11,19 +50,11 @@ public enum KnowledgeBaseViewType: String, Codable, Sendable, CaseIterable, Hash
     case gallery
 
     public var label: String {
-        switch self {
-        case .table: return "Table"
-        case .board: return "Board"
-        case .gallery: return "Gallery"
-        }
+        KnowledgeBasesRust.viewMeta(self).label
     }
 
     public var sfSymbol: String {
-        switch self {
-        case .table: return "tablecells"
-        case .board: return "rectangle.split.3x1"
-        case .gallery: return "square.grid.2x2"
-        }
+        KnowledgeBasesRust.viewMeta(self).sf_symbol
     }
 }
 
@@ -532,7 +563,7 @@ public enum KnowledgeBasesAPI {
 
     /// GET /api/v1/knowledge/bases/{id}
     public static func getBase(id: String) -> APIRequest<KnowledgeBase> {
-        .get("/knowledge/bases/\(APIPath.escape(id))", template: "/knowledge/bases/{id}")
+        .get(KnowledgeBasesRust.buildPath("base", id: id), template: "/knowledge/bases/{id}")
     }
 
     /// POST /api/v1/knowledge/bases
@@ -542,12 +573,12 @@ public enum KnowledgeBasesAPI {
 
     /// PUT /api/v1/knowledge/bases/{id}
     public static func updateBase(id: String, _ input: KnowledgeBaseInput) -> APIRequest<KnowledgeBase> {
-        .put("/knowledge/bases/\(APIPath.escape(id))", template: "/knowledge/bases/{id}", body: .json(input))
+        .put(KnowledgeBasesRust.buildPath("base", id: id), template: "/knowledge/bases/{id}", body: .json(input))
     }
 
     /// DELETE /api/v1/knowledge/bases/{id}
     public static func deleteBase(id: String) -> APIRequest<KnowledgeBaseDeleteResponse> {
-        .delete("/knowledge/bases/\(APIPath.escape(id))", template: "/knowledge/bases/{id}")
+        .delete(KnowledgeBasesRust.buildPath("base", id: id), template: "/knowledge/bases/{id}")
     }
 
     /// POST /api/v1/knowledge/bases/query
@@ -560,7 +591,7 @@ public enum KnowledgeBasesAPI {
 
     /// GET /api/v1/knowledge/bases/{id}/rows
     public static func getBaseRows(id: String) -> APIRequest<KnowledgeBaseQueryResult> {
-        .get("/knowledge/bases/\(APIPath.escape(id))/rows", template: "/knowledge/bases/{id}/rows")
+        .get(KnowledgeBasesRust.buildPath("base_rows", id: id), template: "/knowledge/bases/{id}/rows")
     }
 
     /// PATCH /api/v1/knowledge/bases/cells
@@ -572,186 +603,95 @@ public enum KnowledgeBasesAPI {
 // MARK: - Pure Domain Logic Helpers
 
 public enum KnowledgeBaseLogic: Sendable {
-    private static let readOnlyBuiltInKeys: Set<String> = [
-        "title", "path", "folder", "audience", "summary", "kind",
-        "word_count", "updated_at", "pending", "unresolved",
-    ]
-
     /// Whether a column can be edited inline via `PATCH /api/v1/knowledge/bases/cells`.
     public static func isEditableColumn(_ column: KnowledgeBaseColumn) -> Bool {
-        if column.type == "computed" { return false }
-        return !readOnlyBuiltInKeys.contains(column.key)
+        let json = knCoreCall(
+            op: "bases.is_editable_column",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.ColumnReq(column: column))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.BoolResp.self, from: json)?.value ?? false
     }
 
     /// Resolves the value of a column for a given row, checking built-in fields, computed values, and frontmatter properties.
     public static func cellValue(for row: KnowledgeBaseRow, column: KnowledgeBaseColumn) -> KnowledgeBaseValue? {
-        if column.type == "computed", let comp = row.computed[column.key] {
-            return comp
-        }
-        switch column.key {
-        case "title": return .string(row.title)
-        case "path": return .string(row.path)
-        case "folder": return .string(row.folder)
-        case "audience": return .string(row.audience)
-        case "summary": return .string(row.summary)
-        case "kind": return .string(row.kind)
-        case "tags": return .array(row.tags.map { .string($0) })
-        case "word_count": return .int(row.wordCount)
-        case "pending": return .int(row.pending)
-        case "unresolved": return .int(row.unresolved)
-        case "updated_at": return .string(row.updatedAt)
-        default:
-            return row.computed[column.key] ?? row.properties[column.key]
-        }
+        let json = knCoreCall(
+            op: "bases.cell_value",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.CellValueReq(row: row, column: column))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.OptValueResp.self, from: json)?.value
     }
 
     /// Formats a `KnowledgeBaseValue` into a clean display string for table cells and cards.
     public static func formatValue(_ value: KnowledgeBaseValue?) -> String {
-        guard let value else { return "" }
-        switch value {
-        case .null:
-            return ""
-        case .bool(let b):
-            return b ? "true" : "false"
-        case .int(let i):
-            return String(i)
-        case .double(let d):
-            if d.isFinite && d == d.rounded() && abs(d) < 1e15 {
-                return String(Int(d))
-            }
-            return String(format: "%.2g", d) == String(d) ? String(d) : String(d)
-        case .string(let s):
-            return s
-        case .array(let items):
-            return items.map { formatValue($0) }.filter { !$0.isEmpty }.joined(separator: ", ")
-        case .object(let dict):
-            guard let data = try? JSONEncoder().encode(dict),
-                  let text = String(data: data, encoding: .utf8) else { return "{}" }
-            return text
-        }
+        let json = knCoreCall(
+            op: "bases.format_value",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.ValueReq(value: value))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.StringResp.self, from: json)?.value ?? ""
     }
 
     /// Extracts a numeric value from a `KnowledgeBaseValue` when possible.
     public static func numericValue(_ value: KnowledgeBaseValue?) -> Double? {
-        guard let value else { return nil }
-        switch value {
-        case .int(let i): return Double(i)
-        case .double(let d): return d
-        case .string(let s): return Double(s.trimmingCharacters(in: .whitespacesAndNewlines))
-        default: return nil
-        }
+        let json = knCoreCall(
+            op: "bases.numeric_value",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.ValueReq(value: value))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.OptDoubleResp.self, from: json)?.value
     }
 
     /// Extracts a boolean value from a `KnowledgeBaseValue`.
     public static func boolValue(_ value: KnowledgeBaseValue?) -> Bool {
-        guard let value else { return false }
-        switch value {
-        case .bool(let b): return b
-        case .int(let i): return i != 0
-        case .double(let d): return d != 0
-        case .string(let s):
-            switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "true", "yes", "1", "on": return true
-            default: return false
-            }
-        default: return false
-        }
+        let json = knCoreCall(
+            op: "bases.bool_value",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.ValueReq(value: value))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.BoolResp.self, from: json)?.value ?? false
     }
 
     /// Extracts a list of tag strings from a `KnowledgeBaseValue`.
     public static func tagValues(_ value: KnowledgeBaseValue?) -> [String] {
-        guard let value else { return [] }
-        switch value {
-        case .array(let items):
-            return items.compactMap { item -> String? in
-                let s = formatValue(item).trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleaned = s.drop(while: { $0 == "#" })
-                return cleaned.isEmpty ? nil : String(cleaned)
-            }
-        case .string(let s):
-            return s.split(separator: ",").compactMap { part -> String? in
-                let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleaned = trimmed.drop(while: { $0 == "#" })
-                return cleaned.isEmpty ? nil : String(cleaned)
-            }
-        default:
-            return []
-        }
+        let json = knCoreCall(
+            op: "bases.tag_values",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.ValueReq(value: value))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.StringsResp.self, from: json)?.values ?? []
     }
 
     /// Extracts a 0...100 progress percentage for computed `target_pct` cells (if present).
     public static func targetPercentage(for row: KnowledgeBaseRow, columnKey: String = "target_pct") -> Double? {
-        guard let raw = row.computed[columnKey] ?? row.properties[columnKey],
-              let num = numericValue(raw),
-              num.isFinite else {
-            return nil
-        }
-        return max(0, min(100, num))
+        let json = knCoreCall(
+            op: "bases.target_percentage",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.TargetPctReq(row: row, column_key: columnKey))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.OptDoubleResp.self, from: json)?.value
     }
 
     /// Parses user-entered inline edit text according to the column type.
     /// Returns `nil` when the input is blank (indicating the property should be unset).
     public static func parseEditValue(_ raw: String, columnType: String) -> KnowledgeBaseValue? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        switch columnType.lowercased() {
-        case "checkbox", "bool", "boolean":
-            switch trimmed.lowercased() {
-            case "true", "yes", "1", "on", "x": return .bool(true)
-            case "false", "no", "0", "off": return .bool(false)
-            default: return .bool(false)
-            }
-        case "number", "int", "float":
-            if let i = Int(trimmed) { return .int(i) }
-            if let d = Double(trimmed) { return .double(d) }
-            return .string(trimmed)
-        case "tags":
-            let tags = trimmed.split(separator: ",").compactMap { part -> String? in
-                let t = part.trimmingCharacters(in: .whitespacesAndNewlines)
-                let clean = t.drop(while: { $0 == "#" })
-                return clean.isEmpty ? nil : String(clean)
-            }
-            guard !tags.isEmpty else { return nil }
-            return .array(tags.map { .string($0) })
-        case "date", "select":
-            return .string(trimmed)
-        default:
-            if let i = Int(trimmed) { return .int(i) }
-            if trimmed.contains("."), let d = Double(trimmed) { return .double(d) }
-            switch trimmed.lowercased() {
-            case "true": return .bool(true)
-            case "false": return .bool(false)
-            default: return .string(trimmed)
-            }
-        }
+        let json = knCoreCall(
+            op: "bases.parse_edit_value",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.ParseEditReq(raw: raw, column_type: columnType))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.OptValueResp.self, from: json)?.value
     }
 
     /// Client-side quick search across title, path, folder, summary, tags, and property values.
     public static func filterRows(_ rows: [KnowledgeBaseRow], query: String) -> [KnowledgeBaseRow] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return rows }
-        return rows.filter { row in
-            if row.title.lowercased().contains(q) { return true }
-            if row.path.lowercased().contains(q) { return true }
-            if row.folder.lowercased().contains(q) { return true }
-            if row.summary.lowercased().contains(q) { return true }
-            if row.tags.contains(where: { $0.lowercased().contains(q) }) { return true }
-            for value in row.properties.values {
-                if formatValue(value).lowercased().contains(q) { return true }
-            }
-            return false
-        }
+        let json = knCoreCall(
+            op: "bases.filter_rows",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.FilterRowsReq(rows: rows, query: query))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.RowsResp.self, from: json)?.rows ?? rows
     }
 
     /// Client-side quick search applied across Kanban board groups, preserving group lanes.
     public static func filterGroups(_ groups: [KnowledgeBaseBoardGroup], query: String) -> [KnowledgeBaseBoardGroup] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return groups }
-        return groups.map { group in
-            let filtered = filterRows(group.rows, query: q)
-            return KnowledgeBaseBoardGroup(key: group.key, label: group.label, count: filtered.count, rows: filtered)
-        }
+        let json = knCoreCall(
+            op: "bases.filter_groups",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.FilterGroupsReq(groups: groups, query: query))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.GroupsResp.self, from: json)?.groups ?? groups
     }
 
     /// Sorts rows by a column key and direction (`asc` / `desc`).
@@ -760,23 +700,11 @@ public enum KnowledgeBaseLogic: Sendable {
         by sort: KnowledgeBaseSort,
         columns: [KnowledgeBaseColumn] = []
     ) -> [KnowledgeBaseRow] {
-        let col = columns.first(where: { $0.key == sort.field })
-            ?? KnowledgeBaseColumn(key: sort.field, label: sort.field)
-        let ascending = sort.dir.lowercased() != "desc"
-        return rows.sorted { lhs, rhs in
-            let lv = cellValue(for: lhs, column: col)
-            let rv = cellValue(for: rhs, column: col)
-            if let ln = numericValue(lv), let rn = numericValue(rv), ln != rn {
-                return ascending ? ln < rn : ln > rn
-            }
-            let ls = formatValue(lv)
-            let rs = formatValue(rv)
-            let cmp = ls.localizedStandardCompare(rs)
-            if cmp != .orderedSame {
-                return ascending ? cmp == .orderedAscending : cmp == .orderedDescending
-            }
-            return lhs.id < rhs.id
-        }
+        let json = knCoreCall(
+            op: "bases.sort_rows",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.SortRowsReq(rows: rows, sort: sort, columns: columns))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.RowsResp.self, from: json)?.rows ?? rows
     }
 
     /// Unique selectable values for a property across rows, plus any explicit `boardColumns`.
@@ -785,41 +713,20 @@ public enum KnowledgeBaseLogic: Sendable {
         in rows: [KnowledgeBaseRow],
         boardColumns: [String]? = nil
     ) -> [String] {
-        var seen = Set<String>()
-        var out: [String] = []
-        for preset in boardColumns ?? [] {
-            let trimmed = preset.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && seen.insert(trimmed).inserted {
-                out.append(trimmed)
-            }
-        }
-        for row in rows {
-            if let val = row.properties[key] {
-                let text = formatValue(val).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty && seen.insert(text).inserted {
-                    out.append(text)
-                }
-            }
-        }
-        return out
+        let json = knCoreCall(
+            op: "bases.select_options",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.SelectOptionsReq(key: key, rows: rows, board_columns: boardColumns))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.StringsResp.self, from: json)?.values ?? []
     }
 
     /// Candidate `group_by` properties for Board view: `discoveredProperties` plus `"audience"` and `"folder"`.
     public static func groupByOptions(from result: KnowledgeBaseQueryResult) -> [String] {
-        var seen = Set<String>()
-        var out: [String] = []
-        for prop in result.discoveredProperties {
-            let trimmed = prop.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && seen.insert(trimmed).inserted {
-                out.append(trimmed)
-            }
-        }
-        for builtin in ["audience", "folder"] {
-            if seen.insert(builtin).inserted {
-                out.append(builtin)
-            }
-        }
-        return out
+        let json = knCoreCall(
+            op: "bases.group_by_options",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.GroupByOptionsReq(result: result))
+        )
+        return RustBridge.decode(KnowledgeBasesRust.StringsResp.self, from: json)?.values ?? []
     }
 
     /// Optimistically updates a single frontmatter property on a row inside a `KnowledgeBaseQueryResult`.
@@ -830,34 +737,16 @@ public enum KnowledgeBaseLogic: Sendable {
         key: String,
         value: KnowledgeBaseValue?
     ) -> KnowledgeBaseQueryResult {
-        var next = result
-
-        func mutateRow(_ row: inout KnowledgeBaseRow) {
-            if let value, value != .null {
-                row.properties[key] = value
-            } else {
-                row.properties.removeValue(forKey: key)
-            }
-            if key == "tags" {
-                row.tags = tagValues(value)
-            }
-        }
-
-        if let idx = next.rows.firstIndex(where: { $0.id == pageId }) {
-            mutateRow(&next.rows[idx])
-        }
-
-        if let groupBy = next.spec.groupBy, !groupBy.isEmpty, groupBy == key {
-            let targetKey = formatValue(value).trimmingCharacters(in: .whitespacesAndNewlines)
-            return moveCard(in: next, rowId: pageId, toGroupKey: targetKey, groupByField: key)
-        }
-
-        for gIdx in next.groups.indices {
-            if let rIdx = next.groups[gIdx].rows.firstIndex(where: { $0.id == pageId }) {
-                mutateRow(&next.groups[gIdx].rows[rIdx])
-            }
-        }
-        return next
+        let json = knCoreCall(
+            op: "bases.apply_cell_update",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.ApplyCellUpdateReq(
+                result: result,
+                page_id: pageId,
+                key: key,
+                value: value
+            ))
+        )
+        return RustBridge.decode(KnowledgeBaseQueryResult.self, from: json) ?? result
     }
 
     /// Optimistically moves a Kanban card (`rowId`) to `targetGroupKey` and updates its `groupByField` property.
@@ -868,52 +757,16 @@ public enum KnowledgeBaseLogic: Sendable {
         toGroupKey targetGroupKey: String,
         groupByField: String
     ) -> KnowledgeBaseQueryResult {
-        var next = result
-        let cleanTarget = targetGroupKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isUnset = cleanTarget.isEmpty || cleanTarget == "__empty__"
-
-        // Find the row from either rows or groups
-        var movedRow: KnowledgeBaseRow?
-        if let rowIdx = next.rows.firstIndex(where: { $0.id == rowId }) {
-            if isUnset {
-                next.rows[rowIdx].properties.removeValue(forKey: groupByField)
-            } else {
-                next.rows[rowIdx].properties[groupByField] = .string(cleanTarget)
-            }
-            movedRow = next.rows[rowIdx]
-        }
-
-        // Remove from any existing group lane
-        for gIdx in next.groups.indices {
-            if let rIdx = next.groups[gIdx].rows.firstIndex(where: { $0.id == rowId }) {
-                var removed = next.groups[gIdx].rows.remove(at: rIdx)
-                next.groups[gIdx].count = next.groups[gIdx].rows.count
-                if movedRow == nil {
-                    if isUnset {
-                        removed.properties.removeValue(forKey: groupByField)
-                    } else {
-                        removed.properties[groupByField] = .string(cleanTarget)
-                    }
-                    movedRow = removed
-                }
-            }
-        }
-
-        guard let updatedRow = movedRow else { return next }
-
-        // Insert into the destination lane (create it if it doesn't exist yet)
-        let destKey = isUnset ? "" : cleanTarget
-        if let destIdx = next.groups.firstIndex(where: {
-            $0.key == destKey || (isUnset && ($0.key.isEmpty || $0.key == "__empty__"))
-        }) {
-            next.groups[destIdx].rows.append(updatedRow)
-            next.groups[destIdx].count = next.groups[destIdx].rows.count
-        } else {
-            let label = isUnset ? "Uncategorized" : cleanTarget
-            next.groups.append(KnowledgeBaseBoardGroup(key: destKey, label: label, count: 1, rows: [updatedRow]))
-        }
-
-        return next
+        let json = knCoreCall(
+            op: "bases.move_card",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.MoveCardReq(
+                result: result,
+                row_id: rowId,
+                target_group_key: targetGroupKey,
+                group_by_field: groupByField
+            ))
+        )
+        return RustBridge.decode(KnowledgeBaseQueryResult.self, from: json) ?? result
     }
 
     /// Builds the `KnowledgeBaseCellUpdate` payload for moving a card to a Kanban lane.
@@ -922,10 +775,15 @@ public enum KnowledgeBaseLogic: Sendable {
         toGroupKey targetGroupKey: String,
         groupByField: String
     ) -> KnowledgeBaseCellUpdate {
-        let cleanTarget = targetGroupKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleanTarget.isEmpty || cleanTarget == "__empty__" {
-            return KnowledgeBaseCellUpdate(pageId: rowId, set: nil, unset: [groupByField])
-        }
-        return KnowledgeBaseCellUpdate(pageId: rowId, set: [groupByField: .string(cleanTarget)], unset: nil)
+        let json = knCoreCall(
+            op: "bases.cell_update_for_move",
+            inputJson: RustBridge.encode(KnowledgeBasesRust.CellUpdateForMoveReq(
+                row_id: rowId,
+                target_group_key: targetGroupKey,
+                group_by_field: groupByField
+            ))
+        )
+        return RustBridge.decode(KnowledgeBaseCellUpdate.self, from: json)
+            ?? KnowledgeBaseCellUpdate(pageId: rowId, set: nil, unset: [groupByField])
     }
 }

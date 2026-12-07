@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Enums
 
@@ -1030,125 +1031,96 @@ public enum ReaderRetentionAPI {
 // MARK: - Pure Logic Helpers
 
 public enum ReaderRetentionLogic: Sendable {
+    private struct SecondsReq: Encodable { let seconds: Double }
+    private struct TextRes: Decodable { let text: String }
+    private struct YoutubeReq: Encodable { let baseUrl: String; let videoId: String; let startSeconds: Double }
+    private struct UrlRes: Decodable { let url: String }
+    private struct FilterLinesReq: Encodable { let lines: [ReaderTranscriptLine]; let query: String }
+    private struct RetPctReq: Encodable { let r: Double }
+    private struct PdfLocReq: Encodable { let pageIndex: Int; let rects: [[Double]] }
+    private struct LocatorReq: Encodable { let locator: [String: JSONValue] }
+    private struct PageIdxRes: Decodable { let pageIndex: Int? }
+    private struct AskPromptReq: Encodable { let sourceTitle: String; let quote: String; let note: String? }
+    private struct PromptRes: Decodable { let prompt: String }
+    private struct FsrsRetReq: Encodable { let elapsedDays: Double; let stability: Double }
+    private struct FsrsRetRes: Decodable { let retrievability: Double }
+    private struct FsrsFmtRes: Decodable { let label: String }
+
     /// Formats a duration in seconds as `MM:SS` or `H:MM:SS`.
     public static func formatTimestamp(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds > 0 else { return "0:00" }
-        let total = Int(seconds.rounded(.down))
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let secs = total % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, secs)
-        }
-        return String(format: "%d:%02d", minutes, secs)
+        let json = knPanelsCall(op: "reader.format_timestamp", inputJson: RustBridge.encode(SecondsReq(seconds: seconds)))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "0:00"
     }
 
     /// Builds a YouTube URL pointing to `startSeconds` (preserving existing query params when possible).
     public static func youtubeTimestampURL(baseURL: String, videoId: String, startSeconds: Double) -> String {
-        let sec = max(0, Int((startSeconds.isFinite ? startSeconds : 0).rounded(.down)))
-        let trimmedBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedBase.isEmpty, var comps = URLComponents(string: trimmedBase) {
-            var items = comps.queryItems ?? []
-            items.removeAll { $0.name == "t" }
-            items.append(URLQueryItem(name: "t", value: String(sec)))
-            comps.queryItems = items
-            if let resolved = comps.string {
-                return resolved
-            }
-        }
-        let cleanId = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanId.isEmpty else { return trimmedBase }
-        return "https://www.youtube.com/watch?v=\(cleanId)&t=\(sec)"
+        let safeSecs = startSeconds.isFinite ? startSeconds : 0
+        let req = YoutubeReq(baseUrl: baseURL, videoId: videoId, startSeconds: safeSecs)
+        let json = knPanelsCall(op: "reader.youtube_timestamp_url", inputJson: RustBridge.encode(req))
+        return RustBridge.decode(UrlRes.self, from: json)?.url ?? baseURL
     }
 
     /// Case-insensitive filter across transcript cue text and timestamp labels.
     public static func filterTranscriptLines(_ lines: [ReaderTranscriptLine], query: String) -> [ReaderTranscriptLine] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return lines }
-        return lines.filter { line in
-            line.text.lowercased().contains(q) || line.timestamp.lowercased().contains(q)
-        }
+        let json = knPanelsCall(
+            op: "reader.filter_transcript_lines",
+            inputJson: RustBridge.encode(FilterLinesReq(lines: lines, query: query))
+        )
+        return RustBridge.decode([ReaderTranscriptLine].self, from: json, fallback: lines)
     }
 
     /// Formats a 0...1 retrievability probability as a rounded percentage string (e.g., `"88%"`).
     public static func retrievabilityPercent(_ r: Double) -> String {
         guard r.isFinite else { return "0%" }
-        let clamped = max(0, min(1, r))
-        return "\(Int((clamped * 100).rounded()))%"
+        let json = knPanelsCall(op: "reader.retrievability_percent", inputJson: RustBridge.encode(RetPctReq(r: r)))
+        return RustBridge.decode(TextRes.self, from: json)?.text ?? "0%"
+    }
+
+    /// Computes FSRS-5 power-law forgetting curve R(t, S) in Rust.
+    public static func fsrsRetrievability(elapsedDays: Double, stability: Double) -> Double {
+        let json = knPanelsCall(
+            op: "fsrs.retrievability",
+            inputJson: RustBridge.encode(FsrsRetReq(elapsedDays: elapsedDays, stability: stability))
+        )
+        return RustBridge.decode(FsrsRetRes.self, from: json)?.retrievability ?? 0
+    }
+
+    /// Formats a scheduling duration in seconds as `"1m"`, `"10m"`, `"2d"`, `"1.4mo"`, or `"1.2y"`.
+    public static func formatInterval(seconds: Double) -> String {
+        let safe = seconds.isFinite ? seconds : 0
+        let json = knPanelsCall(op: "fsrs.format_interval", inputJson: RustBridge.encode(SecondsReq(seconds: safe)))
+        return RustBridge.decode(FsrsFmtRes.self, from: json)?.label ?? "0m"
     }
 
     /// Builds a PDF annotation locator dictionary from a 0-based page index and normalized/page-space rect quadruples `[x, y, w, h]`.
     public static func pdfLocator(pageIndex: Int, rects: [[Double]]) -> [String: JSONValue] {
-        let encodedRects: [JSONValue] = rects.map { rect in
-            .array(rect.map { .double($0) })
-        }
-        return [
-            "page_index": .int(max(0, pageIndex)),
-            "rects": .array(encodedRects),
-        ]
+        let json = knPanelsCall(
+            op: "reader.pdf_locator",
+            inputJson: RustBridge.encode(PdfLocReq(pageIndex: pageIndex, rects: rects))
+        )
+        return RustBridge.decode([String: JSONValue].self, from: json, fallback: [:])
     }
 
     /// Extracts the 0-based PDF page index from an annotation locator, if present.
     /// Accepts canonical 0-based `page_index` as well as 1-based `page` emitted by external tools.
     public static func pdfPageIndex(from locator: [String: JSONValue]) -> Int? {
-        if let value = locator["page_index"] {
-            return parseNonNegativeInt(value)
-        }
-        if let value = locator["page"], let oneBased = parseNonNegativeInt(value) {
-            return max(0, oneBased - 1)
-        }
-        return nil
-    }
-
-    private static func parseNonNegativeInt(_ value: JSONValue) -> Int? {
-        switch value {
-        case .int(let i):
-            return i >= 0 ? i : nil
-        case .double(let d) where d.isFinite && d >= 0:
-            return Int(d)
-        case .string(let s):
-            if let i = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)), i >= 0 {
-                return i
-            }
-            return nil
-        default:
-            return nil
-        }
+        let json = knPanelsCall(op: "reader.pdf_page_index", inputJson: RustBridge.encode(LocatorReq(locator: locator)))
+        return RustBridge.decode(PageIdxRes.self, from: json)?.pageIndex
     }
 
     /// Extracts saved PDF highlight rectangles `[x, y, w, h]` from an annotation locator.
     public static func pdfRects(from locator: [String: JSONValue]) -> [[Double]] {
-        guard case .array(let outer) = locator["rects"] else { return [] }
-        return outer.compactMap { item -> [Double]? in
-            guard case .array(let coords) = item, coords.count == 4 else { return nil }
-            let nums: [Double] = coords.compactMap { v in
-                switch v {
-                case .double(let d) where d.isFinite: return d
-                case .int(let i): return Double(i)
-                default: return nil
-                }
-            }
-            return nums.count == 4 ? nums : nil
-        }
+        let json = knPanelsCall(op: "reader.pdf_rects", inputJson: RustBridge.encode(LocatorReq(locator: locator)))
+        return RustBridge.decode([[Double]].self, from: json, fallback: [])
     }
 
     /// Formats a clean prompt for asking a persona about a highlighted passage and optional margin note.
     public static func askPersonaPrompt(sourceTitle: String, quote: String, note: String?) -> String {
-        let title = sourceTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanQuote = quote.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanNote = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
-        var parts: [String] = []
-        if !title.isEmpty {
-            parts.append("From \"\(title)\":")
-        }
-        if !cleanQuote.isEmpty {
-            parts.append("> \(cleanQuote)")
-        }
-        if !cleanNote.isEmpty {
-            parts.append("My note: \(cleanNote)")
-        }
-        parts.append("Can you help me unpack this and connect it to what I'm working on?")
-        return parts.joined(separator: "\n\n")
+        let json = knPanelsCall(
+            op: "reader.ask_persona_prompt",
+            inputJson: RustBridge.encode(AskPromptReq(sourceTitle: sourceTitle, quote: quote, note: note))
+        )
+        return RustBridge.decode(PromptRes.self, from: json)?.prompt ?? ""
     }
 }

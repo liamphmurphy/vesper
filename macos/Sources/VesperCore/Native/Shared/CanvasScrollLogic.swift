@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import VesperClient
 
 // MARK: - Canvas Scroll Wheel Logic (Cmd/Ctrl+Scroll Zoom & Trackpad Pan)
 
@@ -53,34 +54,58 @@ public enum CanvasScrollLogic: Sendable {
     /// Per-event exponent clamp so a rogue scroll spike cannot jump zoom wildly.
     public static let maxExponentMagnitude: Double = 0.5
 
+    private struct InterpretRequest: Encodable {
+        let deltaX: Double
+        let deltaY: Double
+        let hasPreciseDeltas: Bool
+        let isMomentum: Bool
+        let command: Bool
+        let control: Bool
+        let shift: Bool
+        let locationX: Double
+        let locationY: Double
+        let zoomSensitivity: Double
+    }
+
+    private struct InterpretResponse: Decodable {
+        let kind: String
+        let factor: Double?
+        let anchorX: Double?
+        let anchorY: Double?
+        let dx: Double?
+        let dy: Double?
+    }
+
     /// Interprets an AppKit scroll-wheel event into either a pointer-anchored zoom (when Command
     /// or Control is held) or a screen-space pan (otherwise).
     public static func interpret(
         _ input: CanvasScrollInput,
         zoomSensitivity: Double = defaultZoomSensitivity
     ) -> CanvasScrollAction {
-        let scale = input.hasPreciseDeltas ? 1.0 : lineScrollScale
-        if input.command || input.control {
-            // Stop zooming immediately when fingers lift; ignore inertial momentum tail.
-            guard !input.isMomentum, input.deltaY != 0 else { return .ignore }
-            let rawExp = input.deltaY * scale * zoomSensitivity
-            let clampedExp = max(-maxExponentMagnitude, min(maxExponentMagnitude, rawExp))
-            let factor = exp(clampedExp)
-            guard factor.isFinite, factor > 0 else { return .ignore }
-            return .zoom(factor: factor, anchorX: input.locationX, anchorY: input.locationY)
+        let req = InterpretRequest(
+            deltaX: input.deltaX,
+            deltaY: input.deltaY,
+            hasPreciseDeltas: input.hasPreciseDeltas,
+            isMomentum: input.isMomentum,
+            command: input.command,
+            control: input.control,
+            shift: input.shift,
+            locationX: input.locationX,
+            locationY: input.locationY,
+            zoomSensitivity: zoomSensitivity
+        )
+        let json = knPanelsCall(op: "canvas.interpret_scroll", inputJson: RustBridge.encode(req))
+        guard let res = RustBridge.decode(InterpretResponse.self, from: json) else {
+            return .ignore
         }
-
-        let dx: Double
-        let dy: Double
-        if input.shift && input.deltaX == 0 && input.deltaY != 0 {
-            dx = input.deltaY * scale
-            dy = 0
-        } else {
-            dx = input.deltaX * scale
-            dy = input.deltaY * scale
+        switch res.kind {
+        case "zoom":
+            return .zoom(factor: res.factor ?? 1, anchorX: res.anchorX ?? 0, anchorY: res.anchorY ?? 0)
+        case "pan":
+            return .pan(dx: res.dx ?? 0, dy: res.dy ?? 0)
+        default:
+            return .ignore
         }
-        guard dx != 0 || dy != 0 else { return .ignore }
-        return .pan(dx: dx, dy: dy)
     }
 }
 
@@ -92,11 +117,22 @@ public enum CanvasBackdropColor: Sendable, Equatable {
 }
 
 public enum CanvasBackdropLogic: Sendable {
+    private struct BackdropReq: Encodable { let pageBackgroundHex: String? }
+    private struct BackdropRes: Decodable { let kind: String; let hex: String? }
+    private struct HexReq: Encodable { let hex: String }
+    private struct BoolRes: Decodable { let result: Bool }
+
     /// Resolves the infinite canvas backdrop color. When a design page does not declare an explicit
     /// `background`, falls back to Vesper's current theme (`surface-sunken`) rather than the
     /// document's content token `mode`, so canvases stay dark on dark themes.
     public static func resolveDesignBackdrop(pageBackgroundHex: String?) -> CanvasBackdropColor {
-        if let hex = pageBackgroundHex?.trimmingCharacters(in: .whitespacesAndNewlines), !hex.isEmpty {
+        let json = knPanelsCall(
+            op: "canvas.resolve_design_backdrop",
+            inputJson: RustBridge.encode(BackdropReq(pageBackgroundHex: pageBackgroundHex))
+        )
+        if let res = RustBridge.decode(BackdropRes.self, from: json),
+           res.kind == "explicitHex",
+           let hex = res.hex {
             return .explicitHex(hex)
         }
         return .themeSurfaceSunken
@@ -104,31 +140,8 @@ public enum CanvasBackdropLogic: Sendable {
 
     /// Returns true when an RGB/RRGGBB/RRGGBBAA hex color has perceived luminance below 0.5.
     public static func isHexDark(_ hex: String) -> Bool {
-        var s = hex.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.hasPrefix("#") { s.removeFirst() }
-        let chars = Array(s)
-        let r: Double
-        let g: Double
-        let b: Double
-        if chars.count == 3 || chars.count == 4,
-           let rv = Int(String([chars[0], chars[0]]), radix: 16),
-           let gv = Int(String([chars[1], chars[1]]), radix: 16),
-           let bv = Int(String([chars[2], chars[2]]), radix: 16) {
-            r = Double(rv) / 255.0
-            g = Double(gv) / 255.0
-            b = Double(bv) / 255.0
-        } else if chars.count >= 6,
-                  let rv = Int(String(chars[0..<2]), radix: 16),
-                  let gv = Int(String(chars[2..<4]), radix: 16),
-                  let bv = Int(String(chars[4..<6]), radix: 16) {
-            r = Double(rv) / 255.0
-            g = Double(gv) / 255.0
-            b = Double(bv) / 255.0
-        } else {
-            return false
-        }
-        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        return luminance < 0.5
+        let json = knPanelsCall(op: "canvas.is_hex_dark", inputJson: RustBridge.encode(HexReq(hex: hex)))
+        return RustBridge.decode(BoolRes.self, from: json)?.result ?? false
     }
 }
 
@@ -150,40 +163,72 @@ public struct DesignCamera: Sendable, Equatable {
         self.z = z
     }
 
+    private struct CamDTO: Codable { let x: Double; let y: Double; let z: Double }
+    private struct PtDTO: Codable { let x: Double; let y: Double }
+    private struct CamPtReq: Encodable { let camera: CamDTO; let point: PtDTO }
+    private struct CamZoomReq: Encodable { let camera: CamDTO; let factor: Double; let anchor: PtDTO }
+    private struct CamPanReq: Encodable { let camera: CamDTO; let dx: Double; let dy: Double }
+    private struct CamFitReq: Encodable {
+        let boxX: Double; let boxY: Double; let boxW: Double; let boxH: Double
+        let viewportW: Double; let viewportH: Double; let pad: Double
+    }
+
+    private var dto: CamDTO { CamDTO(x: x, y: y, z: z) }
+
     public func worldToScreen(_ pt: CGPoint) -> CGPoint {
-        CGPoint(x: (pt.x - x) * z, y: (pt.y - y) * z)
+        let json = knPanelsCall(
+            op: "canvas.camera_world_to_screen",
+            inputJson: RustBridge.encode(CamPtReq(camera: dto, point: PtDTO(x: pt.x, y: pt.y)))
+        )
+        guard let res = RustBridge.decode(PtDTO.self, from: json) else {
+            return CGPoint(x: (pt.x - x) * z, y: (pt.y - y) * z)
+        }
+        return CGPoint(x: res.x, y: res.y)
     }
 
     public func screenToWorld(_ pt: CGPoint) -> CGPoint {
-        CGPoint(x: pt.x / z + x, y: pt.y / z + y)
+        let json = knPanelsCall(
+            op: "canvas.camera_screen_to_world",
+            inputJson: RustBridge.encode(CamPtReq(camera: dto, point: PtDTO(x: pt.x, y: pt.y)))
+        )
+        guard let res = RustBridge.decode(PtDTO.self, from: json) else {
+            return CGPoint(x: pt.x / z + x, y: pt.y / z + y)
+        }
+        return CGPoint(x: res.x, y: res.y)
     }
 
     /// Zooms by `factor` around a screen-space `anchor`, keeping the world point beneath it stationary.
     public func zoomed(by factor: Double, around anchor: CGPoint) -> DesignCamera {
-        let nextZ = min(Self.maxZoom, max(Self.minZoom, z * factor))
-        let world = screenToWorld(anchor)
-        return DesignCamera(
-            x: world.x - anchor.x / nextZ,
-            y: world.y - anchor.y / nextZ,
-            z: nextZ
+        let json = knPanelsCall(
+            op: "canvas.camera_zoomed",
+            inputJson: RustBridge.encode(CamZoomReq(camera: dto, factor: factor, anchor: PtDTO(x: anchor.x, y: anchor.y)))
         )
+        guard let res = RustBridge.decode(CamDTO.self, from: json) else { return self }
+        return DesignCamera(x: res.x, y: res.y, z: res.z)
     }
 
     /// Pans by a screen-space delta `(dx, dy)` in points (positive shifts content right/down).
     public func panned(dx: Double, dy: Double) -> DesignCamera {
-        DesignCamera(x: x - dx / z, y: y - dy / z, z: z)
+        let json = knPanelsCall(
+            op: "canvas.camera_panned",
+            inputJson: RustBridge.encode(CamPanReq(camera: dto, dx: dx, dy: dy))
+        )
+        guard let res = RustBridge.decode(CamDTO.self, from: json) else { return self }
+        return DesignCamera(x: res.x, y: res.y, z: res.z)
     }
 
     public static func fit(box: DesignBox, viewport: CGSize, pad: Double = 64) -> DesignCamera {
-        guard viewport.width > 10, viewport.height > 10 else { return .initial }
-        guard box.w > 0 && box.h > 0 else {
-            return DesignCamera(x: -viewport.width / 2, y: -viewport.height / 2, z: 1)
-        }
-        let zx = max(minZoom, (viewport.width - pad * 2) / box.w)
-        let zy = max(minZoom, (viewport.height - pad * 2) / box.h)
-        let z = min(1.5, min(zx, zy))
-        let cx = box.x + box.w / 2
-        let cy = box.y + box.h / 2
-        return DesignCamera(x: cx - viewport.width / (2 * z), y: cy - viewport.height / (2 * z), z: z)
+        let req = CamFitReq(
+            boxX: box.x,
+            boxY: box.y,
+            boxW: box.w,
+            boxH: box.h,
+            viewportW: viewport.width,
+            viewportH: viewport.height,
+            pad: pad
+        )
+        let json = knPanelsCall(op: "canvas.camera_fit", inputJson: RustBridge.encode(req))
+        guard let res = RustBridge.decode(CamDTO.self, from: json) else { return .initial }
+        return DesignCamera(x: res.x, y: res.y, z: res.z)
     }
 }

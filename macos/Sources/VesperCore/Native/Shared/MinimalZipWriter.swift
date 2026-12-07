@@ -1,9 +1,10 @@
 import Compression
 import Foundation
+import VesperClient
 
-/// Compact pure-Swift ZIP writer (method 8 raw DEFLATE via Apple `Compression`, falling back to
-/// method 0 STORE when uncompressed is smaller or empty). Used by native `.docx` and `.pptx`
-/// exporters without third-party dependencies.
+/// Compact ZIP writer backed by Rust (`domains::knowledge::panels::zip_writer`) for CRC-32 and
+/// standard ZIP binary framing (Local File Header, Central Directory, EOCD), with optional Apple
+/// `Compression` raw-DEFLATE acceleration. Used by native `.docx` and `.pptx` exporters.
 public enum MinimalZipWriter {
     public struct Entry: Sendable, Equatable {
         public var path: String
@@ -20,89 +21,57 @@ public enum MinimalZipWriter {
         }
     }
 
+    private struct ZipEntryPayload: Encodable {
+        let path: String
+        let dataBase64: String
+        let deflatedBase64: String?
+    }
+
+    private struct ZipArchiveRequest: Encodable {
+        let entries: [ZipEntryPayload]
+    }
+
+    private struct ZipArchiveResponse: Decodable {
+        let archiveBase64: String
+    }
+
+    private struct Crc32Request: Encodable {
+        let dataBase64: String
+    }
+
+    private struct Crc32Response: Decodable {
+        let crc32: UInt32
+    }
+
     /// Builds a standard ZIP archive containing `entries` in order.
     public static func archive(_ entries: [Entry]) -> Data {
-        var out = Data()
-        var central = Data()
-
-        for entry in entries {
-            let nameData = Data(entry.path.utf8)
-            let raw = entry.data
-            let crc = crc32(raw)
-            let compressed = deflateRaw(raw)
-            let useDeflate = compressed != nil && compressed!.count < raw.count
-            let payload = useDeflate ? compressed! : raw
-            let method: UInt16 = useDeflate ? 8 : 0
-            let localOffset = UInt32(out.count)
-
-            // Local file header (PK\x03\x04)
-            out.appendLE(UInt32(0x0403_4B50))
-            out.appendLE(UInt16(20)) // version needed: 2.0
-            out.appendLE(UInt16(0x0800)) // UTF-8 filename flag
-            out.appendLE(method)
-            out.appendLE(UInt16(0)) // mod time
-            out.appendLE(UInt16(0x5421)) // mod date (2022-01-01)
-            out.appendLE(crc)
-            out.appendLE(UInt32(payload.count))
-            out.appendLE(UInt32(raw.count))
-            out.appendLE(UInt16(nameData.count))
-            out.appendLE(UInt16(0)) // extra length
-            out.append(nameData)
-            out.append(payload)
-
-            // Central directory header (PK\x01\x02)
-            central.appendLE(UInt32(0x0201_4B50))
-            central.appendLE(UInt16(20)) // version made by
-            central.appendLE(UInt16(20)) // version needed
-            central.appendLE(UInt16(0x0800)) // UTF-8 flag
-            central.appendLE(method)
-            central.appendLE(UInt16(0)) // mod time
-            central.appendLE(UInt16(0x5421)) // mod date
-            central.appendLE(crc)
-            central.appendLE(UInt32(payload.count))
-            central.appendLE(UInt32(raw.count))
-            central.appendLE(UInt16(nameData.count))
-            central.appendLE(UInt16(0)) // extra length
-            central.appendLE(UInt16(0)) // comment length
-            central.appendLE(UInt16(0)) // disk number start
-            central.appendLE(UInt16(0)) // internal attributes
-            central.appendLE(UInt32(0)) // external attributes
-            central.appendLE(localOffset)
-            central.append(nameData)
+        let payload = entries.map { entry in
+            let deflated = deflateRaw(entry.data)
+            let useDeflate = deflated != nil && deflated!.count < entry.data.count
+            return ZipEntryPayload(
+                path: entry.path,
+                dataBase64: entry.data.base64EncodedString(),
+                deflatedBase64: useDeflate ? deflated!.base64EncodedString() : nil
+            )
         }
-
-        let centralOffset = UInt32(out.count)
-        let centralSize = UInt32(central.count)
-        out.append(central)
-
-        // End of central directory record (PK\x05\x06)
-        out.appendLE(UInt32(0x0605_4B50))
-        out.appendLE(UInt16(0)) // disk number
-        out.appendLE(UInt16(0)) // central dir disk
-        out.appendLE(UInt16(entries.count))
-        out.appendLE(UInt16(entries.count))
-        out.appendLE(centralSize)
-        out.appendLE(centralOffset)
-        out.appendLE(UInt16(0)) // comment length
-        return out
+        let json = knPanelsCall(
+            op: "zip.archive",
+            inputJson: RustBridge.encode(ZipArchiveRequest(entries: payload))
+        )
+        if let res = RustBridge.decode(ZipArchiveResponse.self, from: json),
+           let data = Data(base64Encoded: res.archiveBase64) {
+            return data
+        }
+        return Data()
     }
 
     /// Standard IEEE 802.3 CRC-32.
     public static func crc32(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in data {
-            let idx = Int((crc ^ UInt32(byte)) & 0xFF)
-            crc = (crc >> 8) ^ crcTable[idx]
-        }
-        return crc ^ 0xFFFF_FFFF
-    }
-
-    private static let crcTable: [UInt32] = (0..<256).map { i in
-        var c = UInt32(i)
-        for _ in 0..<8 {
-            c = (c & 1) != 0 ? (0xEDB8_8320 ^ (c >> 1)) : (c >> 1)
-        }
-        return c
+        let json = knPanelsCall(
+            op: "zip.crc32",
+            inputJson: RustBridge.encode(Crc32Request(dataBase64: data.base64EncodedString()))
+        )
+        return RustBridge.decode(Crc32Response.self, from: json)?.crc32 ?? 0
     }
 
     private static func deflateRaw(_ data: Data) -> Data? {
@@ -121,17 +90,5 @@ public enum MinimalZipWriter {
         guard written > 0 else { return nil }
         dst.count = written
         return dst
-    }
-}
-
-private extension Data {
-    mutating func appendLE(_ value: UInt16) {
-        var le = value.littleEndian
-        Swift.withUnsafeBytes(of: &le) { append(contentsOf: $0) }
-    }
-
-    mutating func appendLE(_ value: UInt32) {
-        var le = value.littleEndian
-        Swift.withUnsafeBytes(of: &le) { append(contentsOf: $0) }
     }
 }
