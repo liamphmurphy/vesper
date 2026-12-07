@@ -440,7 +440,7 @@ func buildAppMux(apiHandler http.Handler, imgMgr *ImageManager) http.Handler {
 			_ = json.NewEncoder(w).Encode(imgMgr.Status())
 			return
 		}
-		if strings.HasPrefix(p, "/api/") || p == "/mcp" || strings.HasPrefix(p, "/mcp/") || p == "/events" || p == httpapi.SignInPage {
+		if strings.HasPrefix(p, "/api/") || p == "/mcp" || strings.HasPrefix(p, "/mcp/") || p == "/events" || p == httpapi.SignInPage || strings.HasPrefix(p, httpapi.CLIAuthVerifyPrefix) {
 			apiHandler.ServeHTTP(w, r)
 			return
 		}
