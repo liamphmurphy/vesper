@@ -1323,6 +1323,34 @@ func TestRunnerDraftFirstBackupBeforeTier2AndReadyPromotion(t *testing.T) {
 		t.Fatalf("case 3 must not open a PR when Tier 1 forbidden_patterns fails, got %+v", gh.pulls)
 	}
 	gh.mu.Unlock()
+
+	// Case 4: a workflow change passes every gate, yet gets NO draft backup (its
+	// branch would run the workflow) and never auto-ships: it waits on the card.
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q main && git checkout -q -b ci/workflow && mkdir -p .github/workflows && printf 'on: push\\n' > .github/workflows/ci.yml && printf '// test\\n' >> app_test.go && git add -A && git commit -qm 'Add CI workflow'")
+	reqWorkflow, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "ci/workflow",
+		Title: "Add CI workflow", Body: goodBody, Draft: false,
+	})
+	must(err)
+	e.postSh(chat.ID, "cd "+dir+" && true")
+
+	stagedWorkflow, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: reqWorkflow.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	must(err)
+	var wfRep prgates.Report
+	must(json.Unmarshal(stagedWorkflow.GateReport, &wfRep))
+	if stagedWorkflow.State != "pending" || stagedWorkflow.PrUrl != nil || wfRep.Status != prgates.StatusPassed || !wfRep.WorkflowsModified {
+		t.Fatalf("case 4 expected a pending, flagged, passing request with no draft PR, got state=%q pr_url=%v status=%q workflows_modified=%v err=%v",
+			stagedWorkflow.State, stagedWorkflow.PrUrl, wfRep.Status, wfRep.WorkflowsModified, stagedWorkflow.Error)
+	}
+	if branch := gitIn(t, bare, "for-each-ref", "refs/heads/ci/workflow"); strings.TrimSpace(branch) != "" {
+		t.Fatalf("case 4 workflow change reached a branch before approval: %s", branch)
+	}
+	gh.mu.Lock()
+	if len(gh.pulls) != 2 {
+		t.Fatalf("case 4 must not open a PR for an unapproved workflow change, got %+v", gh.pulls)
+	}
+	gh.mu.Unlock()
 }
 
 func TestRunnerPRGatesAutoRemediationLoopAndGuards(t *testing.T) {

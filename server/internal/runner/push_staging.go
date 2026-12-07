@@ -25,11 +25,14 @@ import (
 //      names.
 
 const (
-	stagedMarker  = "vesper-staged "
-	baseMarker    = "vesper-base "
-	bundleMarker  = "vesper-bundled"
-	pushRoot      = ".vesper-run/push"
-	bundleRefName = "refs/vesper/push"
+	stagedMarker = "vesper-staged "
+	baseMarker   = "vesper-base "
+	bundleMarker = "vesper-bundled"
+	// workflowsMarker is printed when the staged commits change
+	// .github/workflows/; such a push waits for the person's approval.
+	workflowsMarker = "vesper-workflows-changed"
+	pushRoot        = ".vesper-run/push"
+	bundleRefName   = "refs/vesper/push"
 )
 
 // stageDir is a request's bare repository, inside the workspace so the git
@@ -88,11 +91,18 @@ func pushBundleScript(bundle, bare, url, dest string, base, skipIfRemoteHas, iso
 	b.WriteString(`prereqs=$(sed '/^$/q' "$bundle" | sed -n 's/^-\([0-9a-f]\{40,64\}\).*/\1/p')` + "\n")
 	b.WriteString(`for p in $prereqs; do git fetch -q --no-tags --depth=1 "$url" "$p" || { echo "vesper: GitHub no longer has $p, which this work builds on" >&2; exit 5; }; done` + "\n")
 	b.WriteString(`git fetch -q --no-tags "$bundle" "+` + bundleRefName + `:refs/heads/stage"` + "\n")
-	// Refuse pre-approval pushes that create or modify GitHub Actions workflows
-	// before any objects leave the host, preventing unreviewed workflow triggers
-	// on staging/checkpoint/draft refs.
+	// A branch that creates or modifies GitHub Actions workflows runs them on
+	// push. A hidden ref (under CheckpointRefPrefix) runs none, so those
+	// commits may wait there for the person; the marker tells staging to hold
+	// the request for approval. Any other destination is refused before
+	// objects leave the host.
+	dstRef := pushreq.CheckpointRefs(dest)[0]
 	b.WriteString(`if [ -n "$prereqs" ]; then wf_changed=$(git log -m --name-only --pretty=format: refs/heads/stage --not $prereqs -- '.github/workflows' '.github/workflows/*'); else wf_changed=$(git ls-tree -r --name-only refs/heads/stage -- '.github/workflows'); fi` + "\n")
-	b.WriteString(`if [ -n "$wf_changed" ]; then echo "vesper: refusing to push unapproved .github/workflows/ changes to GitHub before human review" >&2; exit 6; fi` + "\n")
+	if strings.HasPrefix(dstRef, pushreq.CheckpointRefPrefix) {
+		b.WriteString(`if [ -n "$wf_changed" ]; then echo "` + workflowsMarker + `"; fi` + "\n")
+	} else {
+		b.WriteString(`if [ -n "$wf_changed" ]; then echo "vesper: refusing to push unapproved .github/workflows/ changes to a GitHub branch before human review" >&2; exit 6; fi` + "\n")
+	}
 	b.WriteString(`if [ -n "$prereqs" ]; then echo "` + baseMarker + `$(git log -1 --no-walk=sorted --format=%H $prereqs)"; fi` + "\n")
 	if base {
 		b.WriteString(`def=$(git ls-remote --symref "$url" HEAD | sed -n 's|^ref: refs/heads/\(.*\)	HEAD$|\1|p')` + "\n")
@@ -103,7 +113,7 @@ func pushBundleScript(bundle, bare, url, dest string, base, skipIfRemoteHas, iso
 		b.WriteString(`stage_sha=$(git rev-parse refs/heads/stage)` + "\n")
 		b.WriteString(`if remote_heads=$(git ls-remote --heads "$url" 2>/dev/null) && printf '%s\n' "$remote_heads" | grep -v '[[:space:]]refs/heads/` + pushreq.LegacyCheckpointPrefix + `' | grep -q "^${stage_sha}[[:space:]]"; then echo '` + checkpointRemoteHas + `'; exit 0; fi` + "\n")
 	}
-	b.WriteString(`git push -q --no-verify "$url" ` + shellQuote("+refs/heads/stage:"+pushreq.CheckpointRefs(dest)[0]) + "\n")
+	b.WriteString(`git push -q --no-verify "$url" ` + shellQuote("+refs/heads/stage:"+dstRef) + "\n")
 	return b.String()
 }
 
@@ -231,7 +241,7 @@ func (r *Runner) stage(ctx context.Context, c runCtx, req store.PushRequest, dir
 		displayFiles = []CodeChange{}
 		allFiles = []CodeChange{}
 	}
-	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, allFiles, func(bctx context.Context, relPath string) ([]byte, bool) {
+	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, allFiles, strings.Contains(out, workflowsMarker), func(bctx context.Context, relPath string) ([]byte, bool) {
 		b, _, code, gerr := r.gitCmd(inRepository(bctx, stageDir(id)), c.run.ID.String(), nil, prGateMaxFileBytes, "show", base+":"+relPath)
 		if gerr != nil || code != 0 {
 			return nil, false
@@ -296,7 +306,7 @@ func (r *Runner) stageExistingDraftPromotion(ctx context.Context, c runCtx, req 
 		displayFiles = []CodeChange{}
 		allFiles = []CodeChange{}
 	}
-	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, allFiles, func(bctx context.Context, relPath string) ([]byte, bool) {
+	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, allFiles, false, func(bctx context.Context, relPath string) ([]byte, bool) {
 		b, _, code, gerr := r.gitCmd(inRepository(bctx, dir), runID, nil, prGateMaxFileBytes, "show", base+":"+relPath)
 		if gerr != nil || code != 0 {
 			return nil, false

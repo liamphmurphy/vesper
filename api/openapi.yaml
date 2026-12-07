@@ -11022,6 +11022,7 @@ components:
         branch: { type: string }
         config_source: { type: string }
         config_modified: { type: boolean }
+        workflows_modified: { type: boolean }
         draft_pr_url: { type: string }
         draft_pr_number: { type: integer }
         started_at: { type: string, format: date-time }

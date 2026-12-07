@@ -91,6 +91,11 @@ type Report struct {
 	GatesSkipped bool   `json:"gates_skipped,omitempty"`
 	SkipReason   string `json:"skip_reason,omitempty"`
 
+	// WorkflowsModified is set when the change touches .github/workflows/. A
+	// branch carrying it runs those workflows on GitHub, so such a push never
+	// auto-ships or backs up as a draft PR: it waits for the person's approval.
+	WorkflowsModified bool `json:"workflows_modified,omitempty"`
+
 	// HeadSHA is the commit these gates verified.
 	HeadSHA string `json:"head_sha,omitempty"`
 	// SelfCheck is the same turn's run_pr_gates pass on this branch, set on
@@ -750,6 +755,18 @@ func DiffModifiesGatesConfig(paths []string) bool {
 	for _, p := range paths {
 		norm := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(p)), "./")
 		if norm == ".vesper/gates.yaml" || norm == ".vesper/gates.yml" {
+			return true
+		}
+	}
+	return false
+}
+
+// DiffModifiesWorkflows reports whether any changed path is a GitHub Actions
+// workflow (under .github/workflows/).
+func DiffModifiesWorkflows(paths []string) bool {
+	for _, p := range paths {
+		norm := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(p)), "./")
+		if strings.HasPrefix(norm, ".github/workflows/") {
 			return true
 		}
 	}

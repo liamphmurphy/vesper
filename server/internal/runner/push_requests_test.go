@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/liamphmurphy/vesper/server/internal/prgates"
 	"github.com/liamphmurphy/vesper/server/internal/pushreq"
 	"github.com/liamphmurphy/vesper/server/internal/repositories"
 	"github.com/liamphmurphy/vesper/server/internal/runner"
@@ -817,6 +818,65 @@ func TestChatCheckpointKeptWhenUncommittedWorkNotInPR(t *testing.T) {
 	}
 }
 
+// A branch that changes .github/workflows/ stages for a card even when the
+// person always allows the repository, and reaches a branch on GitHub only once
+// they approve it: a hidden staging ref runs no workflows, a branch would.
+func TestWorkflowChangesStageForApprovalInsteadOfAutoShipping(t *testing.T) {
+	e, bare, _, srv, chat, dir := setupAlphaChatEnv(t)
+	repoURL := "https://github.com/acme/alpha.git"
+	if _, err := e.q.SetRepositoryPushPolicy(e.ctx, store.SetRepositoryPushPolicyParams{WorkspaceID: e.ws, UserID: e.me.ID, RepoUrl: repoURL, AutoPush: true}); err != nil {
+		t.Fatal(err)
+	}
+	reply := e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b ci/rust-targets && mkdir -p .github/workflows && printf 'on: push\\n' > .github/workflows/ci.yml && git add .github && git commit -qm 'Add CI'")
+	if !strings.Contains(reply, "err=<nil>") {
+		t.Fatal(reply)
+	}
+	run := e.chatRun(chat.ID)
+	req, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		AgentID: run.AgentID, RepoUrl: repoURL, Branch: "ci/rust-targets", Title: "Add CI",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.postSh(chat.ID, "cd "+dir+" && git status -s")
+
+	staged, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: req.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staged.State != "pending" || staged.HeadSha == nil {
+		errMsg := ""
+		if staged.Error != nil {
+			errMsg = *staged.Error
+		}
+		t.Fatalf("workflow change must wait on the card, got state %q error %q", staged.State, errMsg)
+	}
+	var rep prgates.Report
+	if err := json.Unmarshal(staged.GateReport, &rep); err != nil || !rep.WorkflowsModified {
+		t.Fatalf("gate report must flag the workflow change: %s (%v)", staged.GateReport, err)
+	}
+	if got := strings.TrimSpace(gitIn(t, bare, "for-each-ref", "--format=%(objectname)", pushreq.StagingBranch(req.ID))); got != *staged.HeadSha {
+		t.Fatalf("staged commit must wait on the hidden staging ref, got %q want %q", got, *staged.HeadSha)
+	}
+	if branch := gitIn(t, bare, "for-each-ref", "refs/heads/ci/rust-targets"); strings.TrimSpace(branch) != "" {
+		t.Fatalf("workflow change reached a branch before approval: %s", branch)
+	}
+
+	// The person approves the card: the branch ships.
+	claimed, err := e.q.ClaimPushRequest(e.ctx, store.ClaimPushRequestParams{ID: req.ID, WorkspaceID: e.ws, UserID: e.me.ID, Title: "Add CI"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gh := &pushreq.GitHub{BaseURL: srv.URL, Token: "ghp_testtoken123"}
+	if _, err := pushreq.Ship(e.ctx, gh, claimed); err != nil {
+		t.Fatalf("approved workflow change must ship: %v", err)
+	}
+	if got := strings.TrimSpace(gitIn(t, bare, "rev-parse", "refs/heads/ci/rust-targets")); got != *staged.HeadSha {
+		t.Fatalf("shipped branch at %q, want %q", got, *staged.HeadSha)
+	}
+}
+
 func TestChatIdleAfterPRDoesNotCreateRedundantCheckpoint(t *testing.T) {
 	e, bare, gh, _, chat, dir := setupAlphaChatEnv(t)
 	repoURL := "https://github.com/acme/alpha.git"
@@ -932,7 +992,7 @@ func TestChatMultipleCheckpointsAllDeletedOnShip(t *testing.T) {
 	}
 }
 
-func TestPushBundleScriptBlocksWorkflowChangesBeforeRemotePush(t *testing.T) {
+func TestPushBundleScriptKeepsWorkflowChangesOffBranches(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	remote := filepath.Join(dir, "remote.git")
@@ -986,7 +1046,8 @@ func TestPushBundleScriptBlocksWorkflowChangesBeforeRemotePush(t *testing.T) {
 		t.Fatalf("PushBundleScript normal commit failed: %v\n%s", err, out)
 	}
 
-	// 2. Commit adding a new workflow file MUST be refused BEFORE pushing to remote.
+	// 2. A commit adding a workflow file waits on a hidden staging ref (which
+	// runs no workflows), flagged so staging holds it for the person.
 	gitIn(t, work, "checkout", "-q", "-b", "feat/evil-wf", "origin/main")
 	if err := os.WriteFile(filepath.Join(work, ".github", "workflows", "pwn.yml"), []byte("on: push\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1003,23 +1064,29 @@ func TestPushBundleScriptBlocksWorkflowChangesBeforeRemotePush(t *testing.T) {
 		t.Fatalf("bundle wf: %v\n%s", err, out)
 	}
 	out, err := runSh(dir, runner.PushBundleScript(".vesper-run/push/wf.bundle", filepath.Join(dir, "stage-wf.git"), remote, pushreq.StagingPrefix+"wf", true, true))
+	if err != nil {
+		t.Fatalf("staging a workflow change on a hidden ref: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "vesper-workflows-changed") {
+		t.Fatalf("staging must flag the workflow change (even under a later commit), got:\n%s", out)
+	}
+	if refs := gitIn(t, remote, "for-each-ref", pushreq.StagingPrefix+"wf"); strings.TrimSpace(refs) == "" {
+		t.Fatal("staged workflow change missing from its hidden ref")
+	}
+	if out, err := runSh(dir, runner.PushBundleScript(".vesper-run/push/ok.bundle", filepath.Join(dir, "stage-ok2.git"), remote, pushreq.StagingPrefix+"ok2", true, true)); err != nil || strings.Contains(out, "vesper-workflows-changed") {
+		t.Fatalf("a change outside .github/workflows/ must not be flagged: %v\n%s", err, out)
+	}
+
+	// 3. A branch destination (a legacy checkpoint name) runs workflows on push,
+	// so it is refused before anything reaches the remote.
+	out, err = runSh(dir, runner.PushCheckpointBundleScript(".vesper-run/push/wf.bundle", filepath.Join(dir, "stage-ckpt.git"), remote, pushreq.LegacyCheckpointPrefix+"chat/wf", true))
 	if err == nil {
-		t.Fatalf("expected PushBundleScript to refuse .github/workflows/ change, got success:\n%s", out)
+		t.Fatalf("expected a workflow change to a branch to be refused, got success:\n%s", out)
 	}
 	if !strings.Contains(runner.PushErrorDetail(out, err), ".github/workflows/") {
 		t.Fatalf("expected refusal reason mentioning .github/workflows/, got: %q", runner.PushErrorDetail(out, err))
 	}
-	// Verify the ref was NEVER pushed to remote.
-	if refs := gitIn(t, remote, "for-each-ref", pushreq.StagingPrefix+"wf"); strings.TrimSpace(refs) != "" {
-		t.Fatalf("staging ref leaked to remote despite workflow refusal: %q", refs)
-	}
-
-	// 3. Checkpoint push touching .github/workflows/ must also be refused before remote push.
-	out, err = runSh(dir, runner.PushCheckpointBundleScript(".vesper-run/push/wf.bundle", filepath.Join(dir, "stage-ckpt.git"), remote, pushreq.CheckpointRefPrefix+"chat/wf", true))
-	if err == nil {
-		t.Fatalf("expected PushCheckpointBundleScript to refuse .github/workflows/ change, got success:\n%s", out)
-	}
-	if refs := gitIn(t, remote, "for-each-ref", pushreq.CheckpointRefPrefix+"chat/wf"); strings.TrimSpace(refs) != "" {
-		t.Fatalf("checkpoint ref leaked to remote despite workflow refusal: %q", refs)
+	if refs := gitIn(t, remote, "for-each-ref", "refs/heads/"+pushreq.LegacyCheckpointPrefix); strings.TrimSpace(refs) != "" {
+		t.Fatalf("workflow change leaked to a branch despite the refusal: %q", refs)
 	}
 }

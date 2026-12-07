@@ -213,6 +213,7 @@ struct ChatPRGatesReceiptView: View {
             preset: report.preset,
             configSource: report.configSource,
             configModified: report.configModified == true,
+            workflowsModified: report.workflowsModified == true,
             draftPRNumber: draftNum,
             draftPRURL: draftURL,
             remediationLabel: PRGateConfigDisplay.remediationStatusLabel(for: report),
@@ -254,6 +255,7 @@ private struct PRGatePipelineView: View {
     let preset: String?
     let configSource: String?
     let configModified: Bool
+    var workflowsModified = false
     let draftPRNumber: Int?
     let draftPRURL: String?
     let remediationLabel: String?
@@ -399,6 +401,10 @@ private struct PRGatePipelineView: View {
 
             if configModified {
                 PRGateConfigModifiedBanner()
+            }
+
+            if workflowsModified {
+                PRGateWorkflowsModifiedBanner()
             }
 
             if let note = skippedNote {
@@ -1000,6 +1006,28 @@ private struct PRGateConfigModifiedBanner: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 11, weight: .semibold))
             Text("Modifies .vesper/gates.yaml — verified against base branch rules; auto-push blocked.")
+                .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(warn)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// A branch that changes GitHub Actions workflows runs them once it exists on GitHub, so such a
+/// push always waits here for the person, even on a repository they always allow.
+private struct PRGateWorkflowsModifiedBanner: View {
+    @Environment(\.vesperTheme) private var theme
+
+    var body: some View {
+        let warn = theme.swiftUIColor("state-human", fallback: .orange)
+        HStack(spacing: 6) {
+            Image(systemName: "gearshape.2.fill")
+                .font(.system(size: 11, weight: .semibold))
+            Text("Changes .github/workflows/ — they run on GitHub once this branch is pushed; review them before approving. Auto-push blocked.")
                 .font(.system(size: theme.pointSize(.micro), weight: .medium))
                 .fixedSize(horizontal: false, vertical: true)
         }
