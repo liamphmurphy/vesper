@@ -275,7 +275,7 @@ struct ChatVMDependencyCardView: View {
 
         VStack(alignment: .leading, spacing: 6) {
             if replaces {
-                Text("Replaces existing Space VM package list")
+                Text(request.packages.isEmpty ? "Clears existing Space VM packages" : "Replaces existing Space VM package list")
                     .font(.system(size: theme.pointSize(.micro), weight: .medium))
                     .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
             }
@@ -488,7 +488,7 @@ struct ChatVMDependencyCardView: View {
             do {
                 _ = try await context.store.mutate(
                     API.decideVMDependencyRequest(id: request.id, body: API.VMDependencyDecision(decision: decision)),
-                    invalidating: QueryInvalidation(resources: ["chats", "spaces", "vm-deps", "personas", "test-environments", "inbox", "bootstrap"])
+                    invalidating: QueryInvalidation(resources: ["chats", "chat-spaces", "spaces", "vm-deps", "personas", "test-environments", "inbox", "bootstrap"])
                 )
             } catch {
                 errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription

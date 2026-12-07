@@ -651,7 +651,7 @@ private struct InboxVMDepApprovalPane: View {
                     throw APIError.http(status: 403, message: "Touch ID wasn\u{2019}t confirmed.")
                 }
             }
-            try await mutateItem(context.store, request, resources: ["chats", "spaces", "vm-deps", "personas", "test-environments", "bootstrap"])
+            try await mutateItem(context.store, request, resources: ["chats", "chat-spaces", "spaces", "vm-deps", "personas", "test-environments", "bootstrap"])
         }) { actions.sent(item.id) }
     }
 }
