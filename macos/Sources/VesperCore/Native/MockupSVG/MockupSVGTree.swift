@@ -1,13 +1,11 @@
 import Foundation
+import VesperClient
 
 /// A small, order-preserving XML tree for mockup SVGs, shared by the profile validator, the
 /// native renderer and the editor's operations.
 ///
-/// Foundation's `XMLDocument` isn't available on iOS and `XMLParser` drops attribute order, so
-/// edits would reshuffle the source the person reads in Source mode. This parser keeps attribute
-/// order, comments and whitespace text, and serializes back to the same text when nothing changed
-/// except for quoting and entity spelling. It accepts what the server's `ValidSVG` accepts: no
-/// DOCTYPE, no entity declarations, only the predefined entities and character references.
+/// Parsing and serialization live in the Rust client core (`rust/vesper-client`,
+/// `scenes::mockup_svg::tree`); this file adapts the flat-arena `MsTree` onto `MockupSVGTree`.
 public struct MockupSVGAttribute: Equatable, Sendable {
     public var name: String
     public var value: String
@@ -120,17 +118,76 @@ public struct MockupSVGTree: Equatable, Sendable {
     }
 
     public static func parse(_ source: String) throws(MockupSVGParseError) -> MockupSVGTree {
-        var parser = Parser(Array(source.unicodeScalars))
-        return try parser.document()
+        do {
+            return MockupSVGTree(ms: try msParseTree(source: source))
+        } catch let MsError.Parse(message, line) {
+            throw MockupSVGParseError(message: message, line: Int(line))
+        } catch {
+            throw MockupSVGParseError(message: String(describing: error), line: 1)
+        }
     }
 
     public func serialized() -> String {
-        var out = ""
-        if let declaration { out += "<?xml \(declaration)?>\n" }
-        for n in leading { Self.write(n, into: &out) }
-        Self.write(root, into: &out)
-        for n in trailing { Self.write(n, into: &out) }
-        return out
+        msSerializeTree(tree: toMsTree())
+    }
+
+    // MARK: Rust arena conversion
+
+    init(ms: MsTree) {
+        func build(_ id: UInt32) -> MockupSVGNode {
+            let raw = ms.nodes[Int(id)]
+            let kind: MockupSVGNode.Kind = switch raw.kind {
+            case .element: .element
+            case .text: .text
+            case .comment: .comment
+            case .cdata: .cdata
+            }
+            var node = MockupSVGNode(
+                element: raw.name,
+                attributes: raw.attributes.map { MockupSVGAttribute(name: $0.name, value: $0.value) },
+                children: raw.children.map(build)
+            )
+            node.kind = kind
+            node.text = raw.text
+            return node
+        }
+        self.leading = ms.leading.map(build)
+        self.root = build(ms.root)
+        self.trailing = ms.trailing.map(build)
+        self.declaration = ms.declaration
+    }
+
+    func toMsTree() -> MsTree {
+        var nodes: [MsNode] = []
+        func push(_ n: MockupSVGNode) -> UInt32 {
+            let idx = UInt32(nodes.count)
+            let kind: MsNodeKind = switch n.kind {
+            case .element: .element
+            case .text: .text
+            case .comment: .comment
+            case .cdata: .cdata
+            }
+            nodes.append(MsNode(
+                kind: kind,
+                name: n.name,
+                attributes: n.attributes.map { MsAttribute(name: $0.name, value: $0.value) },
+                children: [],
+                text: n.text
+            ))
+            let childIds = n.children.map(push)
+            nodes[Int(idx)].children = childIds
+            return idx
+        }
+        let leadingIds = leading.map(push)
+        let rootId = push(root)
+        let trailingIds = trailing.map(push)
+        return MsTree(
+            nodes: nodes,
+            root: rootId,
+            leading: leadingIds,
+            trailing: trailingIds,
+            declaration: declaration
+        )
     }
 
     // MARK: Paths
@@ -196,304 +253,5 @@ public struct MockupSVGTree: Equatable, Sendable {
         }
         walk(root, "")
         return out
-    }
-
-    // MARK: Serialization
-
-    private static func write(_ n: MockupSVGNode, into out: inout String) {
-        switch n.kind {
-        case .text:
-            out += escapeText(n.text)
-        case .comment:
-            out += "<!--\(n.text)-->"
-        case .cdata:
-            out += "<![CDATA[\(n.text)]]>"
-        case .element:
-            out += "<\(n.name)"
-            for a in n.attributes {
-                out += " \(a.name)=\"\(escapeAttribute(a.value))\""
-            }
-            if n.children.isEmpty {
-                out += "/>"
-            } else {
-                out += ">"
-                for c in n.children { write(c, into: &out) }
-                out += "</\(n.name)>"
-            }
-        }
-    }
-
-    static func escapeText(_ s: String) -> String {
-        var out = ""
-        out.reserveCapacity(s.utf8.count)
-        for ch in s.unicodeScalars {
-            switch ch {
-            case "&": out += "&amp;"
-            case "<": out += "&lt;"
-            case ">": out += "&gt;"
-            default: out.unicodeScalars.append(ch)
-            }
-        }
-        return out
-    }
-
-    static func escapeAttribute(_ s: String) -> String {
-        var out = ""
-        out.reserveCapacity(s.utf8.count)
-        for ch in s.unicodeScalars {
-            switch ch {
-            case "&": out += "&amp;"
-            case "<": out += "&lt;"
-            case "\"": out += "&quot;"
-            case "\n": out += "&#10;"
-            case "\t": out += "&#9;"
-            case "\r": out += "&#13;"
-            default: out.unicodeScalars.append(ch)
-            }
-        }
-        return out
-    }
-}
-
-// MARK: - Parser
-
-private struct Parser {
-    let s: [Unicode.Scalar]
-    var i = 0
-    var line = 1
-
-    init(_ s: [Unicode.Scalar]) { self.s = s }
-
-    var atEnd: Bool { i >= s.count }
-
-    func fail(_ message: String) -> MockupSVGParseError {
-        MockupSVGParseError(message: message, line: line)
-    }
-
-    func peek(_ k: Int = 0) -> Unicode.Scalar? {
-        i + k < s.count ? s[i + k] : nil
-    }
-
-    func starts(with literal: String) -> Bool {
-        var k = i
-        for ch in literal.unicodeScalars {
-            guard k < s.count, s[k] == ch else { return false }
-            k += 1
-        }
-        return true
-    }
-
-    mutating func advance(_ n: Int = 1) {
-        for _ in 0..<n where i < s.count {
-            if s[i] == "\n" { line += 1 }
-            i += 1
-        }
-    }
-
-    mutating func expect(_ literal: String) throws(MockupSVGParseError) {
-        guard starts(with: literal) else { throw fail("expected \"\(literal)\"") }
-        advance(literal.unicodeScalars.count)
-    }
-
-    mutating func skipSpace() {
-        while let c = peek(), Self.isSpace(c) { advance() }
-    }
-
-    static func isSpace(_ c: Unicode.Scalar) -> Bool {
-        c == " " || c == "\n" || c == "\t" || c == "\r"
-    }
-
-    static func isNameStart(_ c: Unicode.Scalar) -> Bool {
-        c == ":" || c == "_" || (c >= "A" && c <= "Z") || (c >= "a" && c <= "z") || c.value >= 0xC0
-    }
-
-    static func isNameChar(_ c: Unicode.Scalar) -> Bool {
-        isNameStart(c) || c == "-" || c == "." || (c >= "0" && c <= "9") || c.value == 0xB7
-    }
-
-    mutating func name() throws(MockupSVGParseError) -> String {
-        guard let c = peek(), Self.isNameStart(c) else { throw fail("expected a name") }
-        var out = String.UnicodeScalarView()
-        while let c = peek(), Self.isNameChar(c) {
-            out.append(c)
-            advance()
-        }
-        return String(out)
-    }
-
-    mutating func document() throws(MockupSVGParseError) -> MockupSVGTree {
-        if s.first?.value == 0xFEFF { i = 1 }
-        var declaration: String?
-        if starts(with: "<?xml") , let next = peek(5), Self.isSpace(next) || next == "?" {
-            advance(5)
-            let start = i
-            while !atEnd, !starts(with: "?>") { advance() }
-            guard !atEnd else { throw fail("unterminated XML declaration") }
-            declaration = String(String.UnicodeScalarView(s[start..<i])).trimmingCharacters(in: .whitespaces)
-            advance(2)
-        }
-        var leading: [MockupSVGNode] = []
-        var root: MockupSVGNode?
-        var trailing: [MockupSVGNode] = []
-        while true {
-            let wsStart = i
-            skipSpace()
-            let ws = String(String.UnicodeScalarView(s[wsStart..<i]))
-            if !ws.isEmpty, root == nil, !leading.isEmpty || declaration != nil { leading.append(.text(ws)) }
-            if !ws.isEmpty, root != nil { trailing.append(.text(ws)) }
-            if atEnd { break }
-            if starts(with: "<!--") {
-                let c = try comment()
-                if root == nil { leading.append(c) } else { trailing.append(c) }
-            } else if starts(with: "<?") {
-                throw fail("processing instructions aren't allowed")
-            } else if starts(with: "<!") {
-                throw fail("a DOCTYPE or declaration isn't allowed")
-            } else if starts(with: "<") {
-                guard root == nil else { throw fail("only one root element is allowed") }
-                root = try element()
-            } else {
-                throw fail("text outside the root element")
-            }
-        }
-        // Whitespace between the declaration and the root is dropped; serialized() writes a newline.
-        if declaration != nil, leading.first?.kind == .text { leading.removeFirst() }
-        guard let root else { throw fail("no root element") }
-        if trailing.last?.kind == .text, trailing.last?.text.allSatisfy(\.isWhitespace) == true {
-            // Keep one trailing newline at most, as editors write.
-            trailing.removeLast()
-            trailing.append(.text("\n"))
-        }
-        return MockupSVGTree(root: root, leading: leading, trailing: trailing, declaration: declaration)
-    }
-
-    mutating func comment() throws(MockupSVGParseError) -> MockupSVGNode {
-        try expect("<!--")
-        let start = i
-        while !atEnd, !starts(with: "-->") { advance() }
-        guard !atEnd else { throw fail("unterminated comment") }
-        let body = String(String.UnicodeScalarView(s[start..<i]))
-        advance(3)
-        return .comment(body)
-    }
-
-    mutating func element() throws(MockupSVGParseError) -> MockupSVGNode {
-        try expect("<")
-        let tag = try name()
-        var node = MockupSVGNode(element: tag)
-        var seen = Set<String>()
-        while true {
-            let hadSpace = peek().map(Self.isSpace) ?? false
-            skipSpace()
-            if starts(with: "/>") {
-                advance(2)
-                return node
-            }
-            if starts(with: ">") {
-                advance()
-                break
-            }
-            guard hadSpace else { throw fail("expected whitespace before an attribute in <\(tag)>") }
-            let attr = try name()
-            guard seen.insert(attr).inserted else { throw fail("duplicate attribute \(attr) on <\(tag)>") }
-            skipSpace()
-            try expect("=")
-            skipSpace()
-            guard let q = peek(), q == "\"" || q == "'" else { throw fail("attribute values must be quoted") }
-            advance()
-            var value = ""
-            while let c = peek(), c != q {
-                if c == "<" { throw fail("\"<\" isn't allowed in an attribute value") }
-                if c == "&" {
-                    value.unicodeScalars.append(contentsOf: try entity().unicodeScalars)
-                } else {
-                    // Attribute-value normalization: literal whitespace becomes a space.
-                    value.unicodeScalars.append(c == "\n" || c == "\t" || c == "\r" ? " " : c)
-                    advance()
-                }
-            }
-            guard !atEnd else { throw fail("unterminated attribute value") }
-            advance()
-            node.attributes.append(MockupSVGAttribute(name: attr, value: value))
-        }
-        // Content
-        var text = ""
-        func flush(_ node: inout MockupSVGNode) {
-            if !text.isEmpty {
-                node.children.append(.text(text))
-                text = ""
-            }
-        }
-        while true {
-            guard !atEnd else { throw fail("<\(tag)> isn't closed") }
-            if starts(with: "</") {
-                flush(&node)
-                advance(2)
-                let close = try name()
-                guard close == tag else { throw fail("</\(close)> doesn't close <\(tag)>") }
-                skipSpace()
-                try expect(">")
-                return node
-            } else if starts(with: "<!--") {
-                flush(&node)
-                node.children.append(try comment())
-            } else if starts(with: "<![CDATA[") {
-                flush(&node)
-                advance(9)
-                let start = i
-                while !atEnd, !starts(with: "]]>") { advance() }
-                guard !atEnd else { throw fail("unterminated CDATA section") }
-                node.children.append(.cdata(String(String.UnicodeScalarView(s[start..<i]))))
-                advance(3)
-            } else if starts(with: "<?") {
-                throw fail("processing instructions aren't allowed")
-            } else if starts(with: "<!") {
-                throw fail("declarations aren't allowed inside elements")
-            } else if starts(with: "<") {
-                flush(&node)
-                node.children.append(try element())
-            } else if peek() == "&" {
-                text.unicodeScalars.append(contentsOf: try entity().unicodeScalars)
-            } else {
-                if peek() == "\r" {
-                    // End-of-line normalization.
-                    advance()
-                    if peek() != "\n" { text.unicodeScalars.append("\n") }
-                    continue
-                }
-                text.unicodeScalars.append(peek()!)
-                advance()
-            }
-        }
-    }
-
-    mutating func entity() throws(MockupSVGParseError) -> String {
-        try expect("&")
-        let start = i
-        while let c = peek(), c != ";" {
-            guard i - start < 12 else { throw fail("malformed entity reference") }
-            advance()
-        }
-        guard !atEnd else { throw fail("unterminated entity reference") }
-        let body = String(String.UnicodeScalarView(s[start..<i]))
-        advance()
-        switch body {
-        case "lt": return "<"
-        case "gt": return ">"
-        case "amp": return "&"
-        case "quot": return "\""
-        case "apos": return "'"
-        default:
-            var code: UInt32?
-            if body.hasPrefix("#x") || body.hasPrefix("#X") {
-                code = UInt32(body.dropFirst(2), radix: 16)
-            } else if body.hasPrefix("#") {
-                code = UInt32(body.dropFirst(), radix: 10)
-            }
-            guard let code, let scalar = Unicode.Scalar(code), code != 0 else {
-                throw fail("undefined entity &\(body);")
-            }
-            return String(Character(scalar))
-        }
     }
 }
