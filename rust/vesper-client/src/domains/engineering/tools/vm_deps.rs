@@ -189,6 +189,7 @@ pub fn scope_badge(scope: &str) -> String {
     match scope {
         "once" | "chat" => "This chat".to_string(),
         "repo" => "Repo recipe".to_string(),
+        "space" => "Space toolchain".to_string(),
         "always" => "Workspace toolbox".to_string(),
         "toolbox" => "Toolbox cache".to_string(),
         "auto" => "Auto-allowed".to_string(),
@@ -481,6 +482,13 @@ pub fn receipt_verb(kind: &str, state: &str) -> String {
             "failed" => "Failed".to_string(),
             other => capitalize_first(other),
         }
+    } else if kind == "space_packages" {
+        match state {
+            "installed" => "Saved".to_string(),
+            "denied" => "Declined".to_string(),
+            "failed" => "Failed".to_string(),
+            other => capitalize_first(other),
+        }
     } else {
         match state {
             "installed" => "Installed".to_string(),
@@ -496,7 +504,13 @@ pub fn receipt_subject(kind: &str, capability: &str, packages: &[String]) -> Str
         return capability_info(capability).1;
     }
     match (packages.first(), packages.get(1)) {
-        (None, _) => "package".to_string(),
+        (None, _) => {
+            if kind == "space_packages" {
+                "space packages".to_string()
+            } else {
+                "package".to_string()
+            }
+        }
         (Some(p0), None) => p0.clone(),
         (Some(p0), Some(p1)) if packages.len() == 2 => format!("{p0}, {p1}"),
         (Some(p0), Some(p1)) => format!("{p0}, {p1} +{}", packages.len() - 2),
@@ -1247,5 +1261,29 @@ mod tests {
             Some(&vec!["r-t1".to_string()])
         );
         assert_eq!(placed.live, vec!["r-live".to_string()]);
+    }
+
+    #[test]
+    fn space_scope_and_space_packages_receipt() {
+        assert_eq!(scope_badge("space"), "Space toolchain");
+        assert_eq!(receipt_verb("space_packages", "installed"), "Saved");
+        assert_eq!(receipt_verb("space_packages", "denied"), "Declined");
+        assert_eq!(receipt_subject("space_packages", "", &[]), "space packages");
+        assert_eq!(
+            receipt_subject("space_packages", "", &["cargo".into(), "rustc".into()]),
+            "cargo, rustc"
+        );
+        assert_eq!(
+            receipt_meta_summary(
+                "space_packages",
+                "installed",
+                "space",
+                None,
+                None,
+                None,
+                &[]
+            ),
+            "Space toolchain"
+        );
     }
 }

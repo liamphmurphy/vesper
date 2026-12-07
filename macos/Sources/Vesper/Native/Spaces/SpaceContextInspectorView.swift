@@ -27,6 +27,11 @@ struct SpaceContextInspectorView: View {
     @State private var savingRepo = false
     @State private var repoError: String?
 
+    @State private var addingPackage = false
+    @State private var newPackageInput = ""
+    @State private var packageError: String?
+    @State private var detectingPackages = false
+
     @State private var addingKnowledge = false
     @State private var newKnowledgeKind: API.ChatSpaceKnowledgeLinkKind = .folder
     @State private var newKnowledgePath = ""
@@ -82,6 +87,10 @@ struct SpaceContextInspectorView: View {
                         }
                         repositoriesSection(repos: repos, p: p)
                         Divider()
+                        if let space {
+                            vmPackagesSection(space: space, repos: repos, p: p)
+                            Divider()
+                        }
                         knowledgeSection(links: links, p: p)
                         Divider()
                         if let space {
@@ -175,6 +184,13 @@ struct SpaceContextInspectorView: View {
                 if !branches.isEmpty {
                     branchesSummary(branches: branches, p: p)
                 }
+            }
+
+            let spacePackages = space.vmDeps?.nixPackages ?? []
+            panelSection("vm-packages", title: "VM Packages", count: spacePackages.count, p: p) {
+                vmPackagesAccessory(p: p)
+            } content: {
+                vmPackagesBody(space: space, repos: repos, p: p)
             }
 
             panelSection("memory", title: "Memory", count: space.memoryCount + proposals.count, p: p) {
@@ -724,6 +740,130 @@ struct SpaceContextInspectorView: View {
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
             }
+        }
+    }
+
+    // MARK: - VM Packages
+
+    private func vmPackagesSection(space: API.ChatSpace, repos: [API.ChatSpaceRepository], p: NativePalette) -> some View {
+        let packages = space.vmDeps?.nixPackages ?? []
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("VM PACKAGES")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(p.tertiaryText)
+                if !packages.isEmpty {
+                    Text("\(packages.count)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                Spacer()
+                vmPackagesAccessory(p: p)
+            }
+            vmPackagesBody(space: space, repos: repos, p: p)
+        }
+    }
+
+    private func vmPackagesAccessory(p: NativePalette) -> some View {
+        Button {
+            addingPackage.toggle()
+            packageError = nil
+        } label: {
+            Image(systemName: addingPackage ? "xmark" : "plus")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(p.accent)
+        }
+        .buttonStyle(.plain)
+        .help("Add a pinned Nix package to this Space")
+        .accessibilityLabel(addingPackage ? "Cancel adding a Nix package" : "Add a pinned Nix package")
+    }
+
+    private func vmPackagesBody(space: API.ChatSpace, repos: [API.ChatSpaceRepository], p: NativePalette) -> some View {
+        let packages = space.vmDeps?.nixPackages ?? []
+        return VStack(alignment: .leading, spacing: 8) {
+            if packages.isEmpty && !addingPackage {
+                Text("Pinned Nix packages installed in every microVM for \(space.name) so threads never hit dependency mismatches.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.tertiaryText)
+            }
+
+            if !packages.isEmpty {
+                FlowLayout(spacing: 6) {
+                    ForEach(packages, id: \.self) { pkg in
+                        HStack(spacing: 4) {
+                            Text(pkg)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(p.text)
+                            Button {
+                                removeSpacePackage(pkg, from: space)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(p.tertiaryText)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Remove \(pkg) from \(space.name)")
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(p.surface, in: Capsule())
+                        .overlay(Capsule().stroke(p.border))
+                    }
+                }
+            }
+
+            if addingPackage {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        TextField("e.g. rustc, cargo, go", text: $newPackageInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .onSubmit { addSpacePackages(to: space) }
+                        Button("Add") { addSpacePackages(to: space) }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(newPackageInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if let packageError {
+                        Text(packageError)
+                            .font(.system(size: 11))
+                            .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                    }
+                }
+                .padding(8)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
+            }
+
+            Button {
+                startAutoDetectPackagesChat(space: space, repos: repos)
+            } label: {
+                HStack(spacing: 5) {
+                    if detectingPackages {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(p.accent)
+                    }
+                    Text(detectingPackages ? "Starting persona\u{2026}" : "Auto-detect packages")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(p.text)
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.7), lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .disabled(detectingPackages)
+            .help("Open a chat with a persona to inspect this Space\u{2019}s repos and propose Space Nix packages")
         }
     }
 
@@ -1305,6 +1445,77 @@ struct SpaceContextInspectorView: View {
                 context.store.setData(updated, for: spaceRequest)
             } catch {
                 context.showToast(ToastItemModel(id: "space.patch", title: (error as? APIError)?.userMessage ?? error.localizedDescription, tone: .error))
+            }
+        }
+    }
+
+    private func addSpacePackages(to space: API.ChatSpace) {
+        let tokens = newPackageInput
+            .split(whereSeparator: { $0 == "," || $0.isWhitespace })
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return }
+
+        var next = space.vmDeps?.nixPackages ?? []
+        var invalid: [String] = []
+        for raw in tokens {
+            guard let clean = VMDepsDisplay.normalizeNixAttr(raw) else {
+                invalid.append(raw)
+                continue
+            }
+            if !next.contains(clean) {
+                next.append(clean)
+            }
+        }
+        if !invalid.isEmpty {
+            packageError = "Invalid Nix package name: \(invalid.joined(separator: ", "))"
+            return
+        }
+        next.sort()
+        packageError = nil
+        newPackageInput = ""
+        addingPackage = false
+        patchSpace(API.ChatSpacePatch(vmDeps: API.SpaceVMDeps(nixPackages: next)))
+    }
+
+    private func removeSpacePackage(_ pkg: String, from space: API.ChatSpace) {
+        let next = (space.vmDeps?.nixPackages ?? []).filter { $0 != pkg }
+        patchSpace(API.ChatSpacePatch(vmDeps: API.SpaceVMDeps(nixPackages: next)))
+    }
+
+    private func startAutoDetectPackagesChat(space: API.ChatSpace, repos: [API.ChatSpaceRepository]) {
+        guard !detectingPackages else { return }
+        detectingPackages = true
+        let prompt = VMDepsDisplay.spaceAutoDetectPrompt(
+            spaceName: space.name,
+            repoUrls: repos.map(\.repoUrl),
+            existingPackages: space.vmDeps?.nixPackages ?? []
+        )
+        Task {
+            defer { detectingPackages = false }
+            do {
+                let created = try await context.store.mutate(
+                    API.createChat(body: API.NewChat(
+                        personaId: space.personaId,
+                        repoUrl: repos.first?.repoUrl,
+                        spaceId: space.id
+                    )),
+                    invalidating: QueryInvalidation(resources: ["chats", "spaces"])
+                )
+                _ = try await context.store.mutate(
+                    API.postChatMessage(
+                        id: created.id,
+                        body: API.NewChatMessage(body: prompt)
+                    ),
+                    invalidating: QueryInvalidation(resources: ["chats", "spaces"])
+                )
+                context.navigate("/chat/\(created.id)")
+            } catch {
+                context.showToast(ToastItemModel(
+                    id: "space.packages.detect",
+                    title: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
             }
         }
     }

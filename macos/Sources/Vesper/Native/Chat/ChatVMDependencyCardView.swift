@@ -14,6 +14,7 @@ struct ChatVMDependencyCardView: View {
     var body: some View {
         let p = theme.palette
         let isCap = request.kind == .capability
+        let isSpaceProposal = request.kind == .spacePackages
         let who = request.persona?.name ?? "Assistant"
         let isPending = request.state == .pending
         let isWorking = request.state == .approved || request.state == .installing
@@ -25,12 +26,12 @@ struct ChatVMDependencyCardView: View {
                 if let persona = request.persona {
                     WorkPersonaAvatarView(id: persona.id, handle: nil, name: persona.name, size: 20)
                 } else {
-                    Image(systemName: isCap ? VMDepsDisplay.capabilityIcon(request.capability) : "shippingbox.fill")
+                    Image(systemName: isCap ? VMDepsDisplay.capabilityIcon(request.capability) : (isSpaceProposal ? "square.stack.3d.up.fill" : "shippingbox.fill"))
                         .font(.system(size: 13))
                         .foregroundStyle(headerIconColor)
                 }
 
-                Text(headlineText(who: who, isCap: isCap))
+                Text(headlineText(who: who, isCap: isCap, isSpaceProposal: isSpaceProposal))
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(2)
@@ -39,6 +40,8 @@ struct ChatVMDependencyCardView: View {
 
                 if isCap && isPending {
                     TonePill(label: "Capability", tone: "human")
+                } else if isSpaceProposal && isPending {
+                    TonePill(label: "Space toolchain", tone: "info")
                 }
                 statePill
             }
@@ -53,6 +56,8 @@ struct ChatVMDependencyCardView: View {
             // Details box
             if isCap {
                 capabilityDetailsBox
+            } else if isSpaceProposal {
+                spacePackagesDetailsBox
             } else {
                 nixPackagesDetailsBox
             }
@@ -104,6 +109,20 @@ struct ChatVMDependencyCardView: View {
                         .buttonStyle(.vesper(.danger))
                         .disabled(busy)
                     }
+                } else if isSpaceProposal {
+                    HStack(spacing: 8) {
+                        Button(request.spaceName.map { "Save to \($0)" } ?? "Save to space") {
+                            decide(.space)
+                        }
+                        .buttonStyle(.vesper(.approve))
+                        .disabled(busy)
+
+                        Button("Decline") {
+                            decide(.deny)
+                        }
+                        .buttonStyle(.vesper(.danger))
+                        .disabled(busy)
+                    }
                 } else {
                     FlowLayout(spacing: 8) {
                         Button("Allow once") {
@@ -111,6 +130,14 @@ struct ChatVMDependencyCardView: View {
                         }
                         .buttonStyle(.vesper(.approve))
                         .disabled(busy)
+
+                        if request.spaceId != nil {
+                            Button(request.spaceName.map { "Allow for \($0)" } ?? "Allow for space") {
+                                decide(.space)
+                            }
+                            .buttonStyle(.vesper(.approveOutline))
+                            .disabled(busy)
+                        }
 
                         if !request.repoKey.isEmpty {
                             Button("Allow for repo") {
@@ -179,7 +206,11 @@ struct ChatVMDependencyCardView: View {
         case .approved, .installing:
             TonePill(label: "Syncing", tone: "info")
         case .installed:
-            if request.decisionScope == "toolbox" || request.decisionScope == "auto" {
+            if request.kind == .spacePackages {
+                TonePill(label: "Saved", tone: "done")
+            } else if request.decisionScope == "space" {
+                TonePill(label: "Space toolchain", tone: "done")
+            } else if request.decisionScope == "toolbox" || request.decisionScope == "auto" {
                 TonePill(label: "Toolbox hit", tone: "done")
             } else {
                 TonePill(label: "Installed", tone: "done")
@@ -195,7 +226,7 @@ struct ChatVMDependencyCardView: View {
         }
     }
 
-    private func headlineText(who: String, isCap: Bool) -> String {
+    private func headlineText(who: String, isCap: Bool, isSpaceProposal: Bool) -> String {
         if isCap {
             let capLabel = VMDepsDisplay.capabilityLabel(request.capability)
             switch request.state {
@@ -205,12 +236,24 @@ struct ChatVMDependencyCardView: View {
             default: return "\(who) wants to enable \(capLabel)"
             }
         }
+        if isSpaceProposal {
+            let target = request.spaceName.map { " for \($0)" } ?? ""
+            switch request.state {
+            case .installed: return "Saved Space VM packages\(target)"
+            case .denied: return "Declined Space VM packages\(target)"
+            case .failed: return "Couldn\u{2019}t save Space VM packages\(target)"
+            default: return "\(who) proposes Space VM packages\(target)"
+            }
+        }
         let count = request.packages.count
         let noun = count == 1 ? (request.packages.first ?? "package") : "\(count) Nix packages"
         switch request.state {
         case .installed:
             if request.decisionScope == "toolbox" {
                 return "Installed \(noun) from workspace toolbox"
+            }
+            if request.decisionScope == "space" {
+                return "Installed \(noun) from Space toolchain"
             }
             return "Installed \(noun)"
         case .installing, .approved:
@@ -222,6 +265,72 @@ struct ChatVMDependencyCardView: View {
         default:
             return "\(who) wants to install \(noun)"
         }
+    }
+
+    @ViewBuilder
+    private var spacePackagesDetailsBox: some View {
+        let p = theme.palette
+        let removed = request.removePackages ?? []
+        let replaces = request.replacePackages == true
+
+        VStack(alignment: .leading, spacing: 6) {
+            if replaces {
+                Text("Replaces existing Space VM package list")
+                    .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                    .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
+            }
+
+            if !request.packages.isEmpty || !removed.isEmpty {
+                FlowLayout(spacing: 6) {
+                    ForEach(request.packages, id: \.self) { pkg in
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
+                            Text(pkg)
+                                .font(.system(size: theme.pointSize(.mono), weight: .medium, design: .monospaced))
+                                .foregroundStyle(p.text)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.8)))
+                    }
+                    ForEach(removed, id: \.self) { pkg in
+                        HStack(spacing: 4) {
+                            Image(systemName: "minus.circle.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                            Text(pkg)
+                                .font(.system(size: theme.pointSize(.mono), weight: .medium, design: .monospaced))
+                                .foregroundStyle(p.secondaryText)
+                                .strikethrough()
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.8)))
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                if let spaceName = request.spaceName, !spaceName.isEmpty {
+                    Label(spaceName, systemImage: "square.stack.3d.up")
+                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                        .foregroundStyle(p.secondaryText)
+                }
+                if !request.flakeRef.isEmpty {
+                    Label("nixpkgs \(VMDepsDisplay.shortFlakeRev(request.flakeRef))", systemImage: "pin")
+                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                        .foregroundStyle(p.tertiaryText)
+                }
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.background, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.6)))
     }
 
     @ViewBuilder
@@ -379,7 +488,7 @@ struct ChatVMDependencyCardView: View {
             do {
                 _ = try await context.store.mutate(
                     API.decideVMDependencyRequest(id: request.id, body: API.VMDependencyDecision(decision: decision)),
-                    invalidating: QueryInvalidation(resources: ["chats", "vm-deps", "personas", "test-environments", "inbox", "bootstrap"])
+                    invalidating: QueryInvalidation(resources: ["chats", "spaces", "vm-deps", "personas", "test-environments", "inbox", "bootstrap"])
                 )
             } catch {
                 errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
@@ -440,6 +549,25 @@ struct ChatVMHeaderPillView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(p.surface, in: Capsule())
+            }
+
+            if let spacePkgs = response.spacePackages, !spacePkgs.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("SPACE TOOLCHAIN")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(p.tertiaryText)
+                    FlowLayout(spacing: 5) {
+                        ForEach(spacePkgs, id: \.self) { pkg in
+                            Text(pkg)
+                                .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                .foregroundStyle(p.text)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(p.surface, in: Capsule())
+                                .overlay(Capsule().stroke(p.border.opacity(0.8)))
+                        }
+                    }
+                }
             }
 
             if !summary.packages.isEmpty {
@@ -636,7 +764,11 @@ private struct ChatVMDependencyReceiptChipView: View {
     private var stateBadge: some View {
         switch request.state {
         case .installed:
-            if request.decisionScope == "toolbox" || request.decisionScope == "auto" {
+            if request.kind == .spacePackages {
+                TonePill(label: "Saved", tone: "done")
+            } else if request.decisionScope == "space" {
+                TonePill(label: "Space toolchain", tone: "done")
+            } else if request.decisionScope == "toolbox" || request.decisionScope == "auto" {
                 TonePill(label: "Toolbox hit", tone: "done")
             } else {
                 TonePill(label: "Installed", tone: "done")
