@@ -22,13 +22,17 @@ import (
 // Password sign-in for the instance's owner. A fresh install is unclaimed:
 // the first browser to open it picks a username and password at
 // AuthSetupPath, which claims it for good. After that, AuthLoginPath trades
-// them for a session, and `make signin` stays the recovery path. These
-// routes answer browsers that aren't signed in yet, so the session check
-// skips them (personFacing) and each enforces what it needs itself.
+// them for a session, and AuthPasswordPath changes them from a signed-in
+// browser (the app's Settings → Sign-in pane). Setup, login and status answer
+// browsers that aren't signed in yet, so the session check skips them
+// (personFacing) and each enforces what it needs itself; the password change
+// sits behind the session check.
 const (
 	AuthStatusPath = "/api/v1/auth/status"
 	AuthSetupPath  = "/api/v1/auth/setup"
 	AuthLoginPath  = "/api/v1/auth/login"
+	// AuthPasswordPath changes the owner's username and password.
+	AuthPasswordPath = "/api/v1/auth/password"
 )
 
 const (
@@ -44,6 +48,8 @@ type authStatus struct {
 	Claimed     bool `json:"claimed"`
 	PasswordSet bool `json:"password_set"`
 	SignedIn    bool `json:"signed_in"`
+	// Login is the owner's username, sent only to a signed-in caller.
+	Login string `json:"login,omitempty"`
 }
 
 type authCredentials struct {
@@ -131,7 +137,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if wait := s.logins.wait(time.Now()); wait > 0 {
 		w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
-		writeError(w, http.StatusTooManyRequests, api.Unauthenticated, "Too many failed sign-ins. Wait a few minutes, or use `make signin`.", "")
+		writeError(w, http.StatusTooManyRequests, api.Unauthenticated, "Too many failed sign-ins. Wait a few minutes, or change the password in the Vesper app (Settings → Sign-in).", "")
 		return
 	}
 	ok, err := s.logins.check(u, normalizeLogin(creds.Login), creds.Password)
@@ -146,6 +152,54 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	if s.startSession(w, r) {
 		writeAuthStatus(w, u, true)
 	}
+}
+
+// authPassword changes the owner's username and password. It sits behind the
+// session check, so the caller is signed in; every other browser session is
+// signed out with the old password, and the caller's own keeps working.
+func (s *Server) authPassword(w http.ResponseWriter, r *http.Request) {
+	u, ok := auth.UserFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, api.NoUser, "no workspace user yet", "")
+		return
+	}
+	creds, field, err := readCredentials(w, r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, api.Invalid, err.Error(), field)
+		return
+	}
+	hash, err := auth.HashPassword(creds.Password)
+	if err != nil {
+		s.authFailed(w, "hash password", err)
+		return
+	}
+	var keep string
+	if c, err := r.Cookie(auth.SessionCookie); err == nil {
+		keep = c.Value
+	}
+	tx, err := s.Pool.Begin(r.Context())
+	if err != nil {
+		s.authFailed(w, "change owner password", err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	q := s.Q.WithTx(tx)
+	updated, err := q.ChangeOwnerPassword(r.Context(), store.ChangeOwnerPasswordParams{ID: u.ID, Login: &creds.Login, PasswordHash: hash})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusConflict, api.Conflict, "No owner password is set yet: set one first.", "")
+		return
+	}
+	if err == nil {
+		err = auth.RevokeOtherSessions(r.Context(), q, keep)
+	}
+	if err == nil {
+		err = tx.Commit(r.Context())
+	}
+	if err != nil {
+		s.authFailed(w, "change owner password", err)
+		return
+	}
+	writeAuthStatus(w, updated, true)
 }
 
 // hasSession reports whether r comes from a signed-in browser.
@@ -178,7 +232,11 @@ func (s *Server) authFailed(w http.ResponseWriter, what string, err error) {
 func writeAuthStatus(w http.ResponseWriter, u store.User, signedIn bool) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(authStatus{Claimed: u.ClaimedAt != nil, PasswordSet: u.PasswordSetAt != nil, SignedIn: signedIn})
+	st := authStatus{Claimed: u.ClaimedAt != nil, PasswordSet: u.PasswordSetAt != nil, SignedIn: signedIn}
+	if signedIn && u.Login != nil {
+		st.Login = *u.Login
+	}
+	_ = json.NewEncoder(w).Encode(st)
 }
 
 func normalizeLogin(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
@@ -202,7 +260,8 @@ func readCredentials(w http.ResponseWriter, r *http.Request) (authCredentials, s
 
 // loginLimiter throttles password guesses. Requests arrive through the web
 // proxy, so the client address isn't the browser's: the limit is global,
-// which suits one owner, and `make signin` still works while it's tripped.
+// which suits one owner. The password can still be changed from the app
+// while it's tripped.
 // Checks run one at a time so parallel guesses can't multiply argon2's
 // memory or slip past the count.
 type loginLimiter struct {

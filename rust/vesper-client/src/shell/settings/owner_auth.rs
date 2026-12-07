@@ -3,14 +3,17 @@
 use serde::{Deserialize, Serialize};
 
 /// Decoded `/api/v1/auth/status` response.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ShSetOwnerAuthStatus {
     pub claimed: bool,
     pub password_set: bool,
     pub signed_in: bool,
+    /// Owner username; the server sends it only when signed in.
+    #[serde(default)]
+    pub login: Option<String>,
 }
 
-/// Parsed outcome of a `POST /api/v1/auth/setup` or `/api/v1/auth/login` HTTP response.
+/// Parsed outcome of a `POST /api/v1/auth/setup`, `/login` or `/password` HTTP response.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ShSetOwnerCredentialsOutcome {
     Success {
@@ -22,7 +25,7 @@ pub enum ShSetOwnerCredentialsOutcome {
     },
 }
 
-/// Returns the API path for an owner auth action (`"status"`, `"setup"`, `"login"`).
+/// Returns the API path for an owner auth action (`"status"`, `"setup"`, `"login"`, `"password"`).
 #[uniffi::export]
 pub fn sh_set_owner_auth_path(action: String) -> String {
     format!("/api/v1/auth/{action}")
@@ -43,7 +46,7 @@ pub fn sh_set_owner_auth_credentials_body(login: String, password: String) -> Ve
     .unwrap_or_default()
 }
 
-/// Parses the HTTP status code and response body from `/api/v1/auth/{setup|login}`.
+/// Parses the HTTP status code and response body from `/api/v1/auth/{setup|login|password}`.
 #[uniffi::export]
 pub fn sh_set_owner_auth_parse_response(
     status_code: i64,
@@ -55,6 +58,7 @@ pub fn sh_set_owner_auth_parse_response(
                 claimed: true,
                 password_set: true,
                 signed_in: true,
+                login: None,
             });
         return ShSetOwnerCredentialsOutcome::Success { status };
     }
@@ -106,6 +110,23 @@ mod tests {
                     claimed: true,
                     password_set: false,
                     signed_in: true,
+                    login: None,
+                }
+            }
+        );
+
+        let with_login = sh_set_owner_auth_parse_response(
+            200,
+            br#"{"claimed":true,"password_set":true,"signed_in":true,"login":"liam"}"#.to_vec(),
+        );
+        assert_eq!(
+            with_login,
+            ShSetOwnerCredentialsOutcome::Success {
+                status: ShSetOwnerAuthStatus {
+                    claimed: true,
+                    password_set: true,
+                    signed_in: true,
+                    login: Some("liam".into()),
                 }
             }
         );

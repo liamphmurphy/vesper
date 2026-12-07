@@ -6964,6 +6964,9 @@ structs:
       - name: "signedIn"
         type: "Bool"
         json_key: "signed_in"
+      - name: "login"
+        type: "String?"
+        init_default: "nil"
   - name: "PRActiveReviewState"
     conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
     has_public_init: true

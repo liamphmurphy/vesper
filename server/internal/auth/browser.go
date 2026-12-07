@@ -95,3 +95,9 @@ func ValidSession(ctx context.Context, q *store.Queries, token string) (bool, er
 	}
 	return true, nil
 }
+
+// RevokeOtherSessions signs out every browser except the one holding
+// keepToken, e.g. after the password changes.
+func RevokeOtherSessions(ctx context.Context, q *store.Queries, keepToken string) error {
+	return q.DeleteBrowserSessionsExcept(ctx, hashSecret(keepToken))
+}

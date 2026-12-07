@@ -22,6 +22,11 @@ public enum OwnerAuthAPI {
         await submit(action: "login", login: login, password: password, using: client, timeout: timeout)
     }
 
+    /// Changes the owner username and password (needs the app's session; the server signs out other browsers).
+    public static func changePassword(login: String, password: String, using client: APIClient, timeout: TimeInterval = 15) async -> OwnerCredentialsResult {
+        await submit(action: "password", login: login, password: password, using: client, timeout: timeout)
+    }
+
     private static func submit(
         action: String,
         login: String,
@@ -53,7 +58,7 @@ public enum OwnerAuthAPI {
 
         switch shSetOwnerAuthParseResponse(statusCode: Int64(response.statusCode), body: data) {
         case .success(let status):
-            return .success(OwnerAuthStatus(claimed: status.claimed, passwordSet: status.passwordSet, signedIn: status.signedIn))
+            return .success(OwnerAuthStatus(claimed: status.claimed, passwordSet: status.passwordSet, signedIn: status.signedIn, login: status.login))
         case .failure(let message, let field):
             return .failure(message: message, field: field.flatMap(OwnerAuthField.init(rawValue:)))
         }
