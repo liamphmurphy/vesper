@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Rich reply blocks
 
@@ -48,7 +49,63 @@ public enum ChatRichBlockKind: String, Sendable, CaseIterable, Hashable {
     /// The kind for a fence's info string, nil for any other fence. Only the first word counts and
     /// case doesn't, like every other chat fence.
     public static func classify(info: String?) -> ChatRichBlockKind? {
-        ChatRichBlockKind(rawValue: ChatFenceParsers.firstWord(of: info))
+        ccChatRichBlockClassify(info: info).map(ChatRichBlockKind.init)
+    }
+
+    private var rustKind: CcChatRichBlockKind {
+        switch self {
+        case .run: .run
+        case .stacktrace: .stacktrace
+        case .changeset: .changeset
+        case .flame: .flame
+        case .logs: .logs
+        case .cron: .cron
+        case .codeTour: .codeTour
+        case .estimate: .estimate
+        case .decision: .decision
+        case .positions: .positions
+        case .palette: .palette
+        case .gauge: .gauge
+        case .annotate: .annotate
+        case .ask: .ask
+        case .quiz: .quiz
+        case .week: .week
+        case .workout: .workout
+        case .recipe: .recipe
+        case .itinerary: .itinerary
+        case .statblock: .statblock
+        case .initiative: .initiative
+        case .handout: .handout
+        case .scene: .scene
+        }
+    }
+
+    private init(_ rust: CcChatRichBlockKind) {
+        switch rust {
+        case .run: self = .run
+        case .stacktrace: self = .stacktrace
+        case .changeset: self = .changeset
+        case .flame: self = .flame
+        case .logs: self = .logs
+        case .cron: self = .cron
+        case .codeTour: self = .codeTour
+        case .estimate: self = .estimate
+        case .decision: self = .decision
+        case .positions: self = .positions
+        case .palette: self = .palette
+        case .gauge: self = .gauge
+        case .annotate: self = .annotate
+        case .ask: self = .ask
+        case .quiz: self = .quiz
+        case .week: self = .week
+        case .workout: self = .workout
+        case .recipe: self = .recipe
+        case .itinerary: self = .itinerary
+        case .statblock: self = .statblock
+        case .initiative: self = .initiative
+        case .handout: self = .handout
+        case .scene: self = .scene
+        }
     }
 
     /// Every fence tag, for the streaming and outline sets that key on the raw tag.
@@ -56,118 +113,26 @@ public enum ChatRichBlockKind: String, Sendable, CaseIterable, Hashable {
 
     /// The card's fallback title and the outline's noun.
     public var displayName: String {
-        switch self {
-        case .run: "Command run"
-        case .stacktrace: "Stack trace"
-        case .changeset: "Changes"
-        case .flame: "Flame graph"
-        case .logs: "Logs"
-        case .cron: "Schedule"
-        case .codeTour: "Code tour"
-        case .estimate: "Estimate"
-        case .decision: "Decision"
-        case .positions: "Positions"
-        case .palette: "Palette"
-        case .gauge: "Progress"
-        case .annotate: "Annotated image"
-        case .ask: "A few questions"
-        case .quiz: "Quiz"
-        case .week: "Week"
-        case .workout: "Workout"
-        case .recipe: "Recipe"
-        case .itinerary: "Itinerary"
-        case .statblock: "Stat block"
-        case .initiative: "Initiative"
-        case .handout: "Handout"
-        case .scene: "Scene"
-        }
+        ccChatRichBlockMeta(kind: rustKind).displayName
     }
 
     /// SF Symbol for the card header and the outline row.
     public var symbol: String {
-        switch self {
-        case .run: "terminal"
-        case .stacktrace: "exclamationmark.triangle"
-        case .changeset: "doc.badge.plus"
-        case .flame: "flame"
-        case .logs: "text.alignleft"
-        case .cron: "clock.arrow.circlepath"
-        case .codeTour: "point.topleft.down.to.point.bottomright.curvepath"
-        case .estimate: "gauge.with.dots.needle.33percent"
-        case .decision: "checkmark.seal"
-        case .positions: "person.3"
-        case .palette: "paintpalette"
-        case .gauge: "target"
-        case .annotate: "mappin.and.ellipse"
-        case .ask: "questionmark.bubble"
-        case .quiz: "rectangle.on.rectangle.angled"
-        case .week: "calendar"
-        case .workout: "dumbbell"
-        case .recipe: "fork.knife"
-        case .itinerary: "airplane"
-        case .statblock: "shield.lefthalf.filled"
-        case .initiative: "list.number"
-        case .handout: "scroll"
-        case .scene: "theatermasks"
-        }
+        ccChatRichBlockMeta(kind: rustKind).symbol
     }
 
     /// Shown in place of the block while its fence is still streaming.
     public var placeholderLabel: String {
-        switch self {
-        case .run: "Formatting command output…"
-        case .stacktrace: "Reading the stack trace…"
-        case .changeset: "Listing changes…"
-        case .flame: "Building flame graph…"
-        case .logs: "Formatting logs…"
-        case .cron: "Reading the schedule…"
-        case .codeTour: "Preparing code tour…"
-        case .estimate: "Building estimate…"
-        case .decision: "Writing up the decision…"
-        case .positions: "Lining up positions…"
-        case .palette: "Mixing palette…"
-        case .gauge: "Measuring progress…"
-        case .annotate: "Annotating image…"
-        case .ask: "Preparing questions…"
-        case .quiz: "Shuffling flashcards…"
-        case .week: "Laying out the week…"
-        case .workout: "Planning workout…"
-        case .recipe: "Writing recipe…"
-        case .itinerary: "Planning itinerary…"
-        case .statblock: "Writing stat block…"
-        case .initiative: "Rolling initiative…"
-        case .handout: "Inking the handout…"
-        case .scene: "Setting the scene…"
-        }
+        ccChatRichBlockMeta(kind: rustKind).placeholderLabel
     }
 
     /// The live status line while a persona writes the block.
     public var status: ChatStatusInfo {
-        switch self {
-        case .run: ChatStatusInfo(kind: .tests, phrase: "formatting a command run")
-        case .stacktrace: ChatStatusInfo(kind: .readingCode, phrase: "laying out a stack trace")
-        case .changeset: ChatStatusInfo(kind: .writingCode, phrase: "listing changed files")
-        case .flame: ChatStatusInfo(kind: .chart, phrase: "building a flame graph")
-        case .logs: ChatStatusInfo(kind: .terminal, phrase: "formatting logs")
-        case .cron: ChatStatusInfo(kind: .schedule, phrase: "reading a schedule")
-        case .codeTour: ChatStatusInfo(kind: .readingCode, phrase: "preparing a code tour")
-        case .estimate: ChatStatusInfo(kind: .chart, phrase: "estimating the work")
-        case .decision: ChatStatusInfo(kind: .choices, phrase: "writing up a decision")
-        case .positions: ChatStatusInfo(kind: .choices, phrase: "lining up positions")
-        case .palette: ChatStatusInfo(kind: .design, phrase: "mixing a palette")
-        case .gauge: ChatStatusInfo(kind: .chart, phrase: "measuring progress")
-        case .annotate: ChatStatusInfo(kind: .imageView, phrase: "annotating an image")
-        case .ask: ChatStatusInfo(kind: .choices, phrase: "preparing a few questions")
-        case .quiz: ChatStatusInfo(kind: .learning, phrase: "preparing a quiz")
-        case .week: ChatStatusInfo(kind: .schedule, phrase: "laying out the week")
-        case .workout: ChatStatusInfo(kind: .schedule, phrase: "planning a workout")
-        case .recipe: ChatStatusInfo(kind: .wiki, phrase: "writing a recipe")
-        case .itinerary: ChatStatusInfo(kind: .web, phrase: "planning an itinerary")
-        case .statblock: ChatStatusInfo(kind: .wiki, phrase: "writing a stat block")
-        case .initiative: ChatStatusInfo(kind: .choices, phrase: "rolling initiative")
-        case .handout: ChatStatusInfo(kind: .image, phrase: "preparing a handout")
-        case .scene: ChatStatusInfo(kind: .writingReply, phrase: "setting the scene")
-        }
+        let meta = ccChatRichBlockMeta(kind: rustKind)
+        return ChatStatusInfo(
+            kind: ActivitySceneKind(rawValue: meta.statusSceneRaw) ?? .thinking,
+            phrase: meta.statusPhrase
+        )
     }
 }
 
@@ -303,42 +268,25 @@ public enum ChatRichBlockKnowledgePath {
     /// One path segment: `[ ] # | ^`, slashes and control characters become spaces, whitespace
     /// collapses, a trailing ".md" goes, and a blank or dot-only name becomes `fallback`.
     public static func segment(_ raw: String, fallback: String = "Untitled") -> String {
-        let unsafe = Set("[]#|^/\\".unicodeScalars)
-        var scalars = String.UnicodeScalarView()
-        for scalar in raw.unicodeScalars {
-            scalars.append(unsafe.contains(scalar) || scalar.value < 32 ? " " : scalar)
-        }
-        var base = String(scalars).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        while base.hasSuffix(".md") {
-            base = String(base.dropLast(3)).trimmingCharacters(in: .whitespaces)
-        }
-        return base.isEmpty || base == "." || base == ".." ? fallback : base
+        ccChatRichBlockKnowledgeSegment(raw: raw, fallback: fallback)
     }
 
     /// Where a block saves: its own `path` when it gave one, where a trailing "/" names the folder
     /// the page goes in, else `defaultFolder/name`. Every segment is made safe.
     public static func path(explicit: String?, defaultFolder: String, name: String) -> String {
-        let leaf = segment(name)
-        let given = explicit?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !given.isEmpty else { return "\(segment(defaultFolder))/\(leaf)" }
-        var parts = given.split(separator: "/").map { segment(String($0)) }
-        if given.hasSuffix("/") || parts.isEmpty { parts.append(leaf) }
-        if parts.count > maxSegments {
-            parts = Array(parts.prefix(maxSegments - 1)) + [parts[parts.count - 1]]
-        }
-        return parts.joined(separator: "/")
+        ccChatRichBlockKnowledgePath(explicit: explicit, defaultFolder: defaultFolder, name: name)
     }
 
     /// The path to try on the given attempt when the first is taken: "Decisions/Name 2", " 3"…
     public static func candidate(_ path: String, attempt: Int) -> String {
-        attempt <= 1 ? path : "\(path) \(attempt)"
+        ccChatRichBlockKnowledgeCandidate(path: path, attempt: Int64(attempt))
     }
 
     /// Whether a create failed only because a page already has that path, so the next candidate
     /// may work.
     public static func isPathTaken(_ error: Error) -> Bool {
         guard case APIError.http(let status, let message)? = error as? APIError else { return false }
-        return (status == 400 || status == 409) && message.contains("already exists")
+        return ccChatRichBlockIsPathTaken(statusCode: Int64(status), message: message)
     }
 }
 
@@ -365,7 +313,7 @@ public enum ChatRichBlockJSON {
 
     /// Whether the fence body looks like JSON, for kinds that also accept raw text.
     public static func looksLikeJSON(_ code: String) -> Bool {
-        code.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{")
+        ccChatRichBlockLooksLikeJson(code: code)
     }
 
     /// A string field, trimmed; nil when missing or blank.

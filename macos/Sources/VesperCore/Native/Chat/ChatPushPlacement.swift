@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Push Request Placement (`web/lib/code-review.ts` placePushRequests)
 
@@ -58,73 +59,50 @@ public enum ChatPushPlacement {
         hasMore: Bool
     ) -> ChatPlacedPushRequests<P> {
         var placed = ChatPlacedPushRequests<P>()
+        guard !requests.isEmpty else { return placed }
 
-        // Decided cards stay as a record only when they say something: a pull request, or why not.
-        let shown = requests.filter { $0.stateRaw != "declined" || !($0.error ?? "").isEmpty }
-        guard !shown.isEmpty else { return placed }
+        let byId = Dictionary(requests.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let rustResult = ccChatPushPlacementPlace(
+            requests: requests.map {
+                CcChatPlaceablePushInput(
+                    id: $0.id,
+                    stateRaw: $0.stateRaw,
+                    error: $0.error,
+                    createdAt: $0.createdAt,
+                    runId: $0.runId,
+                    messageId: $0.messageId
+                )
+            },
+            messages: messages.map {
+                CcChatPushAnchorMessageInput(
+                    id: $0.id,
+                    isUser: $0.isUser,
+                    isAssistant: $0.isAssistant,
+                    createdAt: $0.createdAt,
+                    runId: $0.runId,
+                    turnSeq: $0.turnSeq.map(Int64.init)
+                )
+            },
+            running: running,
+            currentRunId: currentRunId,
+            hasMore: hasMore
+        )
 
-        let messageIds = Set(messages.map(\.id))
-        let messageDates = messages.map { date($0.createdAt) }
-        let firstAt = messageDates.first ?? nil
-        let lastAt = messageDates.last ?? nil
-
-        for request in shown {
-            if let messageId = request.messageId, messageIds.contains(messageId) {
-                placed.byMessage[messageId, default: []].append(request)
-                continue
-            }
-
-            let requestAt = date(request.createdAt)
-            // When earlier messages aren't loaded yet, requests linked before the window stay hidden with them.
-            if request.messageId != nil, hasMore, let firstAt, let requestAt, requestAt < firstAt {
-                continue
-            }
-
-            // Only an unlinked request of the active turn is live: a chat reuses current_run_id
-            // across turns, so it must also come after the last message.
-            let afterLast: Bool
-            if let lastAt, !messages.isEmpty {
-                afterLast = requestAt.map { $0 >= lastAt } ?? false
-            } else {
-                afterLast = true
-            }
-            if request.messageId == nil, running, request.runId == nil || request.runId == currentRunId, afterLast {
-                placed.live.append(request)
-                continue
-            }
-
-            // Legacy rows (and requests in the brief turn-end refetch gap) fall back to creation time.
-            guard let requestAt,
-                  let idx = messageDates.firstIndex(where: { $0.map { $0 >= requestAt } ?? false })
-            else {
-                placed.trailing.append(request)
-                continue
-            }
-            let anchor = messages[idx]
-            if !anchor.isUser {
-                // Opening lines share a turn with the final reply; attach to the turn's last assistant message.
-                var end = idx
-                while anchor.isAssistant, let runId = anchor.runId, end + 1 < messages.count,
-                      messages[end + 1].isAssistant, messages[end + 1].runId == runId,
-                      messages[end + 1].turnSeq == anchor.turnSeq {
-                    end += 1
-                }
-                placed.byMessage[messages[end].id, default: []].append(request)
-                continue
-            }
-            if idx == 0 {
-                placed.leading.append(request)
-            } else if !messages[idx - 1].isUser {
-                placed.byMessage[messages[idx - 1].id, default: []].append(request)
-            } else {
-                placed.afterMessage[messages[idx - 1].id, default: []].append(request)
+        for bucket in rustResult.byMessage {
+            let items = bucket.pushIds.compactMap { byId[$0] }
+            if !items.isEmpty {
+                placed.byMessage[bucket.messageId] = items
             }
         }
+        for bucket in rustResult.afterMessage {
+            let items = bucket.pushIds.compactMap { byId[$0] }
+            if !items.isEmpty {
+                placed.afterMessage[bucket.messageId] = items
+            }
+        }
+        placed.leading = rustResult.leading.compactMap { byId[$0] }
+        placed.trailing = rustResult.trailing.compactMap { byId[$0] }
+        placed.live = rustResult.live.compactMap { byId[$0] }
         return placed
-    }
-
-    private static func date(_ raw: String) -> Date? {
-        let date = parseISODate(raw)
-        return date == .distantPast ? nil : date
     }
 }

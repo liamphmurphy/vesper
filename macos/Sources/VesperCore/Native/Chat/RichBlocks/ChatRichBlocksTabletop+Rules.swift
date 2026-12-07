@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // MARK: - Tabletop rules
 //
@@ -27,12 +28,12 @@ public enum TabAbility: String, CaseIterable, Sendable, Codable, Hashable {
 public enum TabRules {
     /// An ability score's modifier: floor((score − 10) / 2).
     public static func modifier(score: Int) -> Int {
-        Int((Double(score - 10) / 2).rounded(.down))
+        Int(ccChatTabModifier(score: Int64(score)))
     }
 
     /// A modifier as a stat block prints it: "+2", "-1", "+0".
     public static func signed(_ n: Int) -> String {
-        n < 0 ? "\(n)" : "+\(n)"
+        ccChatTabSigned(n: Int64(n))
     }
 
     // MARK: Limits
@@ -53,53 +54,27 @@ public enum TabRules {
 
     /// A Challenge Rating's value: "1/2" → 0.5, "3" → 3.
     public static func crValue(_ cr: String) -> Double? {
-        let t = cr.trimmingCharacters(in: .whitespaces)
-        let parts = t.split(separator: "/")
-        if parts.count == 2, let a = Double(parts[0]), let b = Double(parts[1]), b > 0 { return a / b }
-        return Double(t)
+        ccChatTabCrValue(cr: cr)
     }
 
     /// The Proficiency Bonus a Challenge Rating implies, nil for one outside 0–30.
     public static func proficiencyBonus(cr: String) -> Int? {
-        guard let v = crValue(cr), v >= 0, v <= 30 else { return nil }
-        if v < 5 { return 2 }
-        return (Int(v) - 1) / 4 + 2
+        ccChatTabProficiencyBonus(cr: cr).map(Int.init)
     }
 
     /// The XP a Challenge Rating is worth, nil for one not on the table.
     public static func experience(cr: String) -> Int? {
-        guard let v = crValue(cr) else { return nil }
-        switch v {
-        case 0.125: return 25
-        case 0.25: return 50
-        case 0.5: return 100
-        default:
-            guard v.rounded() == v, (0...30).contains(v), let row = xpTable[Int(v)] else { return nil }
-            return row
-        }
+        ccChatTabExperience(cr: cr).map(Int.init)
     }
-
-    private static let xpTable: [Int: Int] = [
-        0: 10, 1: 200, 2: 450, 3: 700, 4: 1_100, 5: 1_800, 6: 2_300, 7: 2_900, 8: 3_900, 9: 5_000,
-        10: 5_900, 11: 7_200, 12: 8_400, 13: 10_000, 14: 11_500, 15: 13_000, 16: 15_000, 17: 18_000,
-        18: 20_000, 19: 22_000, 20: 25_000, 21: 33_000, 22: 41_000, 23: 50_000, 24: 62_000,
-        25: 75_000, 26: 90_000, 27: 105_000, 28: 120_000, 29: 135_000, 30: 155_000,
-    ]
 
     /// The leading signed whole number of text like "+5", "-1", "+2 (12)" or "45 (6d8 + 18)".
     public static func leadingInt(_ text: String) -> Int? {
-        let t = normalizeMinus(text).trimmingCharacters(in: .whitespaces)
-        var digits = ""
-        for (i, c) in t.enumerated() {
-            if i == 0, c == "+" || c == "-" { digits.append(c); continue }
-            if c.isASCII, c.isNumber { digits.append(c) } else { break }
-        }
-        return Int(digits.hasPrefix("+") ? String(digits.dropFirst()) : digits)
+        ccChatTabLeadingInt(text: text).map(Int.init)
     }
 
     /// Typographic minus and en dash read as "-", as printed stat blocks use them.
     public static func normalizeMinus(_ text: String) -> String {
-        text.replacingOccurrences(of: "−", with: "-").replacingOccurrences(of: "–", with: "-")
+        ccChatTabNormalizeMinus(text: text)
     }
 
     // MARK: Weapons
@@ -132,14 +107,12 @@ public enum TabRules {
 
     /// The tooltip for a property chip like "Versatile (1d10)" or "Thrown (Range 20/60)".
     public static func weaponPropertyHelp(_ property: String) -> String? {
-        let key = property.split(whereSeparator: { $0 == " " || $0 == "(" }).first.map(String.init) ?? property
-        return weaponProperties.first { $0.key.caseInsensitiveCompare(key) == .orderedSame }?.value
+        ccChatTabWeaponPropertyHelp(property: property)
     }
 
     /// The mastery's canonical name and paraphrase, nil for an unknown one.
     public static func mastery(_ name: String) -> (name: String, help: String)? {
-        let t = name.trimmingCharacters(in: .whitespaces)
-        return masteries.first { $0.key.caseInsensitiveCompare(t) == .orderedSame }.map { ($0.key, $0.value) }
+        ccChatTabMastery(name: name).map { ($0.name, $0.help) }
     }
 
     // MARK: Conditions
@@ -152,8 +125,7 @@ public enum TabRules {
 
     /// A condition in its canonical spelling, or the text as written for anything else ("Exhaustion 2").
     public static func condition(_ name: String) -> String {
-        let t = name.trimmingCharacters(in: .whitespaces)
-        return conditions.first { $0.caseInsensitiveCompare(t) == .orderedSame } ?? t
+        ccChatTabCondition(name: name)
     }
 }
 
@@ -203,46 +175,20 @@ public struct TabDiceExpression: Sendable, Equatable, Hashable, Codable {
         TabDiceExpression(terms: [TabDiceTerm(count: 1, sides: 20)], modifier: bonus)
     }
 
+    fileprivate var rust: CcChatTabDiceExpression {
+        CcChatTabDiceExpression(
+            terms: terms.map { CcChatTabDiceTerm(count: Int64($0.count), sides: Int64($0.sides), negative: $0.negative) },
+            modifier: Int64(modifier)
+        )
+    }
+
+    fileprivate init(_ rust: CcChatTabDiceExpression) {
+        self.terms = rust.terms.map { TabDiceTerm(count: Int($0.count), sides: Int($0.sides), negative: $0.negative) }
+        self.modifier = Int(rust.modifier)
+    }
+
     public static func parse(_ raw: String) -> TabDiceExpression? {
-        let chars = Array(TabRules.normalizeMinus(raw).lowercased().filter { !$0.isWhitespace })
-        guard !chars.isEmpty else { return nil }
-        var terms: [TabDiceTerm] = []
-        var modifier = 0
-        var leadingSign = false
-        var i = 0
-        func digits() -> String {
-            var s = ""
-            while i < chars.count, chars[i].isASCII, chars[i].isNumber { s.append(chars[i]); i += 1 }
-            return s
-        }
-        while i < chars.count {
-            var negative = false
-            if chars[i] == "+" || chars[i] == "-" {
-                negative = chars[i] == "-"
-                if i == 0 { leadingSign = true }
-                i += 1
-            } else if i > 0 {
-                return nil
-            }
-            let count = digits()
-            if i < chars.count, chars[i] == "d" {
-                i += 1
-                let sidesText: String
-                if i < chars.count, chars[i] == "%" { sidesText = "100"; i += 1 } else { sidesText = digits() }
-                guard let sides = Int(sidesText), (2...1000).contains(sides) else { return nil }
-                let n = count.isEmpty ? 1 : Int(count) ?? 0
-                guard (1...100).contains(n) else { return nil }
-                terms.append(TabDiceTerm(count: n, sides: sides, negative: negative))
-            } else {
-                guard let n = Int(count), n <= 10_000 else { return nil }
-                modifier += negative ? -n : n
-            }
-        }
-        if terms.isEmpty {
-            guard leadingSign else { return nil }
-            return .d20(modifier)
-        }
-        return TabDiceExpression(terms: terms, modifier: modifier)
+        ccChatTabParseDice(raw: raw).map(TabDiceExpression.init)
     }
 
     /// Whether this is a single d20 test, the only roll Advantage and Disadvantage apply to.
@@ -252,19 +198,12 @@ public struct TabDiceExpression: Sendable, Equatable, Hashable, Codable {
 
     /// Compact notation: "1d10+3", "1d20-1".
     public var notation: String {
-        var out = ""
-        for (i, t) in terms.enumerated() {
-            if t.negative { out += "-" } else if i > 0 { out += "+" }
-            out += "\(t.count)d\(t.sides)"
-        }
-        if modifier != 0 { out += TabRules.signed(modifier) }
-        return out
+        ccChatTabDiceNotation(expr: rust)
     }
 
     /// The average result, rounded down as stat blocks print it.
     public var average: Int {
-        let dice = terms.reduce(0.0) { $0 + Double($1.count) * Double($1.sides + 1) / 2 * ($1.negative ? -1 : 1) }
-        return Int((dice + Double(modifier)).rounded(.down))
+        Int(ccChatTabDiceAverage(expr: rust))
     }
 
     /// Rolls the expression. Advantage and Disadvantage roll a d20 test twice and keep one.
@@ -337,69 +276,14 @@ public enum TabRollText {
     /// The link scheme rolls use inside the markdown built by `markdown(_:)`.
     public static let linkScheme = "tabroll"
 
-    private static let dice = #"\d*[dD](?:\d+|%)(?:\s*[+\-−–]\s*(?:\d*[dD]\d+|\d+)(?![\w]))*"#
-
-    private static let rollRegex = try! NSRegularExpression(
-        pattern: #"(?<avg>\d+\s*\(\s*(?<avgx>"# + dice + #")\s*\))"#
-            + #"|(?<atkp>(?i:attack roll):[*_]*\s*)(?<atk>[+\-−–]\s?\d+)"#
-            + #"|(?<hit>[+\-−–]\d+)(?=\s+to hit)"#
-            + #"|(?<![\w+\-−–])(?<dice>"# + dice + ")"
-    )
-
-    private static let bonusRegex = try! NSRegularExpression(pattern: #"(?<![\w(])[+\-−–]\d+(?![\w)])"#)
-
-    private static let dcRegex = try! NSRegularExpression(pattern: #"(?<![*\w])DC\s?\d+(?![*\w])"#)
-
-    /// Splits text into markdown and rolls: "8 (1d10 + 3)" rolls 1d10+3 shown as written, a bonus
-    /// after "Attack Roll:" (or before "to hit") rolls a d20 with it, and plain dice like "2d6"
-    /// roll as they are. `bareBonuses` also makes every standalone "+4" a d20 test, for lines like
-    /// Skills where each bonus is a check.
+    /// Splits text into markdown and rolls.
     public static func segments(_ text: String, bareBonuses: Bool = false) -> [TabRollSegment] {
-        let ns = text as NSString
-        var out: [TabRollSegment] = []
-        var cursor = 0
-        func appendText(_ upTo: Int) {
-            guard upTo > cursor else { return }
-            let chunk = ns.substring(with: NSRange(location: cursor, length: upTo - cursor))
-            if case .text(let prior)? = out.last {
-                out[out.count - 1] = .text(prior + chunk)
-            } else {
-                out.append(.text(chunk))
+        ccChatTabRollSegments(text: text, bareBonuses: bareBonuses).map { seg in
+            switch seg {
+            case .text(let s): .text(s)
+            case .roll(let display, let expr): .roll(display: display, expression: TabDiceExpression(expr))
             }
         }
-        func appendRoll(_ range: NSRange, _ expression: TabDiceExpression?) {
-            guard let expression else { return }
-            appendText(range.location)
-            out.append(.roll(display: ns.substring(with: range), expression: expression))
-            cursor = range.location + range.length
-        }
-        var matches: [(NSRange, TabDiceExpression?)] = []
-        for m in rollRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-            if m.range(withName: "avg").location != NSNotFound {
-                matches.append((m.range(withName: "avg"), TabDiceExpression.parse(ns.substring(with: m.range(withName: "avgx")))))
-            } else if m.range(withName: "atk").location != NSNotFound {
-                let r = m.range(withName: "atk")
-                matches.append((r, TabDiceExpression.parse(ns.substring(with: r))))
-            } else if m.range(withName: "hit").location != NSNotFound {
-                let r = m.range(withName: "hit")
-                matches.append((r, TabDiceExpression.parse(ns.substring(with: r))))
-            } else if m.range(withName: "dice").location != NSNotFound {
-                let r = m.range(withName: "dice")
-                matches.append((r, TabDiceExpression.parse(ns.substring(with: r))))
-            }
-        }
-        if bareBonuses {
-            for m in bonusRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-            where !matches.contains(where: { NSIntersectionRange($0.0, m.range).length > 0 }) {
-                matches.append((m.range, TabDiceExpression.parse(ns.substring(with: m.range))))
-            }
-            matches.sort { $0.0.location < $1.0.location }
-        }
-        for (range, expression) in matches {
-            appendRoll(range, expression)
-        }
-        appendText(ns.length)
-        return out
     }
 
     /// The segments as one markdown string, each roll a `tabroll:<index>` link around its text as
@@ -431,7 +315,7 @@ public enum TabRollText {
 
     /// "DC 13" in bold, unless emphasis already wraps it.
     public static func boldDCs(_ text: String) -> String {
-        dcRegex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: "**$0**")
+        ccChatTabBoldDcs(text: text)
     }
 }
 
@@ -447,44 +331,15 @@ public enum TabMarkdownBlock: Sendable, Equatable, Hashable {
     case rule
 
     public static func parse(_ markdown: String) -> [TabMarkdownBlock] {
-        var out: [TabMarkdownBlock] = []
-        var paragraph: [String] = []
-        func flush() {
-            if !paragraph.isEmpty { out.append(.paragraph(paragraph.joined(separator: "\n"))) }
-            paragraph = []
+        ccChatTabParseMarkdownBlocks(markdown: markdown).map { block in
+            switch block {
+            case .heading(let level, let text): .heading(level: Int(level), text: text)
+            case .paragraph(let text): .paragraph(text)
+            case .bullet(let text): .bullet(text)
+            case .quote(let text): .quote(text)
+            case .rule: .rule
+            }
         }
-        for rawLine in markdown.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty { flush(); continue }
-            if line.hasPrefix("#") {
-                let level = line.prefix { $0 == "#" }.count
-                let rest = line.dropFirst(level)
-                if level <= 6, rest.hasPrefix(" ") {
-                    flush()
-                    out.append(.heading(level: level, text: rest.trimmingCharacters(in: .whitespaces)))
-                    continue
-                }
-            }
-            if ["---", "***", "___"].contains(line) { flush(); out.append(.rule); continue }
-            if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") {
-                flush()
-                out.append(.bullet(String(line.dropFirst(2))))
-                continue
-            }
-            if line.hasPrefix(">") {
-                flush()
-                let text = line.dropFirst().trimmingCharacters(in: .whitespaces)
-                if case .quote(let prior)? = out.last {
-                    out[out.count - 1] = .quote(prior + "\n" + text)
-                } else {
-                    out.append(.quote(text))
-                }
-                continue
-            }
-            paragraph.append(line)
-        }
-        flush()
-        return out
     }
 }
 
@@ -621,14 +476,19 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
             let total = c.initiative ?? roll.map { $0 + (c.initiativeBonus ?? 0) }
             return TabInitiativeEntry(combatant: c, total: total, roll: roll, hp: c.hp, conditions: c.conditions)
         }
-        return entries.sorted { a, b in
-            if a.total != b.total { return (a.total ?? .min) > (b.total ?? .min) }
-            let ab = a.combatant.initiativeBonus ?? 0, bb = b.combatant.initiativeBonus ?? 0
-            if ab != bb { return ab > bb }
-            let byName = a.combatant.name.localizedCaseInsensitiveCompare(b.combatant.name)
-            if byName != .orderedSame { return byName == .orderedAscending }
-            return a.combatant.index < b.combatant.index
-        }
+        let byId = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let sortedIds = ccChatTabSortInitiativeIds(entries: entries.map {
+            CcChatTabInitiativeSortInput(
+                id: $0.id,
+                name: $0.combatant.name,
+                index: Int64($0.combatant.index),
+                total: $0.total.map(Int64.init),
+                initiativeBonus: Int64($0.combatant.initiativeBonus ?? 0),
+                isDown: $0.isDown,
+                isEnemyOrNeutral: $0.combatant.side == .enemy || $0.combatant.side == .neutral
+            )
+        })
+        return sortedIds.compactMap { byId[$0] }
     }
 
     /// Rolls (again) for every bonus-only combatant. The new order restarts the turns from its top
@@ -723,13 +583,23 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
     public mutating func next(_ spec: ChatInitiativeSpec) {
         let list = order(spec)
         guard !list.isEmpty else { return }
-        var i = currentIndex(spec) ?? -1
-        for _ in 0..<list.count {
-            i += 1
-            if i >= list.count { i = 0; round += 1 }
-            if !Self.skips(list[i]) { break }
-        }
-        current = list[i].id
+        let res = ccChatTabInitiativeStepNext(
+            ordered: list.map {
+                CcChatTabInitiativeSortInput(
+                    id: $0.id,
+                    name: $0.combatant.name,
+                    index: Int64($0.combatant.index),
+                    total: $0.total.map(Int64.init),
+                    initiativeBonus: Int64($0.combatant.initiativeBonus ?? 0),
+                    isDown: $0.isDown,
+                    isEnemyOrNeutral: $0.combatant.side == .enemy || $0.combatant.side == .neutral
+                )
+            },
+            currentId: current,
+            round: Int64(round)
+        )
+        current = res.currentId
+        round = Int(res.round)
     }
 
     /// Takes the turn back, unwinding into the previous round (never before round 1). With no
@@ -737,20 +607,23 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
     public mutating func previous(_ spec: ChatInitiativeSpec) {
         let list = order(spec)
         guard !list.isEmpty else { return }
-        let start = (index: currentIndex(spec) ?? 0, round: round)
-        var i = start.index
-        for _ in 0..<list.count {
-            if i == 0 {
-                guard round > 1 else { break }
-                round -= 1
-                i = list.count - 1
-            } else {
-                i -= 1
-            }
-            if !Self.skips(list[i]) { break }
-        }
-        if Self.skips(list[i]) { (i, round) = start }
-        current = list[i].id
+        let res = ccChatTabInitiativeStepPrevious(
+            ordered: list.map {
+                CcChatTabInitiativeSortInput(
+                    id: $0.id,
+                    name: $0.combatant.name,
+                    index: Int64($0.combatant.index),
+                    total: $0.total.map(Int64.init),
+                    initiativeBonus: Int64($0.combatant.initiativeBonus ?? 0),
+                    isDown: $0.isDown,
+                    isEnemyOrNeutral: $0.combatant.side == .enemy || $0.combatant.side == .neutral
+                )
+            },
+            currentId: current,
+            round: Int64(round)
+        )
+        current = res.currentId
+        round = Int(res.round)
     }
 
     private static func skips(_ entry: TabInitiativeEntry) -> Bool {
@@ -797,9 +670,6 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
 public enum TabScene {
     /// A stable palette slot for a speaker, the same in every session (Swift's `hashValue` isn't).
     public static func colorIndex(for speaker: String, count: Int) -> Int {
-        guard count > 0 else { return 0 }
-        var hash: UInt32 = 5381
-        for byte in speaker.lowercased().utf8 { hash = (hash &* 33) &+ UInt32(byte) }
-        return Int(hash % UInt32(count))
+        Int(ccChatTabSceneColorIndex(speaker: speaker, count: Int64(count)))
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Where the text streaming right now renders in a running turn.
 public enum ChatLiveTextPlacement: Sendable, Equatable {
@@ -14,11 +15,6 @@ public enum ChatLiveTextPlacement: Sendable, Equatable {
 
 /// Unified ordered text blocks rendered above the bottom activity diorama in a live turn
 /// (Text-First + Bottom Diorama).
-///
-/// Every streamed segment (opening line, mid-turn updates, and final reply) streams directly in
-/// this single column from token #1 rather than starting in a 170-character caption slot inside
-/// the working card. Crossing a character threshold, paragraph break, or rich fence never
-/// teleports text or restarts its pacer, and tool resets simply settle the closing block in place.
 public struct ChatLiveStreamBlocks: Sendable, Equatable {
     /// Segments closed by tool resets (plus `confirmedOpening` on a mid-turn SSE reconnect when
     /// the client joined after the opening line closed), oldest first.
@@ -72,91 +68,52 @@ public enum ChatLiveCaptionLogic {
     /// caption, or has a paragraph break, a fence, or a block (list, heading, quote, table).
     /// It only flips from false to true as text is appended, so a line graduates at most once.
     public static func outgrowsCaption(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.count > maxCaptionCharacters { return true }
-        if trimmed.contains("\n\n") || trimmed.contains("```") || trimmed.contains("~~~") { return true }
-        return trimmed.split(separator: "\n").contains { startsMarkdownBlock($0) }
+        ccChatLiveCaptionOutgrows(text: text)
     }
 
     /// Places a turn's text.
-    /// - Parameters:
-    ///   - closedSegments: `ChatStreamingTurn.closedSegments`.
-    ///   - liveText: `ChatStreamingTurn.rawText`, the segment streaming now.
-    ///   - confirmedOpening: the run events' opening line (`ChatTurnActivity.openingLine`).
-    ///     When the stream began after the opening line closed (an SSE reconnect mid-turn),
-    ///     the events still know it, so the stream's first closed segment isn't mistaken for it.
     public static func voice(closedSegments: [String], liveText: String, confirmedOpening: String?) -> ChatLiveVoice {
-        let confirmedOpening = confirmedOpening.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-        var voice = ChatLiveVoice()
-        var midTurn = closedSegments[...]
-        if let first = closedSegments.first, confirmedOpening.map({ isSameLine(first, $0) }) ?? true {
-            voice.settledOpening = first
-            midTurn = midTurn.dropFirst()
-        }
-        for line in midTurn {
-            if outgrowsCaption(line) {
-                voice.settledReplies.append(line)
-            } else {
-                voice.settledCaption = line
+        let rust = ccChatLiveCaptionVoice(
+            closedSegments: closedSegments,
+            liveText: liveText,
+            confirmedOpening: confirmedOpening
+        )
+        let placement: ChatLiveTextPlacement? = rust.live.map {
+            switch $0 {
+            case .opening: .opening
+            case .caption: .caption
+            case .reply: .reply
             }
         }
-
-        let live = liveText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !live.isEmpty {
-            if closedSegments.isEmpty && confirmedOpening == nil {
-                voice.live = .opening
-            } else {
-                voice.live = outgrowsCaption(live) ? .reply : .caption
-            }
-        }
-        return voice
+        return ChatLiveVoice(
+            settledOpening: rust.settledOpening,
+            settledCaption: rust.settledCaption,
+            settledReplies: rust.settledReplies,
+            live: placement
+        )
     }
 
     /// Builds the ordered text-first blocks rendered above the bottom activity diorama (3B).
-    ///
-    /// Every segment streams directly in one unified column from character #1 (no 170-character
-    /// caption cliff, no cross-slot teleportation or pacer replay). On a mid-turn SSE reconnect,
-    /// `confirmedOpening` is prepended only if it isn't already represented as the first settled
-    /// segment or the still-live opening line.
     public static func streamBlocks(
         closedSegments: [String],
         liveText: String,
         confirmedOpening: String?
     ) -> ChatLiveStreamBlocks {
-        let opening = confirmedOpening.flatMap {
-            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        }
-        let live = liveText.trimmingCharacters(in: .whitespacesAndNewlines)
-        var settled = closedSegments
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        if let opening {
-            let alreadySettled = settled.first.map { isSameLine($0, opening) } ?? false
-            let currentlyStreamingOpening = settled.isEmpty && !live.isEmpty && isSameLine(live, opening)
-            if !alreadySettled && !currentlyStreamingOpening {
-                settled.insert(opening, at: 0)
-            }
-        }
-
-        return ChatLiveStreamBlocks(settled: settled, hasLive: !live.isEmpty)
+        let rust = ccChatLiveCaptionStreamBlocks(
+            closedSegments: closedSegments,
+            liveText: liveText,
+            confirmedOpening: confirmedOpening
+        )
+        return ChatLiveStreamBlocks(settled: rust.settled, hasLive: rust.hasLive)
     }
 
     /// Character count at which an active prose segment (without an explicit `writing_reply`
     /// lifecycle event) is considered substantive drafting rather than a brief opening line before
-    /// a tool call. Matches the server's `writingReplyMinBytes` (160) so short opening lines keep
-    /// the bottom diorama steady instead of bouncing 76pt → 38pt → 76pt on a tool reset.
+    /// a tool call.
     public static let draftingRibbonThreshold = 160
 
     /// Whether the bottom activity card should smoothly compact into its live mini-diorama ribbon
     /// beneath streaming prose instead of showing the full expanded diorama cockpit.
-    ///
-    /// Works identically across every harness (Claude Code, Codex, Antigravity, local Ollama/MLX):
-    /// `isDraftingProse` signals substantive prose drafting even for harnesses that don't emit
-    /// explicit `writing_reply` lifecycle events, while `timingPhase == .tool` keeps the full
-    /// diorama open whenever tools are actively running. Because the card rides *below* the
-    /// streamed text, expanding or compacting it causes 0 pt vertical shift on the prose above.
     public static func shouldCompactBottomDiorama(
         hasVisibleText: Bool,
         isDraftingProse: Bool = false,
@@ -172,63 +129,38 @@ public enum ChatLiveCaptionLogic {
         isQuietOrStuck: Bool,
         stepsExpandedByUser: Bool
     ) -> Bool {
-        guard hasVisibleText else { return false }
-        let activelyDrafting = isSettling || timingPhase == .writingReply || (isDraftingProse && timingPhase != .tool)
-        guard activelyDrafting else { return false }
-        guard !isStopping,
-              !awaitingApproval,
-              !hasSandboxPrep,
-              !hasSubagents,
-              !hasActiveScript,
-              !hasPRGateLive,
-              !hasAlertNotices,
-              !isQuietOrStuck,
-              !stepsExpandedByUser else {
-            return false
+        let phase: CcChatTimingPhase = switch timingPhase {
+        case .thinking: .thinking
+        case .tool: .tool
+        case .writingReply: .writingReply
         }
-        return true
+        return ccChatLiveCaptionShouldCompactDiorama(input: CcChatCompactDioramaInput(
+            hasVisibleText: hasVisibleText,
+            isDraftingProse: isDraftingProse,
+            timingPhase: phase,
+            isSettling: isSettling,
+            isStopping: isStopping,
+            awaitingApproval: awaitingApproval,
+            hasSandboxPrep: hasSandboxPrep,
+            hasSubagents: hasSubagents,
+            hasActiveScript: hasActiveScript,
+            hasPrGateLive: hasPRGateLive,
+            hasAlertNotices: hasAlertNotices,
+            isQuietOrStuck: isQuietOrStuck,
+            stepsExpandedByUser: stepsExpandedByUser
+        ))
     }
 
     /// How a caption line renders: its decision tag and text, matching what
-    /// `ChatTurnActivity.parseNarration` files once the line closes. A line still streaming
-    /// that `parseNarration` can't read yet (such as a bare `Surprise:`) shows as plain text.
+    /// `ChatTurnActivity.parseNarration` files once the line closes.
     public static func captionNarration(_ text: String) -> ChatDecisionNarration? {
-        if let parsed = ChatTurnActivity.parseNarration(text) {
-            return ChatDecisionNarration(text: parsed.text, tag: parsed.tag)
+        guard let rust = ccChatLiveCaptionNarration(text: text) else { return nil }
+        let tag: ChatIntentTag? = rust.tag.map {
+            switch $0 {
+            case .approach: .approach
+            case .surprise: .surprise
+            }
         }
-        let collapsed = collapseWhitespace(text)
-        return collapsed.isEmpty ? nil : ChatDecisionNarration(text: collapsed)
-    }
-
-    /// Whether a streamed line and a run event's copy of it are the same line. The events cap
-    /// the opening line at 280 characters, so a prefix counts.
-    static func isSameLine(_ streamed: String, _ event: String) -> Bool {
-        let a = collapseWhitespace(streamed)
-        let b = collapseWhitespace(event)
-        guard !a.isEmpty, !b.isEmpty else { return false }
-        return a.hasPrefix(b) || b.hasPrefix(a)
-    }
-
-    private static func collapseWhitespace(_ text: String) -> String {
-        text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
-    }
-
-    private static func startsMarkdownBlock(_ line: Substring) -> Bool {
-        let s = line.drop(while: { $0 == " " || $0 == "\t" })
-        guard let first = s.first else { return false }
-        switch first {
-        case "#":
-            let hashes = s.prefix(while: { $0 == "#" }).count
-            return hashes <= 6 && s.dropFirst(hashes).first == " "
-        case ">", "|":
-            return true
-        case "-", "*", "+":
-            return s.dropFirst().first == " "
-        case "0"..."9":
-            let rest = s.drop(while: { $0.isNumber })
-            return (rest.first == "." || rest.first == ")") && rest.dropFirst().first == " "
-        default:
-            return false
-        }
+        return ChatDecisionNarration(text: rust.text, tag: tag)
     }
 }

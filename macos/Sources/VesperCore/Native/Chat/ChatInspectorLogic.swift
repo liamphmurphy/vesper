@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure right-rail / inspector model builders for the native Persona Chat screen.
 public enum ChatInspectorLogic {
@@ -24,37 +25,39 @@ public enum ChatInspectorLogic {
         case branch = "Branch"
         case visual = "Visual"
         case trace = "Trace"
+
+        fileprivate init(_ rust: CcChatWorkbenchMode) {
+            switch rust {
+            case .live: self = .live
+            case .branch: self = .branch
+            case .visual: self = .visual
+            case .trace: self = .trace
+            }
+        }
     }
 
     /// Maps legacy panel identifiers (`code`, `playground`, `activity`) onto the
     /// consolidated Live Turn Workbench mode so deep links keep working.
     public static func workbenchMode(forLegacyPanel panel: String) -> WorkbenchMode? {
-        switch panel {
-        case "code": .branch
-        case "playground": .visual
-        case "activity": .trace
-        case turnTabId: .live
-        default: nil
-        }
+        ccChatInspectorWorkbenchMode(panel: panel).map(WorkbenchMode.init)
     }
 
     /// Pending mid-turn steers still waiting for runner delivery, oldest first.
     public static func pendingSteers(from steers: [API.ChatSteer]) -> [API.ChatSteer] {
-        steers
-            .filter { $0.state == .pending }
-            .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        let byId = Dictionary(steers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let ids = ccChatInspectorPendingSteerIds(steers: steers.map {
+            CcChatSteerInput(id: $0.id, isPending: $0.state == .pending, createdAt: $0.createdAt)
+        })
+        return ids.compactMap { byId[$0] }
     }
 
     /// Compact `basename:line` (or `basename:start-end`) label for an anchored steer.
     public static func steerLocationLabel(_ steer: API.ChatSteer) -> String? {
-        guard let rawPath = steer.filePath?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawPath.isEmpty else { return nil }
-        let base = rawPath.split(separator: "/").last.map(String.init) ?? rawPath
-        guard let line = steer.lineNumber?.value, line > 0 else { return base }
-        if let end = steer.endLineNumber?.value, end > line {
-            return "\(base):\(line)-\(end)"
-        }
-        return "\(base):\(line)"
+        ccChatInspectorSteerLocationLabel(
+            filePath: steer.filePath?.value,
+            lineNumber: steer.lineNumber?.value.map(Int64.init),
+            endLineNumber: steer.endLineNumber?.value.map(Int64.init)
+        )
     }
 
     public struct Input: Sendable {
@@ -130,64 +133,35 @@ public enum ChatInspectorLogic {
         model: String?,
         catalog: [API.ChatHarnessModels]
     ) -> (harness: String, model: String) {
-        let matchedGroup = harness.flatMap { h in catalog.first { $0.harness == h } }
-        let harnessName = matchedGroup?.label ?? harness?.rawValue.capitalized ?? "Default"
-        let matchedModel = model.flatMap { id in
-            matchedGroup?.models.first { $0.id == id }?.label
-                ?? catalog.lazy.flatMap(\.models).first { $0.id == id }?.label
-        }
-        let modelName = matchedModel ?? (model?.isEmpty == false ? model! : "Default")
-        return (harnessName, modelName)
+        let rust = ccChatInspectorModelLabels(
+            harnessRaw: harness?.rawValue,
+            model: model,
+            catalog: catalog.map { group in
+                CcChatHarnessModelsGroup(
+                    harnessRaw: group.harness.rawValue,
+                    label: group.label,
+                    models: group.models.map { CcChatModelCatalogEntry(id: $0.id, label: $0.label) }
+                )
+            }
+        )
+        return (rust.harness, rust.model)
     }
 
     public static func effortLabel(_ effort: API.ChatEffort) -> String {
-        switch effort.rawValue.lowercased() {
-        case "auto": return "Auto"
-        case "low": return "Low"
-        case "medium": return "Medium"
-        case "high": return "High"
-        case "xhigh", "max": return "Max"
-        default: return effort.rawValue.capitalized
-        }
+        ccChatInspectorEffortLabel(effortRaw: effort.rawValue)
     }
 
     public static func shortRepoName(_ repoUrl: String) -> String {
-        let trimmed = repoUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let clean = trimmed.hasSuffix(".git") ? String(trimmed.dropLast(4)) : trimmed
-        let parts = clean.split(separator: "/").map(String.init)
-        if parts.count >= 2 {
-            return "\(parts[parts.count - 2])/\(parts[parts.count - 1])"
-        }
-        return clean
+        ccChatInspectorShortRepoName(repoUrl: repoUrl)
     }
 
     public static func strippedPromptPreview(_ bodyMd: String, limit: Int = 90) -> String {
-        var text = bodyMd
-        for marker in ChatContextMarker.all {
-            if let range = text.range(of: marker) {
-                text = String(text[..<range.lowerBound])
-            }
-        }
-        let collapsed = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first(where: { !$0.isEmpty }) ?? ""
-        guard !collapsed.isEmpty else { return "" }
-        if collapsed.count <= limit { return collapsed }
-        return String(collapsed.prefix(limit)).trimmingCharacters(in: .whitespaces) + "\u{2026}"
+        ccChatInspectorStrippedPromptPreview(bodyMd: bodyMd, limit: Int64(limit))
     }
 
     /// Parses a `review` panel event payload (`{"on": true|false}`) emitted by `chat.design`.
     public static func parseDesignReviewToggle(from payloadJson: String?) -> Bool? {
-        guard let payloadJson,
-              let data = payloadJson.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let on = obj["on"] as? Bool else {
-            return nil
-        }
-        return on
+        ccChatInspectorParseDesignReviewToggle(payloadJson: payloadJson)
     }
 
     public static func buildActivitySections(
@@ -242,12 +216,11 @@ public enum ChatInspectorLogic {
                 let speakerName = session.speaker?.name ?? session.persona?.name ?? session.agent.name
                 var liveItems: [InspectorItem] = []
                 if let liveActivity {
-                    var summary = "\(speakerName) is \(liveActivity.status.phrase)\u{2026}"
-                    // Whole minutes only: the published chrome is compared on every event flush,
-                    // and a seconds count made each flush a new chrome for the whole shell.
-                    if let elapsed = liveActivity.elapsedMs, elapsed >= 60_000 {
-                        summary += " (\(elapsed / 60_000)m)"
-                    }
+                    let summary = ccChatInspectorLiveNoteSummary(
+                        speakerName: speakerName,
+                        phrase: liveActivity.status.phrase,
+                        elapsedMs: liveActivity.elapsedMs.map(Int64.init)
+                    )
                     liveItems.append(InspectorItem(id: "live_note", kind: .note, detail: summary, tone: .accent))
                     if !liveActivity.steps.isEmpty {
                         let steps = liveActivity.steps.map { step -> InspectorStep in
@@ -322,156 +295,137 @@ public enum ChatInspectorLogic {
         return sections
     }
 
-        public struct TurnFileItem: Identifiable, Sendable, Equatable {
-            public let id: String
-            public let path: String
-            public let status: String
-            public let additions: Int
-            public let deletions: Int
-            public let patch: String
+    public struct TurnFileItem: Identifiable, Sendable, Equatable {
+        public let id: String
+        public let path: String
+        public let status: String
+        public let additions: Int
+        public let deletions: Int
+        public let patch: String
 
-            public init(path: String, status: String, additions: Int, deletions: Int, patch: String) {
-                self.id = path
-                self.path = path
-                self.status = status
-                self.additions = additions
-                self.deletions = deletions
-                self.patch = patch
-            }
+        public init(path: String, status: String, additions: Int, deletions: Int, patch: String) {
+            self.id = path
+            self.path = path
+            self.status = status
+            self.additions = additions
+            self.deletions = deletions
+            self.patch = patch
+        }
+    }
+
+    public struct TurnPreviewItem: Identifiable, Sendable, Equatable {
+        public enum Kind: String, Sendable, Equatable {
+            case customApp
+            case design
+            case canvas
         }
 
-        public struct TurnPreviewItem: Identifiable, Sendable, Equatable {
-            public enum Kind: String, Sendable, Equatable {
-                case customApp
-                case design
-                case canvas
-            }
+        public let id: String
+        public let kind: Kind
+        public let title: String
+        public let subtitle: String
+        public let target: String
 
-            public let id: String
-            public let kind: Kind
-            public let title: String
-            public let subtitle: String
-            public let target: String
-
-            public init(id: String, kind: Kind, title: String, subtitle: String, target: String) {
-                self.id = id
-                self.kind = kind
-                self.title = title
-                self.subtitle = subtitle
-                self.target = target
-            }
+        public init(id: String, kind: Kind, title: String, subtitle: String, target: String) {
+            self.id = id
+            self.kind = kind
+            self.title = title
+            self.subtitle = subtitle
+            self.target = target
         }
+    }
 
-        public struct TurnSummary: Sendable, Equatable {
-            public let isRunning: Bool
-            public let files: [TurnFileItem]
-            public let previews: [TurnPreviewItem]
-            public let totalAdditions: Int
-            public let totalDeletions: Int
+    public struct TurnSummary: Sendable, Equatable {
+        public let isRunning: Bool
+        public let files: [TurnFileItem]
+        public let previews: [TurnPreviewItem]
+        public let totalAdditions: Int
+        public let totalDeletions: Int
 
-            public var badgeCount: Int { files.count + previews.count }
-        }
+        public var badgeCount: Int { files.count + previews.count }
+    }
 
-        public static func buildTurnSummary(
-            isRunning: Bool,
-            messages: [API.ChatMessage],
-            codeReviews: [API.CodeReview],
-            canvases: [API.ChatCanvasSummary]
-        ) -> TurnSummary {
-            var filesByPath: [String: TurnFileItem] = [:]
-            var orderedPaths: [String] = []
-
-            let latestChanges = messages.last(where: { !($0.codeChanges ?? []).isEmpty })?.codeChanges ?? []
-            for change in latestChanges {
-                if filesByPath[change.path] == nil {
-                    orderedPaths.append(change.path)
-                }
-                filesByPath[change.path] = TurnFileItem(
-                    path: change.path,
-                    status: change.status.rawValue,
-                    additions: change.additions,
-                    deletions: change.deletions,
-                    patch: change.patch ?? ""
-                )
-            }
-            for review in codeReviews {
-                for file in review.files {
-                    if filesByPath[file.path] == nil {
-                        orderedPaths.append(file.path)
-                        filesByPath[file.path] = TurnFileItem(
-                            path: file.path,
-                            status: file.status.rawValue,
-                            additions: file.additions,
-                            deletions: file.deletions,
-                            patch: file.patch ?? ""
-                        )
-                    } else if let existing = filesByPath[file.path], existing.patch.isEmpty, let patch = file.patch, !patch.isEmpty {
-                        filesByPath[file.path] = TurnFileItem(
-                            path: existing.path,
-                            status: existing.status,
-                            additions: max(existing.additions, file.additions),
-                            deletions: max(existing.deletions, file.deletions),
-                            patch: patch
-                        )
-                    }
-                }
-            }
-
-            let files = orderedPaths.compactMap { filesByPath[$0] }
-            let totalAdditions = files.reduce(0) { $0 + $1.additions }
-            let totalDeletions = files.reduce(0) { $0 + $1.deletions }
-
-            var previews: [TurnPreviewItem] = []
-            var seenApps: Set<String> = []
-            let appRegex = /\/apps\/([a-z0-9][a-z0-9-]{0,63})/
-            for message in messages.suffix(6) {
-                for match in message.bodyMd.matches(of: appRegex) {
-                    let slug = String(match.1)
-                    if seenApps.insert(slug).inserted {
-                        previews.append(TurnPreviewItem(
-                            id: "app:\(slug)",
-                            kind: .customApp,
-                            title: slug,
-                            subtitle: "/apps/\(slug)",
-                            target: "/apps/\(slug)"
-                        ))
-                    }
-                }
-            }
-            for canvas in canvases {
-                let kind: TurnPreviewItem.Kind = canvas.kind == .design ? .design : .canvas
-                previews.append(TurnPreviewItem(
-                    id: "canvas:\(canvas.id)",
-                    kind: kind,
-                    title: canvas.title.isEmpty ? (kind == .design ? "Design Mockup" : "Canvas") : canvas.title,
-                    subtitle: kind == .design ? "Mockup preview" : "Canvas draft",
-                    target: canvas.id
-                ))
-            }
-
-            return TurnSummary(
-                isRunning: isRunning,
-                files: files,
-                previews: previews,
-                totalAdditions: totalAdditions,
-                totalDeletions: totalDeletions
+    public static func buildTurnSummary(
+        isRunning: Bool,
+        messages: [API.ChatMessage],
+        codeReviews: [API.CodeReview],
+        canvases: [API.ChatCanvasSummary]
+    ) -> TurnSummary {
+        let latestChanges = messages.last(where: { !($0.codeChanges ?? []).isEmpty })?.codeChanges ?? []
+        let rustLatest = latestChanges.map {
+            CcChatCodeChangeInput(
+                path: $0.path,
+                statusRaw: $0.status.rawValue,
+                additions: Int64($0.additions),
+                deletions: Int64($0.deletions),
+                patch: $0.patch ?? ""
             )
         }
-
-        public static func hasCodeReview(
-            forceShowCode: Bool,
-            session: API.ChatSession?,
-            codeReviews: [API.CodeReview],
-            messages: [API.ChatMessage]
-        ) -> Bool {
-            forceShowCode
-                || !(session?.repoUrl ?? "").isEmpty
-                || !(session?.repositories ?? []).isEmpty
-                || !codeReviews.isEmpty
-                || messages.contains(where: { !($0.codeChanges ?? []).isEmpty })
+        let rustReviewFiles = codeReviews.flatMap { review in
+            review.files.map {
+                CcChatCodeChangeInput(
+                    path: $0.path,
+                    statusRaw: $0.status.rawValue,
+                    additions: Int64($0.additions),
+                    deletions: Int64($0.deletions),
+                    patch: $0.patch ?? ""
+                )
+            }
         }
+        let rustCanvases = canvases.map {
+            CcChatCanvasSummaryInput(id: $0.id, isDesign: $0.kind == .design, title: $0.title)
+        }
+        let rust = ccChatInspectorBuildTurnSummary(
+            isRunning: isRunning,
+            latestMessageChanges: rustLatest,
+            reviewFiles: rustReviewFiles,
+            recentMessageBodies: messages.suffix(6).map(\.bodyMd),
+            canvases: rustCanvases
+        )
+        return TurnSummary(
+            isRunning: rust.isRunning,
+            files: rust.files.map {
+                TurnFileItem(
+                    path: $0.path,
+                    status: $0.status,
+                    additions: Int($0.additions),
+                    deletions: Int($0.deletions),
+                    patch: $0.patch
+                )
+            },
+            previews: rust.previews.map {
+                let kind: TurnPreviewItem.Kind = switch $0.kind {
+                case .customApp: .customApp
+                case .design: .design
+                case .canvas: .canvas
+                }
+                return TurnPreviewItem(
+                    id: $0.id,
+                    kind: kind,
+                    title: $0.title,
+                    subtitle: $0.subtitle,
+                    target: $0.target
+                )
+            },
+            totalAdditions: Int(rust.totalAdditions),
+            totalDeletions: Int(rust.totalDeletions)
+        )
+    }
 
-        public static func buildInspectorModel(_ input: Input) -> InspectorModel {
+    public static func hasCodeReview(
+        forceShowCode: Bool,
+        session: API.ChatSession?,
+        codeReviews: [API.CodeReview],
+        messages: [API.ChatMessage]
+    ) -> Bool {
+        forceShowCode
+            || !(session?.repoUrl ?? "").isEmpty
+            || !(session?.repositories ?? []).isEmpty
+            || !codeReviews.isEmpty
+            || messages.contains(where: { !($0.codeChanges ?? []).isEmpty })
+    }
+
+    public static func buildInspectorModel(_ input: Input) -> InspectorModel {
         guard let chatId = input.chatId, !chatId.isEmpty else {
             return InspectorModel(id: landingModelId, open: false, activeTabId: "", tabs: [])
         }
@@ -649,13 +603,11 @@ public enum ChatInspectorLogic {
             width: .regular
         ))
 
-        let defaultTabId = hasRuns ? runsTabId : turnTabId
-        let requestedActiveId = workbenchMode(forLegacyPanel: input.activeTabId) != nil
-            ? turnTabId
-            : input.activeTabId
-        let resolvedActiveId = tabs.contains(where: { $0.id == requestedActiveId })
-            ? requestedActiveId
-            : defaultTabId
+        let resolvedActiveId = ccChatInspectorResolveActiveTab(
+            requestedTabId: input.activeTabId,
+            availableTabIds: tabs.map(\.id),
+            hasRuns: hasRuns
+        )
 
         return InspectorModel(
             id: modelId,

@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Chat list and message actions for the iOS companion: pins, rename, edit, fork, asides,
 /// participants, and offline sends. Mirrors what the desktop chat screen allows.
@@ -9,11 +10,11 @@ public enum CompanionChatActionsLogic {
     public static let pinnedDefaultsKey = "companion.chat.pinnedIds"
 
     public static func decodePins(_ raw: String) -> Set<String> {
-        Set(raw.split(separator: ",").map(String.init).filter { !$0.isEmpty })
+        Set(ccChatCompanionDecodePins(raw: raw))
     }
 
     public static func encodePins(_ pins: Set<String>) -> String {
-        pins.sorted().joined(separator: ",")
+        ccChatCompanionEncodePins(pins: Array(pins))
     }
 
     /// Splits `chats` into pinned and the rest, each keeping the server's order.
@@ -31,9 +32,7 @@ public enum CompanionChatActionsLogic {
 
     /// The title to save, or nil when the draft is blank or unchanged.
     public static func renamedTitle(draft: String, current: String) -> String? {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != current else { return nil }
-        return trimmed
+        ccChatCompanionRenamedTitle(draft: draft, current: current)
     }
 
     // MARK: Edit and fork
@@ -41,15 +40,16 @@ public enum CompanionChatActionsLogic {
     /// The one message that can be edited: the last user message, while no turn runs and the chat
     /// isn't archived (the server's `editLastChatMessage` rewrites only the latest turn).
     public static func editableMessageId(messages: [API.ChatMessage], isRunning: Bool, archived: Bool) -> String? {
-        guard !isRunning, !archived else { return nil }
-        return messages.last(where: { $0.role == .user })?.id
+        ccChatCompanionEditableMessageId(
+            messages: messages.map { CcChatEditableMessageInput(id: $0.id, isUser: $0.role == .user) },
+            isRunning: isRunning,
+            archived: archived
+        )
     }
 
     /// The edited body to send, or nil when it's blank or unchanged.
     public static func editedBody(draft: String, original: String) -> String? {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != original.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
-        return trimmed
+        ccChatCompanionEditedBody(draft: draft, original: original)
     }
 
     /// Messages after an edit: everything before the edited turn, then the edited message.
@@ -63,24 +63,32 @@ public enum CompanionChatActionsLogic {
     }
 
     public static func forkDefaultTitle(chatTitle: String) -> String {
-        let trimmed = chatTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Forked chat" : "Fork of \(trimmed)"
+        ccChatCompanionForkDefaultTitle(chatTitle: chatTitle)
     }
 
     /// Whether the fork sheet offers to branch the repository, and its default.
     public static func forkBranchOption(session: API.ChatSession?, message: API.ChatMessage) -> (offered: Bool, defaultOn: Bool) {
-        let hasRepo = !(session?.repoUrl ?? "").isEmpty
-        return (hasRepo, hasRepo && (message.gitCommitSha != nil || message.gitBranch != nil))
+        let rust = ccChatCompanionForkBranchOption(
+            repoUrl: session?.repoUrl,
+            hasGitCommitSha: message.gitCommitSha != nil,
+            hasGitBranch: message.gitBranch != nil
+        )
+        return (rust.offered, rust.defaultOn)
     }
 
     public static func forkRequest(message: API.ChatMessage, title: String, branchOffered: Bool, branchRepo: Bool, branchName: String) -> API.ForkChatRequest {
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedBranch = branchName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return API.ForkChatRequest(
-            branchName: branchOffered && branchRepo && !trimmedBranch.isEmpty ? trimmedBranch : nil,
-            branchRepo: branchOffered ? branchRepo : nil,
+        let rust = ccChatCompanionForkRequest(
             messageId: message.id,
-            title: trimmedTitle.isEmpty ? nil : trimmedTitle
+            title: title,
+            branchOffered: branchOffered,
+            branchRepo: branchRepo,
+            branchName: branchName
+        )
+        return API.ForkChatRequest(
+            branchName: rust.branchName,
+            branchRepo: rust.branchRepo,
+            messageId: rust.messageId,
+            title: rust.title
         )
     }
 
@@ -89,12 +97,30 @@ public enum CompanionChatActionsLogic {
     /// The thread anchored on a message: its newest aside that isn't a second opinion
     /// (desktop `ChatThreadInspectorView`).
     public static func thread(for messageId: String, asides: [API.ChatSession]) -> API.ChatSession? {
-        asides.last(where: { $0.anchorMessageId == messageId && $0.secondOpinion != true })
+        guard let targetId = ccChatCompanionThreadId(
+            messageId: messageId,
+            asides: asides.map {
+                CcChatAsideSummaryInput(
+                    id: $0.id,
+                    anchorMessageId: $0.anchorMessageId,
+                    secondOpinion: $0.secondOpinion
+                )
+            }
+        ) else { return nil }
+        return asides.last(where: { $0.id == targetId })
     }
 
     /// Message ids that have a thread, so the transcript can show a reply chip under them.
     public static func threadedMessageIds(_ asides: [API.ChatSession]) -> Set<String> {
-        Set(asides.compactMap { $0.secondOpinion == true ? nil : $0.anchorMessageId })
+        Set(ccChatCompanionThreadedMessageIds(
+            asides: asides.map {
+                CcChatAsideSummaryInput(
+                    id: $0.id,
+                    anchorMessageId: $0.anchorMessageId,
+                    secondOpinion: $0.secondOpinion
+                )
+            }
+        ))
     }
 
     // MARK: Participants and speaker
@@ -110,7 +136,11 @@ public enum CompanionChatActionsLogic {
     }
 
     public static func speakerName(_ session: API.ChatSession?) -> String {
-        nextSpeaker(session)?.name ?? session?.agent.name ?? "Persona"
+        ccChatCompanionSpeakerName(
+            speakerName: session?.speaker?.name,
+            personaName: session?.persona?.name,
+            agentName: session?.agent.name
+        )
     }
 
     /// Personas that can still be added to the chat.
@@ -142,16 +172,21 @@ public enum CompanionChatActionsLogic {
 
     // MARK: Offline sends
 
-    /// Whether a failed or impossible send should wait in the offline queue: plain text only, not
-    /// mid-turn (a steer or queued follow-up is about the turn running now), and only when the Mac
-    /// can't be reached. A rejected message is an error to show, not to retry.
+    /// Whether a failed or impossible send should wait in the offline queue.
     public static func shouldQueueOffline(hasClient: Bool, error: APIError?, hasAttachments: Bool, midTurn: Bool) -> Bool {
-        guard !hasAttachments, !midTurn else { return false }
-        if !hasClient { return true }
-        switch error {
-        case .unreachable?, .timeout?: return true
-        default: return false
+        let kind: CcChatOfflineErrorKind? = error.map {
+            switch $0 {
+            case .unreachable: .unreachable
+            case .timeout: .timeout
+            default: .other
+            }
         }
+        return ccChatCompanionShouldQueueOffline(
+            hasClient: hasClient,
+            errorKind: kind,
+            hasAttachments: hasAttachments,
+            midTurn: midTurn
+        )
     }
 
     /// The drafts waiting in the offline queue for `chatId`, oldest first.

@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Pure pieces of the Turn Inspector's "Scripts" section: which turn to read, the tool-call
 /// timing chart, the result's JSON tree and the section's labels.
@@ -52,8 +53,7 @@ public enum ChatScriptInspectorLogic {
 
     /// The card that starts expanded: the one the person asked to inspect, else the newest.
     public static func defaultExpandedId(scripts: [ChatScriptRun], focusId: String?) -> String? {
-        if let focusId, scripts.contains(where: { $0.id == focusId }) { return focusId }
-        return scripts.last?.id
+        ccChatScriptDefaultExpandedId(scriptIds: scripts.map(\.id), focusId: focusId)
     }
 
     // MARK: Labels
@@ -62,33 +62,35 @@ public enum ChatScriptInspectorLogic {
     public static func headerSummary(_ scripts: [ChatScriptRun], now: Date = Date()) -> String {
         let calls = scripts.reduce(0) { $0 + $1.calls.count }
         let ms = scripts.reduce(0) { $0 + ($1.elapsedMs(now: now) ?? 0) }
-        return "\(calls) tool \(calls == 1 ? "call" : "calls") · \(ChatScriptRun.formatMs(ms))"
+        return ccChatScriptHeaderSummary(totalCalls: Int64(calls), totalMs: Int64(ms))
     }
 
     /// "412 ms · 4 calls" on a card's header.
     public static func cardMeta(_ script: ChatScriptRun, now: Date = Date()) -> String {
-        let calls = "\(script.calls.count) \(script.calls.count == 1 ? "call" : "calls")"
-        guard let ms = script.elapsedMs(now: now) else { return calls }
-        return "\(ChatScriptRun.formatMs(ms)) · \(calls)"
+        ccChatScriptCardMeta(
+            callCount: Int64(script.calls.count),
+            elapsedMs: script.elapsedMs(now: now).map(Int64.init)
+        )
     }
 
     /// "4 in parallel · cap 8" above the timing chart.
     public static func parallelismLabel(_ script: ChatScriptRun, chart: TimingChart) -> String {
-        var parts = [chart.peakParallel > 1 ? "\(chart.peakParallel) in parallel" : "one at a time"]
-        if let cap = script.maxParallel { parts.append("cap \(cap)") }
-        return parts.joined(separator: " · ")
+        ccChatScriptParallelismLabel(
+            peakParallel: Int64(chart.peakParallel),
+            maxParallel: script.maxParallel.map(Int64.init)
+        )
     }
 
     /// "2.1 KB · not truncated" above the result.
     public static func resultLabel(_ script: ChatScriptRun) -> String {
-        var parts: [String] = []
-        if let bytes = script.resultBytes { parts.append(ChatScriptRun.formatBytes(bytes)) }
-        parts.append(script.truncated ? "truncated" : "not truncated")
-        return parts.joined(separator: " · ")
+        ccChatScriptResultLabel(
+            resultBytes: script.resultBytes.map(Int64.init),
+            truncated: script.truncated
+        )
     }
 
     public static func logsLabel(_ logs: [String]) -> String {
-        "\(logs.count) \(logs.count == 1 ? "line" : "lines")"
+        ccChatScriptLogsLabel(count: Int64(logs.count))
     }
 
     // MARK: Timing chart
@@ -114,59 +116,42 @@ public enum ChatScriptInspectorLogic {
         public var peakParallel: Int
     }
 
-    /// One bar per call on a shared axis from the script's start to its end (or now, or the
-    /// last call's end if that is later, since call and script timings come from separate clocks).
     public static func timingChart(for script: ChatScriptRun, now: Date = Date()) -> TimingChart {
-        let latestEnd = script.calls.map { $0.startedMs + ($0.durationMs ?? 0) }.max() ?? 0
-        let totalMs = max(1, script.elapsedMs(now: now) ?? 0, latestEnd)
-        let span = Double(totalMs)
-        var intervals: [(start: Int, end: Int)] = []
-        let rows = script.calls.map { call -> TimingRow in
-            let start = min(max(0, call.startedMs), totalMs)
-            let end = call.durationMs.map { min(totalMs, start + max(0, $0)) } ?? totalMs
-            intervals.append((start, end))
-            return TimingRow(
-                id: call.id,
-                tool: ChatTurnActivity.bareTool(call.tool),
-                start: Double(start) / span,
-                width: Double(end - start) / span,
-                durationMs: call.durationMs,
-                untrusted: script.isUntrusted(call),
-                failed: call.done && !call.ok
-            )
-        }
+        let rust = ccChatScriptTimingChart(
+            calls: script.calls.map { call in
+                CcChatScriptCallInput(
+                    id: Int64(call.id),
+                    tool: call.tool,
+                    startedMs: Int64(call.startedMs),
+                    durationMs: call.durationMs.map(Int64.init),
+                    done: call.done,
+                    ok: call.ok,
+                    untrusted: script.isUntrusted(call)
+                )
+            },
+            elapsedMs: script.elapsedMs(now: now).map(Int64.init)
+        )
         return TimingChart(
-            rows: rows,
-            totalMs: totalMs,
-            midTickMs: niceTick(near: totalMs / 2),
-            peakParallel: peakOverlap(intervals)
+            rows: rust.rows.map {
+                TimingRow(
+                    id: Int($0.id),
+                    tool: $0.tool,
+                    start: $0.start,
+                    width: $0.width,
+                    durationMs: $0.durationMs.map(Int.init),
+                    untrusted: $0.untrusted,
+                    failed: $0.failed
+                )
+            },
+            totalMs: Int(rust.totalMs),
+            midTickMs: rust.midTickMs.map(Int.init),
+            peakParallel: Int(rust.peakParallel)
         )
     }
 
     /// Rounds down to one significant digit (206 → 200, 47 → 40), so the axis reads cleanly.
     static func niceTick(near value: Int) -> Int? {
-        guard value >= 1 else { return nil }
-        var step = 1
-        while step * 10 <= value { step *= 10 }
-        return value / step * step
-    }
-
-    private static func peakOverlap(_ intervals: [(start: Int, end: Int)]) -> Int {
-        // An instant call (start == end) still ran, so it counts as open at its start.
-        var edges: [(at: Int, delta: Int)] = []
-        for interval in intervals {
-            edges.append((interval.start, 1))
-            edges.append((max(interval.end, interval.start + 1), -1))
-        }
-        // Ends sort before starts at the same instant: back-to-back calls didn't overlap.
-        edges.sort { $0.at != $1.at ? $0.at < $1.at : $0.delta < $1.delta }
-        var open = 0
-        var peak = 0
-        for edge in edges {
-            open += edge.delta
-            peak = max(peak, open)
-        }
-        return peak
+        ccChatScriptNiceTick(near: Int64(value)).map(Int.init)
     }
 
     // MARK: Result tree
@@ -186,79 +171,38 @@ public enum ChatScriptInspectorLogic {
         public var content: Content
     }
 
-    /// The visible rows of `value`, with the containers in `expanded` (by row id) opened. The root
-    /// container itself has no row: its members are the top level, as in the mockup.
+    /// The visible rows of `value`, with the containers in `expanded` (by row id) opened.
     public static func jsonTreeRows(_ value: JSONValue, expanded: Set<String>) -> [JSONTreeRow] {
-        var rows: [JSONTreeRow] = []
-        if let members = children(of: value), !members.isEmpty {
-            appendChildren(members, parentId: "$", depth: 0, expanded: expanded, into: &rows)
-        } else {
-            rows.append(row(id: "$", depth: 0, key: nil, value: value, expanded: expanded))
+        guard let data = try? JSONEncoder().encode(value),
+              let jsonText = String(data: data, encoding: .utf8) else {
+            return []
         }
-        return rows
+        return ccChatScriptJsonTreeRows(jsonText: jsonText, expandedIds: Array(expanded)).map { row in
+            let content: JSONTreeRow.Content = switch row.content {
+            case .container(let summary, let isExpanded):
+                .container(summary: summary, expanded: isExpanded)
+            case .scalar(let text, let kind):
+                .scalar(text, mapScalarKind(kind))
+            }
+            return JSONTreeRow(id: row.id, depth: Int(row.depth), key: row.key, content: content)
+        }
     }
 
     /// "[3 items]" or "{2 keys}"; nil for scalars.
     public static func containerSummary(_ value: JSONValue) -> String? {
-        switch value {
-        case .array(let items): return items.count == 1 ? "[1 item]" : "[\(items.count) items]"
-        case .object(let fields): return fields.count == 1 ? "{1 key}" : "{\(fields.count) keys}"
-        default: return nil
+        guard let data = try? JSONEncoder().encode(value),
+              let jsonText = String(data: data, encoding: .utf8) else {
+            return nil
         }
+        return ccChatScriptContainerSummary(jsonText: jsonText)
     }
 
-    private static func children(of value: JSONValue) -> [(key: String, value: JSONValue)]? {
-        switch value {
-        case .array(let items): return items.enumerated().map { (key: "[\($0.offset)]", value: $0.element) }
-        // JSON objects arrive as dictionaries, so key order is lost; sorting keeps it stable.
-        case .object(let fields): return fields.sorted { $0.key < $1.key }.map { (key: $0.key, value: $0.value) }
-        default: return nil
+    private static func mapScalarKind(_ kind: CcChatJsonScalarKind) -> JSONTreeRow.ScalarKind {
+        switch kind {
+        case .string: .string
+        case .number: .number
+        case .bool: .bool
+        case .null: .null
         }
-    }
-
-    private static func appendChildren(
-        _ members: [(key: String, value: JSONValue)], parentId: String, depth: Int,
-        expanded: Set<String>, into rows: inout [JSONTreeRow]
-    ) {
-        for child in members {
-            // The unit separator can't appear in a key's display, so paths never collide.
-            let id = parentId + "\u{1F}" + child.key
-            let r = row(id: id, depth: depth, key: child.key, value: child.value, expanded: expanded)
-            rows.append(r)
-            if case .container(_, true) = r.content, let grandchildren = children(of: child.value) {
-                appendChildren(grandchildren, parentId: id, depth: depth + 1, expanded: expanded, into: &rows)
-            }
-        }
-    }
-
-    private static func row(id: String, depth: Int, key: String?, value: JSONValue, expanded: Set<String>) -> JSONTreeRow {
-        let content: JSONTreeRow.Content
-        switch value {
-        case .array(let items) where items.isEmpty:
-            content = .scalar("[]", .null)
-        case .object(let fields) where fields.isEmpty:
-            content = .scalar("{}", .null)
-        case .array, .object:
-            content = .container(summary: containerSummary(value) ?? "", expanded: expanded.contains(id))
-        case .string(let s):
-            content = .scalar(quoted(s), .string)
-        case .int(let n):
-            content = .scalar(String(n), .number)
-        case .double(let d):
-            content = .scalar(String(d), .number)
-        case .bool(let b):
-            content = .scalar(b ? "true" : "false", .bool)
-        case .null:
-            content = .scalar("null", .null)
-        }
-        return JSONTreeRow(id: id, depth: depth, key: key, content: content)
-    }
-
-    private static func quoted(_ s: String) -> String {
-        let escaped = s
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-            .replacingOccurrences(of: "\n", with: "\\n")
-        return "\"\(escaped)\""
     }
 }
