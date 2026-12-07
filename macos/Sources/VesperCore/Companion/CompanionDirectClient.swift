@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// A pinned-TLS API client for the paired Mac, resolved once.
 public struct CompanionDirectConnection: Sendable {
@@ -32,9 +33,9 @@ public enum CompanionDirectClientError: Error, Equatable, Sendable {
     public var userMessage: String {
         switch self {
         case .notPaired:
-            return "This iPhone isn't paired with a Mac yet. Open Vesper and scan the pairing code first."
+            return ccCompDirectErrorMessage(notPaired: true, hostName: nil)
         case .unreachable(let hostName):
-            return "Couldn't reach \(hostName) on Wi-Fi or Tailscale. Make sure Vesper is open on your Mac."
+            return ccCompDirectErrorMessage(notPaired: false, hostName: hostName)
         }
     }
 }
@@ -91,10 +92,11 @@ public enum CompanionDirectClient {
     }
 
     private static func makePinnedSession(fingerprintSHA256: String) -> URLSession {
-        CompanionTLSPinning.makePinnedSession(
+        let timeouts = ccCompConnectionSessionTimeouts()
+        return CompanionTLSPinning.makePinnedSession(
             fingerprintSHA256: fingerprintSHA256,
-            timeoutForRequest: 20,
-            timeoutForResource: 120
+            timeoutForRequest: TimeInterval(timeouts.apiRequestSecs),
+            timeoutForResource: TimeInterval(timeouts.apiResourceSecs)
         )
     }
 }

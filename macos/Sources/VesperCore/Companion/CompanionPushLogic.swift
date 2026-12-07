@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Shared APNs category identifiers mirrored by `server/internal/push/notifier.go`.
 public enum CompanionPushCategory {
@@ -42,18 +43,21 @@ public struct CompanionPushPayload: Equatable, Sendable {
 
     public init?(userInfo: [AnyHashable: Any]) {
         guard let vesper = userInfo["vesper"] as? [String: Any] else { return nil }
-        let nonEmpty: (String) -> String? = { key in
-            guard let raw = vesper[key] as? String else { return nil }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        }
+        let normalized = ccCompPushNormalizePayload(
+            itemId: vesper["item_id"] as? String,
+            kind: vesper["kind"] as? String,
+            href: vesper["href"] as? String,
+            runId: vesper["run_id"] as? String,
+            agentHandle: vesper["agent_handle"] as? String,
+            pushRequestId: vesper["push_request_id"] as? String
+        )
         self.init(
-            itemID: nonEmpty("item_id") ?? "",
-            kind: nonEmpty("kind") ?? "",
-            href: nonEmpty("href") ?? "/inbox",
-            runID: nonEmpty("run_id"),
-            agentHandle: nonEmpty("agent_handle"),
-            pushRequestID: nonEmpty("push_request_id")
+            itemID: normalized.itemId,
+            kind: normalized.kind,
+            href: normalized.href,
+            runID: normalized.runId,
+            agentHandle: normalized.agentHandle,
+            pushRequestID: normalized.pushRequestId
         )
     }
 }
@@ -61,28 +65,19 @@ public struct CompanionPushPayload: Equatable, Sendable {
 /// Pure APNs token, action-routing, and deep-link logic shared between the iPhone
 /// companion app and unit tests.
 public enum CompanionPushLogic {
-    private static let uuidRegex = #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z"#
-
     /// Lowercase hex encoding of raw APNs device token bytes.
     public static func hexToken(from data: Data) -> String {
-        data.map { String(format: "%02x", $0) }.joined()
+        ccCompPushHexToken(bytes: data)
     }
 
     /// API call to register this paired device's APNs token on the Mac.
     public static func registerTokenRequest(token: String, environment: String) -> APICall {
-        APICall(
-            method: "PUT",
-            path: "/api/v1/companion/push-token",
-            body: [
-                "token": .string(token),
-                "environment": .string(environment),
-            ]
-        )
+        decodeAPICall(ccCompPushRegisterTokenRequest(token: token, environment: environment))
     }
 
     /// API call to clear this paired device's APNs token on the Mac.
     public static func clearTokenRequest() -> APICall {
-        APICall(method: "DELETE", path: "/api/v1/companion/push-token", body: [:])
+        decodeAPICall(ccCompPushClearTokenRequest())
     }
 
     /// Maps an iOS/Watch notification action (Approve, Decline, or inline Reply) to
@@ -92,56 +87,29 @@ public enum CompanionPushLogic {
         actionIdentifier: String,
         replyText: String? = nil
     ) -> APICall? {
-        switch actionIdentifier {
-        case CompanionPushAction.approve, CompanionPushAction.decline:
-            let approve = actionIdentifier == CompanionPushAction.approve
-            if payload.kind == "push_request",
-               let prID = payload.pushRequestID,
-               prID.range(of: uuidRegex, options: .regularExpression) != nil
-            {
-                return APICall(
-                    method: "POST",
-                    path: "/api/v1/push-requests/\(prID)/decision",
-                    body: ["decision": .string(approve ? "push" : "deny")]
-                )
-            }
-            let alert = desktopAlert(for: payload)
-            return NotificationLogic.decisionRequest(alert, approve ? .approve : .deny)
-
-        default:
-            return nil
-        }
+        let rustPayload = CcCompPushPayload(
+            itemId: payload.itemID,
+            kind: payload.kind,
+            href: payload.href,
+            runId: payload.runID,
+            agentHandle: payload.agentHandle,
+            pushRequestId: payload.pushRequestID
+        )
+        return ccCompPushActionRequest(
+            payload: rustPayload,
+            actionIdentifier: actionIdentifier,
+            replyText: replyText
+        ).map(decodeAPICall)
     }
 
     /// Converts a server `href` inside an APNs payload into a `vesper://` deep link
     /// understood by `AppRouter.open(url:)`.
     public static func deepLinkURL(for payload: CompanionPushPayload) -> URL? {
-        let clean = payload.href.split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/inbox"
-        let parts = clean.split(separator: "/").map(String.init)
-        switch (parts.first, parts.count) {
-        case ("chat", 2):
-            return URL(string: "vesper://chat/\(parts[1])")
-        case ("runs", 2):
-            return URL(string: "vesper://run/\(parts[1])")
-        case ("knowledge", 2):
-            return URL(string: "vesper://page/\(parts[1])")
-        case ("mission", 1):
-            return URL(string: "vesper://mission")
-        default:
-            return URL(string: "vesper://inbox")
-        }
+        URL(string: ccCompPushDeepLink(href: payload.href))
     }
 
-    private static func desktopAlert(for payload: CompanionPushPayload) -> DesktopAlert {
-        DesktopAlert(
-            title: "",
-            body: "",
-            href: payload.href,
-            signature: payload.itemID,
-            kind: payload.kind,
-            itemId: payload.itemID,
-            runId: payload.runID,
-            agentHandle: payload.agentHandle
-        )
+    private static func decodeAPICall(_ call: CcCompApiCall) -> APICall {
+        let body = (try? JSONDecoder().decode(APIBody.self, from: Data(call.bodyJson.utf8))) ?? [:]
+        return APICall(method: call.method, path: call.path, body: body)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Errors raised while decoding a pairing QR URI or pairing with a Mac.
 public enum CompanionPairingError: Error, Equatable, Sendable {
@@ -10,19 +11,28 @@ public enum CompanionPairingError: Error, Equatable, Sendable {
     case pairingFailed(String)
 
     public var userMessage: String {
+        ccCompPairingErrorMessage(error: rustError)
+    }
+
+    private var rustError: CcCompPairingError {
         switch self {
-        case .invalidURI:
-            return "Not a valid Vesper pairing QR code."
-        case .unsupportedVersion(let v):
-            return "Pairing QR version \(v) isn't supported by this app."
-        case .missingData:
-            return "Pairing QR code is incomplete."
-        case .invalidFingerprint:
-            return "Pairing QR code has an invalid TLS certificate fingerprint."
-        case .noEndpoints:
-            return "No LAN or Tailscale addresses were found in the pairing code."
-        case .pairingFailed(let msg):
-            return msg
+        case .invalidURI: .InvalidUri
+        case .unsupportedVersion(let v): .UnsupportedVersion(version: Int64(v))
+        case .missingData: .MissingData
+        case .invalidFingerprint: .InvalidFingerprint
+        case .noEndpoints: .NoEndpoints
+        case .pairingFailed(let msg): .PairingFailed(message: msg)
+        }
+    }
+
+    fileprivate init(_ rust: CcCompPairingError) {
+        switch rust {
+        case .InvalidUri: self = .invalidURI
+        case .UnsupportedVersion(let version): self = .unsupportedVersion(Int(version))
+        case .MissingData: self = .missingData
+        case .InvalidFingerprint: self = .invalidFingerprint
+        case .NoEndpoints: self = .noEndpoints
+        case .PairingFailed(let message): self = .pairingFailed(message)
         }
     }
 }
@@ -67,53 +77,38 @@ public struct CompanionPairingPayload: Codable, Sendable, Equatable {
     }
 
     public static func decode(uri: String) throws -> CompanionPairingPayload {
-        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let comps = URLComponents(string: trimmed),
-              comps.scheme?.lowercased() == "vesper-pair",
-              comps.host?.lowercased() == "v1",
-              let encoded = comps.queryItems?.first(where: { $0.name == "data" })?.value,
-              !encoded.isEmpty
-        else {
-            throw CompanionPairingError.invalidURI
-        }
-        guard let raw = Self.base64URLDecode(encoded) else {
-            throw CompanionPairingError.invalidURI
-        }
-        let payload: CompanionPairingPayload
         do {
-            payload = try JSONDecoder().decode(CompanionPairingPayload.self, from: raw)
-        } catch {
-            throw CompanionPairingError.missingData
+            let decoded = try ccCompDecodePairingUri(uri: uri)
+            return CompanionPairingPayload(
+                v: Int(decoded.v),
+                name: decoded.name,
+                port: Int(decoded.port),
+                certSHA256: decoded.certSha256,
+                code: decoded.code,
+                lanHosts: decoded.lanHosts,
+                tailscaleHosts: decoded.tailscaleHosts,
+                bonjourService: decoded.bonjourService
+            )
+        } catch let err as CcCompPairingError {
+            throw CompanionPairingError(err)
         }
-        guard payload.v == 1 else {
-            throw CompanionPairingError.unsupportedVersion(payload.v)
-        }
-        let normalizedFP = payload.certSHA256.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard normalizedFP.count == 64, normalizedFP.allSatisfy({ $0.isHexDigit }) else {
-            throw CompanionPairingError.invalidFingerprint
-        }
-        guard payload.port > 0, payload.port <= 65535, !payload.code.isEmpty else {
-            throw CompanionPairingError.missingData
-        }
-        if payload.lanHosts.isEmpty && payload.tailscaleHosts.isEmpty {
-            throw CompanionPairingError.noEndpoints
-        }
-        return CompanionPairingPayload(
-            v: payload.v,
-            name: payload.name.isEmpty ? "Mac" : payload.name,
-            port: payload.port,
-            certSHA256: normalizedFP,
-            code: payload.code,
-            lanHosts: payload.lanHosts,
-            tailscaleHosts: payload.tailscaleHosts,
-            bonjourService: payload.bonjourService.isEmpty ? "_vesper._tcp" : payload.bonjourService
-        )
     }
 
     public func encodeURI() throws -> String {
-        let raw = try JSONEncoder().encode(self)
-        let encoded = Self.base64URLEncode(raw)
-        return "vesper-pair://v1?data=\(encoded)"
+        do {
+            return try ccCompEncodePairingUri(payload: CcCompPairingPayload(
+                v: Int64(v),
+                name: name,
+                port: Int64(port),
+                certSha256: certSHA256,
+                code: code,
+                lanHosts: lanHosts,
+                tailscaleHosts: tailscaleHosts,
+                bonjourService: bonjourService
+            ))
+        } catch let err as CcCompPairingError {
+            throw CompanionPairingError(err)
+        }
     }
 
     static func base64URLEncode(_ data: Data) -> String {
@@ -170,10 +165,7 @@ public enum CompanionTransportKind: String, Sendable, Equatable, Codable {
     case tailscale
 
     public var displayName: String {
-        switch self {
-        case .lan: return "Local Wi-Fi"
-        case .tailscale: return "Tailscale"
-        }
+        ccCompTransportDisplayName(kind: self == .lan ? .lan : .tailscale)
     }
 }
 

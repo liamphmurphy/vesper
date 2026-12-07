@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// What the iPhone companion's Needs You tab lists: every item waiting on the person that a paired
 /// phone may act on, gathered from the desktop's separate queues (the Needs-you tray, Mission
@@ -11,28 +12,36 @@ public enum CompanionNeedsYouLogic {
 
         public var id: String { rawValue }
 
-        public var label: String {
+        fileprivate var rust: CcCompNeedsYouKind {
             switch self {
-            case .inbox: "Inbox"
-            case .pushes: "Pushes"
-            case .prReviews: "PR Reviews"
-            case .mailDrafts: "Mail Drafts"
-            case .calendar: "Calendar"
-            case .knowledge: "Knowledge"
-            case .decisions: "Decision Reviews"
+            case .inbox: .inbox
+            case .pushes: .pushes
+            case .prReviews: .prReviews
+            case .mailDrafts: .mailDrafts
+            case .calendar: .calendar
+            case .knowledge: .knowledge
+            case .decisions: .decisions
             }
         }
 
-        public var systemImage: String {
-            switch self {
-            case .inbox: "tray"
-            case .pushes: "arrow.up.circle"
-            case .prReviews: "checklist"
-            case .mailDrafts: "envelope"
-            case .calendar: "calendar"
-            case .knowledge: "books.vertical"
-            case .decisions: "scalemass"
+        fileprivate init(_ rust: CcCompNeedsYouKind) {
+            switch rust {
+            case .inbox: self = .inbox
+            case .pushes: self = .pushes
+            case .prReviews: self = .prReviews
+            case .mailDrafts: self = .mailDrafts
+            case .calendar: self = .calendar
+            case .knowledge: self = .knowledge
+            case .decisions: self = .decisions
             }
+        }
+
+        public var label: String {
+            ccCompNeedsYouKindLabel(kind: rust)
+        }
+
+        public var systemImage: String {
+            ccCompNeedsYouKindSymbol(kind: rust)
         }
     }
 
@@ -70,20 +79,32 @@ public enum CompanionNeedsYouLogic {
     /// kept only under Knowledge, which is where it can be accepted or rejected.
     public static func actionable(_ s: Snapshot, now: Date = Date()) -> Snapshot {
         let knowledge = s.knowledgeReviews.filter(isKnowledgeActionable)
-        let knowledgeIds = Set(knowledge.map(\.id))
-        let inbox = InboxTray.items(s.inbox).needs.filter { item in
-            guard item.kind == "suggestion", let versionId = suffix(of: item.id, after: "suggestion:") else { return true }
-            return !knowledgeIds.contains(versionId)
-        }
+        let trayNeeds = InboxTray.items(s.inbox).needs
+        let keptInboxIndices = ccCompNeedsYouDedupInboxIndices(
+            items: trayNeeds.map { CcCompNeedsYouInboxInput(id: $0.id, kind: $0.kind) },
+            actionableKnowledgeIds: knowledge.map(\.id)
+        )
+        let inbox = keptInboxIndices.map { trayNeeds[Int($0)] }
+
+        let pushes = sortOlderFirst(s.pushRequests.filter { $0.state == .pending }, id: \.id, timestamp: \.createdAt)
+        let prReviews = sortOlderFirst(s.prReviews.filter { $0.status == "pending_approval" }, id: \.id, timestamp: \.createdAt)
+        let mailDrafts = sortOlderFirst(s.mailDrafts.filter { $0.draftStatus == .pendingApproval }, id: \.id, timestamp: \.createdAt)
+        let calendar = sortOlderFirst(s.calendarProposals.filter { $0.status == "pending" }, id: \.id, timestamp: \.createdAt)
+        let sortedKnowledge = sortOlderFirst(knowledge, id: \.id, timestamp: \.createdAt)
+        let decisions = sortOlderFirst(
+            s.decisions.filter { WarRoomLogic.isDecisionDue($0, now: now) },
+            id: \.id,
+            timestamp: \.reviewDueAt
+        )
+
         return Snapshot(
             inbox: inbox,
-            pushRequests: s.pushRequests.filter { $0.state == .pending }.sorted(by: { olderFirst($0.createdAt, $0.id, $1.createdAt, $1.id) }),
-            prReviews: s.prReviews.filter { $0.status == "pending_approval" }.sorted(by: { olderFirst($0.createdAt, $0.id, $1.createdAt, $1.id) }),
-            mailDrafts: s.mailDrafts.filter { $0.draftStatus == .pendingApproval }.sorted(by: { olderFirst($0.createdAt, $0.id, $1.createdAt, $1.id) }),
-            calendarProposals: s.calendarProposals.filter { $0.status == "pending" }.sorted(by: { olderFirst($0.createdAt, $0.id, $1.createdAt, $1.id) }),
-            knowledgeReviews: knowledge.sorted(by: { olderFirst($0.createdAt, $0.id, $1.createdAt, $1.id) }),
-            decisions: s.decisions.filter { WarRoomLogic.isDecisionDue($0, now: now) }
-                .sorted(by: { olderFirst($0.reviewDueAt, $0.id, $1.reviewDueAt, $1.id) })
+            pushRequests: pushes,
+            prReviews: prReviews,
+            mailDrafts: mailDrafts,
+            calendarProposals: calendar,
+            knowledgeReviews: sortedKnowledge,
+            decisions: decisions
         )
     }
 
@@ -101,15 +122,12 @@ public enum CompanionNeedsYouLogic {
 
     /// The tab badge: every actionable item across all groups. Pass an `actionable` snapshot.
     public static func total(_ s: Snapshot) -> Int {
-        Kind.allCases.reduce(0) { $0 + count($1, in: s) }
+        Int(ccCompNeedsYouTotal(counts: kindCounts(s)))
     }
 
     /// Groups with at least one item, in display order. Pass an `actionable` snapshot.
     public static func sections(_ s: Snapshot) -> [(kind: Kind, count: Int)] {
-        Kind.allCases.compactMap { kind in
-            let n = count(kind, in: s)
-            return n > 0 ? (kind, n) : nil
-        }
+        ccCompNeedsYouSections(counts: kindCounts(s)).map { (Kind($0.kind), Int($0.count)) }
     }
 
     /// Breakdown of what "Clear All" can act on in the iOS Companion Needs You tab.
@@ -161,12 +179,12 @@ public enum CompanionNeedsYouLogic {
     /// Approve and Decline from the phone: only run approvals. Connector and API secret approvals
     /// are refused to companion tokens (`companionBlockedPrefixes`), so the phone only shows them.
     public static func canDecide(_ item: InboxItem) -> Bool {
-        item.kind == "approval" && NotificationLogic.decisionRequest(alert(for: item), .approve) != nil
+        ccCompNeedsYouCanDecide(kind: item.kind, itemId: item.id)
     }
 
     /// Inline ticket replies are no longer supported.
     public static func canReply(_ item: InboxItem) -> Bool {
-        false
+        ccCompNeedsYouCanReply()
     }
 
     /// Where an item's link leads on the phone.
@@ -179,18 +197,22 @@ public enum CompanionNeedsYouLogic {
     /// Chats and runs have phone screens and GitHub links open in the browser; tickets, wiki pages
     /// and the other desktop routes have nothing to open on the phone.
     public static func destination(forHref href: String) -> Destination? {
-        if InboxTray.isExternalHref(href) { return URL(string: href).map(Destination.external) }
-        if let chatId = InboxLogic.chatId(fromHref: href) { return .chat(id: chatId) }
-        let parts = href.split(separator: "/").map(String.init)
-        if parts.count == 2, parts[0] == "runs", !parts[1].isEmpty { return .run(id: parts[1]) }
-        return nil
+        guard let dest = ccCompNeedsYouDestination(href: href) else { return nil }
+        switch dest {
+        case .chat(let id): return .chat(id: id)
+        case .run(let id): return .run(id: id)
+        case .external(let url): return URL(string: url).map(Destination.external)
+        }
     }
 
     // MARK: - Knowledge
 
     /// A pending review with changes left to decide, or a whole-page wiki suggestion.
     public static func isKnowledgeActionable(_ review: PendingKnowledgeReview) -> Bool {
-        !review.pendingChangeIndices.isEmpty || review.state == "suggested"
+        ccCompNeedsYouIsKnowledgeActionable(
+            pendingChangeIndices: review.pendingChangeIndices.map(Int64.init),
+            state: review.state
+        )
     }
 
     /// How accepting or rejecting a whole review is sent, as Mission Control does: per-change
@@ -201,31 +223,42 @@ public enum CompanionNeedsYouLogic {
     }
 
     public static func knowledgeResolution(_ review: PendingKnowledgeReview, accept: Bool) -> KnowledgeResolution? {
-        let pending = review.pendingChangeIndices
-        if !pending.isEmpty { return .changes(pending.map { KnowledgeReviewDecision(index: $0, accept: accept) }) }
-        if review.state == "suggested" { return .suggestion(accept: accept) }
-        return nil
+        guard let res = ccCompNeedsYouKnowledgeResolution(
+            pendingChangeIndices: review.pendingChangeIndices.map(Int64.init),
+            state: review.state,
+            accept: accept
+        ) else {
+            return nil
+        }
+        switch res {
+        case .changes(let indices, let acc):
+            return .changes(indices.map { KnowledgeReviewDecision(index: Int($0), accept: acc) })
+        case .suggestion(let acc):
+            return .suggestion(accept: acc)
+        }
     }
 
     // MARK: - PR reviews
 
     /// The inline comments a proposed review would post: the ones GitHub submission includes.
     public static func stagedComments(_ comments: [PRReviewCommentRecord], reviewId: String) -> [PRReviewCommentRecord] {
-        comments.filter { $0.reviewId == reviewId && ($0.status == "draft" || $0.status == "promoted") }
+        let indices = ccCompNeedsYouStagedCommentIndices(
+            comments: comments.map { CcCompNeedsYouPrCommentInput(reviewId: $0.reviewId, status: $0.status) },
+            reviewId: reviewId
+        )
+        return indices.map { comments[Int($0)] }
     }
 
     // MARK: - Helpers
 
-    private static func suffix(of id: String, after prefix: String) -> String? {
-        guard id.hasPrefix(prefix) else { return nil }
-        let rest = String(id.dropFirst(prefix.count))
-        return rest.isEmpty ? nil : rest
+    private static func kindCounts(_ s: Snapshot) -> [Int64] {
+        Kind.allCases.map { Int64(count($0, in: s)) }
     }
 
-    /// Longest wait first, ties by id, as the Inbox orders a group.
-    private static func olderFirst(_ a: String, _ aId: String, _ b: String, _ bId: String) -> Bool {
-        let ta = APIDate.epoch(a), tb = APIDate.epoch(b)
-        if ta != tb { return ta < tb }
-        return aId < bId
+    private static func sortOlderFirst<T>(_ items: [T], id: KeyPath<T, String>, timestamp: KeyPath<T, String>) -> [T] {
+        let indices = ccCompNeedsYouSortOlderFirstIndices(
+            items: items.map { CcCompNeedsYouSortableItem(id: $0[keyPath: id], timestamp: $0[keyPath: timestamp]) }
+        )
+        return indices.map { items[Int($0)] }
     }
 }

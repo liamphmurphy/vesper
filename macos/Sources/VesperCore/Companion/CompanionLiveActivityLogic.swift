@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 #if canImport(ActivityKit) && os(iOS)
 import ActivityKit
 #endif
@@ -124,12 +125,11 @@ public struct AgentRunLiveActivityState: Codable, Hashable, Sendable {
     }
 
     public var isTerminal: Bool {
-        RunLogic.terminalStates.contains(state)
+        ccCompLiveActivityIsTerminal(state: state)
     }
 
     public var progressFraction: Double? {
-        guard stepsTotal > 0 else { return nil }
-        return min(1.0, max(0.0, Double(stepsDone) / Double(stepsTotal)))
+        ccCompLiveActivityProgressFraction(stepsDone: Int64(stepsDone), stepsTotal: Int64(stepsTotal))
     }
 }
 
@@ -206,8 +206,6 @@ public struct AgentRunActivityAttributes: ActivityAttributes, Hashable, Sendable
 /// Pure Live Activity token-sync, run-selection, deep-link, and formatting logic shared
 /// between `VesperCompanion`, `VesperWidgets`, and unit tests.
 public enum CompanionLiveActivityLogic {
-    private static let uuidRegex = #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z"#
-
     /// Chat turns without tool calls wait briefly before starting a Live Activity so quick
     /// conversational replies don't flicker Dynamic Island.
     public static let chatGracePeriodSeconds: TimeInterval = 4
@@ -272,232 +270,152 @@ public enum CompanionLiveActivityLogic {
         now: Date = Date(),
         maxConcurrent: Int = maxConcurrentLocalActivities
     ) -> ReconcilePlan {
-        let liveRunIDs = Set(liveRuns.map(\.id))
-
-        var groupedByRunID: [String: [ExistingActivitySnapshot]] = [:]
-        var runIDOrder: [String] = []
-        for snapshot in existing {
-            if groupedByRunID[snapshot.runID] == nil {
-                runIDOrder.append(snapshot.runID)
-            }
-            groupedByRunID[snapshot.runID, default: []].append(snapshot)
-        }
-
-        var finishedToEnd: [ExistingActivitySnapshot] = []
-        var duplicatesToEnd: [ExistingActivitySnapshot] = []
+        let plan = ccCompLiveActivityPlanReconcile(
+            existing: existing.map {
+                CcCompExistingActivitySnapshot(
+                    activityId: $0.activityID,
+                    runId: $0.runID,
+                    isTerminal: $0.isTerminal,
+                    updatedAtEpoch: $0.updatedAtEpoch
+                )
+            },
+            liveRuns: liveRuns.map(rustRunSnapshot),
+            nowEpochSecs: now.timeIntervalSince1970,
+            maxConcurrent: Int64(maxConcurrent)
+        )
         var primaryByRunID: [String: String] = [:]
-        var remainingLiveCount = 0
-
-        for runID in runIDOrder {
-            guard let group = groupedByRunID[runID], !group.isEmpty else { continue }
-            if !liveRunIDs.contains(runID) {
-                for item in group where !item.isTerminal {
-                    finishedToEnd.append(item)
-                }
-                continue
-            }
-
-            // Pick the best primary for this live run: prefer non-terminal, then newest updatedAtEpoch,
-            // breaking ties by keeping the first observed entry.
-            let primaryIndex = group.indices.max { a, b in
-                let lhs = group[a]
-                let rhs = group[b]
-                if lhs.isTerminal != rhs.isTerminal {
-                    return lhs.isTerminal && !rhs.isTerminal
-                }
-                if lhs.updatedAtEpoch != rhs.updatedAtEpoch {
-                    return lhs.updatedAtEpoch < rhs.updatedAtEpoch
-                }
-                return a > b
-            } ?? 0
-
-            let primary = group[primaryIndex]
-            primaryByRunID[runID] = primary.activityID
-            if !primary.isTerminal {
-                remainingLiveCount += 1
-            }
-
-            for (idx, item) in group.enumerated() where idx != primaryIndex {
-                duplicatesToEnd.append(item)
-            }
+        for item in plan.primaryActivityByRunId {
+            primaryByRunID[item.runId] = item.activityId
         }
-
-        let candidates = liveRuns
-            .filter { shouldTrackLocally($0, now: now) }
-            .sorted { a, b in
-                let wa = CompanionActivityLogic.needsAttention(a)
-                let wb = CompanionActivityLogic.needsAttention(b)
-                if wa != wb { return wa }
-                return APIDate.epoch(a.startedAt) > APIDate.epoch(b.startedAt)
-            }
-
-        var availableSlots = max(0, maxConcurrent - remainingLiveCount)
-        var runIDsToStart: [String] = []
-        for run in candidates {
-            guard primaryByRunID[run.id] == nil else { continue }
-            guard availableSlots > 0 else { break }
-            runIDsToStart.append(run.id)
-            availableSlots -= 1
-        }
-
         return ReconcilePlan(
-            finishedActivitiesToEnd: finishedToEnd,
-            duplicateActivitiesToEnd: duplicatesToEnd,
+            finishedActivitiesToEnd: plan.finishedActivitiesToEnd.map {
+                ExistingActivitySnapshot(
+                    activityID: $0.activityId,
+                    runID: $0.runId,
+                    isTerminal: $0.isTerminal,
+                    updatedAtEpoch: $0.updatedAtEpoch
+                )
+            },
+            duplicateActivitiesToEnd: plan.duplicateActivitiesToEnd.map {
+                ExistingActivitySnapshot(
+                    activityID: $0.activityId,
+                    runID: $0.runId,
+                    isTerminal: $0.isTerminal,
+                    updatedAtEpoch: $0.updatedAtEpoch
+                )
+            },
             primaryActivityIDByRunID: primaryByRunID,
-            runIDsToStart: runIDsToStart,
-            remainingLiveCount: remainingLiveCount
+            runIDsToStart: plan.runIdsToStart,
+            remainingLiveCount: Int(plan.remainingLiveCount)
         )
     }
 
     /// API call to upload the device's ActivityKit push-to-start token.
     public static func registerStartTokenRequest(token: String, environment: String) -> APICall {
-        APICall(
-            method: "PUT",
-            path: "/api/v1/companion/live-activity-start-token",
-            body: [
-                "token": .string(token),
-                "environment": .string(environment),
-            ]
-        )
+        decodeAPICall(ccCompLiveActivityRegisterStartTokenRequest(token: token, environment: environment))
     }
 
     /// API call to clear the device's ActivityKit push-to-start token.
     public static func clearStartTokenRequest() -> APICall {
-        APICall(method: "DELETE", path: "/api/v1/companion/live-activity-start-token", body: [:])
+        decodeAPICall(ccCompLiveActivityClearStartTokenRequest())
     }
 
     /// API call to register an active Live Activity's per-run APNs update token.
     public static func registerActivityTokenRequest(runID: String, token: String) -> APICall? {
-        guard isUUID(runID) else { return nil }
-        return APICall(
-            method: "PUT",
-            path: "/api/v1/companion/live-activities/\(runID)/token",
-            body: ["token": .string(token)]
-        )
+        ccCompLiveActivityRegisterActivityTokenRequest(runId: runID, token: token).map(decodeAPICall)
     }
 
     /// API call to remove an ended/dismissed Live Activity's per-run APNs update token.
     public static func clearActivityTokenRequest(runID: String) -> APICall? {
-        guard isUUID(runID) else { return nil }
-        return APICall(
-            method: "DELETE",
-            path: "/api/v1/companion/live-activities/\(runID)/token",
-            body: [:]
-        )
+        ccCompLiveActivityClearActivityTokenRequest(runId: runID).map(decodeAPICall)
     }
 
     /// Whether a run should be tracked with a Live Activity while the companion app is active.
     public static func shouldTrackLocally(_ run: API.Run, now: Date = Date()) -> Bool {
-        guard RunLogic.liveStates.contains(run.state.rawValue) else { return false }
-        if run.purpose != .chat {
-            return true
-        }
-        if run.toolCalls > 0 || !run.plan.isEmpty || CompanionActivityLogic.needsAttention(run) {
-            return true
-        }
-        guard let started = APIDate.parse(run.startedAt) else { return false }
-        return now.timeIntervalSince(started) >= chatGracePeriodSeconds
+        ccCompLiveActivityShouldTrackLocally(run: rustRunSnapshot(run), nowEpochSecs: now.timeIntervalSince1970)
     }
 
     /// Builds static Live Activity attributes from an API run snapshot.
     public static func attributes(for run: API.Run) -> AgentRunLiveActivityAttributesPayload {
-        let startedEpoch = Int64((APIDate.parse(run.startedAt) ?? Date()).timeIntervalSince1970)
+        let attrs = ccCompLiveActivityAttributes(run: rustRunSnapshot(run), nowEpochSecs: Date().timeIntervalSince1970)
         return AgentRunLiveActivityAttributesPayload(
-            runID: run.id,
-            title: clip(CompanionActivityLogic.title(of: run), max: 90),
-            harness: run.harness,
-            agentName: clip(run.agent.name, max: 40),
-            purpose: run.purpose.rawValue,
-            chatID: run.chatId,
-            startedAtEpoch: startedEpoch
+            runID: attrs.runId,
+            title: attrs.title,
+            harness: attrs.harness,
+            agentName: attrs.agentName,
+            purpose: attrs.purpose,
+            chatID: attrs.chatId,
+            startedAtEpoch: attrs.startedAtEpoch
         )
     }
 
     /// Builds mutable Live Activity content state from an API run snapshot.
     public static func contentState(for run: API.Run, now: Date = Date()) -> AgentRunLiveActivityState {
-        let stepsTotal = run.plan.count
-        let stepsDone = run.plan.filter { $0.state == .done }.count
-        let currentStep = run.plan.first(where: { $0.state == .current })?.text ?? ""
+        let s = ccCompLiveActivityContentState(run: rustRunSnapshot(run), nowEpochSecs: now.timeIntervalSince1970)
         return AgentRunLiveActivityState(
-            state: run.state.rawValue,
-            statusLabel: statusLabel(for: run),
-            currentStep: clip(currentStep, max: 90),
-            toolCalls: run.toolCalls,
-            stepsDone: stepsDone,
-            stepsTotal: stepsTotal,
-            needsAttention: CompanionActivityLogic.needsAttention(run),
-            updatedAtEpoch: Int64(now.timeIntervalSince1970)
+            state: s.state,
+            statusLabel: s.statusLabel,
+            currentStep: s.currentStep,
+            toolCalls: Int(s.toolCalls),
+            stepsDone: Int(s.stepsDone),
+            stepsTotal: Int(s.stepsTotal),
+            needsAttention: s.needsAttention,
+            updatedAtEpoch: s.updatedAtEpoch
         )
     }
 
     /// Compares two content states ignoring `updatedAtEpoch` so foreground polling doesn't
     /// issue redundant ActivityKit updates when nothing visible changed.
     public static func visiblyEqual(_ a: AgentRunLiveActivityState, _ b: AgentRunLiveActivityState) -> Bool {
-        a.state == b.state
-            && a.statusLabel == b.statusLabel
-            && a.currentStep == b.currentStep
-            && a.toolCalls == b.toolCalls
-            && a.stepsDone == b.stepsDone
-            && a.stepsTotal == b.stepsTotal
-            && a.needsAttention == b.needsAttention
+        ccCompLiveActivityVisiblyEqual(a: rustState(a), b: rustState(b))
     }
 
     /// Compact trailing label for the Dynamic Island pill when not showing a live timer.
     public static func compactTrailingBadge(for state: AgentRunLiveActivityState) -> String? {
-        if state.needsAttention { return "Needs You" }
-        switch state.state {
-        case "completed": return "Done"
-        case "failed": return "Failed"
-        case "cancelled": return "Stopped"
-        default: break
-        }
-        if state.stepsTotal > 0 {
-            return "\(state.stepsDone)/\(state.stepsTotal)"
-        }
-        return nil
+        ccCompLiveActivityCompactTrailingBadge(state: rustState(state))
     }
 
     /// SF Symbol for a run's current state (falls back to the harness symbol while active).
     public static func statusSymbol(for state: AgentRunLiveActivityState, harness: String) -> String {
-        if state.needsAttention {
-            return "exclamationmark.circle.fill"
-        }
-        switch state.state {
-        case "completed": return "checkmark.circle.fill"
-        case "failed": return "xmark.circle.fill"
-        case "cancelled": return "stop.circle.fill"
-        case "paused": return "pause.circle.fill"
-        case "waiting_for_quota": return "hourglass"
-        default: return CompanionActivityLogic.harnessSymbol(harness)
-        }
+        ccCompLiveActivityStatusSymbol(state: rustState(state), harness: harness)
     }
 
     /// Deep link opened when tapping the Lock Screen Live Activity or Dynamic Island.
     public static func deepLinkURL(runID: String, chatID: String?) -> URL {
-        if let chatID, isUUID(chatID), let url = URL(string: "vesper://chat/\(chatID)") {
-            return url
-        }
-        if isUUID(runID), let url = URL(string: "vesper://run/\(runID)") {
-            return url
-        }
-        return URL(string: "vesper://mission")!
+        URL(string: ccCompLiveActivityDeepLink(runId: runID, chatId: chatID)) ?? URL(string: "vesper://mission")!
     }
 
-    private static func statusLabel(for run: API.Run) -> String {
-        switch run.state {
-        case .running: return "Working"
-        case .starting: return "Starting"
-        default: return CompanionActivityLogic.stateLabel(run)
-        }
+    private static func rustRunSnapshot(_ run: API.Run) -> CcCompRunSnapshot {
+        CcCompRunSnapshot(
+            id: run.id,
+            state: run.state.rawValue,
+            purpose: run.purpose.rawValue,
+            waitReason: run.waitReason?.rawValue,
+            workTitle: run.workTitle,
+            harness: run.harness,
+            agentName: run.agent.name,
+            chatId: run.chatId,
+            startedAt: run.startedAt,
+            toolCalls: Int64(run.toolCalls),
+            plan: run.plan.map { CcCompPlanStepInput(state: $0.state.rawValue, text: $0.text) }
+        )
     }
 
-    private static func isUUID(_ s: String) -> Bool {
-        s.range(of: uuidRegex, options: .regularExpression) != nil
+    private static func rustState(_ state: AgentRunLiveActivityState) -> CcCompLiveActivityState {
+        CcCompLiveActivityState(
+            state: state.state,
+            statusLabel: state.statusLabel,
+            currentStep: state.currentStep,
+            toolCalls: Int64(state.toolCalls),
+            stepsDone: Int64(state.stepsDone),
+            stepsTotal: Int64(state.stepsTotal),
+            needsAttention: state.needsAttention,
+            updatedAtEpoch: state.updatedAtEpoch
+        )
     }
 
-    private static func clip(_ s: String, max: Int) -> String {
-        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > max else { return trimmed }
-        return String(trimmed.prefix(max - 1)) + "…"
+    private static func decodeAPICall(_ call: CcCompApiCall) -> APICall {
+        let body = (try? JSONDecoder().decode(APIBody.self, from: Data(call.bodyJson.utf8))) ?? [:]
+        return APICall(method: call.method, path: call.path, body: body)
     }
 }
