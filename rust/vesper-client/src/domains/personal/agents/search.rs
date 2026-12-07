@@ -242,6 +242,122 @@ struct RouteReq {
     id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeSrchSectionGroup {
+    pub id: String,
+    pub title: String,
+    pub icon: String,
+    pub indices: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PeSrchPrefOverride {
+    Pinned { chat_scoped: bool },
+    Muted { chat_scoped: bool },
+    Cleared,
+}
+
+impl From<PeSrchPrefOverride> for PrefOverride {
+    fn from(value: PeSrchPrefOverride) -> Self {
+        match value {
+            PeSrchPrefOverride::Pinned { chat_scoped } => PrefOverride::Pinned { chat_scoped },
+            PeSrchPrefOverride::Muted { chat_scoped } => PrefOverride::Muted { chat_scoped },
+            PeSrchPrefOverride::Cleared => PrefOverride::Cleared,
+        }
+    }
+}
+
+impl From<PrefOverride> for PeSrchPrefOverride {
+    fn from(value: PrefOverride) -> Self {
+        match value {
+            PrefOverride::Pinned { chat_scoped } => PeSrchPrefOverride::Pinned { chat_scoped },
+            PrefOverride::Muted { chat_scoped } => PeSrchPrefOverride::Muted { chat_scoped },
+            PrefOverride::Cleared => PeSrchPrefOverride::Cleared,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeSrchPinState {
+    pub is_pinned: bool,
+    pub is_muted: bool,
+    pub pin_scope_label: Option<String>,
+    pub override_after_clearing: Option<PeSrchPrefOverride>,
+}
+
+#[uniffi::export]
+pub fn pe_srch_route_path(route: String, id: Option<String>) -> Option<String> {
+    api_route_path(&route, id.as_deref()).ok()
+}
+
+#[uniffi::export]
+pub fn pe_srch_group_sections(kinds: Vec<String>) -> Vec<PeSrchSectionGroup> {
+    group_sections(&kinds)
+        .into_iter()
+        .map(|s| PeSrchSectionGroup {
+            id: s.id,
+            title: s.title,
+            icon: s.icon,
+            indices: s.indices.into_iter().map(|i| i as u32).collect(),
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn pe_srch_kind_display_name(kind: String) -> String {
+    kind_display_name(&kind)
+}
+
+#[uniffi::export]
+pub fn pe_srch_kind_icon(kind: String) -> String {
+    kind_icon(&kind).to_string()
+}
+
+#[uniffi::export]
+pub fn pe_srch_similarity_badge(score: f64) -> String {
+    similarity_badge(score)
+}
+
+#[uniffi::export]
+pub fn pe_srch_model_display_name(model: String) -> String {
+    model_display_name(&model)
+}
+
+#[uniffi::export]
+pub fn pe_srch_pin_state(
+    item_pinned: bool,
+    item_pin_scope: Option<String>,
+    pref_override: Option<PeSrchPrefOverride>,
+) -> PeSrchPinState {
+    let raw_override = pref_override.map(PrefOverride::from);
+    PeSrchPinState {
+        is_pinned: is_pinned(item_pinned, raw_override.as_ref()),
+        is_muted: is_muted(raw_override.as_ref()),
+        pin_scope_label: pin_scope_label(
+            item_pinned,
+            item_pin_scope.as_deref(),
+            raw_override.as_ref(),
+        )
+        .map(str::to_string),
+        override_after_clearing: override_after_clearing(
+            item_pinned,
+            item_pin_scope.as_deref(),
+            raw_override.as_ref(),
+        )
+        .map(PeSrchPrefOverride::from),
+    }
+}
+
+#[uniffi::export]
+pub fn pe_srch_clear_chat_scopes(
+    item_pin_scope: Option<String>,
+    pref_override: Option<PeSrchPrefOverride>,
+    chat_id: String,
+) -> Vec<Option<String>> {
+    let raw_override = pref_override.map(PrefOverride::from);
+    clear_chat_scopes(item_pin_scope.as_deref(), raw_override.as_ref(), &chat_id)
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "search.sections" => {

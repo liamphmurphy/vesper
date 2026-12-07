@@ -2,17 +2,7 @@ import Foundation
 import VesperClient
 
 /// One highlighted token with paired colours for the light and dark themes ("#RRGGBB").
-public struct CodeToken: Sendable, Equatable {
-    public var content: String
-    public var light: String?
-    public var dark: String?
-
-    public init(content: String, light: String?, dark: String?) {
-        self.content = content
-        self.light = light
-        self.dark = dark
-    }
-}
+public typealias CodeToken = HlCodeToken
 
 /// Native Rust (`syntect`) syntax highlighter exposed through `VesperClient`, running off the main
 /// thread inside an actor with a bounded LRU cache.
@@ -58,9 +48,7 @@ public actor CodeHighlighter {
         let key = Key(code: code, language: language)
         if let hit = cache[key] { return hit }
         guard let lines = hlHighlightCode(code: code, language: language) else { return nil }
-        let tokens: [[CodeToken]] = lines.map { line in
-            line.tokens.map { t in CodeToken(content: t.content, light: t.light, dark: t.dark) }
-        }
+        let tokens = lines.map(\.tokens)
         remember(key, tokens)
         return tokens
     }
@@ -86,23 +74,9 @@ public actor CodeHighlighter {
 
 /// The palette colours code tokens are drawn in: the page's chart colours (`--viz-*`), as
 /// `useVizPalette` reads them, with lib/chat-svg.ts's defaults.
-public struct CodePalette: Sendable, Equatable {
-    public var ink: String
-    public var muted: String
-    /// `--viz-1` … `--viz-8`.
-    public var series: [String]
-
-    public init(ink: String, muted: String, series: [String]) {
-        self.ink = ink
-        self.muted = muted
-        self.series = series
-    }
-
-    /// lib/chat-svg.ts `VIZ_LIGHT` / `VIZ_DARK`.
+extension CodePalette {
     public static let light = CodePalette(ink: "#17151F", muted: "#55526A", series: ["#2A78D6", "#EB6834", "#1BAF7A", "#EDA100", "#E87BA4", "#008300", "#6250D6", "#E34948"])
     public static let dark = CodePalette(ink: "#EEEDF3", muted: "#A4A1B3", series: ["#3987E5", "#D95926", "#199E70", "#C98500", "#D55181", "#008300", "#9085E9", "#E66767"])
-
-    /// The page's palette from its tokens, falling back per colour to the mode's defaults.
     public init(theme: ThemeTokens) {
         let fallback = theme.mode == .dark ? CodePalette.dark : CodePalette.light
         let pick = { (name: String, value: String) in theme.colors["viz-\(name)"].flatMap { RGBA(hex: $0) != nil ? $0 : nil } ?? value }
@@ -112,8 +86,6 @@ public struct CodePalette: Sendable, Equatable {
             series: fallback.series.enumerated().map { pick(String($0.offset + 1), $0.element) }
         )
     }
-
-    /// web/lib/code-colors.ts `tokenColor`: token colour re-hued onto the palette, greys to ink or muted.
     public func color(for source: String?) -> String {
         guard let source, source.count == 7, let rgba = RGBA(hex: source) else { return ink }
         let (h, s, l) = Self.hsl(rgba)
@@ -121,8 +93,6 @@ public struct CodePalette: Sendable, Equatable {
         let slot = h < 15 || h >= 345 ? 7 : h < 45 ? 1 : h < 75 ? 3 : h < 160 ? 2 : h < 195 ? 5 : h < 255 ? 0 : h < 290 ? 6 : 4
         return slot < series.count ? series[slot] : ink
     }
-
-    /// lib/persona-ui.ts `hexToHsl`.
     static func hsl(_ c: RGBA) -> (h: Double, s: Double, l: Double) {
         let maxC = max(c.red, c.green, c.blue)
         let minC = min(c.red, c.green, c.blue)

@@ -40,27 +40,9 @@ extension JSONValue {
     }
 }
 
-public enum ChatDiffMode: String, Sendable, Equatable, Hashable {
-    case code
-    case prose
-}
-
-public enum ChatDiffLineKind: String, Sendable, Equatable, Hashable {
-    case context
-    case added
-    case removed
-    case hunkHeader
-}
-
-public struct ChatDiffWordSpan: Sendable, Equatable, Hashable {
-    public var text: String
-    public var changed: Bool
-
-    public init(text: String, changed: Bool) {
-        self.text = text
-        self.changed = changed
-    }
-}
+public typealias ChatDiffMode = RbDiffMode
+public typealias ChatDiffLineKind = RbDiffLineKind
+public typealias ChatDiffWordSpan = RbDiffWordSpan
 
 public struct ChatDiffLine: Sendable, Equatable, Hashable, Identifiable {
     public var id: Int
@@ -146,32 +128,26 @@ public struct ChatDiffSpec: Sendable, Equatable, Hashable {
     /// or a raw unified diff (`---`/`+++`/`@@` or `+`/`-` lines) via the Rust core
     /// (`rich_blocks/comparisons/diff.rs`).
     public static func parse(_ code: String, info: String? = nil) -> Result<ChatDiffSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbDiff(source: code, info: info) }, map: { diff in
+        RustRichBlock.parse({ try parseRbDiff(source: code, info: info) }) { diff in
             ChatDiffSpec(
                 title: diff.title,
                 filename: diff.filename,
                 language: diff.language,
-                mode: diff.mode == .prose ? .prose : .code,
+                mode: diff.mode,
                 lines: diff.lines.map { line in
-                    let kind: ChatDiffLineKind = switch line.kind {
-                    case .context: .context
-                    case .added: .added
-                    case .removed: .removed
-                    case .hunkHeader: .hunkHeader
-                    }
-                    return ChatDiffLine(
+                    ChatDiffLine(
                         id: Int(line.id),
-                        kind: kind,
+                        kind: line.kind,
                         oldLine: line.oldLine.map(Int.init),
                         newLine: line.newLine.map(Int.init),
                         text: line.text,
-                        wordSpans: line.wordSpans.map { ChatDiffWordSpan(text: $0.text, changed: $0.changed) }
+                        wordSpans: line.wordSpans
                     )
                 },
                 additions: Int(diff.additions),
                 deletions: Int(diff.deletions)
             )
-        })
+        }
     }
 
     public static func buildFromPair(
@@ -403,47 +379,14 @@ public struct ChatDiffSpec: Sendable, Equatable, Hashable {
 
 // MARK: - Compare / Weighted Decision Matrix (LAZYAGENTS-319)
 
-public struct ChatCompareMatrixOption: Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var name: String
-    public var subtitle: String?
-    public var recommended: Bool
+public typealias ChatCompareMatrixOption = RbCompareMatrixOption
 
-    public init(id: String, name: String, subtitle: String? = nil, recommended: Bool = false) {
-        self.id = id
-        self.name = name
-        self.subtitle = subtitle
-        self.recommended = recommended
+extension RbCompareMatrixOption: Identifiable {
+    public init(id: String, name: String) {
+        self.init(id: id, name: name, subtitle: nil, recommended: false)
     }
 }
 
-public struct ChatCompareCriterion: Sendable, Equatable, Hashable, Identifiable {
-    public var id: Int
-    public var name: String
-    public var weight: Double?
-    public var dealbreaker: Bool
-    public var winner: String?
-    public var values: [String: String]
-    public var scores: [String: Double]
-
-    public init(
-        id: Int,
-        name: String,
-        weight: Double? = nil,
-        dealbreaker: Bool = false,
-        winner: String? = nil,
-        values: [String: String] = [:],
-        scores: [String: Double] = [:]
-    ) {
-        self.id = id
-        self.name = name
-        self.weight = weight
-        self.dealbreaker = dealbreaker
-        self.winner = winner
-        self.values = values
-        self.scores = scores
-    }
-}
 
 public struct ChatCompareSpec: Sendable, Equatable, Hashable {
     public var title: String?
@@ -498,13 +441,11 @@ public struct ChatCompareSpec: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/comparisons/compare.rs`).
     public static func parse(_ code: String) -> Result<ChatCompareSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbCompare(source: code) }, map: { spec in
+        RustRichBlock.parse({ try parseRbCompare(source: code) }) { spec in
             ChatCompareSpec(
                 title: spec.title,
                 subtitle: spec.subtitle,
-                options: spec.options.map {
-                    ChatCompareMatrixOption(id: $0.id, name: $0.name, subtitle: $0.subtitle, recommended: $0.recommended)
-                },
+                options: spec.options,
                 criteria: spec.criteria.map {
                     ChatCompareCriterion(
                         id: Int($0.id),
@@ -517,6 +458,6 @@ public struct ChatCompareSpec: Sendable, Equatable, Hashable {
                     )
                 }
             )
-        })
+        }
     }
 }

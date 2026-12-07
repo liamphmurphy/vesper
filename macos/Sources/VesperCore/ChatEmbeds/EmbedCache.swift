@@ -4,21 +4,6 @@ import VesperClient
 /// A block drawn once off-screen: a one-page PDF (vector, so it stays sharp at any zoom) and its size
 /// in points. `svg` is the self-contained SVG Save to Library sends, for diagrams; `ascent` is how far
 /// the baseline sits below the top, for math set inline with text.
-public struct RenderedEmbed: Sendable, Equatable {
-    public var pdf: Data
-    public var width: Double
-    public var height: Double
-    public var ascent: Double?
-    public var svg: String?
-
-    public init(pdf: Data, width: Double, height: Double, ascent: Double? = nil, svg: String? = nil) {
-        self.pdf = pdf
-        self.width = width
-        self.height = height
-        self.ascent = ascent
-        self.svg = svg
-    }
-}
 
 /// A least-recently-used cache with a count and a cost limit, safe from any thread. Rendered embeds
 /// are keyed per message, theme and source (`EmbedCacheKey`), so a transcript that scrolls back, or a

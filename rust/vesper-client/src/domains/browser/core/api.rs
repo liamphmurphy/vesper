@@ -50,6 +50,24 @@ pub fn normalize_stop_reason(raw: &str) -> String {
     }
 }
 
+// MARK: - Typed UniFFI exports
+
+#[uniffi::export]
+pub fn br_api_extension_route_path(route: String, id: Option<String>) -> Option<String> {
+    extension_route_path(&route, id.as_deref()).ok()
+}
+
+#[uniffi::export]
+pub fn br_api_stop_share_body(reason: String) -> String {
+    let normalized = normalize_stop_reason(&reason);
+    serde_json::json!({ "reason": normalized }).to_string()
+}
+
+#[uniffi::export]
+pub fn br_api_add_never_share_body(host: String) -> String {
+    serde_json::json!({ "host": host }).to_string()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RoutePathReq {

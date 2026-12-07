@@ -1,23 +1,9 @@
 import Foundation
 import VesperClient
 
-public struct DockedChatStarter: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let icon: String
-    public let title: String
-    public let prompt: String
+public typealias DockedChatStarter = CcChatDockedStarter
 
-    public init(id: String? = nil, icon: String, title: String, prompt: String) {
-        self.id = id ?? title
-        self.icon = icon
-        self.title = title
-        self.prompt = prompt
-    }
-
-    fileprivate init(_ rust: CcChatDockedStarter) {
-        self.init(id: rust.id, icon: rust.icon, title: rust.title, prompt: rust.prompt)
-    }
-}
+extension CcChatDockedStarter: Identifiable {}
 
 /// Pure formatting, context-marker, and starter helpers for native Companion Chat
 /// (`app:work`) and Knowledge Chat (`app:knowledge` / `page:<id>`).
@@ -28,7 +14,7 @@ public enum WorkCompanionLogic {
 
     public static func companionWelcome() -> (whereText: String, intro: String, starters: [DockedChatStarter]) {
         let rust = ccChatWorkCompanionWelcome()
-        return (rust.whereText, rust.intro, rust.starters.map(DockedChatStarter.init))
+        return (rust.whereText, rust.intro, rust.starters)
     }
 
     public static func knowledgeContextBody(
@@ -51,12 +37,12 @@ public enum WorkCompanionLogic {
 
     public static func knowledgeWelcome(pageTitle: String?, screen: String?) -> (whereText: String, intro: String, starters: [DockedChatStarter]) {
         let rust = ccChatWorkCompanionKnowledgeWelcome(pageTitle: pageTitle, screen: screen)
-        return (rust.whereText, rust.intro, rust.starters.map(DockedChatStarter.init))
+        return (rust.whereText, rust.intro, rust.starters)
     }
 
     public static func mapsWelcome(dateLabel: String) -> (whereText: String, intro: String, starters: [DockedChatStarter]) {
         let rust = ccChatWorkCompanionMapsWelcome(dateLabel: dateLabel)
-        return (rust.whereText, rust.intro, rust.starters.map(DockedChatStarter.init))
+        return (rust.whereText, rust.intro, rust.starters)
     }
 
     public static func mapsContextBody(

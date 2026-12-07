@@ -6,25 +6,31 @@ use super::util::{base64_decode, format_iso8601_millis, format_utc_compact};
 
 pub const OSC52_MAX_PAYLOAD: usize = 1 << 20;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ShortcutItem {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct EnTlTermShortcutItem {
     pub keys: String,
     pub description: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ShortcutGroup {
+pub type ShortcutItem = EnTlTermShortcutItem;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct EnTlTermShortcutGroup {
     pub title: String,
-    pub items: Vec<ShortcutItem>,
+    pub items: Vec<EnTlTermShortcutItem>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EditedFileStat {
+pub type ShortcutGroup = EnTlTermShortcutGroup;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct EnTlTermEditedFileStat {
     #[serde(default)]
     pub additions: i64,
     #[serde(default)]
     pub deletions: i64,
 }
+
+pub type EditedFileStat = EnTlTermEditedFileStat;
 
 fn bracket_host(host: &str) -> String {
     if host.contains(':') && !host.starts_with('[') {
@@ -390,6 +396,239 @@ pub fn nav_action(navigator_id: &str, item_id: &str) -> Option<&'static str> {
         "action:fullscreen" => Some("fullscreen"),
         "action:shortcuts" => Some("shortcuts"),
         "action:settings" => Some("settings"),
+        _ => None,
+    }
+}
+
+// --- Typed UniFFI exports ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EnTlTermConnection {
+    Connecting,
+    Connected,
+    Disconnected,
+}
+
+impl EnTlTermConnection {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Connecting => "connecting",
+            Self::Connected => "connected",
+            Self::Disconnected => "disconnected",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnTlTermPill {
+    pub label: String,
+    pub tone: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnTlTermEditedTotals {
+    pub files: i64,
+    pub additions: i64,
+    pub deletions: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EnTlTermNavAction {
+    SendToChat,
+    HandBack,
+    RevertEdits,
+    Detach,
+    OpenChat,
+    Reconnect,
+    Start,
+    Fullscreen,
+    Shortcuts,
+    Settings,
+}
+
+#[uniffi::export]
+pub fn en_tl_term_socket_url(
+    scheme: Option<String>,
+    host: Option<String>,
+    port: i64,
+    cols: i64,
+    rows: i64,
+) -> Option<String> {
+    socket_url(scheme.as_deref(), host.as_deref(), port, cols, rows)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_origin(
+    scheme: Option<String>,
+    host: Option<String>,
+    port: Option<i64>,
+) -> Option<String> {
+    origin(scheme.as_deref(), host.as_deref(), port)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_resize_message(cols: i64, rows: i64) -> String {
+    resize_message(cols, rows)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_status_tone(state: String) -> String {
+    status_tone(&state).to_string()
+}
+
+#[uniffi::export]
+pub fn en_tl_term_status_label(enabled: bool, state: String, step: Option<String>) -> String {
+    status_label(enabled, &state, step.as_deref())
+}
+
+#[uniffi::export]
+pub fn en_tl_term_pill(
+    connection: EnTlTermConnection,
+    enabled: bool,
+    state: String,
+    step: Option<String>,
+) -> EnTlTermPill {
+    let (label, tone) = pill(connection.as_str(), enabled, &state, step.as_deref());
+    EnTlTermPill { label, tone }
+}
+
+#[uniffi::export]
+pub fn en_tl_term_is_busy(state: String, action: Option<String>) -> bool {
+    is_busy(&state, action.as_deref())
+}
+
+#[uniffi::export]
+pub fn en_tl_term_is_fullscreen_shortcut(
+    key: String,
+    command: bool,
+    control: bool,
+    option: bool,
+    shift: bool,
+) -> bool {
+    is_fullscreen_shortcut(&key, command, control, option, shift)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_tmux_prefix_label(prefix: Option<String>) -> String {
+    tmux_prefix_label(prefix.as_deref()).to_string()
+}
+
+#[uniffi::export]
+pub fn en_tl_term_shortcut_groups(tmux_prefix: Option<String>) -> Vec<EnTlTermShortcutGroup> {
+    shortcut_groups(tmux_prefix.as_deref())
+}
+
+#[uniffi::export]
+pub fn en_tl_term_osc52_text(content: Vec<u8>) -> Option<String> {
+    if content.is_empty() || content.len() > OSC52_MAX_PAYLOAD / 4 * 3 {
+        return None;
+    }
+    String::from_utf8(content).ok()
+}
+
+#[uniffi::export]
+pub fn en_tl_term_snapshot_lines(text: String, max_lines: i64) -> Vec<String> {
+    snapshot_lines(&text, max_lines)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_snapshot_filename(epoch_secs: i64) -> String {
+    snapshot_filename(epoch_secs)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_snapshot_markdown(
+    lines: Vec<String>,
+    selection: Option<String>,
+    cols: i64,
+    rows: i64,
+    epoch_ms: i64,
+) -> String {
+    snapshot_markdown(&lines, selection.as_deref(), cols, rows, epoch_ms)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_fence(text: String) -> String {
+    fence(&text)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_wants_secure_input(
+    enabled: bool,
+    terminal_focused: bool,
+    window_is_key: bool,
+) -> bool {
+    wants_secure_input(enabled, terminal_focused, window_is_key)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_chat_session_tone(state: String) -> String {
+    chat_session_tone(&state).to_string()
+}
+
+#[uniffi::export]
+pub fn en_tl_term_chat_session_label(
+    state: String,
+    available: bool,
+    step: Option<String>,
+) -> String {
+    chat_session_label(&state, available, step.as_deref())
+}
+
+#[uniffi::export]
+pub fn en_tl_term_chat_session_pill(
+    connection: EnTlTermConnection,
+    state: String,
+    available: bool,
+    step: Option<String>,
+) -> EnTlTermPill {
+    let (label, tone) = chat_session_pill(connection.as_str(), &state, available, step.as_deref());
+    EnTlTermPill { label, tone }
+}
+
+#[uniffi::export]
+pub fn en_tl_term_is_chat_session_busy(state: String, has_action: bool) -> bool {
+    is_chat_session_busy(&state, has_action)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_is_chat_session_active(state: String) -> bool {
+    is_chat_session_active(&state)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_short_sha(sha: String) -> String {
+    short_sha(&sha)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_edited_totals(files: Vec<EnTlTermEditedFileStat>) -> EnTlTermEditedTotals {
+    let (count, additions, deletions) = edited_totals(&files);
+    EnTlTermEditedTotals {
+        files: count,
+        additions,
+        deletions,
+    }
+}
+
+#[uniffi::export]
+pub fn en_tl_term_edited_summary(files: Vec<EnTlTermEditedFileStat>) -> String {
+    edited_summary(&files)
+}
+
+#[uniffi::export]
+pub fn en_tl_term_nav_action(navigator_id: String, item_id: String) -> Option<EnTlTermNavAction> {
+    match nav_action(&navigator_id, &item_id)? {
+        "sendToChat" => Some(EnTlTermNavAction::SendToChat),
+        "handBack" => Some(EnTlTermNavAction::HandBack),
+        "revertEdits" => Some(EnTlTermNavAction::RevertEdits),
+        "detach" => Some(EnTlTermNavAction::Detach),
+        "openChat" => Some(EnTlTermNavAction::OpenChat),
+        "reconnect" => Some(EnTlTermNavAction::Reconnect),
+        "start" => Some(EnTlTermNavAction::Start),
+        "fullscreen" => Some(EnTlTermNavAction::Fullscreen),
+        "shortcuts" => Some(EnTlTermNavAction::Shortcuts),
+        "settings" => Some(EnTlTermNavAction::Settings),
         _ => None,
     }
 }

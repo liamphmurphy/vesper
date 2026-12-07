@@ -3,9 +3,9 @@ import VesperClient
 
 // MARK: - Live Entity References in Chat (LAZYAGENTS-317)
 
-public enum ChatEntityRef: Sendable, Equatable, Hashable, Identifiable {
-    case page(ref: String)
+public typealias ChatEntityRef = CcChatEntityRef
 
+extension CcChatEntityRef: Identifiable {
     public var id: String {
         switch self {
         case .page(let ref): "page:\(ref.lowercased())"
@@ -17,13 +17,6 @@ public enum ChatEntityRef: Sendable, Equatable, Hashable, Identifiable {
         case .page(let ref): ref
         }
     }
-
-    fileprivate init(_ rust: CcChatEntityRef) {
-        switch rust {
-        case .page(let refPath):
-            self = .page(ref: refPath)
-        }
-    }
 }
 
 public enum ChatEntityRefExtractor {
@@ -32,11 +25,11 @@ public enum ChatEntityRefExtractor {
     /// Extracts Knowledge page entity refs (`[[page:Path]]`, `[[Wiki Page]]`) outside fenced code blocks
     /// and inline code spans. Preserves first-seen order and deduplicates.
     public static func extract(from markdown: String) -> [ChatEntityRef] {
-        ccChatEntityRefExtract(markdown: markdown).map(ChatEntityRef.init)
+        ccChatEntityRefExtract(markdown: markdown)
     }
 
     public static func parseBracketRef(_ inner: String) -> ChatEntityRef? {
-        ccChatEntityRefParseBracket(inner: inner).map(ChatEntityRef.init)
+        ccChatEntityRefParseBracket(inner: inner)
     }
 
     /// Formats total token count compactly (e.g. `14.2k tok`).

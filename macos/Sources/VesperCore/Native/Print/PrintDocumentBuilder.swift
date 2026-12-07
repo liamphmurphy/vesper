@@ -8,15 +8,7 @@ public enum PrintDocumentBuilder {
 
     // MARK: - Callout Tones & Print Segments
 
-    public enum CalloutTone: String, Sendable, Equatable {
-        case note, tip, warning, danger, quote
-
-        public static func from(type: String) -> CalloutTone {
-            let json = knPanelsCall(op: "print.callout_tone", inputJson: RustBridge.encode(StrReq(text: type)))
-            let raw = RustBridge.decode(ToneRes.self, from: json)?.tone ?? "note"
-            return CalloutTone(rawValue: raw) ?? .note
-        }
-    }
+    public typealias CalloutTone = KlCalloutTone
 
     public enum PrintSegment: Sendable, Equatable {
         case markdown(String)
@@ -24,67 +16,37 @@ public enum PrintDocumentBuilder {
         case embed(raw: String, fallbackLabel: String, embed: KnowledgeEmbed?)
     }
 
-    private struct StrReq: Encodable { let text: String }
-    private struct TextRes: Decodable { let text: String }
-    private struct ToneRes: Decodable { let tone: String }
-    private struct BoolRes: Decodable { let result: Bool }
-    private struct ValReq: Encodable { let value: JSONValue }
-    private struct StripHeadingReq: Encodable { let md: String; let title: String }
-    private struct EmbedDTO: Encodable {
-        let ref: String; let kind: String; let title: String?; let url: String?
-        let contentType: String?; let available: Bool
+    private static func encodeJSON<T: Encodable>(_ value: T, fallback: String) -> String {
+        guard let data = try? JSONEncoder().encode(value),
+              let str = String(data: data, encoding: .utf8) else {
+            return fallback
+        }
+        return str
     }
-    private struct PrepareReq: Encodable {
-        let body: String; let title: String; let embeds: [EmbedDTO]; let stripTitle: Bool
-    }
-    private struct SegmentDTO: Decodable {
-        let kind: String
-        let content: String?
-        let calloutType: String?
-        let tone: String?
-        let title: String?
-        let body: String?
-        let raw: String?
-        let fallbackLabel: String?
-        let embedIndex: Int?
-    }
-    private struct PropsReq: Encodable { let properties: [String: JSONValue] }
-    private struct KVPairDTO: Decodable { let key: String; let value: JSONValue }
-    private struct QueryRowDTO: Encodable { let title: String; let audience: String; let properties: [String: JSONValue] }
-    private struct QueryTableReq: Encodable { let rows: [QueryRowDTO]; let hasMore: Bool }
-    private struct QueryTableRes: Decodable { let columns: [String]; let rows: [[String]]; let footnote: String? }
 
     // MARK: - Text Helpers
 
     public static func formatPropertyValue(_ v: JSONValue) -> String {
-        let json = knPanelsCall(op: "print.format_property_value", inputJson: RustBridge.encode(ValReq(value: v)))
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? ""
+        klPrintFormatPropertyValue(valueJson: encodeJSON(v, fallback: "null"))
     }
 
     /// Replaces `[[target|label]]` with `label` and `[[folder/Page]]` with `Page`.
     public static func stripWikiBrackets(_ text: String) -> String {
-        let json = knPanelsCall(op: "print.strip_wiki_brackets", inputJson: RustBridge.encode(StrReq(text: text)))
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? text
+        klPrintStripWikiBrackets(text: text)
     }
 
     /// Drops a leading `# Title` line when it repeats the document's own title header.
     public static func stripDuplicateLeadingHeading(_ md: String, title: String) -> String {
-        let json = knPanelsCall(
-            op: "print.strip_duplicate_leading_heading",
-            inputJson: RustBridge.encode(StripHeadingReq(md: md, title: title))
-        )
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? md
+        klPrintStripDuplicateLeadingHeading(md: md, title: title)
     }
 
     /// Strips Obsidian `^block-id` suffixes outside fenced code blocks and inline code spans.
     public static func stripObsidianBlockIds(_ md: String) -> String {
-        let json = knPanelsCall(op: "print.strip_obsidian_block_ids", inputJson: RustBridge.encode(StrReq(text: md)))
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? md
+        klPrintStripObsidianBlockIds(md: md)
     }
 
     public static func embedFallbackLabel(_ raw: String) -> String {
-        let json = knPanelsCall(op: "print.embed_fallback_label", inputJson: RustBridge.encode(StrReq(text: raw)))
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? raw
+        klPrintEmbedFallbackLabel(raw: raw)
     }
 
     // MARK: - Knowledge Print Segmentation
@@ -95,43 +57,33 @@ public enum PrintDocumentBuilder {
         embeds: [KnowledgeEmbed] = [],
         stripTitle: Bool = true
     ) -> [PrintSegment] {
-        let req = PrepareReq(
+        let rustEmbeds = embeds.map {
+            KlPrintEmbedInput(
+                embedRef: $0.ref,
+                kind: $0.kind,
+                title: $0.title,
+                url: $0.url,
+                contentType: $0.contentType,
+                available: $0.available
+            )
+        }
+        return klPrintPrepareKnowledgePrint(
             body: body,
             title: title,
-            embeds: embeds.map {
-                EmbedDTO(
-                    ref: $0.ref,
-                    kind: $0.kind,
-                    title: $0.title,
-                    url: $0.url,
-                    contentType: $0.contentType,
-                    available: $0.available
-                )
-            },
+            embeds: rustEmbeds,
             stripTitle: stripTitle
-        )
-        let json = knPanelsCall(op: "print.prepare_knowledge_print", inputJson: RustBridge.encode(req))
-        let segs = RustBridge.decode([SegmentDTO].self, from: json, fallback: [])
-        return segs.compactMap { s in
-            switch s.kind {
-            case "markdown":
-                return .markdown(s.content ?? "")
-            case "callout":
-                return .callout(
-                    calloutType: s.calloutType ?? "note",
-                    tone: CalloutTone(rawValue: s.tone ?? "note") ?? .note,
-                    title: s.title ?? "",
-                    body: s.body ?? ""
-                )
-            case "embed":
-                let embed: KnowledgeEmbed? = s.embedIndex.flatMap { $0 < embeds.count ? embeds[$0] : nil }
-                return .embed(
-                    raw: s.raw ?? "",
-                    fallbackLabel: s.fallbackLabel ?? "",
-                    embed: embed
-                )
-            default:
-                return nil
+        ).map { seg in
+            switch seg {
+            case .markdown(let content):
+                return .markdown(content)
+            case .callout(let calloutType, let tone, let title, let body):
+                return .callout(calloutType: calloutType, tone: tone, title: title, body: body)
+            case .embed(let raw, let fallbackLabel, let embedIndex):
+                let embed: KnowledgeEmbed? = embedIndex.flatMap { idx in
+                    let i = Int(idx)
+                    return i < embeds.count ? embeds[i] : nil
+                }
+                return .embed(raw: raw, fallbackLabel: fallbackLabel, embed: embed)
             }
         }
     }
@@ -139,8 +91,9 @@ public enum PrintDocumentBuilder {
     // MARK: - Documents
 
     public static func visibleProperties(_ props: [String: JSONValue]) -> [(String, JSONValue)] {
-        let json = knPanelsCall(op: "print.visible_properties", inputJson: RustBridge.encode(PropsReq(properties: props)))
-        return RustBridge.decode([KVPairDTO].self, from: json, fallback: []).map { ($0.key, $0.value) }
+        klPrintVisiblePropertyKeys(keys: Array(props.keys)).compactMap { k in
+            props[k].map { (k, $0) }
+        }
     }
 
     /// A Knowledge page in one of its four paper styles. Metadata (the folder and properties) only
@@ -233,24 +186,47 @@ public enum PrintDocumentBuilder {
     /// The saved query's table as the page shows it: Name, its four most-used properties, Tags
     /// (the first three) and Audience.
     static func queryTable(_ table: KnowledgePageTable) -> PrintQueryTable {
-        let req = QueryTableReq(
-            rows: table.rows.map {
-                QueryRowDTO(title: $0.title, audience: $0.audience.rawValue, properties: $0.properties)
-            },
-            hasMore: table.hasMore
-        )
-        let json = knPanelsCall(op: "print.query_table", inputJson: RustBridge.encode(req))
-        if let res = RustBridge.decode(QueryTableRes.self, from: json) {
-            return PrintQueryTable(columns: res.columns, rows: res.rows, footnote: res.footnote)
+        let rustRows = table.rows.map {
+            KlPrintQueryRowInput(
+                title: $0.title,
+                audience: $0.audience.rawValue,
+                propertiesJson: encodeJSON($0.properties, fallback: "{}")
+            )
         }
-        return PrintQueryTable(columns: ["Name", "Tags", "Audience"], rows: [], footnote: nil)
+        return klPrintQueryTable(rows: rustRows, hasMore: table.hasMore)
     }
 
     /// Images the printout can fetch: the server's own paths, the web and inline data. Anything
     /// else (a `file:` URL in pasted markdown) prints as its alt text.
     public static func isPrintableImageURL(_ url: String) -> Bool {
-        let json = knPanelsCall(op: "print.is_printable_image_url", inputJson: RustBridge.encode(StrReq(text: url)))
-        return RustBridge.decode(BoolRes.self, from: json)?.result ?? false
+        klPrintIsPrintableImageUrl(url: url)
+    }
+}
+
+extension KlCalloutTone: RawRepresentable {
+    public var rawValue: String {
+        switch self {
+        case .note: "note"
+        case .tip: "tip"
+        case .warning: "warning"
+        case .danger: "danger"
+        case .quote: "quote"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "note": self = .note
+        case "tip": self = .tip
+        case "warning": self = .warning
+        case "danger": self = .danger
+        case "quote": self = .quote
+        default: return nil
+        }
+    }
+
+    public static func from(type: String) -> KlCalloutTone {
+        klPrintCalloutTone(rawType: type)
     }
 }
 
@@ -329,18 +305,7 @@ public struct PrintProperty: Sendable, Equatable {
 }
 
 /// A saved query's rows as plain strings, one per column, header included in `columns`.
-public struct PrintQueryTable: Sendable, Equatable {
-    public var columns: [String]
-    public var rows: [[String]]
-    /// Said under the table when the server returned only the first rows.
-    public var footnote: String?
-
-    public init(columns: [String], rows: [[String]], footnote: String? = nil) {
-        self.columns = columns
-        self.rows = rows
-        self.footnote = footnote
-    }
-}
+public typealias PrintQueryTable = KlPrintQueryTable
 
 public indirect enum PrintBlock: Sendable, Equatable {
     case markdown(MarkdownDocument)

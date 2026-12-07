@@ -89,19 +89,11 @@ public enum NotificationLogic {
         shSetNotifAlertGroupId(runId: alert.runId, groupByWork: groupByWork)
     }
 
-    public enum AlertAction: Equatable, Sendable {
-        case decide(approve: String, decline: String)
-        case none
-    }
+    public typealias AlertAction = ShSetAlertAction
 
     /// Which inline controls a notification gets.
     public static func alertActionFor(_ alert: DesktopAlert, actionsEnabled: Bool) -> AlertAction {
-        switch shSetNotifAlertActionFor(kind: alert.kind, itemId: alert.itemId, actionsEnabled: actionsEnabled) {
-        case .decide(let approve, let decline):
-            return .decide(approve: approve, decline: decline)
-        case .none:
-            return .none
-        }
+        shSetNotifAlertActionFor(kind: alert.kind, itemId: alert.itemId, actionsEnabled: actionsEnabled)
     }
 
     public enum Decision: Sendable { case approve, deny }

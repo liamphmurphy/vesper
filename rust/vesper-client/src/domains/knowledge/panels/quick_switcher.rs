@@ -1,11 +1,22 @@
 //! Fuzzy search & ranking engine for Knowledge Quick Switcher (⌘O)
 //! across docs, live current-doc headings, cross-doc headings, and attachments.
 
-use serde::{Deserialize, Serialize};
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum KlQuickSwitcherScope {
+    All,
+    Pages,
+    Headings,
+    Attachments,
+}
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QsPageInput {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlQsParsedQuery {
+    pub scope: KlQuickSwitcherScope,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlQsPageInput {
     pub id: String,
     pub display_title: String,
     pub path: String,
@@ -15,17 +26,15 @@ pub struct QsPageInput {
     pub kind: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QsCurrentHeadingInput {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlQsCurrentHeadingInput {
     pub index: i64,
     pub level: i64,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QsVaultHeadingInput {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlQsVaultHeadingInput {
     pub id: String,
     pub page_id: String,
     pub page_title: String,
@@ -35,9 +44,8 @@ pub struct QsVaultHeadingInput {
     pub heading: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QsAttachmentInput {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlQsAttachmentInput {
     pub id: String,
     pub filename: String,
     pub path: String,
@@ -46,30 +54,46 @@ pub struct QsAttachmentInput {
     pub is_orphaned: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QsResultItem {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum KlQsTargetKind {
+    Page,
+    CurrentHeading,
+    VaultHeading,
+    Attachment,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlQsResultItem {
     pub id: String,
-    pub scope: String,
+    pub scope: KlQuickSwitcherScope,
     pub title: String,
     pub subtitle: String,
     pub badge: Option<String>,
-    pub target_kind: String,
-    pub target_index: usize,
+    pub target_kind: KlQsTargetKind,
+    pub target_index: u32,
     pub page_label: Option<String>,
 }
 
-pub fn parse_query(raw: &str, selected_scope: &str) -> (String, String) {
+pub fn parse_query(raw: &str, selected_scope: KlQuickSwitcherScope) -> KlQsParsedQuery {
     let trimmed = raw.trim();
-    if selected_scope == "All" {
+    if selected_scope == KlQuickSwitcherScope::All {
         if let Some(rest) = trimmed.strip_prefix('#') {
-            return ("Headings".to_string(), rest.trim().to_string());
+            return KlQsParsedQuery {
+                scope: KlQuickSwitcherScope::Headings,
+                text: rest.trim().to_string(),
+            };
         }
         if let Some(rest) = trimmed.strip_prefix('!') {
-            return ("Attachments".to_string(), rest.trim().to_string());
+            return KlQsParsedQuery {
+                scope: KlQuickSwitcherScope::Attachments,
+                text: rest.trim().to_string(),
+            };
         }
     }
-    (selected_scope.to_string(), trimmed.to_string())
+    KlQsParsedQuery {
+        scope: selected_scope,
+        text: trimmed.to_string(),
+    }
 }
 
 fn has_word_prefix(haystack: &str, query: &str) -> bool {
@@ -149,44 +173,31 @@ fn best_score(query: &str, primary: &str, secondary: &str, extra: &str) -> Optio
     None
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QsSearchInput {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlQsSearchInput {
     pub query: String,
-    #[serde(default = "default_all")]
-    pub scope: String,
-    #[serde(default)]
-    pub pages: Vec<QsPageInput>,
-    #[serde(default)]
-    pub attachments: Vec<QsAttachmentInput>,
-    #[serde(default)]
-    pub vault_headings: Vec<QsVaultHeadingInput>,
-    #[serde(default)]
+    pub scope: KlQuickSwitcherScope,
+    pub pages: Vec<KlQsPageInput>,
+    pub attachments: Vec<KlQsAttachmentInput>,
+    pub vault_headings: Vec<KlQsVaultHeadingInput>,
     pub current_page_id: Option<String>,
-    #[serde(default)]
     pub current_page_title: Option<String>,
-    #[serde(default)]
-    pub current_headings: Vec<QsCurrentHeadingInput>,
-    #[serde(default = "default_limit")]
-    pub limit: usize,
+    pub current_headings: Vec<KlQsCurrentHeadingInput>,
+    pub limit: u32,
 }
 
-fn default_all() -> String {
-    "All".to_string()
-}
-fn default_limit() -> usize {
-    40
-}
+pub fn search(input: &KlQsSearchInput) -> Vec<KlQsResultItem> {
+    let parsed = parse_query(&input.query, input.scope);
+    let effective_scope = parsed.scope;
+    let q = parsed.text.to_lowercase();
 
-pub fn search(input: &QsSearchInput) -> Vec<QsResultItem> {
-    let (effective_scope, parsed_text) = parse_query(&input.query, &input.scope);
-    let q = parsed_text.to_lowercase();
-
-    let mut scored: Vec<(QsResultItem, i64, usize)> = Vec::new();
+    let mut scored: Vec<(KlQsResultItem, i64, usize)> = Vec::new();
     let mut order = 0usize;
 
     // 1. Docs / Pages
-    if effective_scope == "All" || effective_scope == "Docs" {
+    if effective_scope == KlQuickSwitcherScope::All
+        || effective_scope == KlQuickSwitcherScope::Pages
+    {
         for (idx, page) in input.pages.iter().enumerate() {
             let hash_tags: Vec<String> = page.tags.iter().map(|t| format!("#{t}")).collect();
             let mut subtitle_parts = vec![page.folder_display.clone()];
@@ -218,14 +229,14 @@ pub fn search(input: &QsSearchInput) -> Vec<QsResultItem> {
             };
             if let Some(s) = score {
                 scored.push((
-                    QsResultItem {
+                    KlQsResultItem {
                         id: format!("page:{}", page.id),
-                        scope: "Docs".to_string(),
+                        scope: KlQuickSwitcherScope::Pages,
                         title: page.display_title.clone(),
                         subtitle,
                         badge,
-                        target_kind: "page".to_string(),
-                        target_index: idx,
+                        target_kind: KlQsTargetKind::Page,
+                        target_index: idx as u32,
                         page_label: None,
                     },
                     s,
@@ -237,7 +248,9 @@ pub fn search(input: &QsSearchInput) -> Vec<QsResultItem> {
     }
 
     // 2. Headings
-    if effective_scope == "All" || effective_scope == "Headings" {
+    if effective_scope == KlQuickSwitcherScope::All
+        || effective_scope == KlQuickSwitcherScope::Headings
+    {
         if let Some(cur_page_id) = input.current_page_id.as_deref() {
             let page_label = input
                 .current_page_title
@@ -246,7 +259,7 @@ pub fn search(input: &QsSearchInput) -> Vec<QsResultItem> {
                 .unwrap_or("Current doc");
             for (idx, heading) in input.current_headings.iter().enumerate() {
                 let score = if q.is_empty() {
-                    Some(if effective_scope == "Headings" {
+                    Some(if effective_scope == KlQuickSwitcherScope::Headings {
                         700
                     } else {
                         320
@@ -257,17 +270,17 @@ pub fn search(input: &QsSearchInput) -> Vec<QsResultItem> {
                 };
                 if let Some(s) = score {
                     scored.push((
-                        QsResultItem {
+                        KlQsResultItem {
                             id: format!(
                                 "cur-heading:{cur_page_id}:{}:{}",
                                 heading.index, heading.text
                             ),
-                            scope: "Headings".to_string(),
+                            scope: KlQuickSwitcherScope::Headings,
                             title: heading.text.clone(),
                             subtitle: format!("{page_label} \u{00B7} Current doc"),
                             badge: Some(format!("H{}", heading.level)),
-                            target_kind: "currentHeading".to_string(),
-                            target_index: idx,
+                            target_kind: KlQsTargetKind::CurrentHeading,
+                            target_index: idx as u32,
                             page_label: Some(page_label.to_string()),
                         },
                         s,
@@ -293,7 +306,7 @@ pub fn search(input: &QsSearchInput) -> Vec<QsResultItem> {
                 h.page_path.clone()
             };
             let score = if q.is_empty() {
-                if effective_scope == "Headings" {
+                if effective_scope == KlQuickSwitcherScope::Headings {
                     Some(450)
                 } else {
                     None
@@ -303,14 +316,14 @@ pub fn search(input: &QsSearchInput) -> Vec<QsResultItem> {
             };
             if let Some(s) = score {
                 scored.push((
-                    QsResultItem {
+                    KlQsResultItem {
                         id: format!("heading:{}", h.id),
-                        scope: "Headings".to_string(),
+                        scope: KlQuickSwitcherScope::Headings,
                         title: h.heading.clone(),
                         subtitle,
                         badge: Some(format!("H{}", h.level)),
-                        target_kind: "vaultHeading".to_string(),
-                        target_index: idx,
+                        target_kind: KlQsTargetKind::VaultHeading,
+                        target_index: idx as u32,
                         page_label: None,
                     },
                     s,
@@ -322,11 +335,13 @@ pub fn search(input: &QsSearchInput) -> Vec<QsResultItem> {
     }
 
     // 3. Attachments
-    if effective_scope == "All" || effective_scope == "Attachments" {
+    if effective_scope == KlQuickSwitcherScope::All
+        || effective_scope == KlQuickSwitcherScope::Attachments
+    {
         for (idx, att) in input.attachments.iter().enumerate() {
             let subtitle = format!("{} \u{00B7} {}", att.path, att.usage_summary);
             let score = if q.is_empty() {
-                Some(if effective_scope == "Attachments" {
+                Some(if effective_scope == KlQuickSwitcherScope::Attachments {
                     600
                 } else {
                     360
@@ -337,9 +352,9 @@ pub fn search(input: &QsSearchInput) -> Vec<QsResultItem> {
             };
             if let Some(s) = score {
                 scored.push((
-                    QsResultItem {
+                    KlQsResultItem {
                         id: format!("att:{}", att.id),
-                        scope: "Attachments".to_string(),
+                        scope: KlQuickSwitcherScope::Attachments,
                         title: att.filename.clone(),
                         subtitle,
                         badge: if att.is_orphaned {
@@ -347,8 +362,8 @@ pub fn search(input: &QsSearchInput) -> Vec<QsResultItem> {
                         } else {
                             None
                         },
-                        target_kind: "attachment".to_string(),
-                        target_index: idx,
+                        target_kind: KlQsTargetKind::Attachment,
+                        target_index: idx as u32,
                         page_label: None,
                     },
                     s,
@@ -367,34 +382,22 @@ pub fn search(input: &QsSearchInput) -> Vec<QsResultItem> {
 
     scored
         .into_iter()
-        .take(input.limit)
+        .take(input.limit as usize)
         .map(|(item, _, _)| item)
         .collect()
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ParseQueryInput {
+#[uniffi::export]
+pub fn kl_quick_switcher_parse_query(
     raw: String,
-    selected_scope: String,
+    selected_scope: KlQuickSwitcherScope,
+) -> KlQsParsedQuery {
+    parse_query(&raw, selected_scope)
 }
 
-pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
-    match op {
-        "quick_switcher.parse_query" => {
-            let input: ParseQueryInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let (scope, text) = parse_query(&input.raw, &input.selected_scope);
-            serde_json::to_string(&serde_json::json!({ "scope": scope, "text": text }))
-                .map_err(|e| e.to_string())
-        }
-        "quick_switcher.search" => {
-            let input: QsSearchInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&search(&input)).map_err(|e| e.to_string())
-        }
-        _ => Err(format!("unknown quick_switcher op: {op}")),
-    }
+#[uniffi::export]
+pub fn kl_quick_switcher_search(input: KlQsSearchInput) -> Vec<KlQsResultItem> {
+    search(&input)
 }
 
 #[cfg(test)]
@@ -404,18 +407,24 @@ mod tests {
     #[test]
     fn quick_switcher_prefix_shortcuts_and_fuzzy_ranking() {
         assert_eq!(
-            parse_query("#roll", "All"),
-            ("Headings".into(), "roll".into())
+            parse_query("#roll", KlQuickSwitcherScope::All),
+            KlQsParsedQuery {
+                scope: KlQuickSwitcherScope::Headings,
+                text: "roll".into(),
+            }
         );
         assert_eq!(
-            parse_query("!audio", "All"),
-            ("Attachments".into(), "audio".into())
+            parse_query("!audio", KlQuickSwitcherScope::All),
+            KlQsParsedQuery {
+                scope: KlQuickSwitcherScope::Attachments,
+                text: "audio".into(),
+            }
         );
 
-        let input = QsSearchInput {
+        let input = KlQsSearchInput {
             query: "tavern".into(),
-            scope: "All".into(),
-            pages: vec![QsPageInput {
+            scope: KlQuickSwitcherScope::All,
+            pages: vec![KlQsPageInput {
                 id: "p1".into(),
                 display_title: "Campaign Notes".into(),
                 path: "DnD/Campaign Notes".into(),
@@ -424,7 +433,7 @@ mod tests {
                 summary: "".into(),
                 kind: "document".into(),
             }],
-            attachments: vec![QsAttachmentInput {
+            attachments: vec![KlQsAttachmentInput {
                 id: "a1".into(),
                 filename: "tavern-map.png".into(),
                 path: "attachments/tavern-map.png".into(),
@@ -433,7 +442,7 @@ mod tests {
                 is_orphaned: false,
             }],
             vault_headings: vec![
-                QsVaultHeadingInput {
+                KlQsVaultHeadingInput {
                     id: "vh1".into(),
                     page_id: "p1".into(),
                     page_title: "Campaign Notes".into(),
@@ -442,7 +451,7 @@ mod tests {
                     level: 2,
                     heading: "Tavern Ambush".into(),
                 },
-                QsVaultHeadingInput {
+                KlQsVaultHeadingInput {
                     id: "vh2".into(),
                     page_id: "p2".into(),
                     page_title: "Release Checklist".into(),
@@ -454,7 +463,7 @@ mod tests {
             ],
             current_page_id: Some("p1".into()),
             current_page_title: Some("Campaign Notes".into()),
-            current_headings: vec![QsCurrentHeadingInput {
+            current_headings: vec![KlQsCurrentHeadingInput {
                 index: 0,
                 level: 2,
                 text: "Tavern Ambush".into(),
@@ -464,7 +473,7 @@ mod tests {
 
         let hits = search(&input);
         assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].target_kind, "currentHeading");
-        assert_eq!(hits[1].target_kind, "attachment");
+        assert_eq!(hits[0].target_kind, KlQsTargetKind::CurrentHeading);
+        assert_eq!(hits[1].target_kind, KlQsTargetKind::Attachment);
     }
 }

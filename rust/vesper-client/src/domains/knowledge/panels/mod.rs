@@ -1,5 +1,7 @@
 //! Module root for `domains/knowledge/panels`.
-//! Exposes a single coarse JSON FFI entry point `kn_panels_call` so UniFFI bindings stay compact.
+//! Knowledge Panels, Docs, Learn, Library, Print, Canvas Scroll, and ZIP expose typed `Kl*` / `kl_*`
+//! UniFFI exports directly. `kn_panels_call` remains only for `reader.*` / `fsrs.*` ops still used
+//! by `ReaderRetentionAPI.swift`.
 
 pub mod canvas_scroll;
 pub mod doc_editor;
@@ -14,34 +16,12 @@ pub mod quick_switcher;
 pub mod reader_retention;
 pub mod zip_writer;
 
-/// Coarse JSON FFI entry point for all Knowledge Panels, Docs, Learn, Reader/FSRS-5,
-/// Library, Print, Canvas Scroll, and ZIP operations.
+/// Legacy JSON FFI entry point kept only for `reader.*` and `fsrs.*` operations
+/// called by `ReaderRetentionAPI.swift`.
 #[uniffi::export]
 pub fn kn_panels_call(op: String, input_json: String) -> String {
-    let result = if op.starts_with("graph.") {
-        graph::dispatch(&op, &input_json)
-    } else if op.starts_with("inspector.") {
-        inspector::dispatch(&op, &input_json)
-    } else if op.starts_with("panels.") {
-        panels_logic::dispatch(&op, &input_json)
-    } else if op.starts_with("quick_switcher.") {
-        quick_switcher::dispatch(&op, &input_json)
-    } else if op.starts_with("doc.") {
-        doc_editor::dispatch(&op, &input_json)
-    } else if op.starts_with("learn.") {
-        learn::dispatch(&op, &input_json)
-    } else if op.starts_with("reader.") || op.starts_with("fsrs.") {
+    let result = if op.starts_with("reader.") || op.starts_with("fsrs.") {
         reader_retention::dispatch(&op, &input_json)
-    } else if op.starts_with("library.") {
-        library::dispatch(&op, &input_json)
-    } else if op.starts_with("selection.") {
-        library_selection::dispatch(&op, &input_json)
-    } else if op.starts_with("print.") {
-        print_doc::dispatch(&op, &input_json)
-    } else if op.starts_with("canvas.") {
-        canvas_scroll::dispatch(&op, &input_json)
-    } else if op.starts_with("zip.") {
-        zip_writer::dispatch(&op, &input_json)
     } else {
         Err(format!("unknown kn_panels_call op: {op}"))
     };
@@ -57,19 +37,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dispatcher_routes_every_namespace() {
-        let crc = kn_panels_call(
-            "zip.crc32".to_string(),
-            r#"{"dataBase64":"MTIzNDU2Nzg5"}"#.to_string(),
-        );
-        assert!(crc.contains("3421780262")); // 0xCBF43926
-
-        let tone = kn_panels_call(
-            "print.callout_tone".to_string(),
-            r#"{"text":"WARNING"}"#.to_string(),
-        );
-        assert!(tone.contains("warning"));
-
+    fn dispatcher_routes_reader_and_fsrs_namespaces() {
         let fsrs = kn_panels_call(
             "fsrs.retrievability".to_string(),
             r#"{"elapsedDays":10.0,"stability":10.0}"#.to_string(),
@@ -79,5 +47,14 @@ mod tests {
 
         let unknown = kn_panels_call("nope.op".to_string(), "{}".to_string());
         assert!(unknown.contains("error"));
+    }
+
+    #[test]
+    fn typed_kl_exports_smoke_check() {
+        assert_eq!(zip_writer::kl_zip_crc32(b"123456789".to_vec()), 0xCBF4_3926);
+        assert_eq!(
+            print_doc::kl_print_callout_tone("WARNING".to_string()),
+            print_doc::KlCalloutTone::Warning
+        );
     }
 }

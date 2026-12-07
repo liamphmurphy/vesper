@@ -37,7 +37,7 @@ input_stamp() {
   (
     cd "${repo_root}"
     {
-      find rust/vesper-client -path rust/vesper-client/target -prune -o -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.txt' \) -print
+      find rust/vesper-client -path rust/vesper-client/target -prune -o -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.txt' -o -name '*.yaml' \) -print
       printf '%s\n' rust/Cargo.toml rust/Cargo.lock api/openapi.yaml macos/Sources/VesperCore/Resources/designs/inter-metrics.json scripts/build-rust-apple.sh
     } | LC_ALL=C sort | while IFS= read -r f; do sha256 "$f"; done | sha256 | cut -c1-64
   )
@@ -46,7 +46,7 @@ input_stamp() {
 stamp="$(input_stamp)"
 if [[ "${force}" == 0 && -f "${stamp_file}" && "$(cat "${stamp_file}")" == "${stamp}" \
   && -d "${xcframework}" && -f "${out_dir}/Swift/vesper_client.swift" \
-  && -f "${out_dir}/API/API+Schemas.swift" && -f "${out_dir}/API/API+Operations.swift" ]]; then
+  && -f "${out_dir}/API/API+Schemas.swift" && -f "${out_dir}/API/API+Operations.swift" && -f "${out_dir}/API/Domain+Schemas.swift" ]]; then
   log "VesperClientFFI is up to date"
   exit 0
 fi
@@ -103,6 +103,7 @@ trap 'rm -rf "${work}"' EXIT
 mkdir -p "${work}/API"
 (cd "${repo_root}/rust" && "${target_dir}/release/uniffi-bindgen" swift-api \
   --spec "${repo_root}/api/openapi.yaml" \
+  --domain-schemas "${repo_root}/rust/vesper-client/domain-api-schemas.yaml" \
   --out-dir "${work}/API" >&2)
 
 # One slice per platform: LibraryIdentifier, rust target, platform, and variant (if any).

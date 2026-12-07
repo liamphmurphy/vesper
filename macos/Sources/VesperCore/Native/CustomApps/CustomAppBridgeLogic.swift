@@ -16,75 +16,8 @@ public enum CustomAppBridgeLogic: Sendable {
     public static let maxOSFilePickerExtensions = 20
     public static let maxAskDockPromptChars = 4_000
 
-    public struct NavSpec: Sendable, Equatable, Identifiable {
-        public let id: String
-        public let label: String
-        public let icon: String?
-
-        public init(id: String, label: String, icon: String? = nil) {
-            self.id = id
-            self.label = label
-            self.icon = icon
-        }
-    }
-
-    public struct VideoEmbed: Sendable, Equatable {
-        public enum Provider: String, Sendable, Equatable {
-            case youtube, twitch, local, hls
-
-            fileprivate var rust: ShBrVideoProvider {
-                switch self {
-                case .youtube: .youtube
-                case .twitch: .twitch
-                case .local: .local
-                case .hls: .hls
-                }
-            }
-
-            fileprivate init(rust: ShBrVideoProvider) {
-                switch rust {
-                case .youtube: self = .youtube
-                case .twitch: self = .twitch
-                case .local: self = .local
-                case .hls: self = .hls
-                }
-            }
-        }
-
-        public let provider: Provider
-        public let embedURL: String
-        public let externalURL: String
-        public let titleFallback: String
-        public let streamId: String?
-        public let relayId: String?
-
-        public init(
-            provider: Provider,
-            embedURL: String,
-            externalURL: String,
-            titleFallback: String,
-            streamId: String? = nil,
-            relayId: String? = nil
-        ) {
-            self.provider = provider
-            self.embedURL = embedURL
-            self.externalURL = externalURL
-            self.titleFallback = titleFallback
-            self.streamId = streamId
-            self.relayId = relayId
-        }
-
-        fileprivate init(rust: ShBrVideoEmbed) {
-            self.init(
-                provider: Provider(rust: rust.provider),
-                embedURL: rust.embedUrl,
-                externalURL: rust.externalUrl,
-                titleFallback: rust.titleFallback,
-                streamId: rust.streamId,
-                relayId: rust.relayId
-            )
-        }
-    }
+    public typealias NavSpec = ShBrCustomAppNavSpec
+    public typealias VideoEmbed = ShBrVideoEmbed
 
     public enum BridgeMessage: Sendable, Equatable {
         case sql(id: String, query: String, params: [JSONValue])
@@ -231,15 +164,15 @@ public enum CustomAppBridgeLogic: Sendable {
     }
 
     public static func localMediaEmbed(rawURL: String, slug: String) -> VideoEmbed? {
-        shBrCaLocalMediaEmbed(rawUrl: rawURL, slug: slug).map(VideoEmbed.init(rust:))
+        shBrCaLocalMediaEmbed(rawUrl: rawURL, slug: slug)
     }
 
     public static func resolveVideoEmbed(rawURL: String, parentHost: String = "localhost") -> VideoEmbed? {
-        shBrCaResolveVideoEmbed(rawUrl: rawURL, parentHost: parentHost).map(VideoEmbed.init(rust:))
+        shBrCaResolveVideoEmbed(rawUrl: rawURL, parentHost: parentHost)
     }
 
     public static func externalLinkLabel(provider: VideoEmbed.Provider, externalURL: String) -> String {
-        shBrCaExternalLinkLabel(provider: provider.rust, externalUrl: externalURL)
+        shBrCaExternalLinkLabel(provider: provider, externalUrl: externalURL)
     }
 
     // MARK: - Bridge Message Parsing
@@ -285,10 +218,7 @@ public enum CustomAppBridgeLogic: Sendable {
         case .wsClose(let connId, let code, let reason):
             return .wsClose(connId: connId, code: code.map(Int.init), reason: reason)
         case .setNav(let items, let activeId):
-            return .setNav(
-                items: items.map { NavSpec(id: $0.id, label: $0.label, icon: $0.icon) },
-                activeId: activeId
-            )
+            return .setNav(items: items, activeId: activeId)
         case .askDock(let prompt):
             return .askDock(prompt: prompt)
         case .openUrl(let url):
@@ -324,29 +254,7 @@ public enum CustomAppBridgeLogic: Sendable {
 
     // MARK: - Host WebView Origin, Navigation & Ask-Dock Security Guards
 
-    public struct BridgeOrigin: Sendable, Equatable {
-        public let scheme: String
-        public let host: String
-        public let port: Int
-
-        public init?(url: URL) {
-            guard let parsed = shBrCaParseBridgeOriginUrl(url: url.absoluteString) else { return nil }
-            self.scheme = parsed.scheme
-            self.host = parsed.host
-            self.port = Int(parsed.port)
-        }
-
-        public init?(protocol rawProtocol: String, host rawHost: String, port rawPort: Int) {
-            guard let parsed = shBrCaParseBridgeOriginParts(
-                protocol: rawProtocol,
-                host: rawHost,
-                port: Int64(rawPort)
-            ) else { return nil }
-            self.scheme = parsed.scheme
-            self.host = parsed.host
-            self.port = Int(parsed.port)
-        }
-    }
+    public typealias BridgeOrigin = ShBrCustomAppBridgeOrigin
 
     public enum NavigationDecision: Sendable, Equatable {
         case allow
@@ -354,12 +262,7 @@ public enum CustomAppBridgeLogic: Sendable {
         case openExternally(URL)
     }
 
-    public enum AskDockDecision: Sendable, Equatable {
-        /// Prompt must be shown to the user for explicit confirmation before sending to chat.
-        case requireUserConfirmation(prompt: String)
-        /// Drop empty prompts or concurrent requests while a confirmation banner is already pending.
-        case ignore
-    }
+    public typealias AskDockDecision = ShBrAskDockDecision
 
     public static func sanitizeAskDockPrompt(_ raw: String) -> String? {
         shBrCaSanitizeAskDockPrompt(raw: raw)
@@ -372,12 +275,7 @@ public enum CustomAppBridgeLogic: Sendable {
         prompt: String,
         hasPendingConfirmation: Bool
     ) -> AskDockDecision {
-        switch shBrCaEvaluateAskDock(prompt: prompt, hasPendingConfirmation: hasPendingConfirmation) {
-        case .requireUserConfirmation(let sanitized):
-            return .requireUserConfirmation(prompt: sanitized)
-        case .ignore:
-            return .ignore
-        }
+        shBrCaEvaluateAskDock(prompt: prompt, hasPendingConfirmation: hasPendingConfirmation)
     }
 
     /// Verifies that an incoming `WKScriptMessage` originates from the trusted main-frame
@@ -428,5 +326,62 @@ public enum CustomAppBridgeLogic: Sendable {
             }
             return .cancel
         }
+    }
+}
+
+extension ShBrCustomAppNavSpec: Identifiable {
+    public init(id: String, label: String) {
+        self.init(id: id, label: label, icon: nil)
+    }
+}
+
+extension ShBrVideoEmbed {
+    public typealias Provider = ShBrVideoProvider
+    public var embedURL: String { embedUrl }
+    public var externalURL: String { externalUrl }
+
+    public init(
+        provider: Provider,
+        embedURL: String,
+        externalURL: String,
+        titleFallback: String,
+        streamId: String? = nil,
+        relayId: String? = nil
+    ) {
+        self.init(
+            provider: provider,
+            embedUrl: embedURL,
+            externalUrl: externalURL,
+            titleFallback: titleFallback,
+            streamId: streamId,
+            relayId: relayId
+        )
+    }
+}
+
+extension ShBrVideoProvider {
+    public var rawValue: String {
+        switch self {
+        case .youtube: "youtube"
+        case .twitch: "twitch"
+        case .local: "local"
+        case .hls: "hls"
+        }
+    }
+}
+
+extension ShBrCustomAppBridgeOrigin {
+    public init?(url: URL) {
+        guard let parsed = shBrCaParseBridgeOriginUrl(url: url.absoluteString) else { return nil }
+        self = parsed
+    }
+
+    public init?(protocol rawProtocol: String, host rawHost: String, port rawPort: Int) {
+        guard let parsed = shBrCaParseBridgeOriginParts(
+            protocol: rawProtocol,
+            host: rawHost,
+            port: Int64(rawPort)
+        ) else { return nil }
+        self = parsed
     }
 }

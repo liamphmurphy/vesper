@@ -3,15 +3,10 @@ import VesperClient
 
 // Port of desktop/src/capture.ts: quick capture requests and global shortcut validation.
 
-public enum CaptureKind: String, Sendable, CaseIterable {
-    case note, message
+public typealias CaptureKind = ShBrCaptureKind
 
-    fileprivate var rust: ShBrCaptureKind {
-        switch self {
-        case .note: .note
-        case .message: .message
-        }
-    }
+extension ShBrCaptureKind: CaseIterable {
+    public static var allCases: [Self] { [.note, .message] }
 }
 
 public struct CaptureInput: Sendable {
@@ -34,7 +29,7 @@ public enum Capture {
     public static func buildCaptureRequest(_ input: CaptureInput) -> Result<APICall, CaptureError> {
         do {
             let call = try shBrCaptureBuildRequest(
-                kind: input.kind.rust,
+                kind: input.kind,
                 text: input.text,
                 personaId: input.personaId
             )
@@ -59,7 +54,7 @@ public enum Capture {
         } else {
             json = nil
         }
-        return shBrCaptureResultHref(kind: kind.rust, responseJson: json)
+        return shBrCaptureResultHref(kind: kind, responseJson: json)
     }
 
     // MARK: Global shortcuts

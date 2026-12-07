@@ -1163,6 +1163,74 @@ pub fn clear_overlay_javascript() -> &'static str {
 })();"#
 }
 
+// MARK: - Typed UniFFI Exports
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrGateDescription {
+    pub title: String,
+    pub icon: String,
+    pub tint: String,
+}
+
+impl From<GateDescription> for BrGateDescription {
+    fn from(v: GateDescription) -> Self {
+        Self {
+            title: v.title,
+            icon: v.icon,
+            tint: v.tint,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn br_copilot_gate_description(reason: String, summary: String) -> BrGateDescription {
+    gate_description(&reason, &summary).into()
+}
+
+#[uniffi::export]
+pub fn br_copilot_action_status_text(kind: String, mark_id: Option<i64>) -> String {
+    action_status_text(&kind, mark_id)
+}
+
+#[uniffi::export]
+pub fn br_copilot_clamp_explicit_max_elements(raw: Option<i64>) -> Option<i64> {
+    clamp_explicit_max_elements(raw)
+}
+
+#[uniffi::export]
+pub fn br_copilot_api_path(route: String, id: Option<String>) -> String {
+    api_path(&route, id.as_deref()).unwrap_or_default()
+}
+
+#[uniffi::export]
+pub fn br_copilot_observe_javascript(max_elements: i64) -> String {
+    observe_javascript(max_elements)
+}
+
+#[uniffi::export]
+pub fn br_copilot_execute_action_javascript(
+    kind: String,
+    mark_id: Option<i64>,
+    text: Option<String>,
+    value: Option<String>,
+    submit: bool,
+    delta_y: Option<i64>,
+) -> String {
+    execute_action_javascript(
+        &kind,
+        mark_id,
+        text.as_deref(),
+        value.as_deref(),
+        submit,
+        delta_y,
+    )
+}
+
+#[uniffi::export]
+pub fn br_copilot_clear_overlay_javascript() -> String {
+    clear_overlay_javascript().to_string()
+}
+
 #[derive(Deserialize)]
 struct GateDescReq {
     reason: String,

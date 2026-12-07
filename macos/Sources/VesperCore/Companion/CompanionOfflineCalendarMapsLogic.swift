@@ -3,18 +3,30 @@ import VesperClient
 
 /// Agenda window options for the iOS Companion Calendar screen, sliced client-side from the cached
 /// offline events snapshot so navigating days and weeks works with zero network calls.
-public enum CompanionAgendaRange: String, CaseIterable, Sendable, Equatable, Hashable {
-    case day
-    case week
-    case upcoming
+public typealias CompanionAgendaRange = CcCompAgendaRange
+
+extension CcCompAgendaRange: RawRepresentable, CaseIterable {
+    public static let allCases: [CcCompAgendaRange] = [.day, .week, .upcoming]
+
+    public var rawValue: String {
+        switch self {
+        case .day: "day"
+        case .week: "week"
+        case .upcoming: "upcoming"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "day": self = .day
+        case "week": self = .week
+        case "upcoming": self = .upcoming
+        default: return nil
+        }
+    }
 
     public var label: String {
-        let rust: CcCompAgendaRange = switch self {
-        case .day: .day
-        case .week: .week
-        case .upcoming: .upcoming
-        }
-        return ccCompAgendaRangeLabel(range: rust)
+        ccCompAgendaRangeLabel(range: self)
     }
 }
 
@@ -32,21 +44,7 @@ public struct OfflineOverlayResult<Item: Sendable>: Sendable {
 
 /// Resolved map coordinates for a calendar event (either stored directly on the event or matched
 /// offline against cached `SavedPlace` records).
-public struct ResolvedEventLocation: Sendable, Equatable {
-    public let lat: Double
-    public let lng: Double
-    public let title: String
-    public let address: String
-    public let fromSavedPlace: Bool
-
-    public init(lat: Double, lng: Double, title: String, address: String, fromSavedPlace: Bool) {
-        self.lat = lat
-        self.lng = lng
-        self.title = title
-        self.address = address
-        self.fromSavedPlace = fromSavedPlace
-    }
-}
+public typealias ResolvedEventLocation = CcCompResolvedLocation
 
 /// Pure offline-first caching, windowing, and optimistic queue-overlay logic for iOS Calendar and Map & Places.
 public enum CompanionOfflineCalendarMapsLogic: Sendable {
@@ -384,7 +382,7 @@ public enum CompanionOfflineCalendarMapsLogic: Sendable {
     ) -> ResolvedEventLocation? {
         let rawLocation = event.location.trimmingCharacters(in: .whitespacesAndNewlines)
         let isVirtual = !rawLocation.isEmpty && MapAnchorLogic.isVirtualLocation(rawLocation)
-        guard let resolved = ccCompResolveEventLocation(
+        return ccCompResolveEventLocation(
             eventTitle: event.title,
             location: event.location,
             locationTitle: event.locationTitle,
@@ -401,15 +399,6 @@ public enum CompanionOfflineCalendarMapsLogic: Sendable {
                     lng: $0.lng
                 )
             }
-        ) else {
-            return nil
-        }
-        return ResolvedEventLocation(
-            lat: resolved.lat,
-            lng: resolved.lng,
-            title: resolved.title,
-            address: resolved.address,
-            fromSavedPlace: resolved.fromSavedPlace
         )
     }
 }

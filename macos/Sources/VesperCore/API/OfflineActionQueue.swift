@@ -3,11 +3,29 @@ import Observation
 import VesperClient
 
 /// Logical grouping of queued offline actions for UI inspection and filtering.
-public enum OfflineActionCategory: String, Codable, Sendable, Equatable, CaseIterable {
-    case capture
-    case chat
-    case calendar
-    case places
+public typealias OfflineActionCategory = OqActionCategory
+
+extension OqActionCategory: RawRepresentable, Codable, CaseIterable {
+    public static let allCases: [OqActionCategory] = [.capture, .chat, .calendar, .places]
+
+    public var rawValue: String {
+        switch self {
+        case .capture: "capture"
+        case .chat: "chat"
+        case .calendar: "calendar"
+        case .places: "places"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "capture": self = .capture
+        case "chat": self = .chat
+        case "calendar": self = .calendar
+        case "places": self = .places
+        default: return nil
+        }
+    }
 
     public var label: String {
         switch self {
@@ -108,13 +126,7 @@ public enum OfflineQueuedAction: Codable, Sendable, Equatable, Identifiable {
 
     fileprivate func toRustRecord() -> OqActionRecord {
         let createdAtMs = Int64((createdAt.timeIntervalSince1970 * 1000.0).rounded())
-        let cat: OqActionCategory
-        switch category {
-        case .capture: cat = .capture
-        case .chat: cat = .chat
-        case .calendar: cat = .calendar
-        case .places: cat = .places
-        }
+        let cat = category
 
         switch self {
         case .quickCapture(let id, let text, _):

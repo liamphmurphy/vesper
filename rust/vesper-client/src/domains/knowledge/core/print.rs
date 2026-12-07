@@ -2,102 +2,129 @@
 //! Mirrors `macos/Sources/VesperCore/Native/Knowledge/KnowledgePrintLogic.swift`.
 
 use crate::domains::knowledge::core::types::percent_encode_url_path_segment;
-use serde::{Deserialize, Serialize};
 
 pub const MENU_ITEM_ID: &str = "page.print";
 pub const ASK_PERSONA_ITEM_ID: &str = "page.print.ask-persona";
 const STYLE_PREFIX: &str = "page.print.style:";
 
-const ALL_STYLES: &[&str] = &["clean", "editorial", "compact", "technical"];
+const ALL_STYLES: &[KnPrintStyle] = &[
+    KnPrintStyle::Clean,
+    KnPrintStyle::Editorial,
+    KnPrintStyle::Compact,
+    KnPrintStyle::Technical,
+];
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct StyleMetaOutput {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KnPrintStyle {
+    Clean,
+    Editorial,
+    Compact,
+    Technical,
+}
+
+impl KnPrintStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::Editorial => "editorial",
+            Self::Compact => "compact",
+            Self::Technical => "technical",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "clean" => Some(Self::Clean),
+            "editorial" => Some(Self::Editorial),
+            "compact" => Some(Self::Compact),
+            "technical" => Some(Self::Technical),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KnPrintStyleMeta {
     pub label: String,
     pub icon: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct MenuItemWire {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KnPrintMenuChild {
     pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub separator: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub children: Option<Vec<MenuItemWire>>,
 }
 
-pub fn style_meta(style: &str) -> Option<StyleMetaOutput> {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KnPrintMenuItem {
+    pub id: String,
+    pub label: Option<String>,
+    pub icon: Option<String>,
+    pub children: Vec<KnPrintMenuChild>,
+}
+
+pub fn style_meta(style: KnPrintStyle) -> KnPrintStyleMeta {
     let (label, icon) = match style {
-        "clean" => ("Clean", "artifacts"),
-        "editorial" => ("Editorial", "wiki"),
-        "compact" => ("Compact", "board"),
-        "technical" => ("Technical", "code"),
-        _ => return None,
+        KnPrintStyle::Clean => ("Clean", "artifacts"),
+        KnPrintStyle::Editorial => ("Editorial", "wiki"),
+        KnPrintStyle::Compact => ("Compact", "board"),
+        KnPrintStyle::Technical => ("Technical", "code"),
     };
-    Some(StyleMetaOutput {
+    KnPrintStyleMeta {
         label: label.to_string(),
         icon: icon.to_string(),
-    })
-}
-
-pub fn style_item_id(style: &str) -> String {
-    format!("{STYLE_PREFIX}{style}")
-}
-
-pub fn style_from_menu_item_id(id: &str) -> Option<String> {
-    let rest = id.strip_prefix(STYLE_PREFIX)?;
-    if ALL_STYLES.contains(&rest) {
-        Some(rest.to_string())
-    } else {
-        None
     }
 }
 
-pub fn menu_item() -> MenuItemWire {
-    let mut children: Vec<MenuItemWire> = ALL_STYLES
+pub fn style_item_id(style: KnPrintStyle) -> String {
+    format!("{STYLE_PREFIX}{}", style.as_str())
+}
+
+pub fn style_from_menu_item_id(id: &str) -> Option<KnPrintStyle> {
+    let rest = id.strip_prefix(STYLE_PREFIX)?;
+    KnPrintStyle::parse(rest)
+}
+
+pub fn menu_item() -> KnPrintMenuItem {
+    let mut children: Vec<KnPrintMenuChild> = ALL_STYLES
         .iter()
-        .filter_map(|&style| {
-            let meta = style_meta(style)?;
-            Some(MenuItemWire {
+        .map(|&style| {
+            let meta = style_meta(style);
+            KnPrintMenuChild {
                 id: style_item_id(style),
                 label: Some(meta.label),
                 icon: Some(meta.icon),
                 separator: None,
-                children: None,
-            })
+            }
         })
         .collect();
 
-    children.push(MenuItemWire {
+    children.push(KnPrintMenuChild {
         id: "page.print.sep".to_string(),
         label: None,
         icon: None,
         separator: Some(true),
-        children: None,
     });
-    children.push(MenuItemWire {
+    children.push(KnPrintMenuChild {
         id: ASK_PERSONA_ITEM_ID.to_string(),
         label: Some("Ask a Persona\u{2026}".to_string()),
         icon: Some("msg".to_string()),
         separator: None,
-        children: None,
     });
 
-    MenuItemWire {
+    KnPrintMenuItem {
         id: MENU_ITEM_ID.to_string(),
         label: Some("Print or save as PDF".to_string()),
         icon: Some("printer".to_string()),
-        separator: None,
-        children: Some(children),
+        children,
     }
 }
 
-pub fn print_path(page_id: &str, style: &str) -> String {
+pub fn print_path(page_id: &str, style: KnPrintStyle) -> String {
     let id = percent_encode_url_path_segment(page_id);
-    format!("/print/knowledge/{id}?style={style}")
+    format!("/print/knowledge/{id}?style={}", style.as_str())
 }
 
 pub fn persona_pdf_prompt(path: Option<&str>, title: &str) -> String {
@@ -113,76 +140,34 @@ pub fn persona_pdf_prompt(path: Option<&str>, title: &str) -> String {
     format!("Export [[{target}]] as a polished, print-ready PDF using render_pdf. ")
 }
 
-#[derive(Debug, Deserialize)]
-struct StyleInput {
-    style: String,
+#[uniffi::export]
+pub fn kn_print_style_meta(style: KnPrintStyle) -> KnPrintStyleMeta {
+    style_meta(style)
 }
 
-#[derive(Debug, Deserialize)]
-struct MenuItemIdInput {
-    id: String,
+#[uniffi::export]
+pub fn kn_print_style_item_id(style: KnPrintStyle) -> String {
+    style_item_id(style)
 }
 
-#[derive(Debug, Deserialize)]
-struct PrintPathInput {
-    page_id: String,
-    style: String,
+#[uniffi::export]
+pub fn kn_print_style_from_menu_item_id(id: String) -> Option<KnPrintStyle> {
+    style_from_menu_item_id(&id)
 }
 
-#[derive(Debug, Deserialize)]
-struct PersonaPromptInput {
-    path: Option<String>,
-    title: String,
+#[uniffi::export]
+pub fn kn_print_menu_item() -> KnPrintMenuItem {
+    menu_item()
 }
 
-#[derive(Debug, Serialize)]
-struct StringOut {
-    value: String,
+#[uniffi::export]
+pub fn kn_print_path(page_id: String, style: KnPrintStyle) -> String {
+    print_path(&page_id, style)
 }
 
-#[derive(Debug, Serialize)]
-struct OptStringOut {
-    value: Option<String>,
-}
-
-pub fn handle(op: &str, input_json: &str) -> Option<String> {
-    match op {
-        "print.style_meta" => {
-            let input: StyleInput = serde_json::from_str(input_json).ok()?;
-            let meta = style_meta(&input.style)?;
-            serde_json::to_string(&meta).ok()
-        }
-        "print.style_item_id" => {
-            let input: StyleInput = serde_json::from_str(input_json).ok()?;
-            serde_json::to_string(&StringOut {
-                value: style_item_id(&input.style),
-            })
-            .ok()
-        }
-        "print.style_from_menu_item_id" => {
-            let input: MenuItemIdInput = serde_json::from_str(input_json).ok()?;
-            serde_json::to_string(&OptStringOut {
-                value: style_from_menu_item_id(&input.id),
-            })
-            .ok()
-        }
-        "print.menu_item" => serde_json::to_string(&menu_item()).ok(),
-        "print.print_path" => {
-            let input: PrintPathInput = serde_json::from_str(input_json).ok()?;
-            serde_json::to_string(&StringOut {
-                value: print_path(&input.page_id, &input.style),
-            })
-            .ok()
-        }
-        "print.persona_pdf_prompt" => {
-            let input: PersonaPromptInput = serde_json::from_str(input_json).ok()?;
-            serde_json::to_string(&StringOut {
-                value: persona_pdf_prompt(input.path.as_deref(), &input.title),
-            })
-            .ok()
-        }
-        _ => None,
-    }
+#[uniffi::export]
+pub fn kn_print_persona_pdf_prompt(path: Option<String>, title: String) -> String {
+    persona_pdf_prompt(path.as_deref(), &title)
 }
 
 #[cfg(test)]
@@ -194,8 +179,11 @@ mod tests {
         let item = menu_item();
         assert_eq!(item.id, "page.print");
         assert_eq!(item.label.as_deref(), Some("Print or save as PDF"));
-        let children = item.children.unwrap();
-        let labels: Vec<&str> = children.iter().filter_map(|c| c.label.as_deref()).collect();
+        let labels: Vec<&str> = item
+            .children
+            .iter()
+            .filter_map(|c| c.label.as_deref())
+            .collect();
         assert_eq!(
             labels,
             vec![
@@ -206,17 +194,14 @@ mod tests {
                 "Ask a Persona\u{2026}"
             ]
         );
-        assert_eq!(children.last().unwrap().id, ASK_PERSONA_ITEM_ID);
-        assert!(children.iter().any(|c| c.separator == Some(true)));
+        assert_eq!(item.children.last().unwrap().id, ASK_PERSONA_ITEM_ID);
+        assert!(item.children.iter().any(|c| c.separator == Some(true)));
     }
 
     #[test]
     fn test_style_round_trips_through_menu_item_id() {
         for &style in ALL_STYLES {
-            assert_eq!(
-                style_from_menu_item_id(&style_item_id(style)).as_deref(),
-                Some(style)
-            );
+            assert_eq!(style_from_menu_item_id(&style_item_id(style)), Some(style));
         }
         assert_eq!(style_from_menu_item_id(ASK_PERSONA_ITEM_ID), None);
         assert_eq!(style_from_menu_item_id("page.print.style:glossy"), None);
@@ -226,11 +211,11 @@ mod tests {
     #[test]
     fn test_print_path_matches_web_print_route() {
         assert_eq!(
-            print_path("01a1-page", "editorial"),
+            print_path("01a1-page", KnPrintStyle::Editorial),
             "/print/knowledge/01a1-page?style=editorial"
         );
         assert_eq!(
-            print_path("a/b c", "clean"),
+            print_path("a/b c", KnPrintStyle::Clean),
             "/print/knowledge/a%2Fb%20c?style=clean"
         );
     }

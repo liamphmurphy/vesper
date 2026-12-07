@@ -7,59 +7,7 @@ import VesperClient
 // environment and reads what it prints.
 
 /// What `vesper app-import -inspect` prints about a backup archive.
-public struct BackupInspection: Sendable, Equatable, Decodable {
-    public var exportedAt: String
-    public var appVersion: String
-    public var schemaVersion: Int
-    public var tableCount: Int
-    public var totalRows: Int
-    public var objectCount: Int
-    public var secretsKeyFingerprint: String?
-    public var encryptedSecretRows: Int
-    public var matchesCurrentKey: Bool
-    public var encrypted: Bool
-    public var needsPassword: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case exportedAt, appVersion, schemaVersion, tableCount, totalRows, objectCount
-        case secretsKeyFingerprint, encryptedSecretRows, matchesCurrentKey
-        case encrypted, needsPassword
-    }
-
-    public init(
-        exportedAt: String, appVersion: String, schemaVersion: Int, tableCount: Int, totalRows: Int,
-        objectCount: Int, secretsKeyFingerprint: String? = nil, encryptedSecretRows: Int, matchesCurrentKey: Bool,
-        encrypted: Bool = false, needsPassword: Bool = false
-    ) {
-        self.exportedAt = exportedAt
-        self.appVersion = appVersion
-        self.schemaVersion = schemaVersion
-        self.tableCount = tableCount
-        self.totalRows = totalRows
-        self.objectCount = objectCount
-        self.secretsKeyFingerprint = secretsKeyFingerprint
-        self.encryptedSecretRows = encryptedSecretRows
-        self.matchesCurrentKey = matchesCurrentKey
-        self.encrypted = encrypted
-        self.needsPassword = needsPassword
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        exportedAt = try c.decode(String.self, forKey: .exportedAt)
-        appVersion = try c.decode(String.self, forKey: .appVersion)
-        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
-        tableCount = try c.decode(Int.self, forKey: .tableCount)
-        totalRows = try c.decode(Int.self, forKey: .totalRows)
-        objectCount = try c.decode(Int.self, forKey: .objectCount)
-        secretsKeyFingerprint = try c.decodeIfPresent(String.self, forKey: .secretsKeyFingerprint)
-        encryptedSecretRows = try c.decode(Int.self, forKey: .encryptedSecretRows)
-        matchesCurrentKey = try c.decode(Bool.self, forKey: .matchesCurrentKey)
-        encrypted = try c.decodeIfPresent(Bool.self, forKey: .encrypted) ?? false
-        needsPassword = try c.decodeIfPresent(Bool.self, forKey: .needsPassword) ?? false
-    }
-
-    /// The archive holds secrets sealed with a key, so importing needs that key (or dropping the secrets).
+extension BackupInspection {
     public var hasEncryptedSecrets: Bool { !(secretsKeyFingerprint ?? "").isEmpty }
 }
 

@@ -7,11 +7,22 @@ import VesperClient
 // views so it can be tested without drawing anything.
 
 /// The six abilities, in stat block order.
-public enum TabAbility: String, CaseIterable, Sendable, Codable, Hashable {
-    case str, dex, con, int, wis, cha
+public typealias TabAbility = RbStatblockAbility
+
+extension RbStatblockAbility: CaseIterable {
+    public static var allCases: [RbStatblockAbility] { [.str, .dex, .con, .int, .wis, .cha] }
 
     /// The column header: "STR".
-    public var label: String { rawValue.uppercased() }
+    public var label: String {
+        switch self {
+        case .str: "STR"
+        case .dex: "DEX"
+        case .con: "CON"
+        case .int: "INT"
+        case .wis: "WIS"
+        case .cha: "CHA"
+        }
+    }
 
     public var name: String {
         switch self {
@@ -143,31 +154,48 @@ public struct TabSystemDice: TabDieSource {
     public mutating func roll(sides: Int) -> Int { Int.random(in: 1...max(1, sides)) }
 }
 
-public enum TabRollMode: String, Sendable, Codable, Hashable {
-    case normal, advantage, disadvantage
+public typealias TabRollMode = RbInitiativeRollMode
+
+extension RbInitiativeRollMode: Codable {
+    public var rawValue: String {
+        switch self {
+        case .normal: "normal"
+        case .advantage: "advantage"
+        case .disadvantage: "disadvantage"
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        switch raw {
+        case "normal": self = .normal
+        case "advantage": self = .advantage
+        case "disadvantage": self = .disadvantage
+        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown RbInitiativeRollMode: \(raw)"))
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 /// One group of dice in an expression: "2d6", or "-1d4" subtracted.
-public struct TabDiceTerm: Sendable, Equatable, Hashable, Codable {
-    public var count: Int
-    public var sides: Int
-    public var negative: Bool
+public typealias TabDiceTerm = CcChatTabDiceTerm
 
+extension CcChatTabDiceTerm {
     public init(count: Int, sides: Int, negative: Bool = false) {
-        self.count = count
-        self.sides = sides
-        self.negative = negative
+        self.init(count: Int64(count), sides: Int64(sides), negative: negative)
     }
 }
 
 /// A dice expression: "1d10 + 3", "2d6-1", "d20", or a bare bonus "+5" (a d20 test, 1d20+5).
-public struct TabDiceExpression: Sendable, Equatable, Hashable, Codable {
-    public var terms: [TabDiceTerm]
-    public var modifier: Int
+public typealias TabDiceExpression = CcChatTabDiceExpression
 
+extension CcChatTabDiceExpression {
     public init(terms: [TabDiceTerm], modifier: Int = 0) {
-        self.terms = terms
-        self.modifier = modifier
+        self.init(terms: terms, modifier: Int64(modifier))
     }
 
     /// A d20 test with this bonus.
@@ -175,20 +203,8 @@ public struct TabDiceExpression: Sendable, Equatable, Hashable, Codable {
         TabDiceExpression(terms: [TabDiceTerm(count: 1, sides: 20)], modifier: bonus)
     }
 
-    fileprivate var rust: CcChatTabDiceExpression {
-        CcChatTabDiceExpression(
-            terms: terms.map { CcChatTabDiceTerm(count: Int64($0.count), sides: Int64($0.sides), negative: $0.negative) },
-            modifier: Int64(modifier)
-        )
-    }
-
-    fileprivate init(_ rust: CcChatTabDiceExpression) {
-        self.terms = rust.terms.map { TabDiceTerm(count: Int($0.count), sides: Int($0.sides), negative: $0.negative) }
-        self.modifier = Int(rust.modifier)
-    }
-
     public static func parse(_ raw: String) -> TabDiceExpression? {
-        ccChatTabParseDice(raw: raw).map(TabDiceExpression.init)
+        ccChatTabParseDice(raw: raw)
     }
 
     /// Whether this is a single d20 test, the only roll Advantage and Disadvantage apply to.
@@ -198,12 +214,12 @@ public struct TabDiceExpression: Sendable, Equatable, Hashable, Codable {
 
     /// Compact notation: "1d10+3", "1d20-1".
     public var notation: String {
-        ccChatTabDiceNotation(expr: rust)
+        ccChatTabDiceNotation(expr: self)
     }
 
     /// The average result, rounded down as stat blocks print it.
     public var average: Int {
-        Int(ccChatTabDiceAverage(expr: rust))
+        Int(ccChatTabDiceAverage(expr: self))
     }
 
     /// Rolls the expression. Advantage and Disadvantage roll a d20 test twice and keep one.
@@ -222,32 +238,20 @@ public struct TabDiceExpression: Sendable, Equatable, Hashable, Codable {
             natural = keepFirst ? a : b
         } else {
             for term in terms {
-                for _ in 0..<term.count {
-                    dice.append(TabDieRoll(sides: term.sides, value: source.roll(sides: term.sides), negative: term.negative))
+                let sides = Int(term.sides)
+                for _ in 0..<Int(term.count) {
+                    dice.append(TabDieRoll(sides: sides, value: source.roll(sides: sides), negative: term.negative))
                 }
             }
             if isD20Test { natural = dice.first?.value }
         }
+        let mod = Int(modifier)
         let sum = dice.filter { !$0.dropped }.reduce(0) { $0 + ($1.negative ? -$1.value : $1.value) }
-        return TabRollResult(label: label, notation: notation, mode: mode, dice: dice, modifier: modifier, total: sum + modifier, natural: natural)
+        return TabRollResult(label: label, notation: notation, mode: mode, dice: dice, modifier: mod, total: sum + mod, natural: natural)
     }
 }
 
 /// One die thrown in a roll.
-public struct TabDieRoll: Sendable, Equatable, Hashable, Codable {
-    public var sides: Int
-    public var value: Int
-    /// The lower (or higher) d20 that Advantage (or Disadvantage) set aside.
-    public var dropped: Bool
-    public var negative: Bool
-
-    public init(sides: Int, value: Int, dropped: Bool = false, negative: Bool = false) {
-        self.sides = sides
-        self.value = value
-        self.dropped = dropped
-        self.negative = negative
-    }
-}
 
 /// A finished roll, as the card's recent-rolls strip shows it.
 public struct TabRollResult: Sendable, Equatable, Hashable, Codable {
@@ -267,10 +271,7 @@ public struct TabRollResult: Sendable, Equatable, Hashable, Codable {
 // MARK: - Rollable text
 
 /// A run of stat block text: markdown to show as written, or a roll the person can click.
-public enum TabRollSegment: Sendable, Equatable, Hashable {
-    case text(String)
-    case roll(display: String, expression: TabDiceExpression)
-}
+public typealias TabRollSegment = CcChatTabRollSegment
 
 public enum TabRollText {
     /// The link scheme rolls use inside the markdown built by `markdown(_:)`.
@@ -278,12 +279,7 @@ public enum TabRollText {
 
     /// Splits text into markdown and rolls.
     public static func segments(_ text: String, bareBonuses: Bool = false) -> [TabRollSegment] {
-        ccChatTabRollSegments(text: text, bareBonuses: bareBonuses).map { seg in
-            switch seg {
-            case .text(let s): .text(s)
-            case .roll(let display, let expr): .roll(display: display, expression: TabDiceExpression(expr))
-            }
-        }
+        ccChatTabRollSegments(text: text, bareBonuses: bareBonuses)
     }
 
     /// The segments as one markdown string, each roll a `tabroll:<index>` link around its text as
@@ -323,23 +319,11 @@ public enum TabRollText {
 
 /// A block of the small markdown subset handouts draw in their own type: they can't use the chat's
 /// markdown view, whose colors follow the app theme and which doesn't render into an image.
-public enum TabMarkdownBlock: Sendable, Equatable, Hashable {
-    case heading(level: Int, text: String)
-    case paragraph(String)
-    case bullet(String)
-    case quote(String)
-    case rule
+public typealias TabMarkdownBlock = CcChatTabMarkdownBlock
 
+extension CcChatTabMarkdownBlock {
     public static func parse(_ markdown: String) -> [TabMarkdownBlock] {
-        ccChatTabParseMarkdownBlocks(markdown: markdown).map { block in
-            switch block {
-            case .heading(let level, let text): .heading(level: Int(level), text: text)
-            case .paragraph(let text): .paragraph(text)
-            case .bullet(let text): .bullet(text)
-            case .quote(let text): .quote(text)
-            case .rule: .rule
-            }
-        }
+        ccChatTabParseMarkdownBlocks(markdown: markdown)
     }
 }
 
@@ -385,6 +369,18 @@ public struct TabInitiativeEntry: Sendable, Equatable, Hashable {
         guard let setAside else { return "Rolled \(roll) on the d20; \(bonus)" }
         let mode = combatant.initiativeMode == .disadvantage ? "Disadvantage" : "Advantage"
         return "Rolled \(roll) and \(setAside) with \(mode), kept \(roll); \(bonus)"
+    }
+
+    fileprivate var sortInput: CcChatTabInitiativeSortInput {
+        CcChatTabInitiativeSortInput(
+            id: id,
+            name: combatant.name,
+            index: Int64(combatant.index),
+            total: total.map(Int64.init),
+            initiativeBonus: Int64(combatant.initiativeBonus ?? 0),
+            isDown: isDown,
+            isEnemyOrNeutral: combatant.side == .enemy || combatant.side == .neutral
+        )
     }
 }
 
@@ -477,18 +473,7 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
             return TabInitiativeEntry(combatant: c, total: total, roll: roll, hp: c.hp, conditions: c.conditions)
         }
         let byId = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let sortedIds = ccChatTabSortInitiativeIds(entries: entries.map {
-            CcChatTabInitiativeSortInput(
-                id: $0.id,
-                name: $0.combatant.name,
-                index: Int64($0.combatant.index),
-                total: $0.total.map(Int64.init),
-                initiativeBonus: Int64($0.combatant.initiativeBonus ?? 0),
-                isDown: $0.isDown,
-                isEnemyOrNeutral: $0.combatant.side == .enemy || $0.combatant.side == .neutral
-            )
-        })
-        return sortedIds.compactMap { byId[$0] }
+        return ccChatTabSortInitiativeIds(entries: entries.map(\.sortInput)).compactMap { byId[$0] }
     }
 
     /// Rolls (again) for every bonus-only combatant. The new order restarts the turns from its top
@@ -583,21 +568,7 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
     public mutating func next(_ spec: ChatInitiativeSpec) {
         let list = order(spec)
         guard !list.isEmpty else { return }
-        let res = ccChatTabInitiativeStepNext(
-            ordered: list.map {
-                CcChatTabInitiativeSortInput(
-                    id: $0.id,
-                    name: $0.combatant.name,
-                    index: Int64($0.combatant.index),
-                    total: $0.total.map(Int64.init),
-                    initiativeBonus: Int64($0.combatant.initiativeBonus ?? 0),
-                    isDown: $0.isDown,
-                    isEnemyOrNeutral: $0.combatant.side == .enemy || $0.combatant.side == .neutral
-                )
-            },
-            currentId: current,
-            round: Int64(round)
-        )
+        let res = ccChatTabInitiativeStepNext(ordered: list.map(\.sortInput), currentId: current, round: Int64(round))
         current = res.currentId
         round = Int(res.round)
     }
@@ -607,21 +578,7 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
     public mutating func previous(_ spec: ChatInitiativeSpec) {
         let list = order(spec)
         guard !list.isEmpty else { return }
-        let res = ccChatTabInitiativeStepPrevious(
-            ordered: list.map {
-                CcChatTabInitiativeSortInput(
-                    id: $0.id,
-                    name: $0.combatant.name,
-                    index: Int64($0.combatant.index),
-                    total: $0.total.map(Int64.init),
-                    initiativeBonus: Int64($0.combatant.initiativeBonus ?? 0),
-                    isDown: $0.isDown,
-                    isEnemyOrNeutral: $0.combatant.side == .enemy || $0.combatant.side == .neutral
-                )
-            },
-            currentId: current,
-            round: Int64(round)
-        )
+        let res = ccChatTabInitiativeStepPrevious(ordered: list.map(\.sortInput), currentId: current, round: Int64(round))
         current = res.currentId
         round = Int(res.round)
     }

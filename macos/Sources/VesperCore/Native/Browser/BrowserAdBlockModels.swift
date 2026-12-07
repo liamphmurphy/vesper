@@ -3,11 +3,44 @@ import VesperClient
 
 // MARK: - Ad-Block Categories & Subscriptions
 
-public enum BrowserAdBlockCategory: String, Codable, Sendable, CaseIterable, Identifiable, Hashable {
-    case ads
-    case trackers
-    case annoyances
-    case scriptlets
+public typealias BrowserAdBlockCategory = BrAdBlockCategory
+
+extension BrAdBlockCategory: Codable, CaseIterable, Identifiable {
+    public static let allCases: [BrAdBlockCategory] = [.ads, .trackers, .annoyances, .scriptlets]
+
+    public var rawValue: String {
+        switch self {
+        case .ads: return "ads"
+        case .trackers: return "trackers"
+        case .annoyances: return "annoyances"
+        case .scriptlets: return "scriptlets"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "ads": self = .ads
+        case "trackers": self = .trackers
+        case "annoyances": self = .annoyances
+        case "scriptlets": self = .scriptlets
+        default: return nil
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        guard let value = Self(rawValue: raw) else {
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "Unknown BrAdBlockCategory: \(raw)")
+            )
+        }
+        self = value
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 
     public var id: String { rawValue }
 
@@ -82,10 +115,7 @@ public struct BrowserFilterListSubscription: Codable, Sendable, Equatable, Ident
     }
 
     enum CodingKeys: String, CodingKey {
-        case id
-        case name
-        case category
-        case url
+        case id, name, category, url
         case isBuiltIn = "is_built_in"
         case isEnabled = "is_enabled"
         case lastUpdatedAt = "last_updated_at"
@@ -247,7 +277,6 @@ public struct BrowserAdBlockConfig: Codable, Sendable, Equatable {
         if decodedSubs.isEmpty {
             subscriptions = BrowserFilterListSubscription.defaultBuiltIns
         } else {
-            // Merge any newly added built-ins while preserving user toggle state and custom lists.
             var merged = decodedSubs
             for builtin in BrowserFilterListSubscription.defaultBuiltIns where !merged.contains(where: { $0.id == builtin.id }) {
                 merged.append(builtin)
@@ -260,23 +289,8 @@ public struct BrowserAdBlockConfig: Codable, Sendable, Equatable {
         lastUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .lastUpdatedAt)
     }
 
-    private struct ValidateURLReq: Encodable {
-        let url: String
-    }
-
-    private struct ValidateURLResp: Decodable {
-        let url: String?
-    }
-
-    /// Validates a user-supplied custom filter list URL (strictly HTTPS only to prevent local file/SSRF reads).
     public static func validateSubscriptionURL(_ raw: String) -> URL? {
-        let json = brAdblockCall(
-            op: "config.validate_subscription_url",
-            inputJson: RustBridge.encode(ValidateURLReq(url: raw))
-        )
-        guard let validated = RustBridge.decode(ValidateURLResp.self, from: json)?.url else {
-            return nil
-        }
+        guard let validated = brAdblockValidateSubscriptionUrl(raw: raw) else { return nil }
         return URL(string: validated)
     }
 }
@@ -284,24 +298,10 @@ public struct BrowserAdBlockConfig: Codable, Sendable, Equatable {
 // MARK: - Bundled Starter List Loader
 
 public enum BrowserAdBlockBundle {
-    private struct ListTextReq: Encodable {
-        let category: BrowserAdBlockCategory
-    }
-
-    private struct ListTextResp: Decodable {
-        let text: String
-    }
-
-    /// Loads the offline starter filter list text embedded directly inside `vesper-client`.
     public static func bundledListText(for category: BrowserAdBlockCategory) -> String {
-        let json = brAdblockCall(
-            op: "bundle.list_text",
-            inputJson: RustBridge.encode(ListTextReq(category: category))
-        )
-        return RustBridge.decode(ListTextResp.self, from: json, fallback: ListTextResp(text: "")).text
+        brAdblockBundledListText(category: category)
     }
 
-    /// Starter filter lists are now embedded directly inside `vesper-client` rather than shipped as loose bundle files.
     public static func bundledListURL(for category: BrowserAdBlockCategory) -> URL? {
         _ = category
         return nil

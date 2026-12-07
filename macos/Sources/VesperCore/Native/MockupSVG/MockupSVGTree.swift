@@ -6,23 +6,10 @@ import VesperClient
 ///
 /// Parsing and serialization live in the Rust client core (`rust/vesper-client`,
 /// `scenes::mockup_svg::tree`); this file adapts the flat-arena `MsTree` onto `MockupSVGTree`.
-public struct MockupSVGAttribute: Equatable, Sendable {
-    public var name: String
-    public var value: String
-
-    public init(name: String, value: String) {
-        self.name = name
-        self.value = value
-    }
-}
+public typealias MockupSVGAttribute = MsAttribute
 
 public struct MockupSVGNode: Equatable, Sendable {
-    public enum Kind: Equatable, Sendable {
-        case element
-        case text
-        case comment
-        case cdata
-    }
+    public typealias Kind = MsNodeKind
 
     public var kind: Kind
     /// The qualified element name as written (`svg`, `rect`), empty for non-elements.
@@ -136,18 +123,12 @@ public struct MockupSVGTree: Equatable, Sendable {
     init(ms: MsTree) {
         func build(_ id: UInt32) -> MockupSVGNode {
             let raw = ms.nodes[Int(id)]
-            let kind: MockupSVGNode.Kind = switch raw.kind {
-            case .element: .element
-            case .text: .text
-            case .comment: .comment
-            case .cdata: .cdata
-            }
             var node = MockupSVGNode(
                 element: raw.name,
-                attributes: raw.attributes.map { MockupSVGAttribute(name: $0.name, value: $0.value) },
+                attributes: raw.attributes,
                 children: raw.children.map(build)
             )
-            node.kind = kind
+            node.kind = raw.kind
             node.text = raw.text
             return node
         }
@@ -161,16 +142,10 @@ public struct MockupSVGTree: Equatable, Sendable {
         var nodes: [MsNode] = []
         func push(_ n: MockupSVGNode) -> UInt32 {
             let idx = UInt32(nodes.count)
-            let kind: MsNodeKind = switch n.kind {
-            case .element: .element
-            case .text: .text
-            case .comment: .comment
-            case .cdata: .cdata
-            }
             nodes.append(MsNode(
-                kind: kind,
+                kind: n.kind,
                 name: n.name,
-                attributes: n.attributes.map { MsAttribute(name: $0.name, value: $0.value) },
+                attributes: n.attributes,
                 children: [],
                 text: n.text
             ))

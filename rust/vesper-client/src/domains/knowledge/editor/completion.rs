@@ -446,6 +446,222 @@ fn is_word_or_slash_or_hash(unit: u16) -> bool {
     char::from_u32(unit as u32).is_some_and(|c| c.is_alphanumeric())
 }
 
+// MARK: - UniFFI Exports
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KeCompletionTriggerKind {
+    Page,
+    Heading {
+        target: String,
+    },
+    BlockId {
+        target: String,
+        uses_hash_prefix: bool,
+    },
+    Embed,
+    Tag,
+}
+
+impl From<TriggerKind> for KeCompletionTriggerKind {
+    fn from(k: TriggerKind) -> Self {
+        match k {
+            TriggerKind::Page => Self::Page,
+            TriggerKind::Heading { target } => Self::Heading { target },
+            TriggerKind::BlockId {
+                target,
+                uses_hash_prefix,
+            } => Self::BlockId {
+                target,
+                uses_hash_prefix,
+            },
+            TriggerKind::Embed => Self::Embed,
+            TriggerKind::Tag => Self::Tag,
+        }
+    }
+}
+
+impl From<KeCompletionTriggerKind> for TriggerKind {
+    fn from(k: KeCompletionTriggerKind) -> Self {
+        match k {
+            KeCompletionTriggerKind::Page => Self::Page,
+            KeCompletionTriggerKind::Heading { target } => Self::Heading { target },
+            KeCompletionTriggerKind::BlockId {
+                target,
+                uses_hash_prefix,
+            } => Self::BlockId {
+                target,
+                uses_hash_prefix,
+            },
+            KeCompletionTriggerKind::Embed => Self::Embed,
+            KeCompletionTriggerKind::Tag => Self::Tag,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct KeCompletionTrigger {
+    pub kind: KeCompletionTriggerKind,
+    pub query: String,
+    pub replacement_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+}
+
+impl From<CompletionTrigger> for KeCompletionTrigger {
+    fn from(t: CompletionTrigger) -> Self {
+        Self {
+            kind: t.kind.into(),
+            query: t.query,
+            replacement_range: t.replacement_range.into(),
+        }
+    }
+}
+
+impl From<KeCompletionTrigger> for CompletionTrigger {
+    fn from(t: KeCompletionTrigger) -> Self {
+        Self {
+            kind: t.kind.into(),
+            query: t.query,
+            replacement_range: t.replacement_range.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KeCompletionCandidateKind {
+    Page,
+    Heading,
+    BlockId,
+    Embed,
+    Tag,
+}
+
+impl From<CandidateKind> for KeCompletionCandidateKind {
+    fn from(k: CandidateKind) -> Self {
+        match k {
+            CandidateKind::Page => Self::Page,
+            CandidateKind::Heading => Self::Heading,
+            CandidateKind::BlockId => Self::BlockId,
+            CandidateKind::Embed => Self::Embed,
+            CandidateKind::Tag => Self::Tag,
+        }
+    }
+}
+
+impl From<KeCompletionCandidateKind> for CandidateKind {
+    fn from(k: KeCompletionCandidateKind) -> Self {
+        match k {
+            KeCompletionCandidateKind::Page => Self::Page,
+            KeCompletionCandidateKind::Heading => Self::Heading,
+            KeCompletionCandidateKind::BlockId => Self::BlockId,
+            KeCompletionCandidateKind::Embed => Self::Embed,
+            KeCompletionCandidateKind::Tag => Self::Tag,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct KeCompletionCandidate {
+    pub kind: KeCompletionCandidateKind,
+    pub title: String,
+    pub insert_ref: String,
+    pub detail: String,
+    pub symbol_name: Option<String>,
+}
+
+impl From<CompletionCandidate> for KeCompletionCandidate {
+    fn from(c: CompletionCandidate) -> Self {
+        Self {
+            kind: c.kind.into(),
+            title: c.title,
+            insert_ref: c.insert_ref,
+            detail: c.detail,
+            symbol_name: c.symbol_name,
+        }
+    }
+}
+
+impl From<KeCompletionCandidate> for CompletionCandidate {
+    fn from(c: KeCompletionCandidate) -> Self {
+        Self {
+            kind: c.kind.into(),
+            title: c.title,
+            insert_ref: c.insert_ref,
+            detail: c.detail,
+            symbol_name: c.symbol_name,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct KeCompletionInsertion {
+    pub replacement_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub inserted_text: String,
+    pub new_caret_utf16: i64,
+}
+
+impl From<CompletionInsertion> for KeCompletionInsertion {
+    fn from(i: CompletionInsertion) -> Self {
+        Self {
+            replacement_range: i.replacement_range.into(),
+            inserted_text: i.inserted_text,
+            new_caret_utf16: i.new_caret_utf16 as i64,
+        }
+    }
+}
+
+impl From<KeCompletionInsertion> for CompletionInsertion {
+    fn from(i: KeCompletionInsertion) -> Self {
+        Self {
+            replacement_range: i.replacement_range.into(),
+            inserted_text: i.inserted_text,
+            new_caret_utf16: i.new_caret_utf16.max(0) as usize,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn ke_completion_match_trigger(text: String, caret_utf16: i64) -> Option<KeCompletionTrigger> {
+    match_trigger(&text, caret_utf16.max(0) as usize).map(Into::into)
+}
+
+#[uniffi::export]
+pub fn ke_completion_rank_candidates(
+    candidates: Vec<KeCompletionCandidate>,
+    trigger: KeCompletionTrigger,
+    limit: Option<i64>,
+) -> Vec<KeCompletionCandidate> {
+    let converted: Vec<CompletionCandidate> = candidates.into_iter().map(Into::into).collect();
+    let trig: CompletionTrigger = trigger.into();
+    rank_candidates(&converted, &trig, limit.map(|l| l.max(0) as usize))
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn ke_completion_insertion(
+    candidate: KeCompletionCandidate,
+    trigger: KeCompletionTrigger,
+) -> KeCompletionInsertion {
+    let c: CompletionCandidate = candidate.into();
+    let t: CompletionTrigger = trigger.into();
+    insertion(&c, &t).into()
+}
+
+#[uniffi::export]
+pub fn ke_completion_apply_insertion(insertion: KeCompletionInsertion, text: String) -> String {
+    let i: CompletionInsertion = insertion.into();
+    apply_insertion(&i, &text)
+}
+
+#[uniffi::export]
+pub fn ke_completion_move_selection(active_index: i64, candidate_count: i64, delta: i64) -> i64 {
+    move_selection(
+        active_index.max(0) as usize,
+        candidate_count.max(0) as usize,
+        delta,
+    ) as i64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

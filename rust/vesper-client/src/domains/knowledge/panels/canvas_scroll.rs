@@ -1,47 +1,35 @@
 //! Canvas scroll wheel zoom/pan math, backdrop luminance resolution, and Design infinite-canvas camera.
 
-use serde::{Deserialize, Serialize};
-
 pub const DEFAULT_ZOOM_SENSITIVITY: f64 = 0.0035;
 pub const LINE_SCROLL_SCALE: f64 = 16.0;
 pub const MAX_EXPONENT_MAGNITUDE: f64 = 0.5;
 pub const DESIGN_MIN_ZOOM: f64 = 0.02;
 pub const DESIGN_MAX_ZOOM: f64 = 8.0;
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CanvasScrollInput {
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct KlCanvasScrollInput {
     pub delta_x: f64,
     pub delta_y: f64,
     pub has_precise_deltas: bool,
-    #[serde(default)]
+    #[uniffi(default = false)]
     pub is_momentum: bool,
-    #[serde(default)]
+    #[uniffi(default = false)]
     pub command: bool,
-    #[serde(default)]
+    #[uniffi(default = false)]
     pub control: bool,
-    #[serde(default)]
+    #[uniffi(default = false)]
     pub shift: bool,
-    #[serde(default)]
+    #[uniffi(default = 0.0)]
     pub location_x: f64,
-    #[serde(default)]
+    #[uniffi(default = 0.0)]
     pub location_y: f64,
-    #[serde(default = "default_zoom_sensitivity")]
-    pub zoom_sensitivity: f64,
 }
 
-fn default_zoom_sensitivity() -> f64 {
-    DEFAULT_ZOOM_SENSITIVITY
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum CanvasScrollAction {
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum KlCanvasScrollAction {
     Zoom {
         factor: f64,
-        #[serde(rename = "anchorX")]
         anchor_x: f64,
-        #[serde(rename = "anchorY")]
         anchor_y: f64,
     },
     Pan {
@@ -51,7 +39,10 @@ pub enum CanvasScrollAction {
     Ignore,
 }
 
-pub fn interpret_scroll(input: &CanvasScrollInput) -> CanvasScrollAction {
+pub fn interpret_scroll(
+    input: &KlCanvasScrollInput,
+    zoom_sensitivity: f64,
+) -> KlCanvasScrollAction {
     let scale = if input.has_precise_deltas {
         1.0
     } else {
@@ -59,15 +50,15 @@ pub fn interpret_scroll(input: &CanvasScrollInput) -> CanvasScrollAction {
     };
     if input.command || input.control {
         if input.is_momentum || input.delta_y == 0.0 {
-            return CanvasScrollAction::Ignore;
+            return KlCanvasScrollAction::Ignore;
         }
-        let raw_exp = input.delta_y * scale * input.zoom_sensitivity;
+        let raw_exp = input.delta_y * scale * zoom_sensitivity;
         let clamped_exp = raw_exp.clamp(-MAX_EXPONENT_MAGNITUDE, MAX_EXPONENT_MAGNITUDE);
         let factor = clamped_exp.exp();
         if !factor.is_finite() || factor <= 0.0 {
-            return CanvasScrollAction::Ignore;
+            return KlCanvasScrollAction::Ignore;
         }
-        return CanvasScrollAction::Zoom {
+        return KlCanvasScrollAction::Zoom {
             factor,
             anchor_x: input.location_x,
             anchor_y: input.location_y,
@@ -80,28 +71,27 @@ pub fn interpret_scroll(input: &CanvasScrollInput) -> CanvasScrollAction {
         (input.delta_x * scale, input.delta_y * scale)
     };
     if dx == 0.0 && dy == 0.0 {
-        return CanvasScrollAction::Ignore;
+        return KlCanvasScrollAction::Ignore;
     }
-    CanvasScrollAction::Pan { dx, dy }
+    KlCanvasScrollAction::Pan { dx, dy }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum CanvasBackdropColor {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum KlCanvasBackdropColor {
     ExplicitHex { hex: String },
     ThemeSurfaceSunken,
 }
 
-pub fn resolve_design_backdrop(page_background_hex: Option<&str>) -> CanvasBackdropColor {
+pub fn resolve_design_backdrop(page_background_hex: Option<&str>) -> KlCanvasBackdropColor {
     if let Some(hex) = page_background_hex {
         let trimmed = hex.trim();
         if !trimmed.is_empty() {
-            return CanvasBackdropColor::ExplicitHex {
+            return KlCanvasBackdropColor::ExplicitHex {
                 hex: trimmed.to_string(),
             };
         }
     }
-    CanvasBackdropColor::ThemeSurfaceSunken
+    KlCanvasBackdropColor::ThemeSurfaceSunken
 }
 
 pub fn is_hex_dark(hex: &str) -> bool {
@@ -144,41 +134,41 @@ pub fn is_hex_dark(hex: &str) -> bool {
     luminance < 0.5
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct DesignCamera {
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct KlDesignCamera {
     pub x: f64,
     pub y: f64,
     pub z: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Point2D {
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct KlPoint2D {
     pub x: f64,
     pub y: f64,
 }
 
-impl DesignCamera {
+impl KlDesignCamera {
     pub const INITIAL: Self = Self {
         x: -80.0,
         y: -80.0,
         z: 1.0,
     };
 
-    pub fn world_to_screen(&self, pt: Point2D) -> Point2D {
-        Point2D {
+    pub fn world_to_screen(&self, pt: KlPoint2D) -> KlPoint2D {
+        KlPoint2D {
             x: (pt.x - self.x) * self.z,
             y: (pt.y - self.y) * self.z,
         }
     }
 
-    pub fn screen_to_world(&self, pt: Point2D) -> Point2D {
-        Point2D {
+    pub fn screen_to_world(&self, pt: KlPoint2D) -> KlPoint2D {
+        KlPoint2D {
             x: pt.x / self.z + self.x,
             y: pt.y / self.z + self.y,
         }
     }
 
-    pub fn zoomed(&self, factor: f64, anchor: Point2D) -> Self {
+    pub fn zoomed(&self, factor: f64, anchor: KlPoint2D) -> Self {
         let next_z = (self.z * factor).clamp(DESIGN_MIN_ZOOM, DESIGN_MAX_ZOOM);
         let world = self.screen_to_world(anchor);
         Self {
@@ -228,121 +218,61 @@ impl DesignCamera {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BackdropInput {
+#[uniffi::export]
+pub fn kl_canvas_interpret_scroll(
+    input: KlCanvasScrollInput,
+    zoom_sensitivity: f64,
+) -> KlCanvasScrollAction {
+    interpret_scroll(&input, zoom_sensitivity)
+}
+
+#[uniffi::export]
+pub fn kl_canvas_resolve_design_backdrop(
     page_background_hex: Option<String>,
+) -> KlCanvasBackdropColor {
+    resolve_design_backdrop(page_background_hex.as_deref())
 }
 
-#[derive(Debug, Deserialize)]
-struct HexInput {
-    hex: String,
+#[uniffi::export]
+pub fn kl_canvas_is_hex_dark(hex: String) -> bool {
+    is_hex_dark(&hex)
 }
 
-#[derive(Debug, Serialize)]
-struct BoolOutput {
-    result: bool,
+#[uniffi::export]
+pub fn kl_canvas_camera_world_to_screen(camera: KlDesignCamera, point: KlPoint2D) -> KlPoint2D {
+    camera.world_to_screen(point)
 }
 
-#[derive(Debug, Deserialize)]
-struct CameraPointInput {
-    camera: DesignCamera,
-    point: Point2D,
+#[uniffi::export]
+pub fn kl_canvas_camera_screen_to_world(camera: KlDesignCamera, point: KlPoint2D) -> KlPoint2D {
+    camera.screen_to_world(point)
 }
 
-#[derive(Debug, Deserialize)]
-struct CameraZoomInput {
-    camera: DesignCamera,
+#[uniffi::export]
+pub fn kl_canvas_camera_zoomed(
+    camera: KlDesignCamera,
     factor: f64,
-    anchor: Point2D,
+    anchor: KlPoint2D,
+) -> KlDesignCamera {
+    camera.zoomed(factor, anchor)
 }
 
-#[derive(Debug, Deserialize)]
-struct CameraPanInput {
-    camera: DesignCamera,
-    dx: f64,
-    dy: f64,
+#[uniffi::export]
+pub fn kl_canvas_camera_panned(camera: KlDesignCamera, dx: f64, dy: f64) -> KlDesignCamera {
+    camera.panned(dx, dy)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CameraFitInput {
+#[uniffi::export]
+pub fn kl_canvas_camera_fit(
     box_x: f64,
     box_y: f64,
     box_w: f64,
     box_h: f64,
     viewport_w: f64,
     viewport_h: f64,
-    #[serde(default = "default_pad")]
     pad: f64,
-}
-
-fn default_pad() -> f64 {
-    64.0
-}
-
-pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
-    match op {
-        "canvas.interpret_scroll" => {
-            let input: CanvasScrollInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&interpret_scroll(&input)).map_err(|e| e.to_string())
-        }
-        "canvas.resolve_design_backdrop" => {
-            let input: BackdropInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&resolve_design_backdrop(
-                input.page_background_hex.as_deref(),
-            ))
-            .map_err(|e| e.to_string())
-        }
-        "canvas.is_hex_dark" => {
-            let input: HexInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&BoolOutput {
-                result: is_hex_dark(&input.hex),
-            })
-            .map_err(|e| e.to_string())
-        }
-        "canvas.camera_world_to_screen" => {
-            let input: CameraPointInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&input.camera.world_to_screen(input.point))
-                .map_err(|e| e.to_string())
-        }
-        "canvas.camera_screen_to_world" => {
-            let input: CameraPointInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&input.camera.screen_to_world(input.point))
-                .map_err(|e| e.to_string())
-        }
-        "canvas.camera_zoomed" => {
-            let input: CameraZoomInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&input.camera.zoomed(input.factor, input.anchor))
-                .map_err(|e| e.to_string())
-        }
-        "canvas.camera_panned" => {
-            let input: CameraPanInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&input.camera.panned(input.dx, input.dy))
-                .map_err(|e| e.to_string())
-        }
-        "canvas.camera_fit" => {
-            let input: CameraFitInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let cam = DesignCamera::fit(
-                input.box_x,
-                input.box_y,
-                input.box_w,
-                input.box_h,
-                input.viewport_w,
-                input.viewport_h,
-                input.pad,
-            );
-            serde_json::to_string(&cam).map_err(|e| e.to_string())
-        }
-        _ => Err(format!("unknown canvas op: {op}")),
-    }
+) -> KlDesignCamera {
+    KlDesignCamera::fit(box_x, box_y, box_w, box_h, viewport_w, viewport_h, pad)
 }
 
 #[cfg(test)]
@@ -351,38 +281,42 @@ mod tests {
 
     #[test]
     fn command_scroll_zooms_symmetrically_and_ignores_momentum() {
-        let zoom_in = interpret_scroll(&CanvasScrollInput {
-            delta_x: 0.0,
-            delta_y: 40.0,
-            has_precise_deltas: true,
-            is_momentum: false,
-            command: true,
-            control: false,
-            shift: false,
-            location_x: 320.0,
-            location_y: 180.0,
-            zoom_sensitivity: DEFAULT_ZOOM_SENSITIVITY,
-        });
-        let zoom_out = interpret_scroll(&CanvasScrollInput {
-            delta_x: 0.0,
-            delta_y: -40.0,
-            has_precise_deltas: true,
-            is_momentum: false,
-            command: true,
-            control: false,
-            shift: false,
-            location_x: 100.0,
-            location_y: 200.0,
-            zoom_sensitivity: DEFAULT_ZOOM_SENSITIVITY,
-        });
+        let zoom_in = interpret_scroll(
+            &KlCanvasScrollInput {
+                delta_x: 0.0,
+                delta_y: 40.0,
+                has_precise_deltas: true,
+                is_momentum: false,
+                command: true,
+                control: false,
+                shift: false,
+                location_x: 320.0,
+                location_y: 180.0,
+            },
+            DEFAULT_ZOOM_SENSITIVITY,
+        );
+        let zoom_out = interpret_scroll(
+            &KlCanvasScrollInput {
+                delta_x: 0.0,
+                delta_y: -40.0,
+                has_precise_deltas: true,
+                is_momentum: false,
+                command: true,
+                control: false,
+                shift: false,
+                location_x: 100.0,
+                location_y: 200.0,
+            },
+            DEFAULT_ZOOM_SENSITIVITY,
+        );
         match (zoom_in, zoom_out) {
             (
-                CanvasScrollAction::Zoom {
+                KlCanvasScrollAction::Zoom {
                     factor: fi,
                     anchor_x: 320.0,
                     anchor_y: 180.0,
                 },
-                CanvasScrollAction::Zoom { factor: fo, .. },
+                KlCanvasScrollAction::Zoom { factor: fo, .. },
             ) => {
                 assert!(fi > 1.0 && fo < 1.0);
                 assert!((fi * fo - 1.0).abs() < 1e-9);
@@ -390,53 +324,57 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         }
 
-        let momentum = interpret_scroll(&CanvasScrollInput {
-            delta_x: 0.0,
-            delta_y: 25.0,
-            has_precise_deltas: true,
-            is_momentum: true,
-            command: true,
-            control: false,
-            shift: false,
-            location_x: 0.0,
-            location_y: 0.0,
-            zoom_sensitivity: DEFAULT_ZOOM_SENSITIVITY,
-        });
-        assert_eq!(momentum, CanvasScrollAction::Ignore);
+        let momentum = interpret_scroll(
+            &KlCanvasScrollInput {
+                delta_x: 0.0,
+                delta_y: 25.0,
+                has_precise_deltas: true,
+                is_momentum: true,
+                command: true,
+                control: false,
+                shift: false,
+                location_x: 0.0,
+                location_y: 0.0,
+            },
+            DEFAULT_ZOOM_SENSITIVITY,
+        );
+        assert_eq!(momentum, KlCanvasScrollAction::Ignore);
     }
 
     #[test]
     fn shift_scroll_pans_horizontally_and_backdrop_luminance() {
-        let pan = interpret_scroll(&CanvasScrollInput {
-            delta_x: 0.0,
-            delta_y: -3.0,
-            has_precise_deltas: false,
-            is_momentum: false,
-            command: false,
-            control: false,
-            shift: true,
-            location_x: 0.0,
-            location_y: 0.0,
-            zoom_sensitivity: DEFAULT_ZOOM_SENSITIVITY,
-        });
-        assert_eq!(pan, CanvasScrollAction::Pan { dx: -48.0, dy: 0.0 });
+        let pan = interpret_scroll(
+            &KlCanvasScrollInput {
+                delta_x: 0.0,
+                delta_y: -3.0,
+                has_precise_deltas: false,
+                is_momentum: false,
+                command: false,
+                control: false,
+                shift: true,
+                location_x: 0.0,
+                location_y: 0.0,
+            },
+            DEFAULT_ZOOM_SENSITIVITY,
+        );
+        assert_eq!(pan, KlCanvasScrollAction::Pan { dx: -48.0, dy: 0.0 });
         assert!(is_hex_dark("#110F19"));
         assert!(is_hex_dark("#000"));
         assert!(!is_hex_dark("#FFFFFF"));
         assert_eq!(
             resolve_design_backdrop(Some("  ")),
-            CanvasBackdropColor::ThemeSurfaceSunken
+            KlCanvasBackdropColor::ThemeSurfaceSunken
         );
     }
 
     #[test]
     fn design_camera_zoom_keeps_anchor_stationary() {
-        let cam = DesignCamera {
+        let cam = KlDesignCamera {
             x: 100.0,
             y: 50.0,
             z: 1.5,
         };
-        let anchor = Point2D { x: 420.0, y: 260.0 };
+        let anchor = KlPoint2D { x: 420.0, y: 260.0 };
         let world_before = cam.screen_to_world(anchor);
         let zoomed = cam.zoomed(1.4, anchor);
         assert!((zoomed.z - 2.1).abs() < 1e-9);

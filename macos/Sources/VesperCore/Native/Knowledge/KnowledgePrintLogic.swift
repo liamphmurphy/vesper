@@ -2,31 +2,36 @@ import Foundation
 import VesperClient
 
 /// A paper style the `/print/knowledge/<id>` route renders (`web/lib/knowledge-print.ts`).
-public enum KnowledgePrintStyle: String, CaseIterable, Sendable {
-    case clean, editorial, compact, technical
+public typealias KnowledgePrintStyle = KnPrintStyle
 
-    private struct StyleRequest: Encodable {
-        let style: String
+extension KnPrintStyle: CaseIterable, RawRepresentable {
+    public static var allCases: [KnPrintStyle] {
+        [.clean, .editorial, .compact, .technical]
     }
 
-    private struct StyleMetaResponse: Decodable {
-        let label: String
-        let icon: String
+    public var rawValue: String {
+        switch self {
+        case .clean: "clean"
+        case .editorial: "editorial"
+        case .compact: "compact"
+        case .technical: "technical"
+        }
     }
 
-    private var meta: StyleMetaResponse {
-        let json = knCoreCall(
-            op: "print.style_meta",
-            inputJson: RustBridge.encode(StyleRequest(style: rawValue))
-        )
-        return RustBridge.decode(StyleMetaResponse.self, from: json)
-            ?? StyleMetaResponse(label: rawValue.capitalized, icon: "artifacts")
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "clean": self = .clean
+        case "editorial": self = .editorial
+        case "compact": self = .compact
+        case "technical": self = .technical
+        default: return nil
+        }
     }
 
-    public var label: String { meta.label }
+    public var label: String { knPrintStyleMeta(style: self).label }
 
     /// A `SidebarIcons` name, matching the web menu's icons.
-    public var icon: String { meta.icon }
+    public var icon: String { knPrintStyleMeta(style: self).icon }
 }
 
 /// The Knowledge page "Print or save as PDF" submenu: one item per paper style, which opens the
@@ -35,68 +40,32 @@ public enum KnowledgePrintLogic {
     public static let menuItemId = "page.print"
     public static let askPersonaItemId = "page.print.ask-persona"
 
-    private struct StyleRequest: Encodable {
-        let style: String
-    }
-
-    private struct MenuItemIdRequest: Encodable {
-        let id: String
-    }
-
-    private struct PrintPathRequest: Encodable {
-        let page_id: String
-        let style: String
-    }
-
-    private struct PersonaPromptRequest: Encodable {
-        let path: String?
-        let title: String
-    }
-
-    private struct StringResponse: Decodable {
-        let value: String
-    }
-
-    private struct OptStringResponse: Decodable {
-        let value: String?
-    }
-
     public static func styleItemId(_ style: KnowledgePrintStyle) -> String {
-        let json = knCoreCall(
-            op: "print.style_item_id",
-            inputJson: RustBridge.encode(StyleRequest(style: style.rawValue))
-        )
-        return RustBridge.decode(StringResponse.self, from: json)?.value ?? "page.print.style:\(style.rawValue)"
+        knPrintStyleItemId(style: style)
     }
 
     public static func style(fromMenuItemId id: String) -> KnowledgePrintStyle? {
-        let json = knCoreCall(
-            op: "print.style_from_menu_item_id",
-            inputJson: RustBridge.encode(MenuItemIdRequest(id: id))
-        )
-        return RustBridge.decode(OptStringResponse.self, from: json)?.value.flatMap(KnowledgePrintStyle.init(rawValue:))
+        knPrintStyleFromMenuItemId(id: id)
     }
 
     public static func menuItem() -> MenuItem {
-        let json = knCoreCall(op: "print.menu_item", inputJson: "{}")
-        return RustBridge.decode(MenuItem.self, from: json)
-            ?? MenuItem(id: menuItemId, label: "Print or save as PDF", icon: "printer", children: [])
+        let item = knPrintMenuItem()
+        return MenuItem(
+            id: item.id,
+            label: item.label,
+            icon: item.icon,
+            children: item.children.map {
+                MenuItem(id: $0.id, label: $0.label, icon: $0.icon, separator: $0.separator)
+            }
+        )
     }
 
     public static func printPath(pageId: String, style: KnowledgePrintStyle) -> String {
-        let json = knCoreCall(
-            op: "print.print_path",
-            inputJson: RustBridge.encode(PrintPathRequest(page_id: pageId, style: style.rawValue))
-        )
-        return RustBridge.decode(StringResponse.self, from: json)?.value ?? "/print/knowledge/\(pageId)?style=\(style.rawValue)"
+        knPrintPath(pageId: pageId, style: style)
     }
 
     /// The composer draft for Ask a Persona; it links the page by path so the persona can read it.
     public static func personaPdfPrompt(path: String?, title: String) -> String {
-        let json = knCoreCall(
-            op: "print.persona_pdf_prompt",
-            inputJson: RustBridge.encode(PersonaPromptRequest(path: path, title: title))
-        )
-        return RustBridge.decode(StringResponse.self, from: json)?.value ?? ""
+        knPrintPersonaPdfPrompt(path: path, title: title)
     }
 }

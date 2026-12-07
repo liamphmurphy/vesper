@@ -1,32 +1,9 @@
 import Foundation
 import VesperClient
 
-public enum ChatContextMeterTone: Sendable, Equatable {
-    case neutral
-    case warning
-    case danger
+public typealias ChatContextMeterTone = CcChatContextMeterTone
 
-    fileprivate init(_ rust: CcChatContextMeterTone) {
-        switch rust {
-        case .neutral: self = .neutral
-        case .warning: self = .warning
-        case .danger: self = .danger
-        }
-    }
-}
-
-public struct ChatRolloverPreset: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let label: String
-    /// `nil` inherits server default (160k); `0` disables auto-compaction; `> 0` sets an explicit token threshold.
-    public let value: Int?
-
-    public init(id: String, label: String, value: Int?) {
-        self.id = id
-        self.label = label
-        self.value = value
-    }
-
+extension ChatRolloverPreset {
     fileprivate init(_ rust: CcChatRolloverPreset) {
         self.init(id: rust.id, label: rust.label, value: rust.value.map(Int.init))
     }
@@ -40,37 +17,27 @@ public struct ChatContextMeterState: Sendable, Equatable {
     public let label: String
 }
 
-public enum ChatContextBreakdownCategory: String, CaseIterable, Sendable, Equatable, Identifiable {
-    case systemPersona
-    case memory
-    case spaceKnowledge
-    case attachmentsTools
-    case conversation
+public typealias ChatContextBreakdownCategory = CcChatContextBreakdownCategory
+
+extension CcChatContextBreakdownCategory: CaseIterable, Identifiable {
+    public static var allCases: [CcChatContextBreakdownCategory] {
+        [.systemPersona, .memory, .spaceKnowledge, .attachmentsTools, .conversation]
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .systemPersona: "systemPersona"
+        case .memory: "memory"
+        case .spaceKnowledge: "spaceKnowledge"
+        case .attachmentsTools: "attachmentsTools"
+        case .conversation: "conversation"
+        }
+    }
 
     public var id: String { rawValue }
 
-    fileprivate var rust: CcChatContextBreakdownCategory {
-        switch self {
-        case .systemPersona: .systemPersona
-        case .memory: .memory
-        case .spaceKnowledge: .spaceKnowledge
-        case .attachmentsTools: .attachmentsTools
-        case .conversation: .conversation
-        }
-    }
-
-    fileprivate init(_ rust: CcChatContextBreakdownCategory) {
-        switch rust {
-        case .systemPersona: self = .systemPersona
-        case .memory: self = .memory
-        case .spaceKnowledge: self = .spaceKnowledge
-        case .attachmentsTools: self = .attachmentsTools
-        case .conversation: self = .conversation
-        }
-    }
-
     public var label: String {
-        ccChatContextBreakdownCategoryLabel(category: rust)
+        ccChatContextBreakdownCategoryLabel(category: self)
     }
 }
 
@@ -140,7 +107,7 @@ public enum ChatContextMeterLogic {
             tokens: Int(rust.tokens),
             limit: Int(rust.limit),
             ratio: rust.ratio,
-            tone: ChatContextMeterTone(rust.tone),
+            tone: rust.tone,
             label: rust.label
         )
     }
@@ -169,7 +136,7 @@ public enum ChatContextMeterLogic {
             isTemporary: isTemporary
         ).map {
             ChatContextBreakdownSlice(
-                category: ChatContextBreakdownCategory($0.category),
+                category: $0.category,
                 tokens: Int($0.tokens),
                 share: $0.share
             )

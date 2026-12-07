@@ -4,69 +4,32 @@ import VesperClient
 // MARK: - stacktrace
 
 /// An error and the frames that led to it.
-public struct ChatStacktraceSpec: ChatRichBlockSpec {
-    public struct Frame: Sendable, Equatable, Hashable {
-        public var function: String?
-        public var file: String?
-        public var line: Int?
-        public var column: Int?
-        public var inApp: Bool
-        /// The source line, when the trace printed it (Python does).
-        public var code: String?
-        /// A "Caused by: …" heading that starts a new section of the trace at this frame.
-        public var cause: String?
+public typealias ChatStacktraceSpec = RbStacktrace
 
-        public init(
-            function: String? = nil,
-            file: String? = nil,
-            line: Int? = nil,
-            column: Int? = nil,
-            inApp: Bool = true,
-            code: String? = nil,
-            cause: String? = nil
-        ) {
-            self.function = function
-            self.file = file
-            self.line = line
-            self.column = column
-            self.inApp = inApp
-            self.code = code
-            self.cause = cause
-        }
-
-        /// `path:line`, or the path alone.
-        public var location: String? {
-            guard let file else { return nil }
-            guard let line else { return file }
-            return "\(file):\(line)"
-        }
-
-        /// The function, or the file's name when the trace didn't name one.
-        public var displayName: String {
-            if let function { return function }
-            if let file { return (file as NSString).lastPathComponent }
-            return "?"
-        }
+extension RbStackFrame {
+    /// `path:line`, or the path alone.
+    public var location: String? {
+        guard let file else { return nil }
+        guard let line else { return file }
+        return "\(file):\(line)"
     }
+
+    /// The function, or the file's name when the trace didn't name one.
+    public var displayName: String {
+        if let function { return function }
+        if let file { return (file as NSString).lastPathComponent }
+        return "?"
+    }
+}
+
+extension RbStacktrace: ChatRichBlockSpec {
+    public typealias Frame = RbStackFrame
 
     /// One row of the card's frame list.
     public enum Row: Sendable, Equatable, Hashable {
         case frame(Int)
         /// Library frames `start ..< start + count`, folded into one disclosure row.
         case folded(start: Int, count: Int)
-    }
-
-    public var title: String?
-    public var error: String?
-    /// go, swift, python, javascript or java when read from raw text; whatever the block said otherwise.
-    public var language: String?
-    public var frames: [Frame]
-
-    public init(title: String? = nil, error: String? = nil, language: String? = nil, frames: [Frame]) {
-        self.title = title
-        self.error = error
-        self.language = language
-        self.frames = frames
     }
 
     /// The frame to call out as the first in the person's code. Python prints the innermost
@@ -114,19 +77,7 @@ public struct ChatStacktraceSpec: ChatRichBlockSpec {
     // MARK: Parsing
 
     public static func parse(_ code: String) -> Result<ChatStacktraceSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbStacktrace(source: code) }) { (r: RbStacktrace) in
-            ChatStacktraceSpec(title: r.title, error: r.error, language: r.language, frames: r.frames.map { f in
-                Frame(
-                    function: f.function,
-                    file: f.file,
-                    line: f.line.map { Int($0) },
-                    column: f.column.map { Int($0) },
-                    inApp: f.inApp,
-                    code: f.code,
-                    cause: f.cause
-                )
-            })
-        }
+        RustRichBlock.parse { try parseRbStacktrace(source: code) }
     }
 
     // MARK: Fallback

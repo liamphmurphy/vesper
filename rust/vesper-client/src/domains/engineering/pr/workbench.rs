@@ -8,14 +8,16 @@ use serde::{Deserialize, Serialize};
 use crate::domains::browser::core::url_util::parse_url;
 use crate::shell::nav::api_date::sh_nav_parse_rfc3339;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct ScopeMeta {
+pub struct EnPrScopeMeta {
     pub label: String,
     pub short_label: String,
     pub icon: String,
     pub api_scope: String,
 }
+
+pub type ScopeMeta = EnPrScopeMeta;
 
 pub fn scope_meta(scope: &str) -> ScopeMeta {
     match scope {
@@ -187,13 +189,15 @@ pub fn workbench_path_from_github_url(raw_url: &str) -> Option<String> {
     Some(pr_route_path(owner, repo, num))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct ExternalLinkDecision {
+pub struct EnPrExternalLinkDecision {
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }
+
+pub type ExternalLinkDecision = EnPrExternalLinkDecision;
 
 /// Resolves where an external `http(s)` URL should open based on user preferences and modifiers.
 pub fn resolve_external_url(
@@ -424,15 +428,17 @@ pub fn file_annotation_counts(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct AngleMeta {
+pub struct EnPrAngleMeta {
     pub id: String,
     pub label: String,
     pub short_label: String,
     pub symbol: String,
     pub tone: String,
 }
+
+pub type AngleMeta = EnPrAngleMeta;
 
 fn capitalize_words(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -505,15 +511,17 @@ pub fn angle_meta(angle: &str) -> AngleMeta {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct SeverityMeta {
+pub struct EnPrSeverityMeta {
     pub id: String,
     pub label: String,
     pub symbol: String,
     pub tone: String,
     pub rank: i64,
 }
+
+pub type SeverityMeta = EnPrSeverityMeta;
 
 pub fn severity_meta(severity: &str) -> SeverityMeta {
     match severity.trim().to_lowercase().as_str() {
@@ -587,9 +595,9 @@ pub fn file_nav_id(path: &str) -> String {
     format!("file:{path}")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct NavActivateDecision {
+pub struct EnPrNavActivateDecision {
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -600,6 +608,8 @@ pub struct NavActivateDecision {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub number: Option<i64>,
 }
+
+pub type NavActivateDecision = EnPrNavActivateDecision;
 
 pub fn parse_nav_activate(item_id: &str) -> Option<NavActivateDecision> {
     if item_id == "pr:back" {
@@ -635,6 +645,260 @@ pub fn parse_nav_activate(item_id: &str) -> Option<NavActivateDecision> {
         });
     }
     None
+}
+
+// --- Typed UniFFI exports ---
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct EnPrFilterItemInput {
+    pub index: i64,
+    pub id: String,
+    pub title: String,
+    pub repository: String,
+    pub author_login: String,
+    pub head_ref: String,
+    pub number: i64,
+    pub ci_state: String,
+    pub authored: bool,
+    pub review_requested: bool,
+    pub local_review_status: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnPrOwnerRepo {
+    pub owner: String,
+    pub repo: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnPrBucketSideIndices {
+    pub suggestion_indices: Vec<i64>,
+    pub draft_indices: Vec<i64>,
+    pub thread_indices: Vec<i64>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct EnPrAnnotationCommentInput {
+    pub index: i64,
+    pub id: String,
+    pub path: String,
+    pub line: i64,
+    pub severity: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct EnPrAnnotationThreadInput {
+    pub index: i64,
+    pub path: String,
+    pub line: i64,
+    pub resolved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnPrLineBucket {
+    pub line: i64,
+    pub suggestion_indices: Vec<i64>,
+    pub draft_indices: Vec<i64>,
+    pub thread_indices: Vec<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnPrFileAnnotationCounts {
+    pub suggestions: i64,
+    pub drafts: i64,
+    pub unresolved_threads: i64,
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_scope_meta(scope: String) -> EnPrScopeMeta {
+    scope_meta(&scope)
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_filter_bucket_side(
+    side: String,
+    suggestion_sides: Vec<String>,
+    draft_sides: Vec<String>,
+    thread_sides: Vec<String>,
+) -> EnPrBucketSideIndices {
+    let (s, d, t) = filter_bucket_side(&side, &suggestion_sides, &draft_sides, &thread_sides);
+    EnPrBucketSideIndices {
+        suggestion_indices: s.into_iter().map(|i| i as i64).collect(),
+        draft_indices: d.into_iter().map(|i| i as i64).collect(),
+        thread_indices: t.into_iter().map(|i| i as i64).collect(),
+    }
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_filter_and_sort(
+    items: Vec<EnPrFilterItemInput>,
+    scope: String,
+    search: String,
+) -> Vec<i64> {
+    let inputs: Vec<FilterItemInput> = items
+        .into_iter()
+        .map(|it| FilterItemInput {
+            index: it.index.max(0) as usize,
+            id: it.id,
+            title: it.title,
+            repository: it.repository,
+            author_login: it.author_login,
+            head_ref: it.head_ref,
+            number: it.number,
+            ci_state: it.ci_state,
+            authored: it.authored,
+            review_requested: it.review_requested,
+            local_review_status: it.local_review_status,
+            updated_at: it.updated_at,
+        })
+        .collect();
+    filter_and_sort(&inputs, &scope, &search)
+        .into_iter()
+        .map(|i| i as i64)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_parse_repo_owner_and_name(repository: String) -> Option<EnPrOwnerRepo> {
+    parse_repo_owner_and_name(&repository).map(|(owner, repo)| EnPrOwnerRepo { owner, repo })
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_pr_route_path(owner: String, repo: String, number: i64) -> String {
+    pr_route_path(&owner, &repo, number)
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_path_from_github_url(url: String) -> Option<String> {
+    workbench_path_from_github_url(&url)
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_resolve_external_url(
+    url: String,
+    open_prs_in_workbench: bool,
+    open_links_in_browser: bool,
+    option_held: bool,
+) -> EnPrExternalLinkDecision {
+    resolve_external_url(
+        &url,
+        open_prs_in_workbench,
+        open_links_in_browser,
+        option_held,
+    )
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_inline_annotations(
+    path: String,
+    draft_comments: Vec<EnPrAnnotationCommentInput>,
+    gh_threads: Vec<EnPrAnnotationThreadInput>,
+) -> Vec<EnPrLineBucket> {
+    let comments: Vec<AnnotationCommentInput> = draft_comments
+        .into_iter()
+        .map(|c| AnnotationCommentInput {
+            index: c.index.max(0) as usize,
+            id: c.id,
+            path: c.path,
+            line: c.line,
+            severity: c.severity,
+            status: c.status,
+        })
+        .collect();
+    let threads: Vec<AnnotationThreadInput> = gh_threads
+        .into_iter()
+        .map(|t| AnnotationThreadInput {
+            index: t.index.max(0) as usize,
+            path: t.path,
+            line: t.line,
+            resolved: t.resolved,
+        })
+        .collect();
+    inline_annotations(&path, &comments, &threads)
+        .into_iter()
+        .map(|b| EnPrLineBucket {
+            line: b.line,
+            suggestion_indices: b.suggestion_indices.into_iter().map(|i| i as i64).collect(),
+            draft_indices: b.draft_indices.into_iter().map(|i| i as i64).collect(),
+            thread_indices: b.thread_indices.into_iter().map(|i| i as i64).collect(),
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_file_annotation_counts(
+    path: String,
+    comments: Vec<EnPrAnnotationCommentInput>,
+    threads: Vec<EnPrAnnotationThreadInput>,
+) -> EnPrFileAnnotationCounts {
+    let c_in: Vec<AnnotationCommentInput> = comments
+        .into_iter()
+        .map(|c| AnnotationCommentInput {
+            index: c.index.max(0) as usize,
+            id: c.id,
+            path: c.path,
+            line: c.line,
+            severity: c.severity,
+            status: c.status,
+        })
+        .collect();
+    let t_in: Vec<AnnotationThreadInput> = threads
+        .into_iter()
+        .map(|t| AnnotationThreadInput {
+            index: t.index.max(0) as usize,
+            path: t.path,
+            line: t.line,
+            resolved: t.resolved,
+        })
+        .collect();
+    let out = file_annotation_counts(&path, &c_in, &t_in);
+    EnPrFileAnnotationCounts {
+        suggestions: out.suggestions as i64,
+        drafts: out.drafts as i64,
+        unresolved_threads: out.unresolved_threads as i64,
+    }
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_angle_meta(angle: String) -> EnPrAngleMeta {
+    angle_meta(&angle)
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_severity_meta(severity: String) -> EnPrSeverityMeta {
+    severity_meta(&severity)
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_is_check_failure(conclusion: String) -> bool {
+    is_check_failure(&conclusion)
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_ci_tone(state: String) -> String {
+    ci_tone(&state).to_string()
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_review_event_label(event: String) -> String {
+    review_event_label(&event).to_string()
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_pr_nav_id(owner: String, repo: String, number: i64) -> String {
+    pr_nav_id(&owner, &repo, number)
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_file_nav_id(path: String) -> String {
+    file_nav_id(&path)
+}
+
+#[uniffi::export]
+pub fn en_pr_wb_parse_nav_activate(item_id: String) -> Option<EnPrNavActivateDecision> {
+    parse_nav_activate(&item_id)
 }
 
 // --- Wire structs & dispatcher ---

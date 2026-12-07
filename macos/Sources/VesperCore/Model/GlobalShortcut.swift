@@ -5,14 +5,7 @@ import VesperClient
 // virtual key code and Carbon modifier mask RegisterEventHotKey wants, and back (the recorder).
 // Key codes are the kVK_ANSI_* / kVK_* values from HIToolbox; backed by Rust (`shell/nav/global_shortcut.rs`).
 
-public struct HotKeyBinding: Sendable, Equatable {
-    public var keyCode: UInt32
-    public var modifiers: UInt32
-    public init(keyCode: UInt32, modifiers: UInt32) {
-        self.keyCode = keyCode
-        self.modifiers = modifiers
-    }
-}
+public typealias HotKeyBinding = ShNavHotKeyBinding
 
 public enum GlobalShortcut {
     /// Carbon modifier bits (cmdKey, shiftKey, optionKey, controlKey).
@@ -24,8 +17,7 @@ public enum GlobalShortcut {
     /// The binding for an accelerator, or nil when it's invalid or its key has no virtual key code here (F21-F24).
     public static func binding(for accelerator: String) -> HotKeyBinding? {
         guard case .success(let valid) = Capture.validateGlobalShortcut(accelerator) else { return nil }
-        guard let raw = shNavGlobalShortcutBinding(validatedAccelerator: valid) else { return nil }
-        return HotKeyBinding(keyCode: raw.keyCode, modifiers: raw.modifiers)
+        return shNavGlobalShortcutBinding(validatedAccelerator: valid)
     }
 
     /// An accelerator string from a key press, for the recorder. nil when the key isn't one a shortcut can use.

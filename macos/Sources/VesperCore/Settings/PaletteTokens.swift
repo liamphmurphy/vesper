@@ -1,80 +1,45 @@
 import Foundation
 import VesperClient
 
-public enum AppearanceMode: String, Codable, Sendable, CaseIterable, Equatable {
-    case system, dark, light
-}
 
-public enum AppearanceChatAvatarSize: String, Codable, Sendable, CaseIterable, Equatable {
-    case small, medium, large
-
-    /// Avatar diameter in points.
+extension AppearanceChatAvatarSize {
     public var points: Double {
         shSetChatAvatarMetrics(size: rawValue).points
     }
-
-    /// Horizontal gap between the avatar and the message column.
     public var gutterSpacing: Double {
         shSetChatAvatarMetrics(size: rawValue).gutterSpacing
     }
-
-    /// Leading inset for content aligned with the message column (avatar + gutter spacing).
     public var bodyLeadingInset: Double {
         shSetChatAvatarMetrics(size: rawValue).bodyLeadingInset
     }
-
-    /// Clamps to `.medium` in narrow docked side-chat panels so the gutter doesn't crowd prose.
     public func resolved(docked: Bool) -> AppearanceChatAvatarSize {
         AppearanceChatAvatarSize(rawValue: shSetChatAvatarResolved(size: rawValue, docked: docked)) ?? self
     }
 }
 
-public enum AppearanceTextSize: String, Codable, Sendable, CaseIterable, Equatable {
-    case xsmall, small, `default`, large, larger, xlarge, xxlarge, xxxlarge
-
-    /// Type scale factor applied across native views (`ThemeTokens.typeScale`).
+extension AppearanceTextSize {
     public var scale: Double {
         shSetTextSizeScale(size: rawValue)
     }
-
-    /// Percentage label for settings and tooltips (e.g. "100%", "125%").
     public var percentLabel: String {
         shSetTextSizePercentLabel(size: rawValue)
     }
-
     public var canStepIn: Bool { self != Self.allCases.last }
     public var canStepOut: Bool { self != Self.allCases.first }
-
-    /// Next larger step, clamped at the maximum.
     public func steppedIn() -> AppearanceTextSize {
         AppearanceTextSize(rawValue: shSetTextSizeStepIn(size: rawValue)) ?? self
     }
-
-    /// Next smaller step, clamped at the minimum.
     public func steppedOut() -> AppearanceTextSize {
         AppearanceTextSize(rawValue: shSetTextSizeStepOut(size: rawValue)) ?? self
     }
 }
 
-public struct CustomPaletteOverrides: Codable, Sendable, Equatable {
-    public var base: String
-    public var dark: [String: String]
-    public var light: [String: String]
-
-    public init(base: String = "macos", dark: [String: String] = [:], light: [String: String] = [:]) {
-        self.base = base
-        self.dark = dark
-        self.light = light
-    }
-
+extension CustomPaletteOverrides {
     var ffiValue: ShSetCustomPaletteOverrides {
         ShSetCustomPaletteOverrides(base: base, dark: dark, light: light)
     }
-
     init(ffi: ShSetCustomPaletteOverrides) {
-        self.base = ffi.base
-        self.dark = ffi.dark
-        self.light = ffi.light
+        self.init(base: ffi.base, dark: ffi.dark, light: ffi.light)
     }
 }
 
@@ -199,34 +164,14 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
     }
 }
 
-public struct PalettePreset: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let name: String
-    public let description: String
-    public let source: String?
-    public let dark: [String: String]
-    public let light: [String: String]
+public typealias PalettePreset = ShSetPalettePreset
 
-    init(ffi: ShSetPalettePreset) {
-        self.id = ffi.id
-        self.name = ffi.name
-        self.description = ffi.description
-        self.source = ffi.source
-        self.dark = ffi.dark
-        self.light = ffi.light
-    }
-}
+extension ShSetPalettePreset: Identifiable {}
 
-public struct ContrastWarning: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let name: String
-    public let ratio: Double
+public typealias ContrastWarning = ShSetContrastWarning
 
-    public init(name: String, ratio: Double) {
-        self.id = name
-        self.name = name
-        self.ratio = ratio
-    }
+extension ShSetContrastWarning: Identifiable {
+    public var id: String { name }
 }
 
 /// Swift adapter backed by `rust/vesper-client/src/shell/settings/palette_tokens.rs`.
@@ -277,10 +222,10 @@ public enum PaletteTokens {
         shSetPaletteReadable(color: color, backgrounds: backgrounds, minimum: minimum)
     }
 
-    public static let presets: [PalettePreset] = shSetPalettePresets().map(PalettePreset.init(ffi:))
+    public static let presets: [PalettePreset] = shSetPalettePresets()
 
     public static func palette(id: String) -> PalettePreset? {
-        shSetPaletteById(id: id).map(PalettePreset.init(ffi:))
+        shSetPaletteById(id: id)
     }
 
     public static func withSystemAccent(_ tokens: [String: String], accent: String, mode: ColorMode) -> [String: String] {
@@ -316,6 +261,6 @@ public enum PaletteTokens {
     }
 
     public static func contrastWarnings(for tokens: [String: String]) -> [ContrastWarning] {
-        shSetPaletteContrastWarnings(tokens: tokens).map { ContrastWarning(name: $0.name, ratio: $0.ratio) }
+        shSetPaletteContrastWarnings(tokens: tokens)
     }
 }

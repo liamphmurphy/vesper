@@ -3,43 +3,8 @@ import VesperClient
 
 // MARK: - Character State & Rig Vocabulary (web/lib/persona-character.ts)
 
-public enum CharacterMotion: String, CaseIterable, Sendable, Equatable, Hashable {
-    case none
-    case breathe
-    case float
-    case blink
-    case glance
-    case tilt
-    case nod
-    case sway
-    case wag
-    case wagFast = "wag-fast"
-    case tap
-    case type
-    case bounce
-    case wave
-    case scan
-    case orbit
-    case spark
-    case pulse
-    case shadow
-}
 
-public enum CharacterShowToken: String, CaseIterable, Sendable, Equatable, Hashable {
-    case idle
-    case working
-    case thinking
-    case reading
-    case coding
-    case creating
-    case needsYou = "needs-you"
-}
-
-public enum CharacterSpeed: String, CaseIterable, Sendable, Equatable, Hashable {
-    case slow
-    case normal
-    case fast
-
+extension CharacterSpeed {
     public var multiplierString: String {
         switch self {
         case .slow: "1.5"
@@ -49,15 +14,39 @@ public enum CharacterSpeed: String, CaseIterable, Sendable, Equatable, Hashable 
     }
 }
 
-public enum CharacterState: String, CaseIterable, Sendable, Equatable, Hashable {
-    case staticState = "static"
-    case idle
-    case working
-    case thinking
-    case reading
-    case coding
-    case creating
-    case needsYou = "needs_you"
+public typealias CharacterState = ScCharacterState
+
+extension ScCharacterState: CaseIterable, RawRepresentable {
+    public static let allCases: [CharacterState] = [
+        .staticState, .idle, .working, .thinking, .reading, .coding, .creating, .needsYou,
+    ]
+
+    public var rawValue: String {
+        switch self {
+        case .staticState: "static"
+        case .idle: "idle"
+        case .working: "working"
+        case .thinking: "thinking"
+        case .reading: "reading"
+        case .coding: "coding"
+        case .creating: "creating"
+        case .needsYou: "needs_you"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "static": self = .staticState
+        case "idle": self = .idle
+        case "working": self = .working
+        case "thinking": self = .thinking
+        case "reading": self = .reading
+        case "coding": self = .coding
+        case "creating": self = .creating
+        case "needs_you": self = .needsYou
+        default: return nil
+        }
+    }
 
     public static let previewStates: [(state: CharacterState, label: String)] = [
         (.idle, "Idle"),
@@ -69,65 +58,6 @@ public enum CharacterState: String, CaseIterable, Sendable, Equatable, Hashable 
     ]
 }
 
-public enum PersonaDockState: String, Sendable, Equatable {
-    case working
-    case replied
-    case needsYou = "needs_you"
-}
-
-public struct ResolvedCharacterNodeStyle: Sendable, Equatable {
-    public var motion: CharacterMotion?
-    public var hidden: Bool
-    public var transformOrigin: String?
-    public var animationDelay: String?
-    public var speedMultiplier: String?
-
-    public init(
-        motion: CharacterMotion? = nil,
-        hidden: Bool = false,
-        transformOrigin: String? = nil,
-        animationDelay: String? = nil,
-        speedMultiplier: String? = nil
-    ) {
-        self.motion = motion
-        self.hidden = hidden
-        self.transformOrigin = transformOrigin
-        self.animationDelay = animationDelay
-        self.speedMultiplier = speedMultiplier
-    }
-}
-
-public struct SanitizedSVGNode: Sendable, Equatable {
-    public var tag: String
-    public var attrs: [String: String]
-    public var children: [SanitizedSVGNode]
-    public var text: String?
-    public var path: String
-
-    public init(
-        tag: String,
-        attrs: [String: String] = [:],
-        children: [SanitizedSVGNode] = [],
-        text: String? = nil,
-        path: String = ""
-    ) {
-        self.tag = tag
-        self.attrs = attrs
-        self.children = children
-        self.text = text
-        self.path = path
-    }
-}
-
-public struct SanitizedSVGResult: Sendable, Equatable {
-    public var tree: SanitizedSVGNode?
-    public var skipped: Int
-
-    public init(tree: SanitizedSVGNode?, skipped: Int) {
-        self.tree = tree
-        self.skipped = skipped
-    }
-}
 
 // MARK: - Sanitizer, State Mapper & CSP HTML Serializer
 
@@ -198,7 +128,7 @@ public enum PersonaCharacterSanitizer {
     ) -> ResolvedCharacterNodeStyle {
         let style = resolvePersonaCharacterNodeStyle(
             attrs: attrs.map { ScAttr(name: $0.key, value: $0.value) },
-            state: state.sc
+            state: state
         )
         return ResolvedCharacterNodeStyle(
             motion: style.motion.flatMap(CharacterMotion.init(rawValue:)),
@@ -210,7 +140,7 @@ public enum PersonaCharacterSanitizer {
     }
 
     public static func detectCharacterStates(_ svg: String) -> Set<CharacterState> {
-        Set(detectPersonaCharacterStates(svg: svg).map { CharacterState($0) })
+        Set(detectPersonaCharacterStates(svg: svg))
     }
 
     // MARK: - Whitelist Sanitizer (`character: true`)
@@ -248,7 +178,7 @@ public enum PersonaCharacterSanitizer {
         clipped: Bool = false,
         reduceMotion: Bool = false
     ) -> String? {
-        renderPersonaCharacterHtml(svg: svg, color: color, state: state.sc, clipped: clipped, reduceMotion: reduceMotion)
+        renderPersonaCharacterHtml(svg: svg, color: color, state: state, clipped: clipped, reduceMotion: reduceMotion)
     }
 
     private static func isValidHex6(_ s: String) -> Bool {
@@ -257,36 +187,6 @@ public enum PersonaCharacterSanitizer {
             (scalar.value >= 0x30 && scalar.value <= 0x39)
                 || (scalar.value >= 0x41 && scalar.value <= 0x46)
                 || (scalar.value >= 0x61 && scalar.value <= 0x66)
-        }
-    }
-}
-
-// MARK: - Rust records
-
-private extension CharacterState {
-    init(_ s: ScCharacterState) {
-        switch s {
-        case .staticState: self = .staticState
-        case .idle: self = .idle
-        case .working: self = .working
-        case .thinking: self = .thinking
-        case .reading: self = .reading
-        case .coding: self = .coding
-        case .creating: self = .creating
-        case .needsYou: self = .needsYou
-        }
-    }
-
-    var sc: ScCharacterState {
-        switch self {
-        case .staticState: .staticState
-        case .idle: .idle
-        case .working: .working
-        case .thinking: .thinking
-        case .reading: .reading
-        case .coding: .coding
-        case .creating: .creating
-        case .needsYou: .needsYou
         }
     }
 }

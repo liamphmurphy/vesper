@@ -1,53 +1,6 @@
 import Foundation
 import VesperClient
 
-private struct SkillProposalDisplayReq: Encodable {
-    let kind: String
-    let scope: String
-    let targetId: String
-    let projectKey: String?
-    let replacesSkill: String?
-    let guardStatus: String
-    let resolvedSkillCount: Int
-    let maxSkills: Int
-    let sourceKind: String?
-}
-private struct SkillProposalDisplayResp: Decodable {
-    let isFlagged: Bool
-    let isCuratorCleanup: Bool
-    let isAutoMined: Bool
-    let hitsCapacity: Bool
-    let sourceBadgeLabel: String?
-    let scopeDisplayLabel: String
-}
-private struct SkillMiningJobDisplayReq: Encodable {
-    let status: String
-    let sourceKind: String
-}
-private struct SkillMiningJobDisplayResp: Decodable {
-    let isRunning: Bool
-    let isQueued: Bool
-    let isActive: Bool
-    let sourceLabel: String
-    let activityHeadline: String
-}
-private struct SkillHeaderPillReq: Encodable {
-    let jobs: [SkillMiningJobDisplayReq]
-    let proposalKinds: [String]
-}
-private struct SkillHeaderPillOut: Decodable {
-    let phase: String
-    let label: String
-    let detail: String
-    let activeCount: Int
-    let pendingProposalCount: Int
-}
-private struct SkillHeaderPillResp: Decodable {
-    let summary: SkillHeaderPillOut?
-}
-private struct SkillRouteReq: Encodable { let route: String; let id: String? }
-private struct SkillPathResp: Decodable { let path: String }
-
 public struct SkillProposal: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let workspaceId: String
@@ -92,29 +45,18 @@ public struct SkillProposal: Codable, Sendable, Equatable, Identifiable {
         case resolvedAt = "resolved_at"
     }
 
-    private var displayInfo: SkillProposalDisplayResp {
-        let req = SkillProposalDisplayReq(
-            kind: kind,
-            scope: scope,
-            targetId: targetId,
-            projectKey: projectKey,
-            replacesSkill: replacesSkill,
-            guardStatus: guardStatus,
-            resolvedSkillCount: resolvedSkillCount,
-            maxSkills: maxSkills,
-            sourceKind: sourceKind
-        )
-        let json = peAgentsCall(op: "skills.proposal_display", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(
-            SkillProposalDisplayResp.self,
-            from: json,
-            fallback: SkillProposalDisplayResp(
-                isFlagged: false,
-                isCuratorCleanup: false,
-                isAutoMined: false,
-                hitsCapacity: false,
-                sourceBadgeLabel: nil,
-                scopeDisplayLabel: scope
+    private var displayInfo: PeSkillProposalDisplay {
+        peSkillProposalDisplay(
+            input: PeSkillProposalDisplayInput(
+                kind: kind,
+                scope: scope,
+                targetId: targetId,
+                projectKey: projectKey,
+                replacesSkill: replacesSkill,
+                guardStatus: guardStatus,
+                resolvedSkillCount: Int64(resolvedSkillCount),
+                maxSkills: Int64(maxSkills),
+                sourceKind: sourceKind
             )
         )
     }
@@ -127,50 +69,6 @@ public struct SkillProposal: Codable, Sendable, Equatable, Identifiable {
     public var scopeDisplayLabel: String { displayInfo.scopeDisplayLabel }
 }
 
-public struct ActiveSkill: Codable, Sendable, Equatable, Identifiable {
-    public let id: String
-    public let workspaceId: String
-    public let scope: String
-    public let targetId: String
-    public let name: String
-    public let description: String
-    public let body: String
-    public let enabled: Bool
-    public let sourceProposalId: String?
-    public let createdAt: String
-    public let updatedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, scope, name, description, body, enabled
-        case workspaceId = "workspace_id"
-        case targetId = "target_id"
-        case sourceProposalId = "source_proposal_id"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-}
-
-public struct SkillMiningPayload: Codable, Sendable, Equatable {
-    public let triggerSummary: String?
-    public let failureContext: String?
-    public let userCorrection: String?
-    public let resolutionSummary: String?
-    public let changedFiles: [String]?
-    public let chatTitle: String?
-    public let spaceName: String?
-    public let personaName: String?
-
-    enum CodingKeys: String, CodingKey {
-        case triggerSummary = "trigger_summary"
-        case failureContext = "failure_context"
-        case userCorrection = "user_correction"
-        case resolutionSummary = "resolution_summary"
-        case changedFiles = "changed_files"
-        case chatTitle = "chat_title"
-        case spaceName = "space_name"
-        case personaName = "persona_name"
-    }
-}
 
 public struct SkillMiningJob: Codable, Sendable, Equatable, Identifiable {
     public let id: String
@@ -216,19 +114,9 @@ public struct SkillMiningJob: Codable, Sendable, Equatable, Identifiable {
         case finishedAt = "finished_at"
     }
 
-    private var displayInfo: SkillMiningJobDisplayResp {
-        let req = SkillMiningJobDisplayReq(status: status, sourceKind: sourceKind)
-        let json = peAgentsCall(op: "skills.mining_job_display", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(
-            SkillMiningJobDisplayResp.self,
-            from: json,
-            fallback: SkillMiningJobDisplayResp(
-                isRunning: false,
-                isQueued: false,
-                isActive: false,
-                sourceLabel: sourceKind,
-                activityHeadline: ""
-            )
+    private var displayInfo: PeSkillMiningJobDisplay {
+        peSkillMiningJobDisplay(
+            input: PeSkillMiningJobDisplayInput(status: status, sourceKind: sourceKind)
         )
     }
 
@@ -247,14 +135,6 @@ public struct SkillProposalResolveResponse: Codable, Sendable, Equatable {
     public let proposal: SkillProposal
 }
 
-public struct ActiveSkillListResponse: Codable, Sendable, Equatable {
-    public let skills: [ActiveSkill]
-}
-
-public struct ActiveSkillDisableResponse: Codable, Sendable, Equatable {
-    public let disabled: Bool
-    public let id: String
-}
 
 public struct SkillMiningJobListResponse: Codable, Sendable, Equatable {
     public let jobs: [SkillMiningJob]
@@ -265,17 +145,6 @@ public struct SkillMiningTriggerResponse: Codable, Sendable, Equatable {
     public let created: Bool
 }
 
-public struct SkillCuratorSkillInput: Codable, Sendable, Equatable {
-    public let name: String
-    public let description: String
-    public let body: String
-
-    public init(name: String, description: String, body: String) {
-        self.name = name
-        self.description = description
-        self.body = body
-    }
-}
 
 /// Pure UI state derivation for the live skill-learning indicator in chat headers and banners.
 public enum SkillLearningDisplay {
@@ -308,31 +177,25 @@ public enum SkillLearningDisplay {
         jobs: [SkillMiningJob],
         pendingProposals: [SkillProposal]
     ) -> HeaderPillSummary? {
-        let req = SkillHeaderPillReq(
-            jobs: jobs.map { SkillMiningJobDisplayReq(status: $0.status, sourceKind: $0.sourceKind) },
+        guard let summary = peSkillHeaderPillSummary(
+            jobs: jobs.map { PeSkillMiningJobDisplayInput(status: $0.status, sourceKind: $0.sourceKind) },
             proposalKinds: pendingProposals.map(\.kind)
-        )
-        let json = peAgentsCall(op: "skills.header_pill_summary", inputJson: RustBridge.encode(req))
-        guard let summary = RustBridge.decode(SkillHeaderPillResp.self, from: json)?.summary,
+        ),
               let phase = Phase(rawValue: summary.phase)
         else { return nil }
         return HeaderPillSummary(
             phase: phase,
             label: summary.label,
             detail: summary.detail,
-            activeCount: summary.activeCount,
-            pendingProposalCount: summary.pendingProposalCount
+            activeCount: Int(summary.activeCount),
+            pendingProposalCount: Int(summary.pendingProposalCount)
         )
     }
 }
 
 public enum SkillProposalsAPI {
     private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
-        let json = peAgentsCall(
-            op: "skills.route_path",
-            inputJson: RustBridge.encode(SkillRouteReq(route: route, id: id))
-        )
-        return RustBridge.decode(SkillPathResp.self, from: json)?.path ?? fallback
+        peSkillRoutePath(route: route, id: id) ?? fallback
     }
 
     public static func list(status: String = "pending") -> APIRequest<SkillProposalListResponse> {

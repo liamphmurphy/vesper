@@ -3,36 +3,21 @@ import VesperClient
 
 // MARK: - Interactive Data Table (LAZYAGENTS-328)
 
-public enum ChatDataColumnType: String, Sendable, Equatable, Hashable {
-    case text
-    case number
-    case currency
-    case percent
-    case duration
-    case status
-}
+public typealias ChatDataColumnType = RbDataTableColumnType
+public typealias ChatDataColumn = RbDataTableColumn
 
-public struct ChatDataColumn: Sendable, Equatable, Hashable, Identifiable {
+extension RbDataTableColumn: Identifiable {
     public var id: String { key }
-    public var key: String
-    public var label: String
-    public var type: ChatDataColumnType
-    public var currencySymbol: String
+    public var type: ChatDataColumnType { columnType }
 
     public init(key: String, label: String, type: ChatDataColumnType = .text, currencySymbol: String = "$") {
-        self.key = key
-        self.label = label
-        self.type = type
-        self.currencySymbol = currencySymbol
+        self.init(key: key, label: label, columnType: type, currencySymbol: currencySymbol)
     }
 }
 
-public enum ChatDataCellValue: Sendable, Equatable, Hashable {
-    case text(String)
-    case number(Double)
-    case bool(Bool)
-    case empty
+public typealias ChatDataCellValue = RbDataTableCellValue
 
+extension RbDataTableCellValue {
     public var sortNumber: Double? {
         switch self {
         case .number(let n): return n
@@ -63,7 +48,7 @@ public enum ChatDataCellValue: Sendable, Equatable, Hashable {
         case .bool(let b):
             return b ? "Yes" : "No"
         case .number(let n):
-            switch column.type {
+            switch column.columnType {
             case .currency:
                 let absStr = String(format: "%.2f", abs(n))
                 return n < 0 ? "-\(column.currencySymbol)\(absStr)" : "\(column.currencySymbol)\(absStr)"
@@ -147,47 +132,15 @@ public struct ChatDataTableSpec: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/data/datatable.rs`).
     public static func parse(_ code: String) -> Result<ChatDataTableSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbDataTable(source: code) }, map: { table in
+        RustRichBlock.parse({ try parseRbDataTable(source: code) }) { table in
             ChatDataTableSpec(
                 title: table.title,
                 subtitle: table.subtitle,
-                columns: table.columns.map { col in
-                    ChatDataColumn(
-                        key: col.key,
-                        label: col.label,
-                        type: columnType(from: col.columnType),
-                        currencySymbol: col.currencySymbol
-                    )
-                },
+                columns: table.columns,
                 rows: table.rows.map { row in
-                    var dict: [String: ChatDataCellValue] = [:]
-                    dict.reserveCapacity(row.cells.count)
-                    for cell in row.cells {
-                        dict[cell.key] = cellValue(from: cell.value)
-                    }
-                    return dict
+                    Dictionary(row.cells.map { ($0.key, $0.value) }, uniquingKeysWith: { _, last in last })
                 }
             )
-        })
-    }
-
-    private static func columnType(from type: RbDataTableColumnType) -> ChatDataColumnType {
-        switch type {
-        case .text: return .text
-        case .number: return .number
-        case .currency: return .currency
-        case .percent: return .percent
-        case .duration: return .duration
-        case .status: return .status
-        }
-    }
-
-    private static func cellValue(from value: RbDataTableCellValue) -> ChatDataCellValue {
-        switch value {
-        case .text(let s): return .text(s)
-        case .number(let n): return .number(n)
-        case .bool(let b): return .bool(b)
-        case .empty: return .empty
         }
     }
 }
@@ -226,7 +179,7 @@ public struct ChatCodeGroupSpec: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/data/code_group.rs`).
     public static func parse(_ code: String) -> Result<ChatCodeGroupSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbCodeGroup(source: code) }, map: { group in
+        RustRichBlock.parse({ try parseRbCodeGroup(source: code) }) { group in
             ChatCodeGroupSpec(
                 title: group.title,
                 tabs: group.tabs.map { tab in
@@ -239,7 +192,7 @@ public struct ChatCodeGroupSpec: Sendable, Equatable, Hashable {
                     )
                 }
             )
-        })
+        }
     }
 
     public static func parseLineRanges(_ raw: JSONValue?) -> Set<Int> {
@@ -263,42 +216,13 @@ public struct ChatCodeGroupSpec: Sendable, Equatable, Hashable {
 
 // MARK: - Structured Key-Value Spec Card (LAZYAGENTS-330)
 
-public struct ChatKVItem: Sendable, Equatable, Hashable, Identifiable {
-    public var id: Int
-    public var key: String
-    public var value: String
-    public var tone: String?
-    public var mono: Bool
-    public var section: String?
 
-    public init(id: Int, key: String, value: String, tone: String? = nil, mono: Bool = false, section: String? = nil) {
-        self.id = id
-        self.key = key
-        self.value = value
-        self.tone = tone
-        self.mono = mono
-        self.section = section
-    }
-}
-
-public struct ChatKVSpec: Sendable, Equatable, Hashable {
-    public var title: String?
-    public var subtitle: String?
-    public var items: [ChatKVItem]
-
-    public init(title: String? = nil, subtitle: String? = nil, items: [ChatKVItem]) {
-        self.title = title
-        self.subtitle = subtitle
-        self.items = items
-    }
-
+extension ChatKVSpec {
     public static func isKVFence(_ info: String?) -> Bool {
         ChatFenceParsers.firstWord(of: info) == "kv"
     }
-
-    /// Parsed by the Rust core (`rich_blocks/data/kv.rs`).
     public static func parse(_ code: String) -> Result<ChatKVSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbKv(source: code) }, map: { kv in
+        RustRichBlock.parse({ try parseRbKv(source: code) }) { kv in
             ChatKVSpec(
                 title: kv.title,
                 subtitle: kv.subtitle,
@@ -313,15 +237,13 @@ public struct ChatKVSpec: Sendable, Equatable, Hashable {
                     )
                 }
             )
-        })
+        }
     }
 }
 
 // MARK: - Collapsible JSON Tree & HTTP Card (LAZYAGENTS-331)
 
-public enum ChatJSONKind: String, Sendable, Equatable, Hashable {
-    case object, array, string, number, bool, null
-}
+public typealias ChatJSONKind = RbJsonTreeKind
 
 public struct ChatJSONTreeNode: Sendable, Equatable, Hashable, Identifiable {
     public var id: String { path }
@@ -361,8 +283,7 @@ public struct ChatJSONTreeNode: Sendable, Equatable, Hashable, Identifiable {
         switch value {
         case .object(let dict):
             let kids = dict.keys.sorted().map { k in
-                let childPath = "\(path).\(k)"
-                return build(from: dict[k] ?? .null, key: k, path: childPath)
+                build(from: dict[k] ?? .null, key: k, path: "\(path).\(k)")
             }
             return ChatJSONTreeNode(path: path, key: key, kind: .object, children: kids)
         case .array(let arr):
@@ -388,18 +309,10 @@ public struct ChatJSONTreeNode: Sendable, Equatable, Hashable, Identifiable {
         var built: [ChatJSONTreeNode] = []
         built.reserveCapacity(arena.nodes.count)
         for node in arena.nodes {
-            let kind: ChatJSONKind = switch node.kind {
-            case .object: .object
-            case .array: .array
-            case .string: .string
-            case .number: .number
-            case .bool: .bool
-            case .null: .null
-            }
             built.append(ChatJSONTreeNode(
                 path: node.path,
                 key: node.key,
-                kind: kind,
+                kind: node.kind,
                 scalarDisplay: node.scalarDisplay,
                 children: node.children.map { built[Int($0)] }
             ))
@@ -425,25 +338,20 @@ public struct ChatJSONTreeSpec: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/data/json_tree.rs`).
     public static func parse(_ code: String, info: String? = nil) -> Result<ChatJSONTreeSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbJsonTree(source: code, info: info) }, map: { spec in
+        RustRichBlock.parse({ try parseRbJsonTree(source: code, info: info) }) { spec in
             ChatJSONTreeSpec(
                 title: spec.title,
                 root: ChatJSONTreeNode.from(arena: spec.tree),
                 rawSource: spec.rawSource
             )
-        })
+        }
     }
 }
 
-public struct ChatHTTPHeader: Sendable, Equatable, Hashable, Identifiable {
-    public var id: String { "\(name):\(value)" }
-    public var name: String
-    public var value: String
+public typealias ChatHTTPHeader = RbHttpHeader
 
-    public init(name: String, value: String) {
-        self.name = name
-        self.value = value
-    }
+extension RbHttpHeader: Identifiable {
+    public var id: String { "\(name):\(value)" }
 }
 
 public struct ChatHTTPSpec: Sendable, Equatable, Hashable {
@@ -485,74 +393,44 @@ public struct ChatHTTPSpec: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/data/http.rs`).
     public static func parse(_ code: String) -> Result<ChatHTTPSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbHttp(source: code) }, map: { (http: RbHttpSpec) -> ChatHTTPSpec in
-            let status: Int? = http.status.map { Int($0) }
-            let durationMs: Int? = http.durationMs.map { Int($0) }
-            let sizeBytes: Int? = http.sizeBytes.map { Int($0) }
-            let headers: [ChatHTTPHeader] = http.headers.map { ChatHTTPHeader(name: $0.name, value: $0.value) }
-            let jsonBody: ChatJSONTreeNode? = http.jsonBody.map { ChatJSONTreeNode.from(arena: $0) }
-            return ChatHTTPSpec(
+        RustRichBlock.parse({ try parseRbHttp(source: code) }) { http in
+            ChatHTTPSpec(
                 title: http.title,
                 method: http.method,
                 url: http.url,
-                status: status,
-                durationMs: durationMs,
-                sizeBytes: sizeBytes,
-                headers: headers,
-                jsonBody: jsonBody,
+                status: http.status.map(Int.init),
+                durationMs: http.durationMs.map(Int.init),
+                sizeBytes: http.sizeBytes.map(Int.init),
+                headers: http.headers,
+                jsonBody: http.jsonBody.map { ChatJSONTreeNode.from(arena: $0) },
                 textBody: http.textBody
             )
-        })
+        }
     }
 }
 
 // MARK: - Tabs & Collapsible Details Blocks (LAZYAGENTS-332)
 
-public struct ChatMarkdownTab: Sendable, Equatable, Hashable, Identifiable {
-    public var id: Int
-    public var label: String
-    public var body: String
 
-    public init(id: Int, label: String, body: String) {
-        self.id = id
-        self.label = label
-        self.body = body
-    }
-}
-
-public struct ChatTabsSpec: Sendable, Equatable, Hashable {
-    public var title: String?
-    public var tabs: [ChatMarkdownTab]
-
-    public init(title: String? = nil, tabs: [ChatMarkdownTab]) {
-        self.title = title
-        self.tabs = tabs
-    }
-
+extension ChatTabsSpec {
     public static func isTabsFence(_ info: String?) -> Bool {
         ChatFenceParsers.firstWord(of: info) == "tabs"
     }
-
-    /// Parsed by the Rust core (`rich_blocks/data/tabs.rs`).
     public static func parse(_ code: String) -> Result<ChatTabsSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbTabs(source: code) }, map: { spec in
+        RustRichBlock.parse({ try parseRbTabs(source: code) }) { spec in
             ChatTabsSpec(
                 title: spec.title,
                 tabs: spec.tabs.map { ChatMarkdownTab(id: Int($0.id), label: $0.label, body: $0.body) }
             )
-        })
+        }
     }
 }
 
-public struct ChatDetailsSpec: Sendable, Equatable, Hashable {
-    public var summary: String
-    public var body: String
-    public var defaultOpen: Bool
+public typealias ChatDetailsSpec = RbDetailsSpec
 
-    public init(summary: String, body: String, defaultOpen: Bool = false) {
-        self.summary = summary
-        self.body = body
-        self.defaultOpen = defaultOpen
+extension RbDetailsSpec {
+    public init(summary: String, body: String) {
+        self.init(summary: summary, body: body, defaultOpen: false)
     }
 
     public static func isDetailsFence(_ info: String?) -> Bool {
@@ -561,8 +439,6 @@ public struct ChatDetailsSpec: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/data/details.rs`).
     public static func parse(_ code: String, info: String? = nil) -> Result<ChatDetailsSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbDetails(source: code, info: info) }, map: { det in
-            ChatDetailsSpec(summary: det.summary, body: det.body, defaultOpen: det.defaultOpen)
-        })
+        RustRichBlock.parse({ try parseRbDetails(source: code, info: info) }, map: { $0 })
     }
 }

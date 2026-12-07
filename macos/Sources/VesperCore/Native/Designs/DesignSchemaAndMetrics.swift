@@ -4,20 +4,14 @@ import VesperClient
 
 // MARK: - Designs Schema (parity with server/internal/design/schema.go & web/lib/designs/schema.ts)
 
-public enum DesignMode: String, Codable, Sendable, CaseIterable, Hashable {
-    case dark, light
-}
 
-public enum DesignNodeType: String, Codable, Sendable, CaseIterable, Hashable {
-    case frame, component, group, section, shape, path, text, image, instance, sticky, connector
-
+extension DesignNodeType {
     public var isContainer: Bool {
         switch self {
         case .frame, .component, .group, .section: true
         default: false
         }
     }
-
     public var isBoard: Bool {
         switch self {
         case .frame, .component, .section: true
@@ -62,9 +56,10 @@ public enum DesignPaint: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-public enum DesignResolvedPaint: Sendable, Equatable, Hashable {
-    case color(String)
-    case gradient(angle: Double, start: String, end: String)
+public typealias DesignResolvedPaint = DsResolvedPaint
+
+public extension DsResolvedPaint {
+    static func color(_ hex: String) -> DsResolvedPaint { .color(hex: hex) }
 }
 
 public struct DesignRun: Codable, Sendable, Equatable, Hashable {
@@ -171,41 +166,6 @@ public struct DesignTextBox: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-public struct DesignSizing: Codable, Sendable, Equatable, Hashable {
-    public var w: String? // "fixed" | "hug" | "fill"
-    public var h: String?
-
-    public init(w: String? = nil, h: String? = nil) {
-        self.w = w
-        self.h = h
-    }
-}
-
-public struct DesignAutoLayout: Codable, Sendable, Equatable, Hashable {
-    public var direction: String // "horizontal" | "vertical"
-    public var gap: Double?
-    public var padding: [Double]? // [top, right, bottom, left]
-    public var align: String? // "start" | "center" | "end"
-    public var justify: String? // "start" | "center" | "end" | "space-between"
-
-    public init(direction: String, gap: Double? = nil, padding: [Double]? = nil, align: String? = nil, justify: String? = nil) {
-        self.direction = direction
-        self.gap = gap
-        self.padding = padding
-        self.align = align
-        self.justify = justify
-    }
-}
-
-public struct DesignConstraints: Codable, Sendable, Equatable, Hashable {
-    public var h: String? // "left" | "right" | "left-right" | "center" | "scale"
-    public var v: String? // "top" | "bottom" | "top-bottom" | "center" | "scale"
-
-    public init(h: String? = nil, v: String? = nil) {
-        self.h = h
-        self.v = v
-    }
-}
 
 public struct DesignOverride: Codable, Sendable, Equatable, Hashable {
     public var text: String?
@@ -219,15 +179,6 @@ public struct DesignOverride: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-public struct DesignEndpoint: Codable, Sendable, Equatable, Hashable {
-    public var node: String
-    public var anchor: String? // "auto" | "top" | "right" | "bottom" | "left"
-
-    public init(node: String, anchor: String? = nil) {
-        self.node = node
-        self.anchor = anchor
-    }
-}
 
 public struct DesignNode: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
@@ -571,88 +522,6 @@ public struct DesignPage: Codable, Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
-public struct DesignLink: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var from: String
-    public var to: String
-    public var trigger: String // "click" | "hover" | "after-delay"
-    public var delayMs: Int?
-    public var transition: String // "instant" | "dissolve" | "slide-left" | "slide-right" | "slide-up" | "slide-down" | "smart-animate"
-    public var durationMs: Int?
-
-    public init(id: String, from: String, to: String, trigger: String = "click", delayMs: Int? = nil, transition: String = "dissolve", durationMs: Int? = 300) {
-        self.id = id
-        self.from = from
-        self.to = to
-        self.trigger = trigger
-        self.delayMs = delayMs
-        self.transition = transition
-        self.durationMs = durationMs
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id, from, to, trigger, delayMs = "delay_ms", transition, durationMs = "duration_ms"
-    }
-}
-
-public struct DesignToken: Codable, Sendable, Equatable, Hashable {
-    public var kind: String // "color" | "dimension"
-    public var value: String
-
-    public init(kind: String, value: String) {
-        self.kind = kind
-        self.value = value
-    }
-}
-
-public struct DesignTokenModes: Codable, Sendable, Equatable, Hashable {
-    public var dark: [String: DesignToken]
-    public var light: [String: DesignToken]?
-
-    public init(dark: [String: DesignToken] = [:], light: [String: DesignToken]? = nil) {
-        self.dark = dark
-        self.light = light
-    }
-}
-
-public struct DesignTokenSet: Codable, Sendable, Equatable, Hashable {
-    public var name: String
-    public var source: String?
-    public var modes: DesignTokenModes
-
-    public init(name: String, source: String? = nil, modes: DesignTokenModes) {
-        self.name = name
-        self.source = source
-        self.modes = modes
-    }
-}
-
-public struct DesignTokensRef: Codable, Sendable, Equatable, Hashable {
-    public var set: String
-    public var source: String?
-    public var hash: String
-    public var syncedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case set, source, hash, syncedAt = "synced_at"
-    }
-}
-
-public struct DesignAsset: Codable, Sendable, Equatable, Hashable {
-    public var mime: String
-    public var w: Int
-    public var h: Int
-    public var alt: String?
-    public var file: String?
-
-    public init(mime: String, w: Int, h: Int, alt: String? = nil, file: String? = nil) {
-        self.mime = mime
-        self.w = w
-        self.h = h
-        self.alt = alt
-        self.file = file
-    }
-}
 
 public struct DesignDocument: Codable, Sendable, Equatable, Hashable {
     public var schema: Int
@@ -712,19 +581,8 @@ public enum DesignSchema: Sendable {
 
 // MARK: - Inter Advance Metrics (backed by embedded metrics in rust/vesper-client)
 
-public struct DesignLineDecoMetrics: Codable, Sendable, Equatable {
-    public var pos: Double
-    public var thick: Double
-}
-
-public struct DesignFaceMetrics: Sendable {
-    public let advances: [UInt32: Double]
-    public let missing: Double
-    public let asc: Double
-    public let desc: Double
-    public let underline: DesignLineDecoMetrics
-    public let strike: DesignLineDecoMetrics
-}
+public typealias DesignLineDecoMetrics = DsLineDecoMetrics
+public typealias DesignFaceMetrics = DsFaceMetrics
 
 public enum DesignMetrics: Sendable {
     private static let faceCache = OSAllocatedUnfairLock<[String: DesignFaceMetrics]>(initialState: [:])
@@ -734,15 +592,7 @@ public enum DesignMetrics: Sendable {
         if let cached = faceCache.withLock({ $0[key] }) {
             return cached
         }
-        let raw = dsFaceMetrics(weight: Int32(weight), italic: italic)
-        let metrics = DesignFaceMetrics(
-            advances: raw.advances,
-            missing: raw.missing,
-            asc: raw.asc,
-            desc: raw.desc,
-            underline: DesignLineDecoMetrics(pos: raw.underline.pos, thick: raw.underline.thick),
-            strike: DesignLineDecoMetrics(pos: raw.strike.pos, thick: raw.strike.thick)
-        )
+        let metrics = dsFaceMetrics(weight: Int32(weight), italic: italic)
         faceCache.withLock { $0[key] = metrics }
         return metrics
     }

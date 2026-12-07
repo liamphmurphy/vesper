@@ -91,13 +91,8 @@ public enum HttpEnvColor: String, Codable, Sendable, CaseIterable, Hashable, Ide
     }
 }
 
-public enum HttpImportFormat: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
-    case bru
-    case curl
-    case openapi
-
+extension HttpImportFormat: Identifiable {
     public var id: String { rawValue }
-
     public var label: String {
         switch self {
         case .bru: "Bruno (.bru / .zip)"
@@ -109,28 +104,6 @@ public enum HttpImportFormat: String, Codable, Sendable, CaseIterable, Hashable,
 
 // MARK: - Core Value Types
 
-public struct HttpKeyValue: Codable, Sendable, Equatable, Hashable {
-    public var key: String
-    public var value: String
-    public var enabled: Bool
-
-    public init(key: String = "", value: String = "", enabled: Bool = true) {
-        self.key = key
-        self.value = value
-        self.enabled = enabled
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case key, value, enabled
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.key = try c.decodeIfPresent(String.self, forKey: .key) ?? ""
-        self.value = try c.decodeIfPresent(String.self, forKey: .value) ?? ""
-        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-    }
-}
 
 public struct HttpEnvVar: Codable, Sendable, Equatable, Hashable {
     public var key: String
@@ -685,39 +658,6 @@ public struct HttpWorkspaceBundle: Codable, Sendable, Equatable {
     }
 }
 
-public struct HttpImportResult: Codable, Sendable, Equatable {
-    public var foldersCreated: Int
-    public var requestsCreated: Int
-    public var environmentsCreated: Int
-    public var warnings: [String]
-
-    public init(
-        foldersCreated: Int = 0,
-        requestsCreated: Int = 0,
-        environmentsCreated: Int = 0,
-        warnings: [String] = []
-    ) {
-        self.foldersCreated = foldersCreated
-        self.requestsCreated = requestsCreated
-        self.environmentsCreated = environmentsCreated
-        self.warnings = warnings
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case foldersCreated = "folders_created"
-        case requestsCreated = "requests_created"
-        case environmentsCreated = "environments_created"
-        case warnings
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.foldersCreated = try c.decodeIfPresent(Int.self, forKey: .foldersCreated) ?? 0
-        self.requestsCreated = try c.decodeIfPresent(Int.self, forKey: .requestsCreated) ?? 0
-        self.environmentsCreated = try c.decodeIfPresent(Int.self, forKey: .environmentsCreated) ?? 0
-        self.warnings = try c.decodeIfPresent([String].self, forKey: .warnings) ?? []
-    }
-}
 
 public struct HttpWorkspaceList: Codable, Sendable, Equatable {
     public var workspaces: [HttpWorkspace]
@@ -977,61 +917,13 @@ public struct HttpRunRequestOptions: Codable, Sendable, Equatable {
     }
 }
 
-public struct HttpImportFile: Codable, Sendable, Equatable {
-    public var path: String
-    public var content: String
-
-    public init(path: String, content: String) {
-        self.path = path
-        self.content = content
-    }
-}
-
-public struct HttpImportInput: Codable, Sendable, Equatable {
-    public var format: HttpImportFormat
-    public var content: String?
-    public var zipBase64: String?
-    public var files: [HttpImportFile]?
-    public var folderId: String?
-
-    public init(
-        format: HttpImportFormat,
-        content: String? = nil,
-        zipBase64: String? = nil,
-        files: [HttpImportFile]? = nil,
-        folderId: String? = nil
-    ) {
-        self.format = format
-        self.content = content
-        self.zipBase64 = zipBase64
-        self.files = files
-        self.folderId = folderId
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case format, content
-        case zipBase64 = "zip_base64"
-        case files
-        case folderId = "folder_id"
-    }
-}
 
 // MARK: - API Request Builders
 
 /// Typed endpoints for `/api/v1/http/...` (which live outside `api/openapi.yaml`).
 public enum HttpClientAPI {
-    private struct PathReq: Encodable {
-        let route: String
-        let id: String?
-    }
-
-    private struct PathResp: Decodable {
-        let path: String
-    }
-
     private static func rustPath(_ route: String, id: String? = nil, fallback: String) -> String {
-        let json = enToolsCall(op: "http.api_path", inputJson: RustBridge.encode(PathReq(route: route, id: id)))
-        return RustBridge.decode(PathResp.self, from: json)?.path ?? fallback
+        enApiHttpPath(route: route, id: id) ?? fallback
     }
 
     public static func listWorkspaces() -> APIRequest<HttpWorkspaceList> {

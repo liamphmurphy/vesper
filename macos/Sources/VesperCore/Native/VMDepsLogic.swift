@@ -1,158 +1,17 @@
 import Foundation
 import VesperClient
 
-// MARK: - Wire DTOs
-
-fileprivate struct VMIntReq: Encodable {
-    let value: Int
-}
-
-fileprivate struct VMOptIntReq: Encodable {
-    let value: Int?
-}
-
-fileprivate struct VMStringReq: Encodable {
-    let value: String
-}
-
-fileprivate struct VMOptStringReq: Encodable {
-    let value: String?
-}
-
-fileprivate struct VMStringResp: Decodable {
-    let value: String
-}
-
-fileprivate struct VMOptStringResp: Decodable {
-    let value: String?
-}
-
-fileprivate struct VMHitRateReq: Encodable {
-    let hits: Int
-    let misses: Int
-}
-
-fileprivate struct VMCapabilityInfoResp: Decodable {
-    let label: String
-    let shortBadge: String
-    let icon: String
-    let description: String
-}
-
-fileprivate struct VMPinStatusReq: Encodable {
-    let autoUpdate: Bool
-    let refreshIntervalDays: Int
-    let pinnedAt: String?
-    let nowEpochMs: Int64
-}
-
-fileprivate struct VMJobTitleReq: Encodable {
-    let op: String
-    let target: String
-}
-
-fileprivate struct VMIdsResp: Decodable {
-    let ids: [String]
-}
-
-fileprivate struct VMEncodeIdsReq: Encodable {
-    let ids: [String]
-    let limit: Int
-}
-
-fileprivate struct VMAddIdReq: Encodable {
-    let id: String
-    let existing: [String]
-    let limit: Int
-}
-
-fileprivate struct VMSettledRequestWire: Encodable {
-    let id: String
-    let state: String
-    let createdAt: String
-    let completedAt: String?
-    let runId: String?
-}
-
-fileprivate struct VMAnchorMessageWire: Encodable {
-    let id: String
-    let isUser: Bool
-    let isAssistant: Bool
-    let createdAt: String
-    let runId: String?
-    let turnSeq: Int?
-}
-
-fileprivate struct VMPlaceSettledReq: Encodable {
-    let requests: [VMSettledRequestWire]
-    let messages: [VMAnchorMessageWire]
-    let dismissedIds: [String]
-    let running: Bool
-    let currentRunId: String?
-    let hasMore: Bool
-}
-
-fileprivate struct VMPlacedReceiptIdsWire: Decodable {
-    let byMessage: [String: [String]]
-    let afterMessage: [String: [String]]
-    let live: [String]
-    let trailing: [String]
-}
-
-fileprivate struct VMReceiptVerbReq: Encodable {
-    let kind: String
-    let state: String
-}
-
-fileprivate struct VMReceiptSubjectReq: Encodable {
-    let kind: String
-    let capability: String
-    let packages: [String]
-}
-
-fileprivate struct VMReceiptCacheReq: Encodable {
-    let kind: String
-    let state: String
-    let cacheHits: Int?
-    let cacheMisses: Int?
-    let packageCacheStates: [String?]
-}
-
-fileprivate struct VMReceiptMetaReq: Encodable {
-    let kind: String
-    let state: String
-    let decisionScope: String
-    let durationMs: Int?
-    let cacheHits: Int?
-    let cacheMisses: Int?
-    let packageCacheStates: [String?]
-}
-
-fileprivate struct VMHeaderPillReq: Encodable {
-    let packageCount: Int
-    let capabilityValues: [String]
-    let pendingCount: Int
-}
-
 /// Pure formatting, validation, and display helpers for microVM dynamic
 /// dependencies, runtime capability approvals, and the shared host Nix cache.
 public enum VMDepsDisplay {
     /// Human-readable byte formatter (e.g., "0 B", "420 MB", "1.8 GB").
     public static func formatBytes(_ bytes: Int) -> String {
-        let json = enToolsCall(
-            op: "vm_deps.format_bytes",
-            inputJson: RustBridge.encode(VMIntReq(value: bytes))
-        )
-        return RustBridge.decode(VMStringResp.self, from: json)?.value ?? "0 B"
+        enTlVmFormatBytes(bytes: Int64(bytes))
     }
 
     /// Formats cache hit rate from hits/misses ("—" when no traffic yet).
     public static func formatHitRate(hits: Int, misses: Int) -> String {
-        let json = enToolsCall(
-            op: "vm_deps.format_hit_rate",
-            inputJson: RustBridge.encode(VMHitRateReq(hits: hits, misses: misses))
-        )
-        return RustBridge.decode(VMStringResp.self, from: json)?.value ?? "\u{2014}"
+        enTlVmFormatHitRate(hits: Int64(hits), misses: Int64(misses))
     }
 
     /// Overall pull-through cache hit rate across all buckets.
@@ -164,75 +23,42 @@ public enum VMDepsDisplay {
 
     /// Bucket display name for Settings -> Runners storage bar & legend.
     public static func bucketLabel(_ kind: String) -> String {
-        let json = enToolsCall(
-            op: "vm_deps.bucket_label",
-            inputJson: RustBridge.encode(VMStringReq(value: kind))
-        )
-        return RustBridge.decode(VMStringResp.self, from: json)?.value ?? kind.uppercased()
-    }
-
-    private static func capabilityInfo(_ capability: String) -> VMCapabilityInfoResp {
-        let json = enToolsCall(
-            op: "vm_deps.capability_info",
-            inputJson: RustBridge.encode(VMStringReq(value: capability))
-        )
-        return RustBridge.decode(
-            VMCapabilityInfoResp.self,
-            from: json,
-            fallback: VMCapabilityInfoResp(
-                label: capability,
-                shortBadge: capability,
-                icon: "cpu",
-                description: "Enables an opt-in microVM runtime capability."
-            )
-        )
+        enTlVmBucketLabel(kind: kind)
     }
 
     /// Friendly display title for a microVM runtime capability key.
     public static func capabilityLabel(_ capability: String) -> String {
-        capabilityInfo(capability).label
+        enTlVmCapabilityInfo(capability: capability).label
     }
 
     /// Compact badge label for a runtime capability.
     public static func capabilityShortBadge(_ capability: String) -> String {
-        capabilityInfo(capability).shortBadge
+        enTlVmCapabilityInfo(capability: capability).shortBadge
     }
 
     /// SF Symbol name representing a runtime capability.
     public static func capabilityIcon(_ capability: String) -> String {
-        capabilityInfo(capability).icon
+        enTlVmCapabilityInfo(capability: capability).icon
     }
 
     /// Short description of a runtime capability's security boundary.
     public static func capabilityDescription(_ capability: String) -> String {
-        capabilityInfo(capability).description
+        enTlVmCapabilityInfo(capability: capability).description
     }
 
     /// Strips optional `nixpkgs#` prefix, trims whitespace, and validates a safe Nix attribute path.
     public static func normalizeNixAttr(_ raw: String) -> String? {
-        let json = enToolsCall(
-            op: "vm_deps.normalize_nix_attr",
-            inputJson: RustBridge.encode(VMStringReq(value: raw))
-        )
-        return RustBridge.decode(VMOptStringResp.self, from: json)?.value
+        enTlVmNormalizeNixAttr(raw: raw)
     }
 
     /// Extracts the short commit hash from a `github:NixOS/nixpkgs/<rev>` flake reference.
     public static func shortFlakeRev(_ flakeRef: String) -> String {
-        let json = enToolsCall(
-            op: "vm_deps.short_flake_rev",
-            inputJson: RustBridge.encode(VMStringReq(value: flakeRef))
-        )
-        return RustBridge.decode(VMStringResp.self, from: json)?.value ?? flakeRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        enTlVmShortFlakeRev(flakeRef: flakeRef)
     }
 
     /// Human-readable cadence label for a workspace nixpkgs refresh interval.
     public static func cadenceLabel(days: Int) -> String {
-        let json = enToolsCall(
-            op: "vm_deps.cadence_label",
-            inputJson: RustBridge.encode(VMIntReq(value: days))
-        )
-        return RustBridge.decode(VMStringResp.self, from: json)?.value ?? "Every \(days) days"
+        enTlVmCadenceLabel(days: Int64(days))
     }
 
     /// Summary line describing auto-update cadence and when the pin was last checked.
@@ -243,41 +69,27 @@ public enum VMDepsDisplay {
         now: Date = Date()
     ) -> String {
         let nowMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
-        let req = VMPinStatusReq(
+        return enTlVmPinStatusSummary(
             autoUpdate: autoUpdate,
-            refreshIntervalDays: refreshIntervalDays,
+            refreshIntervalDays: Int64(refreshIntervalDays),
             pinnedAt: pinnedAt,
             nowEpochMs: nowMs
         )
-        let json = enToolsCall(op: "vm_deps.pin_status_summary", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(VMStringResp.self, from: json)?.value ?? ""
     }
 
     /// Friendly display label for a runner cache job row (supports single or comma-batched pre-warms).
     public static func jobDisplayTitle(op: String, target: String) -> String {
-        let json = enToolsCall(
-            op: "vm_deps.job_display_title",
-            inputJson: RustBridge.encode(VMJobTitleReq(op: op, target: target))
-        )
-        return RustBridge.decode(VMStringResp.self, from: json)?.value ?? "Prune all"
+        enTlVmJobDisplayTitle(op: op, target: target)
     }
 
     /// Human-readable label for a decision scope on a settled card or grant.
     public static func scopeBadge(_ scope: String) -> String {
-        let json = enToolsCall(
-            op: "vm_deps.scope_badge",
-            inputJson: RustBridge.encode(VMStringReq(value: scope))
-        )
-        return RustBridge.decode(VMStringResp.self, from: json)?.value ?? scope
+        enTlVmScopeBadge(scope: scope)
     }
 
     /// Formats duration in ms for install receipts ("0.4s", "12ms", "1m 14s").
     public static func formatDuration(ms: Int?) -> String? {
-        let json = enToolsCall(
-            op: "vm_deps.format_duration",
-            inputJson: RustBridge.encode(VMOptIntReq(value: ms))
-        )
-        return RustBridge.decode(VMOptStringResp.self, from: json)?.value
+        enTlVmFormatDuration(ms: ms.map(Int64.init))
     }
 
     /// Requests that should appear in the bottom chat proposals dock: only active
@@ -294,20 +106,12 @@ public enum VMDepsDisplay {
 
     /// Parses a stored JSON array of dismissed VM dependency request IDs (oldest first).
     public static func parseDismissedReceiptIds(_ raw: String?) -> [String] {
-        let json = enToolsCall(
-            op: "vm_deps.parse_dismissed_receipt_ids",
-            inputJson: RustBridge.encode(VMOptStringReq(value: raw))
-        )
-        return RustBridge.decode(VMIdsResp.self, from: json)?.ids ?? []
+        enTlVmParseDismissedReceiptIds(raw: raw)
     }
 
     /// Encodes dismissed VM dependency request IDs as a bounded JSON array (most recent kept).
     public static func encodeDismissedReceiptIds(_ ids: [String], limit: Int = 500) -> String {
-        let json = enToolsCall(
-            op: "vm_deps.encode_dismissed_receipt_ids",
-            inputJson: RustBridge.encode(VMEncodeIdsReq(ids: ids, limit: limit))
-        )
-        return RustBridge.decode(VMStringResp.self, from: json)?.value ?? "[]"
+        enTlVmEncodeDismissedReceiptIds(ids: ids, limit: Int64(limit))
     }
 
     /// Appends a dismissed request ID, preserving recency order and bounding storage size.
@@ -316,11 +120,7 @@ public enum VMDepsDisplay {
         to existing: [String],
         limit: Int = 500
     ) -> [String] {
-        let json = enToolsCall(
-            op: "vm_deps.adding_dismissed_receipt_id",
-            inputJson: RustBridge.encode(VMAddIdReq(id: id, existing: existing, limit: limit))
-        )
-        return RustBridge.decode(VMIdsResp.self, from: json)?.ids ?? existing
+        enTlVmAddingDismissedReceiptId(id: id, existing: existing, limit: Int64(limit))
     }
 
     /// Where settled microVM dependency receipt chips sit in the chat transcript.
@@ -337,11 +137,11 @@ public enum VMDepsDisplay {
         public init() {}
     }
 
-    private static func wireKind(_ kind: API.VMDependencyKind) -> String {
+    private static func rustKind(_ kind: API.VMDependencyKind) -> String {
         kind == .capability ? "capability" : "nix_packages"
     }
 
-    private static func wireState(_ state: API.VMDependencyState) -> String {
+    private static func rustState(_ state: API.VMDependencyState) -> String {
         switch state {
         case .installed: "installed"
         case .denied: "denied"
@@ -365,102 +165,87 @@ public enum VMDepsDisplay {
         guard !requests.isEmpty else { return placed }
 
         let reqById = Dictionary(requests.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let reqWire = requests.map {
-            VMSettledRequestWire(
+        let reqs = requests.map {
+            EnTlVmSettledRequest(
                 id: $0.id,
-                state: wireState($0.state),
+                state: rustState($0.state),
                 createdAt: $0.createdAt,
                 completedAt: $0.completedAt,
                 runId: $0.runId
             )
         }
-        let msgWire = messages.map {
-            VMAnchorMessageWire(
+        let msgs = messages.map {
+            EnTlVmAnchorMessage(
                 id: $0.id,
                 isUser: $0.isUser,
                 isAssistant: $0.isAssistant,
                 createdAt: $0.createdAt,
                 runId: $0.runId,
-                turnSeq: $0.turnSeq
+                turnSeq: $0.turnSeq.map(Int64.init)
             )
         }
-        let payload = VMPlaceSettledReq(
-            requests: reqWire,
-            messages: msgWire,
+        let out = enTlVmPlaceSettledRequests(
+            requests: reqs,
+            messages: msgs,
             dismissedIds: Array(dismissedIds),
             running: running,
             currentRunId: currentRunId,
             hasMore: hasMore
         )
-        let json = enToolsCall(op: "vm_deps.place_settled_requests", inputJson: RustBridge.encode(payload))
-        guard let wire = RustBridge.decode(VMPlacedReceiptIdsWire.self, from: json) else { return placed }
-
-        for (msgId, ids) in wire.byMessage {
+        for (msgId, ids) in out.byMessage {
             let resolved = ids.compactMap { reqById[$0] }
             if !resolved.isEmpty { placed.byMessage[msgId] = resolved }
         }
-        for (msgId, ids) in wire.afterMessage {
+        for (msgId, ids) in out.afterMessage {
             let resolved = ids.compactMap { reqById[$0] }
             if !resolved.isEmpty { placed.afterMessage[msgId] = resolved }
         }
-        placed.live = wire.live.compactMap { reqById[$0] }
-        placed.trailing = wire.trailing.compactMap { reqById[$0] }
+        placed.live = out.live.compactMap { reqById[$0] }
+        placed.trailing = out.trailing.compactMap { reqById[$0] }
         return placed
     }
 
     /// Maps a package's cache state string to a compact badge ("cached" or "fetch"), omitting unknown states.
     public static func cacheStateLabel(_ raw: String?) -> String? {
-        let json = enToolsCall(
-            op: "vm_deps.cache_state_label",
-            inputJson: RustBridge.encode(VMOptStringReq(value: raw))
-        )
-        return RustBridge.decode(VMOptStringResp.self, from: json)?.value
+        enTlVmCacheStateLabel(raw: raw)
     }
 
     /// Short leading verb for an inline settled receipt chip.
     public static func receiptVerb(for request: API.VMDependencyRequest) -> String {
-        let req = VMReceiptVerbReq(kind: wireKind(request.kind), state: wireState(request.state))
-        let json = enToolsCall(op: "vm_deps.receipt_verb", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(VMStringResp.self, from: json)?.value ?? request.state.rawValue.capitalized
+        enTlVmReceiptVerb(kind: rustKind(request.kind), state: rustState(request.state))
     }
 
     /// Compact subject text for an inline settled receipt chip (e.g. `hyperfine`, `rustc, cargo +2`, `Docker`).
     public static func receiptSubject(for request: API.VMDependencyRequest) -> String {
-        let req = VMReceiptSubjectReq(
-            kind: wireKind(request.kind),
+        enTlVmReceiptSubject(
+            kind: rustKind(request.kind),
             capability: request.capability,
             packages: request.packages
         )
-        let json = enToolsCall(op: "vm_deps.receipt_subject", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(VMStringResp.self, from: json)?.value ?? "package"
     }
 
     /// Aggregate cache summary ("cached" / "fetch") for a settled Nix package install receipt.
     public static func receiptCacheSummary(for request: API.VMDependencyRequest) -> String? {
-        let req = VMReceiptCacheReq(
-            kind: wireKind(request.kind),
-            state: wireState(request.state),
-            cacheHits: request.progress.cacheHits,
-            cacheMisses: request.progress.cacheMisses,
+        enTlVmReceiptCacheSummary(
+            kind: rustKind(request.kind),
+            state: rustState(request.state),
+            cacheHits: request.progress.cacheHits.map(Int64.init),
+            cacheMisses: request.progress.cacheMisses.map(Int64.init),
             packageCacheStates: (request.progress.packages ?? []).map(\.cacheState)
         )
-        let json = enToolsCall(op: "vm_deps.receipt_cache_summary", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(VMOptStringResp.self, from: json)?.value
     }
 
     /// Compact dot-separated metadata tail for an inline receipt chip (e.g. `fetch · This chat · 838ms`).
     public static func receiptMetaSummary(for request: API.VMDependencyRequest) -> String {
-        let req = VMReceiptMetaReq(
-            kind: wireKind(request.kind),
-            state: wireState(request.state),
+        enTlVmReceiptMetaSummary(
+            kind: rustKind(request.kind),
+            state: rustState(request.state),
             decisionScope: request.decisionScope,
-            durationMs: request.progress.durationMs,
-            cacheHits: request.progress.cacheHits,
-            cacheMisses: request.progress.cacheMisses,
+            durationMs: request.progress.durationMs.map(Int64.init),
+            cacheHits: request.progress.cacheHits.map(Int64.init),
+            cacheMisses: request.progress.cacheMisses.map(Int64.init),
             packageCacheStates: (request.progress.packages ?? []).map(\.cacheState)
         )
-        let json = enToolsCall(op: "vm_deps.receipt_meta_summary", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(VMStringResp.self, from: json)?.value ?? ""
     }
 
     /// Summary for the compact `microVM · N pkgs` chat header status pill.
@@ -476,13 +261,11 @@ public enum VMDepsDisplay {
         let pkgs = response.grants.filter { $0.kind == .nixPackage }
         let caps = response.grants.filter { $0.kind == .capability }
         let pending = response.requests.filter { $0.state == .pending || $0.state == .installing }.count
-        let req = VMHeaderPillReq(
-            packageCount: pkgs.count,
+        guard let label = enTlVmHeaderPillLabel(
+            packageCount: Int64(pkgs.count),
             capabilityValues: caps.map(\.value),
-            pendingCount: pending
-        )
-        let json = enToolsCall(op: "vm_deps.header_pill_label", inputJson: RustBridge.encode(req))
-        guard let label = RustBridge.decode(VMOptStringResp.self, from: json)?.value else { return nil }
+            pendingCount: Int64(pending)
+        ) else { return nil }
         return HeaderPillSummary(
             packages: pkgs,
             capabilities: caps,

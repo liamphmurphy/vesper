@@ -841,6 +841,338 @@ pub fn markdown_quote(selection: &str, title: &str, url: &str) -> String {
     format!("{quoted}\n\n— [{label}]({url})")
 }
 
+// MARK: - Typed UniFFI Exports
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct BrNeverShareLists {
+    pub builtin: Vec<String>,
+    pub mine: Vec<String>,
+}
+
+impl From<BrNeverShareLists> for NeverShareLists {
+    fn from(v: BrNeverShareLists) -> Self {
+        Self {
+            builtin: v.builtin,
+            mine: v.mine,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrPageShareCheck {
+    pub ok: bool,
+    pub host: Option<String>,
+    pub is_user_blocked: bool,
+    pub reason: Option<String>,
+}
+
+impl From<PageShareCheck> for BrPageShareCheck {
+    fn from(v: PageShareCheck) -> Self {
+        Self {
+            ok: v.ok,
+            host: v.host,
+            is_user_blocked: v.is_user_blocked,
+            reason: v.reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrSiteAction {
+    pub id: String,
+    pub label: String,
+    pub persona_id: Option<String>,
+    pub prompt: String,
+}
+
+impl From<SiteAction> for BrSiteAction {
+    fn from(v: SiteAction) -> Self {
+        Self {
+            id: v.id,
+            label: v.label,
+            persona_id: v.persona_id,
+            prompt: v.prompt,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrExtensionPersonaInput {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+impl From<BrExtensionPersonaInput> for ExtensionPersonaInput {
+    fn from(v: BrExtensionPersonaInput) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            is_default: v.is_default,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum BrOmniboxSuggestionKind {
+    OpenTab,
+    Bookmark,
+    SavedLink,
+    History,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrOmniboxSuggestion {
+    pub id: String,
+    pub kind: BrOmniboxSuggestionKind,
+    pub title: String,
+    pub url: String,
+    pub subtitle: String,
+    pub raw_tab_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BrHistoryEntryWire {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub visited_at: f64,
+    pub visit_count: i64,
+}
+
+impl From<BrHistoryEntryWire> for HistoryEntryWire {
+    fn from(v: BrHistoryEntryWire) -> Self {
+        Self {
+            id: v.id,
+            url: v.url,
+            title: v.title,
+            visited_at: v.visited_at,
+            visit_count: v.visit_count,
+        }
+    }
+}
+
+impl From<HistoryEntryWire> for BrHistoryEntryWire {
+    fn from(v: HistoryEntryWire) -> Self {
+        Self {
+            id: v.id,
+            url: v.url,
+            title: v.title,
+            visited_at: v.visited_at,
+            visit_count: v.visit_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrSuggestionItemInput {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub site: Option<String>,
+}
+
+#[uniffi::export]
+pub fn br_logic_resolve_url(raw: String, search_engine: String) -> Option<String> {
+    resolve_url(&raw, &search_engine)
+}
+
+#[uniffi::export]
+pub fn br_logic_is_web_url(url: String) -> bool {
+    is_web_url(&url)
+}
+
+#[uniffi::export]
+pub fn br_logic_display_host(url_string: String) -> String {
+    display_host(&url_string)
+}
+
+#[uniffi::export]
+pub fn br_logic_display_address(url_string: String) -> String {
+    display_address(&url_string)
+}
+
+#[uniffi::export]
+pub fn br_logic_normalize_host(raw: String) -> Option<String> {
+    normalize_host(&raw)
+}
+
+#[uniffi::export]
+pub fn br_logic_is_covered(host: String, entry: String) -> bool {
+    is_covered(&host, &entry)
+}
+
+#[uniffi::export]
+pub fn br_logic_shareable_page(
+    url: String,
+    is_private: bool,
+    never_share: BrNeverShareLists,
+) -> BrPageShareCheck {
+    let lists: NeverShareLists = never_share.into();
+    shareable_page(&url, is_private, &lists).into()
+}
+
+#[uniffi::export]
+pub fn br_logic_same_page(a: String, b: String) -> bool {
+    same_page(&a, &b)
+}
+
+#[uniffi::export]
+pub fn br_logic_redact_card_numbers(text: String) -> String {
+    redact_card_numbers(&text)
+}
+
+#[uniffi::export]
+pub fn br_logic_passes_luhn(digits: String) -> bool {
+    passes_luhn(&digits)
+}
+
+#[uniffi::export]
+pub fn br_logic_site_actions(
+    url: String,
+    personas: Vec<BrExtensionPersonaInput>,
+) -> Vec<BrSiteAction> {
+    let internal: Vec<ExtensionPersonaInput> = personas.into_iter().map(Into::into).collect();
+    site_actions(&url, &internal)
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn br_logic_tab_display_order(pinned_flags: Vec<bool>) -> Vec<i64> {
+    display_order_indices(&pinned_flags)
+        .into_iter()
+        .map(|i| i64::try_from(i).unwrap_or(0))
+        .collect()
+}
+
+#[uniffi::export]
+pub fn br_logic_index_for_numbered_shortcut(number: i64, count: i64) -> Option<i64> {
+    index_for_numbered_shortcut(number, count)
+}
+
+#[uniffi::export]
+pub fn br_logic_next_index(current: Option<i64>, count: i64) -> Option<i64> {
+    next_index(current, count)
+}
+
+#[uniffi::export]
+pub fn br_logic_previous_index(current: Option<i64>, count: i64) -> Option<i64> {
+    previous_index(current, count)
+}
+
+#[uniffi::export]
+pub fn br_logic_record_visit(
+    url: String,
+    title: String,
+    visited_at: f64,
+    new_id: String,
+    history: Vec<BrHistoryEntryWire>,
+    limit: i64,
+) -> Vec<BrHistoryEntryWire> {
+    let internal: Vec<HistoryEntryWire> = history.into_iter().map(Into::into).collect();
+    let lim = usize::try_from(limit).unwrap_or(500);
+    record_visit(&url, &title, visited_at, &new_id, &internal, lim)
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn br_logic_suggestions(
+    query: String,
+    open_tabs: Vec<BrSuggestionItemInput>,
+    bookmarks: Vec<BrSuggestionItemInput>,
+    saved_links: Vec<BrSuggestionItemInput>,
+    history: Vec<BrSuggestionItemInput>,
+    limit: i64,
+) -> Vec<BrOmniboxSuggestion> {
+    let tabs: Vec<SuggestionTabWire> = open_tabs
+        .into_iter()
+        .map(|t| SuggestionTabWire {
+            id: t.id,
+            url: t.url,
+            title: t.title,
+        })
+        .collect();
+    let bms: Vec<SuggestionBookmarkWire> = bookmarks
+        .into_iter()
+        .map(|b| SuggestionBookmarkWire {
+            id: b.id,
+            url: b.url,
+            title: b.title,
+        })
+        .collect();
+    let saved: Vec<SuggestionSavedLinkWire> = saved_links
+        .into_iter()
+        .map(|s| SuggestionSavedLinkWire {
+            id: s.id,
+            title: s.title,
+            url: s.url,
+            site: s.site,
+        })
+        .collect();
+    let hist: Vec<SuggestionHistoryWire> = history
+        .into_iter()
+        .map(|h| SuggestionHistoryWire {
+            id: h.id,
+            url: h.url,
+            title: h.title,
+        })
+        .collect();
+    let lim = usize::try_from(limit).unwrap_or(8);
+    suggestions(&query, &tabs, &bms, &saved, &hist, lim)
+        .into_iter()
+        .filter_map(|s| {
+            let kind = match s.kind.as_str() {
+                "openTab" => BrOmniboxSuggestionKind::OpenTab,
+                "bookmark" => BrOmniboxSuggestionKind::Bookmark,
+                "savedLink" => BrOmniboxSuggestionKind::SavedLink,
+                "history" => BrOmniboxSuggestionKind::History,
+                _ => return None,
+            };
+            Some(BrOmniboxSuggestion {
+                id: s.id,
+                kind,
+                title: s.title,
+                url: s.url,
+                subtitle: s.subtitle,
+                raw_tab_id: s.tab_id,
+            })
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn br_logic_content_blocker_rule_list_json(disabled_hosts: Vec<String>) -> String {
+    content_blocker_rule_list_json(&disabled_hosts)
+}
+
+#[uniffi::export]
+pub fn br_logic_is_ad_block_active(
+    global_enabled: bool,
+    host: Option<String>,
+    disabled_hosts: Vec<String>,
+) -> bool {
+    is_ad_block_active(global_enabled, host.as_deref(), &disabled_hosts)
+}
+
+#[uniffi::export]
+pub fn br_logic_screenshot_note_body(
+    title: String,
+    url: String,
+    asset_ref: String,
+    caption: Option<String>,
+) -> String {
+    screenshot_note_body(&title, &url, &asset_ref, caption.as_deref())
+}
+
+#[uniffi::export]
+pub fn br_logic_markdown_quote(selection: String, title: String, url: String) -> String {
+    markdown_quote(&selection, &title, &url)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ResolveUrlReq {

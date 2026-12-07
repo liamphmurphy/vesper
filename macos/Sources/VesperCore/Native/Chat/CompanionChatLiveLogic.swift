@@ -92,33 +92,20 @@ public enum CompanionChatLiveLogic {
     /// voice when the stream belongs to another run.
     @MainActor
     public static func voice(stream: ChatStreamingTurn?, runId: String?, confirmedOpening: String?) -> ChatLiveVoice {
-        let rust = ccChatCompanionLiveVoice(
+        ccChatCompanionLiveVoice(
             hasStream: stream != nil,
             streamRunId: stream?.runId ?? "",
             closedSegments: stream?.closedSegments ?? [],
             liveText: stream?.rawText ?? "",
             runId: runId,
             confirmedOpening: confirmedOpening
-        )
-        let placement: ChatLiveTextPlacement? = rust.live.map {
-            switch $0 {
-            case .opening: .opening
-            case .caption: .caption
-            case .reply: .reply
-            }
-        }
-        return ChatLiveVoice(
-            settledOpening: rust.settledOpening,
-            settledCaption: rust.settledCaption,
-            settledReplies: rust.settledReplies,
-            live: placement
         )
     }
 
     /// Unified text-first blocks for a running turn (or empty when the stream belongs to another run).
     @MainActor
     public static func streamBlocks(stream: ChatStreamingTurn?, runId: String?, confirmedOpening: String?) -> ChatLiveStreamBlocks {
-        let rust = ccChatCompanionLiveStreamBlocks(
+        ccChatCompanionLiveStreamBlocks(
             hasStream: stream != nil,
             streamRunId: stream?.runId ?? "",
             closedSegments: stream?.closedSegments ?? [],
@@ -126,6 +113,5 @@ public enum CompanionChatLiveLogic {
             runId: runId,
             confirmedOpening: confirmedOpening
         )
-        return ChatLiveStreamBlocks(settled: rust.settled, hasLive: rust.hasLive)
     }
 }

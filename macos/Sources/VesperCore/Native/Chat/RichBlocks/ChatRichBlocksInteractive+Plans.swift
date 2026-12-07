@@ -60,7 +60,7 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
     /// Parses with `defaultTimeZone` standing in for a missing or unknown `timezone`. The Rust core
     /// reads the fence body; dates need the zone database and the calendar, so they're placed here.
     static func parse(_ code: String, defaultTimeZone: TimeZone) -> Result<ChatWeekSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbWeek(source: code) }, map: { $0 })
+        RustRichBlock.parse { try parseRbWeek(source: code) }
             .flatMap { layOut($0, defaultTimeZone: defaultTimeZone) }
     }
 
@@ -323,36 +323,19 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
 
 // MARK: - recipe
 
+extension RbRecipeStep {
+    /// The step timer's length, nil when the step has none.
+    public var timerSeconds: TimeInterval? {
+        guard let minutes, minutes > 0 else { return nil }
+        return minutes * 60
+    }
+}
+
 /// Ingredients that scale with the servings, steps with timers, and nutrition per serving.
 public struct ChatRecipeSpec: ChatRichBlockSpec {
-    public struct Ingredient: Sendable, Hashable {
-        public var item: String
-        /// Scaled with the servings; nil for "salt, to taste".
-        public var quantity: Double?
-        public var unit: String?
-
-        public init(item: String, quantity: Double? = nil, unit: String? = nil) {
-            self.item = item
-            self.quantity = quantity
-            self.unit = unit
-        }
-    }
-
-    public struct Step: Sendable, Hashable {
-        public var text: String
-        public var minutes: Double?
-
-        /// The step timer's length, nil when the step has none.
-        public var timerSeconds: TimeInterval? {
-            guard let minutes, minutes > 0 else { return nil }
-            return minutes * 60
-        }
-    }
-
-    public struct Nutrient: Sendable, Hashable {
-        public var name: String
-        public var value: String
-    }
+    public typealias Ingredient = RbRecipeIngredient
+    public typealias Step = RbRecipeStep
+    public typealias Nutrient = RbRecipeNutrient
 
     public var title: String?
     public var servings: Int?
@@ -371,9 +354,9 @@ public struct ChatRecipeSpec: ChatRichBlockSpec {
                 prepMinutes: recipe.prepMinutes.map { Int($0) },
                 cookMinutes: recipe.cookMinutes.map { Int($0) },
                 tags: recipe.tags,
-                ingredients: recipe.ingredients.map { Ingredient(item: $0.item, quantity: $0.quantity, unit: $0.unit) },
-                steps: recipe.steps.map { Step(text: $0.text, minutes: $0.minutes) },
-                nutrition: recipe.nutrition.map { Nutrient(name: $0.name, value: $0.value) }
+                ingredients: recipe.ingredients,
+                steps: recipe.steps,
+                nutrition: recipe.nutrition
             )
         })
     }
@@ -461,73 +444,60 @@ public struct ChatRecipeSpec: ChatRichBlockSpec {
 // MARK: - itinerary
 
 /// A trip as days of timed items, each day with a map of what it pins.
-public struct ChatItinerarySpec: ChatRichBlockSpec {
-    public enum Kind: String, Sendable, Hashable, CaseIterable {
-        case flight, train, car, stay, food, sight, meeting, other
+public typealias ChatItinerarySpec = RbItinerary
 
-        public var symbol: String {
-            switch self {
-            case .flight: "airplane"
-            case .train: "tram.fill"
-            case .car: "car.fill"
-            case .stay: "bed.double.fill"
-            case .food: "fork.knife"
-            case .sight: "binoculars.fill"
-            case .meeting: "person.2.fill"
-            case .other: "mappin"
-            }
+extension RbItineraryKind: CaseIterable {
+    public static let allCases: [RbItineraryKind] = [
+        .flight, .train, .car, .stay, .food, .sight, .meeting, .other,
+    ]
+
+    public var rawValue: String {
+        switch self {
+        case .flight: "flight"
+        case .train: "train"
+        case .car: "car"
+        case .stay: "stay"
+        case .food: "food"
+        case .sight: "sight"
+        case .meeting: "meeting"
+        case .other: "other"
         }
     }
 
-    public struct Item: Sendable, Hashable {
-        public var time: String?
-        public var title: String
-        public var place: String?
-        public var lat: Double?
-        public var lon: Double?
-        public var kind: Kind
-        public var confirmation: String?
-        public var note: String?
-
-        /// The pin's coordinate when the item has a valid one.
-        public var coordinate: (lat: Double, lon: Double)? {
-            guard let lat, let lon, (-90...90).contains(lat), (-180...180).contains(lon) else { return nil }
-            return (lat, lon)
+    public var symbol: String {
+        switch self {
+        case .flight: "airplane"
+        case .train: "tram.fill"
+        case .car: "car.fill"
+        case .stay: "bed.double.fill"
+        case .food: "fork.knife"
+        case .sight: "binoculars.fill"
+        case .meeting: "person.2.fill"
+        case .other: "mappin"
         }
     }
+}
 
-    public struct Day: Sendable, Hashable {
-        /// The day's 1-based position as written, so dropping an empty day doesn't renumber the
-        /// undated ones after it.
-        public var number: Int
-        public var date: String?
-        public var label: String?
-        public var items: [Item]
-
-        /// The items with coordinates, in order, for the day's map.
-        public var pinned: [Item] { items.filter { $0.coordinate != nil } }
+extension RbItineraryItem {
+    /// The pin's coordinate when the item has a valid one.
+    public var coordinate: (lat: Double, lon: Double)? {
+        guard let lat, let lon, (-90...90).contains(lat), (-180...180).contains(lon) else { return nil }
+        return (lat, lon)
     }
+}
 
-    public var title: String?
-    public var days: [Day]
+extension RbItineraryDay {
+    /// The items with coordinates, in order, for the day's map.
+    public var pinned: [RbItineraryItem] { items.filter { $0.coordinate != nil } }
+}
+
+extension RbItinerary: ChatRichBlockSpec {
+    public typealias Kind = RbItineraryKind
+    public typealias Item = RbItineraryItem
+    public typealias Day = RbItineraryDay
 
     public static func parse(_ code: String) -> Result<ChatItinerarySpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbItinerary(source: code) }, map: { itinerary in
-            ChatItinerarySpec(title: itinerary.title, days: itinerary.days.map { day in
-                Day(number: Int(day.number), date: day.date, label: day.label, items: day.items.map { item in
-                    Item(
-                        time: item.time,
-                        title: item.title,
-                        place: item.place,
-                        lat: item.lat,
-                        lon: item.lon,
-                        kind: Kind(item.kind),
-                        confirmation: item.confirmation,
-                        note: item.note
-                    )
-                })
-            })
-        })
+        RustRichBlock.parse { try parseRbItinerary(source: code) }
     }
 
     /// A day's header: "Fri 12 Mar · Arrive", the raw date when it isn't yyyy-MM-dd, or "Day 2"
@@ -555,20 +525,5 @@ public struct ChatItinerarySpec: ChatRichBlockSpec {
             return "**\(heading(i))**\n" + lines.joined(separator: "\n")
         }
         .joined(separator: "\n\n")
-    }
-}
-
-extension ChatItinerarySpec.Kind {
-    init(_ rust: RbItineraryKind) {
-        switch rust {
-        case .flight: self = .flight
-        case .train: self = .train
-        case .car: self = .car
-        case .stay: self = .stay
-        case .food: self = .food
-        case .sight: self = .sight
-        case .meeting: self = .meeting
-        case .other: self = .other
-        }
     }
 }

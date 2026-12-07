@@ -1673,6 +1673,520 @@ pub fn is_inside_code_region(
     false
 }
 
+// MARK: - UniFFI Exports
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct KeEmbedDimensions {
+    pub width: f64,
+    pub height: Option<f64>,
+}
+
+impl From<EmbedDimensions> for KeEmbedDimensions {
+    fn from(d: EmbedDimensions) -> Self {
+        Self {
+            width: d.width,
+            height: d.height,
+        }
+    }
+}
+
+impl From<KeEmbedDimensions> for EmbedDimensions {
+    fn from(d: KeEmbedDimensions) -> Self {
+        Self {
+            width: d.width,
+            height: d.height,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct KeWikiTarget {
+    pub raw: String,
+    pub r#ref: String,
+    pub target: String,
+    pub heading: Option<String>,
+    pub block_id: Option<String>,
+    pub anchor: Option<String>,
+    pub alias: Option<String>,
+    pub is_embed: bool,
+}
+
+impl From<WikiTarget> for KeWikiTarget {
+    fn from(t: WikiTarget) -> Self {
+        Self {
+            raw: t.raw,
+            r#ref: t.ref_str,
+            target: t.target,
+            heading: t.heading,
+            block_id: t.block_id,
+            anchor: t.anchor,
+            alias: t.alias,
+            is_embed: t.is_embed,
+        }
+    }
+}
+
+impl From<KeWikiTarget> for WikiTarget {
+    fn from(t: KeWikiTarget) -> Self {
+        Self {
+            raw: t.raw,
+            ref_str: t.r#ref,
+            target: t.target,
+            heading: t.heading,
+            block_id: t.block_id,
+            anchor: t.anchor,
+            alias: t.alias,
+            is_embed: t.is_embed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KeSyntaxKind {
+    WikiLink {
+        target: KeWikiTarget,
+    },
+    Embed {
+        target: KeWikiTarget,
+    },
+    Tag {
+        name: String,
+    },
+    BlockId {
+        id: String,
+    },
+    Heading {
+        level: i64,
+    },
+    Bold,
+    Italic,
+    BoldItalic,
+    InlineCode,
+    Strikethrough,
+    FencedCodeBlock {
+        language: Option<String>,
+    },
+    Blockquote {
+        depth: i64,
+    },
+    ListItem {
+        ordered: bool,
+        checked: Option<bool>,
+    },
+    Frontmatter,
+}
+
+impl From<SyntaxKind> for KeSyntaxKind {
+    fn from(k: SyntaxKind) -> Self {
+        match k {
+            SyntaxKind::WikiLink { target } => Self::WikiLink {
+                target: target.into(),
+            },
+            SyntaxKind::Embed { target } => Self::Embed {
+                target: target.into(),
+            },
+            SyntaxKind::Tag { name } => Self::Tag { name },
+            SyntaxKind::BlockId { id } => Self::BlockId { id },
+            SyntaxKind::Heading { level } => Self::Heading {
+                level: level as i64,
+            },
+            SyntaxKind::Bold => Self::Bold,
+            SyntaxKind::Italic => Self::Italic,
+            SyntaxKind::BoldItalic => Self::BoldItalic,
+            SyntaxKind::InlineCode => Self::InlineCode,
+            SyntaxKind::Strikethrough => Self::Strikethrough,
+            SyntaxKind::FencedCodeBlock { language } => Self::FencedCodeBlock { language },
+            SyntaxKind::Blockquote { depth } => Self::Blockquote {
+                depth: depth as i64,
+            },
+            SyntaxKind::ListItem { ordered, checked } => Self::ListItem { ordered, checked },
+            SyntaxKind::Frontmatter => Self::Frontmatter,
+        }
+    }
+}
+
+impl From<KeSyntaxKind> for SyntaxKind {
+    fn from(k: KeSyntaxKind) -> Self {
+        match k {
+            KeSyntaxKind::WikiLink { target } => Self::WikiLink {
+                target: target.into(),
+            },
+            KeSyntaxKind::Embed { target } => Self::Embed {
+                target: target.into(),
+            },
+            KeSyntaxKind::Tag { name } => Self::Tag { name },
+            KeSyntaxKind::BlockId { id } => Self::BlockId { id },
+            KeSyntaxKind::Heading { level } => Self::Heading {
+                level: level.max(1) as usize,
+            },
+            KeSyntaxKind::Bold => Self::Bold,
+            KeSyntaxKind::Italic => Self::Italic,
+            KeSyntaxKind::BoldItalic => Self::BoldItalic,
+            KeSyntaxKind::InlineCode => Self::InlineCode,
+            KeSyntaxKind::Strikethrough => Self::Strikethrough,
+            KeSyntaxKind::FencedCodeBlock { language } => Self::FencedCodeBlock { language },
+            KeSyntaxKind::Blockquote { depth } => Self::Blockquote {
+                depth: depth.max(1) as usize,
+            },
+            KeSyntaxKind::ListItem { ordered, checked } => Self::ListItem { ordered, checked },
+            KeSyntaxKind::Frontmatter => Self::Frontmatter,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct KeSyntaxToken {
+    pub kind: KeSyntaxKind,
+    pub range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub content_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub syntax_ranges: Vec<crate::domains::knowledge::editor::utf16::KeUtf16Range>,
+}
+
+impl From<SyntaxToken> for KeSyntaxToken {
+    fn from(t: SyntaxToken) -> Self {
+        Self {
+            kind: t.kind.into(),
+            range: t.range.into(),
+            content_range: t.content_range.into(),
+            syntax_ranges: t.syntax_ranges.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<KeSyntaxToken> for SyntaxToken {
+    fn from(t: KeSyntaxToken) -> Self {
+        Self {
+            kind: t.kind.into(),
+            range: t.range.into(),
+            content_range: t.content_range.into(),
+            syntax_ranges: t.syntax_ranges.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeLivePreviewState {
+    pub tokens: Vec<KeSyntaxToken>,
+    pub revealed_token_indices: Vec<i64>,
+    pub hidden_ranges: Vec<crate::domains::knowledge::editor::utf16::KeUtf16Range>,
+    pub revealed_ranges: Vec<crate::domains::knowledge::editor::utf16::KeUtf16Range>,
+}
+
+impl From<LivePreviewState> for KeLivePreviewState {
+    fn from(s: LivePreviewState) -> Self {
+        Self {
+            tokens: s.tokens.into_iter().map(Into::into).collect(),
+            revealed_token_indices: s
+                .revealed_token_indices
+                .into_iter()
+                .map(|i| i as i64)
+                .collect(),
+            hidden_ranges: s.hidden_ranges.into_iter().map(Into::into).collect(),
+            revealed_ranges: s.revealed_ranges.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeEmbedDescriptor {
+    pub r#ref: String,
+    pub available: bool,
+    pub has_inline_preview: bool,
+    pub is_image_embed: bool,
+}
+
+impl From<KeEmbedDescriptor> for EmbedDescriptor {
+    fn from(e: KeEmbedDescriptor) -> Self {
+        Self {
+            ref_str: e.r#ref,
+            available: e.available,
+            has_inline_preview: e.has_inline_preview,
+            is_image_embed: e.is_image_embed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeInlineEmbedPlacement {
+    pub id: String,
+    pub occurrence_index: i64,
+    pub token_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub line_content_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub line_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub is_standalone_line: bool,
+    pub target: KeWikiTarget,
+    pub embed_index: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeInlineEmbedParagraph {
+    pub id: String,
+    pub group_index: i64,
+    pub line_content_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub line_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub is_standalone_line: bool,
+    pub placements: Vec<KeInlineEmbedPlacement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeEmbedRemovalEdit {
+    pub replacement_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub replacement: String,
+    pub caret_utf16: i64,
+    pub resulting_text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct KeMinimalEditDelta {
+    pub old_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub new_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct KeSize2D {
+    pub width: f64,
+    pub height: f64,
+}
+
+#[uniffi::export]
+pub fn ke_syntax_parse_embed_dimensions(raw: String) -> Option<KeEmbedDimensions> {
+    EmbedDimensions::parse(&raw).map(Into::into)
+}
+
+#[uniffi::export]
+pub fn ke_syntax_parse_wiki_target(raw: String) -> Option<KeWikiTarget> {
+    parse_wiki_target(&raw).map(Into::into)
+}
+
+#[uniffi::export]
+pub fn ke_syntax_wiki_target_embed_dimensions(target: KeWikiTarget) -> Option<KeEmbedDimensions> {
+    let t: WikiTarget = target.into();
+    t.embed_dimensions().map(Into::into)
+}
+
+#[uniffi::export]
+pub fn ke_syntax_wiki_target_display_label(
+    target: KeWikiTarget,
+    resolved_title: Option<String>,
+) -> String {
+    let t: WikiTarget = target.into();
+    t.display_label(resolved_title.as_deref())
+}
+
+#[uniffi::export]
+pub fn ke_syntax_scan(markdown: String) -> Vec<KeSyntaxToken> {
+    scan(&markdown).into_iter().map(Into::into).collect()
+}
+
+#[uniffi::export]
+pub fn ke_syntax_scan_headings(markdown: String) -> Vec<KeSyntaxToken> {
+    scan_headings(&markdown)
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn ke_syntax_intersects(
+    token_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    selection: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+) -> bool {
+    intersects(token_range.into(), selection.into())
+}
+
+#[uniffi::export]
+pub fn ke_syntax_live_preview(
+    markdown: String,
+    selection: Option<crate::domains::knowledge::editor::utf16::KeUtf16Range>,
+    is_focused: bool,
+    active_find_match: Option<crate::domains::knowledge::editor::utf16::KeUtf16Range>,
+) -> KeLivePreviewState {
+    live_preview(
+        &markdown,
+        selection.map(Into::into),
+        is_focused,
+        active_find_match.map(Into::into),
+    )
+    .into()
+}
+
+#[uniffi::export]
+pub fn ke_syntax_live_preview_tokens(
+    tokens: Vec<KeSyntaxToken>,
+    selection: Option<crate::domains::knowledge::editor::utf16::KeUtf16Range>,
+    is_focused: bool,
+    active_find_match: Option<crate::domains::knowledge::editor::utf16::KeUtf16Range>,
+) -> KeLivePreviewState {
+    let converted: Vec<SyntaxToken> = tokens.into_iter().map(Into::into).collect();
+    live_preview_from_tokens(
+        converted,
+        selection.map(Into::into),
+        is_focused,
+        active_find_match.map(Into::into),
+    )
+    .into()
+}
+
+#[uniffi::export]
+pub fn ke_syntax_hit_test_link(
+    utf16_offset: i64,
+    markdown: String,
+    tokens: Option<Vec<KeSyntaxToken>>,
+) -> Option<KeWikiTarget> {
+    if utf16_offset < 0 {
+        return None;
+    }
+    let converted: Option<Vec<SyntaxToken>> =
+        tokens.map(|ts| ts.into_iter().map(Into::into).collect());
+    hit_test_link(utf16_offset as usize, &markdown, converted.as_deref()).map(Into::into)
+}
+
+#[uniffi::export]
+pub fn ke_syntax_updating_embed_width(raw_token: String, width: Option<i64>) -> String {
+    updating_embed_width(&raw_token, width)
+}
+
+#[uniffi::export]
+pub fn ke_syntax_resolve_inline_embeds(
+    markdown: String,
+    embeds: Vec<KeEmbedDescriptor>,
+) -> Vec<i64> {
+    let converted: Vec<EmbedDescriptor> = embeds.into_iter().map(Into::into).collect();
+    resolve_inline_embeds(&markdown, &converted)
+        .into_iter()
+        .map(|i| i as i64)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn ke_syntax_group_inline_embeds_by_paragraph(
+    markdown: String,
+    embeds: Vec<KeEmbedDescriptor>,
+    tokens: Option<Vec<KeSyntaxToken>>,
+) -> Vec<KeInlineEmbedParagraph> {
+    let converted_embeds: Vec<EmbedDescriptor> = embeds.into_iter().map(Into::into).collect();
+    let converted_tokens: Option<Vec<SyntaxToken>> =
+        tokens.map(|ts| ts.into_iter().map(Into::into).collect());
+    group_inline_embeds_by_paragraph(&markdown, &converted_embeds, converted_tokens.as_deref())
+        .into_iter()
+        .map(|g| KeInlineEmbedParagraph {
+            id: g.id,
+            group_index: g.group_index as i64,
+            line_content_range: g.line_content_range.into(),
+            line_range: g.line_range.into(),
+            is_standalone_line: g.is_standalone_line,
+            placements: g
+                .placements
+                .into_iter()
+                .map(|p| KeInlineEmbedPlacement {
+                    id: p.id,
+                    occurrence_index: p.occurrence_index as i64,
+                    token_range: p.token_range.into(),
+                    line_content_range: p.line_content_range.into(),
+                    line_range: p.line_range.into(),
+                    is_standalone_line: p.is_standalone_line,
+                    target: p.target.into(),
+                    embed_index: p.embed_index as i64,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn ke_syntax_should_reveal_embed_source(
+    is_standalone_line: bool,
+    line_content_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    token_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    selection: Option<crate::domains::knowledge::editor::utf16::KeUtf16Range>,
+    is_focused: bool,
+    active_find_match: Option<crate::domains::knowledge::editor::utf16::KeUtf16Range>,
+) -> bool {
+    should_reveal_embed_source(
+        is_standalone_line,
+        line_content_range.into(),
+        token_range.into(),
+        selection.map(Into::into),
+        is_focused,
+        active_find_match.map(Into::into),
+    )
+}
+
+#[uniffi::export]
+pub fn ke_syntax_removing_embed(
+    token_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    line_content_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    line_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    markdown: String,
+) -> Option<KeEmbedRemovalEdit> {
+    removing_embed(
+        token_range.into(),
+        line_content_range.into(),
+        line_range.into(),
+        &markdown,
+    )
+    .map(|e| KeEmbedRemovalEdit {
+        replacement_range: e.replacement_range.into(),
+        replacement: e.replacement,
+        caret_utf16: e.caret_utf16 as i64,
+        resulting_text: e.resulting_text,
+    })
+}
+
+#[uniffi::export]
+pub fn ke_syntax_fitted_inline_image_size(
+    natural_width: f64,
+    natural_height: f64,
+    max_width: f64,
+    max_height: f64,
+    explicit_dimensions: Option<KeEmbedDimensions>,
+    container_max_width: Option<f64>,
+) -> KeSize2D {
+    let s = fitted_inline_image_size(
+        natural_width,
+        natural_height,
+        max_width,
+        max_height,
+        explicit_dimensions.map(Into::into),
+        container_max_width,
+    );
+    KeSize2D {
+        width: s.width,
+        height: s.height,
+    }
+}
+
+#[uniffi::export]
+pub fn ke_syntax_minimal_edit_delta(
+    old_text: String,
+    new_text: String,
+) -> Option<KeMinimalEditDelta> {
+    minimal_edit_delta(&old_text, &new_text).map(|d| KeMinimalEditDelta {
+        old_range: d.old_range.into(),
+        new_range: d.new_range.into(),
+    })
+}
+
+#[uniffi::export]
+pub fn ke_syntax_line_span(
+    range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    text: String,
+) -> crate::domains::knowledge::editor::utf16::KeUtf16Range {
+    line_span(range.into(), &text).into()
+}
+
+#[uniffi::export]
+pub fn ke_syntax_is_inside_code_region(
+    utf16_offset: i64,
+    markdown: String,
+    include_inline_code: bool,
+) -> bool {
+    if utf16_offset < 0 {
+        return false;
+    }
+    is_inside_code_region(utf16_offset as usize, &markdown, include_inline_code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

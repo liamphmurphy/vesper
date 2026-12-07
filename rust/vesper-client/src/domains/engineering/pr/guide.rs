@@ -10,9 +10,9 @@ pub const VIEW_VIEWED: &str = "viewed";
 pub const VIEW_CHANGED: &str = "changed";
 pub const CATEGORY_MECHANICAL: &str = "mechanical";
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct GuideFileLite {
+pub struct EnPrGuideFile {
     pub path: String,
     #[serde(default)]
     pub category: String,
@@ -20,21 +20,27 @@ pub struct GuideFileLite {
     pub view: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+pub type GuideFileLite = EnPrGuideFile;
+
+#[derive(Debug, Clone, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct GuideStopLite {
+pub struct EnPrGuideStop {
     pub id: String,
     pub path: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+pub type GuideStopLite = EnPrGuideStop;
+
+#[derive(Debug, Clone, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct GuideLite {
+pub struct EnPrGuide {
     #[serde(default)]
-    pub stops: Vec<GuideStopLite>,
+    pub stops: Vec<EnPrGuideStop>,
     #[serde(default)]
-    pub files: Vec<GuideFileLite>,
+    pub files: Vec<EnPrGuideFile>,
 }
+
+pub type GuideLite = EnPrGuide;
 
 /// Returns the index of `path` in `guide.files`, if present.
 pub fn find_file_index(path: &str, files: &[GuideFileLite]) -> Option<usize> {
@@ -269,6 +275,107 @@ pub fn evidence_symbol(kind: &str) -> &'static str {
         "thread" => "bubble.left",
         _ => "info.circle",
     }
+}
+
+// --- Typed UniFFI exports ---
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnPrGuideSettingViewedResult {
+    pub changed: bool,
+    pub file_index: Option<i64>,
+    pub new_view: String,
+    pub new_viewed_at: String,
+    pub viewed_count: i64,
+    pub changed_since_viewed_count: i64,
+}
+
+#[uniffi::export]
+pub fn en_pr_guide_find_file(path: String, files: Vec<EnPrGuideFile>) -> Option<i64> {
+    find_file_index(&path, &files).map(|i| i as i64)
+}
+
+#[uniffi::export]
+pub fn en_pr_guide_reading_order(filenames: Vec<String>, guide: Option<EnPrGuide>) -> Vec<i64> {
+    reading_order(&filenames, guide.as_ref())
+        .into_iter()
+        .map(|i| i as i64)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn en_pr_guide_starts_folded(file: Option<EnPrGuideFile>) -> bool {
+    starts_folded(file.as_ref())
+}
+
+#[uniffi::export]
+pub fn en_pr_guide_setting_viewed(
+    viewed: bool,
+    path: String,
+    viewed_at: String,
+    files: Vec<EnPrGuideFile>,
+) -> EnPrGuideSettingViewedResult {
+    let r = setting_viewed(viewed, &path, &viewed_at, &files);
+    EnPrGuideSettingViewedResult {
+        changed: r.changed,
+        file_index: r.file_index.map(|i| i as i64),
+        new_view: r.new_view,
+        new_viewed_at: r.new_viewed_at,
+        viewed_count: r.viewed_count as i64,
+        changed_since_viewed_count: r.changed_since_viewed_count as i64,
+    }
+}
+
+#[uniffi::export]
+pub fn en_pr_guide_next_stop(
+    current_id: Option<String>,
+    step: i64,
+    guide: EnPrGuide,
+    skipping_viewed: bool,
+) -> Option<String> {
+    next_stop(current_id.as_deref(), step, &guide, skipping_viewed)
+}
+
+#[uniffi::export]
+pub fn en_pr_guide_stop_position(
+    stop_id: Option<String>,
+    stops: Vec<EnPrGuideStop>,
+) -> Option<i64> {
+    stop_position(stop_id.as_deref(), &stops).map(|i| i as i64)
+}
+
+#[uniffi::export]
+pub fn en_pr_guide_progress_line(
+    files: i64,
+    viewed: i64,
+    changed_since_viewed: i64,
+    mechanical: i64,
+) -> String {
+    progress_line(files, viewed, changed_since_viewed, mechanical)
+}
+
+#[uniffi::export]
+pub fn en_pr_guide_progress_fraction(files: Vec<EnPrGuideFile>) -> f64 {
+    progress_fraction(&files)
+}
+
+#[uniffi::export]
+pub fn en_pr_guide_level_tone(level: String) -> String {
+    level_tone(&level).to_string()
+}
+
+#[uniffi::export]
+pub fn en_pr_guide_level_label(level: String) -> String {
+    level_label(&level).to_string()
+}
+
+#[uniffi::export]
+pub fn en_pr_guide_evidence_tone(kind: String) -> String {
+    evidence_tone(&kind).to_string()
+}
+
+#[uniffi::export]
+pub fn en_pr_guide_evidence_symbol(kind: String) -> String {
+    evidence_symbol(&kind).to_string()
 }
 
 // --- Wire structs & dispatcher ---

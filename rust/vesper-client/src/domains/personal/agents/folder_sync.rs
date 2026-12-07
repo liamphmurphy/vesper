@@ -77,6 +77,31 @@ struct RouteReq {
     id: Option<String>,
 }
 
+#[uniffi::export]
+pub fn pe_sync_display_path(local_path: String, home_dir: String) -> String {
+    display_path(&local_path, &home_dir)
+}
+
+#[uniffi::export]
+pub fn pe_sync_folder_name(local_path: String) -> String {
+    folder_name(&local_path)
+}
+
+#[uniffi::export]
+pub fn pe_sync_direction_label(direction: String) -> String {
+    direction_label(&direction).to_string()
+}
+
+#[uniffi::export]
+pub fn pe_sync_policy_label(conflict_policy: String) -> String {
+    policy_label(&conflict_policy).to_string()
+}
+
+#[uniffi::export]
+pub fn pe_sync_route_path(route: String, id: Option<String>) -> Option<String> {
+    api_route_path(&route, id.as_deref()).ok()
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "folder_sync.display_path" => {

@@ -13,6 +13,22 @@ pub struct ParsedRouteQueryOut {
     pub transport_hint: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeMapParsedRouteQuery {
+    pub origin_query: Option<String>,
+    pub destination_query: String,
+    pub transport_hint_raw: Option<String>,
+}
+
+#[uniffi::export]
+pub fn pe_map_parse_route_query(raw: String) -> Option<PeMapParsedRouteQuery> {
+    parse(&raw).map(|p| PeMapParsedRouteQuery {
+        origin_query: p.origin_query,
+        destination_query: p.destination_query,
+        transport_hint_raw: p.transport_hint,
+    })
+}
+
 fn from_re() -> Option<&'static Regex> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)\bfrom\s+").ok())

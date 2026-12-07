@@ -4,73 +4,38 @@ import VesperClient
 /// Split orientation of a binary shell pane divider.
 /// - `horizontal`: arranges `first` and `second` side-by-side (left | right, divider runs vertically, `⌘D`).
 /// - `vertical`: arranges `first` and `second` stacked (top / bottom, divider runs horizontally, `⇧⌘D`).
-public enum SplitAxis: String, Codable, Sendable, Equatable, Hashable {
-    case horizontal
-    case vertical
+public typealias SplitAxis = ShNavSplitAxis
 
-    fileprivate var rust: ShNavSplitAxis {
+extension ShNavSplitAxis: RawRepresentable, Codable {
+    public var rawValue: String {
         switch self {
-        case .horizontal: .horizontal
-        case .vertical: .vertical
+        case .horizontal: "horizontal"
+        case .vertical: "vertical"
         }
     }
 
-    fileprivate init(_ rust: ShNavSplitAxis) {
-        switch rust {
-        case .horizontal: self = .horizontal
-        case .vertical: self = .vertical
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "horizontal": self = .horizontal
+        case "vertical": self = .vertical
+        default: return nil
         }
     }
 }
 
 /// Cardinal direction for tmux/vim-style focus movement (`⌃⌘H/J/K/L`).
-public enum SplitDirection: String, Sendable, Equatable, Hashable {
-    case left
-    case down
-    case up
-    case right
-
-    fileprivate var rust: ShNavSplitDirection {
-        switch self {
-        case .left: .left
-        case .down: .down
-        case .up: .up
-        case .right: .right
-        }
-    }
-}
+public typealias SplitDirection = ShNavSplitDirection
 
 /// Normalized rectangle inside `[0, 1] × [0, 1]` used for 2D spatial pane navigation.
-public struct SplitPaneRect: Sendable, Equatable {
-    public var x: Double
-    public var y: Double
-    public var width: Double
-    public var height: Double
+public typealias SplitPaneRect = ShNavSplitPaneRect
 
+extension ShNavSplitPaneRect {
     public var minX: Double { x }
     public var maxX: Double { x + width }
     public var minY: Double { y }
     public var maxY: Double { y + height }
     public var midX: Double { x + width * 0.5 }
     public var midY: Double { y + height * 0.5 }
-
-    public init(x: Double, y: Double, width: Double, height: Double) {
-        self.x = x
-        self.y = y
-        self.width = width
-        self.height = height
-    }
-
-    fileprivate var rust: ShNavSplitPaneRect {
-        ShNavSplitPaneRect(x: x, y: y, width: width, height: height)
-    }
-
-    fileprivate init(_ rust: ShNavSplitPaneRect) {
-        self.x = rust.x
-        self.y = rust.y
-        self.width = rust.width
-        self.height = rust.height
-    }
 }
 
 /// Immutable binary split tree of tiled workspace panes.
@@ -122,12 +87,12 @@ public indirect enum SplitPaneNode<Leaf: Hashable & Sendable>: Equatable, Sendab
 
     public func leafRects(in bounds: SplitPaneRect = SplitPaneRect(x: 0, y: 0, width: 1, height: 1)) -> [UUID: SplitPaneRect] {
         let (tree, _) = flatten()
-        let entries = shNavSplitLeafRects(tree: tree, bounds: bounds.rust)
+        let entries = shNavSplitLeafRects(tree: tree, bounds: bounds)
         var out: [UUID: SplitPaneRect] = [:]
         out.reserveCapacity(entries.count)
         for entry in entries {
             if let uuid = UUID(uuidString: entry.paneId) {
-                out[uuid] = SplitPaneRect(entry.rect)
+                out[uuid] = entry.rect
             }
         }
         return out
@@ -161,7 +126,7 @@ public indirect enum SplitPaneNode<Leaf: Hashable & Sendable>: Equatable, Sendab
                 let f = encode(first)
                 let s = encode(second)
                 let idx = UInt32(nodes.count)
-                nodes.append(.split(id: id.uuidString, axis: axis.rust, ratio: ratio, first: f, second: s))
+                nodes.append(.split(id: id.uuidString, axis: axis, ratio: ratio, first: f, second: s))
                 return idx
             }
         }
@@ -186,7 +151,7 @@ public indirect enum SplitPaneNode<Leaf: Hashable & Sendable>: Equatable, Sendab
                 guard let uuid = UUID(uuidString: idStr),
                       let f = decode(first),
                       let s = decode(second) else { return nil }
-                return .split(id: uuid, axis: SplitAxis(axis), ratio: ratio, first: f, second: s)
+                return .split(id: uuid, axis: axis, ratio: ratio, first: f, second: s)
             }
         }
         return decode(tree.root)
@@ -277,7 +242,7 @@ public struct SplitPaneLayout<Leaf: Hashable & Sendable>: Equatable, Sendable {
         guard let contentIdx = extraIdx else { return false }
         let res = shNavSplitFocused(
             state: state,
-            axis: axis.rust,
+            axis: axis,
             newContentIdx: contentIdx,
             newPaneId: newPaneId.uuidString,
             splitId: splitId.uuidString
@@ -331,7 +296,7 @@ public struct SplitPaneLayout<Leaf: Hashable & Sendable>: Equatable, Sendable {
     @discardableResult
     public mutating func focusDirection(_ direction: SplitDirection) -> UUID? {
         let (state, leaves, _) = makeRustState()
-        let res = shNavSplitFocusDirection(state: state, direction: direction.rust)
+        let res = shNavSplitFocusDirection(state: state, direction: direction)
         applyRustState(res.state, leaves: leaves)
         return res.focusedPaneId.flatMap(UUID.init(uuidString:))
     }

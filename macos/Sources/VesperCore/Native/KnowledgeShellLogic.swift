@@ -3,9 +3,25 @@ import VesperClient
 
 // MARK: - Explorer Mode, Destinations & Tree Models
 
-public enum KnowledgeViewMode: String, Codable, Sendable, CaseIterable, Hashable {
-    case yours
-    case agent
+public typealias KnowledgeViewMode = KnViewMode
+
+extension KnViewMode: CaseIterable, RawRepresentable, Codable {
+    public static var allCases: [KnViewMode] { [.yours, .agent] }
+
+    public var rawValue: String {
+        switch self {
+        case .yours: "yours"
+        case .agent: "agent"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "yours": self = .yours
+        case "agent": self = .agent
+        default: return nil
+        }
+    }
 }
 
 public enum KnowledgeDestination: Sendable, Equatable, Hashable {
@@ -103,37 +119,56 @@ public struct KnowledgeExplorerDecor: Sendable, Equatable {
 
 // MARK: - Drag-to-Move & Multi-Select Models
 
-public struct KnowledgeDragItem: Codable, Sendable, Equatable, Hashable {
-    public enum ItemKind: String, Codable, Sendable, Hashable {
-        case page
-        case folder
-        case attachment
+public typealias KnowledgeDragItem = KnDragItem
+
+extension KnDragItemKind: RawRepresentable, Codable {
+    public var rawValue: String {
+        switch self {
+        case .page: "page"
+        case .folder: "folder"
+        case .attachment: "attachment"
+        }
     }
 
-    public var kind: ItemKind
-    public var id: String
-    public var path: String
-    public var title: String
-    public var ref: String?
-    public var contentType: String?
-    public var url: String?
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "page": self = .page
+        case "folder": self = .folder
+        case "attachment": self = .attachment
+        default: return nil
+        }
+    }
+}
 
-    public init(
-        kind: ItemKind,
-        id: String,
-        path: String,
-        title: String,
-        ref: String? = nil,
-        contentType: String? = nil,
-        url: String? = nil
-    ) {
-        self.kind = kind
-        self.id = id
-        self.path = path
-        self.title = title
-        self.ref = ref
-        self.contentType = contentType
-        self.url = url
+extension KnDragItem: Codable {
+    public typealias ItemKind = KnDragItemKind
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, id, path, title, ref, contentType, url
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            kind: try c.decode(KnDragItemKind.self, forKey: .kind),
+            id: try c.decode(String.self, forKey: .id),
+            path: try c.decode(String.self, forKey: .path),
+            title: try c.decode(String.self, forKey: .title),
+            ref: try c.decodeIfPresent(String.self, forKey: .ref),
+            contentType: try c.decodeIfPresent(String.self, forKey: .contentType),
+            url: try c.decodeIfPresent(String.self, forKey: .url)
+        )
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(id, forKey: .id)
+        try c.encode(path, forKey: .path)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(ref, forKey: .ref)
+        try c.encodeIfPresent(contentType, forKey: .contentType)
+        try c.encodeIfPresent(url, forKey: .url)
     }
 
     public static func page(_ row: KnowledgePageRow) -> KnowledgeDragItem {
@@ -157,27 +192,15 @@ public struct KnowledgeDragItem: Codable, Sendable, Equatable, Hashable {
     }
 
     public func asKnowledgeEmbed() -> KnowledgeEmbed? {
-        let json = knCoreCall(
-            op: "shell.drag_as_embed",
-            inputJson: RustBridge.encode(KnowledgeShellRust.DragItemReq(item: self))
-        )
-        return RustBridge.decode(KnowledgeEmbed.self, from: json)
+        knShellDragAsEmbed(item: self).map(KnShellAdapters.toEmbed)
     }
 
     public func encodeDragPayload() -> String {
-        let json = knCoreCall(
-            op: "shell.drag_encode",
-            inputJson: RustBridge.encode(KnowledgeShellRust.DragItemReq(item: self))
-        )
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? ""
+        knShellDragEncode(item: self)
     }
 
     public static func decodeDragPayload(_ raw: String) -> KnowledgeDragItem? {
-        let json = knCoreCall(
-            op: "shell.drag_decode",
-            inputJson: RustBridge.encode(KnowledgeShellRust.RawReq(raw: raw))
-        )
-        return RustBridge.decode(KnowledgeDragItem.self, from: json)
+        knShellDragDecode(raw: raw)
     }
 }
 
@@ -188,7 +211,7 @@ public enum KnowledgeMovePlan: Sendable, Equatable {
 
 /// Multi-select state for explorer rows (`"f:<path>"` or `"p:<id>"`): click, ⌘-click toggle, ⇧-click range.
 public struct KnowledgeSelection: Equatable, Sendable {
-    public enum Modifier: Sendable { case none, toggle, extend }
+    public typealias Modifier = KnSelectionModifier
 
     public private(set) var selected: Set<String> = []
     public private(set) var focused: String?
@@ -196,45 +219,22 @@ public struct KnowledgeSelection: Equatable, Sendable {
 
     public init() {}
 
-    private var wireState: KnowledgeShellRust.SelectionWire {
-        KnowledgeShellRust.SelectionWire(selected: Array(selected), focused: focused, anchor: anchor)
+    private var ffiState: KnSelectionState {
+        KnSelectionState(selected: Array(selected), focused: focused, anchor: anchor)
     }
 
-    private mutating func apply(_ wire: KnowledgeShellRust.SelectionWire) {
-        selected = Set(wire.selected)
-        focused = wire.focused
-        anchor = wire.anchor
+    private mutating func apply(_ next: KnSelectionState) {
+        selected = Set(next.selected)
+        focused = next.focused
+        anchor = next.anchor
     }
 
     public mutating func click(_ id: String, in ids: [String], modifier: Modifier = .none) {
-        let modStr: String
-        switch modifier {
-        case .none: modStr = "none"
-        case .toggle: modStr = "toggle"
-        case .extend: modStr = "extend"
-        }
-        let json = knCoreCall(
-            op: "shell.selection_click",
-            inputJson: RustBridge.encode(KnowledgeShellRust.SelectionClickReq(
-                state: wireState,
-                id: id,
-                ids: ids,
-                modifier: modStr
-            ))
-        )
-        if let next = RustBridge.decode(KnowledgeShellRust.SelectionWire.self, from: json) {
-            apply(next)
-        }
+        apply(knShellSelectionClick(state: ffiState, id: id, ids: ids, modifier: modifier))
     }
 
     public mutating func selectAll(_ ids: [String]) {
-        let json = knCoreCall(
-            op: "shell.selection_select_all",
-            inputJson: RustBridge.encode(KnowledgeShellRust.SelectionIdsReq(state: wireState, ids: ids))
-        )
-        if let next = RustBridge.decode(KnowledgeShellRust.SelectionWire.self, from: json) {
-            apply(next)
-        }
+        apply(knShellSelectionSelectAll(state: ffiState, ids: ids))
     }
 
     public mutating func clear() {
@@ -244,21 +244,11 @@ public struct KnowledgeSelection: Equatable, Sendable {
     }
 
     public mutating func prune(to ids: [String]) {
-        let json = knCoreCall(
-            op: "shell.selection_prune",
-            inputJson: RustBridge.encode(KnowledgeShellRust.SelectionIdsReq(state: wireState, ids: ids))
-        )
-        if let next = RustBridge.decode(KnowledgeShellRust.SelectionWire.self, from: json) {
-            apply(next)
-        }
+        apply(knShellSelectionPrune(state: ffiState, ids: ids))
     }
 
     public func targets(for id: String, in ids: [String]) -> [String] {
-        let json = knCoreCall(
-            op: "shell.selection_targets",
-            inputJson: RustBridge.encode(KnowledgeShellRust.SelectionTargetsReq(state: wireState, id: id, ids: ids))
-        )
-        return RustBridge.decode(KnowledgeShellRust.StringsResp.self, from: json)?.values ?? [id]
+        knShellSelectionTargets(state: ffiState, id: id, ids: ids)
     }
 }
 
@@ -306,60 +296,46 @@ public struct KnowledgeSearchFilter: Sendable, Equatable, Hashable {
         self.offset = offset
     }
 
-    private var wire: KnowledgeShellRust.SearchFilterWire {
-        KnowledgeShellRust.SearchFilterWire(
+    private var ffiFilter: KnSearchFilter {
+        KnSearchFilter(
             text: text,
             tag: tag,
             folder: folder,
-            property_key: propertyKey,
-            property_value: propertyValue,
+            propertyKey: propertyKey,
+            propertyValue: propertyValue,
             audience: audience?.rawValue,
             kind: kind?.rawValue,
-            orphans_only: orphansOnly,
-            unresolved_only: unresolvedOnly,
-            include_agent: includeAgent,
-            limit: limit,
-            offset: offset
+            orphansOnly: orphansOnly,
+            unresolvedOnly: unresolvedOnly,
+            includeAgent: includeAgent,
+            limit: Int64(limit),
+            offset: Int64(offset)
         )
     }
 
     public var hasActiveFilters: Bool {
-        let json = knCoreCall(
-            op: "shell.search_has_active_filters",
-            inputJson: RustBridge.encode(KnowledgeShellRust.SearchFilterReq(filter: wire))
-        )
-        return RustBridge.decode(KnowledgeShellRust.BoolResp.self, from: json)?.value ?? false
+        knShellSearchHasActiveFilters(filter: ffiFilter)
     }
 
     /// The `POST /api/v1/knowledge/query` endpoint is required when filtering by `properties` key=value.
     public var requiresPostQuery: Bool {
-        let json = knCoreCall(
-            op: "shell.search_requires_post_query",
-            inputJson: RustBridge.encode(KnowledgeShellRust.SearchFilterReq(filter: wire))
-        )
-        return RustBridge.decode(KnowledgeShellRust.BoolResp.self, from: json)?.value ?? false
+        knShellSearchRequiresPostQuery(filter: ffiFilter)
     }
 
     public func buildQuery() -> KnowledgePageQuery {
-        let json = knCoreCall(
-            op: "shell.search_build_query",
-            inputJson: RustBridge.encode(KnowledgeShellRust.SearchFilterReq(filter: wire))
-        )
-        guard let q = RustBridge.decode(KnowledgeShellRust.PageQueryResp.self, from: json) else {
-            return KnowledgePageQuery(limit: limit)
-        }
+        let q = knShellSearchBuildQuery(filter: ffiFilter)
         return KnowledgePageQuery(
             text: q.text,
             folder: q.folder,
             tag: q.tag,
             audience: q.audience.flatMap(KnowledgeAudience.init(rawValue:)),
-            properties: q.properties,
+            properties: q.propertiesJson.flatMap(KnShellAdapters.decodeProps),
             orphans: q.orphans,
             unresolved: q.unresolved,
-            includeAgent: q.include_agent,
+            includeAgent: q.includeAgent,
             kind: q.kind.flatMap(KnowledgePageKind.init(rawValue:)),
-            limit: q.limit,
-            offset: q.offset
+            limit: q.limit.map(Int.init),
+            offset: q.offset.map(Int.init)
         )
     }
 
@@ -384,11 +360,7 @@ public struct KnowledgeSearchFilter: Sendable, Equatable, Hashable {
 
     /// When a user types a property key without a value, narrow returned rows client-side to pages defining that key.
     public func matchesClientSidePropertyKey(_ row: KnowledgePageRow) -> Bool {
-        let json = knCoreCall(
-            op: "shell.search_matches_client_side_property_key",
-            inputJson: RustBridge.encode(KnowledgeShellRust.SearchMatchesPropKeyReq(filter: wire, row: row))
-        )
-        return RustBridge.decode(KnowledgeShellRust.BoolResp.self, from: json)?.value ?? true
+        knShellSearchMatchesClientSidePropertyKey(filter: ffiFilter, row: KnShellAdapters.fromPageRow(row))
     }
 }
 
@@ -438,57 +410,67 @@ public struct KnowledgeRecentGroup: Sendable, Equatable, Identifiable {
     }
 }
 
-public struct KnowledgeUnresolvedSource: Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var title: String
+public typealias KnowledgeUnresolvedSource = KnUnresolvedSource
+extension KnUnresolvedSource: Identifiable {}
 
-    public init(id: String, title: String) {
-        self.id = id
-        self.title = title
-    }
-}
-
-public struct KnowledgeUnresolvedTarget: Sendable, Equatable, Hashable, Identifiable {
+public typealias KnowledgeUnresolvedTarget = KnUnresolvedTarget
+extension KnUnresolvedTarget: Identifiable {
     public var id: String { name.lowercased() }
-    public var name: String
-    public var sources: [KnowledgeUnresolvedSource]
-
-    public init(name: String, sources: [KnowledgeUnresolvedSource]) {
-        self.name = name
-        self.sources = sources
-    }
 }
 
 /// Target for `KnowledgePageEditorSlot` (seam for LAZYAGENTS-288).
-public enum KnowledgePageContentTarget: Sendable, Equatable {
-    case sheet(workbookId: String, hostedPath: String)
-    case deck(canvasId: String, hostedPath: String)
-    case design(canvasId: String, hostedPath: String)
-    case pdf(sourcePath: String, title: String)
-    case hostedPage(hostedPath: String)
-}
+public typealias KnowledgePageContentTarget = KnPageContentTarget
 
-public enum KnowledgeImportFilter: String, Sendable, CaseIterable, Hashable {
-    case all
-    case renamed
-    case conflicts
-    case unresolved
-    case files
-    case skipped
-
-    public var label: String {
-        let json = knCoreCall(
-            op: "shell.import_filter_label",
-            inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: rawValue))
-        )
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? "All"
+public typealias KnowledgeImportFilter = KnImportFilter
+extension KnImportFilter: CaseIterable, RawRepresentable {
+    public static var allCases: [KnImportFilter] {
+        [.all, .renamed, .conflicts, .unresolved, .files, .skipped]
     }
+
+    public var rawValue: String {
+        switch self {
+        case .all: "all"
+        case .renamed: "renamed"
+        case .conflicts: "conflicts"
+        case .unresolved: "unresolved"
+        case .files: "files"
+        case .skipped: "skipped"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "all": self = .all
+        case "renamed": self = .renamed
+        case "conflicts": self = .conflicts
+        case "unresolved": self = .unresolved
+        case "files": self = .files
+        case "skipped": self = .skipped
+        default: return nil
+        }
+    }
+
+    public var label: String { knShellImportFilterLabel(filter: self) }
 }
 
-public enum KnowledgeImportStep: Int, Sendable, Equatable {
-    case upload = 0
-    case review = 1
-    case importing = 2
+public typealias KnowledgeImportStep = KnImportStep
+extension KnImportStep: RawRepresentable {
+    public var rawValue: Int {
+        switch self {
+        case .upload: 0
+        case .review: 1
+        case .importing: 2
+        }
+    }
+
+    public init?(rawValue: Int) {
+        switch rawValue {
+        case 0: self = .upload
+        case 1: self = .review
+        case 2: self = .importing
+        default: return nil
+        }
+    }
 }
 
 public struct KnowledgeImportEntryClassification: Sendable, Equatable {
@@ -505,361 +487,235 @@ public struct KnowledgeImportEntryClassification: Sendable, Equatable {
     }
 }
 
-public struct KnowledgeImportReportSummary: Sendable, Equatable {
-    public var createdOrUpdated: Int
-    public var unchanged: Int
-    public var conflicts: Int
-    public var skippedOrFailed: Int
-    public var failures: [KnowledgeImportResult]
 
-    public init(
-        createdOrUpdated: Int,
-        unchanged: Int,
-        conflicts: Int,
-        skippedOrFailed: Int,
-        failures: [KnowledgeImportResult]
-    ) {
-        self.createdOrUpdated = createdOrUpdated
-        self.unchanged = unchanged
-        self.conflicts = conflicts
-        self.skippedOrFailed = skippedOrFailed
-        self.failures = failures
-    }
-}
+// MARK: - Typed FFI Adapters (KnowledgeAPI <-> Kn*)
 
-// MARK: - Rust Wire Bridge Helpers
-
-private enum KnowledgeShellRust {
-    struct StringResp: Decodable { let value: String }
-    struct OptStringResp: Decodable { let value: String? }
-    struct BoolResp: Decodable { let value: Bool }
-    struct IntResp: Decodable { let value: Int }
-    struct StringsResp: Decodable { let values: [String] }
-    struct ValueResp: Decodable { let value: JSONValue }
-
-    struct DragItemReq: Encodable { let item: KnowledgeDragItem }
-    struct RawReq: Encodable { let raw: String }
-    struct TextReq: Encodable { let text: String }
-    struct IdReq: Encodable { let id: String }
-    struct FolderReq: Encodable { let folder: String }
-    struct RefsReq: Encodable { let refs: [String] }
-    struct CountReq: Encodable { let count: Int }
-    struct BytesReq: Encodable { let bytes: Int64 }
-    struct HourReq: Encodable { let hour: Int }
-    struct IsoDayReq: Encodable { let year: Int; let month: Int; let day: Int }
-    struct OptPathReq: Encodable { let path: String? }
-    struct OptStateReq: Encodable { let state: String? }
-
-    struct SelectionWire: Codable {
-        let selected: [String]
-        let focused: String?
-        let anchor: String?
-    }
-    struct SelectionClickReq: Encodable {
-        let state: SelectionWire
-        let id: String
-        let ids: [String]
-        let modifier: String
-    }
-    struct SelectionIdsReq: Encodable { let state: SelectionWire; let ids: [String] }
-    struct SelectionTargetsReq: Encodable { let state: SelectionWire; let id: String; let ids: [String] }
-
-    struct SearchFilterWire: Encodable {
-        let text: String
-        let tag: String
-        let folder: String
-        let property_key: String
-        let property_value: String
-        let audience: String?
-        let kind: String?
-        let orphans_only: Bool
-        let unresolved_only: Bool
-        let include_agent: Bool
-        let limit: Int
-        let offset: Int
-    }
-    struct SearchFilterReq: Encodable { let filter: SearchFilterWire }
-    struct SearchMatchesPropKeyReq: Encodable { let filter: SearchFilterWire; let row: KnowledgePageRow }
-    struct PageQueryResp: Decodable {
-        let text: String?
-        let folder: String?
-        let tag: String?
-        let audience: String?
-        let properties: [String: JSONValue]?
-        let orphans: Bool?
-        let unresolved: Bool?
-        let include_agent: Bool?
-        let kind: String?
-        let limit: Int?
-        let offset: Int?
+private enum KnShellAdapters {
+    static func encodeProps(_ props: [String: JSONValue]) -> String {
+        guard !props.isEmpty,
+              let data = try? JSONEncoder().encode(props),
+              let str = String(data: data, encoding: .utf8)
+        else { return "{}" }
+        return str
     }
 
-    struct DestinationReq: Encodable {
-        let screen: String
-        let path: String
-        let params: [String: String]
-        let query: [String: String]
+    static func decodeProps(_ json: String) -> [String: JSONValue] {
+        guard !json.isEmpty, json != "{}",
+              let data = json.data(using: .utf8),
+              let props = try? JSONDecoder().decode([String: JSONValue].self, from: data)
+        else { return [:] }
+        return props
     }
-    struct DestinationResp: Decodable {
-        let type: String
-        let kind: String?
-        let initial_query: String?
-        let id: String?
-        let folder: String?
-        let path: String?
 
-        func toModel() -> KnowledgeDestination {
-            switch type {
-            case "start":
-                return .start(kind.flatMap(KnowledgePageKind.init(rawValue:)) ?? .document)
-            case "search":
-                return .search(initialQuery: initial_query)
-            case "connect":
-                return .connect
-            case "graph":
-                return .graph
-            case "base":
-                return .base(id: id ?? "")
-            case "folder_base":
-                return .folderBase(folder: folder ?? "")
-            case "page":
-                return .page(id: id ?? "")
-            case "attachment":
-                return .attachment(id: id ?? "")
-            case "legacy_wiki":
-                return .legacyWiki(path: path ?? "")
-            default:
-                return .home
+    static func encodeJSONValue(_ value: JSONValue) -> String {
+        guard let data = try? JSONEncoder().encode(value),
+              let str = String(data: data, encoding: .utf8)
+        else { return "null" }
+        return str
+    }
+
+    static func decodeJSONValue(_ json: String) -> JSONValue? {
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(JSONValue.self, from: data)
+    }
+
+    static func fromPageRow(_ r: KnowledgePageRow) -> KnPageRow {
+        KnPageRow(
+            id: r.id,
+            title: r.title,
+            path: r.path,
+            audience: r.audience.rawValue,
+            summary: r.summary,
+            propertiesJson: encodeProps(r.properties),
+            updatedAt: r.updatedAt,
+            versionId: r.versionId,
+            pending: Int64(r.pending),
+            unresolved: Int64(r.unresolved),
+            wordCount: Int64(r.wordCount),
+            kind: r.kind.rawValue,
+            canvasId: r.canvasId,
+            sheetWorkbookId: r.sheetWorkbookId
+        )
+    }
+
+    static func toPageRow(_ r: KnPageRow) -> KnowledgePageRow {
+        KnowledgePageRow(
+            id: r.id,
+            title: r.title,
+            path: r.path,
+            audience: KnowledgeAudience(rawValue: r.audience) ?? .private,
+            summary: r.summary,
+            properties: decodeProps(r.propertiesJson),
+            updatedAt: r.updatedAt,
+            versionId: r.versionId,
+            pending: Int(r.pending),
+            unresolved: Int(r.unresolved),
+            wordCount: Int(r.wordCount),
+            kind: KnowledgePageKind(rawValue: r.kind) ?? .document,
+            canvasId: r.canvasId,
+            sheetWorkbookId: r.sheetWorkbookId
+        )
+    }
+
+    static func fromAttachment(_ a: KnowledgeAttachment) -> KnAttachment {
+        KnAttachment(
+            id: a.id,
+            filename: a.filename,
+            title: a.title,
+            path: a.path,
+            refVal: a.ref,
+            url: a.url,
+            contentType: a.contentType,
+            sizeBytes: a.sizeBytes,
+            createdAt: a.createdAt,
+            usageCount: Int64(a.usageCount),
+            usedIn: a.usedIn.map { KnAttachmentUsage(id: $0.id, title: $0.title, path: $0.path) },
+            isOwner: a.isOwner
+        )
+    }
+
+    static func toAttachment(_ a: KnAttachment) -> KnowledgeAttachment {
+        KnowledgeAttachment(
+            id: a.id,
+            filename: a.filename,
+            title: a.title,
+            path: a.path,
+            ref: a.refVal,
+            url: a.url,
+            contentType: a.contentType,
+            sizeBytes: a.sizeBytes,
+            createdAt: a.createdAt,
+            usageCount: Int(a.usageCount),
+            usedIn: a.usedIn.map { KnowledgeAttachmentUsage(id: $0.id, title: $0.title, path: $0.path) },
+            isOwner: a.isOwner
+        )
+    }
+
+    static func fromTree(_ root: KnowledgeTreeFolder) -> [KnTreeFolderNode] {
+        var out: [KnTreeFolderNode] = []
+        func walk(_ folder: KnowledgeTreeFolder, parent: UInt32?) {
+            let idx = UInt32(out.count)
+            out.append(KnTreeFolderNode(
+                name: folder.name,
+                path: folder.path,
+                parentIndex: parent,
+                pages: folder.pages.map(fromPageRow),
+                attachments: folder.attachments.map(fromAttachment),
+                count: Int64(folder.count),
+                wordCount: Int64(folder.wordCount)
+            ))
+            for child in folder.folders {
+                walk(child, parent: idx)
             }
         }
+        walk(root, parent: nil)
+        return out
     }
 
-    struct DroppedMarkdownReq: Encodable { let item: KnowledgeDragItem; let option_held: Bool }
-
-    struct TreeFolderWire: Codable {
-        let name: String
-        let path: String
-        let folders: [TreeFolderWire]
-        let pages: [KnowledgePageRow]
-        let attachments: [KnowledgeAttachment]
-        let count: Int
-        let word_count: Int
-
-        init(from folder: KnowledgeTreeFolder) {
-            self.name = folder.name
-            self.path = folder.path
-            self.folders = folder.folders.map(TreeFolderWire.init(from:))
-            self.pages = folder.pages
-            self.attachments = folder.attachments
-            self.count = folder.count
-            self.word_count = folder.wordCount
+    static func toTree(_ nodes: [KnTreeFolderNode]) -> KnowledgeTreeFolder {
+        guard !nodes.isEmpty else { return KnowledgeTreeFolder(name: "", path: "") }
+        var childrenMap = Array(repeating: [Int](), count: nodes.count)
+        for i in 1..<nodes.count {
+            if let p = nodes[i].parentIndex {
+                let pi = Int(p)
+                if pi < i { childrenMap[pi].append(i) }
+            }
         }
-
-        func toModel() -> KnowledgeTreeFolder {
-            KnowledgeTreeFolder(
-                name: name,
-                path: path,
-                folders: folders.map { $0.toModel() },
-                pages: pages,
-                attachments: attachments,
-                count: count,
-                wordCount: word_count
+        func build(_ idx: Int) -> KnowledgeTreeFolder {
+            let n = nodes[idx]
+            return KnowledgeTreeFolder(
+                name: n.name,
+                path: n.path,
+                folders: childrenMap[idx].map(build),
+                pages: n.pages.map(toPageRow),
+                attachments: n.attachments.map(toAttachment),
+                count: Int(n.count),
+                wordCount: Int(n.wordCount)
             )
         }
+        return build(0)
     }
 
-    struct BuildTreeReq: Encodable {
-        let rows: [KnowledgePageRow]
-        let attachments: [KnowledgeAttachment]
-        let prioritize_inbox: Bool
-        let include_empty_attachments_folder: Bool
+    static func fromEmbed(_ e: KnowledgeEmbed) -> KnEmbed {
+        KnEmbed(
+            refVal: e.ref,
+            kind: e.kind,
+            title: e.title,
+            markdown: e.markdown,
+            url: e.url,
+            contentType: e.contentType,
+            available: e.available,
+            dataJson: e.data.map(encodeProps)
+        )
     }
-    struct FlattenTreeReq: Encodable {
-        let root: TreeFolderWire
-        let expanded: [String]
-        let show_all: [String]
-        let active_attachment_id: String?
-        let attachment_cap: Int
-    }
-    struct ExplorerRowKindWire: Decodable {
-        let type: String
-        let folder: TreeFolderWire?
-        let page: KnowledgePageRow?
-        let attachment: KnowledgeAttachment?
-        let folder_path: String?
-        let hidden_count: Int?
 
-        func toModel() -> KnowledgeExplorerRowKind? {
-            switch type {
-            case "folder": return folder.map { .folder($0.toModel()) }
-            case "page": return page.map { .page($0) }
-            case "attachment": return attachment.map { .attachment($0) }
-            case "show_more": return .showMore(folderPath: folder_path ?? "", hiddenCount: hidden_count ?? 0)
-            default: return nil
-            }
-        }
+    static func toEmbed(_ e: KnEmbed) -> KnowledgeEmbed {
+        KnowledgeEmbed(
+            ref: e.refVal,
+            kind: e.kind,
+            title: e.title,
+            markdown: e.markdown,
+            url: e.url,
+            contentType: e.contentType,
+            available: e.available,
+            data: e.dataJson.map(decodeProps)
+        )
     }
-    struct ExplorerRowWire: Decodable {
-        let id: String
-        let depth: Int
-        let kind: ExplorerRowKindWire
-    }
-    struct TreeReq: Encodable { let root: TreeFolderWire }
-    struct TitlesReq: Encodable { let titles: [String] }
-    struct ExplorerTitleReq: Encodable { let title: String; let dropping_prefix: String? }
-    struct ExplorerDecorResp: Decodable {
-        let title_prefixes: [String: String]
-        let shared_folders: [String]
-    }
-    struct FilterAttachmentsReq: Encodable { let attachments: [KnowledgeAttachment]; let text: String }
-    struct FilterRowsReq: Encodable { let rows: [KnowledgePageRow]; let text: String }
-    struct FindFolderReq: Encodable { let path: String; let root: TreeFolderWire }
-    struct PageHrefReq: Encodable { let id: String; let title: String }
-    struct RowReq: Encodable { let row: KnowledgePageRow }
-    struct JoinPathReq: Encodable { let folder: String; let name: String }
-    struct MovedPathReq: Encodable { let path: String; let from: String; let to: String }
-    struct MoveTargetsReq: Encodable { let folders: [String]; let path: String; let is_folder: Bool; let filter: String }
-    struct PlanDropReq: Encodable { let item: KnowledgeDragItem; let destination_folder: String; let expanded: [String] }
-    struct MovePlanResp: Decodable {
-        let type: String
-        let id: String?
-        let new_path: String?
-        let title: String?
-        let from: String?
-        let to: String?
-        let updated_expanded: [String]?
 
-        func toModel() -> KnowledgeMovePlan? {
-            switch type {
-            case "move_page":
-                return .movePage(id: id ?? "", newPath: new_path ?? "", title: title)
-            case "move_folder":
-                return .moveFolder(from: from ?? "", to: to ?? "", updatedExpanded: Set(updated_expanded ?? []))
-            default:
-                return nil
-            }
-        }
+    static func toPageInput(_ w: KnPageInput) -> KnowledgePageInput {
+        KnowledgePageInput(
+            title: w.title,
+            path: w.path,
+            bodyMd: w.bodyMd,
+            properties: w.propertiesJson.map(decodeProps),
+            audience: w.audience,
+            baseVersionId: w.baseVersionId,
+            note: w.note,
+            template: w.template
+        )
     }
-    struct PlanPageRenameReq: Encodable { let page: KnowledgePageRow; let new_name: String }
-    struct PageRenameResp: Decodable { let title: String; let path: String }
-    struct PlanFolderRenameReq: Encodable { let folder_path: String; let new_name: String; let expanded: [String] }
-    struct FolderRenameResp: Decodable { let from: String; let to: String; let updated_expanded: [String] }
-    struct DuplicatePageReq: Encodable {
-        let title: String
-        let path: String?
-        let body_md: String?
-        let properties: [String: JSONValue]
-        let audience: String
-        let existing_paths: [String]
-    }
-    struct PageInputResp: Decodable {
-        let title: String?
-        let path: String?
-        let body_md: String?
-        let properties: [String: JSONValue]?
-        let audience: String?
-        let base_version_id: String?
-        let note: String?
-        let template: String?
 
-        func toModel() -> KnowledgePageInput {
-            KnowledgePageInput(
-                title: title,
-                path: path,
-                bodyMd: body_md,
-                properties: properties,
-                audience: audience,
-                baseVersionId: base_version_id,
-                note: note,
-                template: template
-            )
-        }
+    static func fromNetwork(_ n: KnowledgeNetwork) -> KnNetwork {
+        KnNetwork(
+            nodes: n.nodes.map { KnNetworkNode(id: $0.id, title: $0.title, path: $0.path, audience: $0.audience.rawValue) },
+            links: n.links.map { KnNetworkLink(source: $0.source, target: $0.target, unresolved: $0.unresolved) }
+        )
     }
-    struct NextUntitledPathReq: Encodable { let folder: String; let existing_paths: [String]; let base_name: String }
-    struct MinimalDeletePlanReq: Encodable { let selected_row_ids: [String]; let all_pages: [KnowledgePageRow] }
-    struct MinimalDeletePlanResp: Decodable { let folders: [String]; let page_ids: [String]; let affected_page_count: Int }
-    struct BulkMovePlanReq: Encodable { let selected_row_ids: [String]; let destination_folder: String; let all_pages: [KnowledgePageRow] }
-    struct FolderMoveWire: Decodable { let from: String; let to: String }
-    struct PageMoveWire: Decodable { let id: String; let path: String }
-    struct BulkMovePlanResp: Decodable { let folders: [FolderMoveWire]; let pages: [PageMoveWire] }
-    struct BulkAudienceTargetsReq: Encodable { let selected_row_ids: [String]; let all_pages: [KnowledgePageRow]; let audience: String }
-    struct PropertiesReq: Encodable { let properties: [String: JSONValue] }
-    struct RowsOnlyReq: Encodable { let rows: [KnowledgePageRow] }
-    struct ValueOnlyReq: Encodable { let value: JSONValue }
-    struct TagCountResp: Decodable { let tag: String; let count: Int }
-    struct PropertyEntryResp: Decodable { let key: String; let value: JSONValue }
-    struct RelativeAgoReq: Encodable {
-        let elapsed_seconds: Double
-        let is_same_day: Bool
-        let is_yesterday: Bool
-        let fallback_formatted: String
-    }
-    struct PageSymbolReq: Encodable { let kind: String; let has_query: Bool }
-    struct HomeSummaryReq: Encodable {
-        let all_pages: [KnowledgePageRow]
-        let recent_pages: [KnowledgePageRow]
-        let inbox_pages: [KnowledgePageRow]
-        let proposal_pages: [KnowledgePageRow]
-        let network: KnowledgeNetwork?
-    }
-    struct HomeSummaryResp: Decodable {
-        let pages_to_review: [KnowledgePageRow]
-        let inbox_captures: [KnowledgePageRow]
-        let agent_proposals: [KnowledgePageRow]
-        let latest_page: KnowledgePageRow?
-        let other_recent_pages: [KnowledgePageRow]
-        let kind_counts: [String: Int]
-        let top_tags: [TagCountResp]
-        let unresolved_count: Int
-        let orphan_count: Int
-    }
-    struct RecentDayGroupsReq: Encodable { let rows: [KnowledgePageRow]; let buckets: [String] }
-    struct RecentGroupResp: Decodable { let day: String; let rows: [KnowledgePageRow] }
-    struct NetworkReq: Encodable { let network: KnowledgeNetwork }
-    struct UnresolvedSourceResp: Decodable { let id: String; let title: String }
-    struct UnresolvedTargetResp: Decodable { let name: String; let sources: [UnresolvedSourceResp] }
-    struct SplitOutlineReq: Encodable { let outline: String; let title: String }
-    struct SplitOutlineResp: Decodable { let title: String; let slides: String }
-    struct TemplatesReq: Encodable { let templates: [String: String] }
-    struct EditorTargetReq: Encodable {
-        let id: String
-        let title: String
-        let kind: String
-        let canvas_id: String?
-        let sheet_workbook_id: String?
-        let body_md: String?
-        let embeds: [KnowledgeEmbed]
-        let query: [String: String]
-    }
-    struct EditorTargetResp: Decodable {
-        let type: String
-        let workbook_id: String?
-        let canvas_id: String?
-        let hosted_path: String?
-        let source_path: String?
-        let title: String?
 
-        func toModel() -> KnowledgePageContentTarget {
-            switch type {
-            case "sheet": return .sheet(workbookId: workbook_id ?? "", hostedPath: hosted_path ?? "")
-            case "deck": return .deck(canvasId: canvas_id ?? "", hostedPath: hosted_path ?? "")
-            case "design": return .design(canvasId: canvas_id ?? "", hostedPath: hosted_path ?? "")
-            case "pdf": return .pdf(sourcePath: source_path ?? "", title: title ?? "PDF")
-            default: return .hostedPage(hostedPath: hosted_path ?? "")
-            }
-        }
+    static func fromVaultEntry(_ e: KnowledgeVaultEntry) -> KnVaultEntry {
+        KnVaultEntry(
+            source: e.source,
+            path: e.path,
+            kind: e.kind,
+            title: e.title,
+            renamed: e.renamed,
+            conflict: e.conflict,
+            duplicate: e.duplicate,
+            originalTitle: e.originalTitle,
+            existingId: e.existingId,
+            tags: e.tags,
+            daily: e.daily,
+            error: e.error,
+            unsupported: e.unsupported
+        )
     }
-    struct ImportEntryReq: Encodable { let entry: KnowledgeVaultEntry }
-    struct ImportEntryClassResp: Decodable { let filter: String; let note: String; let symbol: String; let tone: String }
-    struct OptPlanReq: Encodable { let plan: KnowledgeVaultPlan? }
-    struct FilteredImportEntriesReq: Encodable { let plan: KnowledgeVaultPlan?; let filter: String }
-    struct ImportJobReq: Encodable { let job: KnowledgeImportJob }
-    struct ImportReportSummaryResp: Decodable {
-        let created_or_updated: Int
-        let unchanged: Int
-        let conflicts: Int
-        let skipped_or_failed: Int
-        let failures: [KnowledgeImportResult]
+
+    static func toVaultEntry(_ e: KnVaultEntry) -> KnowledgeVaultEntry {
+        KnowledgeVaultEntry(
+            source: e.source,
+            path: e.path,
+            kind: e.kind,
+            title: e.title,
+            renamed: e.renamed,
+            conflict: e.conflict,
+            duplicate: e.duplicate,
+            originalTitle: e.originalTitle,
+            existingId: e.existingId,
+            tags: e.tags,
+            daily: e.daily,
+            error: e.error,
+            unsupported: e.unsupported
+        )
     }
 }
 
@@ -873,16 +729,23 @@ public enum KnowledgeShellLogic: Sendable {
     // MARK: Routing
 
     public static func destination(for match: NativeRouteMatch) -> KnowledgeDestination {
-        let json = knCoreCall(
-            op: "shell.destination",
-            inputJson: RustBridge.encode(KnowledgeShellRust.DestinationReq(
-                screen: match.screen.rawValue,
-                path: match.path,
-                params: match.params,
-                query: match.query
-            ))
-        )
-        return RustBridge.decode(KnowledgeShellRust.DestinationResp.self, from: json)?.toModel() ?? .home
+        switch knShellDestination(
+            screen: match.screen.rawValue,
+            path: match.path,
+            params: match.params,
+            query: match.query
+        ) {
+        case .home: .home
+        case .start(let kind): .start(KnowledgePageKind(rawValue: kind) ?? .document)
+        case .search(let initialQuery): .search(initialQuery: initialQuery)
+        case .connect: .connect
+        case .graph: .graph
+        case .base(let id): .base(id: id)
+        case .folderBase(let folder): .folderBase(folder: folder)
+        case .page(let id): .page(id: id)
+        case .attachment(let id): .attachment(id: id)
+        case .legacyWiki(let path): .legacyWiki(path: path)
+        }
     }
 
     // MARK: Tree Building & Flattening
@@ -890,23 +753,19 @@ public enum KnowledgeShellLogic: Sendable {
     public static let attachmentsFolderName = "attachments"
 
     public static func attachmentRoute(id: String) -> String {
-        let json = knCoreCall(op: "shell.attachment_route", inputJson: RustBridge.encode(KnowledgeShellRust.IdReq(id: id)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? "/knowledge/attachments/\(id)"
+        knShellAttachmentRoute(id: id)
     }
 
     public static func baseRoute(id: String) -> String {
-        let json = knCoreCall(op: "shell.base_route", inputJson: RustBridge.encode(KnowledgeShellRust.IdReq(id: id)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? "/knowledge/bases/\(id)"
+        knShellBaseRoute(id: id)
     }
 
     public static func folderBaseRoute(folder: String) -> String {
-        let json = knCoreCall(op: "shell.folder_base_route", inputJson: RustBridge.encode(KnowledgeShellRust.FolderReq(folder: folder)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? "/knowledge/bases"
+        knShellFolderBaseRoute(folder: folder)
     }
 
     public static func markdownEmbedBlock(for refs: [String]) -> String {
-        let json = knCoreCall(op: "shell.markdown_embed_block", inputJson: RustBridge.encode(KnowledgeShellRust.RefsReq(refs: refs)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? ""
+        knShellMarkdownEmbedBlock(refs: refs)
     }
 
     /// Formats a sidebar drag item dropped into a Knowledge markdown editor:
@@ -914,24 +773,18 @@ public enum KnowledgeShellLogic: Sendable {
     /// - `.attachment` -> `![[ref]]`
     /// - `.folder` -> `nil`
     public static func droppedMarkdown(for item: KnowledgeDragItem, optionHeld: Bool = false) -> String? {
-        let json = knCoreCall(
-            op: "shell.dropped_markdown",
-            inputJson: RustBridge.encode(KnowledgeShellRust.DroppedMarkdownReq(item: item, option_held: optionHeld))
-        )
-        return RustBridge.decode(KnowledgeShellRust.OptStringResp.self, from: json)?.value
+        knShellDroppedMarkdown(item: item, optionHeld: optionHeld)
     }
 
     /// Formats a word count compactly for the Knowledge explorer sidebar (e.g. `42`, `1.2k`, `125k`, `1.2M`).
     /// Returns an empty string for `<= 0` so empty pages, decks, designs, and attachments stay uncluttered.
     public static func formatWordCount(_ count: Int) -> String {
-        let json = knCoreCall(op: "shell.format_word_count", inputJson: RustBridge.encode(KnowledgeShellRust.CountReq(count: count)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? ""
+        knShellFormatWordCount(count: Int64(count))
     }
 
     /// Exact human-readable tooltip for a word count (e.g. `1 word`, `1,234 words`).
     public static func formatWordCountTooltip(_ count: Int) -> String {
-        let json = knCoreCall(op: "shell.format_word_count_tooltip", inputJson: RustBridge.encode(KnowledgeShellRust.CountReq(count: count)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? "\(count) words"
+        knShellFormatWordCountTooltip(count: Int64(count))
     }
 
     /// Builds an Obsidian-style tree from flat page rows (folders first, Inbox prioritized at root, daily notes newest-first),
@@ -942,17 +795,12 @@ public enum KnowledgeShellLogic: Sendable {
         prioritizeInbox: Bool = true,
         includeEmptyAttachmentsFolder: Bool = false
     ) -> KnowledgeTreeFolder {
-        let json = knCoreCall(
-            op: "shell.build_tree",
-            inputJson: RustBridge.encode(KnowledgeShellRust.BuildTreeReq(
-                rows: rows,
-                attachments: attachments,
-                prioritize_inbox: prioritizeInbox,
-                include_empty_attachments_folder: includeEmptyAttachmentsFolder
-            ))
-        )
-        return RustBridge.decode(KnowledgeShellRust.TreeFolderWire.self, from: json)?.toModel()
-            ?? KnowledgeTreeFolder(name: "", path: "")
+        KnShellAdapters.toTree(knShellBuildTree(
+            rows: rows.map(KnShellAdapters.fromPageRow),
+            attachments: attachments.map(KnShellAdapters.fromAttachment),
+            prioritizeInbox: prioritizeInbox,
+            includeEmptyAttachmentsFolder: includeEmptyAttachmentsFolder
+        ))
     }
 
     public static func flattenTree(
@@ -962,143 +810,99 @@ public enum KnowledgeShellLogic: Sendable {
         activeAttachmentId: String? = nil,
         attachmentCap: Int = defaultAttachmentCapPerFolder
     ) -> [KnowledgeExplorerRow] {
-        let json = knCoreCall(
-            op: "shell.flatten_tree",
-            inputJson: RustBridge.encode(KnowledgeShellRust.FlattenTreeReq(
-                root: KnowledgeShellRust.TreeFolderWire(from: root),
-                expanded: Array(expanded),
-                show_all: Array(showAll),
-                active_attachment_id: activeAttachmentId,
-                attachment_cap: attachmentCap
-            ))
-        )
-        let decoded = RustBridge.decode([KnowledgeShellRust.ExplorerRowWire].self, from: json) ?? []
-        return decoded.compactMap { row in
-            row.kind.toModel().map { KnowledgeExplorerRow(id: row.id, depth: row.depth, kind: $0) }
+        knShellFlattenTree(
+            rootNodes: KnShellAdapters.fromTree(root),
+            expanded: Array(expanded),
+            showAll: Array(showAll),
+            activeAttachmentId: activeAttachmentId,
+            attachmentCap: Int64(attachmentCap)
+        ).map { row in
+            let kind: KnowledgeExplorerRowKind = switch row.kind {
+            case .folder(let folderNodes): .folder(KnShellAdapters.toTree(folderNodes))
+            case .page(let page): .page(KnShellAdapters.toPageRow(page))
+            case .attachment(let attachment): .attachment(KnShellAdapters.toAttachment(attachment))
+            case .showMore(let folderPath, let hiddenCount):
+                .showMore(folderPath: folderPath, hiddenCount: Int(hiddenCount))
+            }
+            return KnowledgeExplorerRow(id: row.id, depth: Int(row.depth), kind: kind)
         }
     }
 
     // MARK: Explorer Row Decor
 
-    /// The leading label most of a folder's titles share, separator included (`"ADR - "`), or nil.
-    /// A narrow sidebar truncates `ADR - Project spaces` and `ADR - Provider routing` to the same
-    /// text, so the explorer hides the label. It must lead at least three titles and half the folder;
-    /// dated titles (`2026-11-24 \u{2014} \u{2026}`) differ per page and so never qualify.
     public static func sharedTitlePrefix(of titles: [String]) -> String? {
-        let json = knCoreCall(op: "shell.shared_title_prefix", inputJson: RustBridge.encode(KnowledgeShellRust.TitlesReq(titles: titles)))
-        return RustBridge.decode(KnowledgeShellRust.OptStringResp.self, from: json)?.value
+        knShellSharedTitlePrefix(titles: titles)
     }
 
-    /// A page title as its explorer row shows it, without its folder's shared prefix.
     public static func explorerTitle(_ title: String, droppingPrefix prefix: String?) -> String {
-        let json = knCoreCall(
-            op: "shell.explorer_title",
-            inputJson: RustBridge.encode(KnowledgeShellRust.ExplorerTitleReq(title: title, dropping_prefix: prefix))
-        )
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? title
+        knShellExplorerTitle(title: title, droppingPrefix: prefix)
     }
 
     public static func explorerDecor(for root: KnowledgeTreeFolder) -> KnowledgeExplorerDecor {
-        let json = knCoreCall(
-            op: "shell.explorer_decor",
-            inputJson: RustBridge.encode(KnowledgeShellRust.TreeReq(root: KnowledgeShellRust.TreeFolderWire(from: root)))
-        )
-        guard let resp = RustBridge.decode(KnowledgeShellRust.ExplorerDecorResp.self, from: json) else {
-            return KnowledgeExplorerDecor()
-        }
-        return KnowledgeExplorerDecor(titlePrefixes: resp.title_prefixes, sharedFolders: Set(resp.shared_folders))
+        let decor = knShellExplorerDecor(rootNodes: KnShellAdapters.fromTree(root))
+        return KnowledgeExplorerDecor(titlePrefixes: decor.titlePrefixes, sharedFolders: Set(decor.sharedFolders))
     }
 
     public static func filterAttachments(_ attachments: [KnowledgeAttachment], matching text: String) -> [KnowledgeAttachment] {
-        let json = knCoreCall(
-            op: "shell.filter_attachments",
-            inputJson: RustBridge.encode(KnowledgeShellRust.FilterAttachmentsReq(attachments: attachments, text: text))
-        )
-        return RustBridge.decode([KnowledgeAttachment].self, from: json) ?? attachments
+        knShellFilterAttachments(attachments: attachments.map(KnShellAdapters.fromAttachment), text: text)
+            .map(KnShellAdapters.toAttachment)
     }
 
     public static func filterRows(_ rows: [KnowledgePageRow], matching text: String) -> [KnowledgePageRow] {
-        let json = knCoreCall(
-            op: "shell.filter_rows",
-            inputJson: RustBridge.encode(KnowledgeShellRust.FilterRowsReq(rows: rows, text: text))
-        )
-        return RustBridge.decode([KnowledgePageRow].self, from: json) ?? rows
+        knShellFilterRows(rows: rows.map(KnShellAdapters.fromPageRow), text: text)
+            .map(KnShellAdapters.toPageRow)
     }
 
     public static func findFolder(at path: String, in root: KnowledgeTreeFolder) -> KnowledgeTreeFolder? {
-        let json = knCoreCall(
-            op: "shell.find_folder",
-            inputJson: RustBridge.encode(KnowledgeShellRust.FindFolderReq(
-                path: path,
-                root: KnowledgeShellRust.TreeFolderWire(from: root)
-            ))
-        )
-        return RustBridge.decode(KnowledgeShellRust.TreeFolderWire.self, from: json)?.toModel()
+        knShellFindFolder(path: path, rootNodes: KnShellAdapters.fromTree(root))
+            .map(KnShellAdapters.toTree)
     }
 
     // MARK: Paths, Slugs, Rename, Duplicate & Drag-to-Move
 
     public static func slug(_ title: String) -> String {
-        let json = knCoreCall(op: "shell.slug", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: title)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? ""
+        knShellSlug(title: title)
     }
 
     public static func pageHref(id: String, title: String = "") -> String {
-        let json = knCoreCall(op: "shell.page_href", inputJson: RustBridge.encode(KnowledgeShellRust.PageHrefReq(id: id, title: title)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? "/knowledge/\(id)"
+        knShellPageHref(id: id, title: title)
     }
 
-    /// Returns the navigation href for a Knowledge explorer row.
-    /// Sheets, designs and slide decks open in their dedicated full-screen editors so their
-    /// own sidebar and inspector own the window chrome instead of stacking a second panel next
-    /// to the Knowledge explorer.
     public static func pageHref(for row: KnowledgePageRow) -> String {
-        let json = knCoreCall(op: "shell.page_href_for_row", inputJson: RustBridge.encode(KnowledgeShellRust.RowReq(row: row)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? pageHref(id: row.id, title: row.title)
+        knShellPageHrefForRow(row: KnShellAdapters.fromPageRow(row))
     }
 
     public static func normalizeFolderPath(_ path: String) -> String {
-        let json = knCoreCall(op: "shell.normalize_folder_path", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: path)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? ""
+        knShellNormalizeFolderPath(path: path)
     }
 
     public static func parentOf(_ path: String) -> String {
-        let json = knCoreCall(op: "shell.parent_of", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: path)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? ""
+        knShellParentOf(path: path)
     }
 
     public static func nameOf(_ path: String) -> String {
-        let json = knCoreCall(op: "shell.name_of", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: path)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? path
+        knShellNameOf(path: path)
     }
 
     public static func joinPath(_ folder: String, _ name: String) -> String {
-        let json = knCoreCall(op: "shell.join_path", inputJson: RustBridge.encode(KnowledgeShellRust.JoinPathReq(folder: folder, name: name)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? name
+        knShellJoinPath(folder: folder, name: name)
     }
 
     public static func ancestors(of path: String?) -> [String] {
-        let json = knCoreCall(op: "shell.ancestors", inputJson: RustBridge.encode(KnowledgeShellRust.OptPathReq(path: path)))
-        return RustBridge.decode(KnowledgeShellRust.StringsResp.self, from: json)?.values ?? []
+        knShellAncestors(path: path)
     }
 
     public static func folderPaths(in root: KnowledgeTreeFolder) -> [String] {
-        let json = knCoreCall(
-            op: "shell.folder_paths",
-            inputJson: RustBridge.encode(KnowledgeShellRust.TreeReq(root: KnowledgeShellRust.TreeFolderWire(from: root)))
-        )
-        return RustBridge.decode(KnowledgeShellRust.StringsResp.self, from: json)?.values ?? []
+        knShellFolderPaths(rootNodes: KnShellAdapters.fromTree(root))
     }
 
     public static func nameError(_ name: String) -> String? {
-        let json = knCoreCall(op: "shell.name_error", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: name)))
-        return RustBridge.decode(KnowledgeShellRust.OptStringResp.self, from: json)?.value
+        knShellNameError(name: name)
     }
 
     /// Rewrites `path` when folder `from` moves to `to`; sibling paths with matching prefix (`NPCs2`) stay put.
     public static func movedPath(_ path: String, from: String, to: String) -> String {
-        let json = knCoreCall(op: "shell.moved_path", inputJson: RustBridge.encode(KnowledgeShellRust.MovedPathReq(path: path, from: from, to: to)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? path
+        knShellMovedPath(path: path, from: from, to: to)
     }
 
     public static func moveTargets(
@@ -1107,11 +911,7 @@ public enum KnowledgeShellLogic: Sendable {
         isFolder: Bool,
         filter: String = ""
     ) -> [String] {
-        let json = knCoreCall(
-            op: "shell.move_targets",
-            inputJson: RustBridge.encode(KnowledgeShellRust.MoveTargetsReq(folders: folders, path: path, is_folder: isFolder, filter: filter))
-        )
-        return RustBridge.decode(KnowledgeShellRust.StringsResp.self, from: json)?.values ?? []
+        knShellMoveTargets(folders: folders, path: path, isFolder: isFolder, filter: filter)
     }
 
     public static func planDrop(
@@ -1119,23 +919,20 @@ public enum KnowledgeShellLogic: Sendable {
         ontoFolder destinationFolder: String,
         expanded: Set<String>
     ) -> KnowledgeMovePlan? {
-        let json = knCoreCall(
-            op: "shell.plan_drop",
-            inputJson: RustBridge.encode(KnowledgeShellRust.PlanDropReq(
-                item: item,
-                destination_folder: destinationFolder,
-                expanded: Array(expanded)
-            ))
-        )
-        return RustBridge.decode(KnowledgeShellRust.MovePlanResp.self, from: json)?.toModel()
+        switch knShellPlanDrop(item: item, destinationFolder: destinationFolder, expanded: Array(expanded)) {
+        case .movePage(let id, let newPath, let title):
+            .movePage(id: id, newPath: newPath, title: title)
+        case .moveFolder(let from, let to, let updatedExpanded):
+            .moveFolder(from: from, to: to, updatedExpanded: Set(updatedExpanded))
+        case nil:
+            nil
+        }
     }
 
     public static func planPageRename(page: KnowledgePageRow, newName: String) -> (title: String, path: String)? {
-        let json = knCoreCall(
-            op: "shell.plan_page_rename",
-            inputJson: RustBridge.encode(KnowledgeShellRust.PlanPageRenameReq(page: page, new_name: newName))
-        )
-        guard let resp = RustBridge.decode(KnowledgeShellRust.PageRenameResp.self, from: json) else { return nil }
+        guard let resp = knShellPlanPageRename(page: KnShellAdapters.fromPageRow(page), newName: newName) else {
+            return nil
+        }
         return (title: resp.title, path: resp.path)
     }
 
@@ -1144,32 +941,23 @@ public enum KnowledgeShellLogic: Sendable {
         newName: String,
         expanded: Set<String>
     ) -> (from: String, to: String, updatedExpanded: Set<String>)? {
-        let json = knCoreCall(
-            op: "shell.plan_folder_rename",
-            inputJson: RustBridge.encode(KnowledgeShellRust.PlanFolderRenameReq(
-                folder_path: folderPath,
-                new_name: newName,
-                expanded: Array(expanded)
-            ))
-        )
-        guard let resp = RustBridge.decode(KnowledgeShellRust.FolderRenameResp.self, from: json) else { return nil }
-        return (from: resp.from, to: resp.to, updatedExpanded: Set(resp.updated_expanded))
+        guard let resp = knShellPlanFolderRename(
+            folderPath: folderPath,
+            newName: newName,
+            expanded: Array(expanded)
+        ) else { return nil }
+        return (from: resp.from, to: resp.to, updatedExpanded: Set(resp.updatedExpanded))
     }
 
     public static func duplicatePageInput(from page: KnowledgePage, existingPaths: Set<String>) -> KnowledgePageInput {
-        let json = knCoreCall(
-            op: "shell.duplicate_page_input",
-            inputJson: RustBridge.encode(KnowledgeShellRust.DuplicatePageReq(
-                title: page.title,
-                path: page.path,
-                body_md: page.bodyMd,
-                properties: page.properties,
-                audience: page.audience.rawValue,
-                existing_paths: Array(existingPaths)
-            ))
-        )
-        return RustBridge.decode(KnowledgeShellRust.PageInputResp.self, from: json)?.toModel()
-            ?? KnowledgePageInput(title: "Untitled copy", path: "Untitled copy", bodyMd: page.bodyMd ?? "")
+        KnShellAdapters.toPageInput(knShellDuplicatePageInput(
+            title: page.title,
+            path: page.path,
+            bodyMd: page.bodyMd,
+            propertiesJson: KnShellAdapters.encodeProps(page.properties),
+            audience: page.audience.rawValue,
+            existingPaths: Array(existingPaths)
+        ))
     }
 
     public static func nextUntitledPath(
@@ -1177,15 +965,7 @@ public enum KnowledgeShellLogic: Sendable {
         existingPaths: Set<String>,
         baseName: String = "Untitled"
     ) -> String {
-        let json = knCoreCall(
-            op: "shell.next_untitled_path",
-            inputJson: RustBridge.encode(KnowledgeShellRust.NextUntitledPathReq(
-                folder: folder,
-                existing_paths: Array(existingPaths),
-                base_name: baseName
-            ))
-        )
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? baseName
+        knShellNextUntitledPath(folder: folder, existingPaths: Array(existingPaths), baseName: baseName)
     }
 
     // MARK: Multi-Select & Bulk Plans
@@ -1194,17 +974,11 @@ public enum KnowledgeShellLogic: Sendable {
         selectedRowIds: Set<String>,
         allPages: [KnowledgePageRow]
     ) -> (folders: [String], pageIds: [String], affectedPageCount: Int) {
-        let json = knCoreCall(
-            op: "shell.minimal_delete_plan",
-            inputJson: RustBridge.encode(KnowledgeShellRust.MinimalDeletePlanReq(
-                selected_row_ids: Array(selectedRowIds),
-                all_pages: allPages
-            ))
+        let resp = knShellMinimalDeletePlan(
+            selectedRowIds: Array(selectedRowIds),
+            allPages: allPages.map(KnShellAdapters.fromPageRow)
         )
-        guard let resp = RustBridge.decode(KnowledgeShellRust.MinimalDeletePlanResp.self, from: json) else {
-            return (folders: [], pageIds: [], affectedPageCount: 0)
-        }
-        return (folders: resp.folders, pageIds: resp.page_ids, affectedPageCount: resp.affected_page_count)
+        return (folders: resp.folders, pageIds: resp.pageIds, affectedPageCount: Int(resp.affectedPageCount))
     }
 
     public static func bulkMovePlan(
@@ -1212,17 +986,11 @@ public enum KnowledgeShellLogic: Sendable {
         intoFolder destinationFolder: String,
         allPages: [KnowledgePageRow]
     ) -> (folders: [(from: String, to: String)], pages: [(id: String, path: String)]) {
-        let json = knCoreCall(
-            op: "shell.bulk_move_plan",
-            inputJson: RustBridge.encode(KnowledgeShellRust.BulkMovePlanReq(
-                selected_row_ids: Array(selectedRowIds),
-                destination_folder: destinationFolder,
-                all_pages: allPages
-            ))
+        let resp = knShellBulkMovePlan(
+            selectedRowIds: Array(selectedRowIds),
+            destinationFolder: destinationFolder,
+            allPages: allPages.map(KnShellAdapters.fromPageRow)
         )
-        guard let resp = RustBridge.decode(KnowledgeShellRust.BulkMovePlanResp.self, from: json) else {
-            return (folders: [], pages: [])
-        }
         return (
             folders: resp.folders.map { (from: $0.from, to: $0.to) },
             pages: resp.pages.map { (id: $0.id, path: $0.path) }
@@ -1234,93 +1002,63 @@ public enum KnowledgeShellLogic: Sendable {
         allPages: [KnowledgePageRow],
         to audience: KnowledgeAudience
     ) -> [KnowledgePageRow] {
-        let json = knCoreCall(
-            op: "shell.bulk_audience_targets",
-            inputJson: RustBridge.encode(KnowledgeShellRust.BulkAudienceTargetsReq(
-                selected_row_ids: Array(selectedRowIds),
-                all_pages: allPages,
-                audience: audience.rawValue
-            ))
-        )
-        return RustBridge.decode([KnowledgePageRow].self, from: json) ?? []
+        knShellBulkAudienceTargets(
+            selectedRowIds: Array(selectedRowIds),
+            allPages: allPages.map(KnShellAdapters.fromPageRow),
+            audience: audience.rawValue
+        ).map(KnShellAdapters.toPageRow)
     }
 
     // MARK: Property & Tag Parsing
 
     public static func parsePropertyFilterValue(_ raw: String) -> JSONValue {
-        let json = knCoreCall(
-            op: "shell.parse_property_filter_value",
-            inputJson: RustBridge.encode(KnowledgeShellRust.RawReq(raw: raw))
-        )
-        return RustBridge.decode(KnowledgeShellRust.ValueResp.self, from: json)?.value ?? .string(raw)
+        KnShellAdapters.decodeJSONValue(knShellParsePropertyFilterValue(raw: raw)) ?? .string(raw)
     }
 
     public static func tags(of properties: [String: JSONValue]) -> [String] {
-        let json = knCoreCall(
-            op: "shell.tags_of",
-            inputJson: RustBridge.encode(KnowledgeShellRust.PropertiesReq(properties: properties))
-        )
-        return RustBridge.decode(KnowledgeShellRust.StringsResp.self, from: json)?.values ?? []
+        knShellTagsOf(propertiesJson: KnShellAdapters.encodeProps(properties))
     }
 
     public static func extractTags(from rows: [KnowledgePageRow]) -> [(tag: String, count: Int)] {
-        let json = knCoreCall(
-            op: "shell.extract_tags",
-            inputJson: RustBridge.encode(KnowledgeShellRust.RowsOnlyReq(rows: rows))
-        )
-        let decoded = RustBridge.decode([KnowledgeShellRust.TagCountResp].self, from: json) ?? []
-        return decoded.map { (tag: $0.tag, count: $0.count) }
+        knShellExtractTags(rows: rows.map(KnShellAdapters.fromPageRow))
+            .map { (tag: $0.tag, count: Int($0.count)) }
     }
 
     public static func extractPropertyKeys(from rows: [KnowledgePageRow]) -> [String] {
-        let json = knCoreCall(
-            op: "shell.extract_property_keys",
-            inputJson: RustBridge.encode(KnowledgeShellRust.RowsOnlyReq(rows: rows))
-        )
-        return RustBridge.decode(KnowledgeShellRust.StringsResp.self, from: json)?.values ?? []
+        knShellExtractPropertyKeys(rows: rows.map(KnShellAdapters.fromPageRow))
     }
 
     public static func visibleProperties(_ properties: [String: JSONValue]) -> [(key: String, value: JSONValue)] {
-        let json = knCoreCall(
-            op: "shell.visible_properties",
-            inputJson: RustBridge.encode(KnowledgeShellRust.PropertiesReq(properties: properties))
-        )
-        let decoded = RustBridge.decode([KnowledgeShellRust.PropertyEntryResp].self, from: json) ?? []
-        return decoded.map { (key: $0.key, value: $0.value) }
+        knShellVisibleProperties(propertiesJson: KnShellAdapters.encodeProps(properties))
+            .compactMap { entry in
+                KnShellAdapters.decodeJSONValue(entry.valueJson).map { (key: entry.key, value: $0) }
+            }
     }
 
     public static func formatPropertyValue(_ value: JSONValue) -> String {
-        let json = knCoreCall(
-            op: "shell.format_property_value",
-            inputJson: RustBridge.encode(KnowledgeShellRust.ValueOnlyReq(value: value))
-        )
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? ""
+        knShellFormatPropertyValue(valueJson: KnShellAdapters.encodeJSONValue(value))
     }
 
     // MARK: Home, Start, Connect, Capture & Presentation
 
     public static func greeting(for date: Date, calendar: Calendar = .current) -> String {
-        let hour = calendar.component(.hour, from: date)
-        let json = knCoreCall(op: "shell.greeting", inputJson: RustBridge.encode(KnowledgeShellRust.HourReq(hour: hour)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? "Good evening"
+        knShellGreeting(hour: Int32(calendar.component(.hour, from: date)))
     }
 
     public static func firstName(from fullName: String?) -> String? {
-        let json = knCoreCall(op: "shell.first_name", inputJson: RustBridge.encode(KnowledgeShellRust.OptPathReq(path: fullName)))
-        return RustBridge.decode(KnowledgeShellRust.OptStringResp.self, from: json)?.value
+        knShellFirstName(fullName: fullName)
     }
 
     public static func isoDay(_ date: Date, calendar: Calendar = .current) -> String {
-        let y = calendar.component(.year, from: date)
-        let m = calendar.component(.month, from: date)
-        let d = calendar.component(.day, from: date)
-        let json = knCoreCall(op: "shell.iso_day", inputJson: RustBridge.encode(KnowledgeShellRust.IsoDayReq(year: y, month: m, day: d)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? ""
+        knShellIsoDay(
+            year: Int32(calendar.component(.year, from: date)),
+            month: Int32(calendar.component(.month, from: date)),
+            day: Int32(calendar.component(.day, from: date))
+        )
     }
 
     public static func isISODate(_ value: String) -> Bool {
-        let json = knCoreCall(op: "shell.is_iso_date", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: value)))
-        return RustBridge.decode(KnowledgeShellRust.BoolResp.self, from: json)?.value ?? false
+        knShellIsIsoDate(value: value)
     }
 
     public static func relativeAgo(
@@ -1343,31 +1081,24 @@ public enum KnowledgeShellLogic: Sendable {
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
         formatter.setLocalizedDateFormatFromTemplate(sameYear ? "MMM d" : "MMM d y")
         let fallback = formatter.string(from: date)
-        let json = knCoreCall(
-            op: "shell.relative_ago",
-            inputJson: RustBridge.encode(KnowledgeShellRust.RelativeAgoReq(
-                elapsed_seconds: elapsed,
-                is_same_day: sameDay,
-                is_yesterday: isYesterday,
-                fallback_formatted: fallback
-            ))
+        return knShellRelativeAgo(
+            elapsedSeconds: elapsed,
+            isSameDay: sameDay,
+            isYesterday: isYesterday,
+            fallbackFormatted: fallback
         )
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? fallback
     }
 
     public static func isUntitled(_ title: String) -> Bool {
-        let json = knCoreCall(op: "shell.is_untitled", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: title)))
-        return RustBridge.decode(KnowledgeShellRust.BoolResp.self, from: json)?.value ?? false
+        knShellIsUntitled(title: title)
     }
 
     public static func displayTitle(for row: KnowledgePageRow) -> String {
-        let json = knCoreCall(op: "shell.display_title", inputJson: RustBridge.encode(KnowledgeShellRust.RowReq(row: row)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? "Untitled"
+        knShellDisplayTitle(row: KnShellAdapters.fromPageRow(row))
     }
 
     public static func folderDisplay(of path: String) -> String {
-        let json = knCoreCall(op: "shell.folder_display", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: path)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? "Top level"
+        knShellFolderDisplay(path: path)
     }
 
     public static func pageSymbol(for row: KnowledgePageRow) -> String {
@@ -1375,11 +1106,7 @@ public enum KnowledgeShellLogic: Sendable {
     }
 
     public static func pageSymbol(kind: KnowledgePageKind, hasQuery: Bool = false) -> String {
-        let json = knCoreCall(
-            op: "shell.page_symbol",
-            inputJson: RustBridge.encode(KnowledgeShellRust.PageSymbolReq(kind: kind.rawValue, has_query: hasQuery))
-        )
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? "doc.text"
+        knShellPageSymbol(kind: kind.rawValue, hasQuery: hasQuery)
     }
 
     public static func homeSummary(
@@ -1389,67 +1116,40 @@ public enum KnowledgeShellLogic: Sendable {
         proposalPages: [KnowledgePageRow],
         network: KnowledgeNetwork? = nil
     ) -> KnowledgeHomeSummary {
-        let json = knCoreCall(
-            op: "shell.home_summary",
-            inputJson: RustBridge.encode(KnowledgeShellRust.HomeSummaryReq(
-                all_pages: allPages,
-                recent_pages: recentPages,
-                inbox_pages: inboxPages,
-                proposal_pages: proposalPages,
-                network: network
-            ))
+        let resp = knShellHomeSummary(
+            allPages: allPages.map(KnShellAdapters.fromPageRow),
+            recentPages: recentPages.map(KnShellAdapters.fromPageRow),
+            inboxPages: inboxPages.map(KnShellAdapters.fromPageRow),
+            proposalPages: proposalPages.map(KnShellAdapters.fromPageRow),
+            network: network.map(KnShellAdapters.fromNetwork)
         )
-        guard let resp = RustBridge.decode(KnowledgeShellRust.HomeSummaryResp.self, from: json) else {
-            return KnowledgeHomeSummary(
-                pagesToReview: [],
-                inboxCaptures: inboxPages,
-                agentProposals: proposalPages,
-                latestPage: nil,
-                otherRecentPages: recentPages,
-                kindCounts: [.document: 0, .sheet: 0, .deck: 0, .design: 0],
-                topTags: [],
-                unresolvedCount: 0,
-                orphanCount: 0
-            )
-        }
         var kindCounts: [KnowledgePageKind: Int] = [.document: 0, .sheet: 0, .deck: 0, .design: 0]
-        for (k, v) in resp.kind_counts {
+        for (k, v) in resp.kindCounts {
             if let kind = KnowledgePageKind(rawValue: k) {
-                kindCounts[kind] = v
+                kindCounts[kind] = Int(v)
             }
         }
         return KnowledgeHomeSummary(
-            pagesToReview: resp.pages_to_review,
-            inboxCaptures: resp.inbox_captures,
-            agentProposals: resp.agent_proposals,
-            latestPage: resp.latest_page,
-            otherRecentPages: resp.other_recent_pages,
+            pagesToReview: resp.pagesToReview.map(KnShellAdapters.toPageRow),
+            inboxCaptures: resp.inboxCaptures.map(KnShellAdapters.toPageRow),
+            agentProposals: resp.agentProposals.map(KnShellAdapters.toPageRow),
+            latestPage: resp.latestPage.map(KnShellAdapters.toPageRow),
+            otherRecentPages: resp.otherRecentPages.map(KnShellAdapters.toPageRow),
             kindCounts: kindCounts,
-            topTags: resp.top_tags.map { (tag: $0.tag, count: $0.count) },
-            unresolvedCount: resp.unresolved_count,
-            orphanCount: resp.orphan_count
+            topTags: resp.topTags.map { (tag: $0.tag, count: Int($0.count)) },
+            unresolvedCount: Int(resp.unresolvedCount),
+            orphanCount: Int(resp.orphanCount)
         )
     }
 
-    /// The names new sheets, decks and designs get ("Untitled sheet", "Untitled deck 2"),
-    /// which `isUntitled` doesn't cover because it's about documents.
     static func isDefaultKindTitle(_ title: String) -> Bool {
-        let json = knCoreCall(op: "shell.is_default_kind_title", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: title)))
-        return RustBridge.decode(KnowledgeShellRust.BoolResp.self, from: json)?.value ?? false
+        knShellIsDefaultKindTitle(title: title)
     }
 
-    /// Whether "Pick up where you left off" may offer this page. A page with nothing past its
-    /// title is usually one just created or created by mistake, not work in progress. A new page's
-    /// body is often just its title as a heading, which the word count includes, so a document
-    /// needs prose (a summary) or more words than its title. Sheets, decks and designs carry no
-    /// word count, so a named one counts; an untitled empty one doesn't.
     public static func isResumable(_ row: KnowledgePageRow) -> Bool {
-        let json = knCoreCall(op: "shell.is_resumable", inputJson: RustBridge.encode(KnowledgeShellRust.RowReq(row: row)))
-        return RustBridge.decode(KnowledgeShellRust.BoolResp.self, from: json)?.value ?? false
+        knShellIsResumable(row: KnShellAdapters.fromPageRow(row))
     }
 
-    /// Splits recently edited pages, newest first, into Today, Yesterday and Earlier
-    /// (in the given calendar), dropping empty groups. Rows keep their order.
     public static func recentDayGroups(
         _ rows: [KnowledgePageRow],
         now: Date = Date(),
@@ -1462,128 +1162,83 @@ public enum KnowledgeShellLogic: Sendable {
             if let yesterdayDate, calendar.isDate(date, inSameDayAs: yesterdayDate) { return "YESTERDAY" }
             return "EARLIER"
         }
-        let json = knCoreCall(
-            op: "shell.recent_day_groups",
-            inputJson: RustBridge.encode(KnowledgeShellRust.RecentDayGroupsReq(rows: rows, buckets: buckets))
-        )
-        let decoded = RustBridge.decode([KnowledgeShellRust.RecentGroupResp].self, from: json) ?? []
-        return decoded.compactMap { g in
-            KnowledgeRecentGroup.Day(rawValue: g.day).map { KnowledgeRecentGroup(day: $0, rows: g.rows) }
+        return knShellRecentDayGroups(
+            rows: rows.map(KnShellAdapters.fromPageRow),
+            buckets: buckets
+        ).compactMap { g in
+            KnowledgeRecentGroup.Day(rawValue: g.day).map {
+                KnowledgeRecentGroup(day: $0, rows: g.rows.map(KnShellAdapters.toPageRow))
+            }
         }
     }
 
     public static func unresolvedTargets(in network: KnowledgeNetwork) -> [KnowledgeUnresolvedTarget] {
-        let json = knCoreCall(
-            op: "shell.unresolved_targets",
-            inputJson: RustBridge.encode(KnowledgeShellRust.NetworkReq(network: network))
-        )
-        let decoded = RustBridge.decode([KnowledgeShellRust.UnresolvedTargetResp].self, from: json) ?? []
-        return decoded.map { t in
-            KnowledgeUnresolvedTarget(
-                name: t.name,
-                sources: t.sources.map { KnowledgeUnresolvedSource(id: $0.id, title: $0.title) }
-            )
-        }
+        knShellUnresolvedTargets(network: KnShellAdapters.fromNetwork(network))
     }
 
     // MARK: Start & Capture Helpers (web/lib/start.ts & capture.tsx)
 
     public static func isDeckBrief(_ s: String) -> Bool {
-        let json = knCoreCall(op: "shell.is_deck_brief", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: s)))
-        return RustBridge.decode(KnowledgeShellRust.BoolResp.self, from: json)?.value ?? false
+        knShellIsDeckBrief(s: s)
     }
 
     public static func isDesignBrief(_ s: String) -> Bool {
-        let json = knCoreCall(op: "shell.is_design_brief", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: s)))
-        return RustBridge.decode(KnowledgeShellRust.BoolResp.self, from: json)?.value ?? false
+        knShellIsDesignBrief(s: s)
     }
 
     public static func designBriefTitle(_ s: String) -> String {
-        let json = knCoreCall(op: "shell.design_brief_title", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: s)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? ""
+        knShellDesignBriefTitle(s: s)
     }
 
     public static func splitOutline(_ outline: String, title: String) -> (title: String, slides: String) {
-        let json = knCoreCall(
-            op: "shell.split_outline",
-            inputJson: RustBridge.encode(KnowledgeShellRust.SplitOutlineReq(outline: outline, title: title))
-        )
-        guard let resp = RustBridge.decode(KnowledgeShellRust.SplitOutlineResp.self, from: json) else {
-            return (title: "", slides: "")
-        }
+        let resp = knShellSplitOutline(outline: outline, title: title)
         return (title: resp.title, slides: resp.slides)
     }
 
     public static func namedTemplates(from templates: [String: String]) -> [String] {
-        let json = knCoreCall(
-            op: "shell.named_templates",
-            inputJson: RustBridge.encode(KnowledgeShellRust.TemplatesReq(templates: templates))
-        )
-        return RustBridge.decode(KnowledgeShellRust.StringsResp.self, from: json)?.values ?? []
+        knShellNamedTemplates(templates: templates)
     }
 
     public static func captureInput(from rawText: String) -> KnowledgePageInput? {
-        let json = knCoreCall(op: "shell.capture_input", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: rawText)))
-        return RustBridge.decode(KnowledgeShellRust.PageInputResp.self, from: json)?.toModel()
+        knShellCaptureInput(rawText: rawText).map(KnShellAdapters.toPageInput)
     }
 
     // MARK: Page Editor Seam (LAZYAGENTS-288)
 
-    /// Chooses the hosted or native view for a `KnowledgePage`:
-    /// - `.deck` -> `/apps/slides/<canvasId>`
-    /// - `.design` -> `/apps/designs/<canvasId>`
-    /// - standalone PDF embed page -> native `PDFViewerView`
-    /// - legacy Doc with `canvasId` and empty markdown body -> `/apps/docs/<canvasId>`
-    /// - all other Knowledge pages -> `/knowledge/<id>?embed=1`
     public static func editorTarget(
         for page: KnowledgePage,
         query: [String: String] = [:]
     ) -> KnowledgePageContentTarget {
-        let json = knCoreCall(
-            op: "shell.editor_target",
-            inputJson: RustBridge.encode(KnowledgeShellRust.EditorTargetReq(
-                id: page.id,
-                title: page.title,
-                kind: page.kind.rawValue,
-                canvas_id: page.canvasId,
-                sheet_workbook_id: page.sheetWorkbookId,
-                body_md: page.bodyMd,
-                embeds: page.embeds,
-                query: query
-            ))
+        knShellEditorTarget(
+            id: page.id,
+            title: page.title,
+            kind: page.kind.rawValue,
+            canvasId: page.canvasId,
+            sheetWorkbookId: page.sheetWorkbookId,
+            bodyMd: page.bodyMd,
+            embeds: page.embeds.map(KnShellAdapters.fromEmbed),
+            query: query
         )
-        return RustBridge.decode(KnowledgeShellRust.EditorTargetResp.self, from: json)?.toModel()
-            ?? .hostedPage(hostedPath: "/knowledge/\(page.id)?embed=1")
     }
 
     // MARK: Obsidian Vault Import Helpers
 
     public static func normalizeImportFolder(_ raw: String) -> String {
-        let json = knCoreCall(op: "shell.normalize_import_folder", inputJson: RustBridge.encode(KnowledgeShellRust.TextReq(text: raw)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? ""
+        knShellNormalizeImportFolder(raw: raw)
     }
 
     public static func importStep(for job: KnowledgeImportJob?) -> KnowledgeImportStep {
-        let json = knCoreCall(op: "shell.import_step", inputJson: RustBridge.encode(KnowledgeShellRust.OptStateReq(state: job?.state)))
-        let raw = RustBridge.decode(KnowledgeShellRust.IntResp.self, from: json)?.value ?? 0
-        return KnowledgeImportStep(rawValue: raw) ?? .upload
+        knShellImportStep(state: job?.state)
     }
 
     public static func isImportPolling(_ job: KnowledgeImportJob?) -> Bool {
-        let json = knCoreCall(op: "shell.is_import_polling", inputJson: RustBridge.encode(KnowledgeShellRust.OptStateReq(state: job?.state)))
-        return RustBridge.decode(KnowledgeShellRust.BoolResp.self, from: json)?.value ?? false
+        knShellIsImportPolling(state: job?.state)
     }
 
     public static func classifyImportEntry(_ entry: KnowledgeVaultEntry) -> KnowledgeImportEntryClassification {
-        let json = knCoreCall(
-            op: "shell.classify_import_entry",
-            inputJson: RustBridge.encode(KnowledgeShellRust.ImportEntryReq(entry: entry))
-        )
-        guard let resp = RustBridge.decode(KnowledgeShellRust.ImportEntryClassResp.self, from: json) else {
-            return KnowledgeImportEntryClassification(filter: .all, note: "", symbol: "checkmark.circle", tone: .done)
-        }
+        let resp = knShellClassifyImportEntry(entry: KnShellAdapters.fromVaultEntry(entry))
         return KnowledgeImportEntryClassification(
-            filter: KnowledgeImportFilter(rawValue: resp.filter) ?? .all,
+            filter: resp.filter,
             note: resp.note,
             symbol: resp.symbol,
             tone: Tone(rawValue: resp.tone) ?? .neutral
@@ -1591,14 +1246,14 @@ public enum KnowledgeShellLogic: Sendable {
     }
 
     public static func importFilterCounts(plan: KnowledgeVaultPlan?) -> [KnowledgeImportFilter: Int] {
-        let json = knCoreCall(
-            op: "shell.import_filter_counts",
-            inputJson: RustBridge.encode(KnowledgeShellRust.OptPlanReq(plan: plan))
+        let raw = knShellImportFilterCounts(
+            entries: plan?.entries.map(KnShellAdapters.fromVaultEntry) ?? [],
+            unresolvedCount: Int64(plan?.unresolved.count ?? 0),
+            hasPlan: plan != nil
         )
-        let raw = RustBridge.decode([String: Int].self, from: json) ?? [:]
         var out: [KnowledgeImportFilter: Int] = [:]
         for f in KnowledgeImportFilter.allCases {
-            out[f] = raw[f.rawValue] ?? 0
+            out[f] = Int(raw[f.rawValue] ?? 0)
         }
         return out
     }
@@ -1607,32 +1262,27 @@ public enum KnowledgeShellLogic: Sendable {
         plan: KnowledgeVaultPlan?,
         filter: KnowledgeImportFilter
     ) -> [KnowledgeVaultEntry] {
-        let json = knCoreCall(
-            op: "shell.filtered_import_entries",
-            inputJson: RustBridge.encode(KnowledgeShellRust.FilteredImportEntriesReq(plan: plan, filter: filter.rawValue))
-        )
-        return RustBridge.decode([KnowledgeVaultEntry].self, from: json) ?? []
+        knShellFilteredImportEntries(
+            entries: plan?.entries.map(KnShellAdapters.fromVaultEntry) ?? [],
+            hasPlan: plan != nil,
+            filter: filter
+        ).map(KnShellAdapters.toVaultEntry)
     }
 
     public static func importReportSummary(job: KnowledgeImportJob) -> KnowledgeImportReportSummary {
-        let json = knCoreCall(
-            op: "shell.import_report_summary",
-            inputJson: RustBridge.encode(KnowledgeShellRust.ImportJobReq(job: job))
+        let resp = knShellImportReportSummary(
+            report: job.report?.map { KnImportResult(source: $0.source, status: $0.status, reason: $0.reason) }
         )
-        guard let resp = RustBridge.decode(KnowledgeShellRust.ImportReportSummaryResp.self, from: json) else {
-            return KnowledgeImportReportSummary(createdOrUpdated: 0, unchanged: 0, conflicts: 0, skippedOrFailed: 0, failures: [])
-        }
         return KnowledgeImportReportSummary(
-            createdOrUpdated: resp.created_or_updated,
-            unchanged: resp.unchanged,
-            conflicts: resp.conflicts,
-            skippedOrFailed: resp.skipped_or_failed,
-            failures: resp.failures
+            createdOrUpdated: Int(resp.createdOrUpdated),
+            unchanged: Int(resp.unchanged),
+            conflicts: Int(resp.conflicts),
+            skippedOrFailed: Int(resp.skippedOrFailed),
+            failures: resp.failures.map { KnowledgeImportResult(source: $0.source, status: $0.status, reason: $0.reason) }
         )
     }
 
     public static func formatByteCount(_ bytes: Int64) -> String {
-        let json = knCoreCall(op: "shell.format_byte_count", inputJson: RustBridge.encode(KnowledgeShellRust.BytesReq(bytes: bytes)))
-        return RustBridge.decode(KnowledgeShellRust.StringResp.self, from: json)?.value ?? "1 MB"
+        knShellFormatByteCount(bytes: bytes)
     }
 }

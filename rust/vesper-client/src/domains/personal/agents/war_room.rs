@@ -930,6 +930,550 @@ struct NormalizeStatusReq {
     status: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PeWrPhase {
+    Blind,
+    RedTeam,
+    Synthesis,
+}
+
+impl PeWrPhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Blind => "blind",
+            Self::RedTeam => "red_team",
+            Self::Synthesis => "synthesis",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PeWrDecisionFilter {
+    All,
+    Due,
+    Open,
+    Reviewed,
+}
+
+impl PeWrDecisionFilter {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Due => "due",
+            Self::Open => "open",
+            Self::Reviewed => "reviewed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PeWrOutcome {
+    Succeeded,
+    Mixed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrPhaseMeta {
+    pub step_number: i64,
+    pub short_label: String,
+    pub numbered_label: String,
+    pub subtitle: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrDecisionFilterMeta {
+    pub label: String,
+    pub short_label: String,
+    pub icon: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PeWrOutcomeMeta {
+    pub label: String,
+    pub score: f64,
+    pub tone: String,
+    pub pill_tone: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrStatusInfo {
+    pub is_running: bool,
+    pub label: String,
+    pub tone: String,
+    pub pill_tone: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrParsedModelSpec {
+    pub harness: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrChatModelItem {
+    pub id: String,
+    pub label: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrChatHarnessGroup {
+    pub harness: String,
+    pub label: String,
+    pub available: bool,
+    pub models: Vec<PeWrChatModelItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PeWrDecisionInput {
+    pub status: String,
+    pub outcome: String,
+    pub review_due_at: String,
+    pub due_epoch_secs: Option<f64>,
+    pub reviewed_at: Option<String>,
+    pub reviewed_timeline: Option<String>,
+    pub title: String,
+    pub chosen_option: String,
+    pub decision_summary: String,
+    pub kill_criteria: String,
+    pub dissent_summary: String,
+    pub knowledge_artifact_id: Option<String>,
+    pub knowledge_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrDecisionStatusInfo {
+    pub is_due: bool,
+    pub label: String,
+    pub tone: String,
+    pub pill_tone: String,
+    pub countdown_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrBrierGradeInfo {
+    pub grade: String,
+    pub tone: String,
+    pub pill_tone: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PeWrCalibrationStatsInput {
+    pub reviewed_count: i64,
+    pub avg_confidence_pct: f64,
+    pub avg_outcome_rate: f64,
+    pub brier_score: Option<f64>,
+    pub calibration_grade: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrCalibrationDisplayInfo {
+    pub brier_text: String,
+    pub grade: String,
+    pub tone: String,
+    pub pill_tone: String,
+    pub sidebar_trailing: Option<String>,
+    pub headline: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PeWrPrescienceSortItem {
+    pub index: u32,
+    pub prescience_rate: f64,
+    pub prescient_count: i64,
+    pub persona_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrSessionSearchItem {
+    pub index: u32,
+    pub title: String,
+    pub prompt: String,
+    pub status: String,
+    pub persona_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrTradeoffInput {
+    pub option: String,
+    pub downside: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrDissentInput {
+    pub persona_name: String,
+    pub objection: String,
+    pub key_risk: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrSynthesisDraftInput {
+    pub recommended_bet: String,
+    pub recommended_confidence_pct: i64,
+    pub tradeoff_matrix: Vec<PeWrTradeoffInput>,
+    pub dissent_register: Vec<PeWrDissentInput>,
+    pub suggested_kill_criteria: Vec<String>,
+    pub summary_markdown: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrAlternative {
+    pub option: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeWrCommitDraft {
+    pub title: String,
+    pub decision_summary: String,
+    pub chosen_option: String,
+    pub confidence_pct_raw: i64,
+    pub kill_criteria: String,
+    pub dissent_summary: String,
+    pub review_interval_days_raw: i64,
+    pub alternatives_raw: Vec<PeWrAlternative>,
+}
+
+impl From<PeWrChatHarnessGroup> for ChatHarnessGroup {
+    fn from(g: PeWrChatHarnessGroup) -> Self {
+        Self {
+            harness: g.harness,
+            label: g.label,
+            available: g.available,
+            models: g
+                .models
+                .into_iter()
+                .map(|m| ChatModelItem {
+                    id: m.id,
+                    label: m.label,
+                    is_default: m.is_default,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<PeWrDecisionInput> for DecisionInput {
+    fn from(d: PeWrDecisionInput) -> Self {
+        Self {
+            status: d.status,
+            outcome: d.outcome,
+            review_due_at: d.review_due_at,
+            due_epoch_secs: d.due_epoch_secs,
+            reviewed_at: d.reviewed_at,
+            reviewed_timeline: d.reviewed_timeline,
+            title: d.title,
+            chosen_option: d.chosen_option,
+            decision_summary: d.decision_summary,
+            kill_criteria: d.kill_criteria,
+            dissent_summary: d.dissent_summary,
+            knowledge_artifact_id: d.knowledge_artifact_id,
+            knowledge_path: d.knowledge_path,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_phase_meta(phase: PeWrPhase) -> PeWrPhaseMeta {
+    let m = phase_meta(phase.as_str());
+    PeWrPhaseMeta {
+        step_number: m.step_number,
+        short_label: m.short_label,
+        numbered_label: m.numbered_label,
+        subtitle: m.subtitle,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_decision_filter_meta(filter: PeWrDecisionFilter) -> PeWrDecisionFilterMeta {
+    let m = decision_filter_meta(filter.as_str());
+    PeWrDecisionFilterMeta {
+        label: m.label,
+        short_label: m.short_label,
+        icon: m.icon,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_outcome_meta(outcome: PeWrOutcome) -> PeWrOutcomeMeta {
+    match outcome {
+        PeWrOutcome::Succeeded => PeWrOutcomeMeta {
+            label: "Succeeded".to_string(),
+            score: 1.0,
+            tone: "done".to_string(),
+            pill_tone: "done".to_string(),
+        },
+        PeWrOutcome::Mixed => PeWrOutcomeMeta {
+            label: "Mixed".to_string(),
+            score: 0.5,
+            tone: "human".to_string(),
+            pill_tone: "human".to_string(),
+        },
+        PeWrOutcome::Failed => PeWrOutcomeMeta {
+            label: "Failed".to_string(),
+            score: 0.0,
+            tone: "danger".to_string(),
+            pill_tone: "blocked".to_string(),
+        },
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_status_info(status: String) -> PeWrStatusInfo {
+    let s = status_info(&status);
+    PeWrStatusInfo {
+        is_running: s.is_running,
+        label: s.label,
+        tone: s.tone,
+        pill_tone: s.pill_tone,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_format_model_spec(harness: String, model: String) -> String {
+    format_model_spec(&harness, &model)
+}
+
+#[uniffi::export]
+pub fn pe_wr_parse_model_spec(spec: String) -> Option<PeWrParsedModelSpec> {
+    parse_model_spec(&spec).map(|p| PeWrParsedModelSpec {
+        harness: p.harness,
+        model: p.model,
+    })
+}
+
+#[uniffi::export]
+pub fn pe_wr_default_model_spec(groups: Vec<PeWrChatHarnessGroup>) -> Option<String> {
+    let gs: Vec<ChatHarnessGroup> = groups.into_iter().map(Into::into).collect();
+    default_model_spec(&gs)
+}
+
+#[uniffi::export]
+pub fn pe_wr_model_display_label(
+    spec: String,
+    groups: Vec<PeWrChatHarnessGroup>,
+    default_label: String,
+) -> String {
+    let gs: Vec<ChatHarnessGroup> = groups.into_iter().map(Into::into).collect();
+    model_display_label(&spec, &gs, &default_label)
+}
+
+#[uniffi::export]
+pub fn pe_wr_default_phase(has_synthesis: bool, has_red_team: bool) -> PeWrPhase {
+    if has_synthesis {
+        PeWrPhase::Synthesis
+    } else if has_red_team {
+        PeWrPhase::RedTeam
+    } else {
+        PeWrPhase::Blind
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_decision_status_info(
+    decision: PeWrDecisionInput,
+    now_epoch_secs: f64,
+) -> PeWrDecisionStatusInfo {
+    let d: DecisionInput = decision.into();
+    let safe_now = if now_epoch_secs.is_finite() {
+        now_epoch_secs
+    } else {
+        0.0
+    };
+    let info = decision_status_info(&d, safe_now);
+    PeWrDecisionStatusInfo {
+        is_due: info.is_due,
+        label: info.label,
+        tone: info.tone,
+        pill_tone: info.pill_tone,
+        countdown_text: info.countdown_text,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_brier_score_text(score: Option<f64>) -> String {
+    brier_score_text(score)
+}
+
+#[uniffi::export]
+pub fn pe_wr_percent_text(value: f64) -> String {
+    percent_text(value)
+}
+
+#[uniffi::export]
+pub fn pe_wr_brier_grade_info(score: Option<f64>, reviewed_count: i64) -> PeWrBrierGradeInfo {
+    PeWrBrierGradeInfo {
+        grade: brier_grade(score, reviewed_count).to_string(),
+        tone: calibration_grade_tone(score, reviewed_count).to_string(),
+        pill_tone: calibration_grade_pill_tone(score, reviewed_count).to_string(),
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_calibration_display(stats: PeWrCalibrationStatsInput) -> PeWrCalibrationDisplayInfo {
+    let input = CalibrationStatsInput {
+        reviewed_count: stats.reviewed_count,
+        avg_confidence_pct: if stats.avg_confidence_pct.is_finite() {
+            stats.avg_confidence_pct
+        } else {
+            0.0
+        },
+        avg_outcome_rate: if stats.avg_outcome_rate.is_finite() {
+            stats.avg_outcome_rate
+        } else {
+            0.0
+        },
+        brier_score: stats.brier_score.filter(|v| v.is_finite()),
+        calibration_grade: stats.calibration_grade,
+    };
+    let d = calibration_display(&input);
+    PeWrCalibrationDisplayInfo {
+        brier_text: d.brier_text,
+        grade: d.grade,
+        tone: d.tone,
+        pill_tone: d.pill_tone,
+        sidebar_trailing: d.sidebar_trailing,
+        headline: d.headline,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_confidence_adjustment_text(
+    blind_confidence: Option<i64>,
+    red_team_confidence: i64,
+) -> Option<String> {
+    confidence_adjustment_text(blind_confidence, red_team_confidence)
+}
+
+#[uniffi::export]
+pub fn pe_wr_sort_prescience_indices(items: Vec<PeWrPrescienceSortItem>) -> Vec<u32> {
+    let mapped: Vec<PrescienceSortItem> = items
+        .into_iter()
+        .map(|it| PrescienceSortItem {
+            index: it.index as usize,
+            prescience_rate: if it.prescience_rate.is_finite() {
+                it.prescience_rate
+            } else {
+                0.0
+            },
+            prescient_count: it.prescient_count,
+            persona_name: it.persona_name,
+        })
+        .collect();
+    sort_prescience_indices(mapped)
+        .into_iter()
+        .filter_map(|i| u32::try_from(i).ok())
+        .collect()
+}
+
+#[uniffi::export]
+pub fn pe_wr_filter_session_indices(
+    sessions: Vec<PeWrSessionSearchItem>,
+    query: String,
+) -> Vec<u32> {
+    let mapped: Vec<SessionSearchItem> = sessions
+        .into_iter()
+        .map(|s| SessionSearchItem {
+            index: s.index as usize,
+            title: s.title,
+            prompt: s.prompt,
+            status: s.status,
+            persona_names: s.persona_names,
+        })
+        .collect();
+    filter_session_indices(&mapped, &query)
+        .into_iter()
+        .filter_map(|i| u32::try_from(i).ok())
+        .collect()
+}
+
+#[uniffi::export]
+pub fn pe_wr_filter_decision_indices(
+    decisions: Vec<PeWrDecisionInput>,
+    filter: PeWrDecisionFilter,
+    query: String,
+    now_epoch_secs: f64,
+) -> Vec<u32> {
+    let mapped: Vec<DecisionInput> = decisions.into_iter().map(Into::into).collect();
+    let safe_now = if now_epoch_secs.is_finite() {
+        now_epoch_secs
+    } else {
+        0.0
+    };
+    filter_decision_indices(&mapped, filter.as_str(), &query, safe_now)
+        .into_iter()
+        .filter_map(|i| u32::try_from(i).ok())
+        .collect()
+}
+
+#[uniffi::export]
+pub fn pe_wr_knowledge_route(
+    artifact_id: Option<String>,
+    knowledge_path: String,
+) -> Option<String> {
+    knowledge_route_for_decision(artifact_id.as_deref(), &knowledge_path)
+}
+
+#[uniffi::export]
+pub fn pe_wr_default_commit_draft(
+    title: String,
+    prompt: String,
+    synthesis: Option<PeWrSynthesisDraftInput>,
+) -> PeWrCommitDraft {
+    let syn = synthesis.map(|s| SynthesisDraftInput {
+        recommended_bet: s.recommended_bet,
+        recommended_confidence_pct: s.recommended_confidence_pct,
+        tradeoff_matrix: s
+            .tradeoff_matrix
+            .into_iter()
+            .map(|t| TradeoffInput {
+                option: t.option,
+                downside: t.downside,
+            })
+            .collect(),
+        dissent_register: s
+            .dissent_register
+            .into_iter()
+            .map(|d| DissentInput {
+                persona_name: d.persona_name,
+                objection: d.objection,
+                key_risk: d.key_risk,
+            })
+            .collect(),
+        suggested_kill_criteria: s.suggested_kill_criteria,
+        summary_markdown: s.summary_markdown,
+    });
+    let out = default_commit_draft(&title, &prompt, syn.as_ref());
+    PeWrCommitDraft {
+        title: out.title,
+        decision_summary: out.decision_summary,
+        chosen_option: out.chosen_option,
+        confidence_pct_raw: out.confidence_pct,
+        kill_criteria: out.kill_criteria,
+        dissent_summary: out.dissent_summary,
+        review_interval_days_raw: out.review_interval_days,
+        alternatives_raw: out
+            .alternatives
+            .into_iter()
+            .map(|a| PeWrAlternative {
+                option: a.option,
+                reason: a.reason,
+            })
+            .collect(),
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_api_route_path(route: String, id: Option<String>) -> Option<String> {
+    api_route_path(&route, id.as_deref()).ok()
+}
+
+#[uniffi::export]
+pub fn pe_wr_api_normalize_status_query(status: Option<String>) -> Option<String> {
+    non_empty_trimmed(status.as_deref())
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "war_room.phase_meta" => {

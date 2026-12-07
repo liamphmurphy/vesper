@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use super::logic::{
-    ExtensionPersonaInput, NeverShareLists, display_host, redact_card_numbers, shareable_page,
+    BrExtensionPersonaInput, BrNeverShareLists, ExtensionPersonaInput, NeverShareLists,
+    display_host, redact_card_numbers, shareable_page,
 };
 use super::security::strip_tracking_params;
 use super::url_util::{normalize_host, parse_url};
@@ -700,6 +701,310 @@ pub fn build_multi_tab_bundle(
         skipped_count: skipped,
         included_tab_ids: shareable.iter().map(|t| t.tab_id.clone()).collect(),
     })
+}
+
+// MARK: - Typed UniFFI Exports
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrKnowledgePageInput {
+    pub id: String,
+    pub title: String,
+    pub path: String,
+    pub source: Option<String>,
+    pub url: Option<String>,
+    pub source_site: Option<String>,
+    pub updated_at: String,
+}
+
+impl From<BrKnowledgePageInput> for KnowledgePageInput {
+    fn from(v: BrKnowledgePageInput) -> Self {
+        Self {
+            id: v.id,
+            title: v.title,
+            path: v.path,
+            source: v.source,
+            url: v.url,
+            source_site: v.source_site,
+            updated_at: v.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrKnowledgeBacklink {
+    pub id: String,
+    pub title: String,
+    pub path: String,
+    pub raw_match_kind: i64,
+    pub source_url: Option<String>,
+    pub updated_at: String,
+}
+
+impl From<KnowledgeBacklinkOut> for BrKnowledgeBacklink {
+    fn from(v: KnowledgeBacklinkOut) -> Self {
+        Self {
+            id: v.id,
+            title: v.title,
+            path: v.path,
+            raw_match_kind: v.match_kind,
+            source_url: v.source_url,
+            updated_at: v.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrHighlightScriptItem {
+    pub id: String,
+    pub quote: String,
+    pub prefix: String,
+    pub suffix: String,
+    pub color: String,
+}
+
+impl From<BrHighlightScriptItem> for HighlightScriptItem {
+    fn from(v: BrHighlightScriptItem) -> Self {
+        Self {
+            id: v.id,
+            quote: v.quote,
+            prefix: v.prefix,
+            suffix: v.suffix,
+            color: v.color,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrSpaceSummary {
+    pub id: String,
+    pub name: String,
+    pub persona_id: Option<String>,
+    pub default_knowledge_folder: Option<String>,
+    pub first_knowledge_folder: Option<String>,
+}
+
+impl From<BrSpaceSummary> for SpaceSummaryInput {
+    fn from(v: BrSpaceSummary) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            persona_id: v.persona_id,
+            default_knowledge_folder: v.default_knowledge_folder,
+            first_knowledge_folder: v.first_knowledge_folder,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrTabGroupSpaceInput {
+    pub id: String,
+    pub space_id: Option<String>,
+}
+
+impl From<BrTabGroupSpaceInput> for TabGroupSpaceInput {
+    fn from(v: BrTabGroupSpaceInput) -> Self {
+        Self {
+            id: v.id,
+            space_id: v.space_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrMultiTabInput {
+    pub raw_tab_id: String,
+    pub url: String,
+    pub title: String,
+    pub text: String,
+    pub is_private: bool,
+}
+
+impl From<BrMultiTabInput> for MultiTabInput {
+    fn from(v: BrMultiTabInput) -> Self {
+        Self {
+            tab_id: v.raw_tab_id,
+            url: v.url,
+            title: v.title,
+            text: v.text,
+            is_private: v.is_private,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrMultiTabBundle {
+    pub primary_url: String,
+    pub title: String,
+    pub combined_text: String,
+    pub raw_included_count: i64,
+    pub raw_skipped_count: i64,
+    pub raw_included_tab_ids: Vec<String>,
+}
+
+impl From<MultiTabBundleOut> for BrMultiTabBundle {
+    fn from(v: MultiTabBundleOut) -> Self {
+        Self {
+            primary_url: v.primary_url,
+            title: v.title,
+            combined_text: v.combined_text,
+            raw_included_count: i64::try_from(v.included_count).unwrap_or(0),
+            raw_skipped_count: i64::try_from(v.skipped_count).unwrap_or(0),
+            raw_included_tab_ids: v.included_tab_ids,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn br_synergy_canonical_page_key(raw_url: String) -> Option<String> {
+    canonical_page_key(&raw_url)
+}
+
+#[uniffi::export]
+pub fn br_synergy_host_key(raw_url: String) -> Option<String> {
+    host_key(&raw_url)
+}
+
+#[uniffi::export]
+pub fn br_synergy_matching_pages(
+    url_string: String,
+    pages: Vec<BrKnowledgePageInput>,
+) -> Vec<BrKnowledgeBacklink> {
+    let internal: Vec<KnowledgePageInput> = pages.into_iter().map(Into::into).collect();
+    matching_pages(&url_string, &internal)
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn br_synergy_highlight_block(
+    id: String,
+    quote: String,
+    note: Option<String>,
+    color: String,
+    timestamp_iso8601: String,
+) -> String {
+    highlight_block(&id, &quote, note.as_deref(), &color, &timestamp_iso8601)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[uniffi::export]
+pub fn br_synergy_append_highlight_markdown(
+    existing_body: Option<String>,
+    page_title: String,
+    page_url: String,
+    id: String,
+    quote: String,
+    note: Option<String>,
+    color: String,
+    timestamp_iso8601: String,
+) -> String {
+    let block = highlight_block(&id, &quote, note.as_deref(), &color, &timestamp_iso8601);
+    append_highlight_markdown(existing_body.as_deref(), &page_title, &page_url, &block)
+}
+
+#[uniffi::export]
+pub fn br_synergy_note_body_for_clip(title: String, url: String, selection: String) -> String {
+    note_body_for_clip(&title, &url, &selection)
+}
+
+#[uniffi::export]
+pub fn br_synergy_extract_selection_context_js() -> String {
+    EXTRACT_SELECTION_CONTEXT_JS.to_string()
+}
+
+#[uniffi::export]
+pub fn br_synergy_apply_highlights_js(highlights: Vec<BrHighlightScriptItem>) -> String {
+    let internal: Vec<HighlightScriptItem> = highlights.into_iter().map(Into::into).collect();
+    apply_highlights_js(&internal)
+}
+
+#[uniffi::export]
+pub fn br_synergy_scroll_to_highlight_js(id: String) -> String {
+    scroll_to_highlight_js(&id)
+}
+
+#[uniffi::export]
+pub fn br_synergy_remove_highlight_js(id: String) -> String {
+    remove_highlight_js(&id)
+}
+
+#[uniffi::export]
+pub fn br_synergy_resolved_space_id(
+    tab_group_id: Option<String>,
+    tab_groups: Vec<BrTabGroupSpaceInput>,
+    profile_space_id: Option<String>,
+) -> Option<String> {
+    let internal: Vec<TabGroupSpaceInput> = tab_groups.into_iter().map(Into::into).collect();
+    resolved_space_id(
+        tab_group_id.as_deref(),
+        &internal,
+        profile_space_id.as_deref(),
+    )
+}
+
+#[uniffi::export]
+pub fn br_synergy_clip_folder(space: Option<BrSpaceSummary>) -> String {
+    let internal: Option<SpaceSummaryInput> = space.map(Into::into);
+    clip_folder(internal.as_ref())
+}
+
+#[uniffi::export]
+pub fn br_synergy_clip_properties(
+    url: String,
+    title: String,
+    host: String,
+    space: Option<BrSpaceSummary>,
+    clipped_from: String,
+) -> HashMap<String, String> {
+    let internal: Option<SpaceSummaryInput> = space.map(Into::into);
+    clip_properties(&url, &title, &host, internal.as_ref(), &clipped_from)
+        .into_iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
+        .collect()
+}
+
+#[uniffi::export]
+pub fn br_synergy_default_share_target(
+    space: Option<BrSpaceSummary>,
+    companion_chat_id: Option<String>,
+    personas: Vec<BrExtensionPersonaInput>,
+) -> String {
+    let internal_space: Option<SpaceSummaryInput> = space.map(Into::into);
+    let internal_personas: Vec<ExtensionPersonaInput> =
+        personas.into_iter().map(Into::into).collect();
+    default_share_target(
+        internal_space.as_ref(),
+        companion_chat_id.as_deref(),
+        &internal_personas,
+    )
+}
+
+#[uniffi::export]
+pub fn br_synergy_safe_folder_segment(raw: String) -> String {
+    safe_folder_segment(&raw)
+}
+
+#[uniffi::export]
+pub fn br_synergy_is_auto_follow_eligible(
+    url_string: String,
+    is_private: bool,
+    is_companion_open: bool,
+    never_share: BrNeverShareLists,
+) -> bool {
+    let lists: NeverShareLists = never_share.into();
+    is_auto_follow_eligible(&url_string, is_private, is_companion_open, &lists)
+}
+
+#[uniffi::export]
+pub fn br_synergy_build_multi_tab_bundle(
+    tabs: Vec<BrMultiTabInput>,
+    group_name: Option<String>,
+    never_share: BrNeverShareLists,
+) -> Option<BrMultiTabBundle> {
+    let internal_tabs: Vec<MultiTabInput> = tabs.into_iter().map(Into::into).collect();
+    let lists: NeverShareLists = never_share.into();
+    build_multi_tab_bundle(&internal_tabs, group_name.as_deref(), &lists).map(Into::into)
 }
 
 #[derive(Deserialize)]

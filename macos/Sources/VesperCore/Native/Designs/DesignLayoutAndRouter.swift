@@ -4,85 +4,7 @@ import Foundation
 import os
 import VesperClient
 
-// MARK: - Rust FFI Conversion Helpers
-
-extension DesignBox {
-    var dsBox: DsBox { DsBox(x: x, y: y, w: w, h: h) }
-    init(_ b: DsBox) { self.init(x: b.x, y: b.y, w: b.w, h: b.h) }
-}
-
-extension DesignPt {
-    var dsPt: DsPt { DsPt(x: x, y: y) }
-    init(_ p: DsPt) { self.init(p.x, p.y) }
-}
-
-extension DesignResolvedPaint {
-    var dsPaint: DsResolvedPaint {
-        switch self {
-        case .color(let hex): .color(hex: hex)
-        case .gradient(let angle, let start, let end): .gradient(angle: angle, start: start, end: end)
-        }
-    }
-
-    init(_ p: DsResolvedPaint) {
-        switch p {
-        case .color(let hex): self = .color(hex)
-        case .gradient(let angle, let start, let end): self = .gradient(angle: angle, start: start, end: end)
-        }
-    }
-}
-
-extension DesignDrawOp {
-    var dsOp: DsDrawOp {
-        switch self {
-        case .rect(let x, let y, let w, let h, let r, let fill, let stroke, let sw, let dash, let opacity, let el):
-            .rect(x: x, y: y, w: w, h: h, r: r, fill: fill?.dsPaint, stroke: stroke, sw: sw, dash: dash, opacity: opacity, el: el)
-        case .ellipse(let x, let y, let w, let h, let fill, let stroke, let sw, let dash, let opacity, let el):
-            .ellipse(x: x, y: y, w: w, h: h, fill: fill?.dsPaint, stroke: stroke, sw: sw, dash: dash, opacity: opacity, el: el)
-        case .path(let d, let box, let fill, let stroke, let sw, let dash, let cap, let join, let opacity, let el):
-            .path(d: d, boxRect: box.dsBox, fill: fill?.dsPaint, stroke: stroke, sw: sw, dash: dash, cap: cap, join: join, opacity: opacity, el: el)
-        case .polyline(let points, let stroke, let sw, let dash, let join, let opacity, let el):
-            .polyline(points: points.map(\.dsPt), stroke: stroke, sw: sw, dash: dash, join: join, opacity: opacity, el: el)
-        case .image(let asset, let x, let y, let w, let h, let r, let src, let iw, let ih, let alt, let opacity, let el):
-            .image(asset: asset, x: x, y: y, w: w, h: h, r: r, src: src.dsBox, iw: Int32(iw), ih: Int32(ih), alt: alt, opacity: opacity, el: el)
-        case .text(let x, let y, let text, let weight, let italic, let size, let fill, let opacity, let el):
-            .text(x: x, y: y, text: text, weight: Int32(weight), italic: italic, size: size, fill: fill, opacity: opacity, el: el)
-        case .clip(let x, let y, let w, let h, let r):
-            .clip(x: x, y: y, w: w, h: h, r: r)
-        case .unclip:
-            .unclip
-        case .rotate(let deg, let cx, let cy):
-            .rotate(deg: deg, cx: cx, cy: cy)
-        case .unrotate:
-            .unrotate
-        }
-    }
-
-    init(_ op: DsDrawOp) {
-        switch op {
-        case .rect(let x, let y, let w, let h, let r, let fill, let stroke, let sw, let dash, let opacity, let el):
-            self = .rect(x: x, y: y, w: w, h: h, r: r, fill: fill.map(DesignResolvedPaint.init), stroke: stroke, sw: sw, dash: dash, opacity: opacity, el: el)
-        case .ellipse(let x, let y, let w, let h, let fill, let stroke, let sw, let dash, let opacity, let el):
-            self = .ellipse(x: x, y: y, w: w, h: h, fill: fill.map(DesignResolvedPaint.init), stroke: stroke, sw: sw, dash: dash, opacity: opacity, el: el)
-        case .path(let d, let boxRect, let fill, let stroke, let sw, let dash, let cap, let join, let opacity, let el):
-            self = .path(d: d, box: DesignBox(boxRect), fill: fill.map(DesignResolvedPaint.init), stroke: stroke, sw: sw, dash: dash, cap: cap, join: join, opacity: opacity, el: el)
-        case .polyline(let points, let stroke, let sw, let dash, let join, let opacity, let el):
-            self = .polyline(points: points.map(DesignPt.init), stroke: stroke, sw: sw, dash: dash, join: join, opacity: opacity, el: el)
-        case .image(let asset, let x, let y, let w, let h, let r, let src, let iw, let ih, let alt, let opacity, let el):
-            self = .image(asset: asset, x: x, y: y, w: w, h: h, r: r, src: DesignBox(src), iw: Int(iw), ih: Int(ih), alt: alt, opacity: opacity, el: el)
-        case .text(let x, let y, let text, let weight, let italic, let size, let fill, let opacity, let el):
-            self = .text(x: x, y: y, text: text, weight: Int(weight), italic: italic, size: size, fill: fill, opacity: opacity, el: el)
-        case .clip(let x, let y, let w, let h, let r):
-            self = .clip(x: x, y: y, w: w, h: h, r: r)
-        case .unclip:
-            self = .unclip
-        case .rotate(let deg, let cx, let cy):
-            self = .rotate(deg: deg, cx: cx, cy: cy)
-        case .unrotate:
-            self = .unrotate
-        }
-    }
-}
+// MARK: - Rust FFI JSON Helpers
 
 func dsEncodeJSON<T: Encodable>(_ value: T) -> String? {
     guard let data = try? JSONEncoder().encode(value) else { return nil }
@@ -95,24 +17,16 @@ func dsDecodeJSON<T: Decodable>(_ type: T.Type, from json: String) -> T? {
 
 // MARK: - Orthogonal Connector Router (exact port of web/lib/designs/route.ts)
 
-public struct DesignBox: Codable, Sendable, Equatable, Hashable {
-    public var x: Double
-    public var y: Double
-    public var w: Double
-    public var h: Double
+public typealias DesignBox = DsBox
 
-    public init(x: Double, y: Double, w: Double, h: Double) {
-        self.x = x; self.y = y; self.w = w; self.h = h
-    }
-
-    public var cgRect: CGRect { CGRect(x: x, y: y, width: w, height: h) }
+public extension DsBox {
+    var cgRect: CGRect { CGRect(x: x, y: y, width: w, height: h) }
 }
 
-public struct DesignPt: Sendable, Equatable, Hashable {
-    public var x: Double
-    public var y: Double
+public typealias DesignPt = DsPt
 
-    public init(_ x: Double, _ y: Double) { self.x = x; self.y = y }
+public extension DsPt {
+    init(_ x: Double, _ y: Double) { self.init(x: x, y: y) }
 }
 
 public enum DesignConnectorRouter: Sendable {
@@ -121,27 +35,27 @@ public enum DesignConnectorRouter: Sendable {
     public static let bendPenalty: Double = 36
 
     public static func anchorPoint(_ b: DesignBox, _ anchor: String) -> DesignPt {
-        DesignPt(dsAnchorPoint(b: b.dsBox, anchor: anchor))
+        dsAnchorPoint(b: b, anchor: anchor)
     }
 
     public static func autoAnchor(from: DesignBox, to: DesignBox) -> String {
-        dsAutoAnchor(from: from.dsBox, to: to.dsBox)
+        dsAutoAnchor(from: from, to: to)
     }
 
     public static func simplify(_ pts: [DesignPt]) -> [DesignPt] {
-        dsSimplifyPoints(pts: pts.map(\.dsPt)).map(DesignPt.init)
+        dsSimplifyPoints(pts: pts)
     }
 
     public static func simpleRoute(fb: DesignBox, fa: String, tb: DesignBox, ta: String) -> [DesignPt] {
-        dsSimpleRoute(fb: fb.dsBox, fa: fa, tb: tb.dsBox, ta: ta).map(DesignPt.init)
+        dsSimpleRoute(fb: fb, fa: fa, tb: tb, ta: ta)
     }
 
     public static func routeOrthogonal(fb: DesignBox, fa: String, tb: DesignBox, ta: String, obstacles: [DesignBox] = []) -> [DesignPt] {
-        dsRouteOrthogonal(fb: fb.dsBox, fa: fa, tb: tb.dsBox, ta: ta, obstacles: obstacles.map(\.dsBox)).map(DesignPt.init)
+        dsRouteOrthogonal(fb: fb, fa: fa, tb: tb, ta: ta, obstacles: obstacles)
     }
 
     public static func clipEnd(_ end: DesignPt, prev: DesignPt, box: DesignBox, outline: String) -> DesignPt {
-        DesignPt(dsClipEnd(end: end.dsPt, prev: prev.dsPt, b: box.dsBox, outline: outline))
+        dsClipEnd(end: end, prev: prev, b: box, outline: outline)
     }
 
     public static func connectorPath(
@@ -156,59 +70,43 @@ public enum DesignConnectorRouter: Sendable {
         obstacles: [DesignBox] = []
     ) -> [DesignPt] {
         dsConnectorPath(
-            fb: fb.dsBox,
-            tb: tb.dsBox,
+            fb: fb,
+            tb: tb,
             fromAnchor: fromAnchor,
             toAnchor: toAnchor,
             fromOutline: fromOutline,
             toOutline: toOutline,
             straight: straight,
-            storedPoints: storedPoints?.map(\.dsPt),
-            obstacles: obstacles.map(\.dsBox)
-        ).map(DesignPt.init)
+            storedPoints: storedPoints,
+            obstacles: obstacles
+        )
     }
 }
 
 // MARK: - Design Display List & Layout Engine (exact port of web/lib/designs/layout.ts)
 
-public enum DesignDrawOp: Sendable, Equatable {
-    case rect(x: Double, y: Double, w: Double, h: Double, r: Double, fill: DesignResolvedPaint?, stroke: String?, sw: Double, dash: [Double], opacity: Double, el: String)
-    case ellipse(x: Double, y: Double, w: Double, h: Double, fill: DesignResolvedPaint?, stroke: String?, sw: Double, dash: [Double], opacity: Double, el: String)
-    case path(d: String, box: DesignBox, fill: DesignResolvedPaint?, stroke: String?, sw: Double, dash: [Double], cap: String?, join: String?, opacity: Double, el: String)
-    case polyline(points: [DesignPt], stroke: String, sw: Double, dash: [Double], join: String?, opacity: Double, el: String)
-    case image(asset: String, x: Double, y: Double, w: Double, h: Double, r: Double, src: DesignBox, iw: Int, ih: Int, alt: String, opacity: Double, el: String)
-    case text(x: Double, y: Double, text: String, weight: Int, italic: Bool, size: Double, fill: String, opacity: Double, el: String)
-    case clip(x: Double, y: Double, w: Double, h: Double, r: Double)
-    case unclip
-    case rotate(deg: Double, cx: Double, cy: Double)
-    case unrotate
-}
+public typealias DesignDrawOp = DsDrawOp
+public typealias DesignLaidNode = DsLaidNode
+public typealias DesignLaidPage = DsLaidPage
 
-public struct DesignLaidNode: Sendable, Equatable {
-    public var id: String
-    public var box: DesignBox
-    public var renderBounds: DesignBox
-    public var ops: [DesignDrawOp]
+public extension DsLaidNode {
+    var box: DesignBox {
+        get { boxRect }
+        set { boxRect = newValue }
+    }
 
-    public init(id: String, box: DesignBox, renderBounds: DesignBox? = nil, ops: [DesignDrawOp]) {
-        self.id = id
-        self.box = box
-        self.renderBounds = renderBounds ?? box
-        self.ops = ops
+    init(id: String, box: DesignBox, renderBounds: DesignBox? = nil, ops: [DesignDrawOp]) {
+        self.init(id: id, boxRect: box, renderBounds: renderBounds ?? box, ops: ops)
     }
 }
 
-public struct DesignLaidPage: Sendable, Equatable {
-    public var nodes: [DesignLaidNode]
-    public var connectors: [DesignDrawOp]
-    public var box: DesignBox
-    public var background: String?
-    public var boxes: [String: DesignBox]
-    public var rotations: [String: Double]
-    public var local: [String: DesignBox]
-    public var overflow: Set<String>
+public extension DsLaidPage {
+    var box: DesignBox {
+        get { boxRect }
+        set { boxRect = newValue }
+    }
 
-    public var allOps: [DesignDrawOp] {
+    var allOps: [DesignDrawOp] {
         nodes.flatMap(\.ops) + connectors
     }
 }
@@ -242,7 +140,7 @@ public final class DesignLayoutEngine {
 
     public func resolvePaint(_ p: DesignPaint?, mode: DesignMode) -> DesignResolvedPaint? {
         guard let p, let pj = dsEncodeJSON(p) else { return nil }
-        return dsResolvePaint(designJson: designJSON, paintJson: pj, mode: mode.rawValue).map(DesignResolvedPaint.init)
+        return dsResolvePaint(designJson: designJSON, paintJson: pj, mode: mode.rawValue)
     }
 
     public static func dashLengths(_ dash: String?, sw: Double) -> [Double] {
@@ -309,7 +207,7 @@ public final class DesignLayoutEngine {
             return DesignLaidPage(
                 nodes: [],
                 connectors: [],
-                box: DesignBox(x: 0, y: 0, w: 0, h: 0),
+                boxRect: DesignBox(x: 0, y: 0, w: 0, h: 0),
                 background: nil,
                 boxes: [:],
                 rotations: [:],
@@ -317,23 +215,7 @@ public final class DesignLayoutEngine {
                 overflow: []
             )
         }
-        return DesignLaidPage(
-            nodes: laid.nodes.map { n in
-                DesignLaidNode(
-                    id: n.id,
-                    box: DesignBox(n.boxRect),
-                    renderBounds: DesignBox(n.renderBounds),
-                    ops: n.ops.map(DesignDrawOp.init)
-                )
-            },
-            connectors: laid.connectors.map(DesignDrawOp.init),
-            box: DesignBox(laid.boxRect),
-            background: laid.background,
-            boxes: laid.boxes.mapValues(DesignBox.init),
-            rotations: laid.rotations,
-            local: laid.local.mapValues(DesignBox.init),
-            overflow: Set(laid.overflow)
-        )
+        return laid
     }
 
     public static func settle(_ design: DesignDocument) -> DesignDocument {
@@ -478,7 +360,7 @@ public enum DesignCGDrawer {
 
     /// Computes a world-space bounding box covering all ops (including rotated subtrees and overflowing children).
     public static func renderBounds(of ops: [DesignDrawOp], fallback: DesignBox) -> DesignBox {
-        DesignBox(dsRenderBounds(ops: ops.map(\.dsOp), fallback: fallback.dsBox))
+        dsRenderBounds(ops: ops, fallback: fallback)
     }
 
     /// Draws a laid-out page directly without allocating a flattened `allOps` array.
@@ -612,7 +494,7 @@ public enum DesignCGDrawer {
                 guard x.isFinite, y.isFinite, size.isFinite else { continue }
                 ctx.saveGState()
                 ctx.setAlpha(CGFloat(opacity.isFinite ? min(1, max(0, opacity)) : 1))
-                if let line = makeCTLine(text: text, weight: weight, italic: italic, size: size, fill: fill) {
+                if let line = makeCTLine(text: text, weight: Int(weight), italic: italic, size: size, fill: fill) {
                     ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
                     ctx.textPosition = CGPoint(x: x, y: y)
                     CTLineDraw(line, ctx)

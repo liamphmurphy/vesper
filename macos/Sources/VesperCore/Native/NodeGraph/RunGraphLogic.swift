@@ -20,40 +20,20 @@ public enum RunGraphLogic {
 
     // MARK: - Graph Model
 
-    public enum NodeStatus: String, Sendable, Equatable, Hashable {
-        case pending, running, waiting, done, failed, cancelled
+    public typealias NodeStatus = NgNodeStatus
+    public typealias GateKind = NgGateKind
+    public typealias GateState = NgGateState
+    public typealias SubagentNode = NgSubagentNode
+    public typealias SubagentFlag = NgSubagentFlag
+    public typealias SubagentJobNode = NgSubagentJobNode
+    public typealias GateNode = NgGateNode
+    public typealias ErrorNode = NgErrorNode
+    public typealias OutcomeNode = NgOutcomeNode
+    public typealias EdgeKind = NgEdgeKind
+    public typealias GraphEdge = NgRunGraphEdge
 
-        public var label: String { rawValue }
-
-        public var tone: NodeGraphTone {
-            switch self {
-            case .done: .done
-            case .running: .accent
-            case .waiting: .human
-            case .failed: .blocked
-            case .pending, .cancelled: .neutral
-            }
-        }
-    }
-
-    public enum GateKind: String, Sendable, Equatable, Hashable, CaseIterable {
-        case approval
-        case humanReply = "human_reply"
-        case mockupReview = "mockup_review"
-
-        public var label: String {
-            switch self {
-            case .approval: "Approval"
-            case .humanReply: "Reply"
-            case .mockupReview: "Mockup review"
-            }
-        }
-    }
-
-    public enum GateState: String, Sendable, Equatable, Hashable {
-        case pending, resolved
-    }
-
+    /// Kept as a thin Swift shim over `NgTurnNode` because `ChatActivityInspectorView` compares
+    /// `turnMap[$0.seq] == t.turn` with `turnMap: [Int: Int]` while `NgTurnNode.turn` is `Int64`.
     public struct TurnNode: Sendable, Equatable, Identifiable {
         public var id: String
         public var turn: Int
@@ -63,86 +43,6 @@ public enum RunGraphLogic {
         public var endedAt: String?
         public var durationMs: Double?
         public var costUsd: Double?
-    }
-
-    public struct SubagentNode: Sendable, Equatable, Identifiable {
-        public var id: String
-        public var runId: String
-        public var agent: String
-        public var status: NodeStatus
-        public var costUsd: Double
-        public var depth: Int
-        public var childCount: Int
-        public var expanded: Bool
-    }
-
-    public enum SubagentFlag: String, Sendable, Equatable, Hashable {
-        case capped
-        case spinning
-        case queueBound = "queue_bound"
-        case serial
-        case failed
-
-        public var label: String {
-            switch self {
-            case .capped: "capped ↓"
-            case .spinning: "spinning"
-            case .queueBound: "queue"
-            case .serial: "serial!"
-            case .failed: "failed"
-            }
-        }
-    }
-
-    public struct SubagentJobNode: Sendable, Equatable, Identifiable {
-        public var id: String
-        public var jobId: String
-        public var turn: Int
-        public var batchId: String?
-        public var batchSize: Int
-        public var agentType: String
-        public var role: String
-        public var reason: String
-        public var requestedTier: String
-        public var tier: String
-        public var model: String
-        public var effort: String
-        public var status: NodeStatus
-        public var toolCalls: Int
-        public var inputTokens: Int
-        public var outputTokens: Int
-        public var cachedTokens: Int
-        public var costUsd: Double?
-        public var createdAt: String
-        public var startedAt: String?
-        public var completedAt: String?
-        public var queuedMs: Double?
-        public var durationMs: Double?
-        public var prompt: String
-        public var resultText: String
-        public var error: String
-        public var flags: [SubagentFlag]
-    }
-
-    public struct GateNode: Sendable, Equatable, Identifiable {
-        public var id: String
-        public var gate: GateKind
-        public var state: GateState
-        public var afterTurn: Int
-        public var detail: String?
-    }
-
-    public struct ErrorNode: Sendable, Equatable, Identifiable {
-        public var id: String
-        public var turn: Int
-        public var seq: Int
-        public var message: String
-    }
-
-    public struct OutcomeNode: Sendable, Equatable, Identifiable {
-        public var id: String
-        public var status: NodeStatus
-        public var text: String
     }
 
     public enum GraphNode: Sendable, Equatable, Identifiable {
@@ -163,17 +63,6 @@ public enum RunGraphLogic {
             case .outcome(let n): n.id
             }
         }
-    }
-
-    public enum EdgeKind: String, Sendable, Equatable, Hashable {
-        case sequence, delegation, resume
-    }
-
-    public struct GraphEdge: Sendable, Equatable, Identifiable {
-        public var id: String
-        public var kind: EdgeKind
-        public var from: String
-        public var to: String
     }
 
     public struct RunGraph: Sendable, Equatable {
@@ -199,67 +88,21 @@ public enum RunGraphLogic {
 
     // MARK: - Layout Model
 
-    public struct GroupItem: Sendable, Equatable, Identifiable {
-        public var id: String
-        public var turns: [TurnNode]
-        public var status: NodeStatus
-    }
-
-    public enum MainItem: Sendable, Equatable, Identifiable {
-        case node(GraphNode)
-        case group(GroupItem)
-
-        public var id: String {
-            switch self {
-            case .node(let n): n.id
-            case .group(let g): g.id
-            }
-        }
-    }
-
-    public enum BranchItem: Sendable, Equatable, Identifiable {
-        case node(GraphNode, depth: Int)
-        case more(id: String, parent: String, count: Int, depth: Int)
-
-        public var id: String {
-            switch self {
-            case .node(let n, _): n.id
-            case .more(let id, _, _, _): id
-            }
-        }
-
-        public var depth: Int {
-            switch self {
-            case .node(_, let d): d
-            case .more(_, _, _, let d): d
-            }
-        }
-    }
-
-    public struct Column: Sendable, Equatable {
-        public var main: MainItem
-        public var branch: [BranchItem]
-    }
-
-    public struct GraphLayout: Sendable, Equatable {
-        public var columns: [Column]
-        public var turnCount: Int
-    }
-
-    public struct ItemLabels: Sendable, Equatable {
-        public var title: String
-        public var subtitle: String
-        public var status: NodeStatus
-    }
+    public typealias GroupItem = NgGroupItem
+    public typealias MainItem = NgMainItem
+    public typealias BranchItem = NgBranchItem
+    public typealias Column = NgColumn
+    public typealias GraphLayout = NgRunGraphLayout
+    public typealias ItemLabels = NgItemLabels
 
     // MARK: - Helpers
 
     public static func runStatus(_ state: String) -> NodeStatus {
-        NodeStatus(ngRunStatus(state: state))
+        ngRunStatus(state: state)
     }
 
     public static func subagentJobStatus(_ status: String) -> NodeStatus {
-        NodeStatus(ngSubagentJobStatus(status: status))
+        ngSubagentJobStatus(status: status)
     }
 
     public static func subagentFlags(
@@ -279,7 +122,7 @@ public enum RunGraphLogic {
             queuedMs: queuedMs,
             durationMs: durationMs,
             serialInTurn: serialInTurn
-        ).map(SubagentFlag.init)
+        )
     }
 
     private static func jsonString(_ value: JSONValue?) -> String {
@@ -409,7 +252,7 @@ public enum RunGraphLogic {
     // MARK: - Column & Branch Layout
 
     public static func groupStatus(_ turns: [TurnNode]) -> NodeStatus {
-        NodeStatus(ngGroupStatus(turns: turns.map(\.ngValue)))
+        ngGroupStatus(turns: turns.map(\.ngValue))
     }
 
     public static func layoutRunGraph(
@@ -418,29 +261,29 @@ public enum RunGraphLogic {
         keep: Set<String> = [],
         threshold: Int = groupThreshold
     ) -> GraphLayout {
-        GraphLayout(ngLayoutRunGraph(
+        ngLayoutRunGraph(
             graph: graph.ngValue,
             expanded: Array(expanded),
             keep: Array(keep),
             threshold: Int64(threshold)
-        ))
+        )
     }
 
     public static func labels(for item: MainItem) -> ItemLabels {
-        ItemLabels(ngRunGraphMainLabels(item: item.ngValue))
+        ngRunGraphMainLabels(item: item)
     }
 
     public static func labels(for item: BranchItem) -> ItemLabels {
-        ItemLabels(ngRunGraphBranchLabels(item: item.ngValue))
+        ngRunGraphBranchLabels(item: item)
     }
 
     public static func labels(for node: GraphNode) -> ItemLabels {
-        ItemLabels(ngRunGraphNodeLabels(node: node.ngValue))
+        ngRunGraphNodeLabels(node: node.ngValue)
     }
 
     /// Builds a `NodeGraphDocument` using deterministic lane positions matching the web's RunGraphView.
     public static func buildDocument(from layout: GraphLayout, selectedId: String? = nil) -> NodeGraphDocument {
-        NodeGraphDocument(ngRunGraphBuildDocument(layout: layout.ngValue, selectedId: selectedId))
+        ngRunGraphBuildDocument(layout: layout, selectedId: selectedId)
     }
 
     /// Exports the laid-out run graph to an `ELKGraph` for `ELKLayoutEngine`.
@@ -452,163 +295,125 @@ public enum RunGraphLogic {
     }
 }
 
-// MARK: - Rust FFI Adapters (VesperClient)
+// MARK: - VesperClient Conformances & Helpers
 
-private extension RunGraphLogic.NodeStatus {
-    var ngValue: NgNodeStatus {
+extension NgNodeStatus {
+    public var label: String {
         switch self {
-        case .pending: .pending
-        case .running: .running
-        case .waiting: .waiting
+        case .pending: "pending"
+        case .running: "running"
+        case .waiting: "waiting"
+        case .done: "done"
+        case .failed: "failed"
+        case .cancelled: "cancelled"
+        }
+    }
+
+    public var tone: NodeGraphTone {
+        switch self {
         case .done: .done
-        case .failed: .failed
-        case .cancelled: .cancelled
-        }
-    }
-    init(_ ng: NgNodeStatus) {
-        switch ng {
-        case .pending: self = .pending
-        case .running: self = .running
-        case .waiting: self = .waiting
-        case .done: self = .done
-        case .failed: self = .failed
-        case .cancelled: self = .cancelled
+        case .running: .accent
+        case .waiting: .human
+        case .failed: .blocked
+        case .pending, .cancelled: .neutral
         }
     }
 }
 
-private extension RunGraphLogic.GateKind {
-    var ngValue: NgGateKind {
+extension NgGateKind: CaseIterable {
+    public static let allCases: [NgGateKind] = [.approval, .humanReply, .mockupReview]
+
+    public var label: String {
         switch self {
-        case .approval: .approval
-        case .humanReply: .humanReply
-        case .mockupReview: .mockupReview
-        }
-    }
-    init(_ ng: NgGateKind) {
-        switch ng {
-        case .approval: self = .approval
-        case .humanReply: self = .humanReply
-        case .mockupReview: self = .mockupReview
+        case .approval: "Approval"
+        case .humanReply: "Reply"
+        case .mockupReview: "Mockup review"
         }
     }
 }
 
-private extension RunGraphLogic.GateState {
-    var ngValue: NgGateState {
+extension NgGateState {
+    public var rawValue: String {
         switch self {
-        case .pending: .pending
-        case .resolved: .resolved
-        }
-    }
-    init(_ ng: NgGateState) {
-        switch ng {
-        case .pending: self = .pending
-        case .resolved: self = .resolved
+        case .pending: "pending"
+        case .resolved: "resolved"
         }
     }
 }
 
-private extension RunGraphLogic.SubagentFlag {
-    var ngValue: NgSubagentFlag {
+extension NgSubagentFlag {
+    public var label: String {
         switch self {
-        case .capped: .capped
-        case .spinning: .spinning
-        case .queueBound: .queueBound
-        case .serial: .serial
-        case .failed: .failed
-        }
-    }
-    init(_ ng: NgSubagentFlag) {
-        switch ng {
-        case .capped: self = .capped
-        case .spinning: self = .spinning
-        case .queueBound: self = .queueBound
-        case .serial: self = .serial
-        case .failed: self = .failed
+        case .capped: "capped ↓"
+        case .spinning: "spinning"
+        case .queueBound: "queue"
+        case .serial: "serial!"
+        case .failed: "failed"
         }
     }
 }
+
+extension NgSubagentNode: Identifiable {}
+extension NgSubagentJobNode: Identifiable {}
+extension NgGateNode: Identifiable {}
+extension NgErrorNode: Identifiable {}
+extension NgOutcomeNode: Identifiable {}
+extension NgRunGraphEdge: Identifiable {}
+extension NgGroupItem: Identifiable {}
+
+extension NgRunGraphNode: Identifiable {
+    public var id: String {
+        switch self {
+        case .turn(let n): n.id
+        case .subagentRun(let n): n.id
+        case .subagentJob(let n): n.id
+        case .gate(let n): n.id
+        case .error(let n): n.id
+        case .outcome(let n): n.id
+        }
+    }
+}
+
+extension NgMainItem: Identifiable {
+    public var id: String {
+        switch self {
+        case .node(let n): n.id
+        case .group(let g): g.id
+        }
+    }
+}
+
+extension NgBranchItem: Identifiable {
+    public var id: String {
+        switch self {
+        case .node(let n, _): n.id
+        case .more(let id, _, _, _): id
+        }
+    }
+
+    public var depth: Int {
+        switch self {
+        case .node(_, let d): Int(d)
+        case .more(_, _, _, let d): Int(d)
+        }
+    }
+}
+
+// MARK: - TurnNode / GraphNode / RunGraph Shim Adapters
 
 private extension RunGraphLogic.TurnNode {
     var ngValue: NgTurnNode {
         NgTurnNode(
-            id: id, turn: Int64(turn), trigger: trigger, status: status.ngValue,
+            id: id, turn: Int64(turn), trigger: trigger, status: status,
             startedAt: startedAt, endedAt: endedAt, durationMs: durationMs, costUsd: costUsd
         )
     }
+
     init(_ ng: NgTurnNode) {
         self.init(
-            id: ng.id, turn: Int(ng.turn), trigger: ng.trigger, status: .init(ng.status),
+            id: ng.id, turn: Int(ng.turn), trigger: ng.trigger, status: ng.status,
             startedAt: ng.startedAt, endedAt: ng.endedAt, durationMs: ng.durationMs, costUsd: ng.costUsd
         )
-    }
-}
-
-private extension RunGraphLogic.SubagentNode {
-    var ngValue: NgSubagentNode {
-        NgSubagentNode(
-            id: id, runId: runId, agent: agent, status: status.ngValue,
-            costUsd: costUsd, depth: Int64(depth), childCount: Int64(childCount), expanded: expanded
-        )
-    }
-    init(_ ng: NgSubagentNode) {
-        self.init(
-            id: ng.id, runId: ng.runId, agent: ng.agent, status: .init(ng.status),
-            costUsd: ng.costUsd, depth: Int(ng.depth), childCount: Int(ng.childCount), expanded: ng.expanded
-        )
-    }
-}
-
-private extension RunGraphLogic.SubagentJobNode {
-    var ngValue: NgSubagentJobNode {
-        NgSubagentJobNode(
-            id: id, jobId: jobId, turn: Int64(turn), batchId: batchId, batchSize: Int64(batchSize),
-            agentType: agentType, role: role, reason: reason, requestedTier: requestedTier, tier: tier,
-            model: model, effort: effort, status: status.ngValue, toolCalls: Int64(toolCalls),
-            inputTokens: Int64(inputTokens), outputTokens: Int64(outputTokens), cachedTokens: Int64(cachedTokens),
-            costUsd: costUsd, createdAt: createdAt, startedAt: startedAt, completedAt: completedAt,
-            queuedMs: queuedMs, durationMs: durationMs, prompt: prompt, resultText: resultText,
-            error: error, flags: flags.map(\.ngValue)
-        )
-    }
-    init(_ ng: NgSubagentJobNode) {
-        self.init(
-            id: ng.id, jobId: ng.jobId, turn: Int(ng.turn), batchId: ng.batchId, batchSize: Int(ng.batchSize),
-            agentType: ng.agentType, role: ng.role, reason: ng.reason, requestedTier: ng.requestedTier, tier: ng.tier,
-            model: ng.model, effort: ng.effort, status: .init(ng.status), toolCalls: Int(ng.toolCalls),
-            inputTokens: Int(ng.inputTokens), outputTokens: Int(ng.outputTokens), cachedTokens: Int(ng.cachedTokens),
-            costUsd: ng.costUsd, createdAt: ng.createdAt, startedAt: ng.startedAt, completedAt: ng.completedAt,
-            queuedMs: ng.queuedMs, durationMs: ng.durationMs, prompt: ng.prompt, resultText: ng.resultText,
-            error: ng.error, flags: ng.flags.map(RunGraphLogic.SubagentFlag.init)
-        )
-    }
-}
-
-private extension RunGraphLogic.GateNode {
-    var ngValue: NgGateNode {
-        NgGateNode(id: id, gate: gate.ngValue, state: state.ngValue, afterTurn: Int64(afterTurn), detail: detail)
-    }
-    init(_ ng: NgGateNode) {
-        self.init(id: ng.id, gate: .init(ng.gate), state: .init(ng.state), afterTurn: Int(ng.afterTurn), detail: ng.detail)
-    }
-}
-
-private extension RunGraphLogic.ErrorNode {
-    var ngValue: NgErrorNode {
-        NgErrorNode(id: id, turn: Int64(turn), seq: Int64(seq), message: message)
-    }
-    init(_ ng: NgErrorNode) {
-        self.init(id: ng.id, turn: Int(ng.turn), seq: Int(ng.seq), message: ng.message)
-    }
-}
-
-private extension RunGraphLogic.OutcomeNode {
-    var ngValue: NgOutcomeNode {
-        NgOutcomeNode(id: id, status: status.ngValue, text: text)
-    }
-    init(_ ng: NgOutcomeNode) {
-        self.init(id: ng.id, status: .init(ng.status), text: ng.text)
     }
 }
 
@@ -616,119 +421,32 @@ private extension RunGraphLogic.GraphNode {
     var ngValue: NgRunGraphNode {
         switch self {
         case .turn(let n): .turn(node: n.ngValue)
-        case .subagentRun(let n): .subagentRun(node: n.ngValue)
-        case .subagentJob(let n): .subagentJob(node: n.ngValue)
-        case .gate(let n): .gate(node: n.ngValue)
-        case .error(let n): .error(node: n.ngValue)
-        case .outcome(let n): .outcome(node: n.ngValue)
+        case .subagentRun(let n): .subagentRun(node: n)
+        case .subagentJob(let n): .subagentJob(node: n)
+        case .gate(let n): .gate(node: n)
+        case .error(let n): .error(node: n)
+        case .outcome(let n): .outcome(node: n)
         }
     }
+
     init(_ ng: NgRunGraphNode) {
         switch ng {
         case .turn(let n): self = .turn(.init(n))
-        case .subagentRun(let n): self = .subagentRun(.init(n))
-        case .subagentJob(let n): self = .subagentJob(.init(n))
-        case .gate(let n): self = .gate(.init(n))
-        case .error(let n): self = .error(.init(n))
-        case .outcome(let n): self = .outcome(.init(n))
+        case .subagentRun(let n): self = .subagentRun(n)
+        case .subagentJob(let n): self = .subagentJob(n)
+        case .gate(let n): self = .gate(n)
+        case .error(let n): self = .error(n)
+        case .outcome(let n): self = .outcome(n)
         }
-    }
-}
-
-private extension RunGraphLogic.EdgeKind {
-    var ngValue: NgEdgeKind {
-        switch self {
-        case .sequence: .sequence
-        case .delegation: .delegation
-        case .resume: .resume
-        }
-    }
-    init(_ ng: NgEdgeKind) {
-        switch ng {
-        case .sequence: self = .sequence
-        case .delegation: self = .delegation
-        case .resume: self = .resume
-        }
-    }
-}
-
-private extension RunGraphLogic.GraphEdge {
-    var ngValue: NgRunGraphEdge {
-        NgRunGraphEdge(id: id, kind: kind.ngValue, from: from, to: to)
-    }
-    init(_ ng: NgRunGraphEdge) {
-        self.init(id: ng.id, kind: .init(ng.kind), from: ng.from, to: ng.to)
     }
 }
 
 private extension RunGraphLogic.RunGraph {
     var ngValue: NgRunGraph {
-        NgRunGraph(nodes: nodes.map(\.ngValue), edges: edges.map(\.ngValue))
+        NgRunGraph(nodes: nodes.map(\.ngValue), edges: edges)
     }
+
     init(_ ng: NgRunGraph) {
-        self.init(nodes: ng.nodes.map(RunGraphLogic.GraphNode.init), edges: ng.edges.map(RunGraphLogic.GraphEdge.init))
-    }
-}
-
-private extension RunGraphLogic.GroupItem {
-    var ngValue: NgGroupItem {
-        NgGroupItem(id: id, turns: turns.map(\.ngValue), status: status.ngValue)
-    }
-    init(_ ng: NgGroupItem) {
-        self.init(id: ng.id, turns: ng.turns.map(RunGraphLogic.TurnNode.init), status: .init(ng.status))
-    }
-}
-
-private extension RunGraphLogic.MainItem {
-    var ngValue: NgMainItem {
-        switch self {
-        case .node(let n): .node(node: n.ngValue)
-        case .group(let g): .group(group: g.ngValue)
-        }
-    }
-    init(_ ng: NgMainItem) {
-        switch ng {
-        case .node(let n): self = .node(.init(n))
-        case .group(let g): self = .group(.init(g))
-        }
-    }
-}
-
-private extension RunGraphLogic.BranchItem {
-    var ngValue: NgBranchItem {
-        switch self {
-        case .node(let n, let d): .node(node: n.ngValue, depth: Int64(d))
-        case .more(let id, let parent, let count, let d): .more(id: id, parent: parent, count: Int64(count), depth: Int64(d))
-        }
-    }
-    init(_ ng: NgBranchItem) {
-        switch ng {
-        case .node(let n, let d): self = .node(.init(n), depth: Int(d))
-        case .more(let id, let parent, let count, let d): self = .more(id: id, parent: parent, count: Int(count), depth: Int(d))
-        }
-    }
-}
-
-private extension RunGraphLogic.Column {
-    var ngValue: NgColumn {
-        NgColumn(main: main.ngValue, branch: branch.map(\.ngValue))
-    }
-    init(_ ng: NgColumn) {
-        self.init(main: .init(ng.main), branch: ng.branch.map(RunGraphLogic.BranchItem.init))
-    }
-}
-
-private extension RunGraphLogic.GraphLayout {
-    var ngValue: NgRunGraphLayout {
-        NgRunGraphLayout(columns: columns.map(\.ngValue), turnCount: Int64(turnCount))
-    }
-    init(_ ng: NgRunGraphLayout) {
-        self.init(columns: ng.columns.map(RunGraphLogic.Column.init), turnCount: Int(ng.turnCount))
-    }
-}
-
-private extension RunGraphLogic.ItemLabels {
-    init(_ ng: NgItemLabels) {
-        self.init(title: ng.title, subtitle: ng.subtitle, status: .init(ng.status))
+        self.init(nodes: ng.nodes.map(RunGraphLogic.GraphNode.init), edges: ng.edges)
     }
 }

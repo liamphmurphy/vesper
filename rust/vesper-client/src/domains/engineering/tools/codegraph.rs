@@ -10,8 +10,8 @@ use super::util::percent_encode_segment;
 const MIN_SCALE: f64 = 0.22;
 const MAX_SCALE: f64 = 3.2;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PackageNode {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct EnTlCgPackageNode {
     pub id: String,
     #[serde(default)]
     pub name: String,
@@ -35,8 +35,10 @@ pub struct PackageNode {
     pub sample_files: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PackageEdge {
+pub type PackageNode = EnTlCgPackageNode;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct EnTlCgPackageEdge {
     pub from: String,
     pub to: String,
     #[serde(default = "default_weight")]
@@ -47,6 +49,8 @@ pub struct PackageEdge {
     pub in_cycle: bool,
 }
 
+pub type PackageEdge = EnTlCgPackageEdge;
+
 fn default_weight() -> i64 {
     1
 }
@@ -55,10 +59,10 @@ fn default_edge_kind() -> String {
     "import".to_string()
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct PositionedNode {
-    pub node: PackageNode,
+pub struct EnTlCgPositionedNode {
+    pub node: EnTlCgPackageNode,
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -67,16 +71,20 @@ pub struct PositionedNode {
     pub subsystem: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub type PositionedNode = EnTlCgPositionedNode;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct GraphBounds {
+pub struct EnTlCgGraphBounds {
     pub min_x: f64,
     pub max_x: f64,
     pub min_y: f64,
     pub max_y: f64,
 }
 
-impl Default for GraphBounds {
+pub type GraphBounds = EnTlCgGraphBounds;
+
+impl Default for EnTlCgGraphBounds {
     fn default() -> Self {
         Self {
             min_x: -200.0,
@@ -87,7 +95,7 @@ impl Default for GraphBounds {
     }
 }
 
-impl GraphBounds {
+impl EnTlCgGraphBounds {
     fn width(self) -> f64 {
         (self.max_x - self.min_x).max(1.0)
     }
@@ -105,23 +113,27 @@ impl GraphBounds {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct GraphLayout {
-    pub nodes: Vec<PositionedNode>,
-    pub edges: Vec<PackageEdge>,
-    pub bounds: GraphBounds,
+pub struct EnTlCgGraphLayout {
+    pub nodes: Vec<EnTlCgPositionedNode>,
+    pub edges: Vec<EnTlCgPackageEdge>,
+    pub bounds: EnTlCgGraphBounds,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub type GraphLayout = EnTlCgGraphLayout;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct NeighborhoodResult {
+pub struct EnTlCgNeighborhoodResult {
     pub focus_id: String,
     pub incoming_node_ids: Vec<String>,
     pub outgoing_node_ids: Vec<String>,
-    pub incoming_edges: Vec<PackageEdge>,
-    pub outgoing_edges: Vec<PackageEdge>,
+    pub incoming_edges: Vec<EnTlCgPackageEdge>,
+    pub outgoing_edges: Vec<EnTlCgPackageEdge>,
 }
+
+pub type NeighborhoodResult = EnTlCgNeighborhoodResult;
 
 pub fn api_path(route: &str, id: Option<&str>) -> Result<String, String> {
     match route {
@@ -820,6 +832,231 @@ pub fn dev_workspace_href(repo_path: Option<&str>) -> String {
 
 pub fn pr_workbench_href() -> &'static str {
     "/prs"
+}
+
+// --- Typed UniFFI exports ---
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct EnTlCgPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct EnTlCgViewport {
+    pub scale: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct EnTlCgSize {
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnTlCgRiskInfo {
+    pub label: String,
+    pub tone: String,
+    pub hex: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnTlCgRoleInfo {
+    pub label: String,
+    pub tone: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnTlCgLanguageInfo {
+    pub label: String,
+    pub accent_hex: String,
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_clamp_scale(value: f64) -> f64 {
+    clamp_scale(value)
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_base_pixels_per_unit(
+    bounds: EnTlCgGraphBounds,
+    canvas_width: f64,
+    canvas_height: f64,
+) -> f64 {
+    base_pixels_per_unit(bounds, canvas_width, canvas_height)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[uniffi::export]
+pub fn en_tl_cg_world_to_screen(
+    scale: f64,
+    offset_x: f64,
+    offset_y: f64,
+    x: f64,
+    y: f64,
+    bounds: EnTlCgGraphBounds,
+    canvas_width: f64,
+    canvas_height: f64,
+) -> EnTlCgPoint {
+    let (sx, sy) = world_to_screen(
+        scale,
+        offset_x,
+        offset_y,
+        x,
+        y,
+        bounds,
+        canvas_width,
+        canvas_height,
+    );
+    EnTlCgPoint { x: sx, y: sy }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[uniffi::export]
+pub fn en_tl_cg_screen_to_world(
+    scale: f64,
+    offset_x: f64,
+    offset_y: f64,
+    x: f64,
+    y: f64,
+    bounds: EnTlCgGraphBounds,
+    canvas_width: f64,
+    canvas_height: f64,
+) -> EnTlCgPoint {
+    let (wx, wy) = screen_to_world(
+        scale,
+        offset_x,
+        offset_y,
+        x,
+        y,
+        bounds,
+        canvas_width,
+        canvas_height,
+    );
+    EnTlCgPoint { x: wx, y: wy }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[uniffi::export]
+pub fn en_tl_cg_viewport_zoomed(
+    scale: f64,
+    offset_x: f64,
+    offset_y: f64,
+    factor: f64,
+    anchor_x: f64,
+    anchor_y: f64,
+    bounds: EnTlCgGraphBounds,
+    canvas_width: f64,
+    canvas_height: f64,
+) -> EnTlCgViewport {
+    let (next_scale, next_ox, next_oy) = viewport_zoomed(
+        scale,
+        offset_x,
+        offset_y,
+        factor,
+        anchor_x,
+        anchor_y,
+        bounds,
+        canvas_width,
+        canvas_height,
+    );
+    EnTlCgViewport {
+        scale: next_scale,
+        offset_x: next_ox,
+        offset_y: next_oy,
+    }
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_layout(
+    nodes: Vec<EnTlCgPackageNode>,
+    edges: Vec<EnTlCgPackageEdge>,
+) -> EnTlCgGraphLayout {
+    layout(&nodes, &edges)
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_hit_test(
+    world_x: f64,
+    world_y: f64,
+    nodes: Vec<EnTlCgPositionedNode>,
+    tolerance: f64,
+) -> Option<EnTlCgPositionedNode> {
+    hit_test(world_x, world_y, &nodes, tolerance).cloned()
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_neighborhood(
+    node_id: String,
+    edges: Vec<EnTlCgPackageEdge>,
+) -> EnTlCgNeighborhoodResult {
+    neighborhood(&node_id, &edges)
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_cycles_containing(node_id: String, cycles: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    cycles_containing(&node_id, &cycles)
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_subsystem_key(dir: String) -> String {
+    subsystem_key(&dir)
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_card_size(name: String, symbol_count: i64) -> EnTlCgSize {
+    let (w, h) = card_size(&name, symbol_count);
+    EnTlCgSize { w, h }
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_risk_info(risk_level: String) -> EnTlCgRiskInfo {
+    let (label, tone, hex) = risk_info(&risk_level);
+    EnTlCgRiskInfo {
+        label: label.to_string(),
+        tone: tone.to_string(),
+        hex: hex.to_string(),
+    }
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_role_info(role: String) -> EnTlCgRoleInfo {
+    let (label, tone) = role_info(&role);
+    EnTlCgRoleInfo {
+        label: label.to_string(),
+        tone: tone.to_string(),
+    }
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_language_info(language: String) -> EnTlCgLanguageInfo {
+    let (label, accent_hex) = language_info(&language);
+    EnTlCgLanguageInfo {
+        label,
+        accent_hex: accent_hex.to_string(),
+    }
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_suggested_test_command(affected_tests: Vec<String>) -> Option<String> {
+    suggested_test_command(&affected_tests)
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_dev_workspace_href(repo_path: Option<String>) -> String {
+    dev_workspace_href(repo_path.as_deref())
+}
+
+#[uniffi::export]
+pub fn en_tl_cg_pr_workbench_href() -> String {
+    pr_workbench_href().to_string()
+}
+
+#[uniffi::export]
+pub fn en_api_codegraph_path(route: String, id: Option<String>) -> Option<String> {
+    api_path(&route, id.as_deref()).ok()
 }
 
 // MARK: - Wire DTOs & Dispatch

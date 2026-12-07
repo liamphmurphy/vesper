@@ -92,18 +92,7 @@ public struct ChatRunSpec: ChatRichBlockSpec {
     }
 
     /// One failing test.
-    public struct Failure: Sendable, Equatable, Hashable {
-        public var name: String
-        public var message: String?
-        /// `path:line`.
-        public var location: String?
-
-        public init(name: String, message: String? = nil, location: String? = nil) {
-            self.name = name
-            self.message = message
-            self.location = location
-        }
-    }
+    public typealias Failure = RbRunFailure
 
     /// Whether a run passed, from its exit code or, without one, its test counts.
     public enum Outcome: Sendable, Equatable, Hashable {
@@ -183,7 +172,7 @@ public struct ChatRunSpec: ChatRichBlockSpec {
                     exitCode: run.exitCode.map { Int($0) },
                     durationMs: run.durationMs,
                     summary: run.summary.map { Summary($0) },
-                    failures: run.failures.map { Failure(name: $0.name, message: $0.message, location: $0.location) },
+                    failures: run.failures,
                     output: run.output
                 )
             })
@@ -245,28 +234,7 @@ extension ChatRunSpec.Summary {
 
 /// The files a change touched.
 public struct ChatChangesetSpec: ChatRichBlockSpec {
-    public enum Status: String, Sendable, Equatable, Hashable {
-        case added, modified, deleted, renamed
-
-        /// The badge letter.
-        public var letter: String {
-            switch self {
-            case .added: "A"
-            case .modified: "M"
-            case .deleted: "D"
-            case .renamed: "R"
-            }
-        }
-
-        init(_ status: RbChangeStatus) {
-            switch status {
-            case .added: self = .added
-            case .modified: self = .modified
-            case .deleted: self = .deleted
-            case .renamed: self = .renamed
-            }
-        }
-    }
+    public typealias Status = RbChangeStatus
 
     public struct File: Sendable, Equatable, Hashable {
         public var path: String
@@ -340,7 +308,7 @@ public struct ChatChangesetSpec: ChatRichBlockSpec {
             ChatChangesetSpec(title: r.title, files: r.files.map { f in
                 File(
                     path: f.path,
-                    status: Status(f.status),
+                    status: f.status,
                     from: f.from,
                     additions: f.additions.map { Int($0) },
                     deletions: f.deletions.map { Int($0) },
@@ -369,5 +337,26 @@ public struct ChatChangesetSpec: ChatRichBlockSpec {
             return line
         }.joined(separator: "\n"))
         return out.joined(separator: "\n\n")
+    }
+}
+
+extension RbChangeStatus {
+    public var rawValue: String {
+        switch self {
+        case .added: "added"
+        case .modified: "modified"
+        case .deleted: "deleted"
+        case .renamed: "renamed"
+        }
+    }
+
+    /// The badge letter.
+    public var letter: String {
+        switch self {
+        case .added: "A"
+        case .modified: "M"
+        case .deleted: "D"
+        case .renamed: "R"
+        }
     }
 }

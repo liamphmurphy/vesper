@@ -1,7 +1,7 @@
 //! Browser persisted state sanitization, layout zoom logic, and search URL helpers
 //! (`BrowserModels.swift`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -36,6 +36,41 @@ pub fn effective_zoom(
         }
     }
     clamp_zoom(default_zoom)
+}
+
+// MARK: - Typed UniFFI Exports
+
+#[uniffi::export]
+pub fn br_models_search_url(engine: String, query: String) -> String {
+    search_url(&engine, &query)
+}
+
+#[uniffi::export]
+pub fn br_models_clamp_zoom(value: f64) -> f64 {
+    clamp_zoom(value)
+}
+
+#[uniffi::export]
+pub fn br_models_effective_zoom(
+    default_zoom: f64,
+    host: Option<String>,
+    site_zooms: HashMap<String, f64>,
+) -> f64 {
+    let map: BTreeMap<String, f64> = site_zooms.into_iter().collect();
+    effective_zoom(default_zoom, host.as_deref(), &map)
+}
+
+#[uniffi::export]
+pub fn br_models_sanitize_persisted_state_json(
+    state_json: String,
+    max_history_entries: i64,
+) -> String {
+    let Ok(state) = serde_json::from_str::<Value>(&state_json) else {
+        return state_json;
+    };
+    let max_entries = usize::try_from(max_history_entries).unwrap_or(MAX_HISTORY_ENTRIES);
+    let sanitized = sanitize_persisted_state(state, max_entries);
+    serde_json::to_string(&sanitized).unwrap_or(state_json)
 }
 
 fn sanitize_tabs_array(tabs: Option<&Value>, valid_groups: Option<&HashSet<String>>) -> Vec<Value> {

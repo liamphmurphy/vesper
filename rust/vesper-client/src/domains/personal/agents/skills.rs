@@ -251,6 +251,117 @@ struct RouteReq {
     id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeSkillProposalDisplayInput {
+    pub kind: String,
+    pub scope: String,
+    pub target_id: String,
+    pub project_key: Option<String>,
+    pub replaces_skill: Option<String>,
+    pub guard_status: String,
+    pub resolved_skill_count: i64,
+    pub max_skills: i64,
+    pub source_kind: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeSkillProposalDisplay {
+    pub is_flagged: bool,
+    pub is_curator_cleanup: bool,
+    pub is_auto_mined: bool,
+    pub hits_capacity: bool,
+    pub source_badge_label: Option<String>,
+    pub scope_display_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeSkillMiningJobDisplayInput {
+    pub status: String,
+    pub source_kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeSkillMiningJobDisplay {
+    pub is_running: bool,
+    pub is_queued: bool,
+    pub is_active: bool,
+    pub source_label: String,
+    pub activity_headline: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PeSkillHeaderPillSummary {
+    pub phase: String,
+    pub label: String,
+    pub detail: String,
+    pub active_count: i64,
+    pub pending_proposal_count: i64,
+}
+
+#[uniffi::export]
+pub fn pe_skill_proposal_display(input: PeSkillProposalDisplayInput) -> PeSkillProposalDisplay {
+    let out = proposal_display(&ProposalDisplayInput {
+        kind: input.kind,
+        scope: input.scope,
+        target_id: input.target_id,
+        project_key: input.project_key,
+        replaces_skill: input.replaces_skill,
+        guard_status: input.guard_status,
+        resolved_skill_count: input.resolved_skill_count,
+        max_skills: input.max_skills,
+        source_kind: input.source_kind,
+    });
+    PeSkillProposalDisplay {
+        is_flagged: out.is_flagged,
+        is_curator_cleanup: out.is_curator_cleanup,
+        is_auto_mined: out.is_auto_mined,
+        hits_capacity: out.hits_capacity,
+        source_badge_label: out.source_badge_label,
+        scope_display_label: out.scope_display_label,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_skill_mining_job_display(input: PeSkillMiningJobDisplayInput) -> PeSkillMiningJobDisplay {
+    let out = mining_job_display(&MiningJobDisplayInput {
+        status: input.status,
+        source_kind: input.source_kind,
+    });
+    PeSkillMiningJobDisplay {
+        is_running: out.is_running,
+        is_queued: out.is_queued,
+        is_active: out.is_active,
+        source_label: out.source_label,
+        activity_headline: out.activity_headline,
+    }
+}
+
+#[uniffi::export]
+pub fn pe_skill_header_pill_summary(
+    jobs: Vec<PeSkillMiningJobDisplayInput>,
+    proposal_kinds: Vec<String>,
+) -> Option<PeSkillHeaderPillSummary> {
+    let raw_jobs: Vec<MiningJobDisplayInput> = jobs
+        .into_iter()
+        .map(|j| MiningJobDisplayInput {
+            status: j.status,
+            source_kind: j.source_kind,
+        })
+        .collect();
+    header_pill_summary(&raw_jobs, &proposal_kinds).map(|s| PeSkillHeaderPillSummary {
+        phase: s.phase,
+        label: s.label,
+        detail: s.detail,
+        active_count: s.active_count as i64,
+        pending_proposal_count: s.pending_proposal_count as i64,
+    })
+}
+
+#[uniffi::export]
+pub fn pe_skill_route_path(route: String, id: Option<String>) -> Option<String> {
+    api_route_path(&route, id.as_deref()).ok()
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "skills.proposal_display" => {

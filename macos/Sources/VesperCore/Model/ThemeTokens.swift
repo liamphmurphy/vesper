@@ -3,19 +3,16 @@ import VesperClient
 
 /// A colour as the page wrote it, "#RRGGBB" or "#RRGGBBAA", in 0…1 components.
 /// Backed by the Rust core (`shell/nav/theme_tokens.rs`).
-public struct RGBA: Sendable, Equatable {
-    public var red: Double, green: Double, blue: Double, alpha: Double
+public typealias RGBA = ShNavRgba
 
-    public init(red: Double, green: Double, blue: Double, alpha: Double = 1) {
-        self.red = red; self.green = green; self.blue = blue; self.alpha = alpha
+extension ShNavRgba {
+    public init(red: Double, green: Double, blue: Double) {
+        self.init(red: red, green: green, blue: blue, alpha: 1)
     }
 
     public init?(hex: String) {
         guard let parsed = shNavParseHexRgba(hex: hex) else { return nil }
-        self.red = parsed.red
-        self.green = parsed.green
-        self.blue = parsed.blue
-        self.alpha = parsed.alpha
+        self = parsed
     }
 }
 

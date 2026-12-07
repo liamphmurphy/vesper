@@ -21,16 +21,10 @@ extension API.ChatMessage: ChatAsideMessageLike {
 }
 
 /// The text an aside card shows: the question, and its answer, failure or progress.
-public struct ChatAsideContent: Equatable, Sendable {
-    public enum Status: Equatable, Sendable {
-        case answered(String)
-        case failed(String)
-        case answering
-        case stopped
-    }
+public typealias ChatAsideContent = CsAsideContent
 
-    public var question: String
-    public var status: Status
+extension CsAsideContent {
+    public typealias Status = CsAsideStatus
 }
 
 /// Asides under the chat's replies (`asidesInWindow` and `asides.tsx` in web).
@@ -107,20 +101,12 @@ public enum ChatAsideLogic {
         failed: Bool,
         error: String?
     ) -> ChatAsideContent {
-        let raw = csAsidesContent(
+        csAsidesContent(
             messages: messages.map { CsAsideMessageInput(roleName: $0.roleName, bodyMd: $0.bodyMd) },
             title: title,
             running: running,
             failed: failed,
             error: error
         )
-        let status: ChatAsideContent.Status
-        switch raw.status {
-        case .answered(let body): status = .answered(body)
-        case .failed(let reason): status = .failed(reason)
-        case .answering: status = .answering
-        case .stopped: status = .stopped
-        }
-        return ChatAsideContent(question: raw.question, status: status)
     }
 }

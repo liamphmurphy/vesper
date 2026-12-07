@@ -3,45 +3,15 @@ import VesperClient
 
 // MARK: - Live Turn Activity Folding (`rust/vesper-client`, `store::turn_activity`)
 
-public struct ChatRunEvent: Sendable, Equatable {
-    public var seq: Int
-    public var type: String
-    public var at: String
-    public var payload: [String: JSONValue]
-
-    public init(seq: Int, type: String, at: String, payload: [String: JSONValue] = [:]) {
-        self.seq = seq; self.type = type; self.at = at; self.payload = payload
-    }
-
+extension ChatRunEvent {
     public init(_ event: API.RunEvent) {
-        self.seq = event.seq; self.type = event.type.rawValue; self.at = event.at; self.payload = event.payload
+        self.init(seq: event.seq, type: event.type.rawValue, at: event.at, payload: event.payload)
     }
 }
 
-public struct ChatToolCall: Sendable, Equatable {
-    public var key: Int
-    public var tool: String
-    public var input: JSONValue
-    public var done: Bool
-    public var output: String?
-    public var failed: Bool
-
-    public init(key: Int, tool: String, input: JSONValue = .object([:]), done: Bool = false, output: String? = nil, failed: Bool = false) {
-        self.key = key; self.tool = tool; self.input = input; self.done = done; self.output = output; self.failed = failed
-    }
-}
-
-public enum ChatStepState: String, Sendable, Equatable, Hashable {
-    case planned, active, done, failed
-}
-
-public enum ChatIntentTag: String, Sendable, Equatable, Hashable {
-    case approach, surprise
-}
-
-public enum ChatSubagentState: String, Sendable, Equatable, Hashable {
-    case queued, running, done, failed
-}
+public typealias ChatStepState = TaStepState
+public typealias ChatIntentTag = TaIntentTag
+public typealias ChatSubagentState = TaSubagentState
 
 /// Live or finished inline worker lane folded from `subagent: true` run events.
 public struct ChatSubagentLane: Sendable, Equatable, Identifiable {
@@ -126,15 +96,11 @@ public struct ChatSubagentLane: Sendable, Equatable, Identifiable {
 }
 
 /// Mid-turn decision narration emitted by a persona before switching approaches or noting a surprise.
-public struct ChatDecisionNarration: Sendable, Equatable {
-    public var text: String
-    public var tag: ChatIntentTag?
-    public var at: TimeInterval
+public typealias ChatDecisionNarration = TaDecisionNarration
 
-    public init(text: String, tag: ChatIntentTag? = nil, at: TimeInterval = 0) {
-        self.text = text
-        self.tag = tag
-        self.at = at
+extension TaDecisionNarration {
+    public init(text: String, tag: ChatIntentTag? = nil) {
+        self.init(text: text, tag: tag, at: 0)
     }
 }
 
@@ -181,45 +147,20 @@ public struct ChatTurnStep: Sendable, Equatable {
 }
 
 /// One answered turn's event window; `followup` marks a turn no person's message started (e.g. image reaction).
-public struct ChatTurnWindow: Sendable, Equatable {
-    public var since: String?
-    public var until: String?
-    public var followup: Bool
-
-    public init(since: String? = nil, until: String? = nil, followup: Bool = false) {
-        self.since = since
-        self.until = until
-        self.followup = followup
-    }
-}
+public typealias ChatTurnWindow = TaTurnWindow
 
 /// How a finished turn ended: with a reply, an error, or the person stopping/interrupting it.
-public enum ChatTurnOutcome: String, Sendable, Equatable, Hashable {
-    case done, failed, stopped
-}
+public typealias ChatTurnOutcome = TaTurnOutcome
 
 /// Coarse timing phase of a turn, used to reset the live timer across transitions and
 /// accumulate pure thinking time separately from tool execution and reply streaming.
-public enum ChatTurnTimingPhase: String, Sendable, Equatable, Hashable {
-    case thinking
-    case tool
-    case writingReply = "writing_reply"
-}
+public typealias ChatTurnTimingPhase = TaTurnTimingPhase
 
 /// One completed reasoning (`kind == "thinking"`) block emitted during a turn.
-public struct ChatThinkingBlock: Sendable, Equatable, Identifiable {
-    public var id: Int { seq }
-    public var seq: Int
-    public var text: String
-    public var heading: String?
-    public var at: TimeInterval
+public typealias ChatThinkingBlock = TaThinkingBlock
 
-    public init(seq: Int, text: String, heading: String? = nil, at: TimeInterval = 0) {
-        self.seq = seq
-        self.text = text
-        self.heading = heading
-        self.at = at
-    }
+extension TaThinkingBlock: Identifiable {
+    public var id: Int64 { seq }
 }
 
 /// Summary of a turn's plan checklist (any harness's, see `planSnapshot`) for the pinned composer bar.
@@ -246,96 +187,21 @@ public struct ChatPlanProgress: Sendable, Equatable {
 
 /// A memory entry created, updated, or forgotten during a finished turn (`save_memory`,
 /// `update_memory`, `forget_memory`), surfaced inline under the reply with Edit/Undo actions.
-public struct ChatMemoryDiff: Sendable, Equatable, Identifiable {
-    public enum Action: String, Sendable, Equatable {
-        case created
-        case updated
-        case forgotten
-    }
+public typealias ChatMemoryDiff = TaMemoryDiff
 
-    public let id: String
-    public let action: Action
-    public let memoryId: String?
-    public let about: String
-    public let title: String
-    public let summary: String
-    public let previousTitle: String?
-    public let previousSummary: String?
-    public let type: String?
+extension TaMemoryDiff: Identifiable {
+    public typealias Action = TaMemoryDiffAction
 
-    public init(
-        id: String,
-        action: Action,
-        memoryId: String? = nil,
-        about: String = "person",
-        title: String,
-        summary: String = "",
-        previousTitle: String? = nil,
-        previousSummary: String? = nil,
-        type: String? = nil
-    ) {
-        self.id = id
-        self.action = action
-        self.memoryId = memoryId
-        self.about = about
-        self.title = title
-        self.summary = summary
-        self.previousTitle = previousTitle
-        self.previousSummary = previousSummary
-        self.type = type
-    }
+    public var type: String? { memoryType }
 }
 
 /// One locally recalled context source injected into a turn by the Auto-RAG pre-pass.
-public struct ChatRecalledContextItem: Sendable, Equatable, Identifiable {
-    public var id: String
-    public var kind: String // "page", "memory", "chat", "library"
-    public var title: String
-    public var subtitle: String?
-    public var snippet: String
-    public var href: String
-    public var score: Double
-    public var pinned: Bool
-    public var pinScope: String? // "chat" or "global" when pinned
-    public var reason: String?
+public typealias ChatRecalledContextItem = TaRecalledContextItem
 
-    public init(
-        id: String,
-        kind: String,
-        title: String,
-        subtitle: String? = nil,
-        snippet: String = "",
-        href: String = "",
-        score: Double = 0,
-        pinned: Bool = false,
-        pinScope: String? = nil,
-        reason: String? = nil
-    ) {
-        self.id = id
-        self.kind = kind
-        self.title = title
-        self.subtitle = subtitle
-        self.snippet = snippet
-        self.href = href
-        self.score = score
-        self.pinned = pinned
-        self.pinScope = pinScope
-        self.reason = reason
-    }
-}
+extension TaRecalledContextItem: Identifiable {}
 
 /// Summary of the local Auto-RAG recall pass for one turn.
-public struct ChatRecalledContext: Sendable, Equatable {
-    public var items: [ChatRecalledContextItem]
-    public var elapsedMs: Int?
-    public var model: String?
-
-    public init(items: [ChatRecalledContextItem], elapsedMs: Int? = nil, model: String? = nil) {
-        self.items = items
-        self.elapsedMs = elapsedMs
-        self.model = model
-    }
-}
+public typealias ChatRecalledContext = TaRecalledContext
 
 /// A finished turn's folded steps, duration, pure thinking time, thinking blocks, memory changes, recalled context, and subagents.
 public struct ChatFinishedTurn: Sendable, Equatable {
@@ -426,26 +292,12 @@ public final class ChatFinishedTurnMemo {
 }
 
 /// A turn that ended without a reply (failed system notice or stopped/interrupted user message).
-public struct ChatEndedTurn: Sendable, Equatable {
-    public var outcome: ChatTurnOutcome
-    public var since: String
-    public var until: String?
-    public var end: TimeInterval?
-
-    public init(outcome: ChatTurnOutcome, since: String, until: String? = nil, end: TimeInterval? = nil) {
-        self.outcome = outcome
-        self.since = since
-        self.until = until
-        self.end = end
-    }
-}
+public typealias ChatEndedTurn = TaEndedTurn
 
 /// Two-tier heartbeat liveness state derived from real command output timestamps.
-public enum ChatGateLiveness: Sendable, Equatable {
-    case active(secondsAgo: Int)
-    case quietAmber(secondsAgo: Int)
-    case stuckRed(secondsAgo: Int)
+public typealias ChatGateLiveness = TaGateLiveness
 
+extension TaGateLiveness {
     public static let defaultAmberSeconds = 90
     public static let defaultRedSeconds = 300
 
@@ -460,12 +312,12 @@ public enum ChatGateLiveness: Sendable, Equatable {
             nowEpoch: now.timeIntervalSince1970,
             amberSeconds: Int64(amberSeconds),
             redSeconds: Int64(redSeconds)
-        ).map(ChatGateLiveness.init)
+        )
     }
 
     public var secondsAgo: Int {
         switch self {
-        case .active(let s), .quietAmber(let s), .stuckRed(let s): s
+        case .active(let s), .quietAmber(let s), .stuckRed(let s): Int(s)
         }
     }
 
@@ -482,53 +334,17 @@ public enum ChatGateLiveness: Sendable, Equatable {
     }
 
     public var badgeLabel: String {
-        taGateLivenessBadgeLabel(liveness: ta)
+        taGateLivenessBadgeLabel(liveness: self)
     }
 }
 
 /// Inline runner environment chip or warning banner folded from lifecycle events
 /// (`services_ready`, `services_recovered`, `services_failed`, `services_skipped`, `docker_unavailable`).
-public struct ChatRunnerNotice: Sendable, Equatable, Identifiable {
-    public enum Kind: String, Sendable, Equatable {
-        case serviceReady = "services_ready"
-        case serviceRecovered = "services_recovered"
-        case serviceFailed = "services_failed"
-        case serviceSkipped = "services_skipped"
-        case dockerUnavailable = "docker_unavailable"
-    }
+public typealias ChatRunnerNotice = TaRunnerNotice
 
-    public enum Tone: String, Sendable, Equatable {
-        case positive
-        case info
-        case warning
-        case danger
-    }
-
-    public var id: String
-    public var kind: Kind
-    public var title: String
-    public var detail: String?
-    public var services: [String]
-    public var tone: Tone
-    public var at: TimeInterval
-
-    public init(
-        id: String,
-        kind: Kind,
-        title: String,
-        detail: String? = nil,
-        services: [String] = [],
-        tone: Tone,
-        at: TimeInterval = 0
-    ) {
-        self.id = id
-        self.kind = kind
-        self.title = title
-        self.detail = detail
-        self.services = services
-        self.tone = tone
-        self.at = at
-    }
+extension TaRunnerNotice: Identifiable {
+    public typealias Kind = TaRunnerNoticeKind
+    public typealias Tone = TaRunnerNoticeTone
 }
 
 public struct ChatPRGateSubcommand: Sendable, Equatable, Identifiable {
@@ -700,12 +516,29 @@ public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
     }
 }
 
-public enum ChatPRGateCheckStatus: String, Sendable, Equatable, Codable {
-    case pending
-    case running
-    case passed
-    case failed
-    case skipped
+public typealias ChatPRGateCheckStatus = TaPrGateCheckStatus
+
+extension TaPrGateCheckStatus {
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "pending": self = .pending
+        case "running": self = .running
+        case "passed": self = .passed
+        case "failed": self = .failed
+        case "skipped": self = .skipped
+        default: return nil
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .pending: "pending"
+        case .running: "running"
+        case .passed: "passed"
+        case .failed: "failed"
+        case .skipped: "skipped"
+        }
+    }
 }
 
 public struct ChatPRGateLiveState: Sendable, Equatable {
@@ -823,10 +656,7 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
 }
 
 public struct ChatTurnActivity: Sendable, Equatable {
-    public enum Phase: Sendable, Equatable {
-        case thinking(detail: String?)
-        case writingReply
-    }
+    public typealias Phase = TaActivePhase
 
     public static let nextStepAfterMs = 8_000
     public static let quietAfterMs = 120_000
@@ -936,7 +766,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
     /// promised in `AssistantInstructions` (`server/internal/agents/assistant.go`).
     public static func parseNarration(_ rawText: String) -> (tag: ChatIntentTag?, text: String)? {
         guard let parsed = taParseNarration(rawText: rawText) else { return nil }
-        return (parsed.tag.map(ChatIntentTag.init), parsed.text)
+        return (parsed.tag, parsed.text)
     }
 
     // MARK: Turn Windows & History
@@ -947,7 +777,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
     /// to generated images). Mid-turn steer messages keep the active turn's window open.
     public static func turnWindows(for messages: [API.ChatMessage]) -> [String: ChatTurnWindow] {
         let entries = taTurnWindows(messages: messages.map(\.taInput))
-        return Dictionary(uniqueKeysWithValues: entries.map { ($0.messageId, ChatTurnWindow($0.window)) })
+        return Dictionary(uniqueKeysWithValues: entries.map { ($0.messageId, $0.window) })
     }
 
     /// Where the running turn's events start: the newest message. That is the person's message
@@ -972,7 +802,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
     /// `running` is true, the newest unanswered message is the live turn.
     public static func endedTurns(for messages: [API.ChatMessage], running: Bool) -> [String: ChatEndedTurn] {
         let entries = taEndedTurns(messages: messages.map(\.taInput), running: running)
-        return Dictionary(uniqueKeysWithValues: entries.map { ($0.messageId, ChatEndedTurn($0.ended)) })
+        return Dictionary(uniqueKeysWithValues: entries.map { ($0.messageId, $0.ended) })
     }
 
     /// Deduplicated, order-preserving run IDs referenced by finished or ended turns in `messages`.
@@ -1010,7 +840,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
     ) -> ChatFinishedTurn {
         let raw = taFoldFinishedTurn(
             events: events.map(\.ta),
-            outcome: outcome.ta,
+            outcome: outcome,
             since: since,
             until: until,
             end: end
@@ -1050,7 +880,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
 
     /// Parses successful `save_memory`, `update_memory`, and `forget_memory` calls into inline diff pills.
     public static func extractMemoryDiffs(from calls: [ChatToolCall]) -> [ChatMemoryDiff] {
-        taExtractMemoryDiffs(calls: calls.map(\.ta)).map(ChatMemoryDiff.init)
+        taExtractMemoryDiffs(calls: calls.map(\.ta))
     }
 
     /// Extracts plan progress from a `planned` turn for the pinned checklist bar above the composer.
@@ -1096,7 +926,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         thinkingDurationMs: Int? = nil
     ) -> String {
         taFinishedSummary(
-            outcome: outcome.ta,
+            outcome: outcome,
             stepCount: Int64(stepCount),
             durationMs: durationMs.map(Int64.init),
             thinkingDurationMs: thinkingDurationMs.map(Int64.init)
@@ -1158,119 +988,17 @@ private extension API.ChatMessage {
     }
 }
 
-private extension ChatStepState {
-    init(_ s: TaStepState) {
-        switch s {
-        case .planned: self = .planned
-        case .active: self = .active
-        case .done: self = .done
-        case .failed: self = .failed
-        }
-    }
-
-    var ta: TaStepState {
-        switch self {
-        case .planned: .planned
-        case .active: .active
-        case .done: .done
-        case .failed: .failed
-        }
-    }
-}
-
-private extension ChatIntentTag {
-    init(_ t: TaIntentTag) {
-        switch t {
-        case .approach: self = .approach
-        case .surprise: self = .surprise
-        }
-    }
-
-    var ta: TaIntentTag {
-        switch self {
-        case .approach: .approach
-        case .surprise: .surprise
-        }
-    }
-}
-
-private extension ChatSubagentState {
-    init(_ s: TaSubagentState) {
-        switch s {
-        case .queued: self = .queued
-        case .running: self = .running
-        case .done: self = .done
-        case .failed: self = .failed
-        }
-    }
-}
-
-private extension ChatTurnOutcome {
-    init(_ o: TaTurnOutcome) {
-        switch o {
-        case .done: self = .done
-        case .failed: self = .failed
-        case .stopped: self = .stopped
-        }
-    }
-
-    var ta: TaTurnOutcome {
-        switch self {
-        case .done: .done
-        case .failed: .failed
-        case .stopped: .stopped
-        }
-    }
-}
-
-private extension ChatTurnTimingPhase {
-    init(_ p: TaTurnTimingPhase) {
-        switch p {
-        case .thinking: self = .thinking
-        case .tool: self = .tool
-        case .writingReply: self = .writingReply
-        }
-    }
-}
-
-private extension ChatTurnActivity.Phase {
-    init(_ p: TaActivePhase) {
-        switch p {
-        case .thinking(let detail): self = .thinking(detail: detail)
-        case .writingReply: self = .writingReply
-        }
-    }
-}
-
-private extension ChatGateLiveness {
-    init(_ l: TaGateLiveness) {
-        switch l {
-        case .active(let s): self = .active(secondsAgo: Int(s))
-        case .quietAmber(let s): self = .quietAmber(secondsAgo: Int(s))
-        case .stuckRed(let s): self = .stuckRed(secondsAgo: Int(s))
-        }
-    }
-
-    var ta: TaGateLiveness {
-        switch self {
-        case .active(let s): .active(secondsAgo: Int64(s))
-        case .quietAmber(let s): .quietAmber(secondsAgo: Int64(s))
-        case .stuckRed(let s): .stuckRed(secondsAgo: Int64(s))
-        }
-    }
-}
-
 private extension ChatTurnStep {
     init(_ s: TaTurnStep) {
         self.init(
             key: s.key,
             title: s.title,
-            state: ChatStepState(s.state),
+            state: s.state,
             kind: s.kind.flatMap(ActivitySceneKind.init(rawValue:)),
             added: s.added,
             detail: s.detail,
             intent: s.intent,
-            tag: s.tag.map(ChatIntentTag.init),
+            tag: s.tag,
             reasoning: s.reasoning,
             startedAt: s.startedAt,
             endedAt: s.endedAt,
@@ -1282,12 +1010,12 @@ private extension ChatTurnStep {
         TaTurnStep(
             key: key,
             title: title,
-            state: state.ta,
+            state: state,
             kind: kind?.rawValue,
             added: added,
             detail: detail,
             intent: intent,
-            tag: tag?.ta,
+            tag: tag,
             reasoning: reasoning,
             startedAt: startedAt,
             endedAt: endedAt,
@@ -1304,7 +1032,7 @@ private extension ChatSubagentLane {
             role: l.role,
             tier: l.tier,
             model: l.model,
-            state: ChatSubagentState(l.state),
+            state: l.state,
             currentStatus: l.currentStatus.map(ChatStatusInfo.init),
             currentTarget: l.currentTarget,
             toolCallCount: Int(l.toolCallCount),
@@ -1322,30 +1050,6 @@ private extension ChatSubagentLane {
     }
 }
 
-private extension ChatDecisionNarration {
-    init(_ n: TaDecisionNarration) {
-        self.init(text: n.text, tag: n.tag.map(ChatIntentTag.init), at: n.at)
-    }
-}
-
-private extension ChatTurnWindow {
-    init(_ w: TaTurnWindow) {
-        self.init(since: w.since, until: w.until, followup: w.followup)
-    }
-}
-
-private extension ChatEndedTurn {
-    init(_ e: TaEndedTurn) {
-        self.init(outcome: ChatTurnOutcome(e.outcome), since: e.since, until: e.until, end: e.end)
-    }
-}
-
-private extension ChatThinkingBlock {
-    init(_ b: TaThinkingBlock) {
-        self.init(seq: Int(b.seq), text: b.text, heading: b.heading, at: b.at)
-    }
-}
-
 private extension ChatPlanProgress {
     init(_ p: TaPlanProgress) {
         self.init(
@@ -1358,110 +1062,13 @@ private extension ChatPlanProgress {
     }
 }
 
-private extension ChatMemoryDiff {
-    init(_ d: TaMemoryDiff) {
-        let action: Action = switch d.action {
-        case .created: .created
-        case .updated: .updated
-        case .forgotten: .forgotten
-        }
-        self.init(
-            id: d.id,
-            action: action,
-            memoryId: d.memoryId,
-            about: d.about,
-            title: d.title,
-            summary: d.summary,
-            previousTitle: d.previousTitle,
-            previousSummary: d.previousSummary,
-            type: d.memoryType
-        )
-    }
-}
-
-private extension ChatRecalledContextItem {
-    init(_ i: TaRecalledContextItem) {
-        self.init(
-            id: i.id,
-            kind: i.kind,
-            title: i.title,
-            subtitle: i.subtitle,
-            snippet: i.snippet,
-            href: i.href,
-            score: i.score,
-            pinned: i.pinned,
-            pinScope: i.pinScope,
-            reason: i.reason
-        )
-    }
-}
-
-private extension ChatRecalledContext {
-    init(_ c: TaRecalledContext) {
-        self.init(
-            items: c.items.map(ChatRecalledContextItem.init),
-            elapsedMs: c.elapsedMs.map(Int.init),
-            model: c.model
-        )
-    }
-}
-
-private extension ChatRunnerNotice {
-    init(_ n: TaRunnerNotice) {
-        let kind: Kind = switch n.kind {
-        case .serviceReady: .serviceReady
-        case .serviceRecovered: .serviceRecovered
-        case .serviceFailed: .serviceFailed
-        case .serviceSkipped: .serviceSkipped
-        case .dockerUnavailable: .dockerUnavailable
-        }
-        let tone: Tone = switch n.tone {
-        case .positive: .positive
-        case .info: .info
-        case .warning: .warning
-        case .danger: .danger
-        }
-        self.init(
-            id: n.id,
-            kind: kind,
-            title: n.title,
-            detail: n.detail,
-            services: n.services,
-            tone: tone,
-            at: n.at
-        )
-    }
-}
-
-private extension ChatPRGateCheckStatus {
-    init(_ s: TaPrGateCheckStatus) {
-        switch s {
-        case .pending: self = .pending
-        case .running: self = .running
-        case .passed: self = .passed
-        case .failed: self = .failed
-        case .skipped: self = .skipped
-        }
-    }
-
-    var ta: TaPrGateCheckStatus {
-        switch self {
-        case .pending: .pending
-        case .running: .running
-        case .passed: .passed
-        case .failed: .failed
-        case .skipped: .skipped
-        }
-    }
-}
-
 private extension ChatPRGateSubcommand {
     init(_ s: TaPrGateSubcommand) {
         self.init(
             id: s.id,
             name: s.name,
             command: s.command,
-            status: ChatPRGateCheckStatus(s.status),
+            status: s.status,
             durationMs: s.durationMs.map(Int.init),
             progressLabel: s.progressLabel,
             progressDone: s.progressDone.map(Int.init),
@@ -1475,7 +1082,7 @@ private extension ChatPRGateSubcommand {
             id: id,
             name: name,
             command: command,
-            status: status.ta,
+            status: status,
             durationMs: durationMs.map(Int64.init),
             progressLabel: progressLabel,
             progressDone: progressDone.map(Int64.init),
@@ -1492,7 +1099,7 @@ private extension ChatPRGateCheck {
             name: c.name,
             tier: Int(c.tier),
             category: c.category,
-            status: ChatPRGateCheckStatus(c.status),
+            status: c.status,
             summary: c.summary,
             detail: c.detail,
             command: c.command,
@@ -1548,25 +1155,25 @@ private extension ChatTurnActivity {
             status: ChatStatusInfo(a.status),
             activeTarget: a.activeTarget,
             openingLine: a.openingLine,
-            latestNarration: a.latestNarration.map(ChatDecisionNarration.init),
+            latestNarration: a.latestNarration,
             steps: a.steps.map(ChatTurnStep.init),
             subagents: a.subagents.map(ChatSubagentLane.init),
             toolCallCount: Int(a.toolCallCount),
             planned: a.planned,
             elapsedMs: a.elapsedMs.map(Int.init),
             phaseElapsedMs: a.phaseElapsedMs.map(Int.init),
-            timingPhase: ChatTurnTimingPhase(a.timingPhase),
+            timingPhase: a.timingPhase,
             thinkingDurationMs: Int(a.thinkingDurationMs),
-            thinkingBlocks: a.thinkingBlocks.map(ChatThinkingBlock.init),
-            recalledContext: a.recalledContext.map(ChatRecalledContext.init),
+            thinkingBlocks: a.thinkingBlocks,
+            recalledContext: a.recalledContext,
             idleMs: a.idleMs.map(Int.init),
             between: a.between,
             quiet: a.quiet,
-            activePhase: a.activePhase.map(Phase.init),
+            activePhase: a.activePhase,
             prGateLive: a.prGateLive.map(ChatPRGateLiveState.init),
             prGateStaging: a.prGateStaging.map(ChatPRGateLiveState.init),
-            runnerNotices: a.runnerNotices.map(ChatRunnerNotice.init),
-            liveness: a.liveness.map(ChatGateLiveness.init),
+            runnerNotices: a.runnerNotices,
+            liveness: a.liveness,
             scripts: a.scripts.map(ChatScriptRun.init)
         )
     }
@@ -1578,9 +1185,9 @@ private extension ChatFinishedTurn {
             steps: f.steps.map(ChatTurnStep.init),
             durationMs: f.durationMs.map(Int.init),
             thinkingDurationMs: f.thinkingDurationMs.map(Int.init),
-            thinkingBlocks: f.thinkingBlocks.map(ChatThinkingBlock.init),
-            memoryDiffs: f.memoryDiffs.map(ChatMemoryDiff.init),
-            recalledContext: f.recalledContext.map(ChatRecalledContext.init),
+            thinkingBlocks: f.thinkingBlocks,
+            memoryDiffs: f.memoryDiffs,
+            recalledContext: f.recalledContext,
             subagents: f.subagents.map(ChatSubagentLane.init),
             toolCallCount: Int(f.toolCallCount),
             scripts: f.scripts.map(ChatScriptRun.init)

@@ -704,6 +704,241 @@ pub fn build_base_path(route: &str, id: Option<&str>) -> Option<String> {
     Some(path)
 }
 
+// MARK: - Typed UniFFI exports
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KnBaseViewTypeMeta {
+    pub label: String,
+    pub sf_symbol: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KnBaseColumn {
+    pub key: String,
+    pub label: String,
+    pub col_type: String,
+    pub formula: Option<String>,
+    pub width: Option<i64>,
+    pub hidden: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KnBaseCellUpdateForMove {
+    pub page_id: String,
+    pub set_key: Option<String>,
+    pub set_value: Option<String>,
+    pub unset: Option<Vec<String>>,
+}
+
+#[uniffi::export]
+pub fn kn_base_view_type_meta(view_type: String) -> KnBaseViewTypeMeta {
+    let meta = view_type_meta(&view_type);
+    KnBaseViewTypeMeta {
+        label: meta.label,
+        sf_symbol: meta.sf_symbol,
+    }
+}
+
+#[uniffi::export]
+pub fn kn_base_build_path(route: String, id: Option<String>) -> Option<String> {
+    build_base_path(&route, id.as_deref())
+}
+
+#[uniffi::export]
+pub fn kn_base_is_editable_column(key: String, col_type: String) -> bool {
+    let col = KnowledgeBaseColumnWire {
+        key,
+        label: String::new(),
+        r#type: col_type,
+        formula: None,
+        width: None,
+        hidden: None,
+    };
+    is_editable_column(&col)
+}
+
+#[uniffi::export]
+pub fn kn_base_cell_value(row_json: String, col_key: String, col_type: String) -> Option<String> {
+    let row: KnowledgeBaseRowWire = serde_json::from_str(&row_json).ok()?;
+    let col = KnowledgeBaseColumnWire {
+        key: col_key,
+        label: String::new(),
+        r#type: col_type,
+        formula: None,
+        width: None,
+        hidden: None,
+    };
+    let val = cell_value(&row, &col)?;
+    serde_json::to_string(&val).ok()
+}
+
+#[uniffi::export]
+pub fn kn_base_format_value(value_json: Option<String>) -> String {
+    let val: Option<Value> = value_json.and_then(|s| serde_json::from_str(&s).ok());
+    format_value(val.as_ref())
+}
+
+#[uniffi::export]
+pub fn kn_base_numeric_value(value_json: Option<String>) -> Option<f64> {
+    let val: Option<Value> = value_json.and_then(|s| serde_json::from_str(&s).ok());
+    numeric_value(val.as_ref())
+}
+
+#[uniffi::export]
+pub fn kn_base_bool_value(value_json: Option<String>) -> bool {
+    let val: Option<Value> = value_json.and_then(|s| serde_json::from_str(&s).ok());
+    bool_value(val.as_ref())
+}
+
+#[uniffi::export]
+pub fn kn_base_tag_values(value_json: Option<String>) -> Vec<String> {
+    let val: Option<Value> = value_json.and_then(|s| serde_json::from_str(&s).ok());
+    tag_values(val.as_ref())
+}
+
+#[uniffi::export]
+pub fn kn_base_target_percentage(row_json: String, column_key: String) -> Option<f64> {
+    let row: KnowledgeBaseRowWire = serde_json::from_str(&row_json).ok()?;
+    target_percentage(&row, &column_key)
+}
+
+#[uniffi::export]
+pub fn kn_base_parse_edit_value(raw: String, column_type: String) -> Option<String> {
+    let val = parse_edit_value(&raw, &column_type)?;
+    serde_json::to_string(&val).ok()
+}
+
+#[uniffi::export]
+pub fn kn_base_filter_rows(rows_json: String, query: String) -> String {
+    let rows: Vec<KnowledgeBaseRowWire> = match serde_json::from_str(&rows_json) {
+        Ok(r) => r,
+        Err(_) => return rows_json,
+    };
+    let filtered = filter_rows(&rows, &query);
+    serde_json::to_string(&filtered).unwrap_or(rows_json)
+}
+
+#[uniffi::export]
+pub fn kn_base_filter_groups(groups_json: String, query: String) -> String {
+    let groups: Vec<KnowledgeBaseBoardGroupWire> = match serde_json::from_str(&groups_json) {
+        Ok(g) => g,
+        Err(_) => return groups_json,
+    };
+    let filtered = filter_groups(&groups, &query);
+    serde_json::to_string(&filtered).unwrap_or(groups_json)
+}
+
+#[uniffi::export]
+pub fn kn_base_sort_rows(
+    rows_json: String,
+    sort_field: String,
+    sort_dir: String,
+    columns: Vec<KnBaseColumn>,
+) -> String {
+    let rows: Vec<KnowledgeBaseRowWire> = match serde_json::from_str(&rows_json) {
+        Ok(r) => r,
+        Err(_) => return rows_json,
+    };
+    let sort = KnowledgeBaseSortWire {
+        field: sort_field,
+        dir: sort_dir,
+    };
+    let cols: Vec<KnowledgeBaseColumnWire> = columns
+        .into_iter()
+        .map(|c| KnowledgeBaseColumnWire {
+            key: c.key,
+            label: c.label,
+            r#type: c.col_type,
+            formula: c.formula,
+            width: c.width,
+            hidden: c.hidden,
+        })
+        .collect();
+    let sorted = sort_rows(&rows, &sort, &cols);
+    serde_json::to_string(&sorted).unwrap_or(rows_json)
+}
+
+#[uniffi::export]
+pub fn kn_base_select_options(
+    key: String,
+    rows_json: String,
+    board_columns: Option<Vec<String>>,
+) -> Vec<String> {
+    let rows: Vec<KnowledgeBaseRowWire> = serde_json::from_str(&rows_json).unwrap_or_default();
+    select_options(&key, &rows, board_columns.as_deref())
+}
+
+#[uniffi::export]
+pub fn kn_base_group_by_options(discovered_properties: Vec<String>) -> Vec<String> {
+    let stub = KnowledgeBaseQueryResultWire {
+        base_id: None,
+        name: None,
+        view_type: "table".to_string(),
+        spec: KnowledgeBaseSpecWire::default(),
+        columns: Vec::new(),
+        discovered_properties,
+        rows: Vec::new(),
+        groups: Vec::new(),
+        total: 0,
+        has_more: false,
+    };
+    group_by_options(&stub)
+}
+
+#[uniffi::export]
+pub fn kn_base_apply_cell_update(
+    result_json: String,
+    page_id: String,
+    key: String,
+    value_json: Option<String>,
+) -> String {
+    let result: KnowledgeBaseQueryResultWire = match serde_json::from_str(&result_json) {
+        Ok(r) => r,
+        Err(_) => return result_json,
+    };
+    let val: Option<Value> = value_json.and_then(|s| serde_json::from_str(&s).ok());
+    let updated = apply_cell_update(&result, &page_id, &key, val.as_ref());
+    serde_json::to_string(&updated).unwrap_or(result_json)
+}
+
+#[uniffi::export]
+pub fn kn_base_move_card(
+    result_json: String,
+    row_id: String,
+    target_group_key: String,
+    group_by_field: String,
+) -> String {
+    let result: KnowledgeBaseQueryResultWire = match serde_json::from_str(&result_json) {
+        Ok(r) => r,
+        Err(_) => return result_json,
+    };
+    let updated = move_card(&result, &row_id, &target_group_key, &group_by_field);
+    serde_json::to_string(&updated).unwrap_or(result_json)
+}
+
+#[uniffi::export]
+pub fn kn_base_cell_update_for_move(
+    row_id: String,
+    target_group_key: String,
+    group_by_field: String,
+) -> KnBaseCellUpdateForMove {
+    let wire = cell_update_for_move(&row_id, &target_group_key, &group_by_field);
+    let (set_key, set_value) = wire
+        .set
+        .and_then(|map| map.into_iter().next())
+        .and_then(|(k, v)| match v {
+            Value::String(s) => Some((Some(k), Some(s))),
+            _ => None,
+        })
+        .unwrap_or((None, None));
+    KnBaseCellUpdateForMove {
+        page_id: wire.page_id,
+        set_key,
+        set_value,
+        unset: wire.unset,
+    }
+}
+
 // MARK: - Dispatch
 
 #[derive(Debug, Deserialize)]

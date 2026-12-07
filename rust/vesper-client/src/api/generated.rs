@@ -10,6 +10,11 @@ pub mod operations {
     include!(concat!(env!("OUT_DIR"), "/openapi_operations.rs"));
 }
 
+#[allow(dead_code, clippy::all, non_camel_case_types, non_snake_case)]
+pub mod domain_schemas {
+    include!(concat!(env!("OUT_DIR"), "/domain_api_schemas.rs"));
+}
+
 /// Summary of the OpenAPI contract compiled into `vesper-client`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ApiOpenApiSummary {
@@ -79,6 +84,21 @@ mod tests {
             build_operation_path("/api/v1/inbox", &[], &[]),
             "/api/v1/inbox"
         );
+    }
+
+    #[test]
+    fn domain_schemas_generate_and_round_trip_serde() {
+        const {
+            assert!(domain_schemas::DOMAIN_STRUCT_COUNT >= 450);
+            assert!(domain_schemas::DOMAIN_ENUM_COUNT >= 40);
+        }
+        let ev: domain_schemas::CalendarEvent = serde_json::from_str(
+            r#"{"id":"ev-1","source_id":"src-1","title":"Standup","all_day":false}"#,
+        )
+        .expect("deserialize CalendarEvent");
+        assert_eq!(ev.id, "ev-1");
+        assert_eq!(ev.source_id.as_deref(), Some("src-1"));
+        assert_eq!(ev.title, "Standup");
     }
 
     #[test]

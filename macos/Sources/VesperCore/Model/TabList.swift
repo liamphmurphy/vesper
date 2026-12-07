@@ -102,22 +102,13 @@ public struct TabList<Element> {
 
 /// What closing one tab does. Closing the app's only tab leaves Vesper open on a new chat with the
 /// default persona instead of closing its last window, which can quit the app.
-public enum TabCloseOutcome: Equatable, Sendable {
-    /// Take the tab out; its window keeps its other tabs.
-    case removeTab
-    /// The window's last tab, with another window still open: close the window.
-    case closeWindow
-    /// The app's only tab: put a new chat with the default persona in its place.
-    case openNewChat
+public typealias TabCloseOutcome = ShNavTabCloseOutcome
 
+extension ShNavTabCloseOutcome {
     /// `tabsInWindow`: tabs in the closing tab's window. `otherWindows`: the app's other open
     /// windows (in the separate layout each tab is a window, so this counts its sibling tabs too).
     public static func decide(tabsInWindow: Int, otherWindows: Int) -> TabCloseOutcome {
-        switch shNavTabCloseOutcome(tabsInWindow: Int64(tabsInWindow), otherWindows: Int64(otherWindows)) {
-        case .removeTab: .removeTab
-        case .closeWindow: .closeWindow
-        case .openNewChat: .openNewChat
-        }
+        shNavTabCloseOutcome(tabsInWindow: Int64(tabsInWindow), otherWindows: Int64(otherWindows))
     }
 }
 
@@ -133,23 +124,10 @@ public func sessionState(urls: [String?], activeIndex: Int, bounds: WindowBounds
 }
 
 /// Live background activity badge shown in the compact toolbar tab strip.
-public enum TabActivityStatus: String, Equatable, Hashable, Sendable {
-    case running
-    case needsAttention
-    case unread
-}
 
 /// Pure status, tooltip, and horizontal overflow fade rules for `TabStripView`.
 public enum TabStripLogic: Sendable {
-    public struct Overflow: Equatable, Sendable {
-        public var leading: Bool
-        public var trailing: Bool
-
-        public init(leading: Bool = false, trailing: Bool = false) {
-            self.leading = leading
-            self.trailing = trailing
-        }
-    }
+    public typealias Overflow = ShNavTabStripOverflow
 
     public static func overflow(
         contentWidth: Double,
@@ -157,13 +135,12 @@ public enum TabStripLogic: Sendable {
         contentOffsetX: Double,
         threshold: Double = 4
     ) -> Overflow {
-        let raw = shNavTabStripOverflow(
+        shNavTabStripOverflow(
             contentWidth: contentWidth,
             containerWidth: containerWidth,
             contentOffsetX: contentOffsetX,
             threshold: threshold
         )
-        return Overflow(leading: raw.leading, trailing: raw.trailing)
     }
 
     public static func tooltip(
@@ -186,5 +163,11 @@ public enum TabStripLogic: Sendable {
             hasPendingAttention: hasPendingAttention,
             isActiveTab: isActiveTab
         ).flatMap(TabActivityStatus.init(rawValue:))
+    }
+}
+
+extension ShNavTabStripOverflow {
+    public init() {
+        self.init(leading: false, trailing: false)
     }
 }

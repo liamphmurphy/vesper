@@ -4,6 +4,80 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeShCoord {
+    pub col: i64,
+    pub row: i64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeShGridDims {
+    pub cols: i64,
+    pub rows: i64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeShCsvCell {
+    pub display: String,
+    pub error: Option<String>,
+}
+
+#[uniffi::export]
+pub fn pe_sh_is_formula(raw: String) -> bool {
+    is_formula(&raw)
+}
+
+#[uniffi::export]
+pub fn pe_sh_column_label(index: i64) -> String {
+    column_label(index)
+}
+
+#[uniffi::export]
+pub fn pe_sh_column_index(label: String) -> Option<i64> {
+    column_index(&label)
+}
+
+#[uniffi::export]
+pub fn pe_sh_cell_ref(col: i64, row: i64) -> String {
+    cell_ref(col, row)
+}
+
+#[uniffi::export]
+pub fn pe_sh_parse_cell_ref(cell_ref: String) -> Option<PeShCoord> {
+    parse_cell_ref(&cell_ref).map(|(col, row)| PeShCoord { col, row })
+}
+
+#[uniffi::export]
+pub fn pe_sh_grid_dimensions(cell_keys: Vec<String>, min_cols: i64, min_rows: i64) -> PeShGridDims {
+    let (cols, rows) = grid_dimensions(&cell_keys, min_cols, min_rows);
+    PeShGridDims { cols, rows }
+}
+
+#[uniffi::export]
+pub fn pe_sh_move_selection(
+    from_ref: String,
+    dx: i64,
+    dy: i64,
+    max_cols: i64,
+    max_rows: i64,
+) -> String {
+    move_selection(&from_ref, dx, dy, max_cols, max_rows)
+}
+
+#[uniffi::export]
+pub fn pe_sh_sanitize_export_filename(title: String, sheet_name: String) -> String {
+    sanitize_export_filename(&title, &sheet_name)
+}
+
+#[uniffi::export]
+pub fn pe_sh_format_csv(cells: HashMap<String, PeShCsvCell>) -> String {
+    let mapped: HashMap<String, (String, Option<String>)> = cells
+        .into_iter()
+        .map(|(k, v)| (k, (v.display, v.error)))
+        .collect();
+    format_csv(&mapped)
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "sheets.column_label" => {

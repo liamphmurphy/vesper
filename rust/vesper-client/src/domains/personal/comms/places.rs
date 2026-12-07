@@ -216,6 +216,64 @@ struct IndexRes {
     index: Option<usize>,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PePlaceItem {
+    pub label: String,
+    pub kind: String,
+    pub location_title: String,
+    pub address: String,
+}
+
+impl From<PePlaceItem> for SavedPlaceItem {
+    fn from(p: PePlaceItem) -> Self {
+        Self {
+            label: p.label,
+            kind: p.kind,
+            location_title: p.location_title,
+            address: p.address,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn pe_place_kind_priority(kind: String) -> i64 {
+    kind_priority(&kind)
+}
+
+#[uniffi::export]
+pub fn pe_place_kind_label(kind: String) -> String {
+    kind_label(&kind).to_string()
+}
+
+#[uniffi::export]
+pub fn pe_place_kind_symbol(kind: String) -> String {
+    kind_symbol(&kind).to_string()
+}
+
+#[uniffi::export]
+pub fn pe_place_sort_quick_pick(places: Vec<PePlaceItem>) -> Vec<u32> {
+    let items: Vec<SavedPlaceItem> = places.into_iter().map(Into::into).collect();
+    sort_quick_pick(&items)
+        .into_iter()
+        .filter_map(|i| u32::try_from(i).ok())
+        .collect()
+}
+
+#[uniffi::export]
+pub fn pe_place_exact_match(query: String, places: Vec<PePlaceItem>) -> Option<u32> {
+    let items: Vec<SavedPlaceItem> = places.into_iter().map(Into::into).collect();
+    exact_match(&query, &items).and_then(|i| u32::try_from(i).ok())
+}
+
+#[uniffi::export]
+pub fn pe_place_matching(query: String, places: Vec<PePlaceItem>, limit: i64) -> Vec<u32> {
+    let items: Vec<SavedPlaceItem> = places.into_iter().map(Into::into).collect();
+    matching(&query, &items, limit)
+        .into_iter()
+        .filter_map(|i| u32::try_from(i).ok())
+        .collect()
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "places.kind_priority" => {

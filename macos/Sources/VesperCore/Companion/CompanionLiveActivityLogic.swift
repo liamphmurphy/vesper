@@ -7,14 +7,18 @@ import ActivityKit
 /// Static per-run attributes mirrored by Go's `push.LiveActivityAttributes`.
 /// Timestamps are Unix epoch seconds so ActivityKit's default `JSONDecoder`
 /// never mismatches Apple's 2001 reference date.
-public struct AgentRunLiveActivityAttributesPayload: Codable, Hashable, Sendable {
-    public var runID: String
-    public var title: String
-    public var harness: String
-    public var agentName: String
-    public var purpose: String
-    public var chatID: String?
-    public var startedAtEpoch: Int64
+public typealias AgentRunLiveActivityAttributesPayload = CcCompLiveActivityAttributes
+
+extension CcCompLiveActivityAttributes: Codable {
+    public var runID: String {
+        get { runId }
+        set { runId = newValue }
+    }
+
+    public var chatID: String? {
+        get { chatId }
+        set { chatId = newValue }
+    }
 
     public init(
         runID: String,
@@ -25,13 +29,15 @@ public struct AgentRunLiveActivityAttributesPayload: Codable, Hashable, Sendable
         chatID: String? = nil,
         startedAtEpoch: Int64
     ) {
-        self.runID = runID
-        self.title = title
-        self.harness = harness
-        self.agentName = agentName
-        self.purpose = purpose
-        self.chatID = chatID
-        self.startedAtEpoch = startedAtEpoch
+        self.init(
+            runId: runID,
+            title: title,
+            harness: harness,
+            agentName: agentName,
+            purpose: purpose,
+            chatId: chatID,
+            startedAtEpoch: startedAtEpoch
+        )
     }
 
     public enum CodingKeys: String, CodingKey {
@@ -46,14 +52,27 @@ public struct AgentRunLiveActivityAttributesPayload: Codable, Hashable, Sendable
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        runID = try c.decode(String.self, forKey: .runID)
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Agent run"
-        harness = try c.decodeIfPresent(String.self, forKey: .harness) ?? ""
-        agentName = try c.decodeIfPresent(String.self, forKey: .agentName) ?? ""
-        purpose = try c.decodeIfPresent(String.self, forKey: .purpose) ?? ""
         let rawChat = try c.decodeIfPresent(String.self, forKey: .chatID)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        chatID = (rawChat?.isEmpty == false) ? rawChat : nil
-        startedAtEpoch = try c.decodeIfPresent(Int64.self, forKey: .startedAtEpoch) ?? Int64(Date().timeIntervalSince1970)
+        self.init(
+            runId: try c.decode(String.self, forKey: .runID),
+            title: try c.decodeIfPresent(String.self, forKey: .title) ?? "Agent run",
+            harness: try c.decodeIfPresent(String.self, forKey: .harness) ?? "",
+            agentName: try c.decodeIfPresent(String.self, forKey: .agentName) ?? "",
+            purpose: try c.decodeIfPresent(String.self, forKey: .purpose) ?? "",
+            chatId: (rawChat?.isEmpty == false) ? rawChat : nil,
+            startedAtEpoch: try c.decodeIfPresent(Int64.self, forKey: .startedAtEpoch) ?? Int64(Date().timeIntervalSince1970)
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(runId, forKey: .runID)
+        try c.encode(title, forKey: .title)
+        try c.encode(harness, forKey: .harness)
+        try c.encode(agentName, forKey: .agentName)
+        try c.encode(purpose, forKey: .purpose)
+        try c.encodeIfPresent(chatId, forKey: .chatID)
+        try c.encode(startedAtEpoch, forKey: .startedAtEpoch)
     }
 
     public var startedAt: Date {
@@ -61,42 +80,15 @@ public struct AgentRunLiveActivityAttributesPayload: Codable, Hashable, Sendable
     }
 
     public var deepLinkURL: URL {
-        CompanionLiveActivityLogic.deepLinkURL(runID: runID, chatID: chatID)
+        CompanionLiveActivityLogic.deepLinkURL(runID: runId, chatID: chatId)
     }
 }
 
 /// Dynamic run progress state mirrored by Go's `push.LiveActivityContentState` and
 /// decoded directly by ActivityKit from APNs `content-state` JSON.
-public struct AgentRunLiveActivityState: Codable, Hashable, Sendable {
-    public var state: String
-    public var statusLabel: String
-    public var currentStep: String
-    public var toolCalls: Int
-    public var stepsDone: Int
-    public var stepsTotal: Int
-    public var needsAttention: Bool
-    public var updatedAtEpoch: Int64
+public typealias AgentRunLiveActivityState = CcCompLiveActivityState
 
-    public init(
-        state: String,
-        statusLabel: String,
-        currentStep: String = "",
-        toolCalls: Int = 0,
-        stepsDone: Int = 0,
-        stepsTotal: Int = 0,
-        needsAttention: Bool = false,
-        updatedAtEpoch: Int64 = 0
-    ) {
-        self.state = state
-        self.statusLabel = statusLabel
-        self.currentStep = currentStep
-        self.toolCalls = toolCalls
-        self.stepsDone = stepsDone
-        self.stepsTotal = stepsTotal
-        self.needsAttention = needsAttention
-        self.updatedAtEpoch = updatedAtEpoch
-    }
-
+extension CcCompLiveActivityState: Codable {
     public enum CodingKeys: String, CodingKey {
         case state
         case statusLabel = "status_label"
@@ -110,14 +102,28 @@ public struct AgentRunLiveActivityState: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "running"
-        statusLabel = try c.decodeIfPresent(String.self, forKey: .statusLabel) ?? "Working"
-        currentStep = try c.decodeIfPresent(String.self, forKey: .currentStep) ?? ""
-        toolCalls = try c.decodeIfPresent(Int.self, forKey: .toolCalls) ?? 0
-        stepsDone = try c.decodeIfPresent(Int.self, forKey: .stepsDone) ?? 0
-        stepsTotal = try c.decodeIfPresent(Int.self, forKey: .stepsTotal) ?? 0
-        needsAttention = try c.decodeIfPresent(Bool.self, forKey: .needsAttention) ?? false
-        updatedAtEpoch = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpoch) ?? 0
+        self.init(
+            state: try c.decodeIfPresent(String.self, forKey: .state) ?? "running",
+            statusLabel: try c.decodeIfPresent(String.self, forKey: .statusLabel) ?? "Working",
+            currentStep: try c.decodeIfPresent(String.self, forKey: .currentStep) ?? "",
+            toolCalls: try c.decodeIfPresent(Int64.self, forKey: .toolCalls) ?? 0,
+            stepsDone: try c.decodeIfPresent(Int64.self, forKey: .stepsDone) ?? 0,
+            stepsTotal: try c.decodeIfPresent(Int64.self, forKey: .stepsTotal) ?? 0,
+            needsAttention: try c.decodeIfPresent(Bool.self, forKey: .needsAttention) ?? false,
+            updatedAtEpoch: try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpoch) ?? 0
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(state, forKey: .state)
+        try c.encode(statusLabel, forKey: .statusLabel)
+        try c.encode(currentStep, forKey: .currentStep)
+        try c.encode(toolCalls, forKey: .toolCalls)
+        try c.encode(stepsDone, forKey: .stepsDone)
+        try c.encode(stepsTotal, forKey: .stepsTotal)
+        try c.encode(needsAttention, forKey: .needsAttention)
+        try c.encode(updatedAtEpoch, forKey: .updatedAtEpoch)
     }
 
     public var updatedAt: Date {
@@ -129,7 +135,7 @@ public struct AgentRunLiveActivityState: Codable, Hashable, Sendable {
     }
 
     public var progressFraction: Double? {
-        ccCompLiveActivityProgressFraction(stepsDone: Int64(stepsDone), stepsTotal: Int64(stepsTotal))
+        ccCompLiveActivityProgressFraction(stepsDone: stepsDone, stepsTotal: stepsTotal)
     }
 }
 
@@ -214,19 +220,7 @@ public enum CompanionLiveActivityLogic {
     public static let maxConcurrentLocalActivities = 3
 
     /// Minimal snapshot of an existing ActivityKit Live Activity used for reconciliation planning.
-    public struct ExistingActivitySnapshot: Hashable, Sendable {
-        public var activityID: String
-        public var runID: String
-        public var isTerminal: Bool
-        public var updatedAtEpoch: Int64
-
-        public init(activityID: String, runID: String, isTerminal: Bool, updatedAtEpoch: Int64 = 0) {
-            self.activityID = activityID
-            self.runID = runID
-            self.isTerminal = isTerminal
-            self.updatedAtEpoch = updatedAtEpoch
-        }
-    }
+    public typealias ExistingActivitySnapshot = CcCompExistingActivitySnapshot
 
     /// Reconciliation plan computed so finished and duplicate activities are ended BEFORE
     /// evaluating the concurrency cap for starting new local Live Activities.
@@ -271,14 +265,7 @@ public enum CompanionLiveActivityLogic {
         maxConcurrent: Int = maxConcurrentLocalActivities
     ) -> ReconcilePlan {
         let plan = ccCompLiveActivityPlanReconcile(
-            existing: existing.map {
-                CcCompExistingActivitySnapshot(
-                    activityId: $0.activityID,
-                    runId: $0.runID,
-                    isTerminal: $0.isTerminal,
-                    updatedAtEpoch: $0.updatedAtEpoch
-                )
-            },
+            existing: existing,
             liveRuns: liveRuns.map(rustRunSnapshot),
             nowEpochSecs: now.timeIntervalSince1970,
             maxConcurrent: Int64(maxConcurrent)
@@ -288,22 +275,8 @@ public enum CompanionLiveActivityLogic {
             primaryByRunID[item.runId] = item.activityId
         }
         return ReconcilePlan(
-            finishedActivitiesToEnd: plan.finishedActivitiesToEnd.map {
-                ExistingActivitySnapshot(
-                    activityID: $0.activityId,
-                    runID: $0.runId,
-                    isTerminal: $0.isTerminal,
-                    updatedAtEpoch: $0.updatedAtEpoch
-                )
-            },
-            duplicateActivitiesToEnd: plan.duplicateActivitiesToEnd.map {
-                ExistingActivitySnapshot(
-                    activityID: $0.activityId,
-                    runID: $0.runId,
-                    isTerminal: $0.isTerminal,
-                    updatedAtEpoch: $0.updatedAtEpoch
-                )
-            },
+            finishedActivitiesToEnd: plan.finishedActivitiesToEnd,
+            duplicateActivitiesToEnd: plan.duplicateActivitiesToEnd,
             primaryActivityIDByRunID: primaryByRunID,
             runIDsToStart: plan.runIdsToStart,
             remainingLiveCount: Int(plan.remainingLiveCount)
@@ -312,22 +285,22 @@ public enum CompanionLiveActivityLogic {
 
     /// API call to upload the device's ActivityKit push-to-start token.
     public static func registerStartTokenRequest(token: String, environment: String) -> APICall {
-        decodeAPICall(ccCompLiveActivityRegisterStartTokenRequest(token: token, environment: environment))
+        ccCompLiveActivityRegisterStartTokenRequest(token: token, environment: environment).apiCall
     }
 
     /// API call to clear the device's ActivityKit push-to-start token.
     public static func clearStartTokenRequest() -> APICall {
-        decodeAPICall(ccCompLiveActivityClearStartTokenRequest())
+        ccCompLiveActivityClearStartTokenRequest().apiCall
     }
 
     /// API call to register an active Live Activity's per-run APNs update token.
     public static func registerActivityTokenRequest(runID: String, token: String) -> APICall? {
-        ccCompLiveActivityRegisterActivityTokenRequest(runId: runID, token: token).map(decodeAPICall)
+        ccCompLiveActivityRegisterActivityTokenRequest(runId: runID, token: token)?.apiCall
     }
 
     /// API call to remove an ended/dismissed Live Activity's per-run APNs update token.
     public static func clearActivityTokenRequest(runID: String) -> APICall? {
-        ccCompLiveActivityClearActivityTokenRequest(runId: runID).map(decodeAPICall)
+        ccCompLiveActivityClearActivityTokenRequest(runId: runID)?.apiCall
     }
 
     /// Whether a run should be tracked with a Live Activity while the companion app is active.
@@ -337,47 +310,28 @@ public enum CompanionLiveActivityLogic {
 
     /// Builds static Live Activity attributes from an API run snapshot.
     public static func attributes(for run: API.Run) -> AgentRunLiveActivityAttributesPayload {
-        let attrs = ccCompLiveActivityAttributes(run: rustRunSnapshot(run), nowEpochSecs: Date().timeIntervalSince1970)
-        return AgentRunLiveActivityAttributesPayload(
-            runID: attrs.runId,
-            title: attrs.title,
-            harness: attrs.harness,
-            agentName: attrs.agentName,
-            purpose: attrs.purpose,
-            chatID: attrs.chatId,
-            startedAtEpoch: attrs.startedAtEpoch
-        )
+        ccCompLiveActivityAttributes(run: rustRunSnapshot(run), nowEpochSecs: Date().timeIntervalSince1970)
     }
 
     /// Builds mutable Live Activity content state from an API run snapshot.
     public static func contentState(for run: API.Run, now: Date = Date()) -> AgentRunLiveActivityState {
-        let s = ccCompLiveActivityContentState(run: rustRunSnapshot(run), nowEpochSecs: now.timeIntervalSince1970)
-        return AgentRunLiveActivityState(
-            state: s.state,
-            statusLabel: s.statusLabel,
-            currentStep: s.currentStep,
-            toolCalls: Int(s.toolCalls),
-            stepsDone: Int(s.stepsDone),
-            stepsTotal: Int(s.stepsTotal),
-            needsAttention: s.needsAttention,
-            updatedAtEpoch: s.updatedAtEpoch
-        )
+        ccCompLiveActivityContentState(run: rustRunSnapshot(run), nowEpochSecs: now.timeIntervalSince1970)
     }
 
     /// Compares two content states ignoring `updatedAtEpoch` so foreground polling doesn't
     /// issue redundant ActivityKit updates when nothing visible changed.
     public static func visiblyEqual(_ a: AgentRunLiveActivityState, _ b: AgentRunLiveActivityState) -> Bool {
-        ccCompLiveActivityVisiblyEqual(a: rustState(a), b: rustState(b))
+        ccCompLiveActivityVisiblyEqual(a: a, b: b)
     }
 
     /// Compact trailing label for the Dynamic Island pill when not showing a live timer.
     public static func compactTrailingBadge(for state: AgentRunLiveActivityState) -> String? {
-        ccCompLiveActivityCompactTrailingBadge(state: rustState(state))
+        ccCompLiveActivityCompactTrailingBadge(state: state)
     }
 
     /// SF Symbol for a run's current state (falls back to the harness symbol while active).
     public static func statusSymbol(for state: AgentRunLiveActivityState, harness: String) -> String {
-        ccCompLiveActivityStatusSymbol(state: rustState(state), harness: harness)
+        ccCompLiveActivityStatusSymbol(state: state, harness: harness)
     }
 
     /// Deep link opened when tapping the Lock Screen Live Activity or Dynamic Island.
@@ -400,22 +354,20 @@ public enum CompanionLiveActivityLogic {
             plan: run.plan.map { CcCompPlanStepInput(state: $0.state.rawValue, text: $0.text) }
         )
     }
+}
 
-    private static func rustState(_ state: AgentRunLiveActivityState) -> CcCompLiveActivityState {
-        CcCompLiveActivityState(
-            state: state.state,
-            statusLabel: state.statusLabel,
-            currentStep: state.currentStep,
-            toolCalls: Int64(state.toolCalls),
-            stepsDone: Int64(state.stepsDone),
-            stepsTotal: Int64(state.stepsTotal),
-            needsAttention: state.needsAttention,
-            updatedAtEpoch: state.updatedAtEpoch
-        )
+extension CcCompExistingActivitySnapshot {
+    public var activityID: String {
+        get { activityId }
+        set { activityId = newValue }
     }
 
-    private static func decodeAPICall(_ call: CcCompApiCall) -> APICall {
-        let body = (try? JSONDecoder().decode(APIBody.self, from: Data(call.bodyJson.utf8))) ?? [:]
-        return APICall(method: call.method, path: call.path, body: body)
+    public var runID: String {
+        get { runId }
+        set { runId = newValue }
+    }
+
+    public init(activityID: String, runID: String, isTerminal: Bool, updatedAtEpoch: Int64 = 0) {
+        self.init(activityId: activityID, runId: runID, isTerminal: isTerminal, updatedAtEpoch: updatedAtEpoch)
     }
 }

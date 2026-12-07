@@ -1,8 +1,6 @@
 //! Pure-Rust IEEE 802.3 CRC-32, base64 codec, and standard ZIP archive framing
 //! (Local File Header, Central Directory Header, End of Central Directory Record).
 
-use serde::{Deserialize, Serialize};
-
 const CRC_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
     let mut i = 0;
@@ -177,71 +175,30 @@ pub fn build_zip(entries: &[ZipEntryBytes]) -> Vec<u8> {
     out
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Crc32Input {
-    data_base64: String,
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlZipEntry {
+    pub path: String,
+    pub raw: Vec<u8>,
+    /// Optional pre-compressed raw-DEFLATE (method 8) bytes; used only if strictly smaller than `raw`.
+    pub deflated: Option<Vec<u8>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct Crc32Output {
-    crc32: u32,
+#[uniffi::export]
+pub fn kl_zip_crc32(data: Vec<u8>) -> u32 {
+    crc32(&data)
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ZipEntryJson {
-    path: String,
-    data_base64: String,
-    #[serde(default)]
-    deflated_base64: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct ZipArchiveInput {
-    entries: Vec<ZipEntryJson>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ZipArchiveOutput {
-    archive_base64: String,
-}
-
-pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
-    match op {
-        "zip.crc32" => {
-            let input: Crc32Input = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let bytes = base64_decode(&input.data_base64)?;
-            let out = Crc32Output {
-                crc32: crc32(&bytes),
-            };
-            serde_json::to_string(&out).map_err(|e| e.to_string())
-        }
-        "zip.archive" => {
-            let input: ZipArchiveInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let mut entries = Vec::with_capacity(input.entries.len());
-            for e in input.entries {
-                let raw = base64_decode(&e.data_base64)?;
-                let deflated = match e.deflated_base64 {
-                    Some(b64) => Some(base64_decode(&b64)?),
-                    None => None,
-                };
-                entries.push(ZipEntryBytes {
-                    path: e.path,
-                    raw,
-                    deflated,
-                });
-            }
-            let archive = build_zip(&entries);
-            let out = ZipArchiveOutput {
-                archive_base64: base64_encode(&archive),
-            };
-            serde_json::to_string(&out).map_err(|e| e.to_string())
-        }
-        _ => Err(format!("unknown zip op: {op}")),
-    }
+#[uniffi::export]
+pub fn kl_zip_archive(entries: Vec<KlZipEntry>) -> Vec<u8> {
+    let raw_entries: Vec<ZipEntryBytes> = entries
+        .into_iter()
+        .map(|e| ZipEntryBytes {
+            path: e.path,
+            raw: e.raw,
+            deflated: e.deflated,
+        })
+        .collect();
+    build_zip(&raw_entries)
 }
 
 #[cfg(test)]

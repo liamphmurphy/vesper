@@ -5,28 +5,10 @@ import VesperClient
 
 /// A searchable item type in the command palette: a filter chip (or More menu entry),
 /// an `is:` filter token, and the `/search` kinds it maps to.
-public enum CommandPaletteType: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
-    case page
-    case chat
-    case space
-    case people
-    case workflow
-    case memory
-    case canvas
-    case course
-    case library
-    case scheduled
-    case artifact
-    case app
-
+extension CommandPaletteType: Identifiable {
     public var id: String { rawValue }
-
-    /// Primary filter chips shown in the top bar (cycled with `Tab` / `⇧Tab`).
     public static let chipTypes: [CommandPaletteType] = [.page, .chat, .space, .people, .workflow]
-
-    /// Secondary types shown inside the `More +` popover.
     public static let moreTypes: [CommandPaletteType] = allCases.filter { !chipTypes.contains($0) }
-
     public var label: String {
         switch self {
         case .page: "Pages"
@@ -43,7 +25,6 @@ public enum CommandPaletteType: String, Codable, Sendable, CaseIterable, Hashabl
         case .app: "Apps"
         }
     }
-
     public var singularLabel: String {
         switch self {
         case .page: "Page"
@@ -60,8 +41,6 @@ public enum CommandPaletteType: String, Codable, Sendable, CaseIterable, Hashabl
         case .app: "App"
         }
     }
-
-    /// Plural noun for "+ N more …" and empty-state copy.
     public var noun: String {
         switch self {
         case .page: "pages"
@@ -78,10 +57,7 @@ public enum CommandPaletteType: String, Codable, Sendable, CaseIterable, Hashabl
         case .app: "apps"
         }
     }
-
     public var token: String { "is:\(rawValue)" }
-
-    /// The `/search` kind strings covered by this type.
     public var searchKinds: [String] {
         switch self {
         case .page: ["page"]
@@ -98,13 +74,10 @@ public enum CommandPaletteType: String, Codable, Sendable, CaseIterable, Hashabl
         case .app: []
         }
     }
-
-    /// Single `API.SearchType` when one kind covers this type (nil for multi-kind `.people` or local `.app`).
     public var singleSearchType: API.SearchType? {
         guard searchKinds.count == 1, let first = searchKinds.first else { return nil }
         return API.SearchType(rawValue: first)
     }
-
     public var sfSymbol: String {
         switch self {
         case .page: "doc.text"
@@ -125,107 +98,11 @@ public enum CommandPaletteType: String, Codable, Sendable, CaseIterable, Hashabl
 
 // MARK: - Filter, Query & Link Models
 
-public struct CommandPaletteFilters: Sendable, Equatable {
-    public var text: String
-    public var types: [CommandPaletteType]
-    public var status: String?
-    public var tokens: [String]
 
-    public init(text: String = "", types: [CommandPaletteType] = [], status: String? = nil, tokens: [String] = []) {
-        self.text = text
-        self.types = types
-        self.status = status
-        self.tokens = tokens
-    }
-}
-
-public struct CommandPaletteTextPart: Sendable, Equatable {
-    public var text: String
-    public var match: Bool
-
-    public init(text: String, match: Bool) {
-        self.text = text
-        self.match = match
-    }
-}
-
-public struct CommandPaletteLink: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var title: String
-    public var meta: String?
-    public var href: String
-    public var kind: String
-    public var status: String?
-
-    public init(id: String, title: String, meta: String? = nil, href: String, kind: String, status: String? = nil) {
-        self.id = id
-        self.title = title
-        self.meta = meta
-        self.href = href
-        self.kind = kind
-        self.status = status
-    }
-
-    fileprivate var rust: ShWsCpLink {
-        ShWsCpLink(id: id, title: title, meta: meta, href: href, kind: kind, status: status)
-    }
-
-    fileprivate init(_ raw: ShWsCpLink) {
-        self.id = raw.id
-        self.title = raw.title
-        self.meta = raw.meta
-        self.href = raw.href
-        self.kind = raw.kind
-        self.status = raw.status
-    }
-}
-
-public struct CommandPaletteMessageMatch: Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var href: String
-    public var snippet: String
-    public var author: String
-    public var at: String?
-
-    public init(id: String, href: String, snippet: String, author: String, at: String? = nil) {
-        self.id = id
-        self.href = href
-        self.snippet = snippet
-        self.author = author
-        self.at = at
-    }
-}
-
-public struct CommandPaletteChatMatch: Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var title: String
-    public var href: String
-    public var persona: String?
-    public var at: String?
-    public var score: Double
-    public var titled: Bool
-    public var messages: [CommandPaletteMessageMatch]
-
-    public init(
-        id: String,
-        title: String,
-        href: String,
-        persona: String? = nil,
-        at: String? = nil,
-        score: Double,
-        titled: Bool,
-        messages: [CommandPaletteMessageMatch] = []
-    ) {
-        self.id = id
-        self.title = title
-        self.href = href
-        self.persona = persona
-        self.at = at
-        self.score = score
-        self.titled = titled
-        self.messages = messages
-    }
-}
+public typealias CommandPaletteTextPart = ShWsCpTextPart
+public typealias CommandPaletteLink = ShWsCpLink
+public typealias CommandPaletteMessageMatch = ShWsCpMessageMatch
+public typealias CommandPaletteChatMatch = ShWsCpChatMatch
 
 public enum CommandPaletteScopeTarget: Sendable, Equatable, Hashable {
     case knowledge
@@ -239,12 +116,7 @@ public enum CommandPaletteScopeTarget: Sendable, Equatable, Hashable {
     }
 }
 
-public enum CommandPalettePageContext: Sendable, Equatable, Hashable {
-    case artifact(id: String)
-    case knowledge(id: String)
-    case wiki(path: String)
-    case customApp(slug: String)
-}
+public typealias CommandPalettePageContext = ShWsCpPageContext
 
 public enum CommandPaletteShortcut: Sendable, Equatable {
     case commandPalette
@@ -258,16 +130,7 @@ public enum CommandPaletteShortcutAction: Sendable, Equatable {
     case knowledgeQuickSwitcher
 }
 
-public struct CommandPaletteFacet: Sendable, Equatable, Hashable, Identifiable {
-    public var id: String { value }
-    public var value: String
-    public var count: Int
-
-    public init(value: String, count: Int) {
-        self.value = value
-        self.count = count
-    }
-}
+public typealias CommandPaletteFacet = ShWsCpFacet
 
 public struct CommandPaletteRankedGroup<Item> {
     public var type: CommandPaletteType
@@ -288,28 +151,7 @@ extension CommandPaletteRankedGroup: Sendable where Item: Sendable {}
 // MARK: - Panel Layout Geometry
 
 /// Pure screen-space geometry for the floating Command Palette `NSPanel`.
-public struct CommandPaletteRect: Sendable, Equatable {
-    public var x: Double
-    public var y: Double
-    public var width: Double
-    public var height: Double
-
-    public init(x: Double, y: Double, width: Double, height: Double) {
-        self.x = x
-        self.y = y
-        self.width = width
-        self.height = height
-    }
-
-    public var minX: Double { x }
-    public var maxX: Double { x + width }
-    public var midX: Double { x + width / 2 }
-    public var minY: Double { y }
-    public var maxY: Double { y + height }
-
-    fileprivate var rust: ShWsCpRect { ShWsCpRect(x: x, y: y, width: width, height: height) }
-    fileprivate init(_ r: ShWsCpRect) { self.x = r.x; self.y = r.y; self.width = r.width; self.height = r.height }
-}
+public typealias CommandPaletteRect = ShWsCpRect
 
 public enum CommandPaletteLayout {
     public static let defaultWidth: Double = 920
@@ -325,12 +167,12 @@ public enum CommandPaletteLayout {
         window: CommandPaletteRect?,
         visibleScreen: CommandPaletteRect
     ) -> CommandPaletteRect {
-        CommandPaletteRect(shWsCpPanelFrame(
+        shWsCpPanelFrame(
             preferredWidth: preferredWidth,
             preferredHeight: preferredHeight,
-            window: window?.rust,
-            visibleScreen: visibleScreen.rust
-        ))
+            window: window,
+            visibleScreen: visibleScreen
+        )
     }
 }
 
@@ -430,13 +272,7 @@ public enum CommandPaletteLogic {
     }
 
     public static func pageContext(path rawPath: String) -> CommandPalettePageContext? {
-        switch shWsCpPageContext(rawPath: rawPath) {
-        case .artifact(let id): return .artifact(id: id)
-        case .knowledge(let id): return .knowledge(id: id)
-        case .wiki(let path): return .wiki(path: path)
-        case .customApp(let slug): return .customApp(slug: slug)
-        case nil: return nil
-        }
+        shWsCpPageContext(rawPath: rawPath)
     }
 
     public static func projectOfKey(_ key: String) -> String {
@@ -458,11 +294,11 @@ public enum CommandPaletteLogic {
     // MARK: - Text Matching & Excerpts
 
     public static func snippetParts(_ snippet: String) -> [CommandPaletteTextPart] {
-        shWsCpSnippetParts(snippet: snippet).map { CommandPaletteTextPart(text: $0.text, match: $0.isMatch) }
+        shWsCpSnippetParts(snippet: snippet)
     }
 
     public static func matchParts(text: String, query: String) -> [CommandPaletteTextPart] {
-        shWsCpMatchParts(text: text, query: query).map { CommandPaletteTextPart(text: $0.text, match: $0.isMatch) }
+        shWsCpMatchParts(text: text, query: query)
     }
 
     public static func foundInBody(snippet: String, title: String) -> Bool {
@@ -526,7 +362,7 @@ public enum CommandPaletteLogic {
             displayId: target.displayId,
             href: target.href,
             status: target.status
-        )).map(CommandPaletteLink.init)
+        ))
     }
 
     public static func groupChats(_ hits: [API.SearchHit]) -> [CommandPaletteChatMatch] {
@@ -543,20 +379,7 @@ public enum CommandPaletteLogic {
                 updatedAt: hit.updatedAt
             )
         }
-        return shWsCpGroupChats(hits: inputs).map { chat in
-            CommandPaletteChatMatch(
-                id: chat.id,
-                title: chat.title,
-                href: chat.href,
-                persona: chat.persona,
-                at: chat.at,
-                score: chat.score,
-                titled: chat.titled,
-                messages: chat.messages.map {
-                    CommandPaletteMessageMatch(id: $0.id, href: $0.href, snippet: $0.snippet, author: $0.author, at: $0.at)
-                }
-            )
-        }
+        return shWsCpGroupChats(hits: inputs)
     }
 
     public static func rankGroups<Item>(
@@ -589,13 +412,13 @@ public enum CommandPaletteLogic {
     }
 
     public static func facets(_ values: [String?]) -> [CommandPaletteFacet] {
-        shWsCpFacets(values: values).map { CommandPaletteFacet(value: $0.value, count: Int($0.count)) }
+        shWsCpFacets(values: values)
     }
 
     // MARK: - Recents
 
     public static func pushRecent(_ list: [CommandPaletteLink], item: CommandPaletteLink, max maxCount: Int = maxRecent) -> [CommandPaletteLink] {
-        shWsCpPushRecent(list: list.map(\.rust), item: item.rust, maxCount: Int64(maxCount)).map(CommandPaletteLink.init)
+        shWsCpPushRecent(list: list, item: item, maxCount: Int64(maxCount))
     }
 
     public static func parseRecent(data: Data?) -> [CommandPaletteLink] {
@@ -610,4 +433,80 @@ public enum CommandPaletteLogic {
     public static func prefersLightText(onAccentHex hex: String) -> Bool {
         shWsCpPrefersLightText(hex: hex)
     }
+}
+
+extension ShWsCpTextPart {
+    public var match: Bool { isMatch }
+
+    public init(text: String, match: Bool) {
+        self.init(text: text, isMatch: match)
+    }
+}
+
+extension ShWsCpLink: Identifiable, Codable {
+    private enum CodingKeys: String, CodingKey {
+        case id, title, meta, href, kind, status
+    }
+
+    public init(id: String, title: String, meta: String? = nil, href: String, kind: String) {
+        self.init(id: id, title: title, meta: meta, href: href, kind: kind, status: nil)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            title: try c.decode(String.self, forKey: .title),
+            meta: try c.decodeIfPresent(String.self, forKey: .meta),
+            href: try c.decode(String.self, forKey: .href),
+            kind: try c.decode(String.self, forKey: .kind),
+            status: try c.decodeIfPresent(String.self, forKey: .status)
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(meta, forKey: .meta)
+        try c.encode(href, forKey: .href)
+        try c.encode(kind, forKey: .kind)
+        try c.encodeIfPresent(status, forKey: .status)
+    }
+}
+
+extension ShWsCpMessageMatch: Identifiable {
+    public init(id: String, href: String, snippet: String, author: String) {
+        self.init(id: id, href: href, snippet: snippet, author: author, at: nil)
+    }
+}
+
+extension ShWsCpChatMatch: Identifiable {
+    public init(
+        id: String,
+        title: String,
+        href: String,
+        persona: String? = nil,
+        at: String? = nil,
+        score: Double,
+        titled: Bool
+    ) {
+        self.init(id: id, title: title, href: href, persona: persona, at: at, score: score, titled: titled, messages: [])
+    }
+}
+
+extension ShWsCpFacet: Identifiable {
+    public var id: String { value }
+
+    public init(value: String, count: Int) {
+        self.init(value: value, count: Int64(count))
+    }
+}
+
+extension ShWsCpRect {
+    public var minX: Double { x }
+    public var maxX: Double { x + width }
+    public var midX: Double { x + width / 2 }
+    public var minY: Double { y }
+    public var maxY: Double { y + height }
 }

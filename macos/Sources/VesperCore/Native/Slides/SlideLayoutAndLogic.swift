@@ -6,32 +6,11 @@ import VesperClient
 
 // MARK: - Slide Display List & Layout Engine (parity with web/lib/slides/layout.ts)
 
-public struct SlideRotation: Sendable, Equatable, Hashable {
-    public var deg: Double
-    public var cx: Double
-    public var cy: Double
+public typealias SlideRotation = SlRotation
 
-    public init(deg: Double, cx: Double, cy: Double) {
-        self.deg = deg
-        self.cx = cx
-        self.cy = cy
-    }
-}
+public typealias SlideDrawOp = SlDrawOp
 
-public enum SlideDrawOp: Sendable, Equatable {
-    case rect(x: Double, y: Double, w: Double, h: Double, r: Double, fill: SlideResolvedPaint?, fillOpacity: Double?, stroke: String?, sw: Double, strokeOpacity: Double?, dash: [Double], rot: SlideRotation?, el: String?)
-    case ellipse(x: Double, y: Double, w: Double, h: Double, fill: SlideResolvedPaint?, fillOpacity: Double?, stroke: String?, sw: Double, strokeOpacity: Double?, dash: [Double], rot: SlideRotation?, el: String)
-    case path(segs: [SlidePathSeg], box: SlideFrame, fill: SlideResolvedPaint?, fillOpacity: Double?, stroke: String?, sw: Double, strokeOpacity: Double?, dash: [Double], rot: SlideRotation?, el: String)
-    case line(x1: Double, y1: Double, x2: Double, y2: Double, stroke: String, sw: Double, strokeOpacity: Double?, dash: [Double], startArrow: Bool, endArrow: Bool, rot: SlideRotation?, el: String)
-    case image(asset: String, x: Double, y: Double, w: Double, h: Double, src: SlideFrame, alt: String, opacity: Double?, rot: SlideRotation?, el: String)
-    case highlight(x: Double, y: Double, w: Double, h: Double, fill: String, rot: SlideRotation?, el: String)
-    case text(x: Double, y: Double, text: String, slot: SlideFontSlot, bold: Bool, italic: Bool, size: Double, color: String, underline: Bool, strike: Bool, w: Double, rot: SlideRotation?, el: String)
-}
-
-public struct LaidSlide: Sendable, Equatable {
-    public var ops: [SlideDrawOp]
-    public var overflow: Set<String>
-}
+public typealias LaidSlide = SlLaidSlide
 
 public enum SlideLayoutEngine: Sendable {
     public typealias MeasureFn = @Sendable (_ text: String, _ slot: SlideFontSlot, _ bold: Bool, _ italic: Bool, _ size: Double) -> Double
@@ -61,29 +40,20 @@ public enum SlideLayoutEngine: Sendable {
     }
 
     public static func lineHeight(for p: SlideParagraph) -> Double {
-        guard let json = SlideRustBridge.encodeJSON(p),
-              let h = try? slLineHeight(paragraphJson: json) else {
-            let maxRun = p.runs.map(\.size).max() ?? 44
-            return maxRun * SlideConstants.lineHeightMultiplier * (p.lineSpacing ?? 1)
-        }
-        return h
+        slLineHeight(paragraph: p)
     }
 
     public static func textFrame(for element: SlideElement) -> SlideFrame {
-        guard let json = SlideRustBridge.encodeJSON(element),
-              let f = try? slTextFrame(elementJson: json) else {
-            return element.frame
-        }
-        return SlideFrame(sl: f)
+        slTextFrame(element: element)
     }
 
     public static func imageSource(for img: SlideImageElement, asset: SlideAsset) -> SlideFrame {
-        SlideFrame(sl: slImageSource(
-            frame: img.frame.slValue,
-            crop: img.crop?.slValue,
+        slImageSource(
+            frame: img.frame,
+            crop: img.crop,
             assetW: Int64(asset.w),
             assetH: Int64(asset.h)
-        ))
+        )
     }
 
     public static func layoutText(
@@ -94,28 +64,19 @@ public enum SlideLayoutEngine: Sendable {
         el: String,
         rot: SlideRotation?
     ) -> (ops: [SlideDrawOp], overflow: Bool, height: Double) {
-        guard let boxJson = SlideRustBridge.encodeJSON(box) else {
-            return ([], false, 0)
-        }
         let measured = collectMeasuredWidths(theme: theme, boxes: [(box, frame)], measure: measure)
-        guard let res = try? slLayoutText(
-            theme: theme.slValue,
-            boxJson: boxJson,
-            frame: frame.slValue,
+        let res = slLayoutText(
+            theme: theme,
+            textBox: box,
+            frame: frame,
             measuredWidths: measured,
             el: el,
-            rot: rot?.slValue
-        ) else {
-            return ([], false, 0)
-        }
-        return (res.ops.map(SlideDrawOp.init(sl:)), res.overflow, res.height)
+            rot: rot
+        )
+        return (res.ops, res.overflow, res.height)
     }
 
     public static func layoutSlide(deck: SlideDeck, slide: Slide, measure: MeasureFn = coreTextMeasure) -> LaidSlide {
-        guard let deckJson = SlideRustBridge.encodeSafeDeckJSON(deck),
-              let slideJson = SlideRustBridge.encodeSafeSlideJSON(slide) else {
-            return LaidSlide(ops: [], overflow: [])
-        }
         var boxes: [(SlideTextBox, SlideFrame)] = []
         for el in SlideArrangeLogic.flatten(slide.elements) {
             if let tb = el.textBox {
@@ -123,10 +84,7 @@ public enum SlideLayoutEngine: Sendable {
             }
         }
         let measured = collectMeasuredWidths(theme: deck.theme, boxes: boxes, measure: measure)
-        guard let laid = try? slLayoutSlide(deckJson: deckJson, slideJson: slideJson, measuredWidths: measured) else {
-            return LaidSlide(ops: [], overflow: [])
-        }
-        return LaidSlide(ops: laid.ops.map(SlideDrawOp.init(sl:)), overflow: Set(laid.overflow))
+        return slLayoutSlide(deck: deck, slide: slide, measuredWidths: measured)
     }
 
     private struct MeasureCacheKey: Hashable {
@@ -152,7 +110,7 @@ public enum SlideLayoutEngine: Sendable {
             if seen.insert(key).inserted {
                 out.append(SlMeasuredWidth(
                     text: text,
-                    slot: slot.slValue,
+                    slot: slot,
                     bold: bold,
                     italic: italic,
                     size: size,
@@ -211,118 +169,119 @@ public enum SlideLayoutEngine: Sendable {
 
 // MARK: - Arrange, Snap & Group Logic (parity with arrange.ts & group.ts)
 
-public struct SlideBox: Sendable, Equatable {
-    public var l: Double
-    public var t: Double
-    public var r: Double
-    public var b: Double
+public typealias SlideBox = SlBox
 
-    public init(l: Double, t: Double, r: Double, b: Double) {
-        self.l = l
-        self.t = t
-        self.r = r
-        self.b = b
-    }
-
-    public var frame: SlideFrame { SlideFrame(x: l, y: t, w: r - l, h: b - t) }
+public extension SlBox {
+    var frame: SlideFrame { SlideFrame(x: l, y: t, w: r - l, h: b - t) }
 }
 
-public enum SlideZOrder: String, Sendable { case forward, backward, front, back }
-public enum SlideAlignOp: String, Sendable { case left, center, right, top, middle, bottom }
+public typealias SlideZOrder = SlZOrder
+
+public extension SlZOrder {
+    var rawValue: String {
+        switch self {
+        case .forward: "forward"
+        case .backward: "backward"
+        case .front: "front"
+        case .back: "back"
+        }
+    }
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "forward": self = .forward
+        case "backward": self = .backward
+        case "front": self = .front
+        case "back": self = .back
+        default: return nil
+        }
+    }
+}
+
+public typealias SlideAlignOp = SlAlignOp
+
+public extension SlAlignOp {
+    var rawValue: String {
+        switch self {
+        case .left: "left"
+        case .center: "center"
+        case .right: "right"
+        case .top: "top"
+        case .middle: "middle"
+        case .bottom: "bottom"
+        }
+    }
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "left": self = .left
+        case "center": self = .center
+        case "right": self = .right
+        case "top": self = .top
+        case "middle": self = .middle
+        case "bottom": self = .bottom
+        default: return nil
+        }
+    }
+}
 
 public enum SlideArrangeLogic: Sendable {
     public static func boxOf(_ f: SlideFrame) -> SlideBox {
-        SlideBox(sl: slBoxOf(frame: f.slValue))
+        slBoxOf(frame: f)
     }
 
     public static func unionBox(_ frames: [SlideFrame]) -> SlideBox? {
-        slUnionBox(frames: frames.map(\.slValue)).map(SlideBox.init(sl:))
+        slUnionBox(frames: frames)
     }
 
     public static func reorder(_ elements: [SlideElement], ids: Set<String>, op: SlideZOrder) -> [SlideElement] {
-        guard let inJson = SlideRustBridge.encodeJSON(elements),
-              let outJson = try? slReorderJson(elementsJson: inJson, ids: Array(ids), op: op.slValue),
-              let decoded = SlideRustBridge.decodeJSON([SlideElement].self, from: outJson) else {
-            return elements
-        }
-        return decoded
+        slReorder(elements: elements, ids: Array(ids), op: op)
     }
 
     public static func duplicate(_ elements: [SlideElement], ids: Set<String>, offset: Double = 40) -> (elements: [SlideElement], ids: [String]) {
-        guard let inJson = SlideRustBridge.encodeJSON(elements),
-              let res = try? slDuplicateJson(elementsJson: inJson, ids: Array(ids), offset: offset),
-              let decoded = SlideRustBridge.decodeJSON([SlideElement].self, from: res.elementsJson) else {
-            return (elements, [])
-        }
-        return (decoded, res.ids)
+        let res = slDuplicate(elements: elements, ids: Array(ids), offset: offset)
+        return (res.elements, res.ids)
     }
 
     public static func align(_ frames: [String: SlideFrame], op: SlideAlignOp, to target: SlideBox) -> [String: SlideFrame] {
-        slAlignFrames(frames: frames.mapValues(\.slValue), op: op.slValue, target: target.slValue)
-            .mapValues(SlideFrame.init(sl:))
+        slAlignFrames(frames: frames, op: op, target: target)
     }
 
     public static func distribute(_ frames: [String: SlideFrame], horizontal: Bool) -> [String: SlideFrame] {
-        slDistributeFrames(frames: frames.mapValues(\.slValue), horizontal: horizontal)
-            .mapValues(SlideFrame.init(sl:))
+        slDistributeFrames(frames: frames, horizontal: horizontal)
     }
 
     public static func snapMove(box: SlideBox, slideWidth: Double, slideHeight: Double, others: [SlideFrame], threshold: Double = 14) -> (dx: Double, dy: Double, guidesX: [Double], guidesY: [Double]) {
         let res = slSnapMove(
-            targetBox: box.slValue,
+            targetBox: box,
             slideWidth: slideWidth,
             slideHeight: slideHeight,
-            others: others.map(\.slValue),
+            others: others,
             threshold: threshold
         )
         return (res.dx, res.dy, res.guidesX, res.guidesY)
     }
 
     public static func fitGroup(_ g: SlideGroupElement) -> SlideGroupElement {
-        guard let inJson = SlideRustBridge.encodeJSON(g),
-              let outJson = try? slFitGroupJson(groupJson: inJson),
-              let decoded = SlideRustBridge.decodeJSON(SlideGroupElement.self, from: outJson) else {
-            return g
-        }
-        return decoded
+        slFitGroup(group: g)
     }
 
     public static func withFrame(_ element: SlideElement, frame: SlideFrame) -> SlideElement {
-        guard let inJson = SlideRustBridge.encodeJSON(element),
-              let outJson = try? slWithFrameJson(elementJson: inJson, frame: frame.slValue),
-              let decoded = SlideRustBridge.decodeJSON(SlideElement.self, from: outJson) else {
-            var copy = element
-            copy.frame = frame
-            return copy
-        }
-        return decoded
+        slWithFrame(element: element, frame: frame)
     }
 
     public static func groupElements(_ elements: [SlideElement], ids: Set<String>) -> (elements: [SlideElement], id: String)? {
-        guard let inJson = SlideRustBridge.encodeJSON(elements),
-              let res = try? slGroupElementsJson(elementsJson: inJson, ids: Array(ids)),
-              let decoded = SlideRustBridge.decodeJSON([SlideElement].self, from: res.elementsJson) else {
-            return nil
-        }
-        return (decoded, res.groupId)
+        guard let res = slGroupElements(elements: elements, ids: Array(ids)) else { return nil }
+        return (res.elements, res.groupId)
     }
 
     public static func ungroupElements(_ elements: [SlideElement], ids: Set<String>) -> (elements: [SlideElement], ids: [String]) {
-        guard let inJson = SlideRustBridge.encodeJSON(elements),
-              let res = try? slUngroupElementsJson(elementsJson: inJson, ids: Array(ids)),
-              let decoded = SlideRustBridge.decodeJSON([SlideElement].self, from: res.elementsJson) else {
-            return (elements, [])
-        }
-        return (decoded, res.ids)
+        let res = slUngroupElements(elements: elements, ids: Array(ids))
+        return (res.elements, res.ids)
     }
 
     public static func removeDeep(_ elements: [SlideElement], ids: Set<String>) -> [SlideElement] {
-        guard let inJson = SlideRustBridge.encodeJSON(elements),
-              let outJson = try? slRemoveDeepJson(elementsJson: inJson, ids: Array(ids)),
-              let decoded = SlideRustBridge.decodeJSON([SlideElement].self, from: outJson) else {
-            return elements
-        }
-        return decoded
+        slRemoveDeep(elements: elements, ids: Array(ids))
     }
 
     public static func mapDeep(_ elements: [SlideElement], ids: Set<String>, _ transform: (SlideElement) -> SlideElement) -> [SlideElement] {
@@ -332,7 +291,7 @@ public enum SlideArrangeLogic: Sendable {
                 let kids = g.elements.map { ids.contains($0.id) ? transform($0) : $0 }
                 if kids != g.elements {
                     g.elements = kids
-                    n = .group(fitGroup(g))
+                    n = .group(value: fitGroup(g))
                 }
             }
             return n
@@ -340,79 +299,64 @@ public enum SlideArrangeLogic: Sendable {
     }
 
     public static func flatten(_ elements: [SlideElement]) -> [SlideElement] {
-        guard let inJson = SlideRustBridge.encodeJSON(elements),
-              let outJson = try? slFlattenJson(elementsJson: inJson),
-              let decoded = SlideRustBridge.decodeJSON([SlideElement].self, from: outJson) else {
-            return elements
-        }
-        return decoded
+        slFlatten(elements: elements)
     }
 
     /// Replaces a text box's paragraphs with plain newline-delimited lines, preserving per-paragraph
     /// formatting and falling back safely when the text box has zero paragraphs.
     public static func applyingPlainText(_ text: String, to box: SlideTextBox) -> [SlideParagraph] {
-        guard let boxJson = SlideRustBridge.encodeJSON(box),
-              let outJson = try? slApplyingPlainTextJson(text: text, boxJson: boxJson),
-              let decoded = SlideRustBridge.decodeJSON([SlideParagraph].self, from: outJson) else {
-            return box.paragraphs
-        }
-        return decoded
+        slApplyingPlainText(text: text, textBox: box)
     }
 }
 
 // MARK: - Slides Review Diff & 3-Way Merge (parity with web/lib/slides/review.ts)
 
-public struct SlideReviewChange: Sendable, Equatable, Identifiable {
-    public enum Kind: String, Sendable { case added, removed, moved, modified, theme }
-    public let id: Int
-    public let kind: Kind
-    public let slideId: String?
-    public let before: Slide?
-    public let after: Slide?
-    public let position: Int
-    public let title: String
-    public let details: [String]
+public typealias SlideReviewChange = SlDeckReviewChange
+
+extension SlDeckReviewChange: Identifiable {
+    public typealias Kind = SlReviewChangeKind
+
+    public var id: Int { Int(idRaw) }
+    public var position: Int { Int(positionRaw) }
+}
+
+public extension SlReviewChangeKind {
+    var rawValue: String {
+        switch self {
+        case .added: "added"
+        case .removed: "removed"
+        case .moved: "moved"
+        case .modified: "modified"
+        case .theme: "theme"
+        }
+    }
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "added": self = .added
+        case "removed": self = .removed
+        case "moved": self = .moved
+        case "modified": self = .modified
+        case "theme": self = .theme
+        default: return nil
+        }
+    }
 }
 
 public enum SlideReviewLogic: Sendable {
     public static func deckChanges(base: SlideDeck, head: SlideDeck) -> [SlideReviewChange] {
-        guard let baseJson = SlideRustBridge.encodeSafeDeckJSON(base),
-              let headJson = SlideRustBridge.encodeSafeDeckJSON(head),
-              let changes = try? slDeckChanges(baseJson: baseJson, headJson: headJson) else {
-            return []
-        }
-        return changes.map(SlideReviewChange.init(sl:))
+        slDeckChanges(base: base, head: head)
     }
 
     public static func resolveDeck(base: SlideDeck, head: SlideDeck, changes: [SlideReviewChange], decisions: [Int: DocReviewDecision]) -> SlideDeck {
-        guard let baseJson = SlideRustBridge.encodeSafeDeckJSON(base),
-              let headJson = SlideRustBridge.encodeSafeDeckJSON(head) else {
-            return head
-        }
-        let slChanges = changes.map(\.slValue)
         let slDecisions = decisions.map { (id, decision) in
             SlReviewDecisionEntry(id: Int64(id), decision: decision == .reject ? .reject : .accept)
         }
-        guard let outJson = try? slResolveDeck(
-            baseJson: baseJson,
-            headJson: headJson,
-            changes: slChanges,
-            decisions: slDecisions
-        ),
-              let decoded = SlideRustBridge.decodeJSON(SlideDeck.self, from: outJson) else {
-            return head
-        }
-        return decoded
+        return slResolveDeck(base: base, head: head, changes: changes, decisions: slDecisions)
     }
 
     public static func mergeDecks(base: SlideDeck, mine: SlideDeck, theirs: SlideDeck) -> SlideDeck? {
-        guard let baseJson = SlideRustBridge.encodeSafeDeckJSON(base),
-              let mineJson = SlideRustBridge.encodeSafeDeckJSON(mine),
-              let theirsJson = SlideRustBridge.encodeSafeDeckJSON(theirs),
-              let outJson = try? slMergeDecks(baseJson: baseJson, mineJson: mineJson, theirsJson: theirsJson) else {
-            return nil
-        }
-        return SlideRustBridge.decodeJSON(SlideDeck.self, from: outJson)
+        slMergeDecks(base: base, mine: mine, theirs: theirs)
     }
 }
 
@@ -685,153 +629,8 @@ public enum SlideExporters {
     /// Builds a native, editable PowerPoint `.pptx` OpenXML archive (with `prstGeom` shapes,
     /// editable text runs, bullets, `a:gradFill` gradients, cropped media, speaker notes, and groups).
     public static func exportPPTX(deck: SlideDeck, assetBytes: [String: Data]) -> Data {
-        guard let deckJson = SlideRustBridge.encodeSafeDeckJSON(deck) else {
-            return Data()
-        }
         let slAssets = assetBytes.map { SlAssetBytes(assetId: $0.key, bytes: $0.value) }
-        guard let entries = try? slBuildPptxEntries(deckJson: deckJson, assets: slAssets) else {
-            return Data()
-        }
+        let entries = slBuildPptxEntries(deck: deck, assets: slAssets)
         return MinimalZipWriter.archive(entries.map { MinimalZipWriter.Entry(path: $0.path, data: $0.data) })
-    }
-}
-
-// MARK: - Rust Layout/Arrange/Review FFI Conversions
-
-private extension SlideRotation {
-    var slValue: SlRotation { SlRotation(deg: deg, cx: cx, cy: cy) }
-    init(sl: SlRotation) { self.init(deg: sl.deg, cx: sl.cx, cy: sl.cy) }
-}
-
-private extension SlideDrawOp {
-    init(sl: SlDrawOp) {
-        switch sl {
-        case let .rect(x, y, w, h, r, fill, fillOpacity, stroke, sw, strokeOpacity, dash, rot, el):
-            self = .rect(
-                x: x, y: y, w: w, h: h, r: r,
-                fill: fill.map(SlideResolvedPaint.init(sl:)),
-                fillOpacity: fillOpacity, stroke: stroke, sw: sw, strokeOpacity: strokeOpacity,
-                dash: dash, rot: rot.map(SlideRotation.init(sl:)), el: el
-            )
-        case let .ellipse(x, y, w, h, fill, fillOpacity, stroke, sw, strokeOpacity, dash, rot, el):
-            self = .ellipse(
-                x: x, y: y, w: w, h: h,
-                fill: fill.map(SlideResolvedPaint.init(sl:)),
-                fillOpacity: fillOpacity, stroke: stroke, sw: sw, strokeOpacity: strokeOpacity,
-                dash: dash, rot: rot.map(SlideRotation.init(sl:)), el: el
-            )
-        case let .path(segs, frame, fill, fillOpacity, stroke, sw, strokeOpacity, dash, rot, el):
-            self = .path(
-                segs: segs.map(SlidePathSeg.init(sl:)),
-                box: SlideFrame(sl: frame),
-                fill: fill.map(SlideResolvedPaint.init(sl:)),
-                fillOpacity: fillOpacity, stroke: stroke, sw: sw, strokeOpacity: strokeOpacity,
-                dash: dash, rot: rot.map(SlideRotation.init(sl:)), el: el
-            )
-        case let .line(x1, y1, x2, y2, stroke, sw, strokeOpacity, dash, startArrow, endArrow, rot, el):
-            self = .line(
-                x1: x1, y1: y1, x2: x2, y2: y2,
-                stroke: stroke, sw: sw, strokeOpacity: strokeOpacity, dash: dash,
-                startArrow: startArrow, endArrow: endArrow,
-                rot: rot.map(SlideRotation.init(sl:)), el: el
-            )
-        case let .image(asset, x, y, w, h, src, alt, opacity, rot, el):
-            self = .image(
-                asset: asset, x: x, y: y, w: w, h: h,
-                src: SlideFrame(sl: src), alt: alt, opacity: opacity,
-                rot: rot.map(SlideRotation.init(sl:)), el: el
-            )
-        case let .highlight(x, y, w, h, fill, rot, el):
-            self = .highlight(
-                x: x, y: y, w: w, h: h, fill: fill,
-                rot: rot.map(SlideRotation.init(sl:)), el: el
-            )
-        case let .text(x, y, text, slot, bold, italic, size, color, underline, strike, w, rot, el):
-            self = .text(
-                x: x, y: y, text: text, slot: SlideFontSlot(sl: slot),
-                bold: bold, italic: italic, size: size, color: color,
-                underline: underline, strike: strike, w: w,
-                rot: rot.map(SlideRotation.init(sl:)), el: el
-            )
-        }
-    }
-}
-
-private extension SlideBox {
-    var slValue: SlBox { SlBox(l: l, t: t, r: r, b: b) }
-    init(sl: SlBox) { self.init(l: sl.l, t: sl.t, r: sl.r, b: sl.b) }
-}
-
-private extension SlideZOrder {
-    var slValue: SlZOrder {
-        switch self {
-        case .forward: .forward
-        case .backward: .backward
-        case .front: .front
-        case .back: .back
-        }
-    }
-}
-
-private extension SlideAlignOp {
-    var slValue: SlAlignOp {
-        switch self {
-        case .left: .left
-        case .center: .center
-        case .right: .right
-        case .top: .top
-        case .middle: .middle
-        case .bottom: .bottom
-        }
-    }
-}
-
-private extension SlideReviewChange.Kind {
-    var slValue: SlReviewChangeKind {
-        switch self {
-        case .added: .added
-        case .removed: .removed
-        case .moved: .moved
-        case .modified: .modified
-        case .theme: .theme
-        }
-    }
-
-    init(sl: SlReviewChangeKind) {
-        switch sl {
-        case .added: self = .added
-        case .removed: self = .removed
-        case .moved: self = .moved
-        case .modified: self = .modified
-        case .theme: self = .theme
-        }
-    }
-}
-
-private extension SlideReviewChange {
-    init(sl: SlReviewChange) {
-        self.init(
-            id: Int(sl.id),
-            kind: Kind(sl: sl.kind),
-            slideId: sl.slideId,
-            before: sl.beforeJson.flatMap { SlideRustBridge.decodeJSON(Slide.self, from: $0) },
-            after: sl.afterJson.flatMap { SlideRustBridge.decodeJSON(Slide.self, from: $0) },
-            position: Int(sl.position),
-            title: sl.title,
-            details: sl.details
-        )
-    }
-
-    var slValue: SlReviewChange {
-        SlReviewChange(
-            id: Int64(id),
-            kind: kind.slValue,
-            slideId: slideId,
-            beforeJson: before.flatMap(SlideRustBridge.encodeSafeSlideJSON),
-            afterJson: after.flatMap(SlideRustBridge.encodeSafeSlideJSON),
-            position: Int64(position),
-            title: title,
-            details: details
-        )
     }
 }

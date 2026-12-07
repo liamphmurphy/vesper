@@ -56,65 +56,7 @@ public enum SpaceBoardLogic {
         }
     }
 
-    public struct Row: Equatable, Sendable, Identifiable {
-        public var id: String { chatId }
-        public let chatId: String
-        public let section: Section
-        public let title: String
-        public let personaId: String?
-        public let personaName: String
-        public let running: Bool
-        public let status: Status
-        public let meta: String
-        /// When the row last changed (or, for something waiting on you, when the wait began).
-        public let timestamp: String
-        /// A coordinator thread paused on its token budget; the row offers the budget decisions.
-        public let budgetPaused: Bool
-        /// Lower sorts first within Waiting on You.
-        public let priority: Int
-
-        public var action: Action { Action.forSection(section) }
-
-        public init(
-            chatId: String,
-            section: Section,
-            title: String,
-            personaId: String?,
-            personaName: String,
-            running: Bool,
-            status: Status,
-            meta: String,
-            timestamp: String,
-            budgetPaused: Bool = false,
-            priority: Int = 0
-        ) {
-            self.chatId = chatId
-            self.section = section
-            self.title = title
-            self.personaId = personaId
-            self.personaName = personaName
-            self.running = running
-            self.status = status
-            self.meta = meta
-            self.timestamp = timestamp
-            self.budgetPaused = budgetPaused
-            self.priority = priority
-        }
-
-        fileprivate init(_ raw: ShWsSpaceBoardRow) {
-            self.chatId = raw.chatId
-            self.section = Section(rawValue: raw.section) ?? .working
-            self.title = raw.title
-            self.personaId = raw.personaId
-            self.personaName = raw.personaName
-            self.running = raw.running
-            self.status = Status(raw.statusLabel, Tone(rawValue: raw.statusTone) ?? .neutral)
-            self.meta = raw.meta
-            self.timestamp = raw.timestamp
-            self.budgetPaused = raw.budgetPaused
-            self.priority = Int(raw.priority)
-        }
-    }
+    public typealias Row = ShWsSpaceBoardRow
 
     public struct Board: Equatable, Sendable {
         public var waitingOnYou: [Row] = []
@@ -176,95 +118,55 @@ public enum SpaceBoardLogic {
         let tasksById = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let inboxById = Dictionary(inbox.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
-        let chatInputs = chats.map {
-            ShWsSpaceBoardChatInput(
-                id: $0.id,
-                title: $0.title,
-                state: $0.state.rawValue,
-                unread: Int64($0.unread),
-                personaId: $0.persona?.id,
-                personaName: $0.persona?.name,
-                preview: $0.preview,
-                error: $0.error,
-                workBranches: $0.workBranches ?? [],
-                lastMessageAt: $0.lastMessageAt,
-                updatedAt: $0.updatedAt,
-                createdAt: $0.createdAt
-            )
-        }
-        let threadInputs = threads.map {
-            ShWsSpaceBoardThreadInput(
-                chatId: $0.chatId,
-                title: $0.title,
-                personaId: $0.personaId,
-                personaName: $0.personaName,
-                chatState: $0.chatState.rawValue,
-                coordinatorState: $0.coordinatorState.rawValue,
-                branches: $0.branches ?? [],
-                prNumber: $0.prNumber.map(Int64.init),
-                prState: $0.prState,
-                digestSummary: $0.digest?.summary,
-                resolutionNote: $0.resolutionNote,
-                brief: $0.brief,
-                filesChangedCount: Int64($0.digest?.filesChanged?.count ?? 0),
-                pendingApprovals: Int64($0.pendingApprovals),
-                budgetPausedReason: $0.budgetPausedReason?.rawValue,
-                tokensUsed: Int64($0.tokensUsed),
-                tokenBudgetCap: $0.tokenBudgetCap.map(Int64.init),
-                updatedAt: $0.updatedAt
-            )
-        }
-        let branchInputs = branches.map {
-            ShWsSpaceBoardBranchInput(
-                chatId: $0.chatId,
-                branch: $0.branch,
-                active: $0.active,
-                prNumber: $0.prNumber.map(Int64.init),
-                prState: $0.prState?.rawValue,
-                pushState: $0.pushState,
-                hasPrUrl: $0.prUrl != nil,
-                live: $0.live,
-                dirty: $0.dirty,
-                updatedAt: $0.updatedAt
-            )
-        }
-        let inboxInputs = inbox.map {
-            ShWsSpaceBoardInboxInput(
-                id: $0.id,
-                kind: $0.kind.rawValue,
-                chatId: $0.chatId,
-                title: $0.title,
-                summary: $0.summary,
-                createdAt: $0.createdAt,
-                needsYou: $0.needsYou,
-                read: $0.read,
-                resolved: $0.resolved
-            )
-        }
-        let taskInputs = tasks.map {
-            ShWsSpaceBoardTaskInput(
-                id: $0.id,
-                done: $0.done,
-                position: Int64($0.position),
-                updatedAt: $0.updatedAt
-            )
-        }
-
         let built = shWsSpaceBoardBuild(
-            chats: chatInputs,
-            threads: threadInputs,
-            branches: branchInputs,
-            inbox: inboxInputs,
-            tasks: taskInputs,
+            chats: chats.map {
+                ShWsSpaceBoardChatInput(
+                    id: $0.id,
+                    title: $0.title,
+                    state: $0.state.rawValue,
+                    unread: Int64($0.unread),
+                    personaId: $0.persona?.id,
+                    personaName: $0.persona?.name,
+                    preview: $0.preview,
+                    error: $0.error,
+                    workBranches: $0.workBranches ?? [],
+                    lastMessageAt: $0.lastMessageAt,
+                    updatedAt: $0.updatedAt,
+                    createdAt: $0.createdAt
+                )
+            },
+            threads: threads.map(projectThread),
+            branches: branches.map(projectBranch),
+            inbox: inbox.map {
+                ShWsSpaceBoardInboxInput(
+                    id: $0.id,
+                    kind: $0.kind.rawValue,
+                    chatId: $0.chatId,
+                    title: $0.title,
+                    summary: $0.summary,
+                    createdAt: $0.createdAt,
+                    needsYou: $0.needsYou,
+                    read: $0.read,
+                    resolved: $0.resolved
+                )
+            },
+            tasks: tasks.map {
+                ShWsSpaceBoardTaskInput(
+                    id: $0.id,
+                    done: $0.done,
+                    position: Int64($0.position),
+                    updatedAt: $0.updatedAt
+                )
+            },
             coordinatorChatId: coordinatorChatId,
             nowEpoch: now.timeIntervalSince1970
         )
 
         var board = Board()
-        board.waitingOnYou = built.waitingOnYou.map(Row.init)
-        board.working = built.working.map(Row.init)
-        board.readyForReview = built.readyForReview.map(Row.init)
-        board.doneThisWeek = built.doneThisWeek.map(Row.init)
+        board.waitingOnYou = built.waitingOnYou
+        board.working = built.working
+        board.readyForReview = built.readyForReview
+        board.doneThisWeek = built.doneThisWeek
         board.backlog = built.backlogTaskIds.compactMap { tasksById[$0] }
         board.doneTasks = built.doneTaskIds.compactMap { tasksById[$0] }
         board.conversations = built.conversationChatIds.compactMap { chatsById[$0] }
@@ -316,58 +218,52 @@ public enum SpaceBoardLogic {
 
     /// Branches with an open or draft pull request.
     public static func openPRCount(_ branches: [API.ChatSpaceBranch]) -> Int {
-        let inputs = branches.map {
-            ShWsSpaceBoardBranchInput(
-                chatId: $0.chatId,
-                branch: $0.branch,
-                active: $0.active,
-                prNumber: $0.prNumber.map(Int64.init),
-                prState: $0.prState?.rawValue,
-                pushState: $0.pushState,
-                hasPrUrl: $0.prUrl != nil,
-                live: $0.live,
-                dirty: $0.dirty,
-                updatedAt: $0.updatedAt
-            )
-        }
-        return Int(shWsSpaceBoardOpenPrCount(branches: inputs))
+        Int(shWsSpaceBoardOpenPrCount(branches: branches.map(projectBranch)))
     }
 
-    public struct BudgetSummary: Equatable, Sendable {
-        public let used: Int
-        /// Sum of the active threads' caps; nil when any of them is uncapped.
-        public let cap: Int?
-
-        public var label: String { SpaceCoordinatorLogic.budgetLabel(used: used, cap: cap) }
-        public var fraction: Double? { SpaceCoordinatorLogic.budgetFraction(used: used, cap: cap) }
-    }
+    public typealias BudgetSummary = ShWsSpaceBoardBudgetSummary
 
     /// Token spend across the Coordinator's unresolved threads, or nil when it has none.
     public static func budgetSummary(_ threads: [API.SpaceCoordinatorThread]) -> BudgetSummary? {
-        let inputs = threads.map {
-            ShWsSpaceBoardThreadInput(
-                chatId: $0.chatId,
-                title: $0.title,
-                personaId: $0.personaId,
-                personaName: $0.personaName,
-                chatState: $0.chatState.rawValue,
-                coordinatorState: $0.coordinatorState.rawValue,
-                branches: $0.branches ?? [],
-                prNumber: $0.prNumber.map(Int64.init),
-                prState: $0.prState,
-                digestSummary: $0.digest?.summary,
-                resolutionNote: $0.resolutionNote,
-                brief: $0.brief,
-                filesChangedCount: Int64($0.digest?.filesChanged?.count ?? 0),
-                pendingApprovals: Int64($0.pendingApprovals),
-                budgetPausedReason: $0.budgetPausedReason?.rawValue,
-                tokensUsed: Int64($0.tokensUsed),
-                tokenBudgetCap: $0.tokenBudgetCap.map(Int64.init),
-                updatedAt: $0.updatedAt
-            )
-        }
-        guard let res = shWsSpaceBoardBudgetSummary(threads: inputs) else { return nil }
-        return BudgetSummary(used: Int(res.used), cap: res.cap.map(Int.init))
+        shWsSpaceBoardBudgetSummary(threads: threads.map(projectThread))
+    }
+
+    private static func projectThread(_ t: API.SpaceCoordinatorThread) -> ShWsSpaceBoardThreadInput {
+        ShWsSpaceBoardThreadInput(
+            chatId: t.chatId,
+            title: t.title,
+            personaId: t.personaId,
+            personaName: t.personaName,
+            chatState: t.chatState.rawValue,
+            coordinatorState: t.coordinatorState.rawValue,
+            branches: t.branches ?? [],
+            prNumber: t.prNumber.map(Int64.init),
+            prState: t.prState,
+            digestSummary: t.digest?.summary,
+            resolutionNote: t.resolutionNote,
+            brief: t.brief,
+            filesChangedCount: Int64(t.digest?.filesChanged?.count ?? 0),
+            pendingApprovals: Int64(t.pendingApprovals),
+            budgetPausedReason: t.budgetPausedReason?.rawValue,
+            tokensUsed: Int64(t.tokensUsed),
+            tokenBudgetCap: t.tokenBudgetCap.map(Int64.init),
+            updatedAt: t.updatedAt
+        )
+    }
+
+    private static func projectBranch(_ b: API.ChatSpaceBranch) -> ShWsSpaceBoardBranchInput {
+        ShWsSpaceBoardBranchInput(
+            chatId: b.chatId,
+            branch: b.branch,
+            active: b.active,
+            prNumber: b.prNumber.map(Int64.init),
+            prState: b.prState?.rawValue,
+            pushState: b.pushState,
+            hasPrUrl: b.prUrl != nil,
+            live: b.live,
+            dirty: b.dirty,
+            updatedAt: b.updatedAt
+        )
     }
 
     // MARK: - Find
@@ -416,4 +312,50 @@ public enum SpaceBoardLogic {
     static func firstLine(_ text: String?) -> String? {
         shWsSpaceBoardFirstLine(text: text)
     }
+}
+
+extension ShWsSpaceBoardRow: Identifiable {
+    public var id: String { chatId }
+
+    public var status: SpaceBoardLogic.Status {
+        SpaceBoardLogic.Status(statusLabel, SpaceBoardLogic.Tone(rawValue: statusTone) ?? .neutral)
+    }
+
+    public var action: SpaceBoardLogic.Action {
+        .forSection(SpaceBoardLogic.Section(rawValue: section) ?? .working)
+    }
+
+    public init(
+        chatId: String,
+        section: SpaceBoardLogic.Section,
+        title: String,
+        personaId: String?,
+        personaName: String,
+        running: Bool,
+        status: SpaceBoardLogic.Status,
+        meta: String,
+        timestamp: String,
+        budgetPaused: Bool = false,
+        priority: Int = 0
+    ) {
+        self.init(
+            chatId: chatId,
+            section: section.rawValue,
+            title: title,
+            personaId: personaId,
+            personaName: personaName,
+            running: running,
+            statusLabel: status.label,
+            statusTone: status.tone.rawValue,
+            meta: meta,
+            timestamp: timestamp,
+            budgetPaused: budgetPaused,
+            priority: Int64(priority)
+        )
+    }
+}
+
+extension ShWsSpaceBoardBudgetSummary {
+    public var label: String { SpaceCoordinatorLogic.budgetLabel(used: Int(used), cap: cap.map(Int.init)) }
+    public var fraction: Double? { SpaceCoordinatorLogic.budgetFraction(used: Int(used), cap: cap.map(Int.init)) }
 }

@@ -4,15 +4,8 @@ import VesperClient
 // MARK: - Document Segments
 
 /// A contiguous prose slice between embedded tables.
-public struct KnowledgeProseSegment: Sendable, Equatable, Hashable, Identifiable {
-    public let id: String
-    public var text: String
-
-    public init(id: String, text: String) {
-        self.id = id
-        self.text = text
-    }
-}
+public typealias KnowledgeProseSegment = KeProseSegment
+extension KeProseSegment: Identifiable {}
 
 /// Either a prose slice, an embedded GFM pipe table, or a fenced rich block.
 public enum KnowledgeDocumentSegment: Sendable, Equatable, Hashable, Identifiable {
@@ -207,126 +200,67 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         self.segments = Self.buildSegments(from: markdown)
     }
 
-    // MARK: Rust DTOs
+    // MARK: Typed FFI Adapters
 
-    private struct RangeDTO: Codable {
-        let location: Int
-        let length: Int
-
-        init(_ r: NSRange) {
-            self.location = max(0, r.location)
-            self.length = max(0, r.length)
-        }
-
-        var nsRange: NSRange { NSRange(location: location, length: length) }
-    }
-
-    private struct SegmentDescriptorDTO: Decodable {
-        let type: String
-        let id: String?
-        let text: String?
-        let table: MarkdownTableModel.TableDTO?
-        let block: KnowledgeRichBlockModel.ScannedDTO?
-    }
-
-    private struct DocSegmentInputDTO: Encodable {
-        let type: String
-        let text: String?
-        let id: String?
-        let headers: [String]?
-        let rows: [[String]]?
-        let alignments: [String]?
-        let line_ending: String?
-        let body: String?
-        let serialized: String?
-
-        init(_ seg: KnowledgeDocumentSegment) {
-            switch seg {
-            case .prose(let p):
-                self.type = "prose"; self.text = p.text; self.id = nil; self.headers = nil
-                self.rows = nil; self.alignments = nil; self.line_ending = nil; self.body = nil; self.serialized = nil
-            case .table(let t):
-                self.type = "table"; self.text = nil; self.id = t.id; self.headers = t.headers
-                self.rows = t.rows; self.alignments = t.alignments.map(\.rawValue)
-                self.line_ending = t.lineEnding; self.body = nil; self.serialized = t.serialize()
-            case .richBlock(let b):
-                self.type = "richBlock"; self.text = nil; self.id = nil; self.headers = nil
-                self.rows = nil; self.alignments = nil; self.line_ending = nil
-                self.body = b.body; self.serialized = b.serialize()
-            }
+    private static func toKeSegmentInput(_ seg: KnowledgeDocumentSegment) -> KeDocSegmentInput {
+        switch seg {
+        case .prose(let p):
+            .prose(text: p.text)
+        case .table(let t):
+            .table(
+                id: t.id,
+                headers: t.headers,
+                rows: t.rows,
+                alignments: t.alignments,
+                lineEnding: t.lineEnding,
+                serialized: t.serialize()
+            )
+        case .richBlock(let b):
+            .richBlock(body: b.body, serialized: b.serialize())
         }
     }
 
-    private struct DocPositionDTO: Codable {
-        let type: String
-        let segment_index: Int
-        let row: Int?
-        let column: Int?
-        let utf16_offset: Int
-
-        init(_ p: DocumentPosition) {
-            switch p {
-            case .prose(let seg, let off):
-                self.type = "prose"; self.segment_index = max(0, seg); self.row = nil; self.column = nil; self.utf16_offset = max(0, off)
-            case .tableCell(let seg, let r, let c, let off):
-                self.type = "tableCell"; self.segment_index = max(0, seg); self.row = max(0, r); self.column = max(0, c); self.utf16_offset = max(0, off)
-            case .richBlock(let seg, let off):
-                self.type = "richBlock"; self.segment_index = max(0, seg); self.row = nil; self.column = nil; self.utf16_offset = max(0, off)
-            }
-        }
-
-        var model: DocumentPosition? {
-            switch type {
-            case "prose": return .prose(segmentIndex: segment_index, utf16Offset: utf16_offset)
-            case "tableCell": return .tableCell(segmentIndex: segment_index, row: row ?? 0, column: column ?? 0, utf16Offset: utf16_offset)
-            case "richBlock": return .richBlock(segmentIndex: segment_index, utf16Offset: utf16_offset)
-            default: return nil
-            }
+    private static func toKePosition(_ p: DocumentPosition) -> KeDocPosition {
+        switch p {
+        case .prose(let seg, let off):
+            .prose(segmentIndex: Int64(max(0, seg)), utf16Offset: Int64(max(0, off)))
+        case .tableCell(let seg, let r, let c, let off):
+            .tableCell(segmentIndex: Int64(max(0, seg)), row: Int64(max(0, r)), column: Int64(max(0, c)), utf16Offset: Int64(max(0, off)))
+        case .richBlock(let seg, let off):
+            .richBlock(segmentIndex: Int64(max(0, seg)), utf16Offset: Int64(max(0, off)))
         }
     }
 
-    private struct DocSelectionDTO: Encodable {
-        let anchor: DocPositionDTO
-        let focus: DocPositionDTO
-
-        init(_ s: DocumentSelection) {
-            self.anchor = DocPositionDTO(s.anchor)
-            self.focus = DocPositionDTO(s.focus)
+    private static func fromKePosition(_ p: KeDocPosition) -> DocumentPosition {
+        switch p {
+        case .prose(let seg, let off):
+            .prose(segmentIndex: Int(seg), utf16Offset: Int(off))
+        case .tableCell(let seg, let r, let c, let off):
+            .tableCell(segmentIndex: Int(seg), row: Int(r), column: Int(c), utf16Offset: Int(off))
+        case .richBlock(let seg, let off):
+            .richBlock(segmentIndex: Int(seg), utf16Offset: Int(off))
         }
-    }
-
-    private struct FindMatchDTO: Decodable {
-        let position: DocPositionDTO
-        let range: RangeDTO
-        let matched_text: String
-        let is_in_table: Bool
     }
 
     private static func buildSegments(from markdown: String) -> [KnowledgeDocumentSegment] {
-        struct Req: Encodable { let markdown: String }
-        let json = knEditorCall(op: "document.build_segments", inputJson: RustBridge.encode(Req(markdown: markdown)))
-        let dtos = RustBridge.decode([SegmentDescriptorDTO].self, from: json, fallback: [])
-        guard !dtos.isEmpty else {
+        let descriptors = keDocumentBuildSegments(markdown: markdown)
+        guard !descriptors.isEmpty else {
             return [.prose(KnowledgeProseSegment(id: "prose-0", text: markdown))]
         }
         var result: [KnowledgeDocumentSegment] = []
-        result.reserveCapacity(dtos.count)
-        for dto in dtos {
-            switch dto.type {
-            case "prose":
-                result.append(.prose(KnowledgeProseSegment(id: dto.id ?? "prose-\(result.count)", text: dto.text ?? "")))
-            case "table":
-                if let tableDTO = dto.table {
-                    result.append(.table(tableDTO.model))
-                }
-            case "richBlock":
-                if let blockDTO = dto.block, let model = blockDTO.toModel() {
+        result.reserveCapacity(descriptors.count)
+        for desc in descriptors {
+            switch desc {
+            case .prose(let id, let text):
+                result.append(.prose(KnowledgeProseSegment(id: id, text: text)))
+            case .table(let table):
+                result.append(.table(MarkdownTableModel(table)))
+            case .richBlock(let block):
+                if let model = KnowledgeRichBlockModel.fromScanned(block) {
                     result.append(.richBlock(model))
-                } else if let blockDTO = dto.block {
-                    result.append(.prose(KnowledgeProseSegment(id: "prose-\(result.count)", text: blockDTO.original_raw_text)))
+                } else {
+                    result.append(.prose(KnowledgeProseSegment(id: "prose-\(result.count)", text: block.originalRawText)))
                 }
-            default:
-                break
             }
         }
         return result.isEmpty ? [.prose(KnowledgeProseSegment(id: "prose-0", text: markdown))] : result
@@ -375,12 +309,8 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
     /// Computes the current UTF-16 range of `segments[index]` within `serialize()`.
     public func serializedUTF16Range(ofSegment index: Int) -> NSRange? {
         guard index >= 0, index < segments.count else { return nil }
-        struct Req: Encodable { let segment_texts: [String]; let index: Int }
-        let json = knEditorCall(
-            op: "document.serialized_utf16_range",
-            inputJson: RustBridge.encode(Req(segment_texts: segments.map(\.serializedText), index: index))
-        )
-        return RustBridge.decode(RangeDTO?.self, from: json, fallback: nil)?.nsRange
+        return keDocumentSerializedUtf16Range(segmentTexts: segments.map(\.serializedText), index: Int64(index))
+            .map { NSRange(location: Int($0.location), length: Int($0.length)) }
     }
 
     // MARK: Surgical Prose & Table Edits (with Unified Undo/Redo)
@@ -398,12 +328,11 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
               case .prose(var prose) = segments[segmentIndex] else {
             return false
         }
-        struct Req: Encodable { let text: String; let range: RangeDTO; let replacement: String }
-        let json = knEditorCall(
-            op: "document.replace_prose",
-            inputJson: RustBridge.encode(Req(text: prose.text, range: RangeDTO(range), replacement: replacement))
-        )
-        guard let updated = RustBridge.decode(String?.self, from: json, fallback: nil) else {
+        guard let updated = keDocumentReplaceProse(
+            text: prose.text,
+            range: KeUtf16Range(location: Int64(range.location), length: Int64(range.length)),
+            replacement: replacement
+        ) else {
             return false
         }
 
@@ -559,12 +488,7 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         if segmentIndex > 0, segmentIndex < segments.count,
            case .prose(var prev) = segments[segmentIndex - 1],
            case .prose(let next) = segments[segmentIndex] {
-            struct Req: Encodable { let prev_text: String; let next_text: String }
-            let json = knEditorCall(
-                op: "document.coalesce_prose",
-                inputJson: RustBridge.encode(Req(prev_text: prev.text, next_text: next.text))
-            )
-            prev.text = RustBridge.decode(String.self, from: json, fallback: prev.text + next.text)
+            prev.text = keDocumentCoalesceProse(prevText: prev.text, nextText: next.text)
             segments[segmentIndex - 1] = .prose(prev)
             segments.remove(at: segmentIndex)
         }
@@ -607,18 +531,13 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
     /// prose and embedded table cells (for Copy / `⌘C`).
     public func selectedMarkdown(for selection: DocumentSelection) -> String {
         guard !selection.isCollapsed else { return "" }
-        struct Req: Encodable {
-            let segments: [DocSegmentInputDTO]
-            let selection: DocSelectionDTO
-        }
-        let json = knEditorCall(
-            op: "document.selected_markdown",
-            inputJson: RustBridge.encode(Req(
-                segments: segments.map(DocSegmentInputDTO.init),
-                selection: DocSelectionDTO(selection)
-            ))
+        return keDocumentSelectedMarkdown(
+            segments: segments.map(Self.toKeSegmentInput),
+            selection: KeDocSelection(
+                anchor: Self.toKePosition(selection.anchor),
+                focus: Self.toKePosition(selection.focus)
+            )
         )
-        return RustBridge.decode(String.self, from: json, fallback: "")
     }
 
     // MARK: Hard Case 2 — Unified Find (`⌘F`) Across Prose & Table Cells
@@ -627,27 +546,16 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
     /// in strict document order.
     public func findMatches(query: String, caseSensitive: Bool = false) -> [DocumentFindMatch] {
         guard FindLogic.shouldSearch(query: query) else { return [] }
-        struct Req: Encodable {
-            let segments: [DocSegmentInputDTO]
-            let query: String
-            let case_sensitive: Bool
-        }
-        let json = knEditorCall(
-            op: "document.find_matches",
-            inputJson: RustBridge.encode(Req(
-                segments: segments.map(DocSegmentInputDTO.init),
-                query: query,
-                case_sensitive: caseSensitive
-            ))
-        )
-        let dtos = RustBridge.decode([FindMatchDTO].self, from: json, fallback: [])
-        return dtos.compactMap { dto in
-            guard let pos = dto.position.model else { return nil }
-            return DocumentFindMatch(
-                position: pos,
-                range: dto.range.nsRange,
-                matchedText: dto.matched_text,
-                isInTable: dto.is_in_table
+        return keDocumentFindMatches(
+            segments: segments.map(Self.toKeSegmentInput),
+            query: query,
+            caseSensitive: caseSensitive
+        ).map { m in
+            DocumentFindMatch(
+                position: Self.fromKePosition(m.position),
+                range: NSRange(location: Int(m.range.location), length: Int(m.range.length)),
+                matchedText: m.matchedText,
+                isInTable: m.isInTable
             )
         }
     }

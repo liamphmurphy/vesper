@@ -13,39 +13,7 @@ public enum SSE {
 
     /// The whole hint of one stream line: its type, ids, and optional ephemeral streaming payload.
     public static func event(fromLine line: String) -> ServerEvent? {
-        seParseSseLine(line: line).map(serverEvent(from:))
-    }
-
-    static func serverEvent(from raw: SeServerEvent) -> ServerEvent {
-        let chatDelta = raw.chatDelta.map { d in
-            ChatDeltaPayload(
-                chatId: d.chatId,
-                runId: d.runId,
-                turnId: d.turnId,
-                seq: Int(d.seq),
-                delta: d.delta,
-                reset: d.reset,
-                done: d.done
-            )
-        }
-        let runEvent = raw.runEvent.map { r in
-            let decodedPayload: [String: JSONValue]
-            if r.payloadJson != "{}",
-               let data = r.payloadJson.data(using: .utf8),
-               let parsed = try? JSONDecoder().decode([String: JSONValue].self, from: data) {
-                decodedPayload = parsed
-            } else {
-                decodedPayload = [:]
-            }
-            return RunEventPushPayload(
-                runId: r.runId,
-                chatId: r.chatId,
-                eventType: r.eventType,
-                at: r.at,
-                payload: decodedPayload
-            )
-        }
-        return ServerEvent(type: raw.eventType, ids: raw.ids, chatDelta: chatDelta, runEvent: runEvent)
+        seParseSseLine(line: line)
     }
 
     /// Builds an `SSEConnector` backed by a custom `URLSession` (e.g. a TLS-pinned companion session).
@@ -153,8 +121,7 @@ public final class EventStream {
                         if let retryMs = parserState.retryMs {
                             reconnectState.serverRetryMs = retryMs
                         }
-                        if let rawEvent = step.event {
-                            let event = SSE.serverEvent(from: rawEvent)
+                        if let event = step.event {
                             self?.onEvent?(event.type)
                             self?.onServerEvent?(event)
                         }

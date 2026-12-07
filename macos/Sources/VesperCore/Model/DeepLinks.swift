@@ -6,10 +6,7 @@ import VesperClient
 
 public let vesperScheme = "vesper"
 
-public enum DeepLinkTarget: Sendable, Equatable {
-    case navigate(path: String)
-    case capture
-}
+public typealias DeepLinkTarget = ShBrDeepLinkTarget
 
 public enum DeepLinkResult: Sendable, Equatable {
     case ok(DeepLinkTarget)
@@ -22,10 +19,7 @@ public enum DeepLinks {
     public static func parse(_ raw: String) -> DeepLinkResult {
         switch shBrDeepLinkParse(raw: raw) {
         case .ok(let target):
-            switch target {
-            case .navigate(let path): return .ok(.navigate(path: path))
-            case .capture: return .ok(.capture)
-            }
+            return .ok(target)
         case .rejected(let reason):
             return .rejected(reason)
         }

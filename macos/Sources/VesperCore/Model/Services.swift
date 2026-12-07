@@ -11,51 +11,7 @@ public enum QuickActions {
     public static let filesName = "Send to Vesper"
     public static let textName = "Send Text to Vesper"
 
-    public struct Spec: Sendable, Equatable {
-        public var name: String
-        public var script: String
-        /// 0: stdin (text), 1: as arguments (files).
-        public var inputMethod: Int
-        public var inputType: String
-        public var sendFileTypes: [String]
-        public var sendTypes: [String]
-
-        var ffiValue: ShSetQuickActionSpec {
-            ShSetQuickActionSpec(
-                name: name,
-                script: script,
-                inputMethod: Int64(inputMethod),
-                inputType: inputType,
-                sendFileTypes: sendFileTypes,
-                sendTypes: sendTypes
-            )
-        }
-
-        init(ffi: ShSetQuickActionSpec) {
-            self.name = ffi.name
-            self.script = ffi.script
-            self.inputMethod = Int(ffi.inputMethod)
-            self.inputType = ffi.inputType
-            self.sendFileTypes = ffi.sendFileTypes
-            self.sendTypes = ffi.sendTypes
-        }
-
-        public init(
-            name: String,
-            script: String,
-            inputMethod: Int,
-            inputType: String,
-            sendFileTypes: [String],
-            sendTypes: [String]
-        ) {
-            self.name = name
-            self.script = script
-            self.inputMethod = inputMethod
-            self.inputType = inputType
-            self.sendFileTypes = sendFileTypes
-            self.sendTypes = sendTypes
-        }
-    }
+    public typealias Spec = ShSetQuickActionSpec
 
     /// Single-quotes for a POSIX shell.
     public static func shQuote(_ s: String) -> String {
@@ -71,15 +27,15 @@ public enum QuickActions {
     }
 
     public static func specs(appPath: String) -> [Spec] {
-        shSetServicesSpecs(appPath: appPath).map(Spec.init(ffi:))
+        shSetServicesSpecs(appPath: appPath)
     }
 
     public static func infoPlist(_ spec: Spec) -> String {
-        shSetServicesInfoPlist(spec: spec.ffiValue)
+        shSetServicesInfoPlist(spec: spec)
     }
 
     public static func documentWflow(_ spec: Spec) -> String {
-        shSetServicesDocumentWflow(spec: spec.ffiValue)
+        shSetServicesDocumentWflow(spec: spec)
     }
 
     /// ~/Library/Services

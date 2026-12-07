@@ -3,14 +3,7 @@ import VesperClient
 
 /// Pure logic for automatic subagent tier routing and per-harness Deep / Standard / Fast model ladders.
 public enum SubagentTierRulesLogic {
-    public struct HarnessSpec: Sendable, Equatable, Identifiable {
-        public let id: String
-        public let label: String
-        public init(id: String, label: String) {
-            self.id = id
-            self.label = label
-        }
-    }
+    public typealias HarnessSpec = ShSetSubagentHarnessSpec
 
     public enum TierKey: String, CaseIterable, Sendable, Identifiable {
         case deep
@@ -23,9 +16,7 @@ public enum SubagentTierRulesLogic {
         }
     }
 
-    public static let harnesses: [HarnessSpec] = shSetSubagentHarnesses().map {
-        HarnessSpec(id: $0.id, label: $0.label)
-    }
+    public static let harnesses: [HarnessSpec] = shSetSubagentHarnesses()
 
     private static func ffiEntry(_ entry: API.SubagentTierModels) -> ShSetSubagentTierModels {
         ShSetSubagentTierModels(deep: entry.deep, standard: entry.standard, fast: entry.fast)
@@ -77,3 +68,5 @@ public enum SubagentTierRulesLogic {
             .mapValues(apiEntry)
     }
 }
+
+extension ShSetSubagentHarnessSpec: Identifiable {}

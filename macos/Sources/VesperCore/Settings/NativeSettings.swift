@@ -11,13 +11,6 @@ public enum NotificationKind {
 }
 
 /// Approval surfaces Touch ID can guard.
-public enum TouchIdScope: String, Sendable, Codable, CaseIterable {
-    case runApprovals = "run_approvals"
-    case pushRequests = "push_requests"
-    case connectorApprovals = "connector_approvals"
-    case secretApprovals = "secret_approvals"
-    case vmCapabilities = "vm_capabilities"
-}
 
 public enum SleepPolicy: String, Sendable, Codable, CaseIterable { case keep, pause }
 
@@ -35,42 +28,22 @@ public let defaultScreenshotShortcut = "Alt+Shift+S"
 public let defaultShowHideShortcut = "Alt+Shift+V"
 public let defaultUpdateFeedURL = "https://api.github.com/repos/liamphmurphy/vesper/releases/latest"
 
-public struct QuietHours: Sendable, Codable, Equatable {
-    public var enabled: Bool
-    public var start: String
-    public var end: String
-    public init(enabled: Bool = false, start: String = "22:00", end: String = "08:00") {
-        self.enabled = enabled
-        self.start = start
-        self.end = end
-    }
-}
 
 /// Which alerts to show and how (settings `notifications`, and the policy functions' input).
-public struct NotificationPolicy: Sendable, Codable, Equatable {
-    public var enabled: Bool
-    /// By inbox kind (see `NotificationKind.all`). A kind that isn't listed is on.
-    public var kinds: [String: Bool]
-    /// Approve/Decline and inline Reply buttons on approvals and questions.
-    public var actions: Bool
-    /// Group alerts for the same run or ticket in Notification Center.
-    public var groupByWork: Bool
-    /// Alert once when a ticket or planning run completes or fails.
-    public var runFinished: Bool
-    public var sound: Bool
-    public var quietHours: QuietHours
-
+extension NotificationPolicy {
     public init(
         enabled: Bool = true, kinds: [String: Bool]? = nil, actions: Bool = true, groupByWork: Bool = true,
         runFinished: Bool = true, sound: Bool = true, quietHours: QuietHours = QuietHours()
     ) {
-        self.enabled = enabled
-        self.kinds = kinds ?? Dictionary(uniqueKeysWithValues: NotificationKind.all.map { ($0, true) })
-        self.actions = actions
-        self.groupByWork = groupByWork
-        self.runFinished = runFinished
-        self.sound = sound
-        self.quietHours = quietHours
+        self.init(
+            enabled: enabled,
+            kinds: kinds ?? Dictionary(uniqueKeysWithValues: NotificationKind.all.map { ($0, true) }),
+            actions: actions,
+            groupByWork: groupByWork,
+            runFinished: runFinished,
+            sound: sound,
+            quietHours: quietHours
+        )
     }
 }
 

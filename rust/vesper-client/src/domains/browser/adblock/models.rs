@@ -210,6 +210,264 @@ pub fn validate_subscription_url(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "lowercase")]
+pub enum BrAdBlockCategory {
+    Ads,
+    Trackers,
+    Annoyances,
+    Scriptlets,
+}
+
+impl From<AdBlockCategory> for BrAdBlockCategory {
+    fn from(v: AdBlockCategory) -> Self {
+        match v {
+            AdBlockCategory::Ads => Self::Ads,
+            AdBlockCategory::Trackers => Self::Trackers,
+            AdBlockCategory::Annoyances => Self::Annoyances,
+            AdBlockCategory::Scriptlets => Self::Scriptlets,
+        }
+    }
+}
+
+impl From<BrAdBlockCategory> for AdBlockCategory {
+    fn from(v: BrAdBlockCategory) -> Self {
+        match v {
+            BrAdBlockCategory::Ads => Self::Ads,
+            BrAdBlockCategory::Trackers => Self::Trackers,
+            BrAdBlockCategory::Annoyances => Self::Annoyances,
+            BrAdBlockCategory::Scriptlets => Self::Scriptlets,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "lowercase")]
+pub enum BrAdBlockChunkKind {
+    Network,
+    Cosmetic,
+}
+
+impl From<ChunkKind> for BrAdBlockChunkKind {
+    fn from(v: ChunkKind) -> Self {
+        match v {
+            ChunkKind::Network => Self::Network,
+            ChunkKind::Cosmetic => Self::Cosmetic,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrCompiledRuleChunk {
+    pub id: String,
+    pub category: BrAdBlockCategory,
+    pub kind: BrAdBlockChunkKind,
+    pub raw_rule_count: i64,
+    pub json: String,
+    pub content_hash: String,
+}
+
+impl From<CompiledRuleChunk> for BrCompiledRuleChunk {
+    fn from(c: CompiledRuleChunk) -> Self {
+        Self {
+            id: c.id,
+            category: c.category.into(),
+            kind: c.kind.into(),
+            raw_rule_count: i64::try_from(c.rule_count).unwrap_or(i64::MAX),
+            json: c.json,
+            content_hash: c.content_hash,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrScriptletRule {
+    pub name: String,
+    pub args: Vec<String>,
+    pub include_domains: Vec<String>,
+    pub exclude_domains: Vec<String>,
+}
+
+impl From<ScriptletRule> for BrScriptletRule {
+    fn from(r: ScriptletRule) -> Self {
+        Self {
+            name: r.name,
+            args: r.args,
+            include_domains: r.include_domains,
+            exclude_domains: r.exclude_domains,
+        }
+    }
+}
+
+impl From<BrScriptletRule> for ScriptletRule {
+    fn from(r: BrScriptletRule) -> Self {
+        Self {
+            name: r.name,
+            args: r.args,
+            include_domains: r.include_domains,
+            exclude_domains: r.exclude_domains,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrExtendedCssRule {
+    pub selector: String,
+    pub include_domains: Vec<String>,
+    pub exclude_domains: Vec<String>,
+    pub remove_node: bool,
+    pub style_css: Option<String>,
+}
+
+impl From<ExtendedCssRule> for BrExtendedCssRule {
+    fn from(r: ExtendedCssRule) -> Self {
+        Self {
+            selector: r.selector,
+            include_domains: r.include_domains,
+            exclude_domains: r.exclude_domains,
+            remove_node: r.remove_node,
+            style_css: r.style_css,
+        }
+    }
+}
+
+impl From<BrExtendedCssRule> for ExtendedCssRule {
+    fn from(r: BrExtendedCssRule) -> Self {
+        Self {
+            selector: r.selector,
+            include_domains: r.include_domains,
+            exclude_domains: r.exclude_domains,
+            remove_node: r.remove_node,
+            style_css: r.style_css,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrInjectedStyleRule {
+    pub selector: String,
+    pub css_body: String,
+    pub include_domains: Vec<String>,
+    pub exclude_domains: Vec<String>,
+}
+
+impl From<InjectedStyleRule> for BrInjectedStyleRule {
+    fn from(r: InjectedStyleRule) -> Self {
+        Self {
+            selector: r.selector,
+            css_body: r.css_body,
+            include_domains: r.include_domains,
+            exclude_domains: r.exclude_domains,
+        }
+    }
+}
+
+impl From<BrInjectedStyleRule> for InjectedStyleRule {
+    fn from(r: BrInjectedStyleRule) -> Self {
+        Self {
+            selector: r.selector,
+            css_body: r.css_body,
+            include_domains: r.include_domains,
+            exclude_domains: r.exclude_domains,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrAdvancedBlockingBundle {
+    pub scriptlets: Vec<BrScriptletRule>,
+    pub extended_css: Vec<BrExtendedCssRule>,
+    pub injected_styles: Vec<BrInjectedStyleRule>,
+    pub cosmetic_exception_domains: Vec<String>,
+    pub youtube_ad_shield_enabled: bool,
+}
+
+impl From<AdvancedBlockingBundle> for BrAdvancedBlockingBundle {
+    fn from(b: AdvancedBlockingBundle) -> Self {
+        Self {
+            scriptlets: b.scriptlets.into_iter().map(Into::into).collect(),
+            extended_css: b.extended_css.into_iter().map(Into::into).collect(),
+            injected_styles: b.injected_styles.into_iter().map(Into::into).collect(),
+            cosmetic_exception_domains: b.cosmetic_exception_domains,
+            youtube_ad_shield_enabled: b.youtube_ad_shield_enabled,
+        }
+    }
+}
+
+impl From<BrAdvancedBlockingBundle> for AdvancedBlockingBundle {
+    fn from(b: BrAdvancedBlockingBundle) -> Self {
+        Self {
+            scriptlets: b.scriptlets.into_iter().map(Into::into).collect(),
+            extended_css: b.extended_css.into_iter().map(Into::into).collect(),
+            injected_styles: b.injected_styles.into_iter().map(Into::into).collect(),
+            cosmetic_exception_domains: b.cosmetic_exception_domains,
+            youtube_ad_shield_enabled: b.youtube_ad_shield_enabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrAdBlockCompilationStats {
+    pub network_block_rules: i64,
+    pub network_exception_rules: i64,
+    pub cosmetic_rules: i64,
+    pub scriptlet_rules: i64,
+    pub extended_css_rules: i64,
+    pub injected_style_rules: i64,
+    pub skipped_rules: i64,
+}
+
+impl From<CompilationStats> for BrAdBlockCompilationStats {
+    fn from(s: CompilationStats) -> Self {
+        Self {
+            network_block_rules: i64::try_from(s.network_block_rules).unwrap_or(i64::MAX),
+            network_exception_rules: i64::try_from(s.network_exception_rules).unwrap_or(i64::MAX),
+            cosmetic_rules: i64::try_from(s.cosmetic_rules).unwrap_or(i64::MAX),
+            scriptlet_rules: i64::try_from(s.scriptlet_rules).unwrap_or(i64::MAX),
+            extended_css_rules: i64::try_from(s.extended_css_rules).unwrap_or(i64::MAX),
+            injected_style_rules: i64::try_from(s.injected_style_rules).unwrap_or(i64::MAX),
+            skipped_rules: i64::try_from(s.skipped_rules).unwrap_or(i64::MAX),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrAdBlockCompilationResult {
+    pub chunks: Vec<BrCompiledRuleChunk>,
+    pub advanced: BrAdvancedBlockingBundle,
+    pub stats: BrAdBlockCompilationStats,
+}
+
+impl From<CompilationResult> for BrAdBlockCompilationResult {
+    fn from(r: CompilationResult) -> Self {
+        Self {
+            chunks: r.chunks.into_iter().map(Into::into).collect(),
+            advanced: r.advanced.into(),
+            stats: r.stats.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrAdBlockFilterSource {
+    pub category: BrAdBlockCategory,
+    pub text: String,
+}
+
+impl From<BrAdBlockFilterSource> for FilterSource {
+    fn from(s: BrAdBlockFilterSource) -> Self {
+        Self {
+            category: s.category.into(),
+            text: s.text,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn br_adblock_validate_subscription_url(raw: String) -> Option<String> {
+    validate_subscription_url(&raw)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ValidateUrlReq {

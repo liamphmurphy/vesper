@@ -20,26 +20,12 @@ public enum ChatInspectorLogic {
     public static let reviewActionId = "review"
 
     /// Sub-modes inside the consolidated Live Turn Workbench (`turnTabId`).
-    public enum WorkbenchMode: String, CaseIterable, Sendable {
-        case live = "Live"
-        case branch = "Branch"
-        case visual = "Visual"
-        case trace = "Trace"
-
-        fileprivate init(_ rust: CcChatWorkbenchMode) {
-            switch rust {
-            case .live: self = .live
-            case .branch: self = .branch
-            case .visual: self = .visual
-            case .trace: self = .trace
-            }
-        }
-    }
+    public typealias WorkbenchMode = CcChatWorkbenchMode
 
     /// Maps legacy panel identifiers (`code`, `playground`, `activity`) onto the
     /// consolidated Live Turn Workbench mode so deep links keep working.
     public static func workbenchMode(forLegacyPanel panel: String) -> WorkbenchMode? {
-        ccChatInspectorWorkbenchMode(panel: panel).map(WorkbenchMode.init)
+        ccChatInspectorWorkbenchMode(panel: panel)
     }
 
     /// Pending mid-turn steers still waiting for runner delivery, oldest first.
@@ -295,55 +281,9 @@ public enum ChatInspectorLogic {
         return sections
     }
 
-    public struct TurnFileItem: Identifiable, Sendable, Equatable {
-        public let id: String
-        public let path: String
-        public let status: String
-        public let additions: Int
-        public let deletions: Int
-        public let patch: String
-
-        public init(path: String, status: String, additions: Int, deletions: Int, patch: String) {
-            self.id = path
-            self.path = path
-            self.status = status
-            self.additions = additions
-            self.deletions = deletions
-            self.patch = patch
-        }
-    }
-
-    public struct TurnPreviewItem: Identifiable, Sendable, Equatable {
-        public enum Kind: String, Sendable, Equatable {
-            case customApp
-            case design
-            case canvas
-        }
-
-        public let id: String
-        public let kind: Kind
-        public let title: String
-        public let subtitle: String
-        public let target: String
-
-        public init(id: String, kind: Kind, title: String, subtitle: String, target: String) {
-            self.id = id
-            self.kind = kind
-            self.title = title
-            self.subtitle = subtitle
-            self.target = target
-        }
-    }
-
-    public struct TurnSummary: Sendable, Equatable {
-        public let isRunning: Bool
-        public let files: [TurnFileItem]
-        public let previews: [TurnPreviewItem]
-        public let totalAdditions: Int
-        public let totalDeletions: Int
-
-        public var badgeCount: Int { files.count + previews.count }
-    }
+    public typealias TurnFileItem = CcChatTurnFileItem
+    public typealias TurnPreviewItem = CcChatTurnPreviewItem
+    public typealias TurnSummary = CcChatTurnSummary
 
     public static func buildTurnSummary(
         isRunning: Bool,
@@ -375,40 +315,12 @@ public enum ChatInspectorLogic {
         let rustCanvases = canvases.map {
             CcChatCanvasSummaryInput(id: $0.id, isDesign: $0.kind == .design, title: $0.title)
         }
-        let rust = ccChatInspectorBuildTurnSummary(
+        return ccChatInspectorBuildTurnSummary(
             isRunning: isRunning,
             latestMessageChanges: rustLatest,
             reviewFiles: rustReviewFiles,
             recentMessageBodies: messages.suffix(6).map(\.bodyMd),
             canvases: rustCanvases
-        )
-        return TurnSummary(
-            isRunning: rust.isRunning,
-            files: rust.files.map {
-                TurnFileItem(
-                    path: $0.path,
-                    status: $0.status,
-                    additions: Int($0.additions),
-                    deletions: Int($0.deletions),
-                    patch: $0.patch
-                )
-            },
-            previews: rust.previews.map {
-                let kind: TurnPreviewItem.Kind = switch $0.kind {
-                case .customApp: .customApp
-                case .design: .design
-                case .canvas: .canvas
-                }
-                return TurnPreviewItem(
-                    id: $0.id,
-                    kind: kind,
-                    title: $0.title,
-                    subtitle: $0.subtitle,
-                    target: $0.target
-                )
-            },
-            totalAdditions: Int(rust.totalAdditions),
-            totalDeletions: Int(rust.totalDeletions)
         )
     }
 
@@ -616,4 +528,31 @@ public enum ChatInspectorLogic {
             tabs: tabs
         )
     }
+}
+
+extension CcChatWorkbenchMode: CaseIterable {
+    public static var allCases: [CcChatWorkbenchMode] {
+        [.live, .branch, .visual, .trace]
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .live: "Live"
+        case .branch: "Branch"
+        case .visual: "Visual"
+        case .trace: "Trace"
+        }
+    }
+}
+
+extension CcChatTurnFileItem: Identifiable {
+    public var id: String { path }
+}
+
+extension CcChatTurnPreviewItem: Identifiable {
+    public typealias Kind = CcChatTurnPreviewKind
+}
+
+extension CcChatTurnSummary {
+    public var badgeCount: Int { files.count + previews.count }
 }

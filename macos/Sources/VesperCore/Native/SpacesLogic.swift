@@ -57,32 +57,24 @@ public enum SpacesLogic {
         shWsSpacesSourceDetail(kind: source.kind.rawValue, tokens: Int64(source.tokens), sizeBytes: Int64(source.sizeBytes))
     }
 
+    private static func projectChatSort(_ chat: API.ChatSession) -> ShWsSpaceChatSortInput {
+        ShWsSpaceChatSortInput(
+            id: chat.id,
+            lastMessageAt: chat.lastMessageAt,
+            createdAt: chat.createdAt,
+            state: chat.state.rawValue,
+            unread: Int64(chat.unread)
+        )
+    }
+
     public static func sortChats(_ chats: [API.ChatSession], sort: ChatSort) -> [API.ChatSession] {
         let byId = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let inputs = chats.map {
-            ShWsSpaceChatSortInput(
-                id: $0.id,
-                lastMessageAt: $0.lastMessageAt,
-                createdAt: $0.createdAt,
-                state: $0.state.rawValue,
-                unread: Int64($0.unread)
-            )
-        }
-        return shWsSpacesSortChatIds(chats: inputs, sort: sort.rawValue).compactMap { byId[$0] }
+        return shWsSpacesSortChatIds(chats: chats.map(projectChatSort), sort: sort.rawValue).compactMap { byId[$0] }
     }
 
     public static func inFlightChats(_ chats: [API.ChatSession]) -> [API.ChatSession] {
         let byId = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let inputs = chats.map {
-            ShWsSpaceChatSortInput(
-                id: $0.id,
-                lastMessageAt: $0.lastMessageAt,
-                createdAt: $0.createdAt,
-                state: $0.state.rawValue,
-                unread: Int64($0.unread)
-            )
-        }
-        return shWsSpacesInFlightChatIds(chats: inputs).compactMap { byId[$0] }
+        return shWsSpacesInFlightChatIds(chats: chats.map(projectChatSort)).compactMap { byId[$0] }
     }
 
     public static func activeBranches(_ branches: [API.ChatSpaceBranch]) -> [API.ChatSpaceBranch] {
@@ -363,27 +355,16 @@ public enum SpacesLogic {
         )
     }
 
-    public enum NavActionResult: Sendable, Equatable {
-        case newSpace
-        case openSpace(String, newTab: Bool)
-        case openChat(String, newTab: Bool)
-    }
+    public typealias NavActionResult = ShWsSpacesNavAction
 
     public static func navAction(for command: NativeCommand) -> NavActionResult? {
-        let raw: ShWsSpacesNavAction?
         switch command {
         case .navAction(let nId, let actionId, let itemId, _):
-            raw = shWsSpacesNavAction(commandKind: "navAction", navigatorId: nId, actionOrItemId: actionId, itemId: itemId, newTab: false)
+            shWsSpacesNavAction(commandKind: "navAction", navigatorId: nId, actionOrItemId: actionId, itemId: itemId, newTab: false)
         case .navActivate(let nId, let itemId, let newTab):
-            raw = shWsSpacesNavAction(commandKind: "navActivate", navigatorId: nId, actionOrItemId: itemId, itemId: nil, newTab: newTab)
+            shWsSpacesNavAction(commandKind: "navActivate", navigatorId: nId, actionOrItemId: itemId, itemId: nil, newTab: newTab)
         default:
-            return nil
-        }
-        switch raw {
-        case .newSpace: return .newSpace
-        case .openSpace(let spaceId, let newTab): return .openSpace(spaceId, newTab: newTab)
-        case .openChat(let chatId, let newTab): return .openChat(chatId, newTab: newTab)
-        case nil: return nil
+            nil
         }
     }
 

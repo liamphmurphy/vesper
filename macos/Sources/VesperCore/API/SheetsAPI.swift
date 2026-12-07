@@ -191,89 +191,8 @@ public struct SheetWorkbook: Codable, Sendable, Equatable, Hashable, Identifiabl
 }
 
 /// Lightweight listing entry for a workbook.
-public struct SheetWorkbookSummary: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var workspaceId: String
-    public var userId: String
-    public var spaceId: String?
-    public var title: String
-    public var description: String
-    public var version: Int
-    public var sheetCount: Int
-    public var sheetNames: [String]
-    public var createdAt: String
-    public var updatedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, title, description, version
-        case workspaceId = "workspace_id"
-        case userId = "user_id"
-        case spaceId = "space_id"
-        case sheetCount = "sheet_count"
-        case sheetNames = "sheet_names"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-
-    public init(
-        id: String = "",
-        workspaceId: String = "",
-        userId: String = "",
-        spaceId: String? = nil,
-        title: String = "",
-        description: String = "",
-        version: Int = 1,
-        sheetCount: Int = 0,
-        sheetNames: [String] = [],
-        createdAt: String = "",
-        updatedAt: String = ""
-    ) {
-        self.id = id
-        self.workspaceId = workspaceId
-        self.userId = userId
-        self.spaceId = spaceId
-        self.title = title
-        self.description = description
-        self.version = version
-        self.sheetCount = sheetCount
-        self.sheetNames = sheetNames
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        workspaceId = try c.decodeIfPresent(String.self, forKey: .workspaceId) ?? ""
-        userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
-        spaceId = try c.decodeIfPresent(String.self, forKey: .spaceId)
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
-        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
-        sheetCount = try c.decodeIfPresent(Int.self, forKey: .sheetCount) ?? 0
-        sheetNames = try c.decodeIfPresent([String].self, forKey: .sheetNames) ?? []
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
-    }
-}
 
 /// Response wrapper for `GET /api/v1/sheets`.
-public struct SheetWorkbookListResponse: Codable, Sendable, Equatable, Hashable {
-    public var workbooks: [SheetWorkbookSummary]
-
-    enum CodingKeys: String, CodingKey {
-        case workbooks
-    }
-
-    public init(workbooks: [SheetWorkbookSummary] = []) {
-        self.workbooks = workbooks
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        workbooks = try c.decodeIfPresent([SheetWorkbookSummary].self, forKey: .workbooks) ?? []
-    }
-}
 
 /// Computed output of a single evaluated cell.
 public struct EvaluatedSheetCell: Codable, Sendable, Equatable, Hashable {
@@ -315,11 +234,7 @@ public struct EvaluatedSheetCell: Codable, Sendable, Equatable, Hashable {
     }
 
     public var isFormula: Bool {
-        let json = peSheetsCall(
-            op: "sheets.is_formula",
-            inputJson: RustBridge.encode(SheetsIsFormulaReq(raw: raw))
-        )
-        return RustBridge.decode(SheetsIsFormulaRes.self, from: json)?.isFormula ?? false
+        peShIsFormula(raw: raw)
     }
 
     public var hasError: Bool {
@@ -496,52 +411,6 @@ public struct SheetOp: Codable, Sendable, Equatable, Hashable {
 }
 
 /// Cell-level before/after diff entry for proposal previews.
-public struct SheetCellDiff: Codable, Sendable, Equatable, Hashable {
-    public var sheet: String
-    public var cell: String
-    public var oldRaw: String
-    public var newRaw: String
-    public var oldDisplay: String
-    public var newDisplay: String
-    public var kind: String
-
-    enum CodingKeys: String, CodingKey {
-        case sheet, cell, kind
-        case oldRaw = "old_raw"
-        case newRaw = "new_raw"
-        case oldDisplay = "old_display"
-        case newDisplay = "new_display"
-    }
-
-    public init(
-        sheet: String = "",
-        cell: String = "",
-        oldRaw: String = "",
-        newRaw: String = "",
-        oldDisplay: String = "",
-        newDisplay: String = "",
-        kind: String = "modified"
-    ) {
-        self.sheet = sheet
-        self.cell = cell
-        self.oldRaw = oldRaw
-        self.newRaw = newRaw
-        self.oldDisplay = oldDisplay
-        self.newDisplay = newDisplay
-        self.kind = kind
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        sheet = try c.decodeIfPresent(String.self, forKey: .sheet) ?? ""
-        cell = try c.decodeIfPresent(String.self, forKey: .cell) ?? ""
-        oldRaw = try c.decodeIfPresent(String.self, forKey: .oldRaw) ?? ""
-        newRaw = try c.decodeIfPresent(String.self, forKey: .newRaw) ?? ""
-        oldDisplay = try c.decodeIfPresent(String.self, forKey: .oldDisplay) ?? ""
-        newDisplay = try c.decodeIfPresent(String.self, forKey: .newDisplay) ?? ""
-        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "modified"
-    }
-}
 
 /// Staged set of SheetOps proposed by a persona/agent for human review before applying.
 public struct SheetProposal: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -840,65 +709,28 @@ public enum SheetsAPI {
 
 // MARK: - Pure Logic Helpers (delegated to Rust `domains/personal/sheets`)
 
-private struct SheetsIsFormulaReq: Encodable { let raw: String }
-private struct SheetsIsFormulaRes: Decodable { let isFormula: Bool }
-
 public enum SheetsLogic: Sendable {
-    private struct ColLabelReq: Encodable { let index: Int }
-    private struct ColLabelRes: Decodable { let label: String }
-    private struct ColIndexReq: Encodable { let label: String }
-    private struct ColIndexRes: Decodable { let index: Int? }
-    private struct CellRefReq: Encodable { let col: Int; let row: Int }
-    private struct CellRefRes: Decodable { let ref: String }
-    private struct ParseCellRefReq: Encodable { let ref: String }
-    private struct ParseCellRefCoord: Decodable { let col: Int; let row: Int }
-    private struct ParseCellRefRes: Decodable { let parsed: ParseCellRefCoord? }
-    private struct GridDimsReq: Encodable { let cellKeys: [String]; let minCols: Int; let minRows: Int }
-    private struct GridDimsRes: Decodable { let cols: Int; let rows: Int }
-    private struct MoveSelReq: Encodable { let from: String; let dx: Int; let dy: Int; let maxCols: Int; let maxRows: Int }
-    private struct SanitizeFilenameReq: Encodable { let title: String; let sheetName: String }
-    private struct SanitizeFilenameRes: Decodable { let filename: String }
-    private struct CsvCellInput: Encodable { let display: String; let error: String? }
-    private struct FormatCSVReq: Encodable { let cells: [String: CsvCellInput] }
-    private struct FormatCSVRes: Decodable { let csv: String }
-
     /// Converts a 0-based column index to an Excel column label (`0 -> "A"`, `25 -> "Z"`, `26 -> "AA"`).
     public static func columnLabel(for index: Int) -> String {
-        let json = peSheetsCall(
-            op: "sheets.column_label",
-            inputJson: RustBridge.encode(ColLabelReq(index: index))
-        )
-        return RustBridge.decode(ColLabelRes.self, from: json)?.label ?? ""
+        peShColumnLabel(index: Int64(index))
     }
 
     /// Converts an Excel column label (`"A" -> 0`, `"Z" -> 25`, `"AA" -> 26`) to a 0-based index.
     public static func columnIndex(for label: String) -> Int? {
-        let json = peSheetsCall(
-            op: "sheets.column_index",
-            inputJson: RustBridge.encode(ColIndexReq(label: label))
-        )
-        return RustBridge.decode(ColIndexRes.self, from: json)?.index
+        peShColumnIndex(label: label).map(Int.init)
     }
 
     /// Formats a 0-based column index and 1-based row number as canonical A1 notation (e.g. `"B4"`).
     public static func cellRef(col: Int, row: Int) -> String {
-        let json = peSheetsCall(
-            op: "sheets.cell_ref",
-            inputJson: RustBridge.encode(CellRefReq(col: col, row: row))
-        )
-        return RustBridge.decode(CellRefRes.self, from: json)?.ref ?? "A1"
+        peShCellRef(col: Int64(col), row: Int64(row))
     }
 
     /// Parses an A1-style reference (allowing optional `$` anchors like `"$B$4"`) into 0-based `col` and 1-based `row`.
     public static func parseCellRef(_ ref: String) -> (col: Int, row: Int)? {
-        let json = peSheetsCall(
-            op: "sheets.parse_cell_ref",
-            inputJson: RustBridge.encode(ParseCellRefReq(ref: ref))
-        )
-        guard let coord = RustBridge.decode(ParseCellRefRes.self, from: json)?.parsed else {
+        guard let coord = peShParseCellRef(cellRef: ref) else {
             return nil
         }
-        return (col: coord.col, row: coord.row)
+        return (col: Int(coord.col), row: Int(coord.row))
     }
 
     /// Computes grid dimensions `(cols, rows)` large enough to fit all populated cells in `sheet`,
@@ -908,15 +740,12 @@ public enum SheetsLogic: Sendable {
         minCols: Int = 12,
         minRows: Int = 30
     ) -> (cols: Int, rows: Int) {
-        let req = GridDimsReq(cellKeys: Array(sheet.cells.keys), minCols: minCols, minRows: minRows)
-        let json = peSheetsCall(
-            op: "sheets.grid_dimensions",
-            inputJson: RustBridge.encode(req)
+        let res = peShGridDimensions(
+            cellKeys: Array(sheet.cells.keys),
+            minCols: Int64(minCols),
+            minRows: Int64(minRows)
         )
-        if let res = RustBridge.decode(GridDimsRes.self, from: json) {
-            return (cols: res.cols, rows: res.rows)
-        }
-        return (cols: max(1, minCols), rows: max(1, minRows))
+        return (cols: Int(res.cols), rows: Int(res.rows))
     }
 
     /// Moves a cell selection by `(dx, dy)` columns/rows, clamping within `[0, maxCols - 1]` and `[1, maxRows]`.
@@ -927,31 +756,23 @@ public enum SheetsLogic: Sendable {
         maxCols: Int,
         maxRows: Int
     ) -> String {
-        let req = MoveSelReq(from: ref, dx: dx, dy: dy, maxCols: maxCols, maxRows: maxRows)
-        let json = peSheetsCall(
-            op: "sheets.move_selection",
-            inputJson: RustBridge.encode(req)
+        peShMoveSelection(
+            fromRef: ref,
+            dx: Int64(dx),
+            dy: Int64(dy),
+            maxCols: Int64(maxCols),
+            maxRows: Int64(maxRows)
         )
-        return RustBridge.decode(CellRefRes.self, from: json)?.ref ?? "A1"
     }
 
     /// Produces a safe `.csv` filename from workbook title and active sheet name.
     public static func sanitizeExportFilename(_ title: String, sheetName: String) -> String {
-        let req = SanitizeFilenameReq(title: title, sheetName: sheetName)
-        let json = peSheetsCall(
-            op: "sheets.sanitize_export_filename",
-            inputJson: RustBridge.encode(req)
-        )
-        return RustBridge.decode(SanitizeFilenameRes.self, from: json)?.filename ?? "sheet.csv"
+        peShSanitizeExportFilename(title: title, sheetName: sheetName)
     }
 
     /// Formats an evaluated sheet tab as RFC 4180 CSV text for local export fallback.
     public static func formatCSV(from evaluated: EvaluatedSheetTab) -> String {
-        let cells = evaluated.cells.mapValues { CsvCellInput(display: $0.display, error: $0.error) }
-        let json = peSheetsCall(
-            op: "sheets.format_csv",
-            inputJson: RustBridge.encode(FormatCSVReq(cells: cells))
-        )
-        return RustBridge.decode(FormatCSVRes.self, from: json)?.csv ?? ""
+        let cells = evaluated.cells.mapValues { PeShCsvCell(display: $0.display, error: $0.error) }
+        return peShFormatCsv(cells: cells)
     }
 }

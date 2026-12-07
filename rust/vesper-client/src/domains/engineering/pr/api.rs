@@ -74,6 +74,48 @@ pub fn detail_invalidation_prefixes(owner: &str, repo: &str, number: i64) -> Vec
     ]
 }
 
+// MARK: - Typed UniFFI exports
+
+#[uniffi::export]
+pub fn en_api_pr_route_path(
+    route: String,
+    owner: Option<String>,
+    repo: Option<String>,
+    number: Option<i64>,
+    check_id: Option<i64>,
+    id: Option<String>,
+) -> Option<String> {
+    route_path(
+        &route,
+        owner.as_deref(),
+        repo.as_deref(),
+        number,
+        check_id,
+        id.as_deref(),
+    )
+    .ok()
+}
+
+#[uniffi::export]
+pub fn en_api_pr_thread_item_id(
+    thread_node_id: String,
+    root_id: i64,
+    path: String,
+    line: i64,
+    side: String,
+) -> String {
+    thread_item_id(&thread_node_id, root_id, &path, line, &side)
+}
+
+#[uniffi::export]
+pub fn en_api_pr_detail_invalidation_prefixes(
+    owner: String,
+    repo: String,
+    number: i64,
+) -> Vec<Vec<String>> {
+    detail_invalidation_prefixes(&owner, &repo, number)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RoutePathReq {

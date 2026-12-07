@@ -1,95 +1,54 @@
 import Foundation
 import VesperClient
 
-public enum ChatOutlineCategory: String, CaseIterable, Sendable, Identifiable {
-    case all
-    case bookmarks
-    case links
-    case checklists
-    case code
-    case files
+public typealias ChatOutlineCategory = CcChatOutlineCategory
+
+extension CcChatOutlineCategory: CaseIterable, Identifiable {
+    public static var allCases: [CcChatOutlineCategory] {
+        [.all, .bookmarks, .links, .checklists, .code, .files]
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .all: "all"
+        case .bookmarks: "bookmarks"
+        case .links: "links"
+        case .checklists: "checklists"
+        case .code: "code"
+        case .files: "files"
+        }
+    }
 
     public var id: String { rawValue }
 
-    fileprivate var rust: CcChatOutlineCategory {
-        switch self {
-        case .all: .all
-        case .bookmarks: .bookmarks
-        case .links: .links
-        case .checklists: .checklists
-        case .code: .code
-        case .files: .files
-        }
-    }
-
-    fileprivate init(_ rust: CcChatOutlineCategory) {
-        switch rust {
-        case .all: self = .all
-        case .bookmarks: self = .bookmarks
-        case .links: self = .links
-        case .checklists: self = .checklists
-        case .code: self = .code
-        case .files: self = .files
-        }
-    }
-
     public var label: String {
-        ccChatOutlineCategoryMeta(category: rust).label
+        ccChatOutlineCategoryMeta(category: self).label
     }
 
     public var systemImage: String {
-        ccChatOutlineCategoryMeta(category: rust).systemImage
+        ccChatOutlineCategoryMeta(category: self).systemImage
     }
 }
 
-public struct ChatOutlineItem: Sendable, Equatable, Identifiable {
-    public var id: String
-    public var category: ChatOutlineCategory
-    public var messageId: String
-    public var title: String
-    public var subtitle: String?
-    public var badge: String?
-    public var href: String?
+public typealias ChatOutlineItem = CcChatOutlineItem
 
+extension CcChatOutlineItem: Identifiable {
     public init(
         id: String,
         category: ChatOutlineCategory,
         messageId: String,
         title: String,
         subtitle: String? = nil,
-        badge: String? = nil,
-        href: String? = nil
+        badge: String? = nil
     ) {
-        self.id = id
-        self.category = category
-        self.messageId = messageId
-        self.title = title
-        self.subtitle = subtitle
-        self.badge = badge
-        self.href = href
-    }
-
-    fileprivate var rust: CcChatOutlineItem {
-        CcChatOutlineItem(
+        self.init(
             id: id,
-            category: category.rust,
+            category: category,
             messageId: messageId,
             title: title,
             subtitle: subtitle,
             badge: badge,
-            href: href
-        )
-    }
-
-    fileprivate init(_ rust: CcChatOutlineItem) {
-        self.init(
-            id: rust.id,
-            category: ChatOutlineCategory(rust.category),
-            messageId: rust.messageId,
-            title: rust.title,
-            subtitle: rust.subtitle,
-            badge: rust.badge,
-            href: rust.href
+            href: nil
         )
     }
 }
@@ -235,7 +194,7 @@ public enum ChatOutlineLogic {
                         extraRichFences: extraFences,
                         seenLinks: Array(seenLinks)
                     )
-                    items.append(contentsOf: extracted.items.map(ChatOutlineItem.init))
+                    items.append(contentsOf: extracted.items)
                     seenLinks.formUnion(extracted.seenLinks)
                 default:
                     break
@@ -263,15 +222,14 @@ public enum ChatOutlineLogic {
         category: ChatOutlineCategory,
         query: String
     ) -> [ChatOutlineItem] {
-        ccChatOutlineFilter(items: items.map(\.rust), category: category.rust, query: query)
-            .map(ChatOutlineItem.init)
+        ccChatOutlineFilter(items: items, category: category, query: query)
     }
 
     public static func counts(_ items: [ChatOutlineItem]) -> [ChatOutlineCategory: Int] {
-        let rustCounts = ccChatOutlineCounts(items: items.map(\.rust))
+        let rustCounts = ccChatOutlineCounts(items: items)
         var out: [ChatOutlineCategory: Int] = [:]
         for entry in rustCounts {
-            out[ChatOutlineCategory(entry.category)] = Int(entry.count)
+            out[entry.category] = Int(entry.count)
         }
         return out
     }

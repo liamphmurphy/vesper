@@ -3,14 +3,7 @@ import VesperClient
 
 // Port of desktop/src/dock-model.ts: the Dock icon's menu and progress as data.
 
-public struct PersonaSummary: Sendable, Equatable {
-    public var id: String
-    public var name: String
-    public init(id: String, name: String) {
-        self.id = id
-        self.name = name
-    }
-}
+public typealias PersonaSummary = ShSetPersonaSummary
 
 public struct DockMenuInput: Sendable {
     public var items: [InboxItem]
@@ -37,12 +30,12 @@ public enum DockModel {
     public static func buildDockMenu(_ input: DockMenuInput) -> [TrayMenuItem] {
         let ffiInput = ShSetDockMenuInput(
             items: input.items.map(\.shSetFFI),
-            personas: input.personas.map { ShSetPersonaSummary(id: $0.id, name: $0.name) },
+            personas: input.personas,
             screenshot: input.screenshot,
             maxItems: Int64(input.maxItems),
             maxPersonas: Int64(input.maxPersonas)
         )
-        return shSetDockBuildMenu(input: ffiInput).map(TrayMenuItem.init(ffi:))
+        return shSetDockBuildMenu(input: ffiInput)
     }
 
     /// Dock progress: the run image download's fraction, or -1 for none.

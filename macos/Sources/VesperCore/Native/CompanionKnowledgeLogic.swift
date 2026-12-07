@@ -48,18 +48,12 @@ public enum CompanionKnowledgeLogic {
             return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
         }
 
-        public struct Property: Sendable, Equatable, Identifiable {
-            public var id: String { key }
-            public var key: String
-            public var value: String
-        }
+        public typealias Property = CcCompKnowledgeProperty
 
         /// A page's frontmatter as one line per property, sorted by key, without tags and empty values.
         public static func properties(_ properties: [String: JSONValue]) -> [Property] {
             let json = (try? JSONEncoder().encode(properties)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-            return ccCompKnowledgeFormatPropertiesJson(propertiesJson: json).map {
-                Property(key: $0.key, value: $0.value)
-            }
+            return ccCompKnowledgeFormatPropertiesJson(propertiesJson: json)
         }
 
         fileprivate static func rustRows(_ rows: [KnowledgePageRow]) -> [CcCompKnowledgeRowInput] {
@@ -72,11 +66,7 @@ public enum CompanionKnowledgeLogic {
     // MARK: - Reader
 
     public enum Reader {
-        public enum Block: Sendable, Equatable {
-            case markdown(String)
-            /// An embedded image the API serves (`/api/v1/...`), drawn in place of its `![[…]]` line.
-            case image(path: String, title: String)
-        }
+        public typealias Block = CcCompKnowledgeReaderBlock
 
         /// Splits a page body so each `![[…]]` line that embeds a raster image becomes an image block
         /// (SVGs stay links: the phone's image decoder can't draw them). Lines inside code fences are left alone.
@@ -90,12 +80,7 @@ public enum CompanionKnowledgeLogic {
                     contentType: $0.contentType
                 )
             }
-            return ccCompKnowledgeReaderBlocks(markdown: markdown, embeds: rustEmbeds).map { block in
-                switch block {
-                case .markdown(let text): .markdown(text)
-                case .image(let path, let title): .image(path: path, title: title)
-                }
-            }
+            return ccCompKnowledgeReaderBlocks(markdown: markdown, embeds: rustEmbeds)
         }
     }
 
@@ -129,21 +114,10 @@ public enum CompanionKnowledgeLogic {
     // MARK: - Editing
 
     public enum Editing {
-        public enum SaveResult: Sendable, Equatable {
-            /// The page now reads exactly what was sent.
-            case saved
-            /// The server kept the edit as a suggestion waiting for review.
-            case suggested
-            /// The server answered but the body isn't what was sent and nothing waits for review.
-            case notApplied
-        }
+        public typealias SaveResult = CcCompKnowledgeSaveResult
 
         public static func result(sentBody: String, page: KnowledgePage) -> SaveResult {
-            switch ccCompKnowledgeSaveResult(sentBody: sentBody, pageBody: page.bodyMd, hasReviews: !page.reviews.isEmpty) {
-            case .saved: .saved
-            case .suggested: .suggested
-            case .notApplied: .notApplied
-            }
+            ccCompKnowledgeSaveResult(sentBody: sentBody, pageBody: page.bodyMd, hasReviews: !page.reviews.isEmpty)
         }
 
         /// Why a save failed, worded for the phone. The server refuses a stale base version and a
@@ -215,34 +189,7 @@ public enum CompanionKnowledgeLogic {
     // MARK: - Library
 
     public enum Library {
-        public enum Filter: String, CaseIterable, Sendable, Identifiable {
-            case all, images, links, videos, audio, files, documents, diagrams, exports
-
-            public var id: String { rawValue }
-
-            private var rust: CcCompLibraryFilter {
-                switch self {
-                case .all: .all
-                case .images: .images
-                case .links: .links
-                case .videos: .videos
-                case .audio: .audio
-                case .files: .files
-                case .documents: .documents
-                case .diagrams: .diagrams
-                case .exports: .exports
-                }
-            }
-
-            public var label: String {
-                ccCompKnowledgeLibraryFilterLabel(filter: rust)
-            }
-
-            /// The `kind` the list endpoint filters by; nil lists everything.
-            public var kind: API.LibraryItemKind? {
-                ccCompKnowledgeLibraryFilterKind(filter: rust).map(API.LibraryItemKind.init(rawValue:))
-            }
-        }
+        public typealias Filter = CcCompLibraryFilter
 
         /// Appends a fetched page of items, dropping any already listed (items shift between pages
         /// when something new arrives while scrolling).
@@ -273,5 +220,37 @@ public enum CompanionKnowledgeLogic {
         public static func linkURL(_ item: API.LibraryItem) -> URL? {
             ccCompKnowledgeLibraryLinkUrl(url: item.url).flatMap(URL.init(string:))
         }
+    }
+}
+
+extension CcCompKnowledgeProperty: Identifiable {
+    public var id: String { key }
+}
+
+extension CcCompLibraryFilter: CaseIterable, Identifiable {
+    public static let allCases: [Self] = [
+        .all, .images, .links, .videos, .audio, .files, .documents, .diagrams, .exports,
+    ]
+
+    public var rawValue: String {
+        switch self {
+        case .all: "all"
+        case .images: "images"
+        case .links: "links"
+        case .videos: "videos"
+        case .audio: "audio"
+        case .files: "files"
+        case .documents: "documents"
+        case .diagrams: "diagrams"
+        case .exports: "exports"
+        }
+    }
+
+    public var id: String { rawValue }
+    public var label: String { ccCompKnowledgeLibraryFilterLabel(filter: self) }
+
+    /// The `kind` the list endpoint filters by; nil lists everything.
+    public var kind: API.LibraryItemKind? {
+        ccCompKnowledgeLibraryFilterKind(filter: self).map(API.LibraryItemKind.init(rawValue:))
     }
 }

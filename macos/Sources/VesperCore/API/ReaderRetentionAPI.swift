@@ -3,13 +3,7 @@ import VesperClient
 
 // MARK: - Enums
 
-public enum ReaderHighlightColor: String, CaseIterable, Codable, Sendable, Hashable {
-    case yellow
-    case green
-    case blue
-    case pink
-    case purple
-
+extension ReaderHighlightColor {
     public var label: String {
         switch self {
         case .yellow: return "Yellow"
@@ -148,24 +142,7 @@ public struct ReaderAnnotationListResponse: Codable, Sendable, Equatable {
     }
 }
 
-public struct CreateReaderAnnotationBody: Codable, Sendable, Equatable {
-    public var sourceKind: String
-    public var sourceId: String
-    public var sourceTitle: String
-    public var sourceUrl: String
-    public var quote: String
-    public var note: String
-    public var color: String
-    public var locator: [String: JSONValue]
-
-    enum CodingKeys: String, CodingKey {
-        case quote, note, color, locator
-        case sourceKind = "source_kind"
-        case sourceId = "source_id"
-        case sourceTitle = "source_title"
-        case sourceUrl = "source_url"
-    }
-
+extension CreateReaderAnnotationBody {
     public init(
         sourceKind: String,
         sourceId: String,
@@ -176,153 +153,19 @@ public struct CreateReaderAnnotationBody: Codable, Sendable, Equatable {
         color: ReaderHighlightColor = .yellow,
         locator: [String: JSONValue] = [:]
     ) {
-        self.sourceKind = sourceKind
-        self.sourceId = sourceId
-        self.sourceTitle = sourceTitle
-        self.sourceUrl = sourceUrl
-        self.quote = quote
-        self.note = note
-        self.color = color.rawValue
-        self.locator = locator
+        self.init(
+            sourceKind: sourceKind,
+            sourceId: sourceId,
+            sourceTitle: sourceTitle,
+            sourceUrl: sourceUrl,
+            quote: quote,
+            note: note,
+            color: color.rawValue,
+            locator: locator
+        )
     }
 }
 
-public struct UpdateReaderAnnotationBody: Codable, Sendable, Equatable {
-    public var quote: String?
-    public var note: String?
-    public var color: String?
-    public var locator: [String: JSONValue]?
-
-    public init(
-        quote: String? = nil,
-        note: String? = nil,
-        color: String? = nil,
-        locator: [String: JSONValue]? = nil
-    ) {
-        self.quote = quote
-        self.note = note
-        self.color = color
-        self.locator = locator
-    }
-}
-
-public struct ReaderProgress: Codable, Sendable, Equatable, Hashable {
-    public var sourceKind: String
-    public var sourceId: String
-    public var position: [String: JSONValue]
-    public var percent: Double
-    public var updatedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case position, percent
-        case sourceKind = "source_kind"
-        case sourceId = "source_id"
-        case updatedAt = "updated_at"
-    }
-
-    public init(
-        sourceKind: String = "",
-        sourceId: String = "",
-        position: [String: JSONValue] = [:],
-        percent: Double = 0,
-        updatedAt: String? = nil
-    ) {
-        self.sourceKind = sourceKind
-        self.sourceId = sourceId
-        self.position = position
-        self.percent = percent
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        sourceKind = try c.decodeIfPresent(String.self, forKey: .sourceKind) ?? ""
-        sourceId = try c.decodeIfPresent(String.self, forKey: .sourceId) ?? ""
-        position = try c.decodeIfPresent([String: JSONValue].self, forKey: .position) ?? [:]
-        percent = try c.decodeIfPresent(Double.self, forKey: .percent) ?? 0
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
-    }
-}
-
-public struct UpsertReaderProgressBody: Codable, Sendable, Equatable {
-    public var sourceKind: String
-    public var sourceId: String
-    public var position: [String: JSONValue]
-    public var percent: Double
-
-    enum CodingKeys: String, CodingKey {
-        case position, percent
-        case sourceKind = "source_kind"
-        case sourceId = "source_id"
-    }
-
-    public init(
-        sourceKind: String,
-        sourceId: String,
-        position: [String: JSONValue] = [:],
-        percent: Double
-    ) {
-        self.sourceKind = sourceKind
-        self.sourceId = sourceId
-        self.position = position
-        self.percent = percent
-    }
-}
-
-public struct ReaderArticleView: Codable, Sendable, Equatable, Hashable {
-    public var itemId: String?
-    public var url: String
-    public var title: String
-    public var site: String?
-    public var markdown: String
-    public var wordCount: Int
-    public var readingMinutes: Int
-    public var offlineFallback: Bool
-    public var cached: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case url, title, site, markdown, cached
-        case itemId = "item_id"
-        case wordCount = "word_count"
-        case readingMinutes = "reading_minutes"
-        case offlineFallback = "offline_fallback"
-    }
-
-    public init(
-        itemId: String? = nil,
-        url: String = "",
-        title: String = "",
-        site: String? = nil,
-        markdown: String = "",
-        wordCount: Int = 0,
-        readingMinutes: Int = 0,
-        offlineFallback: Bool = false,
-        cached: Bool = false
-    ) {
-        self.itemId = itemId
-        self.url = url
-        self.title = title
-        self.site = site
-        self.markdown = markdown
-        self.wordCount = wordCount
-        self.readingMinutes = readingMinutes
-        self.offlineFallback = offlineFallback
-        self.cached = cached
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        itemId = try c.decodeIfPresent(String.self, forKey: .itemId)
-        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        site = try c.decodeIfPresent(String.self, forKey: .site)
-        markdown = try c.decodeIfPresent(String.self, forKey: .markdown) ?? ""
-        wordCount = try c.decodeIfPresent(Int.self, forKey: .wordCount) ?? 0
-        readingMinutes = try c.decodeIfPresent(Int.self, forKey: .readingMinutes) ?? 0
-        offlineFallback = try c.decodeIfPresent(Bool.self, forKey: .offlineFallback) ?? false
-        cached = try c.decodeIfPresent(Bool.self, forKey: .cached) ?? false
-    }
-}
 
 public struct ReaderTranscriptLine: Codable, Sendable, Equatable, Hashable {
     public var start: Double
@@ -412,242 +255,8 @@ public struct ReaderTranscriptView: Codable, Sendable, Equatable, Hashable {
 
 // MARK: - FSRS-5 Active Retention Models
 
-public struct RetentionCard: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public var id: String
-    public var deck: String
-    public var front: String
-    public var back: String
-    public var hint: String
-    public var tags: [String]
-    public var sourceKind: String
-    public var sourceId: String
-    public var sourceTitle: String
-    public var annotationId: String?
-    public var courseId: String?
-    public var lessonKey: String?
-    public var state: String
-    public var stability: Double
-    public var difficulty: Double
-    public var elapsedDays: Double
-    public var scheduledDays: Double
-    public var reps: Int
-    public var lapses: Int
-    public var dueAt: String
-    public var lastReviewAt: String?
-    public var suspended: Bool
-    public var createdAt: String
-    public var updatedAt: String
 
-    enum CodingKeys: String, CodingKey {
-        case id, deck, front, back, hint, tags, state, stability, difficulty, reps, lapses, suspended
-        case sourceKind = "source_kind"
-        case sourceId = "source_id"
-        case sourceTitle = "source_title"
-        case annotationId = "annotation_id"
-        case courseId = "course_id"
-        case lessonKey = "lesson_key"
-        case elapsedDays = "elapsed_days"
-        case scheduledDays = "scheduled_days"
-        case dueAt = "due_at"
-        case lastReviewAt = "last_review_at"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-    }
-
-    public init(
-        id: String,
-        deck: String = "General",
-        front: String = "",
-        back: String = "",
-        hint: String = "",
-        tags: [String] = [],
-        sourceKind: String = "",
-        sourceId: String = "",
-        sourceTitle: String = "",
-        annotationId: String? = nil,
-        courseId: String? = nil,
-        lessonKey: String? = nil,
-        state: String = "new",
-        stability: Double = 0,
-        difficulty: Double = 0,
-        elapsedDays: Double = 0,
-        scheduledDays: Double = 0,
-        reps: Int = 0,
-        lapses: Int = 0,
-        dueAt: String = "",
-        lastReviewAt: String? = nil,
-        suspended: Bool = false,
-        createdAt: String = "",
-        updatedAt: String = ""
-    ) {
-        self.id = id
-        self.deck = deck
-        self.front = front
-        self.back = back
-        self.hint = hint
-        self.tags = tags
-        self.sourceKind = sourceKind
-        self.sourceId = sourceId
-        self.sourceTitle = sourceTitle
-        self.annotationId = annotationId
-        self.courseId = courseId
-        self.lessonKey = lessonKey
-        self.state = state
-        self.stability = stability
-        self.difficulty = difficulty
-        self.elapsedDays = elapsedDays
-        self.scheduledDays = scheduledDays
-        self.reps = reps
-        self.lapses = lapses
-        self.dueAt = dueAt
-        self.lastReviewAt = lastReviewAt
-        self.suspended = suspended
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        deck = try c.decodeIfPresent(String.self, forKey: .deck) ?? "General"
-        front = try c.decodeIfPresent(String.self, forKey: .front) ?? ""
-        back = try c.decodeIfPresent(String.self, forKey: .back) ?? ""
-        hint = try c.decodeIfPresent(String.self, forKey: .hint) ?? ""
-        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
-        sourceKind = try c.decodeIfPresent(String.self, forKey: .sourceKind) ?? ""
-        sourceId = try c.decodeIfPresent(String.self, forKey: .sourceId) ?? ""
-        sourceTitle = try c.decodeIfPresent(String.self, forKey: .sourceTitle) ?? ""
-        annotationId = try c.decodeIfPresent(String.self, forKey: .annotationId)
-        courseId = try c.decodeIfPresent(String.self, forKey: .courseId)
-        lessonKey = try c.decodeIfPresent(String.self, forKey: .lessonKey)
-        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "new"
-        stability = try c.decodeIfPresent(Double.self, forKey: .stability) ?? 0
-        difficulty = try c.decodeIfPresent(Double.self, forKey: .difficulty) ?? 0
-        elapsedDays = try c.decodeIfPresent(Double.self, forKey: .elapsedDays) ?? 0
-        scheduledDays = try c.decodeIfPresent(Double.self, forKey: .scheduledDays) ?? 0
-        reps = try c.decodeIfPresent(Int.self, forKey: .reps) ?? 0
-        lapses = try c.decodeIfPresent(Int.self, forKey: .lapses) ?? 0
-        dueAt = try c.decodeIfPresent(String.self, forKey: .dueAt) ?? ""
-        lastReviewAt = try c.decodeIfPresent(String.self, forKey: .lastReviewAt)
-        suspended = try c.decodeIfPresent(Bool.self, forKey: .suspended) ?? false
-        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
-    }
-}
-
-public struct RetentionCardListResponse: Codable, Sendable, Equatable {
-    public var cards: [RetentionCard]
-
-    public init(cards: [RetentionCard] = []) {
-        self.cards = cards
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        cards = try c.decodeIfPresent([RetentionCard].self, forKey: .cards) ?? []
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case cards
-    }
-}
-
-public struct CreateRetentionCardBody: Codable, Sendable, Equatable {
-    public var deck: String
-    public var front: String
-    public var back: String
-    public var hint: String
-    public var tags: [String]
-    public var sourceKind: String
-    public var sourceId: String
-    public var sourceTitle: String
-    public var annotationId: String?
-    public var courseId: String?
-    public var lessonKey: String
-
-    enum CodingKeys: String, CodingKey {
-        case deck, front, back, hint, tags
-        case sourceKind = "source_kind"
-        case sourceId = "source_id"
-        case sourceTitle = "source_title"
-        case annotationId = "annotation_id"
-        case courseId = "course_id"
-        case lessonKey = "lesson_key"
-    }
-
-    public init(
-        deck: String = "General",
-        front: String,
-        back: String,
-        hint: String = "",
-        tags: [String] = [],
-        sourceKind: String = "",
-        sourceId: String = "",
-        sourceTitle: String = "",
-        annotationId: String? = nil,
-        courseId: String? = nil,
-        lessonKey: String = ""
-    ) {
-        self.deck = deck
-        self.front = front
-        self.back = back
-        self.hint = hint
-        self.tags = tags
-        self.sourceKind = sourceKind
-        self.sourceId = sourceId
-        self.sourceTitle = sourceTitle
-        self.annotationId = annotationId
-        self.courseId = courseId
-        self.lessonKey = lessonKey
-    }
-}
-
-public struct UpdateRetentionCardBody: Codable, Sendable, Equatable {
-    public var deck: String?
-    public var front: String?
-    public var back: String?
-    public var hint: String?
-    public var tags: [String]?
-    public var suspended: Bool?
-
-    public init(
-        deck: String? = nil,
-        front: String? = nil,
-        back: String? = nil,
-        hint: String? = nil,
-        tags: [String]? = nil,
-        suspended: Bool? = nil
-    ) {
-        self.deck = deck
-        self.front = front
-        self.back = back
-        self.hint = hint
-        self.tags = tags
-        self.suspended = suspended
-    }
-}
-
-public struct RetentionIntervalPreviews: Codable, Sendable, Equatable, Hashable {
-    public var again: String
-    public var hard: String
-    public var good: String
-    public var easy: String
-
-    public init(again: String = "1m", hard: String = "6m", good: String = "10m", easy: String = "4d") {
-        self.again = again
-        self.hard = hard
-        self.good = good
-        self.easy = easy
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        again = try c.decodeIfPresent(String.self, forKey: .again) ?? ""
-        hard = try c.decodeIfPresent(String.self, forKey: .hard) ?? ""
-        good = try c.decodeIfPresent(String.self, forKey: .good) ?? ""
-        easy = try c.decodeIfPresent(String.self, forKey: .easy) ?? ""
-    }
-
+extension RetentionIntervalPreviews {
     public func interval(for rating: RetentionRating) -> String {
         switch rating {
         case .again: return again
@@ -656,231 +265,23 @@ public struct RetentionIntervalPreviews: Codable, Sendable, Equatable, Hashable 
         case .easy: return easy
         }
     }
-
-    enum CodingKeys: String, CodingKey {
-        case again, hard, good, easy
-    }
 }
 
-public struct RetentionQueueItem: Codable, Sendable, Equatable, Hashable, Identifiable {
+extension RetentionQueueItem: Identifiable {
     public var id: String { card.id }
-    public var card: RetentionCard
-    public var retrievability: Double
-    public var previews: RetentionIntervalPreviews
-
-    public init(
-        card: RetentionCard,
-        retrievability: Double = 1.0,
-        previews: RetentionIntervalPreviews = RetentionIntervalPreviews()
-    ) {
-        self.card = card
-        self.retrievability = retrievability
-        self.previews = previews
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        card = try c.decode(RetentionCard.self, forKey: .card)
-        retrievability = try c.decodeIfPresent(Double.self, forKey: .retrievability) ?? 1.0
-        previews = try c.decodeIfPresent(RetentionIntervalPreviews.self, forKey: .previews) ?? RetentionIntervalPreviews()
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case card, retrievability, previews
-    }
 }
 
-public struct RetentionDeckSummary: Codable, Sendable, Equatable, Hashable, Identifiable {
+extension RetentionDeckSummary: Identifiable {
     public var id: String { name }
-    public var name: String
-    public var total: Int
-    public var due: Int
-    public var newCount: Int
-    public var reviewCount: Int
-
-    enum CodingKeys: String, CodingKey {
-        case name, total, due
-        case newCount = "new_count"
-        case reviewCount = "review_count"
-    }
-
-    public init(name: String, total: Int = 0, due: Int = 0, newCount: Int = 0, reviewCount: Int = 0) {
-        self.name = name
-        self.total = total
-        self.due = due
-        self.newCount = newCount
-        self.reviewCount = reviewCount
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
-        due = try c.decodeIfPresent(Int.self, forKey: .due) ?? 0
-        newCount = try c.decodeIfPresent(Int.self, forKey: .newCount) ?? 0
-        reviewCount = try c.decodeIfPresent(Int.self, forKey: .reviewCount) ?? 0
-    }
 }
 
-public struct RetentionStats: Codable, Sendable, Equatable, Hashable {
-    public var totalCards: Int
-    public var dueNow: Int
-    public var newCount: Int
-    public var learningCount: Int
-    public var reviewCount: Int
-    public var reviewedToday: Int
-    public var streakDays: Int
-    public var avgRetrievability: Double
-    public var decks: [RetentionDeckSummary]
 
-    enum CodingKeys: String, CodingKey {
-        case decks
-        case totalCards = "total_cards"
-        case dueNow = "due_now"
-        case newCount = "new_count"
-        case learningCount = "learning_count"
-        case reviewCount = "review_count"
-        case reviewedToday = "reviewed_today"
-        case streakDays = "streak_days"
-        case avgRetrievability = "avg_retrievability"
-    }
-
-    public init(
-        totalCards: Int = 0,
-        dueNow: Int = 0,
-        newCount: Int = 0,
-        learningCount: Int = 0,
-        reviewCount: Int = 0,
-        reviewedToday: Int = 0,
-        streakDays: Int = 0,
-        avgRetrievability: Double = 0,
-        decks: [RetentionDeckSummary] = []
-    ) {
-        self.totalCards = totalCards
-        self.dueNow = dueNow
-        self.newCount = newCount
-        self.learningCount = learningCount
-        self.reviewCount = reviewCount
-        self.reviewedToday = reviewedToday
-        self.streakDays = streakDays
-        self.avgRetrievability = avgRetrievability
-        self.decks = decks
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        totalCards = try c.decodeIfPresent(Int.self, forKey: .totalCards) ?? 0
-        dueNow = try c.decodeIfPresent(Int.self, forKey: .dueNow) ?? 0
-        newCount = try c.decodeIfPresent(Int.self, forKey: .newCount) ?? 0
-        learningCount = try c.decodeIfPresent(Int.self, forKey: .learningCount) ?? 0
-        reviewCount = try c.decodeIfPresent(Int.self, forKey: .reviewCount) ?? 0
-        reviewedToday = try c.decodeIfPresent(Int.self, forKey: .reviewedToday) ?? 0
-        streakDays = try c.decodeIfPresent(Int.self, forKey: .streakDays) ?? 0
-        avgRetrievability = try c.decodeIfPresent(Double.self, forKey: .avgRetrievability) ?? 0
-        decks = try c.decodeIfPresent([RetentionDeckSummary].self, forKey: .decks) ?? []
-    }
-}
-
-public struct RetentionQueueResponse: Codable, Sendable, Equatable, Hashable {
-    public var due: [RetentionQueueItem]
-    public var stats: RetentionStats
-
-    public init(due: [RetentionQueueItem] = [], stats: RetentionStats = RetentionStats()) {
-        self.due = due
-        self.stats = stats
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        due = try c.decodeIfPresent([RetentionQueueItem].self, forKey: .due) ?? []
-        stats = try c.decodeIfPresent(RetentionStats.self, forKey: .stats) ?? RetentionStats()
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case due, stats
-    }
-}
-
-public struct ReviewRetentionCardBody: Codable, Sendable, Equatable {
-    public var rating: Int
-    public var durationMs: Int
-
-    enum CodingKeys: String, CodingKey {
-        case rating
-        case durationMs = "duration_ms"
-    }
-
+extension ReviewRetentionCardBody {
     public init(rating: RetentionRating, durationMs: Int) {
-        self.rating = rating.rawValue
-        self.durationMs = max(0, durationMs)
+        self.init(rating: rating.rawValue, durationMs: max(0, durationMs))
     }
 }
 
-public struct RetentionReviewResult: Codable, Sendable, Equatable, Hashable {
-    public var card: RetentionCard
-    public var nextInterval: String
-    public var previews: RetentionIntervalPreviews
-
-    enum CodingKeys: String, CodingKey {
-        case card, previews
-        case nextInterval = "next_interval"
-    }
-
-    public init(
-        card: RetentionCard,
-        nextInterval: String = "",
-        previews: RetentionIntervalPreviews = RetentionIntervalPreviews()
-    ) {
-        self.card = card
-        self.nextInterval = nextInterval
-        self.previews = previews
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        card = try c.decode(RetentionCard.self, forKey: .card)
-        nextInterval = try c.decodeIfPresent(String.self, forKey: .nextInterval) ?? ""
-        previews = try c.decodeIfPresent(RetentionIntervalPreviews.self, forKey: .previews) ?? RetentionIntervalPreviews()
-    }
-}
-
-public struct RetentionSeedCourseResult: Codable, Sendable, Equatable, Hashable {
-    public var created: Int
-    public var skipped: Int
-    public var deck: String
-    public var cards: [RetentionCard]
-
-    public init(created: Int = 0, skipped: Int = 0, deck: String = "", cards: [RetentionCard] = []) {
-        self.created = created
-        self.skipped = skipped
-        self.deck = deck
-        self.cards = cards
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        created = try c.decodeIfPresent(Int.self, forKey: .created) ?? 0
-        skipped = try c.decodeIfPresent(Int.self, forKey: .skipped) ?? 0
-        deck = try c.decodeIfPresent(String.self, forKey: .deck) ?? ""
-        cards = try c.decodeIfPresent([RetentionCard].self, forKey: .cards) ?? []
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case created, skipped, deck, cards
-    }
-}
-
-public struct CreateCardFromAnnotationBody: Codable, Sendable, Equatable {
-    public var front: String?
-    public var back: String?
-    public var deck: String?
-
-    public init(front: String? = nil, back: String? = nil, deck: String? = nil) {
-        self.front = front
-        self.back = back
-        self.deck = deck
-    }
-}
 
 // MARK: - API Request Builders
 
@@ -1031,96 +432,72 @@ public enum ReaderRetentionAPI {
 // MARK: - Pure Logic Helpers
 
 public enum ReaderRetentionLogic: Sendable {
-    private struct SecondsReq: Encodable { let seconds: Double }
-    private struct TextRes: Decodable { let text: String }
-    private struct YoutubeReq: Encodable { let baseUrl: String; let videoId: String; let startSeconds: Double }
-    private struct UrlRes: Decodable { let url: String }
-    private struct FilterLinesReq: Encodable { let lines: [ReaderTranscriptLine]; let query: String }
-    private struct RetPctReq: Encodable { let r: Double }
-    private struct PdfLocReq: Encodable { let pageIndex: Int; let rects: [[Double]] }
-    private struct LocatorReq: Encodable { let locator: [String: JSONValue] }
-    private struct PageIdxRes: Decodable { let pageIndex: Int? }
-    private struct AskPromptReq: Encodable { let sourceTitle: String; let quote: String; let note: String? }
-    private struct PromptRes: Decodable { let prompt: String }
-    private struct FsrsRetReq: Encodable { let elapsedDays: Double; let stability: Double }
-    private struct FsrsRetRes: Decodable { let retrievability: Double }
-    private struct FsrsFmtRes: Decodable { let label: String }
+    private static func encodeLocatorJSON(_ locator: [String: JSONValue]) -> String {
+        guard let data = try? JSONEncoder().encode(locator),
+              let str = String(data: data, encoding: .utf8)
+        else { return "{}" }
+        return str
+    }
 
     /// Formats a duration in seconds as `MM:SS` or `H:MM:SS`.
     public static func formatTimestamp(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds > 0 else { return "0:00" }
-        let json = knPanelsCall(op: "reader.format_timestamp", inputJson: RustBridge.encode(SecondsReq(seconds: seconds)))
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? "0:00"
+        return klReaderFormatTimestamp(seconds: seconds)
     }
 
     /// Builds a YouTube URL pointing to `startSeconds` (preserving existing query params when possible).
     public static func youtubeTimestampURL(baseURL: String, videoId: String, startSeconds: Double) -> String {
         let safeSecs = startSeconds.isFinite ? startSeconds : 0
-        let req = YoutubeReq(baseUrl: baseURL, videoId: videoId, startSeconds: safeSecs)
-        let json = knPanelsCall(op: "reader.youtube_timestamp_url", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(UrlRes.self, from: json)?.url ?? baseURL
+        return klReaderYoutubeTimestampUrl(baseUrl: baseURL, videoId: videoId, startSeconds: safeSecs)
     }
 
     /// Case-insensitive filter across transcript cue text and timestamp labels.
     public static func filterTranscriptLines(_ lines: [ReaderTranscriptLine], query: String) -> [ReaderTranscriptLine] {
-        let json = knPanelsCall(
-            op: "reader.filter_transcript_lines",
-            inputJson: RustBridge.encode(FilterLinesReq(lines: lines, query: query))
-        )
-        return RustBridge.decode([ReaderTranscriptLine].self, from: json, fallback: lines)
+        klReaderFilterTranscriptLines(
+            lines: lines.map { KlReaderTranscriptLine(start: $0.start, dur: $0.dur, text: $0.text, timestamp: $0.timestamp) },
+            query: query
+        ).map { ReaderTranscriptLine(start: $0.start, dur: $0.dur, text: $0.text, timestamp: $0.timestamp) }
     }
 
     /// Formats a 0...1 retrievability probability as a rounded percentage string (e.g., `"88%"`).
     public static func retrievabilityPercent(_ r: Double) -> String {
         guard r.isFinite else { return "0%" }
-        let json = knPanelsCall(op: "reader.retrievability_percent", inputJson: RustBridge.encode(RetPctReq(r: r)))
-        return RustBridge.decode(TextRes.self, from: json)?.text ?? "0%"
+        return klReaderRetrievabilityPercent(r: r)
     }
 
     /// Computes FSRS-5 power-law forgetting curve R(t, S) in Rust.
     public static func fsrsRetrievability(elapsedDays: Double, stability: Double) -> Double {
-        let json = knPanelsCall(
-            op: "fsrs.retrievability",
-            inputJson: RustBridge.encode(FsrsRetReq(elapsedDays: elapsedDays, stability: stability))
-        )
-        return RustBridge.decode(FsrsRetRes.self, from: json)?.retrievability ?? 0
+        klReaderFsrsRetrievability(elapsedDays: elapsedDays, stability: stability)
     }
 
     /// Formats a scheduling duration in seconds as `"1m"`, `"10m"`, `"2d"`, `"1.4mo"`, or `"1.2y"`.
     public static func formatInterval(seconds: Double) -> String {
         let safe = seconds.isFinite ? seconds : 0
-        let json = knPanelsCall(op: "fsrs.format_interval", inputJson: RustBridge.encode(SecondsReq(seconds: safe)))
-        return RustBridge.decode(FsrsFmtRes.self, from: json)?.label ?? "0m"
+        return klReaderFsrsFormatInterval(seconds: safe)
     }
 
     /// Builds a PDF annotation locator dictionary from a 0-based page index and normalized/page-space rect quadruples `[x, y, w, h]`.
     public static func pdfLocator(pageIndex: Int, rects: [[Double]]) -> [String: JSONValue] {
-        let json = knPanelsCall(
-            op: "reader.pdf_locator",
-            inputJson: RustBridge.encode(PdfLocReq(pageIndex: pageIndex, rects: rects))
-        )
-        return RustBridge.decode([String: JSONValue].self, from: json, fallback: [:])
+        let json = klReaderPdfLocatorJson(pageIndex: Int64(pageIndex), rects: rects)
+        guard let data = json.data(using: .utf8),
+              let dict = try? JSONDecoder().decode([String: JSONValue].self, from: data)
+        else { return [:] }
+        return dict
     }
 
     /// Extracts the 0-based PDF page index from an annotation locator, if present.
     /// Accepts canonical 0-based `page_index` as well as 1-based `page` emitted by external tools.
     public static func pdfPageIndex(from locator: [String: JSONValue]) -> Int? {
-        let json = knPanelsCall(op: "reader.pdf_page_index", inputJson: RustBridge.encode(LocatorReq(locator: locator)))
-        return RustBridge.decode(PageIdxRes.self, from: json)?.pageIndex
+        klReaderPdfPageIndex(locatorJson: encodeLocatorJSON(locator)).map(Int.init)
     }
 
     /// Extracts saved PDF highlight rectangles `[x, y, w, h]` from an annotation locator.
     public static func pdfRects(from locator: [String: JSONValue]) -> [[Double]] {
-        let json = knPanelsCall(op: "reader.pdf_rects", inputJson: RustBridge.encode(LocatorReq(locator: locator)))
-        return RustBridge.decode([[Double]].self, from: json, fallback: [])
+        klReaderPdfRects(locatorJson: encodeLocatorJSON(locator))
     }
 
     /// Formats a clean prompt for asking a persona about a highlighted passage and optional margin note.
     public static func askPersonaPrompt(sourceTitle: String, quote: String, note: String?) -> String {
-        let json = knPanelsCall(
-            op: "reader.ask_persona_prompt",
-            inputJson: RustBridge.encode(AskPromptReq(sourceTitle: sourceTitle, quote: quote, note: note))
-        )
-        return RustBridge.decode(PromptRes.self, from: json)?.prompt ?? ""
+        klReaderAskPersonaPrompt(sourceTitle: sourceTitle, quote: quote, note: note)
     }
 }

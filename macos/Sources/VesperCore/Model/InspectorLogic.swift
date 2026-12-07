@@ -75,19 +75,10 @@ public enum InspectorLogic {
         shNavInspectorIsNativeTab(tabId: tabId, tabs: rustTabs(model))
     }
 
-    public struct InspectorThickness: Equatable, Sendable {
-        public let min: Double
-        public let max: Double
-        public let preferred: Double
-
-        public init(min: Double, max: Double, preferred: Double) {
-            self.min = min; self.max = max; self.preferred = preferred
-        }
-    }
+    public typealias InspectorThickness = ShNavInspectorThickness
 
     public static func thickness(for width: InspectorWidth?) -> InspectorThickness {
-        let raw = shNavInspectorThickness(width: width?.rawValue)
-        return InspectorThickness(min: raw.min, max: raw.max, preferred: raw.preferred)
+        shNavInspectorThickness(width: width?.rawValue)
     }
 
     public static func popoutSize(for width: InspectorWidth?) -> (width: Double, height: Double) {

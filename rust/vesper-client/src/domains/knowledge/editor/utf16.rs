@@ -9,6 +9,31 @@ pub struct Utf16Range {
     pub length: usize,
 }
 
+/// UniFFI-exported UTF-16 range (`NSRange` equivalent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, uniffi::Record)]
+pub struct KeUtf16Range {
+    pub location: i64,
+    pub length: i64,
+}
+
+impl From<Utf16Range> for KeUtf16Range {
+    fn from(r: Utf16Range) -> Self {
+        Self {
+            location: r.location as i64,
+            length: r.length as i64,
+        }
+    }
+}
+
+impl From<KeUtf16Range> for Utf16Range {
+    fn from(r: KeUtf16Range) -> Self {
+        Self {
+            location: r.location.max(0) as usize,
+            length: r.length.max(0) as usize,
+        }
+    }
+}
+
 impl Utf16Range {
     pub const fn new(location: usize, length: usize) -> Self {
         Self { location, length }

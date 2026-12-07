@@ -4,17 +4,10 @@ import VesperClient
 /// Turn-taking for Live Voice: the person speaks, a pause sends what they said, the persona works
 /// and answers, and listening resumes once the answer has finished revealing and speaking. The
 /// microphone is closed from the send until then, so the persona never hears itself.
-public struct LiveVoiceTurn: Equatable, Sendable {
-    public enum Phase: Equatable, Sendable {
-        /// The microphone is open for the person's next utterance.
-        case listening
-        /// An utterance is on its way to the chat.
-        case sending
-        /// Sent; the turn hasn't produced an answer yet.
-        case waiting
-        /// The answer is revealing or being spoken.
-        case replying
-    }
+public typealias LiveVoiceTurn = CcCompLiveVoiceTurnState
+
+extension CcCompLiveVoiceTurnState {
+    public typealias Phase = CcCompLiveVoicePhase
 
     /// How long a settled transcript (the transcriber has finalized everything heard) must stay
     /// unchanged before it's sent. The transcriber only finalizes at a natural break, so this can
@@ -33,24 +26,8 @@ public struct LiveVoiceTurn: Equatable, Sendable {
     /// reply before the microphone opens.
     public static let silentReplyCooldown: TimeInterval = 0.15
 
-    public var phase: Phase {
-        switch rustState.phase {
-        case .listening: .listening
-        case .sending: .sending
-        case .waiting: .waiting
-        case .replying: .replying
-        }
-    }
-
-    /// Cooldown to wait before opening the microphone after the last transition into `.listening`.
-    public var resumeCooldown: TimeInterval {
-        rustState.resumeCooldown
-    }
-
-    private var rustState: CcCompLiveVoiceTurnState
-
     public init() {
-        self.rustState = ccCompLiveVoiceTurnNew()
+        self = ccCompLiveVoiceTurnNew()
     }
 
     /// Whether the person has finished speaking: something was said and the transcript has stayed
@@ -74,30 +51,30 @@ public struct LiveVoiceTurn: Equatable, Sendable {
     /// The person finished an utterance and it's being sent. `lastReplyId` is the chat's latest
     /// reply now, so the answer can be told apart from it.
     public mutating func send(lastReplyId: String?) {
-        rustState = ccCompLiveVoiceTurnSend(state: rustState, lastReplyId: lastReplyId)
+        self = ccCompLiveVoiceTurnSend(state: self, lastReplyId: lastReplyId)
     }
 
     /// The chat accepted the utterance.
     public mutating func sent() {
-        rustState = ccCompLiveVoiceTurnSent(state: rustState)
+        self = ccCompLiveVoiceTurnSent(state: self)
     }
 
     /// The chat refused the utterance, so listen again.
     public mutating func sendFailed() {
-        rustState = ccCompLiveVoiceTurnSendFailed(state: rustState)
+        self = ccCompLiveVoiceTurnSendFailed(state: self)
     }
 
     /// The person cut the answer short: listen again now.
     public mutating func interrupt() {
-        rustState = ccCompLiveVoiceTurnInterrupt(state: rustState)
+        self = ccCompLiveVoiceTurnInterrupt(state: self)
     }
 
     /// Follows the chat after a send. Listening resumes once nothing is running, revealing or
     /// speaking and either an answer arrived or the turn was seen busy (a stopped or failed turn
     /// has no answer). Before then the turn has not visibly started, so keep waiting.
     public mutating func update(turnRunning: Bool, lastReplyId: String?, revealing: Bool, speaking: Bool) {
-        rustState = ccCompLiveVoiceTurnUpdate(
-            state: rustState,
+        self = ccCompLiveVoiceTurnUpdate(
+            state: self,
             turnRunning: turnRunning,
             lastReplyId: lastReplyId,
             revealing: revealing,

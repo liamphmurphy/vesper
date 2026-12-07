@@ -3,17 +3,6 @@ import VesperClient
 
 // MARK: - Memory helpers (`web/lib/memory-ui.ts`)
 
-public struct MemoryImportParseResult: Sendable, Equatable {
-    public var entries: [API.MemoryImportEntry]
-    public var skipped: Int
-    public var error: String?
-
-    public init(entries: [API.MemoryImportEntry], skipped: Int, error: String? = nil) {
-        self.entries = entries
-        self.skipped = skipped
-        self.error = error
-    }
-}
 
 public enum MemoryUIHelpers {
     public static let memoryTypes: [String] = shSetMemoryTypes()
@@ -64,18 +53,11 @@ public enum MemoryUIHelpers {
 
 // MARK: - Persona helpers (`web/lib/persona-ui.ts`)
 
-public struct PersonaToneInfo: Sendable, Equatable, Identifiable {
-    public let value: API.PersonaTone
-    public let label: String
-    public let hint: String
-    public let sample: [String]
+extension PersonaToneInfo: Identifiable {
     public var id: String { value.rawValue }
 }
 
-public struct PersonaContrastWarning: Sendable, Equatable {
-    public let ratio: String
-    public let suggestion: String
-}
+public typealias PersonaContrastWarning = ShSetPersonaContrastWarning
 
 public enum PersonaUIHelpers {
     public static let nameMax = 60
@@ -114,9 +96,7 @@ public enum PersonaUIHelpers {
     }
 
     public static func contrastWarning(hex: String, against bg: String = chatBg) -> PersonaContrastWarning? {
-        shSetPersonaContrastWarning(hex: hex, bg: bg).map {
-            PersonaContrastWarning(ratio: $0.ratio, suggestion: $0.suggestion)
-        }
+        shSetPersonaContrastWarning(hex: hex, bg: bg)
     }
 
     public static func initial(for name: String) -> String {
@@ -163,15 +143,7 @@ public enum PersonaUIHelpers {
 
 // MARK: - Provider & API Secrets helpers (`web/lib/settings.ts` & `web/lib/secrets-ui.ts`)
 
-public struct ProviderConnection: Sendable, Equatable, Identifiable {
-    public let name: String
-    public let label: String
-    public let symbolName: String
-    public let unlocks: [String]
-    public let without: String
-    public let required: Bool
-    public let signIn: API.SignInProvider?
-
+extension ProviderConnection: Identifiable {
     public var id: String { name }
 }
 
@@ -181,13 +153,7 @@ public enum ProviderConnectionState: Equatable, Sendable {
     case unset
 }
 
-public enum SignInViewState: Equatable, Sendable {
-    case starting
-    case open(url: String, code: String, pasteBack: Bool)
-    case verifying
-    case done
-    case failed(message: String)
-}
+public typealias SignInViewState = ShSetSignInViewState
 
 public enum ProviderSecretsHelpers {
     public static let connections: [ProviderConnection] = shSetProviderConnections().map {
@@ -233,19 +199,13 @@ public enum ProviderSecretsHelpers {
     }
 
     public static func signInView(_ s: API.SignIn) -> SignInViewState {
-        switch shSetProviderSignInView(
+        shSetProviderSignInView(
             status: s.status.rawValue,
             error: s.error,
             url: s.url,
             userCode: s.userCode,
             needsCode: s.needsCode
-        ) {
-        case .starting: return .starting
-        case .open(let url, let code, let pasteBack): return .open(url: url, code: code, pasteBack: pasteBack)
-        case .verifying: return .verifying
-        case .done: return .done
-        case .failed(let message): return .failed(message: message)
-        }
+        )
     }
 }
 
@@ -262,14 +222,9 @@ public enum SettingsBadgeTone: Sendable, Equatable {
     }
 }
 
-public struct APISecretOAuthPreset: Sendable, Equatable, Identifiable {
-    public let value: String
-    public let label: String
-    public let authorizeUrl: String
-    public let tokenUrl: String
-    public let hosts: [String]
-    public let scopesHint: String
-    public let scopesRequired: Bool
+public typealias APISecretOAuthPreset = ShSetApiSecretOAuthPreset
+
+extension ShSetApiSecretOAuthPreset: Identifiable {
     public var id: String { value }
 }
 
@@ -290,17 +245,7 @@ public enum APISecretsHelpers {
     public static let readMethods = "GET, HEAD"
     public static let writeMethods = "POST, PUT, PATCH, DELETE"
 
-    public static let oauthPresets: [APISecretOAuthPreset] = shSetApiSecretOauthPresets().map {
-        APISecretOAuthPreset(
-            value: $0.value,
-            label: $0.label,
-            authorizeUrl: $0.authorizeUrl,
-            tokenUrl: $0.tokenUrl,
-            hosts: $0.hosts,
-            scopesHint: $0.scopesHint,
-            scopesRequired: $0.scopesRequired
-        )
-    }
+    public static let oauthPresets: [APISecretOAuthPreset] = shSetApiSecretOauthPresets()
 
     public static func sentAs(placement: API.ApiSecretPlacement, key: String, handle: String) -> String {
         shSetApiSecretSentAs(placement: placement.rawValue, key: key, handle: handle)
@@ -357,19 +302,11 @@ public enum APISecretsHelpers {
 
 // MARK: - Workspace Setup & Image Engine helpers (`web/lib/setup.ts` & `web/lib/image-engine.ts`)
 
-public struct SetupChecklistItem: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let label: String
-    public let href: String
-    public let linkLabel: String
-    public let done: Bool
-    public let detail: String
-}
+public typealias SetupChecklistItem = ShSetSetupChecklistItem
 
-public struct ImageEngineChoice: Sendable, Equatable, Identifiable {
-    public let value: API.ImageEngineSettings.Engine
-    public let label: String
-    public let detail: String
+extension ShSetSetupChecklistItem: Identifiable {}
+
+extension ImageEngineChoice: Identifiable {
     public var id: String { value.rawValue }
 }
 
@@ -445,16 +382,7 @@ public enum WorkspaceSetupHelpers {
             runnerOnline: runner?.online ?? false,
             runnerStarting: runner?.starting == true,
             runners: runnerInputs
-        ).map {
-            SetupChecklistItem(
-                id: $0.id,
-                label: $0.label,
-                href: $0.href,
-                linkLabel: $0.linkLabel,
-                done: $0.done,
-                detail: $0.detail
-            )
-        }
+        )
     }
 }
 

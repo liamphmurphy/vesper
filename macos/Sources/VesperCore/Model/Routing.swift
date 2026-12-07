@@ -3,9 +3,7 @@ import VesperClient
 
 // Port of desktop/src/routing.ts. Backed by the Rust core (`shell/nav/routing.rs`).
 
-public enum NavigationKind: Sendable, Equatable {
-    case vesper, playground, external, ignore
-}
+public typealias NavigationKind = ShNavNavigationKind
 
 public let defaultPlaygroundPorts: [Int] = [8090, 8091, 8092, 8093, 8094]
 
@@ -14,16 +12,11 @@ public let defaultPlaygroundPorts: [Int] = [8090, 8091, 8092, 8093, 8094]
 /// - external: other http(s) and mailto URLs
 /// - ignore: about:blank, javascript:, data: and anything unparsable
 public func classifyNavigation(_ targetURL: String, serverURL: String, playgroundPorts: [Int] = defaultPlaygroundPorts) -> NavigationKind {
-    switch shNavClassifyNavigation(
+    shNavClassifyNavigation(
         targetUrl: targetURL,
         serverUrl: serverURL,
         playgroundPorts: playgroundPorts.map(Int64.init)
-    ) {
-    case .vesper: .vesper
-    case .playground: .playground
-    case .external: .external
-    case .ignore: .ignore
-    }
+    )
 }
 
 /// Strips a trailing " · Vesper", " - Vesper" or " — Vesper" so narrow tabs stay readable.

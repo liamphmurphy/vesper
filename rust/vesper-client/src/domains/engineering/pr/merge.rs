@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use super::workbench::is_check_failure;
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct CISummaryInput {
+pub struct EnPrCiSummary {
     #[serde(default)]
     pub state: String,
     #[serde(default)]
@@ -16,9 +16,11 @@ pub struct CISummaryInput {
     pub pending: i64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+pub type CISummaryInput = EnPrCiSummary;
+
+#[derive(Debug, Clone, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct MergePRInput {
+pub struct EnPrMergeInput {
     #[serde(default)]
     pub merged: bool,
     #[serde(default)]
@@ -38,17 +40,21 @@ pub struct MergePRInput {
     #[serde(default)]
     pub merge_methods: Vec<String>,
     #[serde(default)]
-    pub ci: CISummaryInput,
+    pub ci: EnPrCiSummary,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub type MergePRInput = EnPrMergeInput;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct ReadinessOutput {
+pub struct EnPrMergeReadiness {
     pub can_merge: bool,
     pub headline: String,
     pub detail: String,
     pub tone: String,
 }
+
+pub type ReadinessOutput = EnPrMergeReadiness;
 
 pub fn readiness(pr: &MergePRInput) -> ReadinessOutput {
     if pr.merged || pr.state == "merged" {
@@ -203,13 +209,15 @@ pub fn chosen_method(merge_methods: &[String], picked: Option<&str>, last_used: 
     default_method(merge_methods, last_used)
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct CheckRunInput {
+#[derive(Debug, Clone, Deserialize, uniffi::Record)]
+pub struct EnPrCheckRun {
     #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub conclusion: String,
 }
+
+pub type CheckRunInput = EnPrCheckRun;
 
 /// Returns indices of check runs ordered failing, then running, then the rest (stable).
 pub fn blocking_first(runs: &[CheckRunInput]) -> Vec<usize> {
@@ -239,12 +247,14 @@ pub fn method_label(method: &str) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CIHeadlineOutput {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
+pub struct EnPrCiHeadline {
     pub label: String,
     pub symbol: String,
     pub tone: String,
 }
+
+pub type CIHeadlineOutput = EnPrCiHeadline;
 
 pub fn ci_headline(ci: &CISummaryInput) -> CIHeadlineOutput {
     match ci.state.as_str() {
@@ -280,6 +290,55 @@ pub fn should_poll(state: &str, ci_state: &str, mergeable_state: &str) -> bool {
     }
     state == "open"
         && (mergeable_state.is_empty() || mergeable_state.eq_ignore_ascii_case("unknown"))
+}
+
+// --- Typed UniFFI exports ---
+
+#[uniffi::export]
+pub fn en_pr_merge_readiness(pr: EnPrMergeInput) -> EnPrMergeReadiness {
+    readiness(&pr)
+}
+
+#[uniffi::export]
+pub fn en_pr_merge_methods(merge_methods: Vec<String>) -> Vec<String> {
+    methods(&merge_methods)
+}
+
+#[uniffi::export]
+pub fn en_pr_merge_default_method(merge_methods: Vec<String>, last_used: String) -> String {
+    default_method(&merge_methods, &last_used)
+}
+
+#[uniffi::export]
+pub fn en_pr_merge_chosen_method(
+    merge_methods: Vec<String>,
+    picked: Option<String>,
+    last_used: String,
+) -> String {
+    chosen_method(&merge_methods, picked.as_deref(), &last_used)
+}
+
+#[uniffi::export]
+pub fn en_pr_merge_blocking_first(runs: Vec<EnPrCheckRun>) -> Vec<i64> {
+    blocking_first(&runs)
+        .into_iter()
+        .map(|i| i as i64)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn en_pr_merge_method_label(method: String) -> String {
+    method_label(&method).to_string()
+}
+
+#[uniffi::export]
+pub fn en_pr_merge_ci_headline(ci: EnPrCiSummary) -> EnPrCiHeadline {
+    ci_headline(&ci)
+}
+
+#[uniffi::export]
+pub fn en_pr_merge_should_poll(state: String, ci_state: String, mergeable_state: String) -> bool {
+    should_poll(&state, &ci_state, &mergeable_state)
 }
 
 // --- Wire structs & dispatcher ---

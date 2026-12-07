@@ -37,46 +37,9 @@ public enum ArtifactDetailLogic {
         case pin
     }
 
-    public struct MockupSize: Sendable, Equatable {
-        public var width: Double
-        public var height: Double
-
-        public init(width: Double, height: Double) {
-            self.width = width
-            self.height = height
-        }
-
-        fileprivate var rust: ShWsMockupSize { ShWsMockupSize(width: width, height: height) }
-        fileprivate init(_ r: ShWsMockupSize) { self.width = r.width; self.height = r.height }
-    }
-
-    public struct MockupCamera: Sendable, Equatable {
-        public var x: Double
-        public var y: Double
-        public var scale: Double
-
-        public init(x: Double, y: Double, scale: Double) {
-            self.x = x
-            self.y = y
-            self.scale = scale
-        }
-
-        fileprivate var rust: ShWsMockupCamera { ShWsMockupCamera(x: x, y: y, scale: scale) }
-        fileprivate init(_ r: ShWsMockupCamera) { self.x = r.x; self.y = r.y; self.scale = r.scale }
-    }
-
-    public struct MockupFraction: Sendable, Equatable {
-        public var x: Double
-        public var y: Double
-
-        public init(x: Double, y: Double) {
-            self.x = x
-            self.y = y
-        }
-
-        fileprivate var rust: ShWsMockupFraction { ShWsMockupFraction(x: x, y: y) }
-        fileprivate init(_ r: ShWsMockupFraction) { self.x = r.x; self.y = r.y }
-    }
+    public typealias MockupSize = ShWsMockupSize
+    public typealias MockupCamera = ShWsMockupCamera
+    public typealias MockupFraction = ShWsMockupFraction
 
     public static let minScale: Double = 0.05
     public static let maxScale: Double = 8.0
@@ -127,7 +90,7 @@ public enum ArtifactDetailLogic {
 
     /// Extracts intrinsic dimensions from root `<svg>` width/height or `viewBox`, falling back to 1280×800.
     public static func svgSize(_ source: String) -> MockupSize {
-        MockupSize(shWsArtifactSvgSize(source: source))
+        shWsArtifactSvgSize(source: source)
     }
 
     public static func clampScale(_ scale: Double) -> Double {
@@ -135,27 +98,27 @@ public enum ArtifactDetailLogic {
     }
 
     public static func fitView(drawing: MockupSize, viewport: MockupSize, pad: Double = fitPad) -> MockupCamera {
-        MockupCamera(shWsArtifactFitView(drawing: drawing.rust, viewport: viewport.rust, pad: pad))
+        shWsArtifactFitView(drawing: drawing, viewport: viewport, pad: pad)
     }
 
     public static func actualView(drawing: MockupSize, viewport: MockupSize, pad: Double = fitPad) -> MockupCamera {
-        MockupCamera(shWsArtifactActualView(drawing: drawing.rust, viewport: viewport.rust, pad: pad))
+        shWsArtifactActualView(drawing: drawing, viewport: viewport, pad: pad)
     }
 
     public static func zoomAt(_ camera: MockupCamera, factor: Double, px: Double, py: Double) -> MockupCamera {
-        MockupCamera(shWsArtifactZoomAt(camera: camera.rust, factor: factor, px: px, py: py))
+        shWsArtifactZoomAt(camera: camera, factor: factor, px: px, py: py)
     }
 
     public static func panBy(_ camera: MockupCamera, dx: Double, dy: Double) -> MockupCamera {
-        MockupCamera(shWsArtifactPanBy(camera: camera.rust, dx: dx, dy: dy))
+        shWsArtifactPanBy(camera: camera, dx: dx, dy: dy)
     }
 
     public static func toFraction(camera: MockupCamera, drawing: MockupSize, px: Double, py: Double) -> MockupFraction? {
-        shWsArtifactToFraction(camera: camera.rust, drawing: drawing.rust, px: px, py: py).map(MockupFraction.init)
+        shWsArtifactToFraction(camera: camera, drawing: drawing, px: px, py: py)
     }
 
     public static func fromFraction(camera: MockupCamera, drawing: MockupSize, fraction: MockupFraction) -> (x: Double, y: Double) {
-        let pt = shWsArtifactFromFraction(camera: camera.rust, drawing: drawing.rust, fraction: fraction.rust)
+        let pt = shWsArtifactFromFraction(camera: camera, drawing: drawing, fraction: fraction)
         return (x: pt.x, y: pt.y)
     }
 
@@ -227,27 +190,16 @@ public enum ArtifactDetailLogic {
         )
     }
 
-    public enum NavActionResult: Sendable, Equatable {
-        case backToLibrary
-        case selectVersion(String)
-        case openLink(String, newTab: Bool)
-    }
+    public typealias NavActionResult = ShWsArtifactNavAction
 
     public static func navAction(for command: NativeCommand) -> NavActionResult? {
-        let raw: ShWsArtifactNavAction?
         switch command {
         case .navAction(let nId, let actionId, _, _):
-            raw = shWsArtifactNavAction(commandKind: "navAction", navigatorId: nId, itemOrActionId: actionId, newTab: false)
+            return shWsArtifactNavAction(commandKind: "navAction", navigatorId: nId, itemOrActionId: actionId, newTab: false)
         case .navActivate(let nId, let itemId, let newTab):
-            raw = shWsArtifactNavAction(commandKind: "navActivate", navigatorId: nId, itemOrActionId: itemId, newTab: newTab)
+            return shWsArtifactNavAction(commandKind: "navActivate", navigatorId: nId, itemOrActionId: itemId, newTab: newTab)
         default:
             return nil
-        }
-        switch raw {
-        case .backToLibrary: return .backToLibrary
-        case .selectVersion(let versionId): return .selectVersion(versionId)
-        case .openLink(let href, let newTab): return .openLink(href, newTab: newTab)
-        case nil: return nil
         }
     }
 }

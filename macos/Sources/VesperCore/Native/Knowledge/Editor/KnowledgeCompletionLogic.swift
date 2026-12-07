@@ -15,6 +15,26 @@ public enum KnowledgeCompletionTriggerKind: Sendable, Equatable, Hashable {
     case embed
     /// `#query` — tag completion.
     case tag
+
+    var keKind: KeCompletionTriggerKind {
+        switch self {
+        case .page: .page
+        case .heading(let target): .heading(target: target)
+        case .blockID(let target, let usesHashPrefix): .blockId(target: target, usesHashPrefix: usesHashPrefix)
+        case .embed: .embed
+        case .tag: .tag
+        }
+    }
+
+    init(_ ke: KeCompletionTriggerKind) {
+        switch ke {
+        case .page: self = .page
+        case .heading(let target): self = .heading(target: target)
+        case .blockId(let target, let usesHashPrefix): self = .blockID(target: target, usesHashPrefix: usesHashPrefix)
+        case .embed: self = .embed
+        case .tag: self = .tag
+        }
+    }
 }
 
 /// Active completion trigger detected at a UTF-16 caret offset.
@@ -32,6 +52,22 @@ public struct KnowledgeCompletionTrigger: Sendable, Equatable, Hashable {
         self.query = query
         self.replacementRange = replacementRange
     }
+
+    var keTrigger: KeCompletionTrigger {
+        KeCompletionTrigger(
+            kind: kind.keKind,
+            query: query,
+            replacementRange: KeUtf16Range(location: Int64(max(0, replacementRange.location)), length: Int64(max(0, replacementRange.length)))
+        )
+    }
+
+    init(_ ke: KeCompletionTrigger) {
+        self.init(
+            kind: KnowledgeCompletionTriggerKind(ke.kind),
+            query: ke.query,
+            replacementRange: NSRange(location: Int(ke.replacementRange.location), length: Int(ke.replacementRange.length))
+        )
+    }
 }
 
 /// Candidate kind for filtering against a `KnowledgeCompletionTrigger`.
@@ -41,6 +77,26 @@ public enum KnowledgeCompletionCandidateKind: Sendable, Equatable, Hashable {
     case blockID
     case embed
     case tag
+
+    var keKind: KeCompletionCandidateKind {
+        switch self {
+        case .page: .page
+        case .heading: .heading
+        case .blockID: .blockId
+        case .embed: .embed
+        case .tag: .tag
+        }
+    }
+
+    init(_ ke: KeCompletionCandidateKind) {
+        switch ke {
+        case .page: self = .page
+        case .heading: self = .heading
+        case .blockId: self = .blockID
+        case .embed: self = .embed
+        case .tag: self = .tag
+        }
+    }
 }
 
 /// A single completion suggestion item.
@@ -68,6 +124,20 @@ public struct KnowledgeCompletionCandidate: Sendable, Equatable, Hashable {
         self.detail = detail
         self.symbolName = symbolName
     }
+
+    var keCandidate: KeCompletionCandidate {
+        KeCompletionCandidate(kind: kind.keKind, title: title, insertRef: insertRef, detail: detail, symbolName: symbolName)
+    }
+
+    init(_ ke: KeCompletionCandidate) {
+        self.init(
+            kind: KnowledgeCompletionCandidateKind(ke.kind),
+            title: ke.title,
+            insertRef: ke.insertRef,
+            detail: ke.detail,
+            symbolName: ke.symbolName
+        )
+    }
 }
 
 /// Result of accepting a completion candidate: exact UTF-16 range, text to insert, and resulting caret offset.
@@ -81,6 +151,22 @@ public struct KnowledgeCompletionInsertion: Sendable, Equatable, Hashable {
         self.insertedText = insertedText
         self.newCaretUTF16 = newCaretUTF16
     }
+
+    var keInsertion: KeCompletionInsertion {
+        KeCompletionInsertion(
+            replacementRange: KeUtf16Range(location: Int64(max(0, replacementRange.location)), length: Int64(max(0, replacementRange.length))),
+            insertedText: insertedText,
+            newCaretUtf16: Int64(newCaretUTF16)
+        )
+    }
+
+    init(_ ke: KeCompletionInsertion) {
+        self.init(
+            replacementRange: NSRange(location: Int(ke.replacementRange.location), length: Int(ke.replacementRange.length)),
+            insertedText: ke.insertedText,
+            newCaretUTF16: Int(ke.newCaretUtf16)
+        )
+    }
 }
 
 // MARK: - Completion Logic
@@ -88,150 +174,13 @@ public struct KnowledgeCompletionInsertion: Sendable, Equatable, Hashable {
 /// Rust-backed port of `web/lib/knowledge-completion.ts` for `[[`, `![[`, and `#` triggers
 /// (`domains/knowledge/editor/completion.rs`).
 public enum KnowledgeCompletionLogic: Sendable {
-    private struct RangeDTO: Codable {
-        let location: Int
-        let length: Int
-
-        init(_ r: NSRange) {
-            self.location = max(0, r.location)
-            self.length = max(0, r.length)
-        }
-
-        var nsRange: NSRange { NSRange(location: location, length: length) }
-    }
-
-    private struct TriggerKindDTO: Codable {
-        let type: String
-        let target: String?
-        let uses_hash_prefix: Bool?
-
-        init(_ kind: KnowledgeCompletionTriggerKind) {
-            switch kind {
-            case .page:
-                self.type = "page"; self.target = nil; self.uses_hash_prefix = nil
-            case .heading(let target):
-                self.type = "heading"; self.target = target; self.uses_hash_prefix = nil
-            case .blockID(let target, let usesHashPrefix):
-                self.type = "blockId"; self.target = target; self.uses_hash_prefix = usesHashPrefix
-            case .embed:
-                self.type = "embed"; self.target = nil; self.uses_hash_prefix = nil
-            case .tag:
-                self.type = "tag"; self.target = nil; self.uses_hash_prefix = nil
-            }
-        }
-
-        var model: KnowledgeCompletionTriggerKind? {
-            switch type {
-            case "page": return .page
-            case "heading": return .heading(target: target ?? "")
-            case "blockId": return .blockID(target: target ?? "", usesHashPrefix: uses_hash_prefix ?? false)
-            case "embed": return .embed
-            case "tag": return .tag
-            default: return nil
-            }
-        }
-    }
-
-    private struct TriggerDTO: Codable {
-        let kind: TriggerKindDTO
-        let query: String
-        let replacement_range: RangeDTO
-
-        init(_ t: KnowledgeCompletionTrigger) {
-            self.kind = TriggerKindDTO(t.kind)
-            self.query = t.query
-            self.replacement_range = RangeDTO(t.replacementRange)
-        }
-
-        var model: KnowledgeCompletionTrigger? {
-            guard let kindModel = kind.model else { return nil }
-            return KnowledgeCompletionTrigger(
-                kind: kindModel,
-                query: query,
-                replacementRange: replacement_range.nsRange
-            )
-        }
-    }
-
-    private struct CandidateDTO: Codable {
-        let kind: String
-        let title: String
-        let insert_ref: String
-        let detail: String
-        let symbol_name: String?
-
-        init(_ c: KnowledgeCompletionCandidate) {
-            switch c.kind {
-            case .page: self.kind = "page"
-            case .heading: self.kind = "heading"
-            case .blockID: self.kind = "blockId"
-            case .embed: self.kind = "embed"
-            case .tag: self.kind = "tag"
-            }
-            self.title = c.title
-            self.insert_ref = c.insertRef
-            self.detail = c.detail
-            self.symbol_name = c.symbolName
-        }
-
-        var model: KnowledgeCompletionCandidate? {
-            let k: KnowledgeCompletionCandidateKind
-            switch kind {
-            case "page": k = .page
-            case "heading": k = .heading
-            case "blockId": k = .blockID
-            case "embed": k = .embed
-            case "tag": k = .tag
-            default: return nil
-            }
-            return KnowledgeCompletionCandidate(
-                kind: k,
-                title: title,
-                insertRef: insert_ref,
-                detail: detail,
-                symbolName: symbol_name
-            )
-        }
-    }
-
-    private struct InsertionDTO: Codable {
-        let replacement_range: RangeDTO
-        let inserted_text: String
-        let new_caret_utf16: Int
-
-        init(_ i: KnowledgeCompletionInsertion) {
-            self.replacement_range = RangeDTO(i.replacementRange)
-            self.inserted_text = i.insertedText
-            self.new_caret_utf16 = i.newCaretUTF16
-        }
-
-        var model: KnowledgeCompletionInsertion {
-            KnowledgeCompletionInsertion(
-                replacementRange: replacement_range.nsRange,
-                insertedText: inserted_text,
-                newCaretUTF16: new_caret_utf16
-            )
-        }
-    }
-
-    // MARK: Trigger Detection
-
     /// Detects an active `[[`, `![[`, or `#` completion trigger at `caretUTF16` (collapsed selection).
     /// Returns `nil` inside fenced code, frontmatter, inline code, escaped brackets, triple brackets, or link aliases.
     public static func matchTrigger(in text: String, caretUTF16: Int) -> KnowledgeCompletionTrigger? {
         guard caretUTF16 >= 0 else { return nil }
-        struct Req: Encodable {
-            let text: String
-            let caret_utf16: Int
-        }
-        let json = knEditorCall(
-            op: "completion.match_trigger",
-            inputJson: RustBridge.encode(Req(text: text, caret_utf16: caretUTF16))
-        )
-        return RustBridge.decode(TriggerDTO?.self, from: json, fallback: nil)?.model
+        return keCompletionMatchTrigger(text: text, caretUtf16: Int64(caretUTF16))
+            .map(KnowledgeCompletionTrigger.init)
     }
-
-    // MARK: Ranking & Filtering
 
     /// Filters `candidates` to those matching `trigger` and ranks them deterministically by relevance.
     public static func rankCandidates(
@@ -239,47 +188,20 @@ public enum KnowledgeCompletionLogic: Sendable {
         for trigger: KnowledgeCompletionTrigger,
         limit: Int? = nil
     ) -> [KnowledgeCompletionCandidate] {
-        struct Req: Encodable {
-            let candidates: [CandidateDTO]
-            let trigger: TriggerDTO
-            let limit: Int?
-        }
-        let effectiveLimit = limit.flatMap { $0 >= 0 ? $0 : nil }
-        let json = knEditorCall(
-            op: "completion.rank_candidates",
-            inputJson: RustBridge.encode(Req(
-                candidates: candidates.map(CandidateDTO.init),
-                trigger: TriggerDTO(trigger),
-                limit: effectiveLimit
-            ))
-        )
-        let dtos = RustBridge.decode([CandidateDTO].self, from: json, fallback: [])
-        return dtos.compactMap(\.model)
+        let effectiveLimit = limit.flatMap { $0 >= 0 ? Int64($0) : nil }
+        return keCompletionRankCandidates(
+            candidates: candidates.map(\.keCandidate),
+            trigger: trigger.keTrigger,
+            limit: effectiveLimit
+        ).map(KnowledgeCompletionCandidate.init)
     }
-
-    // MARK: Insertion Calculation
 
     /// Computes the exact UTF-16 replacement range, inserted text, and post-insertion caret offset.
     public static func insertion(
         for candidate: KnowledgeCompletionCandidate,
         trigger: KnowledgeCompletionTrigger
     ) -> KnowledgeCompletionInsertion {
-        struct Req: Encodable {
-            let candidate: CandidateDTO
-            let trigger: TriggerDTO
-        }
-        let json = knEditorCall(
-            op: "completion.insertion",
-            inputJson: RustBridge.encode(Req(candidate: CandidateDTO(candidate), trigger: TriggerDTO(trigger)))
-        )
-        if let dto = RustBridge.decode(InsertionDTO.self, from: json) {
-            return dto.model
-        }
-        return KnowledgeCompletionInsertion(
-            replacementRange: trigger.replacementRange,
-            insertedText: candidate.insertRef,
-            newCaretUTF16: trigger.replacementRange.location
-        )
+        KnowledgeCompletionInsertion(keCompletionInsertion(candidate: candidate.keCandidate, trigger: trigger.keTrigger))
     }
 
     /// Applies `insertion` to `text` using UTF-16 `NSRange` semantics.
@@ -287,28 +209,15 @@ public enum KnowledgeCompletionLogic: Sendable {
         guard insertion.replacementRange.location >= 0, insertion.replacementRange.length >= 0 else {
             return text
         }
-        struct Req: Encodable {
-            let insertion: InsertionDTO
-            let text: String
-        }
-        let json = knEditorCall(
-            op: "completion.apply_insertion",
-            inputJson: RustBridge.encode(Req(insertion: InsertionDTO(insertion), text: text))
-        )
-        return RustBridge.decode(String.self, from: json, fallback: text)
+        return keCompletionApplyInsertion(insertion: insertion.keInsertion, text: text)
     }
 
     static func moveSelection(activeIndex: Int, candidateCount: Int, delta: Int) -> Int {
-        struct Req: Encodable {
-            let active_index: Int
-            let candidate_count: Int
-            let delta: Int
-        }
-        let json = knEditorCall(
-            op: "completion.move_selection",
-            inputJson: RustBridge.encode(Req(active_index: activeIndex, candidate_count: candidateCount, delta: delta))
-        )
-        return RustBridge.decode(Int.self, from: json, fallback: 0)
+        Int(keCompletionMoveSelection(
+            activeIndex: Int64(max(0, activeIndex)),
+            candidateCount: Int64(max(0, candidateCount)),
+            delta: Int64(delta)
+        ))
     }
 }
 

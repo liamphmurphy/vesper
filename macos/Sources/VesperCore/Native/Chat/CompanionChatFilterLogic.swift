@@ -15,27 +15,7 @@ public enum CompanionChatFilterLogic {
         }
     }
 
-    public enum MidTurnSendMode: String, CaseIterable, Sendable, Identifiable {
-        case queue
-        case steer
-
-        public var id: String { rawValue }
-
-        private var rustMode: CcChatMidTurnSendMode {
-            switch self {
-            case .queue: .queue
-            case .steer: .steer
-            }
-        }
-
-        public var label: String {
-            ccChatCompanionMidTurnModeMeta(mode: rustMode).label
-        }
-
-        public var placeholder: String {
-            ccChatCompanionMidTurnModeMeta(mode: rustMode).placeholder
-        }
-    }
+    public typealias MidTurnSendMode = CcChatMidTurnSendMode
 
     /// Builds a typed `GET /chats` request using `ChatNav.listPersonaQuery` so "All" sends `persona_id=all`.
     public static func listRequest(
@@ -71,5 +51,28 @@ public enum CompanionChatFilterLogic {
     /// Strips server highlight sentinel markers (`\u{E000}` / `\u{E001}`) from search hit snippets.
     public static func cleanSearchSnippet(_ raw: String) -> String {
         ccChatCompanionCleanSearchSnippet(raw: raw)
+    }
+}
+
+extension CcChatMidTurnSendMode: CaseIterable, Identifiable {
+    public static var allCases: [CcChatMidTurnSendMode] {
+        [.queue, .steer]
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .queue: "queue"
+        case .steer: "steer"
+        }
+    }
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        ccChatCompanionMidTurnModeMeta(mode: self).label
+    }
+
+    public var placeholder: String {
+        ccChatCompanionMidTurnModeMeta(mode: self).placeholder
     }
 }

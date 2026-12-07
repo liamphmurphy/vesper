@@ -2,15 +2,9 @@ import Foundation
 import VesperClient
 
 /// Ephemeral token chunk streamed in memory over GET /events while a chat turn writes.
-public struct ChatDeltaPayload: Sendable, Equatable {
-    public var chatId: String
-    public var runId: String
-    public var turnId: String
-    public var seq: Int
-    public var delta: String
-    public var reset: Bool
-    public var done: Bool
+public typealias ChatDeltaPayload = SeChatDeltaPayload
 
+extension SeChatDeltaPayload {
     public init(
         chatId: String,
         runId: String,
@@ -20,23 +14,36 @@ public struct ChatDeltaPayload: Sendable, Equatable {
         reset: Bool = false,
         done: Bool = false
     ) {
-        self.chatId = chatId
-        self.runId = runId
-        self.turnId = turnId
-        self.seq = seq
-        self.delta = delta
-        self.reset = reset
-        self.done = done
+        self.init(
+            chatId: chatId,
+            runId: runId,
+            turnId: turnId,
+            seq: Int64(seq),
+            delta: delta,
+            reset: reset,
+            done: done
+        )
     }
 }
 
 /// Ephemeral incremental run event pushed in memory over GET /events for instant activity updates.
-public struct RunEventPushPayload: Sendable, Equatable {
-    public var runId: String
-    public var chatId: String?
-    public var eventType: String
-    public var at: String
-    public var payload: [String: JSONValue]
+public typealias RunEventPushPayload = SeRunEventPushPayload
+
+extension SeRunEventPushPayload {
+    public var payload: [String: JSONValue] {
+        get {
+            guard payloadJson != "{}",
+                  let data = payloadJson.data(using: .utf8),
+                  let parsed = try? JSONDecoder().decode([String: JSONValue].self, from: data)
+            else {
+                return [:]
+            }
+            return parsed
+        }
+        set {
+            payloadJson = Self.encodePayloadJSON(newValue)
+        }
+    }
 
     public init(
         runId: String,
@@ -45,21 +52,37 @@ public struct RunEventPushPayload: Sendable, Equatable {
         at: String,
         payload: [String: JSONValue] = [:]
     ) {
-        self.runId = runId
-        self.chatId = chatId
-        self.eventType = eventType
-        self.at = at
-        self.payload = payload
+        self.init(
+            runId: runId,
+            chatId: chatId,
+            eventType: eventType,
+            at: at,
+            payloadJson: Self.encodePayloadJSON(payload)
+        )
+    }
+
+    private static func encodePayloadJSON(_ payload: [String: JSONValue]) -> String {
+        guard !payload.isEmpty else { return "{}" }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(payload),
+              let json = String(data: data, encoding: .utf8)
+        else {
+            return "{}"
+        }
+        return json
     }
 }
 
 /// One server change hint from GET /events: `{"type": "ticket.updated", "ids": [...]}`
 /// or an ephemeral streaming frame (`chat.delta`, `run.event`).
-public struct ServerEvent: Sendable, Equatable {
-    public var type: String
-    public var ids: [String]
-    public var chatDelta: ChatDeltaPayload?
-    public var runEvent: RunEventPushPayload?
+public typealias ServerEvent = SeServerEvent
+
+extension SeServerEvent {
+    public var type: String {
+        get { eventType }
+        set { eventType = newValue }
+    }
 
     public init(
         type: String,
@@ -67,10 +90,7 @@ public struct ServerEvent: Sendable, Equatable {
         chatDelta: ChatDeltaPayload? = nil,
         runEvent: RunEventPushPayload? = nil
     ) {
-        self.type = type
-        self.ids = ids
-        self.chatDelta = chatDelta
-        self.runEvent = runEvent
+        self.init(eventType: type, ids: ids, chatDelta: chatDelta, runEvent: runEvent)
     }
 }
 

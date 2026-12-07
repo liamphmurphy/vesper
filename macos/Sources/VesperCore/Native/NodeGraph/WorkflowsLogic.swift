@@ -13,36 +13,10 @@ public enum WorkflowsLogic {
     public static let defaultNodeWidth: Double = 176
     public static let defaultNodeHeight: Double = 72
 
-    public struct PaletteItem: Sendable, Equatable, Identifiable {
-        public var id: String { type.rawValue }
-        public var type: API.WorkflowNode.TypeValue
-        public var label: String
+    public typealias PaletteItem = NgPaletteItem
+    public typealias PaletteGroup = NgPaletteGroup
 
-        public init(type: API.WorkflowNode.TypeValue, label: String) {
-            self.type = type
-            self.label = label
-        }
-    }
-
-    public struct PaletteGroup: Sendable, Equatable, Identifiable {
-        public var id: String { group.lowercased() }
-        public var group: String
-        public var items: [PaletteItem]
-
-        public init(group: String, items: [PaletteItem]) {
-            self.group = group
-            self.items = items
-        }
-    }
-
-    public static let palette: [PaletteGroup] = ngWorkflowPalette().map { group in
-        PaletteGroup(
-            group: group.group,
-            items: group.items.map { item in
-                PaletteItem(type: API.WorkflowNode.TypeValue(rawValue: item.nodeType), label: item.label)
-            }
-        )
-    }
+    public static let palette: [PaletteGroup] = ngWorkflowPalette()
 
     public static func nodeLabel(_ type: API.WorkflowNode.TypeValue) -> String {
         ngWorkflowNodeLabel(nodeType: type.rawValue)
@@ -152,7 +126,7 @@ public enum WorkflowsLogic {
         let res = ngWorkflowDiffGraphs(base: projectGraph(base), next: projectGraph(next))
         var nodeDiffs: [String: NodeGraphDiffKind] = [:]
         for entry in res.nodeDiffs {
-            nodeDiffs[entry.nodeId] = NodeGraphDiffKind(entry.kind)
+            nodeDiffs[entry.nodeId] = entry.kind
         }
         let removedIds = Set(res.removedNodeIds)
         let removedNodes = base.nodes.filter { removedIds.contains($0.id) }
@@ -227,19 +201,19 @@ public enum WorkflowsLogic {
         let statuses = stepStatusByNodeId.map { NgNodeStepStatus(nodeId: $0.key, status: $0.value.rawValue) }
         let overlay = diff.map { d in
             NgWorkflowDiffOverlay(
-                nodeDiffs: d.nodeDiffs.map { NgNodeDiffEntry(nodeId: $0.key, kind: $0.value.ngValue) },
+                nodeDiffs: d.nodeDiffs.map { NgNodeDiffEntry(nodeId: $0.key, kind: $0.value) },
                 removedNodes: d.removedNodes.map(projectNode),
                 addedEdges: d.addedEdges.map(projectEdge),
                 removedEdges: d.removedEdges.map(projectEdge)
             )
         }
-        return NodeGraphDocument(ngWorkflowToDocument(
+        return ngWorkflowToDocument(
             graph: projectGraph(graph),
             selectedNodeId: selectedNodeId,
             selectedEdgeId: selectedEdgeId,
             stepStatuses: statuses,
             diff: overlay
-        ))
+        )
     }
 
     public static func toELKGraph(_ graph: API.WorkflowGraph) -> ELKGraph {
@@ -556,4 +530,17 @@ public enum WorkflowsLogic {
             preview: preview
         )
     }
+}
+
+extension NgPaletteItem: Identifiable {
+    public var id: String { nodeType }
+    public var type: API.WorkflowNode.TypeValue { API.WorkflowNode.TypeValue(rawValue: nodeType) }
+
+    public init(type: API.WorkflowNode.TypeValue, label: String) {
+        self.init(nodeType: type.rawValue, label: label)
+    }
+}
+
+extension NgPaletteGroup: Identifiable {
+    public var id: String { group.lowercased() }
 }

@@ -24,57 +24,20 @@ public enum MarkdownLinkTarget: Sendable, Equatable {
     /// The scheme of the renderer's own controls (copy, expand, footnotes).
     static let actionScheme = "vesper-markdown"
 
-    private struct DecodeReq: Encodable {
-        let url_string: String
-        let scheme: String?
-    }
-
-    private struct DecodeDTO: Decodable {
-        let type: String
-        let path: String?
-        let url: String?
-        let anchor: String?
-        let target: String?
-        let index: Int?
-    }
-
     public init?(url: URL) {
-        let json = knEditorCall(
-            op: "markdown_links.decode_link_target",
-            inputJson: RustBridge.encode(DecodeReq(url_string: url.absoluteString, scheme: url.scheme))
-        )
-        guard let dto = RustBridge.decode(DecodeDTO?.self, from: json, fallback: nil) else {
+        guard let target = keMarkdownLinksDecodeLinkTarget(urlString: url.absoluteString, scheme: url.scheme) else {
             return nil
         }
-        switch dto.type {
-        case "path":
-            guard let path = dto.path else { return nil }
-            self = .path(path)
-        case "external":
-            self = .external(url)
-        case "anchor":
-            guard let anchor = dto.anchor else { return nil }
-            self = .anchor(anchor)
-        case "ghost":
-            guard let target = dto.target else { return nil }
-            self = .ghost(target: target)
-        case "citation":
-            guard let n = dto.index else { return nil }
-            self = .citation(n)
-        case "footnote":
-            guard let n = dto.index else { return nil }
-            self = .footnote(n)
-        case "footnoteReference":
-            guard let n = dto.index else { return nil }
-            self = .footnoteReference(n)
-        case "copyCode":
-            guard let n = dto.index else { return nil }
-            self = .copyCode(n)
-        case "toggleCode":
-            guard let n = dto.index else { return nil }
-            self = .toggleCode(n)
-        default:
-            return nil
+        switch target {
+        case .path(let path): self = .path(path)
+        case .external: self = .external(url)
+        case .anchor(let anchor): self = .anchor(anchor)
+        case .ghost(let target): self = .ghost(target: target)
+        case .citation(let index): self = .citation(Int(index))
+        case .footnote(let index): self = .footnote(Int(index))
+        case .footnoteReference(let index): self = .footnoteReference(Int(index))
+        case .copyCode(let index): self = .copyCode(Int(index))
+        case .toggleCode(let index): self = .toggleCode(Int(index))
         }
     }
 
@@ -84,48 +47,18 @@ public enum MarkdownLinkTarget: Sendable, Equatable {
 }
 
 /// What a `[[link]]` resolved to (GET /knowledge/resolve), as the web's WikiLink renders it.
-public enum MarkdownLinkState: Sendable, Equatable {
-    /// A page, ticket, epic…: links to `href`; `title` is the tooltip ("Ticket · PAY-1 · Title").
-    case resolved(href: String, title: String)
-    /// Nothing by that name: a ghost link that creates the page.
-    case unresolved
-}
+public typealias MarkdownLinkState = KeLinkState
 
-extension MarkdownLinkState {
-    private struct StateReq: Encodable {
-        let kind: String
-        let artifact_type: String?
-        let href: String?
-        let display_id: String?
-        let title: String
-    }
-
-    private struct StateDTO: Decodable {
-        let type: String
-        let href: String?
-        let title: String?
-    }
-
+extension KeLinkState {
     /// The state for a resolved target, as `WikiLink` picks between a link and a ghost.
     public init(_ target: API.LinkTarget) {
-        let json = knEditorCall(
-            op: "markdown_links.resolve_link_state",
-            inputJson: RustBridge.encode(StateReq(
-                kind: target.kind.rawValue,
-                artifact_type: target.artifactType?.rawValue,
-                href: target.href,
-                display_id: target.displayId,
-                title: target.title
-            ))
+        self = keMarkdownLinksResolveLinkState(
+            kind: target.kind.rawValue,
+            artifactType: target.artifactType?.rawValue,
+            href: target.href,
+            displayId: target.displayId,
+            title: target.title
         )
-        if let dto = RustBridge.decode(StateDTO.self, from: json),
-           dto.type == "resolved",
-           let href = dto.href,
-           let title = dto.title {
-            self = .resolved(href: href, title: title)
-        } else {
-            self = .unresolved
-        }
     }
 
     /// wikilink.tsx `kindLabel`.
@@ -144,9 +77,7 @@ extension MarkdownLinkState {
 /// "#section" links find their heading.
 public enum MarkdownAnchors {
     public static func slug(_ s: String) -> String {
-        struct Req: Encodable { let text: String }
-        let json = knEditorCall(op: "markdown_links.slug", inputJson: RustBridge.encode(Req(text: s)))
-        return RustBridge.decode(String.self, from: json, fallback: "section")
+        keMarkdownLinksSlug(text: s)
     }
 
     /// Dedupes anchors in document order: notes, notes-2, notes-3.
@@ -166,24 +97,9 @@ public enum MarkdownAnchors {
 
 /// Where the find bar's query occurs in rendered text, matched as `NativeFindModel.matches` does.
 public enum MarkdownFind {
-    private struct FindReq: Encodable {
-        let query: String
-        let text: String
-        let case_sensitive: Bool
-    }
-
-    private struct RangeDTO: Decodable {
-        let location: Int
-        let length: Int
-    }
-
     public static func ranges(of query: String, in text: String, caseSensitive: Bool) -> [NSRange] {
         guard FindLogic.shouldSearch(query: query) else { return [] }
-        let json = knEditorCall(
-            op: "markdown_links.find_ranges",
-            inputJson: RustBridge.encode(FindReq(query: query, text: text, case_sensitive: caseSensitive))
-        )
-        let dtos = RustBridge.decode([RangeDTO].self, from: json, fallback: [])
-        return dtos.map { NSRange(location: $0.location, length: $0.length) }
+        return keMarkdownLinksFindRanges(query: query, text: text, caseSensitive: caseSensitive)
+            .map { NSRange(location: Int($0.location), length: Int($0.length)) }
     }
 }

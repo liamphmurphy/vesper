@@ -412,6 +412,43 @@ fn is_alphanumeric_u16(unit: Option<u16>) -> bool {
         .is_some_and(|c| c.is_alphanumeric())
 }
 
+// MARK: - UniFFI Exports
+
+#[uniffi::export]
+pub fn ke_smart_editing_handle_newline(
+    text: String,
+    selection: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+) -> Option<crate::domains::knowledge::editor::formatting::KeEditResult> {
+    handle_newline(&text, selection.into()).map(Into::into)
+}
+
+#[uniffi::export]
+pub fn ke_smart_editing_handle_tab(
+    text: String,
+    selection: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    outdent: bool,
+    indent_unit: String,
+) -> Option<crate::domains::knowledge::editor::formatting::KeEditResult> {
+    handle_tab(&text, selection.into(), outdent, &indent_unit).map(Into::into)
+}
+
+#[uniffi::export]
+pub fn ke_smart_editing_handle_typed_text(
+    inserted: String,
+    text: String,
+    selection: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+) -> Option<crate::domains::knowledge::editor::formatting::KeEditResult> {
+    handle_typed_text(&inserted, &text, selection.into()).map(Into::into)
+}
+
+#[uniffi::export]
+pub fn ke_smart_editing_handle_backspace(
+    text: String,
+    selection: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+) -> Option<crate::domains::knowledge::editor::formatting::KeEditResult> {
+    handle_backspace(&text, selection.into()).map(Into::into)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

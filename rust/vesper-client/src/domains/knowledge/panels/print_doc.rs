@@ -5,16 +5,24 @@
 use std::collections::HashMap;
 
 use regex::Regex;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub fn callout_tone(raw_type: &str) -> &'static str {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum KlCalloutTone {
+    Note,
+    Tip,
+    Warning,
+    Danger,
+    Quote,
+}
+
+pub fn callout_tone(raw_type: &str) -> KlCalloutTone {
     match raw_type.trim().to_lowercase().as_str() {
-        "tip" | "hint" | "important" | "success" | "check" | "done" => "tip",
-        "warning" | "caution" | "attention" | "question" | "help" | "faq" => "warning",
-        "danger" | "error" | "fail" | "failure" | "missing" | "bug" => "danger",
-        "quote" | "cite" => "quote",
-        _ => "note",
+        "tip" | "hint" | "important" | "success" | "check" | "done" => KlCalloutTone::Tip,
+        "warning" | "caution" | "attention" | "question" | "help" | "faq" => KlCalloutTone::Warning,
+        "danger" | "error" | "fail" | "failure" | "missing" | "bug" => KlCalloutTone::Danger,
+        "quote" | "cite" => KlCalloutTone::Quote,
+        _ => KlCalloutTone::Note,
     }
 }
 
@@ -174,10 +182,11 @@ fn mask_inline_code(line: &str) -> String {
             } else {
                 out.push_str(&line[start..i]);
             }
-        } else {
-            let ch = line[i..].chars().next().unwrap();
+        } else if let Some(ch) = line[i..].chars().next() {
             out.push(ch);
             i += ch.len_utf8();
+        } else {
+            break;
         }
     }
     out
@@ -186,7 +195,9 @@ fn mask_inline_code(line: &str) -> String {
 /// Strips Obsidian `^block-id` suffixes outside fenced code blocks and inline code spans.
 pub fn strip_obsidian_block_ids(md: &str) -> String {
     let normalized = md.replace("\r\n", "\n").replace('\r', "\n");
-    let block_id_re = Regex::new(r"\s+\^[A-Za-z0-9-]+\s*$").unwrap();
+    let Ok(block_id_re) = Regex::new(r"\s+\^[A-Za-z0-9-]+\s*$") else {
+        return normalized;
+    };
     let mut fence = String::new();
     let out_lines: Vec<String> = normalized
         .split('\n')
@@ -265,49 +276,38 @@ pub fn embed_fallback_label(raw: &str) -> String {
     base.to_string()
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PrintEmbedInput {
-    #[serde(rename = "ref")]
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlPrintEmbedInput {
     pub embed_ref: String,
-    #[serde(default)]
     pub kind: String,
-    #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
     pub url: Option<String>,
-    #[serde(default)]
     pub content_type: Option<String>,
-    #[serde(default)]
     pub available: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum PrintSegmentOut {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum KlPrintSegment {
     Markdown {
         content: String,
     },
     Callout {
-        #[serde(rename = "calloutType")]
         callout_type: String,
-        tone: String,
+        tone: KlCalloutTone,
         title: String,
         body: String,
     },
     Embed {
         raw: String,
-        #[serde(rename = "fallbackLabel")]
         fallback_label: String,
-        #[serde(rename = "embedIndex")]
-        embed_index: Option<usize>,
+        embed_index: Option<u32>,
     },
 }
 
 fn find_embed<'a>(
     raw: &str,
-    embeds: &'a [PrintEmbedInput],
-) -> Option<(usize, &'a PrintEmbedInput)> {
+    embeds: &'a [KlPrintEmbedInput],
+) -> Option<(usize, &'a KlPrintEmbedInput)> {
     if let Some((i, e)) = embeds.iter().enumerate().find(|(_, e)| e.embed_ref == raw) {
         return Some((i, e));
     }
@@ -318,12 +318,14 @@ fn find_embed<'a>(
         .find(|(_, e)| e.embed_ref.trim() == target)
 }
 
-fn rewrite_inline_embeds(line: &str, embeds: &[PrintEmbedInput]) -> String {
+fn rewrite_inline_embeds(line: &str, embeds: &[KlPrintEmbedInput]) -> String {
     if !line.contains("![[") {
         return line.to_string();
     }
     let masked = mask_inline_code(line);
-    let re = Regex::new(r"!\[\[([^\[\]\n]+?)\]\]").unwrap();
+    let Ok(re) = Regex::new(r"!\[\[([^\[\]\n]+?)\]\]") else {
+        return line.to_string();
+    };
     let mut out = String::new();
     let mut cursor = 0usize;
     let mut matched = false;
@@ -333,17 +335,14 @@ fn rewrite_inline_embeds(line: &str, embeds: &[PrintEmbedInput]) -> String {
         let raw = &line[m.start()..m.end()];
         let embed = find_embed(raw, embeds).map(|(_, e)| e);
         let fallback = embed_fallback_label(raw);
-        let is_img = embed.is_some_and(|e| {
-            e.available
-                && e.url.as_deref().is_some_and(|u| !u.is_empty())
-                && (e.kind == "image"
-                    || e.content_type
-                        .as_deref()
-                        .is_some_and(|ct| ct.starts_with("image/")))
-        });
-        if is_img {
-            let e = embed.unwrap();
-            let url = e.url.as_deref().unwrap();
+        if let Some(e) = embed
+            && e.available
+            && let Some(url) = e.url.as_deref().filter(|u| !u.is_empty())
+            && (e.kind == "image"
+                || e.content_type
+                    .as_deref()
+                    .is_some_and(|ct| ct.starts_with("image/")))
+        {
             let alt = e
                 .title
                 .as_deref()
@@ -369,9 +368,9 @@ fn rewrite_inline_embeds(line: &str, embeds: &[PrintEmbedInput]) -> String {
 pub fn prepare_knowledge_print(
     body: &str,
     title: &str,
-    embeds: &[PrintEmbedInput],
+    embeds: &[KlPrintEmbedInput],
     strip_title: bool,
-) -> Vec<PrintSegmentOut> {
+) -> Vec<KlPrintSegment> {
     let without_title = if strip_title {
         strip_duplicate_leading_heading(body, title)
     } else {
@@ -381,24 +380,24 @@ pub fn prepare_knowledge_print(
     let normalized = cleaned.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
 
-    let mut segments: Vec<PrintSegmentOut> = Vec::new();
+    let mut segments: Vec<KlPrintSegment> = Vec::new();
     let mut md_buffer: Vec<String> = Vec::new();
     let mut fence = String::new();
 
-    let flush_markdown = |buf: &mut Vec<String>, segs: &mut Vec<PrintSegmentOut>| {
+    let flush_markdown = |buf: &mut Vec<String>, segs: &mut Vec<KlPrintSegment>| {
         let joined = buf.join("\n");
         let content = joined.trim();
         if !content.is_empty() {
-            segs.push(PrintSegmentOut::Markdown {
+            segs.push(KlPrintSegment::Markdown {
                 content: content.to_string(),
             });
         }
         buf.clear();
     };
 
-    let callout_re = Regex::new(r"^ {0,3}>\s*\[!([A-Za-z-]+)\]([+-])?(?:\s+(.*))?$").unwrap();
-    let quote_line_re = Regex::new(r"^ {0,3}>\s?").unwrap();
-    let standalone_embed_re = Regex::new(r"^!\[\[([^\[\]\n]+?)\]\]$").unwrap();
+    let callout_re = Regex::new(r"^ {0,3}>\s*\[!([A-Za-z-]+)\]([+-])?(?:\s+(.*))?$").ok();
+    let quote_line_re = Regex::new(r"^ {0,3}>\s?").ok();
+    let standalone_embed_re = Regex::new(r"^!\[\[([^\[\]\n]+?)\]\]$").ok();
 
     let mut i = 0usize;
     while i < lines.len() {
@@ -418,7 +417,7 @@ pub fn prepare_knowledge_print(
             continue;
         }
 
-        if let Some(caps) = callout_re.captures(line) {
+        if let Some(caps) = callout_re.as_ref().and_then(|re| re.captures(line)) {
             flush_markdown(&mut md_buffer, &mut segments);
             let raw_type = &caps[1];
             let explicit_title = caps.get(3).map(|m| m.as_str().trim()).unwrap_or("");
@@ -438,7 +437,7 @@ pub fn prepare_knowledge_print(
             let mut callout_fence = String::new();
             while i + 1 < lines.len() {
                 let next = lines[i + 1];
-                let Some(qm) = quote_line_re.find(next) else {
+                let Some(qm) = quote_line_re.as_ref().and_then(|re| re.find(next)) else {
                     break;
                 };
                 i += 1;
@@ -455,9 +454,9 @@ pub fn prepare_knowledge_print(
                     body_lines.push(rewrite_inline_embeds(inner, embeds));
                 }
             }
-            segments.push(PrintSegmentOut::Callout {
+            segments.push(KlPrintSegment::Callout {
                 callout_type: raw_type.to_lowercase(),
-                tone: callout_tone(raw_type).to_string(),
+                tone: callout_tone(raw_type),
                 title: callout_title,
                 body: body_lines.join("\n").trim().to_string(),
             });
@@ -466,10 +465,13 @@ pub fn prepare_knowledge_print(
         }
 
         let trimmed = line.trim();
-        if standalone_embed_re.is_match(trimmed) {
+        if standalone_embed_re
+            .as_ref()
+            .is_some_and(|re| re.is_match(trimmed))
+        {
             flush_markdown(&mut md_buffer, &mut segments);
-            let embed_index = find_embed(trimmed, embeds).map(|(idx, _)| idx);
-            segments.push(PrintSegmentOut::Embed {
+            let embed_index = find_embed(trimmed, embeds).map(|(idx, _)| idx as u32);
+            segments.push(KlPrintSegment::Embed {
                 raw: trimmed.to_string(),
                 fallback_label: embed_fallback_label(trimmed),
                 embed_index,
@@ -485,14 +487,14 @@ pub fn prepare_knowledge_print(
     segments
 }
 
-pub fn visible_properties(props: &Map<String, Value>) -> Vec<(String, Value)> {
+pub fn visible_property_keys(keys: &[String]) -> Vec<String> {
     const HIDDEN: [&str; 4] = ["query", "zettel_id", "aliases", "title"];
-    let mut out: Vec<(String, Value)> = props
+    let mut out: Vec<String> = keys
         .iter()
-        .filter(|(k, _)| !HIDDEN.contains(&k.as_str()) && !k.starts_with('_'))
-        .map(|(k, v)| (k.clone(), v.clone()))
+        .filter(|k| !HIDDEN.contains(&k.as_str()) && !k.starts_with('_'))
+        .cloned()
         .collect();
-    out.sort_by_key(|a| a.0.to_lowercase());
+    out.sort_by_key(|a| a.to_lowercase());
     out
 }
 
@@ -504,26 +506,32 @@ pub fn is_printable_image_url(url: &str) -> bool {
         || lower.starts_with("data:image/")
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct QueryTableRowInput {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlPrintQueryRowInput {
     pub title: String,
     pub audience: String,
-    #[serde(default)]
-    pub properties: Map<String, Value>,
+    pub properties_json: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrintQueryTableOut {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlPrintQueryTable {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    #[uniffi(default = None)]
     pub footnote: Option<String>,
 }
 
-pub fn build_query_table(rows: &[QueryTableRowInput], has_more: bool) -> PrintQueryTableOut {
+pub fn build_query_table(rows: &[KlPrintQueryRowInput], has_more: bool) -> KlPrintQueryTable {
     const EXCLUDED: [&str; 5] = ["tags", "aliases", "query", "zettel_id", "title"];
+    let parsed_props: Vec<Map<String, Value>> = rows
+        .iter()
+        .map(|row| {
+            serde_json::from_str::<Map<String, Value>>(&row.properties_json).unwrap_or_default()
+        })
+        .collect();
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for row in rows {
-        for key in row.properties.keys() {
+    for props in &parsed_props {
+        for key in props.keys() {
             if !EXCLUDED.contains(&key.as_str()) {
                 *counts.entry(key.clone()).or_insert(0) += 1;
             }
@@ -535,12 +543,12 @@ pub fn build_query_table(rows: &[QueryTableRowInput], has_more: bool) -> PrintQu
 
     let out_rows: Vec<Vec<String>> = rows
         .iter()
-        .map(|row| {
+        .zip(parsed_props.iter())
+        .map(|(row, props)| {
             let mut cells = Vec::with_capacity(cols.len() + 3);
             cells.push(row.title.clone());
             for col in &cols {
-                let val = row
-                    .properties
+                let val = props
                     .get(col)
                     .map(format_property_value)
                     .unwrap_or_default();
@@ -550,7 +558,7 @@ pub fn build_query_table(rows: &[QueryTableRowInput], has_more: bool) -> PrintQu
                     val
                 });
             }
-            let tags = match row.properties.get("tags") {
+            let tags = match props.get("tags") {
                 Some(Value::Array(arr)) => arr
                     .iter()
                     .take(3)
@@ -578,7 +586,7 @@ pub fn build_query_table(rows: &[QueryTableRowInput], has_more: bool) -> PrintQu
     columns.push("Tags".to_string());
     columns.push("Audience".to_string());
 
-    PrintQueryTableOut {
+    KlPrintQueryTable {
         columns,
         rows: out_rows,
         footnote: if has_more {
@@ -589,134 +597,64 @@ pub fn build_query_table(rows: &[QueryTableRowInput], has_more: bool) -> PrintQu
     }
 }
 
-// MARK: - Dispatch
+// MARK: - UniFFI Exports
 
-#[derive(Debug, Deserialize)]
-struct StrInput {
-    text: String,
+#[uniffi::export]
+pub fn kl_print_callout_tone(raw_type: String) -> KlCalloutTone {
+    callout_tone(&raw_type)
 }
 
-#[derive(Debug, Deserialize)]
-struct ValueInput {
-    value: Value,
+#[uniffi::export]
+pub fn kl_print_format_property_value(value_json: String) -> String {
+    match serde_json::from_str::<Value>(&value_json) {
+        Ok(v) => format_property_value(&v),
+        Err(_) => String::new(),
+    }
 }
 
-#[derive(Debug, Deserialize)]
-struct StripHeadingInput {
-    md: String,
-    title: String,
+#[uniffi::export]
+pub fn kl_print_strip_wiki_brackets(text: String) -> String {
+    strip_wiki_brackets(&text)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PreparePrintInput {
+#[uniffi::export]
+pub fn kl_print_strip_duplicate_leading_heading(md: String, title: String) -> String {
+    strip_duplicate_leading_heading(&md, &title)
+}
+
+#[uniffi::export]
+pub fn kl_print_strip_obsidian_block_ids(md: String) -> String {
+    strip_obsidian_block_ids(&md)
+}
+
+#[uniffi::export]
+pub fn kl_print_embed_fallback_label(raw: String) -> String {
+    embed_fallback_label(&raw)
+}
+
+#[uniffi::export]
+pub fn kl_print_prepare_knowledge_print(
     body: String,
     title: String,
-    #[serde(default)]
-    embeds: Vec<PrintEmbedInput>,
-    #[serde(default = "default_true")]
+    embeds: Vec<KlPrintEmbedInput>,
     strip_title: bool,
-}
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Deserialize)]
-struct PropsMapInput {
-    properties: Map<String, Value>,
+) -> Vec<KlPrintSegment> {
+    prepare_knowledge_print(&body, &title, &embeds, strip_title)
 }
 
-#[derive(Debug, Serialize)]
-struct KeyValuePair {
-    key: String,
-    value: Value,
+#[uniffi::export]
+pub fn kl_print_visible_property_keys(keys: Vec<String>) -> Vec<String> {
+    visible_property_keys(&keys)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct QueryTableInput {
-    rows: Vec<QueryTableRowInput>,
-    has_more: bool,
+#[uniffi::export]
+pub fn kl_print_query_table(rows: Vec<KlPrintQueryRowInput>, has_more: bool) -> KlPrintQueryTable {
+    build_query_table(&rows, has_more)
 }
 
-pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
-    match op {
-        "print.callout_tone" => {
-            let input: StrInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({ "tone": callout_tone(&input.text) }))
-                .map_err(|e| e.to_string())
-        }
-        "print.format_property_value" => {
-            let input: ValueInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "text": format_property_value(&input.value)
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "print.strip_wiki_brackets" => {
-            let input: StrInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "text": strip_wiki_brackets(&input.text)
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "print.strip_duplicate_leading_heading" => {
-            let input: StripHeadingInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "text": strip_duplicate_leading_heading(&input.md, &input.title)
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "print.strip_obsidian_block_ids" => {
-            let input: StrInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "text": strip_obsidian_block_ids(&input.text)
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "print.embed_fallback_label" => {
-            let input: StrInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "text": embed_fallback_label(&input.text)
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "print.prepare_knowledge_print" => {
-            let input: PreparePrintInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let segs = prepare_knowledge_print(
-                &input.body,
-                &input.title,
-                &input.embeds,
-                input.strip_title,
-            );
-            serde_json::to_string(&segs).map_err(|e| e.to_string())
-        }
-        "print.visible_properties" => {
-            let input: PropsMapInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let pairs: Vec<KeyValuePair> = visible_properties(&input.properties)
-                .into_iter()
-                .map(|(key, value)| KeyValuePair { key, value })
-                .collect();
-            serde_json::to_string(&pairs).map_err(|e| e.to_string())
-        }
-        "print.query_table" => {
-            let input: QueryTableInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&build_query_table(&input.rows, input.has_more))
-                .map_err(|e| e.to_string())
-        }
-        "print.is_printable_image_url" => {
-            let input: StrInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "result": is_printable_image_url(&input.text)
-            }))
-            .map_err(|e| e.to_string())
-        }
-        _ => Err(format!("unknown print op: {op}")),
-    }
+#[uniffi::export]
+pub fn kl_print_is_printable_image_url(url: String) -> bool {
+    is_printable_image_url(&url)
 }
 
 #[cfg(test)]
@@ -749,7 +687,7 @@ mod tests {
     fn prepare_knowledge_print_extracts_callouts_and_embeds() {
         let body = "# Architecture\n\nIntro line with ![[attachment:abc/diagram.png]].\n\n> [!warning] Heads up\n> Watch out.\n\n![[Notes/Subpage]]";
         let embeds = vec![
-            PrintEmbedInput {
+            KlPrintEmbedInput {
                 embed_ref: "![[attachment:abc/diagram.png]]".into(),
                 kind: "image".into(),
                 title: Some("Diagram".into()),
@@ -757,7 +695,7 @@ mod tests {
                 content_type: Some("image/png".into()),
                 available: true,
             },
-            PrintEmbedInput {
+            KlPrintEmbedInput {
                 embed_ref: "![[Notes/Subpage]]".into(),
                 kind: "page".into(),
                 title: Some("Subpage".into()),
@@ -769,20 +707,20 @@ mod tests {
         let segs = prepare_knowledge_print(body, "Architecture", &embeds, true);
         assert_eq!(segs.len(), 3);
         match &segs[0] {
-            PrintSegmentOut::Markdown { content } => {
+            KlPrintSegment::Markdown { content } => {
                 assert!(content.contains("![Diagram](/api/v1/files/diagram.png)"));
             }
             _ => panic!("expected markdown"),
         }
         match &segs[1] {
-            PrintSegmentOut::Callout { tone, title, .. } => {
-                assert_eq!(tone, "warning");
+            KlPrintSegment::Callout { tone, title, .. } => {
+                assert_eq!(*tone, KlCalloutTone::Warning);
                 assert_eq!(title, "Heads up");
             }
             _ => panic!("expected callout"),
         }
         match &segs[2] {
-            PrintSegmentOut::Embed {
+            KlPrintSegment::Embed {
                 fallback_label,
                 embed_index,
                 ..

@@ -3,25 +3,7 @@ import VesperClient
 
 // MARK: - Keyboard-First Transcript Navigation
 
-public enum ChatKeyboardAction: Equatable, Sendable {
-    case jumpPreviousTurn
-    case jumpNextTurn
-    case copyLastReply
-    case toggleOutline
-    case openContextCompact
-    case toggleLiveVoice
-
-    fileprivate init(_ rust: CcChatKeyboardAction) {
-        switch rust {
-        case .jumpPreviousTurn: self = .jumpPreviousTurn
-        case .jumpNextTurn: self = .jumpNextTurn
-        case .copyLastReply: self = .copyLastReply
-        case .toggleOutline: self = .toggleOutline
-        case .openContextCompact: self = .openContextCompact
-        case .toggleLiveVoice: self = .toggleLiveVoice
-        }
-    }
-}
+public typealias ChatKeyboardAction = CcChatKeyboardAction
 
 public enum ChatKeyboardNavLogic {
     /// macOS virtual key codes for arrow keys.
@@ -44,7 +26,7 @@ public enum ChatKeyboardNavLogic {
             shift: shift,
             option: option,
             control: control
-        ).map(ChatKeyboardAction.init)
+        )
     }
 
     /// Computes the next or previous conversational turn message ID (`direction` < 0 = older, > 0 = newer).

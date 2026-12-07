@@ -9,160 +9,107 @@ import VesperClient
 
 // MARK: - statblock
 
+extension Array where Element == RbStatblockAbilityValue {
+    public subscript(_ ability: TabAbility) -> Int? {
+        first(where: { $0.ability == ability }).map { Int($0.value) }
+    }
+}
+
+extension RbStatblockCreature {
+    /// The ability's modifier, nil when the block gave no score.
+    public func modifier(_ ability: TabAbility) -> Int? {
+        abilities[ability].map(TabRules.modifier(score:))
+    }
+
+    /// The saving throw bonus: the block's own, else the ability modifier.
+    public func save(_ ability: TabAbility) -> Int? {
+        saves[ability] ?? modifier(ability)
+    }
+
+    /// The initiative modifier: as given, else DEX's.
+    public var initiativeModifier: Int? { initiative.map(Int.init) ?? modifier(.dex) }
+
+    /// The Proficiency Bonus: as given, else from the CR.
+    public var proficiencyBonus: Int? { pb.map(Int.init) ?? cr.flatMap(TabRules.proficiencyBonus(cr:)) }
+
+    /// The XP: as given, else from the CR.
+    public var experience: Int? { xp.map(Int.init) ?? cr.flatMap(TabRules.experience(cr:)) }
+
+    /// The hit dice as an expression, for rolling hit points.
+    public var hitDiceExpression: TabDiceExpression? { hitDice.flatMap(TabDiceExpression.parse) }
+
+    /// "Medium Undead, Neutral Evil".
+    public var descriptor: String? {
+        let kind = [size, creatureType].compactMap { $0 }.joined(separator: " ")
+        let parts = [kind.isEmpty ? nil : kind, alignment].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    /// "3 (XP 700; PB +2)".
+    public var challengeLine: String? {
+        guard let cr else { return nil }
+        var extras: [String] = []
+        if let xp = experience { extras.append("XP \(xp.formatted())") }
+        if let pb = proficiencyBonus { extras.append("PB \(TabRules.signed(pb))") }
+        return extras.isEmpty ? cr : "\(cr) (\(extras.joined(separator: "; ")))"
+    }
+
+    /// The named sections in stat block order, skipping empty ones.
+    public var sections: [(title: String, entries: [RbStatblockEntry])] {
+        let all: [(title: String, entries: [RbStatblockEntry])] = [
+            ("Traits", traits), ("Actions", actions), ("Bonus Actions", bonusActions), ("Reactions", reactions), ("Legendary Actions", legendaryActions),
+        ]
+        return all.filter { !$0.entries.isEmpty }
+    }
+
+    /// The detail lines after the abilities, in stat block order, skipping missing ones.
+    public var detailLines: [(label: String, text: String)] {
+        let all: [(String, String?)] = [
+            ("Skills", skills), ("Resistances", resistances), ("Vulnerabilities", vulnerabilities), ("Immunities", immunities),
+            ("Senses", senses), ("Languages", languages),
+        ]
+        return all.compactMap { label, text in text.map { (label: label, text: $0) } }
+    }
+}
+
+extension RbStatblockSpell {
+    /// "Level 2 Evocation (Cleric, Wizard)" or "Evocation Cantrip (Wizard)".
+    public var descriptor: String? {
+        let school = self.school ?? ""
+        var line: String
+        switch level {
+        case 0?: line = school.isEmpty ? "Cantrip" : "\(school) Cantrip"
+        case let n?: line = school.isEmpty ? "Level \(n)" : "Level \(n) \(school)"
+        case nil: line = school
+        }
+        if !classes.isEmpty { line += line.isEmpty ? classes.joined(separator: ", ") : " (\(classes.joined(separator: ", ")))" }
+        return line.isEmpty ? nil : line
+    }
+
+    public var detailLines: [(label: String, text: String)] {
+        let all: [(String, String?)] = [("Casting Time", castingTime), ("Range", range), ("Components", components), ("Duration", duration)]
+        return all.compactMap { label, text in text.map { (label: label, text: $0) } }
+    }
+}
+
+extension RbStatblockItem {
+    /// "Weapon (Glaive), Rare (Requires attunement)".
+    public var descriptor: String? {
+        var parts = [category, rarity].compactMap { $0 }.joined(separator: ", ")
+        if let attunement { parts += parts.isEmpty ? attunement : " (\(attunement))" }
+        return parts.isEmpty ? nil : parts
+    }
+}
+
 /// A D&D 2024 creature, spell or magic item.
 public struct ChatStatblockSpec: ChatRichBlockSpec {
-    public enum Kind: String, Sendable, Hashable { case creature, spell, item }
-
-    /// A named block of text: a trait, an action, a legendary action.
-    public struct Entry: Sendable, Equatable, Hashable {
-        public var name: String?
-        public var text: String
-    }
-
-    public struct Creature: Sendable, Equatable, Hashable {
-        public var size: String?
-        public var creatureType: String?
-        public var alignment: String?
-        public var ac: String?
-        /// The initiative modifier as given; `initiativeModifier` falls back to DEX's.
-        public var initiative: Int?
-        public var hp: Int?
-        public var hitDice: String?
-        public var speed: String?
-        public var abilities: [TabAbility: Int]
-        /// Saving throw bonuses that differ from the ability modifier.
-        public var saves: [TabAbility: Int]
-        public var skills: String?
-        public var resistances: String?
-        public var vulnerabilities: String?
-        public var immunities: String?
-        public var senses: String?
-        public var languages: String?
-        public var cr: String?
-        public var xp: Int?
-        public var pb: Int?
-        public var traits: [Entry]
-        public var actions: [Entry]
-        public var bonusActions: [Entry]
-        public var reactions: [Entry]
-        public var legendaryActions: [Entry]
-
-        /// The ability's modifier, nil when the block gave no score.
-        public func modifier(_ ability: TabAbility) -> Int? {
-            abilities[ability].map(TabRules.modifier(score:))
-        }
-
-        /// The saving throw bonus: the block's own, else the ability modifier.
-        public func save(_ ability: TabAbility) -> Int? {
-            saves[ability] ?? modifier(ability)
-        }
-
-        /// The initiative modifier: as given, else DEX's.
-        public var initiativeModifier: Int? { initiative ?? modifier(.dex) }
-
-        /// The Proficiency Bonus: as given, else from the CR.
-        public var proficiencyBonus: Int? { pb ?? cr.flatMap(TabRules.proficiencyBonus(cr:)) }
-
-        /// The XP: as given, else from the CR.
-        public var experience: Int? { xp ?? cr.flatMap(TabRules.experience(cr:)) }
-
-        /// The hit dice as an expression, for rolling hit points.
-        public var hitDiceExpression: TabDiceExpression? { hitDice.flatMap(TabDiceExpression.parse) }
-
-        /// "Medium Undead, Neutral Evil".
-        public var descriptor: String? {
-            let kind = [size, creatureType].compactMap { $0 }.joined(separator: " ")
-            let parts = [kind.isEmpty ? nil : kind, alignment].compactMap { $0 }
-            return parts.isEmpty ? nil : parts.joined(separator: ", ")
-        }
-
-        /// "3 (XP 700; PB +2)".
-        public var challengeLine: String? {
-            guard let cr else { return nil }
-            var extras: [String] = []
-            if let xp = experience { extras.append("XP \(xp.formatted())") }
-            if let pb = proficiencyBonus { extras.append("PB \(TabRules.signed(pb))") }
-            return extras.isEmpty ? cr : "\(cr) (\(extras.joined(separator: "; ")))"
-        }
-
-        /// The named sections in stat block order, skipping empty ones.
-        public var sections: [(title: String, entries: [Entry])] {
-            let all: [(title: String, entries: [Entry])] = [
-                ("Traits", traits), ("Actions", actions), ("Bonus Actions", bonusActions), ("Reactions", reactions), ("Legendary Actions", legendaryActions),
-            ]
-            return all.filter { !$0.entries.isEmpty }
-        }
-
-        /// The detail lines after the abilities, in stat block order, skipping missing ones.
-        public var detailLines: [(label: String, text: String)] {
-            let all: [(String, String?)] = [
-                ("Skills", skills), ("Resistances", resistances), ("Vulnerabilities", vulnerabilities), ("Immunities", immunities),
-                ("Senses", senses), ("Languages", languages),
-            ]
-            return all.compactMap { label, text in text.map { (label: label, text: $0) } }
-        }
-    }
-
-    public struct Spell: Sendable, Equatable, Hashable {
-        /// 0 for a cantrip.
-        public var level: Int?
-        public var school: String?
-        public var castingTime: String?
-        public var range: String?
-        public var components: String?
-        public var duration: String?
-        public var concentration: Bool
-        public var ritual: Bool
-        public var classes: [String]
-        public var text: String?
-        public var higherLevels: String?
-
-        /// "Level 2 Evocation (Cleric, Wizard)" or "Evocation Cantrip (Wizard)".
-        public var descriptor: String? {
-            let school = self.school ?? ""
-            var line: String
-            switch level {
-            case 0?: line = school.isEmpty ? "Cantrip" : "\(school) Cantrip"
-            case let n?: line = school.isEmpty ? "Level \(n)" : "Level \(n) \(school)"
-            case nil: line = school
-            }
-            if !classes.isEmpty { line += line.isEmpty ? classes.joined(separator: ", ") : " (\(classes.joined(separator: ", ")))" }
-            return line.isEmpty ? nil : line
-        }
-
-        public var detailLines: [(label: String, text: String)] {
-            let all: [(String, String?)] = [("Casting Time", castingTime), ("Range", range), ("Components", components), ("Duration", duration)]
-            return all.compactMap { label, text in text.map { (label: label, text: $0) } }
-        }
-    }
-
-    public struct Weapon: Sendable, Equatable, Hashable {
-        public var damage: String?
-        public var properties: [String]
-        public var mastery: String?
-    }
-
-    public struct Armor: Sendable, Equatable, Hashable {
-        public var ac: String?
-        public var strength: String?
-        public var stealth: String?
-    }
-
-    public struct Item: Sendable, Equatable, Hashable {
-        public var category: String?
-        public var rarity: String?
-        public var attunement: String?
-        public var weapon: Weapon?
-        public var armor: Armor?
-        public var text: String?
-
-        /// "Weapon (Glaive), Rare (Requires attunement)".
-        public var descriptor: String? {
-            var parts = [category, rarity].compactMap { $0 }.joined(separator: ", ")
-            if let attunement { parts += parts.isEmpty ? attunement : " (\(attunement))" }
-            return parts.isEmpty ? nil : parts
-        }
-    }
+    public typealias Kind = RbStatblockKind
+    public typealias Entry = RbStatblockEntry
+    public typealias Creature = RbStatblockCreature
+    public typealias Spell = RbStatblockSpell
+    public typealias Weapon = RbStatblockWeapon
+    public typealias Armor = RbStatblockArmor
+    public typealias Item = RbStatblockItem
 
     public var title: String?
     public var kind: Kind
@@ -180,12 +127,12 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
         RustRichBlock.parse({ try parseRbStatblock(source: code) }) { r in
             ChatStatblockSpec(
                 title: r.title,
-                kind: Kind(r.kind),
+                kind: r.kind,
                 name: r.name,
                 path: r.path,
-                creature: r.creature.map { Creature($0) },
-                spell: r.spell.map { Spell($0) },
-                item: r.item.map { Item($0) },
+                creature: r.creature,
+                spell: r.spell,
+                item: r.item,
                 rawSource: r.rawSource
             )
         }
@@ -326,7 +273,7 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
         case .spell:
             properties["type"] = .string("Spell")
             if let s = spell {
-                if let level = s.level { properties["level"] = .int(level) }
+                if let level = s.level { properties["level"] = .int(Int(level)) }
                 if let school = s.school { properties["school"] = .string(school) }
                 if !s.classes.isEmpty { properties["classes"] = .array(s.classes.map(JSONValue.string)) }
             }
@@ -345,13 +292,40 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
 
 // MARK: - initiative
 
+extension RbInitiativeSide: CaseIterable, Codable {
+    public static var allCases: [RbInitiativeSide] { [.party, .ally, .enemy, .neutral] }
+
+    public var rawValue: String {
+        switch self {
+        case .party: "party"
+        case .ally: "ally"
+        case .enemy: "enemy"
+        case .neutral: "neutral"
+        }
+    }
+
+    public var label: String { rawValue.capitalized }
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        switch raw {
+        case "party": self = .party
+        case "ally": self = .ally
+        case "enemy": self = .enemy
+        case "neutral": self = .neutral
+        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown RbInitiativeSide: \(raw)"))
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 /// A combat tracker's starting state.
 public struct ChatInitiativeSpec: ChatRichBlockSpec {
-    public enum Side: String, Sendable, Hashable, Codable, CaseIterable {
-        case party, ally, enemy, neutral
-
-        public var label: String { rawValue.capitalized }
-    }
+    public typealias Side = RbInitiativeSide
 
     public struct Combatant: Sendable, Equatable, Hashable, Codable {
         /// The combatant's position in the block, which keeps two "Bandit"s apart.
@@ -378,7 +352,24 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
     /// Parses the fence body with the Rust core (`rich_blocks/tabletop/initiative.rs`).
     public static func parse(_ code: String) -> Result<ChatInitiativeSpec, ChatVisualizationError> {
         RustRichBlock.parse({ try parseRbInitiative(source: code) }) { r in
-            ChatInitiativeSpec(title: r.title, round: Int(r.round), combatants: r.combatants.map { Combatant($0) })
+            ChatInitiativeSpec(
+                title: r.title,
+                round: Int(r.round),
+                combatants: r.combatants.map { c in
+                    Combatant(
+                        index: Int(c.index),
+                        name: c.name,
+                        initiative: c.initiative.map(Int.init),
+                        initiativeBonus: c.initiativeBonus.map(Int.init),
+                        initiativeMode: c.initiativeMode,
+                        hp: c.hp.map(Int.init),
+                        maxHp: c.maxHp.map(Int.init),
+                        ac: c.ac.map(Int.init),
+                        side: c.side,
+                        conditions: c.conditions
+                    )
+                }
+            )
         }
     }
 
@@ -405,38 +396,30 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
 
 // MARK: - handout
 
-/// An in-world document the characters could hold.
-public struct ChatHandoutSpec: ChatRichBlockSpec {
-    public enum Style: String, Sendable, Hashable, CaseIterable {
-        case parchment, letter, wanted, newspaper, shard, note, telegram
+extension RbHandoutStyle: CaseIterable {
+    public static var allCases: [RbHandoutStyle] { [.parchment, .letter, .wanted, .newspaper, .shard, .note, .telegram] }
+    public var rawValue: String {
+        switch self {
+        case .parchment: "parchment"
+        case .letter: "letter"
+        case .wanted: "wanted"
+        case .newspaper: "newspaper"
+        case .shard: "shard"
+        case .note: "note"
+        case .telegram: "telegram"
+        }
     }
+}
 
-    public var title: String?
-    public var style: Style
-    public var heading: String?
-    public var subheading: String?
-    public var body: String
-    public var signature: String?
-    public var footer: String?
-    public var reward: String?
-    /// A Library (or chat attachment) id.
-    public var image: String?
+/// An in-world document the characters could hold.
+public typealias ChatHandoutSpec = RbHandout
+
+extension RbHandout: ChatRichBlockSpec {
+    public typealias Style = RbHandoutStyle
 
     /// Parses the fence body with the Rust core (`rich_blocks/tabletop/handout.rs`).
     public static func parse(_ code: String) -> Result<ChatHandoutSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbHandout(source: code) }) { r in
-            ChatHandoutSpec(
-                title: r.title,
-                style: Style(r.style),
-                heading: r.heading,
-                subheading: r.subheading,
-                body: r.body,
-                signature: r.signature,
-                footer: r.footer,
-                reward: r.reward,
-                image: r.image
-            )
-        }
+        RustRichBlock.parse({ try parseRbHandout(source: code) }, map: { $0 })
     }
 
     /// The handout's words, for Copy text.
@@ -462,30 +445,27 @@ public struct ChatHandoutSpec: ChatRichBlockSpec {
 
 // MARK: - scene
 
+extension RbSceneBeat {
+    public var type: RbSceneBeatKind { kind }
+
+    public init(type: RbSceneBeatKind, text: String, speaker: String? = nil, direction: String? = nil) {
+        // Dialogue nobody says is narration.
+        let resolved: RbSceneBeatKind = type == .dialogue && speaker == nil ? .narration : type
+        self.init(
+            kind: resolved,
+            text: text,
+            speaker: resolved == .dialogue ? speaker : nil,
+            direction: resolved == .dialogue ? direction : nil
+        )
+    }
+}
+
 /// Role-play beats: narration, dialogue, action and table talk kept apart.
-public struct ChatSceneSpec: ChatRichBlockSpec {
-    public enum BeatType: String, Sendable, Hashable {
-        case narration, dialogue, action, aside
-    }
+public typealias ChatSceneSpec = RbScene
 
-    public struct Beat: Sendable, Equatable, Hashable {
-        public var type: BeatType
-        public var text: String
-        public var speaker: String?
-        public var direction: String?
-
-        public init(type: BeatType, text: String, speaker: String? = nil, direction: String? = nil) {
-            // Dialogue nobody says is narration.
-            self.type = type == .dialogue && speaker == nil ? .narration : type
-            self.text = text
-            self.speaker = self.type == .dialogue ? speaker : nil
-            self.direction = self.type == .dialogue ? direction : nil
-        }
-    }
-
-    public var title: String?
-    public var setting: String?
-    public var beats: [Beat]
+extension RbScene: ChatRichBlockSpec {
+    public typealias BeatType = RbSceneBeatKind
+    public typealias Beat = RbSceneBeat
 
     /// Parses the fence body with the Rust core (`rich_blocks/tabletop/scene.rs`): JSON, or raw
     /// text with one beat per line. "Name: line" (up to three capitalized words, with an optional
@@ -493,13 +473,7 @@ public struct ChatSceneSpec: ChatRichBlockSpec {
     /// "OOC:" and "> " are asides, a first "Setting:" line sets the scene, and anything else is
     /// narration.
     public static func parse(_ code: String) -> Result<ChatSceneSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbScene(source: code) }) { r in
-            ChatSceneSpec(
-                title: r.title,
-                setting: r.setting,
-                beats: r.beats.map { Beat(type: BeatType($0.kind), text: $0.text, speaker: $0.speaker, direction: $0.direction) }
-            )
-        }
+        RustRichBlock.parse({ try parseRbScene(source: code) }, map: { $0 })
     }
 
     /// The scene as plain text, for Copy text.
@@ -507,7 +481,7 @@ public struct ChatSceneSpec: ChatRichBlockSpec {
         var lines: [String] = []
         if let setting { lines.append("[\(setting)]") }
         for beat in beats {
-            switch beat.type {
+            switch beat.kind {
             case .narration: lines.append(beat.text)
             case .dialogue:
                 let who = beat.speaker ?? ""
@@ -524,7 +498,7 @@ public struct ChatSceneSpec: ChatRichBlockSpec {
         var blocks: [String] = []
         if let setting { blocks.append("*\(setting)*") }
         for beat in beats {
-            switch beat.type {
+            switch beat.kind {
             case .narration: blocks.append(beat.text)
             case .dialogue:
                 let how = beat.direction.map { " *(\($0))*" } ?? ""
@@ -534,167 +508,5 @@ public struct ChatSceneSpec: ChatRichBlockSpec {
             }
         }
         return blocks.joined(separator: "\n\n")
-    }
-}
-
-// MARK: - Rust records to the specs
-
-extension ChatStatblockSpec.Kind {
-    fileprivate init(_ kind: RbStatblockKind) {
-        switch kind {
-        case .creature: self = .creature
-        case .spell: self = .spell
-        case .item: self = .item
-        }
-    }
-}
-
-extension TabAbility {
-    fileprivate init(_ ability: RbStatblockAbility) {
-        switch ability {
-        case .str: self = .str
-        case .dex: self = .dex
-        case .con: self = .con
-        case .int: self = .int
-        case .wis: self = .wis
-        case .cha: self = .cha
-        }
-    }
-
-    /// The Rust record's list (one value per ability) as the spec's dictionary.
-    fileprivate static func values(_ list: [RbStatblockAbilityValue]) -> [TabAbility: Int] {
-        Dictionary(list.map { (TabAbility($0.ability), Int($0.value)) }, uniquingKeysWith: { _, last in last })
-    }
-}
-
-extension ChatStatblockSpec.Entry {
-    fileprivate init(_ e: RbStatblockEntry) {
-        self.init(name: e.name, text: e.text)
-    }
-}
-
-extension ChatStatblockSpec.Creature {
-    fileprivate init(_ c: RbStatblockCreature) {
-        let entries = { (list: [RbStatblockEntry]) in list.map { ChatStatblockSpec.Entry($0) } }
-        self.init(
-            size: c.size,
-            creatureType: c.creatureType,
-            alignment: c.alignment,
-            ac: c.ac,
-            initiative: c.initiative.map { Int($0) },
-            hp: c.hp.map { Int($0) },
-            hitDice: c.hitDice,
-            speed: c.speed,
-            abilities: TabAbility.values(c.abilities),
-            saves: TabAbility.values(c.saves),
-            skills: c.skills,
-            resistances: c.resistances,
-            vulnerabilities: c.vulnerabilities,
-            immunities: c.immunities,
-            senses: c.senses,
-            languages: c.languages,
-            cr: c.cr,
-            xp: c.xp.map { Int($0) },
-            pb: c.pb.map { Int($0) },
-            traits: entries(c.traits),
-            actions: entries(c.actions),
-            bonusActions: entries(c.bonusActions),
-            reactions: entries(c.reactions),
-            legendaryActions: entries(c.legendaryActions)
-        )
-    }
-}
-
-extension ChatStatblockSpec.Spell {
-    fileprivate init(_ s: RbStatblockSpell) {
-        self.init(
-            level: s.level.map { Int($0) },
-            school: s.school,
-            castingTime: s.castingTime,
-            range: s.range,
-            components: s.components,
-            duration: s.duration,
-            concentration: s.concentration,
-            ritual: s.ritual,
-            classes: s.classes,
-            text: s.text,
-            higherLevels: s.higherLevels
-        )
-    }
-}
-
-extension ChatStatblockSpec.Item {
-    fileprivate init(_ i: RbStatblockItem) {
-        self.init(
-            category: i.category,
-            rarity: i.rarity,
-            attunement: i.attunement,
-            weapon: i.weapon.map { ChatStatblockSpec.Weapon(damage: $0.damage, properties: $0.properties, mastery: $0.mastery) },
-            armor: i.armor.map { ChatStatblockSpec.Armor(ac: $0.ac, strength: $0.strength, stealth: $0.stealth) },
-            text: i.text
-        )
-    }
-}
-
-extension TabRollMode {
-    fileprivate init(_ mode: RbInitiativeRollMode) {
-        switch mode {
-        case .normal: self = .normal
-        case .advantage: self = .advantage
-        case .disadvantage: self = .disadvantage
-        }
-    }
-}
-
-extension ChatInitiativeSpec.Side {
-    fileprivate init(_ side: RbInitiativeSide) {
-        switch side {
-        case .party: self = .party
-        case .ally: self = .ally
-        case .enemy: self = .enemy
-        case .neutral: self = .neutral
-        }
-    }
-}
-
-extension ChatInitiativeSpec.Combatant {
-    fileprivate init(_ c: RbInitiativeCombatant) {
-        self.init(
-            index: Int(c.index),
-            name: c.name,
-            initiative: c.initiative.map { Int($0) },
-            initiativeBonus: c.initiativeBonus.map { Int($0) },
-            initiativeMode: TabRollMode(c.initiativeMode),
-            hp: c.hp.map { Int($0) },
-            maxHp: c.maxHp.map { Int($0) },
-            ac: c.ac.map { Int($0) },
-            side: ChatInitiativeSpec.Side(c.side),
-            conditions: c.conditions
-        )
-    }
-}
-
-extension ChatHandoutSpec.Style {
-    fileprivate init(_ style: RbHandoutStyle) {
-        switch style {
-        case .parchment: self = .parchment
-        case .letter: self = .letter
-        case .wanted: self = .wanted
-        case .newspaper: self = .newspaper
-        case .shard: self = .shard
-        case .note: self = .note
-        case .telegram: self = .telegram
-        }
-    }
-}
-
-extension ChatSceneSpec.BeatType {
-    fileprivate init(_ kind: RbSceneBeatKind) {
-        switch kind {
-        case .narration: self = .narration
-        case .dialogue: self = .dialogue
-        case .action: self = .action
-        case .aside: self = .aside
-        }
     }
 }

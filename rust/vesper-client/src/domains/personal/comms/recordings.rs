@@ -209,6 +209,74 @@ struct UrlRes {
     url: String,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PeRecSegment {
+    pub id: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub speaker: String,
+    pub text: String,
+}
+
+impl From<PeRecSegment> for SegmentInput {
+    fn from(s: PeRecSegment) -> Self {
+        Self {
+            id: s.id,
+            start_ms: s.start_ms,
+            end_ms: s.end_ms,
+            speaker: s.speaker,
+            text: s.text,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn pe_rec_format_duration(ms: i64) -> String {
+    format_duration(ms)
+}
+
+#[uniffi::export]
+pub fn pe_rec_format_timestamp(ms: i64) -> String {
+    format_timestamp(ms)
+}
+
+#[uniffi::export]
+pub fn pe_rec_unique_speakers(segments: Vec<PeRecSegment>) -> Vec<String> {
+    let segs: Vec<SegmentInput> = segments.into_iter().map(Into::into).collect();
+    unique_speakers(&segs)
+}
+
+#[uniffi::export]
+pub fn pe_rec_merge_transcript(segments: Vec<PeRecSegment>) -> String {
+    let segs: Vec<SegmentInput> = segments.into_iter().map(Into::into).collect();
+    merge_transcript_text(&segs)
+}
+
+#[uniffi::export]
+pub fn pe_rec_summarize_prompt(
+    id: String,
+    title: String,
+    source_kind: String,
+    duration_ms: i64,
+    transcript_text: String,
+    segments: Vec<PeRecSegment>,
+) -> String {
+    let segs: Vec<SegmentInput> = segments.into_iter().map(Into::into).collect();
+    summarize_prompt(
+        &id,
+        &title,
+        &source_kind,
+        duration_ms,
+        &transcript_text,
+        &segs,
+    )
+}
+
+#[uniffi::export]
+pub fn pe_rec_audio_url(base_url: String, id: String) -> String {
+    audio_url(&base_url, &id)
+}
+
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "recordings.format_duration" => {

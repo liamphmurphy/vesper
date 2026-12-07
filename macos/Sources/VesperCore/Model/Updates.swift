@@ -6,37 +6,24 @@ import VesperClient
 // then swap in place; local ad-hoc builds fall back to opening the GitHub release page. The data
 // directory lives outside the bundle, so it survives every upgrade.
 
-public struct ParsedVersion: Sendable, Equatable {
-    public var major: Int
-    public var minor: Int
-    public var patch: Int
-    public var pre: String
-}
 
-public struct UpdateInfo: Sendable, Equatable {
-    public var version: String
-    /// The release page to open; always https on github.com or the feed's own host.
-    public var url: String
-    public var name: String
+public typealias UpdateInfo = ShSetUpdateInfo
+
+extension ShSetUpdateInfo {
     /// Direct HTTPS download URL for `Vesper-arm64.dmg` when present on a trusted host.
-    public var dmgURL: String?
-    /// Direct HTTPS download URL for `Vesper-arm64.dmg.sha256` when present on a trusted host.
-    public var sha256URL: String?
-
-    public init(version: String, url: String, name: String, dmgURL: String? = nil, sha256URL: String? = nil) {
-        self.version = version
-        self.url = url
-        self.name = name
-        self.dmgURL = dmgURL
-        self.sha256URL = sha256URL
+    public var dmgURL: String? {
+        get { dmgUrl }
+        set { dmgUrl = newValue }
     }
 
-    init(ffi: ShSetUpdateInfo) {
-        self.version = ffi.version
-        self.url = ffi.url
-        self.name = ffi.name
-        self.dmgURL = ffi.dmgUrl
-        self.sha256URL = ffi.sha256Url
+    /// Direct HTTPS download URL for `Vesper-arm64.dmg.sha256` when present on a trusted host.
+    public var sha256URL: String? {
+        get { sha256Url }
+        set { sha256Url = newValue }
+    }
+
+    public init(version: String, url: String, name: String, dmgURL: String? = nil, sha256URL: String? = nil) {
+        self.init(version: version, url: url, name: name, dmgUrl: dmgURL, sha256Url: sha256URL)
     }
 }
 
@@ -62,7 +49,6 @@ public enum Updates {
               let json = String(data: data, encoding: .utf8)
         else { return nil }
         return shSetUpdatesPick(currentVersion: currentVersion, feedUrl: feedURL, releaseJson: json)
-            .map(UpdateInfo.init(ffi:))
     }
 
     public static let dmgAssetName = "Vesper-arm64.dmg"

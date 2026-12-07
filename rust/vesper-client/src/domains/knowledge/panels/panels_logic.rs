@@ -5,23 +5,27 @@
 use std::collections::{HashMap, HashSet};
 
 use regex::Regex;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 const HIDDEN_PROPERTY_KEYS: [&str; 4] = ["tags", "query", "zettel_id", "title"];
 const HIDDEN_QUERY_COLUMNS: [&str; 5] = ["tags", "aliases", "query", "zettel_id", "title"];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BacklinkItem {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlBacklinkItem {
     pub id: String,
     pub title: String,
     pub path: String,
     pub audience: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UnlinkedMention {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlOutgoingLinks {
+    pub resolved: Vec<KlBacklinkItem>,
+    pub unresolved: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlUnlinkedMention {
     pub page_id: String,
     pub page_title: String,
     pub page_path: String,
@@ -29,34 +33,36 @@ pub struct UnlinkedMention {
     pub snippet: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct NetworkNode {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlNetworkNode {
     pub id: String,
     pub title: String,
     pub path: String,
     pub audience: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct NetworkLink {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlNetworkLink {
     pub source: String,
-    #[serde(default)]
     pub target: Option<String>,
-    #[serde(default)]
     pub unresolved: Option<String>,
 }
 
-pub fn backlinks(page_id: &str, nodes: &[NetworkNode], links: &[NetworkLink]) -> Vec<BacklinkItem> {
-    let by_id: HashMap<&str, &NetworkNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+pub fn backlinks(
+    page_id: &str,
+    nodes: &[KlNetworkNode],
+    links: &[KlNetworkLink],
+) -> Vec<KlBacklinkItem> {
+    let by_id: HashMap<&str, &KlNetworkNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut seen: HashSet<&str> = HashSet::new();
-    let mut items: Vec<BacklinkItem> = Vec::new();
+    let mut items: Vec<KlBacklinkItem> = Vec::new();
     for link in links {
         if link.target.as_deref() == Some(page_id)
             && link.source != page_id
             && seen.insert(link.source.as_str())
             && let Some(node) = by_id.get(link.source.as_str())
         {
-            items.push(BacklinkItem {
+            items.push(KlBacklinkItem {
                 id: node.id.clone(),
                 title: node.title.clone(),
                 path: node.path.clone(),
@@ -70,12 +76,12 @@ pub fn backlinks(page_id: &str, nodes: &[NetworkNode], links: &[NetworkLink]) ->
 
 pub fn outgoing_links(
     page_id: &str,
-    nodes: &[NetworkNode],
-    links: &[NetworkLink],
-) -> (Vec<BacklinkItem>, Vec<String>) {
-    let by_id: HashMap<&str, &NetworkNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    nodes: &[KlNetworkNode],
+    links: &[KlNetworkLink],
+) -> KlOutgoingLinks {
+    let by_id: HashMap<&str, &KlNetworkNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut seen_resolved: HashSet<&str> = HashSet::new();
-    let mut resolved: Vec<BacklinkItem> = Vec::new();
+    let mut resolved: Vec<KlBacklinkItem> = Vec::new();
     let mut seen_unresolved: HashSet<String> = HashSet::new();
     let mut unresolved: Vec<String> = Vec::new();
 
@@ -88,7 +94,7 @@ pub fn outgoing_links(
             && seen_resolved.insert(target)
             && let Some(node) = by_id.get(target)
         {
-            resolved.push(BacklinkItem {
+            resolved.push(KlBacklinkItem {
                 id: node.id.clone(),
                 title: node.title.clone(),
                 path: node.path.clone(),
@@ -104,7 +110,10 @@ pub fn outgoing_links(
     }
     resolved.sort_by_key(|a| a.title.to_lowercase());
     unresolved.sort_by_key(|a| a.to_lowercase());
-    (resolved, unresolved)
+    KlOutgoingLinks {
+        resolved,
+        unresolved,
+    }
 }
 
 fn is_untitled(title: &str) -> bool {
@@ -225,12 +234,11 @@ fn excerpt(text: &str, start_byte: usize, end_byte: usize, radius_chars: usize) 
     format!("{prefix}{}{suffix}", body.trim())
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct CandidatePageRow {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlCandidatePageRow {
     pub id: String,
     pub title: String,
     pub path: String,
-    #[serde(default)]
     pub summary: String,
 }
 
@@ -238,9 +246,9 @@ pub fn find_unlinked_mentions(
     target_id: &str,
     target_title: &str,
     target_properties: &Map<String, Value>,
-    candidates: &[CandidatePageRow],
+    candidates: &[KlCandidatePageRow],
     linked_source_ids: &HashSet<String>,
-) -> Vec<UnlinkedMention> {
+) -> Vec<KlUnlinkedMention> {
     let terms = mention_terms(target_title, target_properties);
     if terms.is_empty() {
         return Vec::new();
@@ -255,7 +263,7 @@ pub fn find_unlinked_mentions(
             if let Some((start, end)) =
                 first_unlinked_match(term, &row.summary, &mut cached_protected)
             {
-                mentions.push(UnlinkedMention {
+                mentions.push(KlUnlinkedMention {
                     page_id: row.id.clone(),
                     page_title: row.title.clone(),
                     page_path: row.path.clone(),
@@ -308,49 +316,57 @@ fn is_iso_date(s: &str) -> bool {
         && b[8..10].iter().all(|c| c.is_ascii_digit())
 }
 
-pub fn infer_property_type(value: &Value) -> &'static str {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KlPropertyType {
+    Text,
+    Number,
+    Bool,
+    Date,
+    List,
+}
+
+pub fn infer_property_type(value: &Value) -> KlPropertyType {
     match value {
-        Value::Bool(_) => "Boolean",
-        Value::Number(_) => "Number",
-        Value::Array(_) => "List",
+        Value::Bool(_) => KlPropertyType::Bool,
+        Value::Number(_) => KlPropertyType::Number,
+        Value::Array(_) => KlPropertyType::List,
         Value::String(s) => {
             if is_iso_date(s) {
-                "Date"
+                KlPropertyType::Date
             } else {
-                "Text"
+                KlPropertyType::Text
             }
         }
-        Value::Null | Value::Object(_) => "Text",
+        Value::Null | Value::Object(_) => KlPropertyType::Text,
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PropertyField {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlPropertyFieldRaw {
     pub key: String,
-    #[serde(rename = "type")]
-    pub prop_type: String,
-    pub value: Value,
+    pub prop_type: KlPropertyType,
+    pub value_json: String,
 }
 
-pub fn editable_properties(properties: &Map<String, Value>) -> Vec<PropertyField> {
-    let mut fields: Vec<PropertyField> = properties
+pub fn editable_properties(properties: &Map<String, Value>) -> Vec<KlPropertyFieldRaw> {
+    let mut fields: Vec<KlPropertyFieldRaw> = properties
         .iter()
         .filter(|(k, _)| !HIDDEN_PROPERTY_KEYS.contains(&k.as_str()))
-        .map(|(k, v)| PropertyField {
+        .map(|(k, v)| KlPropertyFieldRaw {
             key: k.clone(),
-            prop_type: infer_property_type(v).to_string(),
-            value: v.clone(),
+            prop_type: infer_property_type(v),
+            value_json: serde_json::to_string(v).unwrap_or_else(|_| "null".to_string()),
         })
         .collect();
     fields.sort_by_key(|a| a.key.to_lowercase());
     fields
 }
 
-pub fn parse_property_value(raw: &str, prop_type: &str) -> Value {
+pub fn parse_property_value(raw: &str, prop_type: KlPropertyType) -> Value {
     let trimmed = raw.trim();
     match prop_type {
-        "Text" | "Date" => Value::String(trimmed.to_string()),
-        "Number" => {
+        KlPropertyType::Text | KlPropertyType::Date => Value::String(trimmed.to_string()),
+        KlPropertyType::Number => {
             if let Ok(i) = trimmed.parse::<i64>() {
                 Value::Number(i.into())
             } else if let Ok(d) = trimmed.parse::<f64>() {
@@ -358,14 +374,14 @@ pub fn parse_property_value(raw: &str, prop_type: &str) -> Value {
                     .map(Value::Number)
                     .unwrap_or_else(|| Value::Number(0.into()))
             } else {
-                Value::Number(serde_json::Number::from_f64(0.0).unwrap())
+                Value::Number(0.into())
             }
         }
-        "Boolean" => {
+        KlPropertyType::Bool => {
             let lowered = trimmed.to_lowercase();
             Value::Bool(lowered == "true" || lowered == "1" || lowered == "yes")
         }
-        "List" => {
+        KlPropertyType::List => {
             let items: Vec<Value> = trimmed
                 .split(',')
                 .map(|s| s.trim())
@@ -374,7 +390,6 @@ pub fn parse_property_value(raw: &str, prop_type: &str) -> Value {
                 .collect();
             Value::Array(items)
         }
-        _ => Value::String(trimmed.to_string()),
     }
 }
 
@@ -540,58 +555,73 @@ pub fn format_query_cell(value: Option<&Value>) -> String {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueryRowInput {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KlQuerySortDirection {
+    Ascending,
+    Descending,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlQueryRowInput {
     pub id: String,
     pub title: String,
     pub path: String,
     pub audience: String,
     pub updated_at: String,
-    #[serde(default)]
-    pub properties: Map<String, Value>,
+    pub properties_json: String,
 }
 
 pub fn filter_and_sort_query_row_ids(
-    rows: &[QueryRowInput],
+    rows: &[KlQueryRowInput],
     filter_text: &str,
     sort_kind: &str,
     sort_property: Option<&str>,
     ascending: bool,
 ) -> Vec<String> {
+    let parsed: Vec<(&KlQueryRowInput, Map<String, Value>)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row,
+                serde_json::from_str::<Map<String, Value>>(&row.properties_json)
+                    .unwrap_or_default(),
+            )
+        })
+        .collect();
     let query = filter_text.trim().to_lowercase();
-    let mut filtered: Vec<&QueryRowInput> = if query.is_empty() {
-        rows.iter().collect()
+    let mut filtered: Vec<&(&KlQueryRowInput, Map<String, Value>)> = if query.is_empty() {
+        parsed.iter().collect()
     } else {
-        rows.iter()
-            .filter(|row| {
+        parsed
+            .iter()
+            .filter(|(row, props)| {
                 if row.title.to_lowercase().contains(&query)
                     || row.path.to_lowercase().contains(&query)
                 {
                     return true;
                 }
-                if tags_of(&row.properties)
+                if tags_of(props)
                     .iter()
                     .any(|t| t.to_lowercase().contains(&query))
                 {
                     return true;
                 }
-                row.properties
+                props
                     .values()
                     .any(|v| format_query_cell(Some(v)).to_lowercase().contains(&query))
             })
             .collect()
     };
 
-    filtered.sort_by(|a, b| {
+    filtered.sort_by(|(a, a_props), (b, b_props)| {
         let ord = match sort_kind {
             "title" => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
             "audience" => a.audience.to_lowercase().cmp(&b.audience.to_lowercase()),
             "updatedAt" => a.updated_at.cmp(&b.updated_at),
             "property" => {
                 let key = sort_property.unwrap_or("");
-                let av = format_query_cell(a.properties.get(key)).to_lowercase();
-                let bv = format_query_cell(b.properties.get(key)).to_lowercase();
+                let av = format_query_cell(a_props.get(key)).to_lowercase();
+                let bv = format_query_cell(b_props.get(key)).to_lowercase();
                 av.cmp(&bv)
             }
             _ => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
@@ -605,24 +635,37 @@ pub fn filter_and_sort_query_row_ids(
         }
     });
 
-    filtered.into_iter().map(|r| r.id.clone()).collect()
+    filtered.into_iter().map(|(r, _)| r.id.clone()).collect()
 }
 
 // MARK: - Line & Word Diff Engine
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffSegment {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KlDiffLineKind {
+    Unchanged,
+    Removed,
+    Added,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlDiffSegment {
     pub text: String,
     pub is_changed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiffLine {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlDiffLine {
     pub id: i64,
-    pub kind: String,
+    pub kind: KlDiffLineKind,
     pub text: String,
-    pub segments: Vec<DiffSegment>,
+    #[uniffi(default = [])]
+    pub segments: Vec<KlDiffSegment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlDiffWordsResult {
+    pub before: Vec<KlDiffSegment>,
+    pub after: Vec<KlDiffSegment>,
 }
 
 enum DiffOp<T> {
@@ -710,21 +753,21 @@ fn tokenize_words(text: &str) -> Vec<String> {
     tokens
 }
 
-pub fn diff_words(before: &str, after: &str) -> (Vec<DiffSegment>, Vec<DiffSegment>) {
+pub fn diff_words(before: &str, after: &str) -> KlDiffWordsResult {
     let old_tokens = tokenize_words(before);
     let new_tokens = tokenize_words(after);
     let ops = lcs_diff(&old_tokens, &new_tokens);
-    let mut before_segs: Vec<DiffSegment> = Vec::new();
-    let mut after_segs: Vec<DiffSegment> = Vec::new();
+    let mut before_segs: Vec<KlDiffSegment> = Vec::new();
+    let mut after_segs: Vec<KlDiffSegment> = Vec::new();
 
-    fn append_seg(text: &str, changed: bool, list: &mut Vec<DiffSegment>) {
+    fn append_seg(text: &str, changed: bool, list: &mut Vec<KlDiffSegment>) {
         if let Some(last) = list.last_mut()
             && last.is_changed == changed
         {
             last.text.push_str(text);
             return;
         }
-        list.push(DiffSegment {
+        list.push(KlDiffSegment {
             text: text.to_string(),
             is_changed: changed,
         });
@@ -740,10 +783,13 @@ pub fn diff_words(before: &str, after: &str) -> (Vec<DiffSegment>, Vec<DiffSegme
             DiffOp::Added(tok) => append_seg(&tok, true, &mut after_segs),
         }
     }
-    (before_segs, after_segs)
+    KlDiffWordsResult {
+        before: before_segs,
+        after: after_segs,
+    }
 }
 
-pub fn diff_lines(before: &str, after: &str) -> Vec<DiffLine> {
+pub fn diff_lines(before: &str, after: &str) -> Vec<KlDiffLine> {
     let old_lines: Vec<String> = if before.is_empty() {
         Vec::new()
     } else {
@@ -761,48 +807,48 @@ pub fn diff_lines(before: &str, after: &str) -> Vec<DiffLine> {
         if let (DiffOp::Removed(old_text), Some(DiffOp::Added(new_text))) =
             (&ops[idx], ops.get(idx + 1))
         {
-            let (b_segs, a_segs) = diff_words(old_text, new_text);
+            let words = diff_words(old_text, new_text);
             let id1 = result.len() as i64;
-            result.push(DiffLine {
+            result.push(KlDiffLine {
                 id: id1,
-                kind: "removed".to_string(),
+                kind: KlDiffLineKind::Removed,
                 text: old_text.clone(),
-                segments: b_segs,
+                segments: words.before,
             });
             let id2 = result.len() as i64;
-            result.push(DiffLine {
+            result.push(KlDiffLine {
                 id: id2,
-                kind: "added".to_string(),
+                kind: KlDiffLineKind::Added,
                 text: new_text.clone(),
-                segments: a_segs,
+                segments: words.after,
             });
             idx += 2;
         } else {
             let id = result.len() as i64;
             match &ops[idx] {
-                DiffOp::Unchanged(text) => result.push(DiffLine {
+                DiffOp::Unchanged(text) => result.push(KlDiffLine {
                     id,
-                    kind: "unchanged".to_string(),
+                    kind: KlDiffLineKind::Unchanged,
                     text: text.clone(),
-                    segments: vec![DiffSegment {
+                    segments: vec![KlDiffSegment {
                         text: text.clone(),
                         is_changed: false,
                     }],
                 }),
-                DiffOp::Removed(text) => result.push(DiffLine {
+                DiffOp::Removed(text) => result.push(KlDiffLine {
                     id,
-                    kind: "removed".to_string(),
+                    kind: KlDiffLineKind::Removed,
                     text: text.clone(),
-                    segments: vec![DiffSegment {
+                    segments: vec![KlDiffSegment {
                         text: text.clone(),
                         is_changed: true,
                     }],
                 }),
-                DiffOp::Added(text) => result.push(DiffLine {
+                DiffOp::Added(text) => result.push(KlDiffLine {
                     id,
-                    kind: "added".to_string(),
+                    kind: KlDiffLineKind::Added,
                     text: text.clone(),
-                    segments: vec![DiffSegment {
+                    segments: vec![KlDiffSegment {
                         text: text.clone(),
                         is_changed: true,
                     }],
@@ -816,57 +862,52 @@ pub fn diff_lines(before: &str, after: &str) -> Vec<DiffLine> {
 
 // MARK: - Review Decisions
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReviewChangeInput {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlReviewChangeInput {
     pub index: Option<i64>,
     pub state: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReviewInput {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlReviewInput {
     pub id: String,
     pub author_id: String,
     pub created_at: String,
-    pub changes: Vec<ReviewChangeInput>,
+    pub changes: Vec<KlReviewChangeInput>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingChangeRef {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlPendingChangeRef {
     pub review_id: String,
-    pub change_offset: usize,
+    pub change_offset: u32,
     pub change_index: i64,
     pub author_id: String,
     pub created_at: String,
     pub is_stale: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewDecisionOut {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlReviewDecisionOut {
     pub index: i64,
     pub accept: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BulkDecisionBatch {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlBulkDecisionBatch {
     pub review_id: String,
-    pub decisions: Vec<ReviewDecisionOut>,
+    pub decisions: Vec<KlReviewDecisionOut>,
 }
 
-pub fn pending_changes(reviews: &[ReviewInput]) -> Vec<PendingChangeRef> {
+pub fn pending_changes(reviews: &[KlReviewInput]) -> Vec<KlPendingChangeRef> {
     let mut items = Vec::new();
     for review in reviews {
         for (offset, change) in review.changes.iter().enumerate() {
             let state = change.state.as_deref().unwrap_or("").to_lowercase();
             if state == "pending" || state == "stale" {
-                items.push(PendingChangeRef {
+                items.push(KlPendingChangeRef {
                     review_id: review.id.clone(),
-                    change_offset: offset,
+                    change_offset: offset as u32,
                     change_index: change.index.unwrap_or(offset as i64),
                     author_id: review.author_id.clone(),
                     created_at: review.created_at.clone(),
@@ -878,7 +919,7 @@ pub fn pending_changes(reviews: &[ReviewInput]) -> Vec<PendingChangeRef> {
     items
 }
 
-pub fn past_review_ids(reviews: &[ReviewInput]) -> Vec<String> {
+pub fn past_review_ids(reviews: &[KlReviewInput]) -> Vec<String> {
     reviews
         .iter()
         .filter(|review| {
@@ -891,10 +932,10 @@ pub fn past_review_ids(reviews: &[ReviewInput]) -> Vec<String> {
         .collect()
 }
 
-pub fn bulk_decisions(reviews: &[ReviewInput], accept: bool) -> Vec<BulkDecisionBatch> {
+pub fn bulk_decisions(reviews: &[KlReviewInput], accept: bool) -> Vec<KlBulkDecisionBatch> {
     let mut batches = Vec::new();
     for review in reviews {
-        let decisions: Vec<ReviewDecisionOut> = review
+        let decisions: Vec<KlReviewDecisionOut> = review
             .changes
             .iter()
             .enumerate()
@@ -902,7 +943,7 @@ pub fn bulk_decisions(reviews: &[ReviewInput], accept: bool) -> Vec<BulkDecision
                 if change.state.as_deref().unwrap_or("").to_lowercase() != "pending" {
                     return None;
                 }
-                Some(ReviewDecisionOut {
+                Some(KlReviewDecisionOut {
                     index: change.index.unwrap_or(offset as i64),
                     accept,
                     reason: None,
@@ -910,7 +951,7 @@ pub fn bulk_decisions(reviews: &[ReviewInput], accept: bool) -> Vec<BulkDecision
             })
             .collect();
         if !decisions.is_empty() {
-            batches.push(BulkDecisionBatch {
+            batches.push(KlBulkDecisionBatch {
                 review_id: review.id.clone(),
                 decisions,
             });
@@ -919,7 +960,11 @@ pub fn bulk_decisions(reviews: &[ReviewInput], accept: bool) -> Vec<BulkDecision
     batches
 }
 
-pub fn single_decision(change_index: i64, accept: bool, reason: Option<&str>) -> ReviewDecisionOut {
+pub fn single_decision(
+    change_index: i64,
+    accept: bool,
+    reason: Option<&str>,
+) -> KlReviewDecisionOut {
     let final_reason = if accept {
         None
     } else {
@@ -928,308 +973,192 @@ pub fn single_decision(change_index: i64, accept: bool, reason: Option<&str>) ->
             .filter(|s| !s.is_empty())
             .map(String::from)
     };
-    ReviewDecisionOut {
+    KlReviewDecisionOut {
         index: change_index,
         accept,
         reason: final_reason,
     }
 }
 
-// MARK: - Dispatch
+// MARK: - UniFFI Exports
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct NetworkQueryInput {
+fn parse_props_map(json: &str) -> Map<String, Value> {
+    serde_json::from_str::<Map<String, Value>>(json).unwrap_or_default()
+}
+
+#[uniffi::export]
+pub fn kl_panels_backlinks(
     page_id: String,
-    nodes: Vec<NetworkNode>,
-    links: Vec<NetworkLink>,
+    nodes: Vec<KlNetworkNode>,
+    links: Vec<KlNetworkLink>,
+) -> Vec<KlBacklinkItem> {
+    backlinks(&page_id, &nodes, &links)
 }
 
-#[derive(Debug, Deserialize)]
-struct MentionTermsInput {
-    title: String,
-    #[serde(default)]
-    properties: Map<String, Value>,
+#[uniffi::export]
+pub fn kl_panels_outgoing_links(
+    page_id: String,
+    nodes: Vec<KlNetworkNode>,
+    links: Vec<KlNetworkLink>,
+) -> KlOutgoingLinks {
+    outgoing_links(&page_id, &nodes, &links)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FindMentionsInput {
+#[uniffi::export]
+pub fn kl_panels_mention_terms(title: String, properties_json: String) -> Vec<String> {
+    mention_terms(&title, &parse_props_map(&properties_json))
+}
+
+#[uniffi::export]
+pub fn kl_panels_find_unlinked_mentions(
     target_id: String,
     target_title: String,
-    #[serde(default)]
-    target_properties: Map<String, Value>,
-    candidates: Vec<CandidatePageRow>,
-    #[serde(default)]
+    target_properties_json: String,
+    candidates: Vec<KlCandidatePageRow>,
     linked_source_ids: Vec<String>,
+) -> Vec<KlUnlinkedMention> {
+    let linked: HashSet<String> = linked_source_ids.into_iter().collect();
+    find_unlinked_mentions(
+        &target_id,
+        &target_title,
+        &parse_props_map(&target_properties_json),
+        &candidates,
+        &linked,
+    )
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LinkFirstInput {
+#[uniffi::export]
+pub fn kl_panels_link_first_mention(
     markdown: String,
     term: String,
     target_title: String,
+) -> Option<String> {
+    link_first_mention(&markdown, &term, &target_title)
 }
 
-#[derive(Debug, Deserialize)]
-struct InferPropInput {
-    value: Value,
+#[uniffi::export]
+pub fn kl_panels_infer_property_type(value_json: String) -> KlPropertyType {
+    match serde_json::from_str::<Value>(&value_json) {
+        Ok(v) => infer_property_type(&v),
+        Err(_) => KlPropertyType::Text,
+    }
 }
 
-#[derive(Debug, Deserialize)]
-struct PropsInput {
-    properties: Map<String, Value>,
+#[uniffi::export]
+pub fn kl_panels_editable_properties(properties_json: String) -> Vec<KlPropertyFieldRaw> {
+    editable_properties(&parse_props_map(&properties_json))
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ParsePropInput {
-    raw: String,
-    prop_type: String,
+#[uniffi::export]
+pub fn kl_panels_parse_property_value(raw: String, prop_type: KlPropertyType) -> String {
+    serde_json::to_string(&parse_property_value(&raw, prop_type))
+        .unwrap_or_else(|_| "null".to_string())
 }
 
-#[derive(Debug, Deserialize)]
-struct SetPropInput {
+#[uniffi::export]
+pub fn kl_panels_setting_property(
     key: String,
-    value: Value,
-    properties: Map<String, Value>,
+    value_json: String,
+    properties_json: String,
+) -> String {
+    let val = serde_json::from_str::<Value>(&value_json).unwrap_or(Value::Null);
+    let next = setting_property(&key, val, &parse_props_map(&properties_json));
+    serde_json::to_string(&next).unwrap_or(properties_json)
 }
 
-#[derive(Debug, Deserialize)]
-struct KeyPropsInput {
-    key: String,
-    properties: Map<String, Value>,
+#[uniffi::export]
+pub fn kl_panels_removing_property(key: String, properties_json: String) -> String {
+    let next = removing_property(&key, &parse_props_map(&properties_json));
+    serde_json::to_string(&next).unwrap_or(properties_json)
 }
 
-#[derive(Debug, Deserialize)]
-struct TagPropsInput {
-    tag: String,
-    properties: Map<String, Value>,
+#[uniffi::export]
+pub fn kl_panels_adding_tag(tag: String, properties_json: String) -> String {
+    let next = adding_tag(&tag, &parse_props_map(&properties_json));
+    serde_json::to_string(&next).unwrap_or(properties_json)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct QueryColsInput {
-    rows: Vec<Map<String, Value>>,
-    #[serde(default = "default_four")]
-    max_columns: usize,
-}
-fn default_four() -> usize {
-    4
+#[uniffi::export]
+pub fn kl_panels_removing_tag(tag: String, properties_json: String) -> String {
+    let next = removing_tag(&tag, &parse_props_map(&properties_json));
+    serde_json::to_string(&next).unwrap_or(properties_json)
 }
 
-#[derive(Debug, Deserialize)]
-struct TextInput {
-    text: String,
+#[uniffi::export]
+pub fn kl_panels_query_table_columns(
+    rows_properties_json: Vec<String>,
+    max_columns: u32,
+) -> Vec<String> {
+    let rows: Vec<Map<String, Value>> = rows_properties_json
+        .iter()
+        .map(|s| parse_props_map(s))
+        .collect();
+    query_table_columns(&rows, max_columns as usize)
 }
 
-#[derive(Debug, Deserialize)]
-struct CellInput {
-    value: Option<Value>,
+#[uniffi::export]
+pub fn kl_panels_unlink_wiki_text(text: String) -> String {
+    unlink_wiki_text(&text)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FilterSortInput {
-    rows: Vec<QueryRowInput>,
+#[uniffi::export]
+pub fn kl_panels_format_query_cell(value_json: Option<String>) -> String {
+    let val = value_json.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    format_query_cell(val.as_ref())
+}
+
+#[uniffi::export]
+pub fn kl_panels_filter_and_sort_query_rows(
+    rows: Vec<KlQueryRowInput>,
     filter_text: String,
     sort_kind: String,
-    #[serde(default)]
     sort_property: Option<String>,
     ascending: bool,
+) -> Vec<String> {
+    filter_and_sort_query_row_ids(
+        &rows,
+        &filter_text,
+        &sort_kind,
+        sort_property.as_deref(),
+        ascending,
+    )
 }
 
-#[derive(Debug, Deserialize)]
-struct DiffInput {
-    before: String,
-    after: String,
+#[uniffi::export]
+pub fn kl_panels_diff_lines(before: String, after: String) -> Vec<KlDiffLine> {
+    diff_lines(&before, &after)
 }
 
-#[derive(Debug, Deserialize)]
-struct ReviewsInput {
-    reviews: Vec<ReviewInput>,
+#[uniffi::export]
+pub fn kl_panels_diff_words(before: String, after: String) -> KlDiffWordsResult {
+    diff_words(&before, &after)
 }
 
-#[derive(Debug, Deserialize)]
-struct BulkDecisionsInput {
-    reviews: Vec<ReviewInput>,
+#[uniffi::export]
+pub fn kl_panels_pending_changes(reviews: Vec<KlReviewInput>) -> Vec<KlPendingChangeRef> {
+    pending_changes(&reviews)
+}
+
+#[uniffi::export]
+pub fn kl_panels_past_review_ids(reviews: Vec<KlReviewInput>) -> Vec<String> {
+    past_review_ids(&reviews)
+}
+
+#[uniffi::export]
+pub fn kl_panels_bulk_decisions(
+    reviews: Vec<KlReviewInput>,
     accept: bool,
+) -> Vec<KlBulkDecisionBatch> {
+    bulk_decisions(&reviews, accept)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SingleDecisionInput {
+#[uniffi::export]
+pub fn kl_panels_single_decision(
     change_index: i64,
     accept: bool,
-    #[serde(default)]
     reason: Option<String>,
-}
-
-pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
-    match op {
-        "panels.backlinks" => {
-            let input: NetworkQueryInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&backlinks(&input.page_id, &input.nodes, &input.links))
-                .map_err(|e| e.to_string())
-        }
-        "panels.outgoing_links" => {
-            let input: NetworkQueryInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let (resolved, unresolved) = outgoing_links(&input.page_id, &input.nodes, &input.links);
-            serde_json::to_string(
-                &serde_json::json!({ "resolved": resolved, "unresolved": unresolved }),
-            )
-            .map_err(|e| e.to_string())
-        }
-        "panels.mention_terms" => {
-            let input: MentionTermsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&mention_terms(&input.title, &input.properties))
-                .map_err(|e| e.to_string())
-        }
-        "panels.find_unlinked_mentions" => {
-            let input: FindMentionsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let linked: HashSet<String> = input.linked_source_ids.into_iter().collect();
-            let out = find_unlinked_mentions(
-                &input.target_id,
-                &input.target_title,
-                &input.target_properties,
-                &input.candidates,
-                &linked,
-            );
-            serde_json::to_string(&out).map_err(|e| e.to_string())
-        }
-        "panels.link_first_mention" => {
-            let input: LinkFirstInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let updated = link_first_mention(&input.markdown, &input.term, &input.target_title);
-            serde_json::to_string(&serde_json::json!({ "markdown": updated }))
-                .map_err(|e| e.to_string())
-        }
-        "panels.infer_property_type" => {
-            let input: InferPropInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "type": infer_property_type(&input.value)
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "panels.editable_properties" => {
-            let input: PropsInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&editable_properties(&input.properties))
-                .map_err(|e| e.to_string())
-        }
-        "panels.parse_property_value" => {
-            let input: ParsePropInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "value": parse_property_value(&input.raw, &input.prop_type)
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "panels.setting_property" => {
-            let input: SetPropInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&setting_property(
-                &input.key,
-                input.value,
-                &input.properties,
-            ))
-            .map_err(|e| e.to_string())
-        }
-        "panels.removing_property" => {
-            let input: KeyPropsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&removing_property(&input.key, &input.properties))
-                .map_err(|e| e.to_string())
-        }
-        "panels.adding_tag" => {
-            let input: TagPropsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&adding_tag(&input.tag, &input.properties))
-                .map_err(|e| e.to_string())
-        }
-        "panels.removing_tag" => {
-            let input: TagPropsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&removing_tag(&input.tag, &input.properties))
-                .map_err(|e| e.to_string())
-        }
-        "panels.query_table_columns" => {
-            let input: QueryColsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&query_table_columns(&input.rows, input.max_columns))
-                .map_err(|e| e.to_string())
-        }
-        "panels.unlink_wiki_text" => {
-            let input: TextInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "text": unlink_wiki_text(&input.text)
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "panels.format_query_cell" => {
-            let input: CellInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "text": format_query_cell(input.value.as_ref())
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "panels.filter_and_sort_query_rows" => {
-            let input: FilterSortInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let ids = filter_and_sort_query_row_ids(
-                &input.rows,
-                &input.filter_text,
-                &input.sort_kind,
-                input.sort_property.as_deref(),
-                input.ascending,
-            );
-            serde_json::to_string(&serde_json::json!({ "ids": ids })).map_err(|e| e.to_string())
-        }
-        "panels.diff_lines" => {
-            let input: DiffInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&diff_lines(&input.before, &input.after))
-                .map_err(|e| e.to_string())
-        }
-        "panels.diff_words" => {
-            let input: DiffInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let (before, after) = diff_words(&input.before, &input.after);
-            serde_json::to_string(&serde_json::json!({ "before": before, "after": after }))
-                .map_err(|e| e.to_string())
-        }
-        "panels.pending_changes" => {
-            let input: ReviewsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&pending_changes(&input.reviews)).map_err(|e| e.to_string())
-        }
-        "panels.past_review_ids" => {
-            let input: ReviewsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({ "ids": past_review_ids(&input.reviews) }))
-                .map_err(|e| e.to_string())
-        }
-        "panels.bulk_decisions" => {
-            let input: BulkDecisionsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&bulk_decisions(&input.reviews, input.accept))
-                .map_err(|e| e.to_string())
-        }
-        "panels.single_decision" => {
-            let input: SingleDecisionInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&single_decision(
-                input.change_index,
-                input.accept,
-                input.reason.as_deref(),
-            ))
-            .map_err(|e| e.to_string())
-        }
-        _ => Err(format!("unknown panels op: {op}")),
-    }
+) -> KlReviewDecisionOut {
+    single_decision(change_index, accept, reason.as_deref())
 }
 
 #[cfg(test)]
@@ -1244,19 +1173,19 @@ mod tests {
             Value::Array(vec![Value::String("North Tower".into())]),
         );
         let candidates = vec![
-            CandidatePageRow {
+            KlCandidatePageRow {
                 id: "src2".into(),
                 title: "Harbour".into(),
                 path: "Locations/Harbour".into(),
                 summary: "South of the North Tower along the cliffs.".into(),
             },
-            CandidatePageRow {
+            KlCandidatePageRow {
                 id: "src3".into(),
                 title: "Notes".into(),
                 path: "Notes".into(),
                 summary: "Already linked [[Watchtower]] here.".into(),
             },
-            CandidatePageRow {
+            KlCandidatePageRow {
                 id: "src4".into(),
                 title: "Mixed".into(),
                 path: "Mixed".into(),
@@ -1264,7 +1193,7 @@ mod tests {
                     "Has [Watchtower](https://example.com) and `Watchtower` plus a plain Watchtower mention."
                         .into(),
             },
-            CandidatePageRow {
+            KlCandidatePageRow {
                 id: "src5".into(),
                 title: "PartialWord".into(),
                 path: "PartialWord".into(),
@@ -1296,8 +1225,16 @@ mod tests {
             "Header\nThe quick brown fox\nFooter",
             "Header\nThe fast brown wolf\nFooter",
         );
-        let kinds: Vec<&str> = lines.iter().map(|l| l.kind.as_str()).collect();
-        assert_eq!(kinds, vec!["unchanged", "removed", "added", "unchanged"]);
+        let kinds: Vec<KlDiffLineKind> = lines.iter().map(|l| l.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                KlDiffLineKind::Unchanged,
+                KlDiffLineKind::Removed,
+                KlDiffLineKind::Added,
+                KlDiffLineKind::Unchanged
+            ]
+        );
         assert!(
             lines[1]
                 .segments
