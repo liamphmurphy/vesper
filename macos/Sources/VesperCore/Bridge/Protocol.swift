@@ -1,10 +1,11 @@
 import Foundation
+import VesperClient
 
 // Swift mirror of web/lib/native-shell/protocol.ts (version 1). Change both together and add a
 // fixture in protocol/native-bridge/. Page messages are decoded; commands are encoded (and
 // decodable, for the fixture round-trip test).
 
-public let nativeProtocolVersion = 1
+public let nativeProtocolVersion = Int(shBrProtocolVersion())
 
 public enum Tone: String, Codable, Sendable, Hashable {
     case neutral, accent, done, human, blocked, warning, danger
@@ -759,7 +760,7 @@ public enum PageMessage: Sendable, Equatable, Decodable {
                               index: try c.decodeIfPresent(Int.self, forKey: .index))
         case "openCustomAppWindow":
             let slug = try c.decode(String.self, forKey: .slug)
-            guard AppsHomeLogic.validateSlug(slug) == nil else {
+            guard shBrProtocolIsValidCustomAppSlug(slug: slug) else {
                 throw DecodingError.dataCorruptedError(forKey: .slug, in: c, debugDescription: "invalid custom app slug \(slug)")
             }
             self = .openCustomAppWindow(slug: slug)
@@ -774,7 +775,8 @@ public enum PageMessage: Sendable, Equatable, Decodable {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "not a JSON object"))
         }
         let data = try JSONSerialization.data(withJSONObject: object)
-        return try JSONDecoder().decode(PageMessage.self, from: data)
+        let validated = try shBrProtocolValidatePageMessage(json: String(decoding: data, as: UTF8.self))
+        return try JSONDecoder().decode(PageMessage.self, from: Data(validated.utf8))
     }
 }
 
@@ -974,6 +976,7 @@ public enum NativeCommand: Sendable, Equatable, Codable {
     public func jsonString() throws -> String {
         let enc = JSONEncoder()
         enc.outputFormatting = [.withoutEscapingSlashes]
-        return String(decoding: try enc.encode(self), as: UTF8.self)
+        let raw = String(decoding: try enc.encode(self), as: UTF8.self)
+        return try shBrProtocolEncodeCommand(json: raw)
     }
 }

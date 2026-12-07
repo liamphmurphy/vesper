@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Constants and strict bounds for the narrow Custom App macOS OS capability bridge.
 public enum CustomAppOSLimits {
@@ -24,20 +25,28 @@ public enum CustomAppOSCapability: String, Codable, Sendable, Hashable, CaseIter
     case clipboard = "os.clipboard"
     case filePicker = "os.file_picker"
 
-    public var label: String {
+    fileprivate var rust: ShBrCustomAppOsCapability {
         switch self {
-        case .notifications: "macOS · Notifications"
-        case .clipboard: "macOS · Clipboard"
-        case .filePicker: "macOS · File picker"
+        case .notifications: .notifications
+        case .clipboard: .clipboard
+        case .filePicker: .filePicker
         }
     }
 
-    public var hint: String {
-        switch self {
-        case .notifications: "Post native macOS Notification Center alerts"
-        case .clipboard: "Read and write plain text on the macOS clipboard"
-        case .filePicker: "Open a macOS file dialog to import selected files"
+    fileprivate init(rust: ShBrCustomAppOsCapability) {
+        switch rust {
+        case .notifications: self = .notifications
+        case .clipboard: self = .clipboard
+        case .filePicker: self = .filePicker
         }
+    }
+
+    public var label: String {
+        shBrCustomAppOsCapabilityLabel(capability: rust)
+    }
+
+    public var hint: String {
+        shBrCustomAppOsCapabilityHint(capability: rust)
     }
 }
 
@@ -47,12 +56,26 @@ public enum CustomAppOSAction: String, Codable, Sendable, Hashable {
     case clipboardWrite = "clipboard.write"
     case filePicker = "filePicker"
 
-    public var capability: CustomAppOSCapability {
+    fileprivate var rust: ShBrCustomAppOsAction {
         switch self {
-        case .notify: .notifications
-        case .clipboardRead, .clipboardWrite: .clipboard
+        case .notify: .notify
+        case .clipboardRead: .clipboardRead
+        case .clipboardWrite: .clipboardWrite
         case .filePicker: .filePicker
         }
+    }
+
+    fileprivate init(rust: ShBrCustomAppOsAction) {
+        switch rust {
+        case .notify: self = .notify
+        case .clipboardRead: self = .clipboardRead
+        case .clipboardWrite: self = .clipboardWrite
+        case .filePicker: self = .filePicker
+        }
+    }
+
+    public var capability: CustomAppOSCapability {
+        CustomAppOSCapability(rust: shBrCustomAppOsActionCapability(action: rust))
     }
 }
 
@@ -100,19 +123,34 @@ public struct CustomAppOSRequest: Sendable, Equatable {
         self.extensions = extensions
     }
 
-    private struct Wire: Decodable {
-        var v: Int
-        var requestId: String
-        var slug: String
-        var action: String
-        var approved: Bool?
-        var title: String?
-        var subtitle: String?
-        var body: String?
-        var silent: Bool?
-        var text: String?
-        var multiple: Bool?
-        var extensions: [String]?
+    fileprivate var rust: ShBrCustomAppOsRequest {
+        ShBrCustomAppOsRequest(
+            requestId: requestId,
+            slug: slug,
+            action: action.rust,
+            approved: approved,
+            title: title,
+            subtitle: subtitle,
+            body: body,
+            silent: silent,
+            text: text,
+            multiple: multiple,
+            extensions: extensions
+        )
+    }
+
+    fileprivate init(rust: ShBrCustomAppOsRequest) {
+        self.requestId = rust.requestId
+        self.slug = rust.slug
+        self.action = CustomAppOSAction(rust: rust.action)
+        self.approved = rust.approved
+        self.title = rust.title
+        self.subtitle = rust.subtitle
+        self.body = rust.body
+        self.silent = rust.silent
+        self.text = rust.text
+        self.multiple = rust.multiple
+        self.extensions = rust.extensions
     }
 
     public static func decode(fromJSONObject object: Any) throws -> CustomAppOSRequest {
@@ -120,80 +158,15 @@ public struct CustomAppOSRequest: Sendable, Equatable {
             throw CustomAppOSRequestError.malformed("not a JSON object")
         }
         let data = try JSONSerialization.data(withJSONObject: object)
-        let wire: Wire
+        let json = String(decoding: data, as: UTF8.self)
         do {
-            wire = try JSONDecoder().decode(Wire.self, from: data)
+            return CustomAppOSRequest(rust: try shBrCustomAppOsDecodeRequest(json: json))
+        } catch let ShBrError.Malformed(message) {
+            throw CustomAppOSRequestError.malformed(message)
+        } catch let ShBrError.Validation(message) {
+            throw CustomAppOSRequestError.malformed(message)
         } catch {
-            throw CustomAppOSRequestError.malformed("invalid request fields")
-        }
-        guard wire.v == CustomAppOSLimits.protocolVersion else {
-            throw CustomAppOSRequestError.malformed("unsupported protocol version \(wire.v)")
-        }
-        let reqId = wire.requestId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !reqId.isEmpty, reqId.count <= CustomAppOSLimits.maxRequestIdChars else {
-            throw CustomAppOSRequestError.malformed("invalid requestId")
-        }
-        let slug = wire.slug.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard AppsHomeLogic.validateSlug(slug) == nil else {
-            throw CustomAppOSRequestError.malformed("invalid custom app slug")
-        }
-        guard let action = CustomAppOSAction(rawValue: wire.action) else {
-            throw CustomAppOSRequestError.malformed("unknown OS action \(wire.action)")
-        }
-        let approved = wire.approved == true
-
-        switch action {
-        case .notify:
-            let title = (wire.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !title.isEmpty else {
-                throw CustomAppOSRequestError.malformed("notification title is required")
-            }
-            let clampedTitle = String(title.prefix(CustomAppOSLimits.maxNotifyTitleChars))
-            let subtitle = wire.subtitle.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(CustomAppOSLimits.maxNotifySubtitleChars)) }
-            let body = wire.body.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(CustomAppOSLimits.maxNotifyBodyChars)) }
-            return CustomAppOSRequest(
-                requestId: reqId,
-                slug: slug,
-                action: action,
-                approved: approved,
-                title: clampedTitle,
-                subtitle: subtitle?.isEmpty == true ? nil : subtitle,
-                body: body?.isEmpty == true ? nil : body,
-                silent: wire.silent == true
-            )
-        case .clipboardRead:
-            return CustomAppOSRequest(
-                requestId: reqId,
-                slug: slug,
-                action: action,
-                approved: approved
-            )
-        case .clipboardWrite:
-            guard let text = wire.text else {
-                throw CustomAppOSRequestError.malformed("clipboard text is required")
-            }
-            guard text.utf8.count <= CustomAppOSLimits.maxClipboardBytes else {
-                throw CustomAppOSRequestError.malformed("clipboard text exceeds \(CustomAppOSLimits.maxClipboardBytes) bytes")
-            }
-            return CustomAppOSRequest(
-                requestId: reqId,
-                slug: slug,
-                action: action,
-                approved: approved,
-                text: text
-            )
-        case .filePicker:
-            let title = wire.title.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(CustomAppOSLimits.maxPickerTitleChars)) }
-            let extensions = CustomAppOSPolicy.sanitizeExtensions(wire.extensions ?? [])
-            return CustomAppOSRequest(
-                requestId: reqId,
-                slug: slug,
-                action: action,
-                approved: approved,
-                title: title?.isEmpty == true ? nil : title,
-                multiple: wire.multiple == true,
-                extensions: extensions
-            )
+            throw CustomAppOSRequestError.malformed(error.localizedDescription)
         }
     }
 }
@@ -264,17 +237,12 @@ public enum CustomAppOSPolicy {
     /// Extracts the custom app slug from an `/apps/<slug>` URL path, rejecting reserved slugs or nested paths.
     public static func customAppSlug(from url: URL?) -> String? {
         guard let url else { return nil }
-        let segments = url.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        guard segments.count == 2, segments[0] == "apps" else { return nil }
-        let raw = segments[1].removingPercentEncoding ?? segments[1]
-        guard AppsHomeLogic.validateSlug(raw) == nil else { return nil }
-        return raw
+        return shBrCustomAppOsSlugFromPath(path: url.path)
     }
 
     /// Confirms that the requesting web view's current URL is actually `/apps/<slug>`.
     public static func urlMatchesSlug(_ url: URL?, slug: String) -> Bool {
-        guard AppsHomeLogic.validateSlug(slug) == nil else { return false }
-        return customAppSlug(from: url) == slug
+        shBrCustomAppOsUrlMatchesSlug(path: url?.path, slug: slug)
     }
 
     /// Effective mode for an OS capability; defaults closed to `.denied`.
@@ -291,65 +259,31 @@ public enum CustomAppOSPolicy {
         capabilities: API.CustomAppCapabilities,
         request: CustomAppOSRequest
     ) -> CustomAppOSDecision {
-        let cap = request.action.capability
-        let mode = effectiveMode(capabilities: capabilities, capability: cap)
-        switch mode {
-        case .allowed:
+        let rawCaps = capabilities.mapValues(\.rawValue)
+        switch shBrCustomAppOsEvaluate(slug: slug, capabilities: rawCaps, request: request.rust) {
+        case .allow:
             return .allow
-        case .requiresApproval:
-            if request.approved {
-                return .allow
-            }
-            return .requireApproval(capability: cap, summary: approvalSummary(for: request))
-        case .denied:
-            return .deny(message: "capability \(cap.rawValue) is denied for custom app \"\(slug)\"")
-        default:
-            return .deny(message: "capability \(cap.rawValue) is denied for custom app \"\(slug)\"")
+        case .requireApproval(let capability, let summary):
+            return .requireApproval(capability: CustomAppOSCapability(rust: capability), summary: summary)
+        case .deny(let message):
+            return .deny(message: message)
         }
     }
 
     public static func approvalSummary(for request: CustomAppOSRequest) -> String {
-        switch request.action {
-        case .notify:
-            let title = request.title ?? "Notification"
-            return "Send macOS notification: \u{201C}\(title)\u{201D}"
-        case .clipboardRead:
-            return "Read plain text from the macOS clipboard"
-        case .clipboardWrite:
-            return "Copy text to the macOS clipboard"
-        case .filePicker:
-            return request.multiple ? "Choose files using the macOS file picker" : "Choose a file using the macOS file picker"
-        }
+        shBrCustomAppOsApprovalSummary(request: request.rust)
     }
 
     public static func sanitizeExtensions(_ raw: [String]) -> [String] {
-        var seen = Set<String>()
-        var out: [String] = []
-        for entry in raw {
-            let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
-            let stripped = trimmed.drop(while: { $0 == "." }).lowercased()
-            guard stripped.range(of: #"^[a-z0-9]{1,12}$"#, options: .regularExpression) != nil else { continue }
-            if seen.insert(stripped).inserted {
-                out.append(stripped)
-                if out.count >= CustomAppOSLimits.maxPickerExtensions { break }
-            }
-        }
-        return out
+        shBrCustomAppOsSanitizeExtensions(raw: raw)
     }
 
     /// Serializes one picked file with bounded inline UTF-8 text (never exposing host filesystem paths).
     public static func encodePickedFile(name: String, data: Data, contentType: String) -> JSONValue {
-        var dict: [String: JSONValue] = [
-            "name": .string(name),
-            "size": .int(data.count),
-            "contentType": .string(contentType.isEmpty ? "application/octet-stream" : contentType),
-            "base64": .string(data.base64EncodedString()),
-        ]
-        if data.count <= CustomAppOSLimits.maxInlineTextBytes,
-           !data.contains(0),
-           let text = String(data: data, encoding: .utf8) {
-            dict["text"] = .string(text)
+        let json = shBrCustomAppOsEncodePickedFile(name: name, data: data, contentType: contentType)
+        if let decoded = try? JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)) {
+            return decoded
         }
-        return .object(dict)
+        return .object([:])
     }
 }

@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import VesperClient
 
 /// Answers `applicationShouldTerminate` for a quit that needs async cleanup first (unsaved pages,
 /// active runs, stopping the stack), whatever context `NSApp.terminate` was called from.
@@ -16,21 +17,11 @@ import AppKit
 /// restart that would cancel the logout.
 @MainActor
 public final class QuitCoordinator {
-    private enum State {
-        case idle
-        /// `awaitingReply`: AppKit is still waiting on `.terminateLater`, so the outcome goes to
-        /// `reply`; otherwise it has been told no and a successful cleanup calls `terminate`.
-        case cleaningUp(awaitingReply: Bool)
-        case readyToQuit
-    }
-
     private let cleanup: @MainActor () async -> Bool
     private let reply: @MainActor (Bool) -> Void
     private let terminate: @MainActor () -> Void
     private let startDeadline: TimeInterval
-    private var state = State.idle
-    private var attempt = 0
-    private var cleanupStarted = false
+    private var machineState = shBrQuitInitialState()
 
     /// - Parameters:
     ///   - startDeadline: how long the cleanup gets to start before AppKit is told no.
@@ -51,40 +42,41 @@ public final class QuitCoordinator {
 
     /// The answer for `applicationShouldTerminate`.
     public func shouldTerminate() -> NSApplication.TerminateReply {
-        switch state {
-        case .readyToQuit: return .terminateNow
-        case .cleaningUp: return .terminateCancel  // a repeat Quit: the running cleanup decides
-        case .idle: break
+        let decision = shBrQuitShouldTerminate(state: machineState)
+        machineState = decision.state
+        if let current = decision.startAttempt {
+            Task { await runCleanup(attempt: current) }
+            let check = Timer(timeInterval: startDeadline, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.unwindIfCleanupHasNotStarted(attempt: current) }
+            }
+            RunLoop.main.add(check, forMode: .common)
         }
-        attempt += 1
-        let current = attempt
-        cleanupStarted = false
-        state = .cleaningUp(awaitingReply: true)
-        Task { await runCleanup(attempt: current) }
-        let check = Timer(timeInterval: startDeadline, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.unwindIfCleanupHasNotStarted(attempt: current) }
+        switch decision.reply {
+        case .terminateNow: return .terminateNow
+        case .terminateLater: return .terminateLater
+        case .terminateCancel: return .terminateCancel
         }
-        RunLoop.main.add(check, forMode: .common)
-        return .terminateLater
     }
 
-    private func runCleanup(attempt current: Int) async {
-        guard current == attempt else { return }
-        cleanupStarted = true
+    private func runCleanup(attempt current: Int64) async {
+        guard let started = shBrQuitMarkCleanupStarted(state: machineState, attempt: current) else { return }
+        machineState = started
         let proceed = await cleanup()
-        guard current == attempt, case .cleaningUp(let awaitingReply) = state else { return }
-        state = proceed ? .readyToQuit : .idle
-        if awaitingReply {
-            reply(proceed)
-        } else if proceed {
+        let result = shBrQuitCleanupFinished(state: machineState, attempt: current, proceed: proceed)
+        machineState = result.state
+        if let sendReply = result.sendReply {
+            reply(sendReply)
+        } else if result.callTerminate {
             terminate()
         }
     }
 
-    private func unwindIfCleanupHasNotStarted(attempt current: Int) {
-        guard current == attempt, !cleanupStarted, case .cleaningUp(awaitingReply: true) = state else { return }
-        state = .cleaningUp(awaitingReply: false)
-        reply(false)
+    private func unwindIfCleanupHasNotStarted(attempt current: Int64) {
+        let result = shBrQuitUnwindIfNotStarted(state: machineState, attempt: current)
+        machineState = result.state
+        if result.sendReplyFalse {
+            reply(false)
+        }
     }
 }
 #endif

@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// What a stored MetricKit report holds; the tag in its file name.
 public enum DiagnosticsKind: String, Sendable, CaseIterable {
@@ -6,6 +7,20 @@ public enum DiagnosticsKind: String, Sendable, CaseIterable {
     case diagnostic
     /// Daily performance metrics.
     case metric
+
+    fileprivate var rust: ShBrDiagnosticsKind {
+        switch self {
+        case .diagnostic: .diagnostic
+        case .metric: .metric
+        }
+    }
+
+    fileprivate init(rust: ShBrDiagnosticsKind) {
+        switch rust {
+        case .diagnostic: self = .diagnostic
+        case .metric: self = .metric
+        }
+    }
 }
 
 /// One stored report, named `2026-12-05T10-11-12Z-diagnostic.json` (a `-2` suffix when a second
@@ -46,33 +61,22 @@ public struct DiagnosticsStore: Sendable {
 
     // MARK: Naming
 
-    // DateFormatter is thread-safe; ISO8601FormatStyle can't drop the colons, which Finder shows as slashes.
-    private static let stamp: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(secondsFromGMT: 0)
-        f.dateFormat = "yyyy-MM-dd'T'HH-mm-ss'Z'"
-        return f
-    }()
-    private static let stampLength = 20
-
-    public static func timestamp(_ date: Date) -> String { stamp.string(from: date) }
+    public static func timestamp(_ date: Date) -> String {
+        shBrDiagFormatTimestamp(unixSecs: Int64(floor(date.timeIntervalSince1970)))
+    }
 
     public static func fileName(date: Date, kind: DiagnosticsKind, sequence: Int = 1) -> String {
-        let suffix = sequence > 1 ? "-\(sequence)" : ""
-        return "\(timestamp(date))-\(kind.rawValue)\(suffix).json"
+        shBrDiagFileName(
+            unixSecs: Int64(floor(date.timeIntervalSince1970)),
+            kind: kind.rust,
+            sequence: Int64(sequence)
+        )
     }
 
     /// The date and kind a stored name encodes; nil for anything else in the folder.
     public static func parse(fileName name: String) -> (date: Date, kind: DiagnosticsKind)? {
-        guard name.hasSuffix(".json"), name.count > stampLength + 1 else { return nil }
-        let base = name.dropLast(".json".count)
-        guard let date = stamp.date(from: String(base.prefix(stampLength))),
-              base.dropFirst(stampLength).first == "-" else { return nil }
-        let parts = base.dropFirst(stampLength + 1).split(separator: "-")
-        guard let first = parts.first, let kind = DiagnosticsKind(rawValue: String(first)),
-              parts.count == 1 || (parts.count == 2 && Int(parts[1]).map { $0 > 1 } == true) else { return nil }
-        return (date, kind)
+        guard let parsed = shBrDiagParseFileName(name: name) else { return nil }
+        return (Date(timeIntervalSince1970: TimeInterval(parsed.timestampSecs)), DiagnosticsKind(rust: parsed.kind))
     }
 
     // MARK: Reading and writing
@@ -80,12 +84,13 @@ public struct DiagnosticsStore: Sendable {
     /// Stored reports, newest first. Ignores files the store didn't name.
     public func reports() -> [DiagnosticsReport] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        return names.compactMap { name in
-            Self.parse(fileName: name).map {
-                DiagnosticsReport(url: directory.appendingPathComponent(name), date: $0.date, kind: $0.kind)
-            }
+        return shBrDiagSortReports(fileNames: names).map { entry in
+            DiagnosticsReport(
+                url: directory.appendingPathComponent(entry.fileName),
+                date: Date(timeIntervalSince1970: TimeInterval(entry.timestampSecs)),
+                kind: DiagnosticsKind(rust: entry.kind)
+            )
         }
-        .sorted { ($0.date, $0.fileName) > ($1.date, $1.fileName) }
     }
 
     /// Writes one payload's JSON atomically, then prunes. Returns nil when an identical report is
@@ -98,10 +103,12 @@ public struct DiagnosticsStore: Sendable {
             if (try? Data(contentsOf: report.url)) == json { return nil }
         }
         let date = now()
-        let taken = Set(existing.map(\.fileName))
-        var sequence = 1
-        while taken.contains(Self.fileName(date: date, kind: kind, sequence: sequence)) { sequence += 1 }
-        let url = directory.appendingPathComponent(Self.fileName(date: date, kind: kind, sequence: sequence))
+        let nextName = shBrDiagNextFileName(
+            existingNames: existing.map(\.fileName),
+            unixSecs: Int64(floor(date.timeIntervalSince1970)),
+            kind: kind.rust
+        )
+        let url = directory.appendingPathComponent(nextName)
         try json.write(to: url, options: .atomic)
         prune()
         return url
@@ -109,9 +116,15 @@ public struct DiagnosticsStore: Sendable {
 
     /// Deletes reports older than `maxAge`, then all but the newest `maxFiles`.
     public func prune() {
-        let cutoff = now().addingTimeInterval(-maxAge)
-        for (index, report) in reports().enumerated() where index >= maxFiles || report.date < cutoff {
-            try? FileManager.default.removeItem(at: report.url)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        let toPrune = shBrDiagFilesToPrune(
+            fileNames: names,
+            nowSecs: now().timeIntervalSince1970,
+            maxFiles: Int64(maxFiles),
+            maxAgeSecs: maxAge
+        )
+        for name in toPrune {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
     }
 
@@ -121,21 +134,22 @@ public struct DiagnosticsStore: Sendable {
     /// `[{"file": …, "kind": …, "payload": {…}}]`. Returns how many it wrote.
     @discardableResult
     public func exportArchive(to destination: URL) throws -> Int {
-        let entries: [[String: Any]] = reports().compactMap { report in
+        let inputs: [ShBrDiagnosticsExportInput] = reports().compactMap { report in
             guard let data = try? Data(contentsOf: report.url) else { return nil }
-            // A payload that isn't valid JSON still goes out, as text, rather than being dropped.
-            let payload: Any = (try? JSONSerialization.jsonObject(with: data))
-                ?? String(decoding: data, as: UTF8.self)
-            return ["file": report.fileName, "kind": report.kind.rawValue, "payload": payload]
+            return ShBrDiagnosticsExportInput(
+                fileName: report.fileName,
+                kind: report.kind.rust,
+                payloadBytes: data
+            )
         }
-        let data = try JSONSerialization.data(withJSONObject: entries, options: [.prettyPrinted, .sortedKeys])
+        let data = try shBrDiagBuildExportJson(entries: inputs)
         try data.write(to: destination, options: .atomic)
-        return entries.count
+        return inputs.count
     }
 
     /// `vesper-diagnostics-2026-12-05T10-11-12Z.json`: the default name for an export.
     public func exportFileName() -> String {
-        "vesper-diagnostics-\(Self.timestamp(now())).json"
+        shBrDiagExportFileName(unixSecs: Int64(floor(now().timeIntervalSince1970)))
     }
 
     /// Exports to a fresh file in the temporary directory, for a share sheet. nil when there's

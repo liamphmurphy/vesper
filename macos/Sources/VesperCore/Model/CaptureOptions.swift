@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 // What Quick Capture and the send picker list from the API (desktop/src/native.ts capture-options,
 // send-files-get). Parsed leniently: a missing or odd field just drops that entry.
@@ -22,27 +23,19 @@ public struct PersonaList: Sendable, Equatable {
 }
 
 public enum CaptureOptions {
-    private static func object(_ data: Data) -> Any? { try? JSONSerialization.jsonObject(with: data) }
-
     /// GET /api/v1/personas → { personas: [{id,name}], default_persona_id }.
     public static func parsePersonas(_ data: Data) -> PersonaList {
-        let root = object(data) as? [String: Any] ?? [:]
-        let list = (root["personas"] as? [[String: Any]] ?? []).compactMap { p -> PersonaSummary? in
-            guard let id = p["id"] as? String, let name = p["name"] as? String,
-                  id.range(of: uuidPattern, options: .regularExpression) != nil,
-                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            return PersonaSummary(id: id, name: name)
-        }
-        let def = root["default_persona_id"] as? String ?? ""
-        return PersonaList(personas: list, defaultPersonaId: list.contains { $0.id == def } ? def : "")
+        let parsed = shBrCaptureOptionsParsePersonas(data: data)
+        return PersonaList(
+            personas: parsed.personas.map { PersonaSummary(id: $0.id, name: $0.name) },
+            defaultPersonaId: parsed.defaultPersonaId
+        )
     }
 
     /// GET /api/v1/chats?persona_id=all → { chats: [{id,title}] }, at most `limit`.
     public static func parseChats(_ data: Data, limit: Int = 15) -> [ChatSummary] {
-        let root = object(data) as? [String: Any] ?? [:]
-        return (root["chats"] as? [[String: Any]] ?? []).compactMap { c in
-            guard let id = c["id"] as? String, id.range(of: uuidPattern, options: .regularExpression) != nil else { return nil }
-            return ChatSummary(id: id, title: (c["title"] as? String) ?? "")
-        }.prefix(limit).map { $0 }
+        shBrCaptureOptionsParseChats(data: data, limit: Int64(limit)).map {
+            ChatSummary(id: $0.id, title: $0.title)
+        }
     }
 }
