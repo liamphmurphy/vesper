@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 
 use regex::Regex;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const PART_MINUTES: i64 = 480;
@@ -12,6 +11,18 @@ pub const CHART_MAX_SERIES: usize = 8;
 pub const CHART_MAX_SCATTER_SERIES: usize = 3;
 pub const CHART_MAX_CATEGORIES: usize = 60;
 pub const CHART_MAX_POINTS: usize = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KlLearnBuildState {
+    Scoping,
+    OutlineReady,
+    Researching,
+    Authoring,
+    Verifying,
+    Ready,
+    Stopped,
+    Failed,
+}
 
 const BUILD_STEPS: [&str; 6] = [
     "scoping",
@@ -57,13 +68,17 @@ pub fn state_pill_tone(state: &str) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutlineUnitOrder {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlLearnOutlineUnitOrder {
     pub title: String,
     pub lessons: Vec<String>,
 }
 
-pub fn move_lesson(units: &[OutlineUnitOrder], key: &str, dir: i64) -> Vec<OutlineUnitOrder> {
+pub fn move_lesson(
+    units: &[KlLearnOutlineUnitOrder],
+    key: &str,
+    dir: i64,
+) -> Vec<KlLearnOutlineUnitOrder> {
     let step: isize = if dir < 0 { -1 } else { 1 };
     let Some(u) = units
         .iter()
@@ -112,17 +127,20 @@ pub fn lesson_numbers(unit_lesson_keys: &[Vec<String>]) -> HashMap<String, Strin
     out
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PickLessonItem {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlLearnPickLessonItem {
     pub key: String,
     pub status: String,
     pub progress: String,
     pub has_checks: bool,
 }
 
-pub fn pick_lesson_key(lessons: &[PickLessonItem], requested: Option<&str>) -> Option<String> {
-    let open: Vec<&PickLessonItem> = lessons.iter().filter(|l| l.status != "known").collect();
+pub fn pick_lesson_key(
+    lessons: &[KlLearnPickLessonItem],
+    requested: Option<&str>,
+) -> Option<String> {
+    let open: Vec<&KlLearnPickLessonItem> =
+        lessons.iter().filter(|l| l.status != "known").collect();
     if let Some(req) = requested
         && let Some(m) = open.iter().find(|l| l.key == req)
     {
@@ -243,26 +261,25 @@ pub fn svg_title(source: &str) -> Option<String> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum TutorContentBlock {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum KlLearnTutorContentBlock {
     Markdown { text: String },
     Chart { json: String },
 }
 
-pub fn split_tutor_markdown(markdown: &str) -> Vec<TutorContentBlock> {
-    let mut result: Vec<TutorContentBlock> = Vec::new();
+pub fn split_tutor_markdown(markdown: &str) -> Vec<KlLearnTutorContentBlock> {
+    let mut result: Vec<KlLearnTutorContentBlock> = Vec::new();
     let mut markdown_buffer: Vec<String> = Vec::new();
     let mut chart_buffer: Vec<String> = Vec::new();
     let mut fence_char: Option<char> = None;
     let mut fence_length = 0usize;
     let mut in_chart_fence = false;
 
-    let flush_markdown = |buf: &mut Vec<String>, out: &mut Vec<TutorContentBlock>| {
+    let flush_markdown = |buf: &mut Vec<String>, out: &mut Vec<KlLearnTutorContentBlock>| {
         let joined = buf.join("\n");
         buf.clear();
         if !joined.trim().is_empty() {
-            out.push(TutorContentBlock::Markdown { text: joined });
+            out.push(KlLearnTutorContentBlock::Markdown { text: joined });
         }
     };
 
@@ -275,7 +292,7 @@ pub fn split_tutor_markdown(markdown: &str) -> Vec<TutorContentBlock> {
                 fence_char = None;
                 fence_length = 0;
                 if in_chart_fence {
-                    result.push(TutorContentBlock::Chart {
+                    result.push(KlLearnTutorContentBlock::Chart {
                         json: chart_buffer.join("\n"),
                     });
                     chart_buffer.clear();
@@ -330,37 +347,49 @@ pub fn split_tutor_markdown(markdown: &str) -> Vec<TutorContentBlock> {
 
 // MARK: - Charts
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ChartPoint {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum KlLearnChartType {
+    Bar,
+    Line,
+    Scatter,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct KlLearnChartPoint {
     pub x: f64,
     pub y: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ChartSeries {
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct KlLearnChartSeries {
     pub name: String,
+    #[uniffi(default = [])]
     pub values: Vec<Option<f64>>,
-    pub points: Vec<ChartPoint>,
+    #[uniffi(default = [])]
+    pub points: Vec<KlLearnChartPoint>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChartSpec {
-    #[serde(rename = "type")]
-    pub chart_type: String,
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct KlLearnChartSpec {
+    pub chart_type: KlLearnChartType,
+    #[uniffi(default = None)]
     pub title: Option<String>,
+    #[uniffi(default = None)]
     pub subtitle: Option<String>,
+    #[uniffi(default = None)]
     pub x_label: Option<String>,
+    #[uniffi(default = None)]
     pub y_label: Option<String>,
+    #[uniffi(default = None)]
     pub y_unit: Option<String>,
+    #[uniffi(default = [])]
     pub categories: Vec<String>,
-    pub series: Vec<ChartSeries>,
+    pub series: Vec<KlLearnChartSeries>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum ChartParseResult {
-    Spec { spec: ChartSpec },
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum KlLearnChartParseResult {
+    Spec { spec: KlLearnChartSpec },
     Error { message: String },
 }
 
@@ -398,24 +427,29 @@ fn stringify_category(value: &Value) -> String {
     }
 }
 
-pub fn parse_chart(code: &str) -> ChartParseResult {
+pub fn parse_chart(code: &str) -> KlLearnChartParseResult {
     let Ok(raw) = serde_json::from_str::<Value>(code) else {
-        return ChartParseResult::Error {
+        return KlLearnChartParseResult::Error {
             message: "This chart isn't valid JSON.".to_string(),
         };
     };
     let empty_map = serde_json::Map::new();
     let r = raw.as_object().unwrap_or(&empty_map);
     let Some(raw_type) = r.get("type").and_then(Value::as_str) else {
-        return ChartParseResult::Error {
+        return KlLearnChartParseResult::Error {
             message: "A chart's type must be bar, line or scatter.".to_string(),
         };
     };
-    if !matches!(raw_type, "bar" | "line" | "scatter") {
-        return ChartParseResult::Error {
-            message: "A chart's type must be bar, line or scatter.".to_string(),
-        };
-    }
+    let chart_type = match raw_type {
+        "bar" => KlLearnChartType::Bar,
+        "line" => KlLearnChartType::Line,
+        "scatter" => KlLearnChartType::Scatter,
+        _ => {
+            return KlLearnChartParseResult::Error {
+                message: "A chart's type must be bar, line or scatter.".to_string(),
+            };
+        }
+    };
 
     let list: Vec<&serde_json::Map<String, Value>> = match r.get("series") {
         Some(Value::Array(items)) => items
@@ -424,13 +458,13 @@ pub fn parse_chart(code: &str) -> ChartParseResult {
             .collect(),
         _ => Vec::new(),
     };
-    let max_series = if raw_type == "scatter" {
+    let max_series = if chart_type == KlLearnChartType::Scatter {
         CHART_MAX_SCATTER_SERIES
     } else {
         CHART_MAX_SERIES
     };
     if list.is_empty() || list.len() > max_series {
-        return ChartParseResult::Error {
+        return KlLearnChartParseResult::Error {
             message: format!("A {raw_type} chart needs 1 to {max_series} series."),
         };
     }
@@ -439,8 +473,10 @@ pub fn parse_chart(code: &str) -> ChartParseResult {
         Some(Value::Array(cats)) => cats.iter().map(stringify_category).collect(),
         _ => Vec::new(),
     };
-    if raw_type != "scatter" && (categories.is_empty() || categories.len() > CHART_MAX_CATEGORIES) {
-        return ChartParseResult::Error {
+    if chart_type != KlLearnChartType::Scatter
+        && (categories.is_empty() || categories.len() > CHART_MAX_CATEGORIES)
+    {
+        return KlLearnChartParseResult::Error {
             message: format!("A {raw_type} chart needs 1 to {CHART_MAX_CATEGORIES} categories."),
         };
     }
@@ -449,17 +485,17 @@ pub fn parse_chart(code: &str) -> ChartParseResult {
     for s in &list {
         let name = trimmed_text(s.get("name")).unwrap_or_default();
         if name.is_empty() && list.len() > 1 {
-            return ChartParseResult::Error {
+            return KlLearnChartParseResult::Error {
                 message: "Each series needs a name.".to_string(),
             };
         }
-        if raw_type == "scatter" {
+        if chart_type == KlLearnChartType::Scatter {
             let raw_points = s
                 .get("points")
                 .and_then(Value::as_array)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            let points: Vec<ChartPoint> = raw_points
+            let points: Vec<KlLearnChartPoint> = raw_points
                 .iter()
                 .filter_map(|item| {
                     let pair = item.as_array()?;
@@ -468,15 +504,15 @@ pub fn parse_chart(code: &str) -> ChartParseResult {
                     }
                     let x = finite_number(Some(&pair[0]))?;
                     let y = finite_number(Some(&pair[1]))?;
-                    Some(ChartPoint { x, y })
+                    Some(KlLearnChartPoint { x, y })
                 })
                 .collect();
             if points.is_empty() || points.len() > CHART_MAX_POINTS {
-                return ChartParseResult::Error {
+                return KlLearnChartParseResult::Error {
                     message: format!("Each series needs 1 to {CHART_MAX_POINTS} points."),
                 };
             }
-            series.push(ChartSeries {
+            series.push(KlLearnChartSeries {
                 name,
                 values: Vec::new(),
                 points,
@@ -490,11 +526,11 @@ pub fn parse_chart(code: &str) -> ChartParseResult {
             let values: Vec<Option<f64>> =
                 raw_values.iter().map(|v| finite_number(Some(v))).collect();
             if values.len() != categories.len() || values.iter().all(Option::is_none) {
-                return ChartParseResult::Error {
+                return KlLearnChartParseResult::Error {
                     message: format!("Series \"{name}\" needs one value per category."),
                 };
             }
-            series.push(ChartSeries {
+            series.push(KlLearnChartSeries {
                 name,
                 values,
                 points: Vec::new(),
@@ -505,9 +541,9 @@ pub fn parse_chart(code: &str) -> ChartParseResult {
     let x_obj = r.get("x").and_then(Value::as_object).unwrap_or(&empty_map);
     let y_obj = r.get("y").and_then(Value::as_object).unwrap_or(&empty_map);
 
-    ChartParseResult::Spec {
-        spec: ChartSpec {
-            chart_type: raw_type.to_string(),
+    KlLearnChartParseResult::Spec {
+        spec: KlLearnChartSpec {
+            chart_type,
             title: trimmed_text(r.get("title")),
             subtitle: trimmed_text(r.get("subtitle")),
             x_label: trimmed_text(x_obj.get("label")),
@@ -594,232 +630,123 @@ pub fn format_chart_value(value: f64, unit: Option<&str>) -> String {
     with_unit(&num, unit)
 }
 
-// MARK: - Dispatch
+// MARK: - UniFFI Exports
 
-#[derive(Debug, Deserialize)]
-struct StateInput {
-    state: String,
+#[uniffi::export]
+pub fn kl_learn_build_step_index(state: String) -> i64 {
+    build_step_index(&state)
 }
 
-#[derive(Debug, Deserialize)]
-struct MoveLessonInput {
-    units: Vec<OutlineUnitOrder>,
+#[uniffi::export]
+pub fn kl_learn_course_building(state: String) -> bool {
+    course_building(&state)
+}
+
+#[uniffi::export]
+pub fn kl_learn_state_label(state: String) -> String {
+    state_label(&state)
+}
+
+#[uniffi::export]
+pub fn kl_learn_state_pill_tone(state: String) -> String {
+    state_pill_tone(&state).to_string()
+}
+
+#[uniffi::export]
+pub fn kl_learn_move_lesson(
+    units: Vec<KlLearnOutlineUnitOrder>,
     key: String,
     dir: i64,
+) -> Vec<KlLearnOutlineUnitOrder> {
+    move_lesson(&units, &key, dir)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EstimatedRunsInput {
-    known_flags_by_unit: Vec<Vec<bool>>,
+#[uniffi::export]
+pub fn kl_learn_estimated_runs(known_flags_by_unit: Vec<Vec<bool>>) -> i64 {
+    estimated_runs(&known_flags_by_unit)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LessonNumbersInput {
-    unit_lesson_keys: Vec<Vec<String>>,
+#[uniffi::export]
+pub fn kl_learn_lesson_numbers(unit_lesson_keys: Vec<Vec<String>>) -> HashMap<String, String> {
+    lesson_numbers(&unit_lesson_keys)
 }
 
-#[derive(Debug, Deserialize)]
-struct PickLessonInput {
-    lessons: Vec<PickLessonItem>,
-    #[serde(default)]
+#[uniffi::export]
+pub fn kl_learn_pick_lesson(
+    lessons: Vec<KlLearnPickLessonItem>,
     requested: Option<String>,
+) -> Option<String> {
+    pick_lesson_key(&lessons, requested.as_deref())
 }
 
-#[derive(Debug, Deserialize)]
-struct MinutesInput {
-    minutes: i64,
+#[uniffi::export]
+pub fn kl_learn_time_label(minutes: i64) -> String {
+    time_label(minutes)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SpendTextInput {
-    spend_text: String,
+#[uniffi::export]
+pub fn kl_learn_parts_estimate(minutes: i64) -> i64 {
+    parts_estimate(minutes)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApproveLimitsInput {
-    sources: i64,
-    minutes: i64,
-    spend_text: String,
+#[uniffi::export]
+pub fn kl_learn_time_detail(minutes: i64) -> String {
+    time_detail(minutes)
 }
 
-#[derive(Debug, Deserialize)]
-struct CitationsInput {
-    numbers: Option<Vec<i64>>,
+#[uniffi::export]
+pub fn kl_learn_hours_tenths_label(minutes: i64) -> String {
+    hours_tenths_label(minutes)
 }
 
-#[derive(Debug, Deserialize)]
-struct CodeFenceInput {
-    code: String,
-    #[serde(default)]
-    lang: Option<String>,
+#[uniffi::export]
+pub fn kl_learn_parsed_spend_limit(spend_text: String) -> Option<f64> {
+    parsed_spend_limit(&spend_text)
 }
 
-#[derive(Debug, Deserialize)]
-struct TextInput {
-    text: String,
+#[uniffi::export]
+pub fn kl_learn_approve_limits_valid(sources: i64, minutes: i64, spend_text: String) -> bool {
+    approve_limits_valid(sources, minutes, &spend_text)
 }
 
-#[derive(Debug, Deserialize)]
-struct ValueInput {
-    value: f64,
-    #[serde(default)]
-    unit: Option<String>,
+#[uniffi::export]
+pub fn kl_learn_citations_markdown(numbers: Option<Vec<i64>>) -> String {
+    citations_markdown(numbers.as_deref())
 }
 
-#[derive(Debug, Deserialize)]
-struct WithUnitInput {
-    value: String,
-    #[serde(default)]
-    unit: Option<String>,
+#[uniffi::export]
+pub fn kl_learn_code_fence_markdown(code: String, lang: Option<String>) -> String {
+    code_fence_markdown(&code, lang.as_deref())
 }
 
-pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
-    match op {
-        "learn.build_step_index" => {
-            let input: StateInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({ "index": build_step_index(&input.state) }))
-                .map_err(|e| e.to_string())
-        }
-        "learn.course_building" => {
-            let input: StateInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({ "result": course_building(&input.state) }))
-                .map_err(|e| e.to_string())
-        }
-        "learn.state_label" => {
-            let input: StateInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({ "label": state_label(&input.state) }))
-                .map_err(|e| e.to_string())
-        }
-        "learn.state_pill_tone" => {
-            let input: StateInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({ "tone": state_pill_tone(&input.state) }))
-                .map_err(|e| e.to_string())
-        }
-        "learn.move_lesson" => {
-            let input: MoveLessonInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&move_lesson(&input.units, &input.key, input.dir))
-                .map_err(|e| e.to_string())
-        }
-        "learn.estimated_runs" => {
-            let input: EstimatedRunsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(
-                &serde_json::json!({ "runs": estimated_runs(&input.known_flags_by_unit) }),
-            )
-            .map_err(|e| e.to_string())
-        }
-        "learn.lesson_numbers" => {
-            let input: LessonNumbersInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&lesson_numbers(&input.unit_lesson_keys))
-                .map_err(|e| e.to_string())
-        }
-        "learn.pick_lesson" => {
-            let input: PickLessonInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "key": pick_lesson_key(&input.lessons, input.requested.as_deref())
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "learn.time_label" => {
-            let input: MinutesInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({ "label": time_label(input.minutes) }))
-                .map_err(|e| e.to_string())
-        }
-        "learn.parts_estimate" => {
-            let input: MinutesInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({ "parts": parts_estimate(input.minutes) }))
-                .map_err(|e| e.to_string())
-        }
-        "learn.time_detail" => {
-            let input: MinutesInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({ "detail": time_detail(input.minutes) }))
-                .map_err(|e| e.to_string())
-        }
-        "learn.hours_tenths_label" => {
-            let input: MinutesInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(
-                &serde_json::json!({ "label": hours_tenths_label(input.minutes) }),
-            )
-            .map_err(|e| e.to_string())
-        }
-        "learn.parsed_spend_limit" => {
-            let input: SpendTextInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(
-                &serde_json::json!({ "value": parsed_spend_limit(&input.spend_text) }),
-            )
-            .map_err(|e| e.to_string())
-        }
-        "learn.approve_limits_valid" => {
-            let input: ApproveLimitsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "result": approve_limits_valid(input.sources, input.minutes, &input.spend_text)
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "learn.citations_markdown" => {
-            let input: CitationsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "markdown": citations_markdown(input.numbers.as_deref())
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "learn.code_fence_markdown" => {
-            let input: CodeFenceInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "markdown": code_fence_markdown(&input.code, input.lang.as_deref())
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "learn.svg_title" => {
-            let input: TextInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({ "title": svg_title(&input.text) }))
-                .map_err(|e| e.to_string())
-        }
-        "learn.split_tutor_markdown" => {
-            let input: TextInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&split_tutor_markdown(&input.text)).map_err(|e| e.to_string())
-        }
-        "learn.parse_chart" => {
-            let input: TextInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&parse_chart(&input.text)).map_err(|e| e.to_string())
-        }
-        "learn.compact_number" => {
-            let input: ValueInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({ "text": compact_number(input.value) }))
-                .map_err(|e| e.to_string())
-        }
-        "learn.with_unit" => {
-            let input: WithUnitInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "text": with_unit(&input.value, input.unit.as_deref())
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "learn.format_chart_value" => {
-            let input: ValueInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "text": format_chart_value(input.value, input.unit.as_deref())
-            }))
-            .map_err(|e| e.to_string())
-        }
-        _ => Err(format!("unknown learn op: {op}")),
-    }
+#[uniffi::export]
+pub fn kl_learn_svg_title(source: String) -> Option<String> {
+    svg_title(&source)
+}
+
+#[uniffi::export]
+pub fn kl_learn_split_tutor_markdown(markdown: String) -> Vec<KlLearnTutorContentBlock> {
+    split_tutor_markdown(&markdown)
+}
+
+#[uniffi::export]
+pub fn kl_learn_parse_chart(code: String) -> KlLearnChartParseResult {
+    parse_chart(&code)
+}
+
+#[uniffi::export]
+pub fn kl_learn_compact_number(value: f64) -> String {
+    compact_number(value)
+}
+
+#[uniffi::export]
+pub fn kl_learn_with_unit(value: String, unit: Option<String>) -> String {
+    with_unit(&value, unit.as_deref())
+}
+
+#[uniffi::export]
+pub fn kl_learn_format_chart_value(value: f64, unit: Option<String>) -> String {
+    format_chart_value(value, unit.as_deref())
 }
 
 #[cfg(test)]
@@ -829,11 +756,11 @@ mod tests {
     #[test]
     fn move_lesson_and_time_helpers() {
         let units = vec![
-            OutlineUnitOrder {
+            KlLearnOutlineUnitOrder {
                 title: "A".into(),
                 lessons: vec!["a".into(), "b".into()],
             },
-            OutlineUnitOrder {
+            KlLearnOutlineUnitOrder {
                 title: "B".into(),
                 lessons: vec!["c".into()],
             },
@@ -855,19 +782,19 @@ mod tests {
     fn chart_parsing_and_number_formatting() {
         let line = r#"{"type":"line","title":"Dead tuples","x":{"label":"Day"},"y":{"label":"Count","unit":"%"},"categories":["Mon","Tue","Wed"],"series":[{"name":"Tuples","values":[10,null,25]}]}"#;
         match parse_chart(line) {
-            ChartParseResult::Spec { spec } => {
-                assert_eq!(spec.chart_type, "line");
+            KlLearnChartParseResult::Spec { spec } => {
+                assert_eq!(spec.chart_type, KlLearnChartType::Line);
                 assert_eq!(spec.y_unit.as_deref(), Some("%"));
                 assert_eq!(spec.series[0].values, vec![Some(10.0), None, Some(25.0)]);
             }
-            ChartParseResult::Error { message } => panic!("unexpected error: {message}"),
+            KlLearnChartParseResult::Error { message } => panic!("unexpected error: {message}"),
         }
         // Booleans must not coerce to numbers
         assert_eq!(
             parse_chart(
                 r#"{"type":"bar","categories":["A"],"series":[{"name":"S","values":[true]}]}"#
             ),
-            ChartParseResult::Error {
+            KlLearnChartParseResult::Error {
                 message: "Series \"S\" needs one value per category.".into()
             }
         );

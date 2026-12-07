@@ -591,6 +591,249 @@ fn parse_delimiter_row(line: &str, expected_columns: usize) -> Option<Vec<TableA
     Some(alignments)
 }
 
+// MARK: - UniFFI Exports
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KeTableAlignment {
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+impl From<TableAlignment> for KeTableAlignment {
+    fn from(a: TableAlignment) -> Self {
+        match a {
+            TableAlignment::None => Self::None,
+            TableAlignment::Left => Self::Left,
+            TableAlignment::Center => Self::Center,
+            TableAlignment::Right => Self::Right,
+        }
+    }
+}
+
+impl From<KeTableAlignment> for TableAlignment {
+    fn from(a: KeTableAlignment) -> Self {
+        match a {
+            KeTableAlignment::None => Self::None,
+            KeTableAlignment::Left => Self::Left,
+            KeTableAlignment::Center => Self::Center,
+            KeTableAlignment::Right => Self::Right,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct KeTableCellCoordinate {
+    pub row: i64,
+    pub column: i64,
+}
+
+impl From<TableCellCoordinate> for KeTableCellCoordinate {
+    fn from(c: TableCellCoordinate) -> Self {
+        Self {
+            row: c.row as i64,
+            column: c.column as i64,
+        }
+    }
+}
+
+impl From<KeTableCellCoordinate> for TableCellCoordinate {
+    fn from(c: KeTableCellCoordinate) -> Self {
+        Self {
+            row: c.row.max(0) as usize,
+            column: c.column.max(0) as usize,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct KeTableModel {
+    pub id: String,
+    pub source_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub utf8_byte_start: i64,
+    pub utf8_byte_end: i64,
+    pub original_raw_text: String,
+    pub is_dirty: bool,
+    pub line_ending: String,
+    pub headers: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub alignments: Vec<KeTableAlignment>,
+    pub column_widths: Vec<f64>,
+    pub is_editing_raw_markdown: bool,
+}
+
+impl From<TableModel> for KeTableModel {
+    fn from(t: TableModel) -> Self {
+        Self {
+            id: t.id,
+            source_range: t.source_range.into(),
+            utf8_byte_start: t.utf8_byte_start as i64,
+            utf8_byte_end: t.utf8_byte_end as i64,
+            original_raw_text: t.original_raw_text,
+            is_dirty: t.is_dirty,
+            line_ending: t.line_ending,
+            headers: t.headers,
+            rows: t.rows,
+            alignments: t.alignments.into_iter().map(Into::into).collect(),
+            column_widths: t.column_widths,
+            is_editing_raw_markdown: t.is_editing_raw_markdown,
+        }
+    }
+}
+
+impl From<KeTableModel> for TableModel {
+    fn from(t: KeTableModel) -> Self {
+        Self {
+            id: t.id,
+            source_range: t.source_range.into(),
+            utf8_byte_start: t.utf8_byte_start.max(0) as usize,
+            utf8_byte_end: t.utf8_byte_end.max(0) as usize,
+            original_raw_text: t.original_raw_text,
+            is_dirty: t.is_dirty,
+            line_ending: t.line_ending,
+            headers: t.headers,
+            rows: t.rows,
+            alignments: t.alignments.into_iter().map(Into::into).collect(),
+            column_widths: t.column_widths,
+            is_editing_raw_markdown: t.is_editing_raw_markdown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct KeBoolTableResult {
+    pub changed: bool,
+    pub table: KeTableModel,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct KeTabNavigationResult {
+    pub table: KeTableModel,
+    pub next: KeTableCellCoordinate,
+}
+
+#[uniffi::export]
+pub fn ke_table_parse_tables(markdown: String) -> Vec<KeTableModel> {
+    parse_tables(&markdown)
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn ke_table_set_cell_text(
+    table: KeTableModel,
+    text: String,
+    coord: KeTableCellCoordinate,
+) -> KeTableModel {
+    let mut t: TableModel = table.into();
+    t.set_cell_text(text, coord.into());
+    t.into()
+}
+
+#[uniffi::export]
+pub fn ke_table_navigate_tab(
+    table: KeTableModel,
+    coord: KeTableCellCoordinate,
+    backwards: bool,
+) -> KeTabNavigationResult {
+    let mut t: TableModel = table.into();
+    let next = t.navigate_tab(coord.into(), backwards);
+    KeTabNavigationResult {
+        table: t.into(),
+        next: next.into(),
+    }
+}
+
+#[uniffi::export]
+pub fn ke_table_add_row(
+    table: KeTableModel,
+    body_index: Option<i64>,
+    cells: Option<Vec<String>>,
+) -> KeTableModel {
+    let mut t: TableModel = table.into();
+    t.add_row(body_index.map(|i| i.max(0) as usize), cells);
+    t.into()
+}
+
+#[uniffi::export]
+pub fn ke_table_remove_row(table: KeTableModel, body_index: i64) -> KeBoolTableResult {
+    let mut t: TableModel = table.into();
+    let changed = t.remove_row(body_index.max(0) as usize);
+    KeBoolTableResult {
+        changed,
+        table: t.into(),
+    }
+}
+
+#[uniffi::export]
+pub fn ke_table_add_column(
+    table: KeTableModel,
+    index: Option<i64>,
+    header: String,
+    alignment: KeTableAlignment,
+    width: f64,
+) -> KeTableModel {
+    let mut t: TableModel = table.into();
+    t.add_column(
+        index.map(|i| i.max(0) as usize),
+        header,
+        alignment.into(),
+        width,
+    );
+    t.into()
+}
+
+#[uniffi::export]
+pub fn ke_table_remove_column(table: KeTableModel, index: i64) -> KeBoolTableResult {
+    let mut t: TableModel = table.into();
+    let changed = t.remove_column(index.max(0) as usize);
+    KeBoolTableResult {
+        changed,
+        table: t.into(),
+    }
+}
+
+#[uniffi::export]
+pub fn ke_table_set_alignment(
+    table: KeTableModel,
+    alignment: KeTableAlignment,
+    index: i64,
+) -> KeTableModel {
+    let mut t: TableModel = table.into();
+    t.set_alignment(alignment.into(), index.max(0) as usize);
+    t.into()
+}
+
+#[uniffi::export]
+pub fn ke_table_resize_column(table: KeTableModel, index: i64, width: f64) -> KeTableModel {
+    let mut t: TableModel = table.into();
+    t.resize_column(index.max(0) as usize, width);
+    t.into()
+}
+
+#[uniffi::export]
+pub fn ke_table_apply_raw_markdown(table: KeTableModel, raw: String) -> KeBoolTableResult {
+    let mut t: TableModel = table.into();
+    let changed = t.apply_raw_markdown(&raw);
+    KeBoolTableResult {
+        changed,
+        table: t.into(),
+    }
+}
+
+#[uniffi::export]
+pub fn ke_table_serialize_tiptap_formatted(
+    headers: Vec<String>,
+    rows: Vec<Vec<String>>,
+    alignments: Vec<KeTableAlignment>,
+    line_ending: String,
+) -> String {
+    let converted: Vec<TableAlignment> = alignments.into_iter().map(Into::into).collect();
+    serialize_tiptap_formatted(&headers, &rows, &converted, &line_ending)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -198,6 +198,51 @@ pub fn fence_label(info: &str) -> String {
         .unwrap_or_else(|| "text".to_string())
 }
 
+// MARK: - UniFFI Exports
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct KeWikiRef {
+    pub r#ref: String,
+    pub target: String,
+    pub anchor: String,
+    pub display: String,
+    pub embed: bool,
+}
+
+#[uniffi::export]
+pub fn ke_markdown_source_wiki_refs(md: String) -> Vec<KeWikiRef> {
+    wiki_refs(&md)
+        .into_iter()
+        .map(|r| KeWikiRef {
+            r#ref: r.ref_str,
+            target: r.target,
+            anchor: r.anchor,
+            display: r.display,
+            embed: r.embed,
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn ke_markdown_source_default_label(target: String, anchor: String, display: String) -> String {
+    default_label(&target, &anchor, &display)
+}
+
+#[uniffi::export]
+pub fn ke_markdown_source_encode_uri_component(text: String) -> String {
+    encode_uri_component(&text)
+}
+
+#[uniffi::export]
+pub fn ke_markdown_source_language_from_fence(info: String) -> Option<String> {
+    language_from_fence(&info)
+}
+
+#[uniffi::export]
+pub fn ke_markdown_source_fence_label(info: String) -> String {
+    fence_label(&info)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -10,21 +10,8 @@ import VesperClient
 public enum KnowledgeSmartEditing: Sendable {
     public typealias EditResult = KnowledgeMarkdownFormatting.EditResult
 
-    private struct RangeDTO: Codable {
-        let location: Int
-        let length: Int
-
-        init(_ r: NSRange) {
-            self.location = r.location
-            self.length = r.length
-        }
-
-        var nsRange: NSRange { NSRange(location: location, length: length) }
-    }
-
-    private struct EditResultDTO: Decodable {
-        let text: String
-        let selection: RangeDTO
+    private static func toKeRange(_ r: NSRange) -> KeUtf16Range {
+        KeUtf16Range(location: Int64(r.location), length: Int64(r.length))
     }
 
     // MARK: - Smart Newline (List / Checklist Continuation)
@@ -33,18 +20,8 @@ public enum KnowledgeSmartEditing: Sendable {
     /// Returns `nil` when the caret is not on a list line or is inside a fenced code block/frontmatter.
     public static func handleNewline(in text: String, selection: NSRange) -> EditResult? {
         guard selection.location >= 0, selection.length >= 0 else { return nil }
-        struct Req: Encodable {
-            let text: String
-            let selection: RangeDTO
-        }
-        let json = knEditorCall(
-            op: "smart_editing.handle_newline",
-            inputJson: RustBridge.encode(Req(text: text, selection: RangeDTO(selection)))
-        )
-        guard let dto = RustBridge.decode(EditResultDTO?.self, from: json, fallback: nil) else {
-            return nil
-        }
-        return EditResult(text: dto.text, selection: dto.selection.nsRange)
+        return keSmartEditingHandleNewline(text: text, selection: toKeRange(selection))
+            .map(EditResult.init)
     }
 
     // MARK: - Smart Tab / Shift+Tab Indent & Outdent
@@ -58,20 +35,12 @@ public enum KnowledgeSmartEditing: Sendable {
         indentUnit: String = "  "
     ) -> EditResult? {
         guard selection.location >= 0, selection.length >= 0 else { return nil }
-        struct Req: Encodable {
-            let text: String
-            let selection: RangeDTO
-            let outdent: Bool
-            let indent_unit: String
-        }
-        let json = knEditorCall(
-            op: "smart_editing.handle_tab",
-            inputJson: RustBridge.encode(Req(text: text, selection: RangeDTO(selection), outdent: outdent, indent_unit: indentUnit))
-        )
-        guard let dto = RustBridge.decode(EditResultDTO?.self, from: json, fallback: nil) else {
-            return nil
-        }
-        return EditResult(text: dto.text, selection: dto.selection.nsRange)
+        return keSmartEditingHandleTab(
+            text: text,
+            selection: toKeRange(selection),
+            outdent: outdent,
+            indentUnit: indentUnit
+        ).map(EditResult.init)
     }
 
     // MARK: - Auto-Pair (`[[`, `` ` ``, `**`), Skip-Over & Selection Wrapping
@@ -84,19 +53,11 @@ public enum KnowledgeSmartEditing: Sendable {
         selection: NSRange
     ) -> EditResult? {
         guard selection.location >= 0, selection.length >= 0 else { return nil }
-        struct Req: Encodable {
-            let inserted: String
-            let text: String
-            let selection: RangeDTO
-        }
-        let json = knEditorCall(
-            op: "smart_editing.handle_typed_text",
-            inputJson: RustBridge.encode(Req(inserted: inserted, text: text, selection: RangeDTO(selection)))
-        )
-        guard let dto = RustBridge.decode(EditResultDTO?.self, from: json, fallback: nil) else {
-            return nil
-        }
-        return EditResult(text: dto.text, selection: dto.selection.nsRange)
+        return keSmartEditingHandleTypedText(
+            inserted: inserted,
+            text: text,
+            selection: toKeRange(selection)
+        ).map(EditResult.init)
     }
 
     // MARK: - Paired Backspace
@@ -104,17 +65,7 @@ public enum KnowledgeSmartEditing: Sendable {
     /// Deletes matching auto-closed empty delimiters on Backspace (`[[|]]` -> `[|`, `` `|` `` -> `|`, `**|**` -> `*|`).
     public static func handleBackspace(in text: String, selection: NSRange) -> EditResult? {
         guard selection.location >= 0, selection.length == 0 else { return nil }
-        struct Req: Encodable {
-            let text: String
-            let selection: RangeDTO
-        }
-        let json = knEditorCall(
-            op: "smart_editing.handle_backspace",
-            inputJson: RustBridge.encode(Req(text: text, selection: RangeDTO(selection)))
-        )
-        guard let dto = RustBridge.decode(EditResultDTO?.self, from: json, fallback: nil) else {
-            return nil
-        }
-        return EditResult(text: dto.text, selection: dto.selection.nsRange)
+        return keSmartEditingHandleBackspace(text: text, selection: toKeRange(selection))
+            .map(EditResult.init)
     }
 }

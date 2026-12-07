@@ -13,23 +13,15 @@ public enum KnowledgeMarkdownFormatting {
             self.text = text
             self.selection = selection
         }
-    }
 
-    private struct RangeDTO: Codable {
-        let location: Int
-        let length: Int
-
-        init(_ r: NSRange) {
-            self.location = max(0, r.location)
-            self.length = max(0, r.length)
+        init(_ r: KeEditResult) {
+            self.text = r.text
+            self.selection = NSRange(location: Int(r.selection.location), length: Int(r.selection.length))
         }
-
-        var nsRange: NSRange { NSRange(location: location, length: length) }
     }
 
-    private struct EditResultDTO: Decodable {
-        let text: String
-        let selection: RangeDTO
+    private static func toKeRange(_ r: NSRange) -> KeUtf16Range {
+        KeUtf16Range(location: Int64(max(0, r.location)), length: Int64(max(0, r.length)))
     }
 
     /// Wraps `selection` in `prefix`/`suffix`, or unwraps it if it is already
@@ -40,20 +32,7 @@ public enum KnowledgeMarkdownFormatting {
         prefix: String,
         suffix: String
     ) -> EditResult {
-        struct Req: Encodable {
-            let text: String
-            let selection: RangeDTO
-            let prefix: String
-            let suffix: String
-        }
-        let json = knEditorCall(
-            op: "formatting.wrap_or_toggle",
-            inputJson: RustBridge.encode(Req(text: text, selection: RangeDTO(selection), prefix: prefix, suffix: suffix))
-        )
-        if let dto = RustBridge.decode(EditResultDTO.self, from: json) {
-            return EditResult(text: dto.text, selection: dto.selection.nsRange)
-        }
-        return EditResult(text: text, selection: selection)
+        EditResult(keFormattingWrapOrToggle(text: text, selection: toKeRange(selection), prefix: prefix, suffix: suffix))
     }
 
     /// Toggles a Markdown line prefix (`# `, `## `, `### `, `- `, `1. `, `- [ ] `, `> `)
@@ -67,19 +46,7 @@ public enum KnowledgeMarkdownFormatting {
         selection: NSRange,
         prefix: String
     ) -> EditResult {
-        struct Req: Encodable {
-            let text: String
-            let selection: RangeDTO
-            let prefix: String
-        }
-        let json = knEditorCall(
-            op: "formatting.toggle_line_prefix",
-            inputJson: RustBridge.encode(Req(text: text, selection: RangeDTO(selection), prefix: prefix))
-        )
-        if let dto = RustBridge.decode(EditResultDTO.self, from: json) {
-            return EditResult(text: dto.text, selection: dto.selection.nsRange)
-        }
-        return EditResult(text: text, selection: selection)
+        EditResult(keFormattingToggleLinePrefix(text: text, selection: toKeRange(selection), prefix: prefix))
     }
 
     /// Inserts a multi-line Markdown block (code fence, table, divider) after `selection`.
@@ -88,19 +55,7 @@ public enum KnowledgeMarkdownFormatting {
         selection: NSRange,
         block: String
     ) -> EditResult {
-        struct Req: Encodable {
-            let text: String
-            let selection: RangeDTO
-            let block: String
-        }
-        let json = knEditorCall(
-            op: "formatting.insert_block",
-            inputJson: RustBridge.encode(Req(text: text, selection: RangeDTO(selection), block: block))
-        )
-        if let dto = RustBridge.decode(EditResultDTO.self, from: json) {
-            return EditResult(text: dto.text, selection: dto.selection.nsRange)
-        }
-        return EditResult(text: text, selection: selection)
+        EditResult(keFormattingInsertBlock(text: text, selection: toKeRange(selection), block: block))
     }
 
     /// Wraps `selection` as `[selection](url)`, or inserts `[url](url)` when collapsed.
@@ -109,27 +64,13 @@ public enum KnowledgeMarkdownFormatting {
         selection: NSRange,
         url: String
     ) -> EditResult {
-        struct Req: Encodable {
-            let text: String
-            let selection: RangeDTO
-            let url: String
-        }
-        let json = knEditorCall(
-            op: "formatting.apply_link",
-            inputJson: RustBridge.encode(Req(text: text, selection: RangeDTO(selection), url: url))
-        )
-        if let dto = RustBridge.decode(EditResultDTO.self, from: json) {
-            return EditResult(text: dto.text, selection: dto.selection.nsRange)
-        }
-        return EditResult(text: text, selection: selection)
+        EditResult(keFormattingApplyLink(text: text, selection: toKeRange(selection), url: url))
     }
 
     /// Returns a normalized single-line URL string if `raw` looks like a link suitable
     /// for wrapping selected text on Cmd+V paste (e.g. `https://...`, `http://...`, `mailto:...`).
     public static func pastableURL(from raw: String) -> String? {
-        struct Req: Encodable { let raw: String }
-        let json = knEditorCall(op: "formatting.pastable_url", inputJson: RustBridge.encode(Req(raw: raw)))
-        return RustBridge.decode(String?.self, from: json, fallback: nil)
+        keFormattingPastableUrl(raw: raw)
     }
 
     /// When text is selected and the pasted string is a valid URL, wraps the selection as
@@ -142,19 +83,11 @@ public enum KnowledgeMarkdownFormatting {
         pastedString: String
     ) -> EditResult? {
         guard selection.location >= 0, selection.length > 0 else { return nil }
-        struct Req: Encodable {
-            let text: String
-            let selection: RangeDTO
-            let pasted_string: String
-        }
-        let json = knEditorCall(
-            op: "formatting.paste_url_over_selection",
-            inputJson: RustBridge.encode(Req(text: text, selection: RangeDTO(selection), pasted_string: pastedString))
-        )
-        guard let dto = RustBridge.decode(EditResultDTO?.self, from: json, fallback: nil) else {
-            return nil
-        }
-        return EditResult(text: dto.text, selection: dto.selection.nsRange)
+        return keFormattingPasteUrlOverSelection(
+            text: text,
+            selection: toKeRange(selection),
+            pastedString: pastedString
+        ).map(EditResult.init)
     }
 
     /// When a Vesper Library URL is pasted at a collapsed caret outside code/frontmatter,
@@ -170,19 +103,11 @@ public enum KnowledgeMarkdownFormatting {
             return nil
         }
         let replacement = LibraryLogic.embedMarkdown(id: id, title: title)
-        struct Req: Encodable {
-            let text: String
-            let selection: RangeDTO
-            let replacement: String
-        }
-        let json = knEditorCall(
-            op: "formatting.paste_library_embed",
-            inputJson: RustBridge.encode(Req(text: text, selection: RangeDTO(selection), replacement: replacement))
-        )
-        guard let dto = RustBridge.decode(EditResultDTO?.self, from: json, fallback: nil) else {
-            return nil
-        }
-        return EditResult(text: dto.text, selection: dto.selection.nsRange)
+        return keFormattingPasteLibraryEmbed(
+            text: text,
+            selection: toKeRange(selection),
+            replacement: replacement
+        ).map(EditResult.init)
     }
 
     /// Generates a deterministic, filesystem-safe screenshot filename (e.g. `Screenshot-2026-11-26-062500.png`).
@@ -192,27 +117,14 @@ public enum KnowledgeMarkdownFormatting {
         calendar: Calendar = .current
     ) -> String {
         let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        struct Req: Encodable {
-            let year: Int
-            let month: Int
-            let day: Int
-            let hour: Int
-            let minute: Int
-            let second: Int
-            let ext: String
-        }
-        let json = knEditorCall(
-            op: "formatting.screenshot_filename",
-            inputJson: RustBridge.encode(Req(
-                year: comps.year ?? 2026,
-                month: comps.month ?? 1,
-                day: comps.day ?? 1,
-                hour: comps.hour ?? 0,
-                minute: comps.minute ?? 0,
-                second: comps.second ?? 0,
-                ext: ext
-            ))
+        return keFormattingScreenshotFilename(
+            year: Int32(comps.year ?? 2026),
+            month: Int32(comps.month ?? 1),
+            day: Int32(comps.day ?? 1),
+            hour: Int32(comps.hour ?? 0),
+            minute: Int32(comps.minute ?? 0),
+            second: Int32(comps.second ?? 0),
+            ext: ext
         )
-        return RustBridge.decode(String.self, from: json, fallback: "Screenshot.png")
     }
 }

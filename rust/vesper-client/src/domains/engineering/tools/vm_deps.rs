@@ -1,7 +1,7 @@
 //! MicroVM dynamic dependencies, capability approvals, shared Nix cache display,
 //! and settled receipt placement (`VMDepsLogic.swift`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -263,9 +263,9 @@ pub fn adding_dismissed_receipt_id(id: &str, existing: &[String], limit: i64) ->
     deduplicated_tail(&next, cap)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct SettledRequestInput {
+pub struct EnTlVmSettledRequest {
     pub id: String,
     pub state: String,
     pub created_at: String,
@@ -275,9 +275,11 @@ pub struct SettledRequestInput {
     pub run_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub type SettledRequestInput = EnTlVmSettledRequest;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct AnchorMessageInput {
+pub struct EnTlVmAnchorMessage {
     pub id: String,
     pub is_user: bool,
     pub is_assistant: bool,
@@ -287,6 +289,8 @@ pub struct AnchorMessageInput {
     #[serde(default)]
     pub turn_seq: Option<i64>,
 }
+
+pub type AnchorMessageInput = EnTlVmAnchorMessage;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -585,6 +589,207 @@ pub fn header_pill_label(
         });
     }
     Some(format!("microVM · {}", parts.join(" · ")))
+}
+
+// --- Typed UniFFI exports ---
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnTlVmCapabilityInfo {
+    pub label: String,
+    pub short_badge: String,
+    pub icon: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnTlVmPlacedReceiptIds {
+    pub by_message: HashMap<String, Vec<String>>,
+    pub after_message: HashMap<String, Vec<String>>,
+    pub live: Vec<String>,
+    pub trailing: Vec<String>,
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_format_bytes(bytes: i64) -> String {
+    format_bytes(bytes)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_format_hit_rate(hits: i64, misses: i64) -> String {
+    format_hit_rate(hits, misses)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_bucket_label(kind: String) -> String {
+    bucket_label(&kind)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_capability_info(capability: String) -> EnTlVmCapabilityInfo {
+    let (label, short_badge, icon, description) = capability_info(&capability);
+    EnTlVmCapabilityInfo {
+        label,
+        short_badge,
+        icon: icon.to_string(),
+        description: description.to_string(),
+    }
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_normalize_nix_attr(raw: String) -> Option<String> {
+    normalize_nix_attr(&raw)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_short_flake_rev(flake_ref: String) -> String {
+    short_flake_rev(&flake_ref)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_cadence_label(days: i64) -> String {
+    cadence_label(days)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_pin_status_summary(
+    auto_update: bool,
+    refresh_interval_days: i64,
+    pinned_at: Option<String>,
+    now_epoch_ms: i64,
+) -> String {
+    pin_status_summary(
+        auto_update,
+        refresh_interval_days,
+        pinned_at.as_deref(),
+        now_epoch_ms,
+    )
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_job_display_title(op: String, target: String) -> String {
+    job_display_title(&op, &target)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_scope_badge(scope: String) -> String {
+    scope_badge(&scope)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_format_duration(ms: Option<i64>) -> Option<String> {
+    format_duration(ms)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_parse_dismissed_receipt_ids(raw: Option<String>) -> Vec<String> {
+    parse_dismissed_receipt_ids(raw.as_deref())
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_encode_dismissed_receipt_ids(ids: Vec<String>, limit: i64) -> String {
+    encode_dismissed_receipt_ids(&ids, limit)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_adding_dismissed_receipt_id(
+    id: String,
+    existing: Vec<String>,
+    limit: i64,
+) -> Vec<String> {
+    adding_dismissed_receipt_id(&id, &existing, limit)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_place_settled_requests(
+    requests: Vec<EnTlVmSettledRequest>,
+    messages: Vec<EnTlVmAnchorMessage>,
+    dismissed_ids: Vec<String>,
+    running: bool,
+    current_run_id: Option<String>,
+    has_more: bool,
+) -> EnTlVmPlacedReceiptIds {
+    let out = place_settled_requests(
+        &requests,
+        &messages,
+        &dismissed_ids,
+        running,
+        current_run_id.as_deref(),
+        has_more,
+    );
+    EnTlVmPlacedReceiptIds {
+        by_message: out.by_message.into_iter().collect(),
+        after_message: out.after_message.into_iter().collect(),
+        live: out.live,
+        trailing: out.trailing,
+    }
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_cache_state_label(raw: Option<String>) -> Option<String> {
+    cache_state_label(raw.as_deref()).map(str::to_string)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_receipt_verb(kind: String, state: String) -> String {
+    receipt_verb(&kind, &state)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_receipt_subject(kind: String, capability: String, packages: Vec<String>) -> String {
+    receipt_subject(&kind, &capability, &packages)
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_receipt_cache_summary(
+    kind: String,
+    state: String,
+    cache_hits: Option<i64>,
+    cache_misses: Option<i64>,
+    package_cache_states: Vec<Option<String>>,
+) -> Option<String> {
+    receipt_cache_summary(
+        &kind,
+        &state,
+        cache_hits,
+        cache_misses,
+        &package_cache_states,
+    )
+    .map(str::to_string)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[uniffi::export]
+pub fn en_tl_vm_receipt_meta_summary(
+    kind: String,
+    state: String,
+    decision_scope: String,
+    duration_ms: Option<i64>,
+    cache_hits: Option<i64>,
+    cache_misses: Option<i64>,
+    package_cache_states: Vec<Option<String>>,
+) -> String {
+    receipt_meta_summary(
+        &kind,
+        &state,
+        &decision_scope,
+        duration_ms,
+        cache_hits,
+        cache_misses,
+        &package_cache_states,
+    )
+}
+
+#[uniffi::export]
+pub fn en_tl_vm_header_pill_label(
+    package_count: i64,
+    capability_values: Vec<String>,
+    pending_count: i64,
+) -> Option<String> {
+    header_pill_label(
+        package_count.max(0) as usize,
+        &capability_values,
+        pending_count.max(0) as usize,
+    )
 }
 
 // MARK: - Wire DTOs & Dispatch

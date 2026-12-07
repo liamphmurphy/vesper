@@ -1,112 +1,11 @@
 import Foundation
 import VesperClient
 
-// MARK: - Wire DTOs
-
-fileprivate struct DBCellReq: Encodable {
-    let value: AnyJSONValue
-}
-
-fileprivate struct DBCellResp: Decodable {
-    let displayString: String
-    let csvString: String
-    let isNull: Bool
-    let isNumeric: Bool
-}
-
-fileprivate struct DBTableDataReq: Encodable {
-    let columns: [String]
-    let rows: [[AnyJSONValue]]
-}
-
-fileprivate struct DBStringResp: Decodable {
-    let value: String
-}
-
-fileprivate struct DBOptFloatResp: Decodable {
-    let value: Double?
-}
-
-fileprivate struct DBIntReq: Encodable {
-    let value: Int64
-}
-
-fileprivate struct DBFloatReq: Encodable {
-    let value: Double
-}
-
-fileprivate struct DBPersonaPromptReq: Encodable {
-    let connection: DBConnection?
-    let schema: DBSchemaGraph?
-    let selectedTables: [DBTableSchema]
-    let sql: String
-    let lastError: String?
-    let explainPlan: DBExplainPlan?
-}
-
-fileprivate struct DBErdLayoutReq: Encodable {
-    let tables: [DBTableSchema]
-    let foreignKeys: [DBForeignKeyEdge]
-}
-
-fileprivate struct DBErdFrameWire: Decodable {
-    let id: String
-    let x: Double
-    let y: Double
-    let width: Double
-    let height: Double
-    let clusterIndex: Int
-}
-
-fileprivate struct DBErdLayoutWire: Decodable {
-    let frames: [DBErdFrameWire]
-    let canvasWidth: Double
-    let canvasHeight: Double
-}
-
-fileprivate struct DBExplainTreeReq: Encodable {
-    let root: DBExplainNode?
-}
-
-fileprivate struct DBExplainFlatRowWire: Decodable {
-    let id: String
-    let node: DBExplainNode
-    let depth: Int
-    let parentId: String?
-    let isLastChild: Bool
-    let ancestorHasMoreSiblings: [Bool]
-    let severity: String
-    let rowSkewRatio: Double?
-}
-
-fileprivate struct DBExplainTreeResp: Decodable {
-    let rows: [DBExplainFlatRowWire]
-}
-
-fileprivate struct DBSkewReq: Encodable {
-    let planRows: Double
-    let actualRows: Double
-}
-
-fileprivate struct DBExplainNodeReq: Encodable {
-    let node: DBExplainNode
-}
-
-fileprivate struct DBSelectSqlReq: Encodable {
-    let schema: String
-    let name: String
-    let driver: String
-    let limit: Int
-}
-
-fileprivate struct DBSortRowsReq: Encodable {
-    let rows: [[AnyJSONValue]]
-    let columnIndex: Int
-    let ascending: Bool
-}
-
-fileprivate struct DBRowsResp: Decodable {
-    let rows: [[AnyJSONValue]]
+private func encodeJSONString<T: Encodable>(_ value: T) -> String {
+    guard let data = try? JSONEncoder().encode(value),
+          let str = String(data: data, encoding: .utf8)
+    else { return "null" }
+    return str
 }
 
 // MARK: - AnyJSONValue
@@ -179,8 +78,7 @@ public enum AnyJSONValue: Codable, Sendable, Equatable, Hashable {
         if case .double(let v) = self, !v.isFinite {
             return String(v)
         }
-        let json = enToolsCall(op: "db.format_cell", inputJson: RustBridge.encode(DBCellReq(value: self)))
-        return RustBridge.decode(DBCellResp.self, from: json)?.displayString ?? ""
+        return enTlDbFormatCell(valueJson: encodeJSONString(self)).displayString
     }
 
     /// Raw value string for CSV export (null becomes empty string).
@@ -188,8 +86,7 @@ public enum AnyJSONValue: Codable, Sendable, Equatable, Hashable {
         if case .double(let v) = self, !v.isFinite {
             return String(v)
         }
-        let json = enToolsCall(op: "db.format_cell", inputJson: RustBridge.encode(DBCellReq(value: self)))
-        return RustBridge.decode(DBCellResp.self, from: json)?.csvString ?? ""
+        return enTlDbFormatCell(valueJson: encodeJSONString(self)).csvString
     }
 }
 
@@ -251,10 +148,25 @@ public struct ERDLayoutResult: Sendable, Equatable {
 
 // MARK: - EXPLAIN Tree Models
 
-public enum ExplainSeverity: String, Sendable, Equatable, Hashable {
-    case normal
-    case warning
-    case critical
+public typealias ExplainSeverity = EnTlDbExplainSeverity
+
+extension EnTlDbExplainSeverity: RawRepresentable {
+    public var rawValue: String {
+        switch self {
+        case .normal: "normal"
+        case .warning: "warning"
+        case .critical: "critical"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "normal": self = .normal
+        case "warning": self = .warning
+        case "critical": self = .critical
+        default: return nil
+        }
+    }
 }
 
 public struct ExplainFlatRow: Sendable, Equatable, Hashable, Identifiable {
@@ -301,24 +213,85 @@ public enum DBStudioLogic: Sendable {
     public static let erdClusterGap: Double = 72
     public static let erdPadding: Double = 40
 
+    private static func rustConnection(_ c: DBConnection) -> EnTlDbConnectionInfo {
+        EnTlDbConnectionInfo(
+            id: c.id,
+            source: c.source,
+            name: c.name,
+            driver: c.driver,
+            hostLabel: c.hostLabel,
+            databaseName: c.databaseName,
+            readOnlyDefault: c.readOnlyDefault,
+            readOnlyForced: c.readOnlyForced
+        )
+    }
+
+    private static func rustColumn(_ c: DBColumnSchema) -> EnTlDbColumnSchema {
+        EnTlDbColumnSchema(
+            name: c.name,
+            dataType: c.dataType,
+            nullable: c.nullable,
+            defaultValue: c.defaultValue,
+            isPrimaryKey: c.isPrimaryKey,
+            isForeignKey: c.isForeignKey,
+            referencesTable: c.referencesTable,
+            referencesColumn: c.referencesColumn
+        )
+    }
+
+    private static func rustTable(_ t: DBTableSchema) -> EnTlDbTableSchema {
+        EnTlDbTableSchema(
+            schema: t.schema,
+            name: t.name,
+            kind: t.kind,
+            rowEstimate: t.rowEstimate,
+            columns: t.columns.map(rustColumn),
+            ddl: t.ddl
+        )
+    }
+
+    private static func rustFK(_ fk: DBForeignKeyEdge) -> EnTlDbForeignKeyEdge {
+        EnTlDbForeignKeyEdge(
+            constraintName: fk.constraintName,
+            fromSchema: fk.fromSchema,
+            fromTable: fk.fromTable,
+            fromColumn: fk.fromColumn,
+            toSchema: fk.toSchema,
+            toTable: fk.toTable,
+            toColumn: fk.toColumn
+        )
+    }
+
+    private static func rustSchema(_ s: DBSchemaGraph) -> EnTlDbSchemaGraph {
+        EnTlDbSchemaGraph(
+            connectionId: s.connectionId,
+            driver: s.driver,
+            tables: s.tables.map(rustTable),
+            foreignKeys: s.foreignKeys.map(rustFK),
+            summaryDdl: s.summaryDDL
+        )
+    }
+
+    private static func resolveNode(root: DBExplainNode, path: [Int64]) -> DBExplainNode? {
+        var current = root
+        for idx in path {
+            let i = Int(idx)
+            guard i >= 0, i < current.children.count else { return nil }
+            current = current.children[i]
+        }
+        return current
+    }
+
     // MARK: CSV & JSON Formatting
 
     /// Formats tabular query results into an RFC 4180 compliant CSV string.
     public static func formatCSV(columns: [String], rows: [[AnyJSONValue]]) -> String {
-        let json = enToolsCall(
-            op: "db.format_csv",
-            inputJson: RustBridge.encode(DBTableDataReq(columns: columns, rows: rows))
-        )
-        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? ""
+        enTlDbFormatCsv(columns: columns, rowsJson: encodeJSONString(rows))
     }
 
     /// Formats tabular query results into a deterministic, pretty-printed JSON array of objects.
     public static func formatJSON(columns: [String], rows: [[AnyJSONValue]]) -> String {
-        let json = enToolsCall(
-            op: "db.format_json",
-            inputJson: RustBridge.encode(DBTableDataReq(columns: columns, rows: rows))
-        )
-        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? "[]"
+        enTlDbFormatJson(columns: columns, rowsJson: encodeJSONString(rows))
     }
 
     // MARK: Persona Schema Prompt Builder
@@ -333,16 +306,14 @@ public enum DBStudioLogic: Sendable {
         lastError: String? = nil,
         explainPlan: DBExplainPlan? = nil
     ) -> String {
-        let req = DBPersonaPromptReq(
-            connection: connection,
-            schema: schema,
-            selectedTables: selectedTables,
+        enTlDbBuildPersonaSchemaPrompt(
+            connection: connection.map(rustConnection),
+            schema: schema.map(rustSchema),
+            selectedTables: selectedTables.map(rustTable),
             sql: sql,
             lastError: lastError,
-            explainPlan: explainPlan
+            explainPlanJson: explainPlan.map(encodeJSONString)
         )
-        let json = enToolsCall(op: "db.build_persona_schema_prompt", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? ""
     }
 
     // MARK: Deterministic ERD Layout
@@ -357,17 +328,14 @@ public enum DBStudioLogic: Sendable {
             return ERDLayoutResult(frames: [], framesById: [:], canvasWidth: 800, canvasHeight: 600)
         }
         let tableById = Dictionary(tables.map { ($0.qualifiedName, $0) }, uniquingKeysWith: { first, _ in first })
-        let json = enToolsCall(
-            op: "db.layout_erd",
-            inputJson: RustBridge.encode(DBErdLayoutReq(tables: tables, foreignKeys: foreignKeys))
+        let out = enTlDbLayoutErd(
+            tables: tables.map(rustTable),
+            foreignKeys: foreignKeys.map(rustFK)
         )
-        guard let wire = RustBridge.decode(DBErdLayoutWire.self, from: json) else {
-            return ERDLayoutResult(frames: [], framesById: [:], canvasWidth: 800, canvasHeight: 600)
-        }
         var frames: [ERDCardFrame] = []
         var framesById: [String: ERDCardFrame] = [:]
-        frames.reserveCapacity(wire.frames.count)
-        for item in wire.frames {
+        frames.reserveCapacity(out.frames.count)
+        for item in out.frames {
             guard let table = tableById[item.id] else { continue }
             let frame = ERDCardFrame(
                 id: item.id,
@@ -376,7 +344,7 @@ public enum DBStudioLogic: Sendable {
                 y: item.y,
                 width: item.width,
                 height: item.height,
-                clusterIndex: item.clusterIndex
+                clusterIndex: Int(item.clusterIndex)
             )
             frames.append(frame)
             framesById[item.id] = frame
@@ -384,8 +352,8 @@ public enum DBStudioLogic: Sendable {
         return ERDLayoutResult(
             frames: frames,
             framesById: framesById,
-            canvasWidth: wire.canvasWidth,
-            canvasHeight: wire.canvasHeight
+            canvasWidth: out.canvasWidth,
+            canvasHeight: out.canvasHeight
         )
     }
 
@@ -395,20 +363,16 @@ public enum DBStudioLogic: Sendable {
     /// with depth, parent references, and tree-connector flags.
     public static func flattenExplainTree(root: DBExplainNode?) -> [ExplainFlatRow] {
         guard let root else { return [] }
-        let json = enToolsCall(
-            op: "db.flatten_explain_tree",
-            inputJson: RustBridge.encode(DBExplainTreeReq(root: root))
-        )
-        guard let resp = RustBridge.decode(DBExplainTreeResp.self, from: json) else { return [] }
-        return resp.rows.map { row in
-            ExplainFlatRow(
+        return enTlDbFlattenExplainTree(rootJson: encodeJSONString(root)).compactMap { row in
+            guard let node = resolveNode(root: root, path: row.childPath) else { return nil }
+            return ExplainFlatRow(
                 id: row.id,
-                node: row.node,
-                depth: row.depth,
+                node: node,
+                depth: Int(row.depth),
                 parentId: row.parentId,
                 isLastChild: row.isLastChild,
                 ancestorHasMoreSiblings: row.ancestorHasMoreSiblings,
-                severity: ExplainSeverity(rawValue: row.severity) ?? .normal,
+                severity: row.severity,
                 rowSkewRatio: row.rowSkewRatio
             )
         }
@@ -417,62 +381,41 @@ public enum DBStudioLogic: Sendable {
     /// Computes the factor between actual and planned rows when both are positive and skewed.
     public static func rowSkewRatio(planRows: Double, actualRows: Double) -> Double? {
         guard planRows.isFinite, actualRows.isFinite else { return nil }
-        let json = enToolsCall(
-            op: "db.row_skew_ratio",
-            inputJson: RustBridge.encode(DBSkewReq(planRows: planRows, actualRows: actualRows))
-        )
-        return RustBridge.decode(DBOptFloatResp.self, from: json)?.value
+        return enTlDbRowSkewRatio(planRows: planRows, actualRows: actualRows)
     }
 
     /// Classifies an EXPLAIN node's performance severity for visual highlighting.
     public static func explainSeverity(for node: DBExplainNode) -> ExplainSeverity {
-        let json = enToolsCall(
-            op: "db.explain_severity",
-            inputJson: RustBridge.encode(DBExplainNodeReq(node: node))
-        )
-        let raw = RustBridge.decode(DBStringResp.self, from: json)?.value ?? "normal"
-        return ExplainSeverity(rawValue: raw) ?? .normal
+        enTlDbExplainSeverity(input: EnTlDbExplainSeverityInput(
+            nodeType: node.nodeType,
+            warnings: node.warnings,
+            planRows: node.planRows,
+            actualRows: node.actualRows,
+            sharePct: node.sharePct
+        ))
     }
 
     // MARK: Formatting & Query Helpers
 
     public static func formatRowEstimate(_ count: Int64) -> String {
-        let json = enToolsCall(
-            op: "db.format_row_estimate",
-            inputJson: RustBridge.encode(DBIntReq(value: count))
-        )
-        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? "0"
+        enTlDbFormatRowEstimate(count: count)
     }
 
     public static func formatDuration(ms: Int64) -> String {
-        let json = enToolsCall(
-            op: "db.format_duration_int",
-            inputJson: RustBridge.encode(DBIntReq(value: ms))
-        )
-        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? "\(ms)ms"
+        enTlDbFormatDurationInt(ms: ms)
     }
 
     public static func formatDuration(ms: Double) -> String {
         guard ms.isFinite else { return "0ms" }
-        let json = enToolsCall(
-            op: "db.format_duration_double",
-            inputJson: RustBridge.encode(DBFloatReq(value: ms))
-        )
-        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? "0ms"
+        return enTlDbFormatDurationDouble(ms: ms)
     }
 
     public static func formatBytes(_ bytes: Int64) -> String {
-        let json = enToolsCall(
-            op: "db.format_bytes",
-            inputJson: RustBridge.encode(DBIntReq(value: bytes))
-        )
-        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? ""
+        enTlDbFormatBytes(bytes: bytes)
     }
 
     public static func generateSelectSQL(table: DBTableSchema, driver: String, limit: Int = 100) -> String {
-        let req = DBSelectSqlReq(schema: table.schema, name: table.name, driver: driver, limit: limit)
-        let json = enToolsCall(op: "db.generate_select_sql", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(DBStringResp.self, from: json)?.value ?? ""
+        enTlDbGenerateSelectSql(schema: table.schema, name: table.name, driver: driver, limit: Int64(limit))
     }
 
     public static func sortRows(
@@ -480,8 +423,14 @@ public enum DBStudioLogic: Sendable {
         columnIndex: Int,
         ascending: Bool
     ) -> [[AnyJSONValue]] {
-        let req = DBSortRowsReq(rows: rows, columnIndex: columnIndex, ascending: ascending)
-        let json = enToolsCall(op: "db.sort_rows", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(DBRowsResp.self, from: json)?.rows ?? rows
+        let indices = enTlDbSortRowIndices(
+            rowsJson: encodeJSONString(rows),
+            columnIndex: Int64(columnIndex),
+            ascending: ascending
+        )
+        return indices.compactMap { idx in
+            let i = Int(idx)
+            return i >= 0 && i < rows.count ? rows[i] : nil
+        }
     }
 }

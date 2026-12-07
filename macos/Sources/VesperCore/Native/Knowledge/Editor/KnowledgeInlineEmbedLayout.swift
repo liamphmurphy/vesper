@@ -43,75 +43,19 @@ public enum KnowledgeInlineEmbedLayout {
     public static let bottomGap: CGFloat = 8
     public static let defaultPlaceholderSize = CGSize(width: 240, height: 52)
 
-    private struct MetricsReq: Encodable {
-        let measured_width: Double
-        let measured_height: Double
-        let is_collapsed_standalone: Bool
-    }
-
-    private struct MetricsDTO: Decodable {
-        let width: Double
-        let height: Double
-        let top_gap: Double
-        let bottom_gap: Double
-    }
-
-    private struct FrameInputDTO: Encodable {
-        let group_id: String
-        let frag_min_y: Double
-        let last_line_bottom: Double
-        let top_gap: Double
-        let metrics_width: Double
-        let metrics_height: Double
-        let bottom_gap: Double
-        let fills_container_width: Bool
-    }
-
-    private struct FramesReq: Encodable {
-        let items: [FrameInputDTO]
-        let container_width: Double
-        let origin_x: Double
-        let origin_y: Double
-    }
-
-    private struct FrameDTO: Codable {
-        let group_id: String
-        let x: Double
-        let y: Double
-        let width: Double
-        let height: Double
-        let bottom_gap: Double
-    }
-
-    private struct FittingHeightReq: Encodable {
-        let usage_bounds_height: Double
-        let embed_frames: [FrameDTO]
-        let vertical_inset: Double
-    }
-
     public static func metrics(
         measuredSize: CGSize,
         isCollapsedStandalone: Bool
     ) -> KnowledgeInlineEmbedMetrics {
-        let json = knEditorCall(
-            op: "embed_layout.metrics",
-            inputJson: RustBridge.encode(MetricsReq(
-                measured_width: Double(measuredSize.width),
-                measured_height: Double(measuredSize.height),
-                is_collapsed_standalone: isCollapsedStandalone
-            ))
+        let m = keEmbedLayoutMetrics(
+            measuredWidth: Double(measuredSize.width),
+            measuredHeight: Double(measuredSize.height),
+            isCollapsedStandalone: isCollapsedStandalone
         )
-        if let dto = RustBridge.decode(MetricsDTO.self, from: json) {
-            return KnowledgeInlineEmbedMetrics(
-                size: CGSize(width: CGFloat(dto.width), height: CGFloat(dto.height)),
-                topGap: CGFloat(dto.top_gap),
-                bottomGap: CGFloat(dto.bottom_gap)
-            )
-        }
         return KnowledgeInlineEmbedMetrics(
-            size: CGSize(width: max(1, ceil(measuredSize.width)), height: max(1, ceil(measuredSize.height))),
-            topGap: isCollapsedStandalone ? collapsedTopGap : standardTopGap,
-            bottomGap: bottomGap
+            size: CGSize(width: CGFloat(m.width), height: CGFloat(m.height)),
+            topGap: CGFloat(m.topGap),
+            bottomGap: CGFloat(m.bottomGap)
         )
     }
 
@@ -129,7 +73,7 @@ public enum KnowledgeInlineEmbedLayout {
         let textLength = contentStorage.attributedString?.length ?? 0
         layoutManager.ensureLayout(for: layoutManager.documentRange)
 
-        var inputs: [FrameInputDTO] = []
+        var inputs: [KeEmbedFrameInput] = []
         inputs.reserveCapacity(groups.count)
 
         for group in groups {
@@ -143,39 +87,34 @@ public enum KnowledgeInlineEmbedLayout {
             layoutManager.ensureLayout(for: fragment.rangeInElement)
             let fragFrame = fragment.layoutFragmentFrame
             let lastLineBottom = fragment.textLineFragments.last?.typographicBounds.maxY ?? 0
-            inputs.append(FrameInputDTO(
-                group_id: group.id,
-                frag_min_y: Double(fragFrame.minY),
-                last_line_bottom: Double(lastLineBottom),
-                top_gap: Double(metrics.topGap),
-                metrics_width: Double(metrics.size.width),
-                metrics_height: Double(metrics.size.height),
-                bottom_gap: Double(metrics.bottomGap),
-                fills_container_width: group.fillsContainerWidth
+            inputs.append(KeEmbedFrameInput(
+                groupId: group.id,
+                fragMinY: Double(fragFrame.minY),
+                lastLineBottom: Double(lastLineBottom),
+                topGap: Double(metrics.topGap),
+                metricsWidth: Double(metrics.size.width),
+                metricsHeight: Double(metrics.size.height),
+                bottomGap: Double(metrics.bottomGap),
+                fillsContainerWidth: group.fillsContainerWidth
             ))
         }
 
         guard !inputs.isEmpty else { return [] }
-        let json = knEditorCall(
-            op: "embed_layout.compute_frames",
-            inputJson: RustBridge.encode(FramesReq(
-                items: inputs,
-                container_width: Double(containerWidth),
-                origin_x: Double(textContainerOrigin.x),
-                origin_y: Double(textContainerOrigin.y)
-            ))
-        )
-        let dtos = RustBridge.decode([FrameDTO].self, from: json, fallback: [])
-        return dtos.map { dto in
+        return keEmbedLayoutComputeFrames(
+            items: inputs,
+            containerWidth: Double(containerWidth),
+            originX: Double(textContainerOrigin.x),
+            originY: Double(textContainerOrigin.y)
+        ).map { f in
             KnowledgeInlineEmbedFrame(
-                groupID: dto.group_id,
+                groupID: f.groupId,
                 frame: CGRect(
-                    x: CGFloat(dto.x),
-                    y: CGFloat(dto.y),
-                    width: CGFloat(dto.width),
-                    height: CGFloat(dto.height)
+                    x: CGFloat(f.x),
+                    y: CGFloat(f.y),
+                    width: CGFloat(f.width),
+                    height: CGFloat(f.height)
                 ),
-                bottomGap: CGFloat(dto.bottom_gap)
+                bottomGap: CGFloat(f.bottomGap)
             )
         }
     }
@@ -187,25 +126,21 @@ public enum KnowledgeInlineEmbedLayout {
         embedFrames: [KnowledgeInlineEmbedFrame],
         verticalInset: CGFloat
     ) -> CGFloat {
-        let dtos = embedFrames.map { item in
-            FrameDTO(
-                group_id: item.groupID,
+        let frames = embedFrames.map { item in
+            KeEmbedFrame(
+                groupId: item.groupID,
                 x: Double(item.frame.origin.x),
                 y: Double(item.frame.origin.y),
                 width: Double(item.frame.size.width),
                 height: Double(item.frame.size.height),
-                bottom_gap: Double(item.bottomGap)
+                bottomGap: Double(item.bottomGap)
             )
         }
-        let json = knEditorCall(
-            op: "embed_layout.total_fitting_height",
-            inputJson: RustBridge.encode(FittingHeightReq(
-                usage_bounds_height: Double(usageBoundsHeight),
-                embed_frames: dtos,
-                vertical_inset: Double(verticalInset)
-            ))
-        )
-        return CGFloat(RustBridge.decode(Double.self, from: json, fallback: Double(usageBoundsHeight)))
+        return CGFloat(keEmbedLayoutTotalFittingHeight(
+            usageBoundsHeight: Double(usageBoundsHeight),
+            embedFrames: frames,
+            verticalInset: Double(verticalInset)
+        ))
     }
 }
 #endif

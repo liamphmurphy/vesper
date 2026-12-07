@@ -1,11 +1,8 @@
 //! Right-rail Knowledge Inspector logic: markdown heading extraction with UTF-16 offsets,
 //! word/char/reading-time stats, outline section builders, screen labels, and tab model builder.
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OutlineHeading {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlOutlineHeading {
     pub index: i64,
     pub level: i64,
     pub text: String,
@@ -14,36 +11,38 @@ pub struct OutlineHeading {
     pub utf16_length: i64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProseSegmentInput {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlProseSegmentInput {
     pub segment_index: i64,
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DocumentStats {
-    pub words: usize,
-    pub characters: usize,
-    pub reading_minutes: usize,
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlDocumentStats {
+    pub words: u32,
+    pub characters: u32,
+    pub reading_minutes: u32,
 }
 
 /// Computes word count, character count, and estimated reading time (at 200 wpm, min 1 when non-empty).
-pub fn document_stats(markdown: &str) -> DocumentStats {
+pub fn document_stats(markdown: &str) -> KlDocumentStats {
     let words = markdown.split_whitespace().count();
     let characters = markdown.chars().count();
     let reading_minutes = if words == 0 { 0 } else { words.div_ceil(200) };
-    DocumentStats {
-        words,
-        characters,
-        reading_minutes,
+    KlDocumentStats {
+        words: words as u32,
+        characters: characters as u32,
+        reading_minutes: reading_minutes as u32,
     }
 }
 
 /// Scans ATX headings (`#` .. `######`) in a single prose segment, skipping YAML frontmatter
 /// and fenced code blocks, computing exact UTF-16 line offsets and lengths.
-fn scan_headings_in_text(text: &str, segment_index: i64, start_index: i64) -> Vec<OutlineHeading> {
+fn scan_headings_in_text(
+    text: &str,
+    segment_index: i64,
+    start_index: i64,
+) -> Vec<KlOutlineHeading> {
     if !text.contains('#') {
         return Vec::new();
     }
@@ -142,7 +141,7 @@ fn scan_headings_in_text(text: &str, segment_index: i64, start_index: i64) -> Ve
                     }
                     let trimmed = content.trim();
                     if !trimmed.is_empty() {
-                        out.push(OutlineHeading {
+                        out.push(KlOutlineHeading {
                             index: next_idx,
                             level: level as i64,
                             text: trimmed.to_string(),
@@ -171,7 +170,7 @@ fn strip_closing_hashes(s: &str) -> Option<&str> {
     }
 }
 
-pub fn extract_headings(segments: &[ProseSegmentInput]) -> Vec<OutlineHeading> {
+pub fn extract_headings(segments: &[KlProseSegmentInput]) -> Vec<KlOutlineHeading> {
     let mut all = Vec::new();
     for seg in segments {
         let mut found = scan_headings_in_text(&seg.text, seg.segment_index, all.len() as i64);
@@ -185,26 +184,25 @@ pub fn parse_heading_index(item_id: &str) -> Option<i64> {
     prefix.parse::<i64>().ok()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutlineRow {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlOutlineRow {
     pub id: String,
     pub title: String,
     pub trailing: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OutlineSectionPayload {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlOutlineSectionPayload {
     pub id: String,
     pub title: String,
     pub aside: Option<String>,
     pub empty_text: Option<String>,
-    pub rows: Vec<OutlineRow>,
+    pub rows: Vec<KlOutlineRow>,
 }
 
-pub fn build_outline_section(headings: &[OutlineHeading]) -> OutlineSectionPayload {
+pub fn build_outline_section(headings: &[KlOutlineHeading]) -> KlOutlineSectionPayload {
     if headings.is_empty() {
-        return OutlineSectionPayload {
+        return KlOutlineSectionPayload {
             id: "outline".to_string(),
             title: "Outline".to_string(),
             aside: None,
@@ -222,14 +220,14 @@ pub fn build_outline_section(headings: &[OutlineHeading]) -> OutlineSectionPaylo
             } else {
                 h.text.clone()
             };
-            OutlineRow {
+            KlOutlineRow {
                 id: format!("{}:{}", h.index, h.text),
                 title,
                 trailing: format!("H{}", h.level),
             }
         })
         .collect();
-    OutlineSectionPayload {
+    KlOutlineSectionPayload {
         id: "outline".to_string(),
         title: "Outline".to_string(),
         aside: Some(headings.len().to_string()),
@@ -277,20 +275,18 @@ pub fn parse_general_chat_id(payload_json: Option<&str>) -> Option<String> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InspectorTabSpec {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlInspectorTabSpec {
     pub id: String,
     pub label: String,
     pub icon: String,
     pub unread: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InspectorModelSpec {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlInspectorModelSpec {
     pub active_tab_id: String,
-    pub tabs: Vec<InspectorTabSpec>,
+    pub tabs: Vec<KlInspectorTabSpec>,
 }
 
 pub fn build_inspector_tabs(
@@ -298,8 +294,8 @@ pub fn build_inspector_tabs(
     show_outline: bool,
     pending_reviews: usize,
     active_tab_id: &str,
-) -> InspectorModelSpec {
-    let mut tabs = vec![InspectorTabSpec {
+) -> KlInspectorModelSpec {
+    let mut tabs = vec![KlInspectorTabSpec {
         id: "chat".to_string(),
         label: "Chat".to_string(),
         icon: "msg".to_string(),
@@ -307,7 +303,7 @@ pub fn build_inspector_tabs(
     }];
     if is_page {
         if show_outline {
-            tabs.push(InspectorTabSpec {
+            tabs.push(KlInspectorTabSpec {
                 id: "outline".to_string(),
                 label: "Outline".to_string(),
                 icon: "outline".to_string(),
@@ -315,37 +311,37 @@ pub fn build_inspector_tabs(
             });
         }
         tabs.extend([
-            InspectorTabSpec {
+            KlInspectorTabSpec {
                 id: "links".to_string(),
                 label: "Links".to_string(),
                 icon: "link".to_string(),
                 unread: None,
             },
-            InspectorTabSpec {
+            KlInspectorTabSpec {
                 id: "related".to_string(),
                 label: "Related".to_string(),
                 icon: "search".to_string(),
                 unread: None,
             },
-            InspectorTabSpec {
+            KlInspectorTabSpec {
                 id: "properties".to_string(),
                 label: "Properties".to_string(),
                 icon: "sliders".to_string(),
                 unread: None,
             },
-            InspectorTabSpec {
+            KlInspectorTabSpec {
                 id: "query".to_string(),
                 label: "Query".to_string(),
                 icon: "table".to_string(),
                 unread: None,
             },
-            InspectorTabSpec {
+            KlInspectorTabSpec {
                 id: "history".to_string(),
                 label: "History".to_string(),
                 icon: "history".to_string(),
                 unread: None,
             },
-            InspectorTabSpec {
+            KlInspectorTabSpec {
                 id: "reviews".to_string(),
                 label: "Reviews".to_string(),
                 icon: "reviews".to_string(),
@@ -364,113 +360,59 @@ pub fn build_inspector_tabs(
             .map(|t| t.id.clone())
             .unwrap_or_else(|| "chat".to_string())
     };
-    InspectorModelSpec {
+    KlInspectorModelSpec {
         active_tab_id: resolved_active_id,
         tabs,
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct ExtractHeadingsInput {
-    segments: Vec<ProseSegmentInput>,
+#[uniffi::export]
+pub fn kl_inspector_extract_headings(segments: Vec<KlProseSegmentInput>) -> Vec<KlOutlineHeading> {
+    extract_headings(&segments)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ParseHeadingIndexInput {
-    item_id: String,
+#[uniffi::export]
+pub fn kl_inspector_parse_heading_index(item_id: String) -> Option<i64> {
+    parse_heading_index(&item_id)
 }
 
-#[derive(Debug, Deserialize)]
-struct BuildOutlineInput {
-    headings: Vec<OutlineHeading>,
+#[uniffi::export]
+pub fn kl_inspector_build_outline(headings: Vec<KlOutlineHeading>) -> KlOutlineSectionPayload {
+    build_outline_section(&headings)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ScreenLabelInput {
+#[uniffi::export]
+pub fn kl_inspector_screen_label(
     kind: String,
-    #[serde(default)]
     start_kind: Option<String>,
-    #[serde(default)]
     folder: Option<String>,
+) -> String {
+    screen_label(&kind, start_kind.as_deref(), folder.as_deref())
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ParseGeneralChatInput {
-    payload_json: Option<String>,
+#[uniffi::export]
+pub fn kl_inspector_parse_general_chat_id(payload_json: Option<String>) -> Option<String> {
+    parse_general_chat_id(payload_json.as_deref())
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BuildTabsInput {
+#[uniffi::export]
+pub fn kl_inspector_build_tabs(
     is_page: bool,
     show_outline: bool,
-    pending_reviews: usize,
+    pending_reviews: u32,
     active_tab_id: String,
+) -> KlInspectorModelSpec {
+    build_inspector_tabs(
+        is_page,
+        show_outline,
+        pending_reviews as usize,
+        &active_tab_id,
+    )
 }
 
-#[derive(Debug, Deserialize)]
-struct StatsInput {
-    markdown: String,
-}
-
-pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
-    match op {
-        "inspector.extract_headings" => {
-            let input: ExtractHeadingsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&extract_headings(&input.segments)).map_err(|e| e.to_string())
-        }
-        "inspector.parse_heading_index" => {
-            let input: ParseHeadingIndexInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({
-                "index": parse_heading_index(&input.item_id)
-            }))
-            .map_err(|e| e.to_string())
-        }
-        "inspector.build_outline" => {
-            let input: BuildOutlineInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&build_outline_section(&input.headings))
-                .map_err(|e| e.to_string())
-        }
-        "inspector.screen_label" => {
-            let input: ScreenLabelInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let label = screen_label(
-                &input.kind,
-                input.start_kind.as_deref(),
-                input.folder.as_deref(),
-            );
-            serde_json::to_string(&serde_json::json!({ "label": label })).map_err(|e| e.to_string())
-        }
-        "inspector.parse_general_chat_id" => {
-            let input: ParseGeneralChatInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let chat_id = parse_general_chat_id(input.payload_json.as_deref());
-            serde_json::to_string(&serde_json::json!({ "chatId": chat_id }))
-                .map_err(|e| e.to_string())
-        }
-        "inspector.build_tabs" => {
-            let input: BuildTabsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let spec = build_inspector_tabs(
-                input.is_page,
-                input.show_outline,
-                input.pending_reviews,
-                &input.active_tab_id,
-            );
-            serde_json::to_string(&spec).map_err(|e| e.to_string())
-        }
-        "inspector.stats" => {
-            let input: StatsInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&document_stats(&input.markdown)).map_err(|e| e.to_string())
-        }
-        _ => Err(format!("unknown inspector op: {op}")),
-    }
+#[uniffi::export]
+pub fn kl_inspector_stats(markdown: String) -> KlDocumentStats {
+    document_stats(&markdown)
 }
 
 #[cfg(test)]
@@ -480,7 +422,7 @@ mod tests {
     #[test]
     fn extract_headings_skips_fences_and_computes_utf16_offsets() {
         let md = "# Top Title\n\nIntro 🚀.\n\n```markdown\n# Not A Heading\n```\n\n## Details";
-        let headings = extract_headings(&[ProseSegmentInput {
+        let headings = extract_headings(&[KlProseSegmentInput {
             segment_index: 0,
             text: md.to_string(),
         }]);
@@ -501,7 +443,7 @@ mod tests {
     #[test]
     fn outline_indentation_and_tabs_builder() {
         let headings = vec![
-            OutlineHeading {
+            KlOutlineHeading {
                 index: 0,
                 level: 2,
                 text: "Overview".into(),
@@ -509,7 +451,7 @@ mod tests {
                 utf16_location: 0,
                 utf16_length: 11,
             },
-            OutlineHeading {
+            KlOutlineHeading {
                 index: 1,
                 level: 3,
                 text: "Architecture".into(),

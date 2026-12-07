@@ -3,24 +3,21 @@
 
 use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SelectionModifier {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum KlSelectionModifier {
     None,
     Toggle,
     Extend,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct LibrarySelectionState {
+#[derive(Debug, Clone, PartialEq, Eq, Default, uniffi::Record)]
+pub struct KlLibrarySelectionState {
     pub selected: Vec<String>,
     pub focused: Option<String>,
     pub anchor: Option<String>,
 }
 
-impl LibrarySelectionState {
+impl KlLibrarySelectionState {
     fn selected_set(&self) -> HashSet<String> {
         self.selected.iter().cloned().collect()
     }
@@ -31,10 +28,10 @@ impl LibrarySelectionState {
         self.selected = list;
     }
 
-    pub fn click(&mut self, id: &str, ids: &[String], modifier: SelectionModifier) {
+    pub fn click(&mut self, id: &str, ids: &[String], modifier: KlSelectionModifier) {
         let mut set = self.selected_set();
         match modifier {
-            SelectionModifier::Toggle => {
+            KlSelectionModifier::Toggle => {
                 if set.contains(id) {
                     set.remove(id);
                     self.focused = if set.is_empty() {
@@ -53,7 +50,7 @@ impl LibrarySelectionState {
                 set.insert(id.to_string());
                 self.anchor = Some(id.to_string());
             }
-            SelectionModifier::Extend => {
+            KlSelectionModifier::Extend => {
                 if let Some(anchor) = self.anchor.as_deref() {
                     if let (Some(from), Some(to)) = (
                         ids.iter().position(|x| x == anchor),
@@ -73,7 +70,7 @@ impl LibrarySelectionState {
                     self.anchor = Some(id.to_string());
                 }
             }
-            SelectionModifier::None => {
+            KlSelectionModifier::None => {
                 set.clear();
                 set.insert(id.to_string());
                 self.anchor = Some(id.to_string());
@@ -88,11 +85,11 @@ impl LibrarySelectionState {
             return;
         }
         let Some(focused) = self.focused.as_deref() else {
-            self.click(&ids[0], ids, SelectionModifier::None);
+            self.click(&ids[0], ids, KlSelectionModifier::None);
             return;
         };
         let Some(at) = ids.iter().position(|x| x == focused) else {
-            self.click(&ids[0], ids, SelectionModifier::None);
+            self.click(&ids[0], ids, KlSelectionModifier::None);
             return;
         };
         let next_idx = (at as isize + offset).clamp(0, (ids.len() - 1) as isize) as usize;
@@ -101,9 +98,9 @@ impl LibrarySelectionState {
             &next,
             ids,
             if extend {
-                SelectionModifier::Extend
+                KlSelectionModifier::Extend
             } else {
-                SelectionModifier::None
+                KlSelectionModifier::None
             },
         );
     }
@@ -183,142 +180,96 @@ impl LibrarySelectionState {
     }
 }
 
-pub fn tap_modifier(selecting: bool, command: bool, shift: bool) -> SelectionModifier {
+pub fn tap_modifier(selecting: bool, command: bool, shift: bool) -> KlSelectionModifier {
     if shift {
-        SelectionModifier::Extend
+        KlSelectionModifier::Extend
     } else if command || selecting {
-        SelectionModifier::Toggle
+        KlSelectionModifier::Toggle
     } else {
-        SelectionModifier::None
+        KlSelectionModifier::None
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct ClickInput {
-    state: LibrarySelectionState,
+#[uniffi::export]
+pub fn kl_selection_click(
+    mut state: KlLibrarySelectionState,
     id: String,
     ids: Vec<String>,
-    modifier: SelectionModifier,
+    modifier: KlSelectionModifier,
+) -> KlLibrarySelectionState {
+    state.click(&id, &ids, modifier);
+    state
 }
 
-#[derive(Debug, Deserialize)]
-struct MoveInput {
-    state: LibrarySelectionState,
-    offset: isize,
+#[uniffi::export]
+pub fn kl_selection_move(
+    mut state: KlLibrarySelectionState,
+    offset: i64,
     ids: Vec<String>,
-    #[serde(default)]
     extend: bool,
+) -> KlLibrarySelectionState {
+    state.move_by(offset as isize, &ids, extend);
+    state
 }
 
-#[derive(Debug, Deserialize)]
-struct IdsInput {
-    state: LibrarySelectionState,
+#[uniffi::export]
+pub fn kl_selection_select_all(
+    mut state: KlLibrarySelectionState,
     ids: Vec<String>,
+) -> KlLibrarySelectionState {
+    state.select_all(&ids);
+    state
 }
 
-#[derive(Debug, Deserialize)]
-struct TargetsInput {
-    state: LibrarySelectionState,
+#[uniffi::export]
+pub fn kl_selection_prune(
+    mut state: KlLibrarySelectionState,
+    ids: Vec<String>,
+) -> KlLibrarySelectionState {
+    state.prune(&ids);
+    state
+}
+
+#[uniffi::export]
+pub fn kl_selection_toggle_all(
+    mut state: KlLibrarySelectionState,
+    ids: Vec<String>,
+) -> KlLibrarySelectionState {
+    state.toggle_all(&ids);
+    state
+}
+
+#[uniffi::export]
+pub fn kl_selection_targets(
+    state: KlLibrarySelectionState,
     id: String,
     ids: Vec<String>,
+) -> Vec<String> {
+    state.targets(&id, &ids)
 }
 
-#[derive(Debug, Deserialize)]
-struct TapModifierInput {
+#[uniffi::export]
+pub fn kl_selection_ordered(state: KlLibrarySelectionState, ids: Vec<String>) -> Vec<String> {
+    state.ordered(&ids)
+}
+
+#[uniffi::export]
+pub fn kl_selection_is_all_selected(state: KlLibrarySelectionState, ids: Vec<String>) -> bool {
+    state.is_all_selected(&ids)
+}
+
+#[uniffi::export]
+pub fn kl_selection_shows_bar(state: KlLibrarySelectionState, selecting: bool) -> bool {
+    state.shows_bar(selecting)
+}
+
+#[uniffi::export]
+pub fn kl_selection_tap_modifier(
     selecting: bool,
     command: bool,
     shift: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct ShowsBarInput {
-    state: LibrarySelectionState,
-    selecting: bool,
-}
-
-#[derive(Debug, Serialize)]
-struct BoolOut {
-    result: bool,
-}
-
-#[derive(Debug, Serialize)]
-struct ListOut {
-    items: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct ModifierOut {
-    modifier: SelectionModifier,
-}
-
-pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
-    match op {
-        "selection.click" => {
-            let mut input: ClickInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            input.state.click(&input.id, &input.ids, input.modifier);
-            serde_json::to_string(&input.state).map_err(|e| e.to_string())
-        }
-        "selection.move" => {
-            let mut input: MoveInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            input.state.move_by(input.offset, &input.ids, input.extend);
-            serde_json::to_string(&input.state).map_err(|e| e.to_string())
-        }
-        "selection.select_all" => {
-            let mut input: IdsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            input.state.select_all(&input.ids);
-            serde_json::to_string(&input.state).map_err(|e| e.to_string())
-        }
-        "selection.prune" => {
-            let mut input: IdsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            input.state.prune(&input.ids);
-            serde_json::to_string(&input.state).map_err(|e| e.to_string())
-        }
-        "selection.toggle_all" => {
-            let mut input: IdsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            input.state.toggle_all(&input.ids);
-            serde_json::to_string(&input.state).map_err(|e| e.to_string())
-        }
-        "selection.targets" => {
-            let input: TargetsInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let items = input.state.targets(&input.id, &input.ids);
-            serde_json::to_string(&ListOut { items }).map_err(|e| e.to_string())
-        }
-        "selection.ordered" => {
-            let input: IdsInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let items = input.state.ordered(&input.ids);
-            serde_json::to_string(&ListOut { items }).map_err(|e| e.to_string())
-        }
-        "selection.is_all_selected" => {
-            let input: IdsInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&BoolOut {
-                result: input.state.is_all_selected(&input.ids),
-            })
-            .map_err(|e| e.to_string())
-        }
-        "selection.shows_bar" => {
-            let input: ShowsBarInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&BoolOut {
-                result: input.state.shows_bar(input.selecting),
-            })
-            .map_err(|e| e.to_string())
-        }
-        "selection.tap_modifier" => {
-            let input: TapModifierInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&ModifierOut {
-                modifier: tap_modifier(input.selecting, input.command, input.shift),
-            })
-            .map_err(|e| e.to_string())
-        }
-        _ => Err(format!("unknown selection op: {op}")),
-    }
+) -> KlSelectionModifier {
+    tap_modifier(selecting, command, shift)
 }
 
 #[cfg(test)]
@@ -335,18 +286,18 @@ mod tests {
     #[test]
     fn click_toggle_extend_and_arrow_navigation() {
         let ids = ids();
-        let mut s = LibrarySelectionState::default();
-        s.click("b", &ids, SelectionModifier::None);
+        let mut s = KlLibrarySelectionState::default();
+        s.click("b", &ids, KlSelectionModifier::None);
         assert_eq!(s.selected, vec!["b"]);
-        s.click("d", &ids, SelectionModifier::Extend);
+        s.click("d", &ids, KlSelectionModifier::Extend);
         assert_eq!(s.selected, vec!["b", "c", "d"]);
         assert_eq!(s.focused.as_deref(), Some("d"));
-        s.click("a", &ids, SelectionModifier::Toggle);
-        s.click("c", &ids, SelectionModifier::Toggle);
+        s.click("a", &ids, KlSelectionModifier::Toggle);
+        s.click("c", &ids, KlSelectionModifier::Toggle);
         assert_eq!(s.targets("b", &ids), vec!["a", "b", "d"]);
         assert_eq!(s.targets("e", &ids), vec!["e"]);
 
-        let mut nav = LibrarySelectionState::default();
+        let mut nav = KlLibrarySelectionState::default();
         nav.move_by(1, &ids, false);
         assert_eq!(nav.focused.as_deref(), Some("a"));
         nav.move_by(3, &ids, false);
@@ -360,12 +311,12 @@ mod tests {
     #[test]
     fn anchor_resets_when_deselected_and_toggle_all() {
         let ids = ids();
-        let mut s = LibrarySelectionState::default();
-        s.click("b", &ids, SelectionModifier::Toggle);
-        s.click("b", &ids, SelectionModifier::Toggle);
+        let mut s = KlLibrarySelectionState::default();
+        s.click("b", &ids, KlSelectionModifier::Toggle);
+        s.click("b", &ids, KlSelectionModifier::Toggle);
         assert!(s.selected.is_empty());
         assert_eq!(s.anchor, None);
-        s.click("d", &ids, SelectionModifier::Extend);
+        s.click("d", &ids, KlSelectionModifier::Extend);
         assert_eq!(s.selected, vec!["d"]);
         s.toggle_all(&ids);
         assert!(s.is_all_selected(&ids));

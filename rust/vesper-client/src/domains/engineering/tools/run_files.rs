@@ -3,9 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct DiffRow {
+pub struct EnTlDiffRow {
     pub id: i64,
     pub kind: String,
     pub text: String,
@@ -13,15 +13,19 @@ pub struct DiffRow {
     pub new_line: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub type DiffRow = EnTlDiffRow;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct DiffHunk {
+pub struct EnTlDiffHunk {
     pub id: i64,
     pub header: String,
     pub old_start: i64,
     pub new_start: i64,
-    pub rows: Vec<DiffRow>,
+    pub rows: Vec<EnTlDiffRow>,
 }
+
+pub type DiffHunk = EnTlDiffHunk;
 
 pub fn language_for_path(path: &str) -> Option<&'static str> {
     let name = path
@@ -352,6 +356,70 @@ pub fn synthesize_edit_diff(old_string: &str, new_string: &str, start_line: i64)
         new_start,
         rows,
     }
+}
+
+// --- Typed UniFFI exports ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EnTlDiffRowKind {
+    Hunk,
+    Meta,
+    Addition,
+    Deletion,
+    Context,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnTlSplitPath {
+    pub file_name: String,
+    pub directory: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnTlHunkHeader {
+    pub old_start: i64,
+    pub new_start: i64,
+}
+
+#[uniffi::export]
+pub fn en_tl_rf_language_for_path(path: String) -> Option<String> {
+    language_for_path(&path).map(str::to_string)
+}
+
+#[uniffi::export]
+pub fn en_tl_rf_split_path(path: String) -> EnTlSplitPath {
+    let (file_name, directory) = split_path(&path);
+    EnTlSplitPath {
+        file_name,
+        directory,
+    }
+}
+
+#[uniffi::export]
+pub fn en_tl_rf_parse_hunk_header(line: String) -> Option<EnTlHunkHeader> {
+    parse_hunk_header(&line).map(|(old_start, new_start)| EnTlHunkHeader {
+        old_start,
+        new_start,
+    })
+}
+
+#[uniffi::export]
+pub fn en_tl_rf_parse_patch(patch: String) -> Vec<EnTlDiffRow> {
+    parse_patch(&patch)
+}
+
+#[uniffi::export]
+pub fn en_tl_rf_parse_hunks(patch: String) -> Vec<EnTlDiffHunk> {
+    parse_hunks(&patch)
+}
+
+#[uniffi::export]
+pub fn en_tl_rf_synthesize_edit_diff(
+    old_string: String,
+    new_string: String,
+    start_line: i64,
+) -> EnTlDiffHunk {
+    synthesize_edit_diff(&old_string, &new_string, start_line)
 }
 
 // MARK: - Wire DTOs & Dispatch

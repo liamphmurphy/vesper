@@ -265,6 +265,96 @@ pub fn parse_rich_blocks(markdown: &str) -> Vec<ScannedRichBlock> {
     blocks
 }
 
+// MARK: - UniFFI Exports
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeScannedRichBlock {
+    pub id: String,
+    pub source_range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub utf8_byte_start: i64,
+    pub utf8_byte_end: i64,
+    pub original_raw_text: String,
+    pub line_ending: String,
+    pub opening_indent: String,
+    pub fence_char: String,
+    pub fence_length: i64,
+    pub info_string: String,
+    pub tag: String,
+    pub body: String,
+}
+
+impl From<ScannedRichBlock> for KeScannedRichBlock {
+    fn from(b: ScannedRichBlock) -> Self {
+        Self {
+            id: b.id,
+            source_range: b.source_range.into(),
+            utf8_byte_start: b.utf8_byte_start as i64,
+            utf8_byte_end: b.utf8_byte_end as i64,
+            original_raw_text: b.original_raw_text,
+            line_ending: b.line_ending,
+            opening_indent: b.opening_indent,
+            fence_char: b.fence_char,
+            fence_length: b.fence_length as i64,
+            info_string: b.info_string,
+            tag: b.tag,
+            body: b.body,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn ke_rich_block_is_supported_fence_info(info: Option<String>) -> bool {
+    is_supported_fence_info(info.as_deref())
+}
+
+#[uniffi::export]
+pub fn ke_rich_block_minimum_safe_fence_length(body: String, fence_char: String) -> i64 {
+    let ch = fence_char.chars().next().unwrap_or('`');
+    minimum_safe_fence_length(&body, ch) as i64
+}
+
+#[uniffi::export]
+pub fn ke_rich_block_fenced_markdown(tag: String, body: String, line_ending: String) -> String {
+    fenced_markdown(&tag, &body, &line_ending)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[uniffi::export]
+pub fn ke_rich_block_serialize(
+    is_dirty: bool,
+    original_raw_text: String,
+    body: String,
+    line_ending: String,
+    opening_indent: String,
+    fence_char: String,
+    fence_length: i64,
+    info_string: String,
+) -> String {
+    serialize_rich_block(
+        is_dirty,
+        &original_raw_text,
+        &body,
+        &line_ending,
+        &opening_indent,
+        &fence_char,
+        fence_length.max(0) as usize,
+        &info_string,
+    )
+}
+
+#[uniffi::export]
+pub fn ke_rich_block_normalize_line_endings(text: String, target: String) -> String {
+    normalize_line_endings(&text, &target)
+}
+
+#[uniffi::export]
+pub fn ke_rich_block_parse_rich_blocks(markdown: String) -> Vec<KeScannedRichBlock> {
+    parse_rich_blocks(&markdown)
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

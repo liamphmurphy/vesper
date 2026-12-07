@@ -3,8 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde::{Deserialize, Serialize};
-
 pub const PALETTE_HEX: [&str; 8] = [
     "#9B8CFF", "#3FC1B0", "#F0BF4C", "#4EA7FC", "#F48A98", "#F59E5B", "#6FCF97", "#C89BFF",
 ];
@@ -13,51 +11,64 @@ pub const UNRESOLVED_NODE_PREFIX: &str = "unresolved:";
 pub const MIN_SCALE: f64 = 0.3;
 pub const MAX_SCALE: f64 = 6.0;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GraphInputNode {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlGraphInputNode {
     pub id: String,
     pub group: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GraphInputLink {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlGraphInputLink {
     pub source: String,
     pub target: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GraphPlacedNode {
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct KlGraphPlacedNode {
     pub id: String,
     pub x: f64,
     pub y: f64,
     pub degree: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct GraphBounds {
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct KlGraphBounds {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GraphGroup {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlGraphGroup {
     pub name: String,
     pub color_hex: String,
     pub count: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GraphViewport {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KlGraphScope {
+    Global,
+    Local,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct KlGraphViewport {
+    #[uniffi(default = 0.0)]
     pub pan_x: f64,
+    #[uniffi(default = 0.0)]
     pub pan_y: f64,
+    #[uniffi(default = 1.0)]
     pub scale: f64,
 }
 
-impl Default for GraphViewport {
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct KlGraphPoint2D {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Default for KlGraphViewport {
     fn default() -> Self {
         Self {
             pan_x: 0.0,
@@ -67,13 +78,13 @@ impl Default for GraphViewport {
     }
 }
 
-impl GraphViewport {
+impl KlGraphViewport {
     pub fn clamp_scale(value: f64) -> f64 {
         value.clamp(MIN_SCALE, MAX_SCALE)
     }
 
     pub fn pixels_per_world_unit(
-        bounds: GraphBounds,
+        bounds: KlGraphBounds,
         canvas_width: f64,
         canvas_height: f64,
         scale: f64,
@@ -90,7 +101,7 @@ impl GraphViewport {
         (canvas_width / view_w).min(canvas_height / view_h)
     }
 
-    pub fn unit_size(&self, bounds: GraphBounds) -> f64 {
+    pub fn unit_size(&self, bounds: KlGraphBounds) -> f64 {
         let w = bounds.width / self.scale;
         let h = bounds.height / self.scale;
         w.max(h * 1.6) / 1200.0
@@ -100,7 +111,7 @@ impl GraphViewport {
         &self,
         x: f64,
         y: f64,
-        bounds: GraphBounds,
+        bounds: KlGraphBounds,
         canvas_width: f64,
         canvas_height: f64,
     ) -> (f64, f64) {
@@ -117,7 +128,7 @@ impl GraphViewport {
         &self,
         x: f64,
         y: f64,
-        bounds: GraphBounds,
+        bounds: KlGraphBounds,
         canvas_width: f64,
         canvas_height: f64,
     ) -> (f64, f64) {
@@ -146,7 +157,7 @@ impl GraphViewport {
         factor: f64,
         anchor_x: f64,
         anchor_y: f64,
-        bounds: GraphBounds,
+        bounds: KlGraphBounds,
         canvas_width: f64,
         canvas_height: f64,
     ) -> Self {
@@ -176,7 +187,7 @@ impl GraphViewport {
         delta_y: f64,
         canvas_width: f64,
         canvas_height: f64,
-        bounds: GraphBounds,
+        bounds: KlGraphBounds,
     ) -> Self {
         let ppu = Self::pixels_per_world_unit(bounds, canvas_width, canvas_height, self.scale);
         if ppu <= 0.0 {
@@ -190,9 +201,8 @@ impl GraphViewport {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GraphRenderNode {
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct KlGraphRenderNode {
     pub id: String,
     pub title: String,
     pub path: String,
@@ -209,9 +219,8 @@ pub struct GraphRenderNode {
     pub show_label: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GraphRenderEdge {
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KlGraphRenderEdge {
     pub source: String,
     pub target: String,
     pub is_unresolved: bool,
@@ -219,74 +228,50 @@ pub struct GraphRenderEdge {
     pub is_dimmed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GraphSnapshot {
-    pub placed: Vec<GraphPlacedNode>,
-    pub nodes: Vec<GraphRenderNode>,
-    pub edges: Vec<GraphRenderEdge>,
-    pub groups: Vec<GraphGroup>,
-    pub bounds: GraphBounds,
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct KlGraphSnapshot {
+    pub placed: Vec<KlGraphPlacedNode>,
+    pub nodes: Vec<KlGraphRenderNode>,
+    pub edges: Vec<KlGraphRenderEdge>,
+    pub groups: Vec<KlGraphGroup>,
+    pub bounds: KlGraphBounds,
     pub unresolved_count: i64,
     pub total_link_count: i64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NetworkNodeInput {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlGraphNetworkNode {
     pub id: String,
     pub title: String,
     pub path: String,
     pub audience: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NetworkLinkInput {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlGraphNetworkLink {
     pub source: String,
-    #[serde(default)]
     pub target: Option<String>,
-    #[serde(default)]
     pub unresolved: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GraphFilterInput {
-    #[serde(default)]
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlGraphFilterInput {
     pub search: String,
-    #[serde(default = "default_true")]
     pub show_orphans: bool,
-    #[serde(default)]
     pub show_unresolved: bool,
-    #[serde(default)]
     pub include_agent: bool,
-    #[serde(default)]
     pub audience: Option<String>,
-    #[serde(default = "default_global")]
-    pub scope: String,
-    #[serde(default)]
+    pub scope: KlGraphScope,
     pub focus_page_id: Option<String>,
-    #[serde(default = "default_one")]
     pub hops: i64,
-}
-
-fn default_true() -> bool {
-    true
-}
-fn default_global() -> String {
-    "Global".to_string()
-}
-fn default_one() -> i64 {
-    1
 }
 
 /// Deterministic force layout matching `web/lib/knowledge-graph.ts`.
 pub fn layout_graph(
-    nodes: &[GraphInputNode],
-    links: &[GraphInputLink],
+    nodes: &[KlGraphInputNode],
+    links: &[KlGraphInputLink],
     iterations: usize,
-) -> Vec<GraphPlacedNode> {
+) -> Vec<KlGraphPlacedNode> {
     let n = nodes.len();
     if n == 0 {
         return Vec::new();
@@ -418,7 +403,7 @@ pub fn layout_graph(
     nodes
         .iter()
         .enumerate()
-        .map(|(i, node)| GraphPlacedNode {
+        .map(|(i, node)| KlGraphPlacedNode {
             id: node.id.clone(),
             x: x[i],
             y: y[i],
@@ -427,9 +412,9 @@ pub fn layout_graph(
         .collect()
 }
 
-pub fn bounds_of(placed: &[GraphPlacedNode], margin: f64) -> GraphBounds {
+pub fn bounds_of(placed: &[KlGraphPlacedNode], margin: f64) -> KlGraphBounds {
     if placed.is_empty() {
-        return GraphBounds {
+        return KlGraphBounds {
             x: -100.0,
             y: -100.0,
             width: 200.0,
@@ -446,7 +431,7 @@ pub fn bounds_of(placed: &[GraphPlacedNode], margin: f64) -> GraphBounds {
         x1 = x1.max(p.x);
         y1 = y1.max(p.y);
     }
-    GraphBounds {
+    KlGraphBounds {
         x: x0 - margin,
         y: y0 - margin,
         width: x1 - x0 + margin * 2.0,
@@ -467,7 +452,7 @@ pub fn group_name(path: &str) -> String {
     }
 }
 
-pub fn neighborhood(node_id: &str, edges: &[GraphInputLink], hops: usize) -> HashSet<String> {
+pub fn neighborhood(node_id: &str, edges: &[KlGraphInputLink], hops: usize) -> HashSet<String> {
     let mut adjacency: HashMap<&str, Vec<&str>> = HashMap::new();
     for e in edges {
         adjacency
@@ -538,20 +523,20 @@ pub fn label_opacity(
 }
 
 pub fn build_snapshot(
-    nodes: &[NetworkNodeInput],
-    links: &[NetworkLinkInput],
-    filter: &GraphFilterInput,
+    nodes: &[KlGraphNetworkNode],
+    links: &[KlGraphNetworkLink],
+    filter: &KlGraphFilterInput,
     hovered_node_id: Option<&str>,
     selected_node_id: Option<&str>,
-    viewport: GraphViewport,
+    viewport: KlGraphViewport,
     iterations: usize,
-) -> GraphSnapshot {
+) -> KlGraphSnapshot {
     let unresolved_count = links
         .iter()
         .filter(|l| l.unresolved.as_deref().is_some_and(|u| !u.is_empty()))
         .count() as i64;
 
-    let mut base_nodes: Vec<NetworkNodeInput> = nodes
+    let mut base_nodes: Vec<KlGraphNetworkNode> = nodes
         .iter()
         .filter(|node| {
             if let Some(aud) = filter.audience.as_deref()
@@ -569,7 +554,7 @@ pub fn build_snapshot(
     let mut allowed_ids: HashSet<String> = base_nodes.iter().map(|n| n.id.clone()).collect();
 
     let mut raw_edges: Vec<(String, String, bool)> = Vec::new();
-    let mut unresolved_node_map: HashMap<String, NetworkNodeInput> = HashMap::new();
+    let mut unresolved_node_map: HashMap<String, KlGraphNetworkNode> = HashMap::new();
 
     for link in links {
         if !allowed_ids.contains(&link.source) {
@@ -585,7 +570,7 @@ pub fn build_snapshot(
             let ghost_id = format!("{UNRESOLVED_NODE_PREFIX}{}", missing.to_lowercase());
             unresolved_node_map
                 .entry(ghost_id.clone())
-                .or_insert_with(|| NetworkNodeInput {
+                .or_insert_with(|| KlGraphNetworkNode {
                     id: ghost_id.clone(),
                     title: missing.to_string(),
                     path: format!("Unresolved/{missing}"),
@@ -596,7 +581,7 @@ pub fn build_snapshot(
     }
 
     if filter.show_unresolved && !unresolved_node_map.is_empty() {
-        let mut ghosts: Vec<NetworkNodeInput> = unresolved_node_map.into_values().collect();
+        let mut ghosts: Vec<KlGraphNetworkNode> = unresolved_node_map.into_values().collect();
         ghosts.sort_by_key(|a| a.title.to_lowercase());
         for g in &ghosts {
             allowed_ids.insert(g.id.clone());
@@ -604,14 +589,14 @@ pub fn build_snapshot(
         base_nodes.extend(ghosts);
     }
 
-    let input_links_all: Vec<GraphInputLink> = raw_edges
+    let input_links_all: Vec<KlGraphInputLink> = raw_edges
         .iter()
-        .map(|(s, t, _)| GraphInputLink {
+        .map(|(s, t, _)| KlGraphInputLink {
             source: s.clone(),
             target: t.clone(),
         })
         .collect();
-    if filter.scope == "Local"
+    if filter.scope == KlGraphScope::Local
         && let Some(focus_id) = filter.focus_page_id.as_deref()
         && allowed_ids.contains(focus_id)
     {
@@ -627,7 +612,7 @@ pub fn build_snapshot(
         linked_ids.insert(s.clone());
         linked_ids.insert(t.clone());
     }
-    let filtered_nodes: Vec<NetworkNodeInput> = base_nodes
+    let filtered_nodes: Vec<KlGraphNetworkNode> = base_nodes
         .into_iter()
         .filter(|n| filter.show_orphans || linked_ids.contains(&n.id))
         .collect();
@@ -638,7 +623,7 @@ pub fn build_snapshot(
         .collect();
 
     let mut group_counts: HashMap<String, i64> = HashMap::new();
-    let mut input_nodes: Vec<GraphInputNode> = Vec::with_capacity(filtered_nodes.len());
+    let mut input_nodes: Vec<KlGraphInputNode> = Vec::with_capacity(filtered_nodes.len());
     for node in &filtered_nodes {
         let group = if node.id.starts_with(UNRESOLVED_NODE_PREFIX) {
             "Unresolved".to_string()
@@ -646,7 +631,7 @@ pub fn build_snapshot(
             group_name(&node.path)
         };
         *group_counts.entry(group.clone()).or_insert(0) += 1;
-        input_nodes.push(GraphInputNode {
+        input_nodes.push(KlGraphInputNode {
             id: node.id.clone(),
             group,
         });
@@ -654,11 +639,11 @@ pub fn build_snapshot(
 
     let mut group_vec: Vec<(String, i64)> = group_counts.into_iter().collect();
     group_vec.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let sorted_groups: Vec<GraphGroup> = group_vec
+    let sorted_groups: Vec<KlGraphGroup> = group_vec
         .into_iter()
         .take(PALETTE_HEX.len())
         .enumerate()
-        .map(|(idx, (name, count))| GraphGroup {
+        .map(|(idx, (name, count))| KlGraphGroup {
             name,
             color_hex: PALETTE_HEX[idx].to_string(),
             count,
@@ -669,9 +654,9 @@ pub fn build_snapshot(
         .map(|g| (g.name.as_str(), g.color_hex.as_str()))
         .collect();
 
-    let layout_links: Vec<GraphInputLink> = final_raw_edges
+    let layout_links: Vec<KlGraphInputLink> = final_raw_edges
         .iter()
-        .map(|(s, t, _)| GraphInputLink {
+        .map(|(s, t, _)| KlGraphInputLink {
             source: s.clone(),
             target: t.clone(),
         })
@@ -683,9 +668,9 @@ pub fn build_snapshot(
     let active_neighbors = active_focus.map(|f| neighborhood(f, &layout_links, 1));
     let query = filter.search.trim().to_lowercase();
 
-    let node_meta_by_id: HashMap<&str, &NetworkNodeInput> =
+    let node_meta_by_id: HashMap<&str, &KlGraphNetworkNode> =
         filtered_nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let render_nodes: Vec<GraphRenderNode> = placed
+    let render_nodes: Vec<KlGraphRenderNode> = placed
         .iter()
         .filter_map(|p| {
             let meta = node_meta_by_id.get(p.id.as_str())?;
@@ -724,7 +709,7 @@ pub fn build_snapshot(
                         .to_string(),
                 )
             };
-            Some(GraphRenderNode {
+            Some(KlGraphRenderNode {
                 id: p.id.clone(),
                 title: meta.title.clone(),
                 path: meta.path.clone(),
@@ -743,12 +728,12 @@ pub fn build_snapshot(
         })
         .collect();
 
-    let render_edges: Vec<GraphRenderEdge> = final_raw_edges
+    let render_edges: Vec<KlGraphRenderEdge> = final_raw_edges
         .iter()
         .map(|(source, target, unresolved)| {
             let lit = active_focus.is_some_and(|f| source.as_str() == f || target.as_str() == f);
             let dimmed = active_neighbors.is_some() && !lit;
-            GraphRenderEdge {
+            KlGraphRenderEdge {
                 source: source.clone(),
                 target: target.clone(),
                 is_unresolved: *unresolved,
@@ -758,7 +743,7 @@ pub fn build_snapshot(
         })
         .collect();
 
-    GraphSnapshot {
+    KlGraphSnapshot {
         placed,
         nodes: render_nodes,
         edges: render_edges,
@@ -769,22 +754,28 @@ pub fn build_snapshot(
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RelaxNode {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlGraphRelaxNode {
     pub id: String,
     pub x: f64,
     pub y: f64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct RelaxEdge {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlGraphRelaxEdge {
     pub source: String,
     pub target: String,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlGraphRelaxResult {
+    pub nodes: Vec<KlGraphRelaxNode>,
+    pub max_displacement: f64,
+}
+
 pub fn relax_step(
-    nodes: &mut [RelaxNode],
-    edges: &[RelaxEdge],
+    nodes: &mut [KlGraphRelaxNode],
+    edges: &[KlGraphRelaxEdge],
     pinned_node_id: Option<&str>,
     alpha: f64,
 ) -> f64 {
@@ -883,8 +874,8 @@ pub fn relax_step(
     max_displacement
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct HitTestNode {
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KlGraphHitTestNode {
     pub id: String,
     pub x: f64,
     pub y: f64,
@@ -895,10 +886,10 @@ pub struct HitTestNode {
 pub fn hit_test(
     world_x: f64,
     world_y: f64,
-    nodes: &[HitTestNode],
+    nodes: &[KlGraphHitTestNode],
     min_hit_radius: f64,
 ) -> Option<String> {
-    let mut best: Option<&HitTestNode> = None;
+    let mut best: Option<&KlGraphHitTestNode> = None;
     let mut best_dist_sq = f64::INFINITY;
     for node in nodes {
         let hit_r = (node.radius * 1.4).max(min_hit_radius);
@@ -916,307 +907,175 @@ pub fn hit_test(
     best.map(|n| n.id.clone())
 }
 
-// MARK: - JSON Dispatch
+// MARK: - UniFFI Exports
 
-#[derive(Debug, Deserialize)]
-struct LayoutInput {
-    nodes: Vec<GraphInputNode>,
-    links: Vec<GraphInputLink>,
-    #[serde(default = "default_iterations")]
-    iterations: usize,
-}
-fn default_iterations() -> usize {
-    220
+#[uniffi::export]
+pub fn kl_graph_layout(
+    nodes: Vec<KlGraphInputNode>,
+    links: Vec<KlGraphInputLink>,
+    iterations: u32,
+) -> Vec<KlGraphPlacedNode> {
+    layout_graph(&nodes, &links, iterations as usize)
 }
 
-#[derive(Debug, Deserialize)]
-struct BoundsInput {
-    placed: Vec<GraphPlacedNode>,
-    #[serde(default = "default_margin")]
-    margin: f64,
-}
-fn default_margin() -> f64 {
-    60.0
+#[uniffi::export]
+pub fn kl_graph_bounds(placed: Vec<KlGraphPlacedNode>, margin: f64) -> KlGraphBounds {
+    bounds_of(&placed, margin)
 }
 
-#[derive(Debug, Deserialize)]
-struct GroupNameInput {
-    path: String,
+#[uniffi::export]
+pub fn kl_graph_group_name(path: String) -> String {
+    group_name(&path)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct NeighborhoodInput {
+#[uniffi::export]
+pub fn kl_graph_neighborhood(
     node_id: String,
-    edges: Vec<GraphInputLink>,
-    #[serde(default = "default_one_usize")]
-    hops: usize,
-}
-fn default_one_usize() -> usize {
-    1
+    edges: Vec<KlGraphInputLink>,
+    hops: u32,
+) -> Vec<String> {
+    let mut ids: Vec<String> = neighborhood(&node_id, &edges, hops as usize)
+        .into_iter()
+        .collect();
+    ids.sort();
+    ids
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BuildSnapshotInput {
-    nodes: Vec<NetworkNodeInput>,
-    links: Vec<NetworkLinkInput>,
-    filter: GraphFilterInput,
-    #[serde(default)]
+#[uniffi::export]
+pub fn kl_graph_build_snapshot(
+    nodes: Vec<KlGraphNetworkNode>,
+    links: Vec<KlGraphNetworkLink>,
+    filter: KlGraphFilterInput,
     hovered_node_id: Option<String>,
-    #[serde(default)]
     selected_node_id: Option<String>,
-    #[serde(default)]
-    viewport: GraphViewport,
-    #[serde(default = "default_iterations")]
-    iterations: usize,
+    viewport: KlGraphViewport,
+    iterations: u32,
+) -> KlGraphSnapshot {
+    build_snapshot(
+        &nodes,
+        &links,
+        &filter,
+        hovered_node_id.as_deref(),
+        selected_node_id.as_deref(),
+        viewport,
+        iterations as usize,
+    )
 }
 
-#[derive(Debug, Deserialize)]
-struct NodeRadiusInput {
-    degree: i64,
-    unit: f64,
+#[uniffi::export]
+pub fn kl_graph_node_radius(degree: i64, unit: f64) -> f64 {
+    node_radius(degree, unit)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LabelOpacityInput {
+#[uniffi::export]
+pub fn kl_graph_label_opacity(
     scale: f64,
-    node_count: usize,
+    node_count: u32,
     degree: i64,
     is_focused: bool,
     matches_search: bool,
     has_search: bool,
+) -> f64 {
+    label_opacity(
+        scale,
+        node_count as usize,
+        degree,
+        is_focused,
+        matches_search,
+        has_search,
+    )
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RelaxInput {
-    nodes: Vec<RelaxNode>,
-    edges: Vec<RelaxEdge>,
-    #[serde(default)]
+#[uniffi::export]
+pub fn kl_graph_relax_step(
+    mut nodes: Vec<KlGraphRelaxNode>,
+    edges: Vec<KlGraphRelaxEdge>,
     pinned_node_id: Option<String>,
-    #[serde(default = "default_alpha")]
     alpha: f64,
-}
-fn default_alpha() -> f64 {
-    0.35
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RelaxOutput {
-    nodes: Vec<RelaxNode>,
-    max_displacement: f64,
+) -> KlGraphRelaxResult {
+    let max_displacement = relax_step(&mut nodes, &edges, pinned_node_id.as_deref(), alpha);
+    KlGraphRelaxResult {
+        nodes,
+        max_displacement,
+    }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HitTestInput {
+#[uniffi::export]
+pub fn kl_graph_hit_test(
     world_x: f64,
     world_y: f64,
-    nodes: Vec<HitTestNode>,
-    #[serde(default = "default_min_hit_radius")]
+    nodes: Vec<KlGraphHitTestNode>,
     min_hit_radius: f64,
-}
-fn default_min_hit_radius() -> f64 {
-    8.0
+) -> Option<String> {
+    hit_test(world_x, world_y, &nodes, min_hit_radius)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ViewportZoomAroundInput {
-    viewport: GraphViewport,
+#[uniffi::export]
+pub fn kl_graph_viewport_zoom_around(
+    viewport: KlGraphViewport,
     factor: f64,
     anchor_x: f64,
     anchor_y: f64,
-    bounds: GraphBounds,
+    bounds: KlGraphBounds,
     canvas_width: f64,
     canvas_height: f64,
+) -> KlGraphViewport {
+    viewport.zoomed_around(
+        factor,
+        anchor_x,
+        anchor_y,
+        bounds,
+        canvas_width,
+        canvas_height,
+    )
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ViewportPanInput {
-    viewport: GraphViewport,
+#[uniffi::export]
+pub fn kl_graph_viewport_pan(
+    viewport: KlGraphViewport,
     delta_x: f64,
     delta_y: f64,
     canvas_width: f64,
     canvas_height: f64,
-    bounds: GraphBounds,
+    bounds: KlGraphBounds,
+) -> KlGraphViewport {
+    viewport.panned(delta_x, delta_y, canvas_width, canvas_height, bounds)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ViewportPointInput {
-    viewport: GraphViewport,
+#[uniffi::export]
+pub fn kl_graph_viewport_world_to_screen(
+    viewport: KlGraphViewport,
     x: f64,
     y: f64,
-    bounds: GraphBounds,
+    bounds: KlGraphBounds,
     canvas_width: f64,
     canvas_height: f64,
+) -> KlGraphPoint2D {
+    let (sx, sy) = viewport.world_to_screen(x, y, bounds, canvas_width, canvas_height);
+    KlGraphPoint2D { x: sx, y: sy }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ViewportPpuInput {
-    bounds: GraphBounds,
+#[uniffi::export]
+pub fn kl_graph_viewport_screen_to_world(
+    viewport: KlGraphViewport,
+    x: f64,
+    y: f64,
+    bounds: KlGraphBounds,
+    canvas_width: f64,
+    canvas_height: f64,
+) -> KlGraphPoint2D {
+    let (wx, wy) = viewport.screen_to_world(x, y, bounds, canvas_width, canvas_height);
+    KlGraphPoint2D { x: wx, y: wy }
+}
+
+#[uniffi::export]
+pub fn kl_graph_viewport_ppu(
+    bounds: KlGraphBounds,
     canvas_width: f64,
     canvas_height: f64,
     scale: f64,
-}
-
-pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
-    match op {
-        "graph.layout" => {
-            let input: LayoutInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let out = layout_graph(&input.nodes, &input.links, input.iterations);
-            serde_json::to_string(&out).map_err(|e| e.to_string())
-        }
-        "graph.bounds" => {
-            let input: BoundsInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&bounds_of(&input.placed, input.margin))
-                .map_err(|e| e.to_string())
-        }
-        "graph.group_name" => {
-            let input: GroupNameInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(&serde_json::json!({ "name": group_name(&input.path) }))
-                .map_err(|e| e.to_string())
-        }
-        "graph.neighborhood" => {
-            let input: NeighborhoodInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let mut ids: Vec<String> = neighborhood(&input.node_id, &input.edges, input.hops)
-                .into_iter()
-                .collect();
-            ids.sort();
-            serde_json::to_string(&serde_json::json!({ "ids": ids })).map_err(|e| e.to_string())
-        }
-        "graph.build_snapshot" => {
-            let input: BuildSnapshotInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let snap = build_snapshot(
-                &input.nodes,
-                &input.links,
-                &input.filter,
-                input.hovered_node_id.as_deref(),
-                input.selected_node_id.as_deref(),
-                input.viewport,
-                input.iterations,
-            );
-            serde_json::to_string(&snap).map_err(|e| e.to_string())
-        }
-        "graph.node_radius" => {
-            let input: NodeRadiusInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            serde_json::to_string(
-                &serde_json::json!({ "radius": node_radius(input.degree, input.unit) }),
-            )
-            .map_err(|e| e.to_string())
-        }
-        "graph.label_opacity" => {
-            let input: LabelOpacityInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let opacity = label_opacity(
-                input.scale,
-                input.node_count,
-                input.degree,
-                input.is_focused,
-                input.matches_search,
-                input.has_search,
-            );
-            serde_json::to_string(&serde_json::json!({ "opacity": opacity }))
-                .map_err(|e| e.to_string())
-        }
-        "graph.relax_step" => {
-            let mut input: RelaxInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let max_displacement = relax_step(
-                &mut input.nodes,
-                &input.edges,
-                input.pinned_node_id.as_deref(),
-                input.alpha,
-            );
-            serde_json::to_string(&RelaxOutput {
-                nodes: input.nodes,
-                max_displacement,
-            })
-            .map_err(|e| e.to_string())
-        }
-        "graph.hit_test" => {
-            let input: HitTestInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let id = hit_test(
-                input.world_x,
-                input.world_y,
-                &input.nodes,
-                input.min_hit_radius,
-            );
-            serde_json::to_string(&serde_json::json!({ "id": id })).map_err(|e| e.to_string())
-        }
-        "graph.viewport_zoom_around" => {
-            let input: ViewportZoomAroundInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let vp = input.viewport.zoomed_around(
-                input.factor,
-                input.anchor_x,
-                input.anchor_y,
-                input.bounds,
-                input.canvas_width,
-                input.canvas_height,
-            );
-            serde_json::to_string(&vp).map_err(|e| e.to_string())
-        }
-        "graph.viewport_pan" => {
-            let input: ViewportPanInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let vp = input.viewport.panned(
-                input.delta_x,
-                input.delta_y,
-                input.canvas_width,
-                input.canvas_height,
-                input.bounds,
-            );
-            serde_json::to_string(&vp).map_err(|e| e.to_string())
-        }
-        "graph.viewport_world_to_screen" => {
-            let input: ViewportPointInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let (x, y) = input.viewport.world_to_screen(
-                input.x,
-                input.y,
-                input.bounds,
-                input.canvas_width,
-                input.canvas_height,
-            );
-            serde_json::to_string(&serde_json::json!({ "x": x, "y": y })).map_err(|e| e.to_string())
-        }
-        "graph.viewport_screen_to_world" => {
-            let input: ViewportPointInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let (x, y) = input.viewport.screen_to_world(
-                input.x,
-                input.y,
-                input.bounds,
-                input.canvas_width,
-                input.canvas_height,
-            );
-            serde_json::to_string(&serde_json::json!({ "x": x, "y": y })).map_err(|e| e.to_string())
-        }
-        "graph.viewport_ppu" => {
-            let input: ViewportPpuInput =
-                serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-            let ppu = GraphViewport::pixels_per_world_unit(
-                input.bounds,
-                input.canvas_width,
-                input.canvas_height,
-                input.scale,
-            );
-            serde_json::to_string(&serde_json::json!({ "ppu": ppu })).map_err(|e| e.to_string())
-        }
-        _ => Err(format!("unknown graph op: {op}")),
-    }
+) -> f64 {
+    KlGraphViewport::pixels_per_world_unit(bounds, canvas_width, canvas_height, scale)
 }
 
 #[cfg(test)]
@@ -1226,45 +1085,45 @@ mod tests {
     #[test]
     fn layout_graph_matches_web_fixture_deterministically() {
         let nodes = vec![
-            GraphInputNode {
+            KlGraphInputNode {
                 id: "a".into(),
                 group: "Docs".into(),
             },
-            GraphInputNode {
+            KlGraphInputNode {
                 id: "b".into(),
                 group: "Docs".into(),
             },
-            GraphInputNode {
+            KlGraphInputNode {
                 id: "c".into(),
                 group: "Campaign".into(),
             },
-            GraphInputNode {
+            KlGraphInputNode {
                 id: "d".into(),
                 group: "Campaign".into(),
             },
-            GraphInputNode {
+            KlGraphInputNode {
                 id: "e".into(),
                 group: "Top level".into(),
             },
         ];
         let links = vec![
-            GraphInputLink {
+            KlGraphInputLink {
                 source: "a".into(),
                 target: "b".into(),
             },
-            GraphInputLink {
+            KlGraphInputLink {
                 source: "b".into(),
                 target: "c".into(),
             },
-            GraphInputLink {
+            KlGraphInputLink {
                 source: "c".into(),
                 target: "d".into(),
             },
-            GraphInputLink {
+            KlGraphInputLink {
                 source: "a".into(),
                 target: "a".into(),
             },
-            GraphInputLink {
+            KlGraphInputLink {
                 source: "a".into(),
                 target: "missing".into(),
             },
@@ -1302,18 +1161,18 @@ mod tests {
     #[test]
     fn relax_step_keeps_pinned_node_fixed_and_pulls_neighbor() {
         let mut nodes = vec![
-            RelaxNode {
+            KlGraphRelaxNode {
                 id: "a".into(),
                 x: 200.0,
                 y: 0.0,
             },
-            RelaxNode {
+            KlGraphRelaxNode {
                 id: "b".into(),
                 x: 0.0,
                 y: 0.0,
             },
         ];
-        let edges = vec![RelaxEdge {
+        let edges = vec![KlGraphRelaxEdge {
             source: "a".into(),
             target: "b".into(),
         }];
@@ -1325,13 +1184,13 @@ mod tests {
 
     #[test]
     fn viewport_zoom_around_keeps_world_point_fixed() {
-        let bounds = GraphBounds {
+        let bounds = KlGraphBounds {
             x: -200.0,
             y: -100.0,
             width: 400.0,
             height: 200.0,
         };
-        let vp = GraphViewport {
+        let vp = KlGraphViewport {
             pan_x: 15.0,
             pan_y: -10.0,
             scale: 1.2,

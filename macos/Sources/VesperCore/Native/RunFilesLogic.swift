@@ -1,98 +1,10 @@
 import Foundation
 import VesperClient
 
-// MARK: - Wire DTOs
-
-fileprivate struct RFPathReq: Encodable {
-    let path: String
-}
-
-fileprivate struct RFOptStringResp: Decodable {
-    let value: String?
-}
-
-fileprivate struct RFSplitPathResp: Decodable {
-    let fileName: String
-    let directory: String
-}
-
-fileprivate struct RFLineReq: Encodable {
-    let line: String
-}
-
-fileprivate struct RFHunkHeaderWire: Decodable {
-    let oldStart: Int
-    let newStart: Int
-}
-
-fileprivate struct RFOptHunkHeaderResp: Decodable {
-    let header: RFHunkHeaderWire?
-}
-
-fileprivate struct RFPatchReq: Encodable {
-    let patch: String
-}
-
-fileprivate struct RFDiffRowWire: Decodable {
-    let id: Int
-    let kind: String
-    let text: String
-    let oldLine: Int?
-    let newLine: Int?
-
-    func toModel() -> RunFilesLogic.DiffRow {
-        RunFilesLogic.DiffRow(
-            id: id,
-            kind: RunFilesLogic.DiffRowKind(rawValue: kind) ?? .context,
-            text: text,
-            oldLine: oldLine,
-            newLine: newLine
-        )
-    }
-}
-
-fileprivate struct RFDiffHunkWire: Decodable {
-    let id: Int
-    let header: String
-    let oldStart: Int
-    let newStart: Int
-    let rows: [RFDiffRowWire]
-
-    func toModel() -> RunFilesLogic.DiffHunk {
-        RunFilesLogic.DiffHunk(
-            id: id,
-            header: header,
-            oldStart: oldStart,
-            newStart: newStart,
-            rows: rows.map { $0.toModel() }
-        )
-    }
-}
-
-fileprivate struct RFRowsResp: Decodable {
-    let rows: [RFDiffRowWire]
-}
-
-fileprivate struct RFHunksResp: Decodable {
-    let hunks: [RFDiffHunkWire]
-}
-
-fileprivate struct RFSynthesizeReq: Encodable {
-    let oldString: String
-    let newString: String
-    let startLine: Int
-}
-
 /// Changed/read file extraction, unified diff hunk parsing, edit diff synthesis, and Shiki language
 /// detection for `RunFilesView`. Foundation-only for iOS-over-Tailscale portability.
 public enum RunFilesLogic {
-    public enum DiffRowKind: String, Sendable, Equatable {
-        case hunk
-        case meta
-        case addition
-        case deletion
-        case context
-    }
+    public typealias DiffRowKind = EnTlDiffRowKind
 
     public struct DiffRow: Sendable, Equatable, Identifiable {
         public var id: Int
@@ -107,6 +19,14 @@ public enum RunFilesLogic {
             self.text = text
             self.oldLine = oldLine
             self.newLine = newLine
+        }
+
+        fileprivate init(rust row: EnTlDiffRow) {
+            self.id = Int(row.id)
+            self.kind = DiffRowKind(rawValue: row.kind) ?? .context
+            self.text = row.text
+            self.oldLine = row.oldLine.map(Int.init)
+            self.newLine = row.newLine.map(Int.init)
         }
     }
 
@@ -123,6 +43,14 @@ public enum RunFilesLogic {
             self.oldStart = oldStart
             self.newStart = newStart
             self.rows = rows
+        }
+
+        fileprivate init(rust hunk: EnTlDiffHunk) {
+            self.id = Int(hunk.id)
+            self.header = hunk.header
+            self.oldStart = Int(hunk.oldStart)
+            self.newStart = Int(hunk.newStart)
+            self.rows = hunk.rows.map(DiffRow.init(rust:))
         }
     }
 
@@ -181,17 +109,9 @@ public enum RunFilesLogic {
             snippets: [FileChangeSnippet]
         ) {
             self.path = path
-            let json = enToolsCall(
-                op: "run_files.split_path",
-                inputJson: RustBridge.encode(RFPathReq(path: path))
-            )
-            if let split = RustBridge.decode(RFSplitPathResp.self, from: json) {
-                self.fileName = split.fileName
-                self.directory = split.directory
-            } else {
-                self.fileName = path
-                self.directory = ""
-            }
+            let split = enTlRfSplitPath(path: path)
+            self.fileName = split.fileName
+            self.directory = split.directory
             self.writes = writes
             self.reads = reads
             self.additions = additions
@@ -205,51 +125,57 @@ public enum RunFilesLogic {
 
     /// Shiki language id for a file path, or nil when plain text.
     public static func language(forPath path: String) -> String? {
-        let json = enToolsCall(
-            op: "run_files.language_for_path",
-            inputJson: RustBridge.encode(RFPathReq(path: path))
-        )
-        return RustBridge.decode(RFOptStringResp.self, from: json)?.value
+        enTlRfLanguageForPath(path: path)
     }
 
     // MARK: - Unified Diff Hunk Parsing
 
     /// Starting old/new line numbers from a `@@ -a,b +c,d @@` header, or nil if not a hunk header.
     public static func parseHunkHeader(_ line: String) -> (oldStart: Int, newStart: Int)? {
-        let json = enToolsCall(
-            op: "run_files.parse_hunk_header",
-            inputJson: RustBridge.encode(RFLineReq(line: line))
-        )
-        guard let header = RustBridge.decode(RFOptHunkHeaderResp.self, from: json)?.header else { return nil }
-        return (oldStart: header.oldStart, newStart: header.newStart)
+        guard let header = enTlRfParseHunkHeader(line: line) else { return nil }
+        return (oldStart: Int(header.oldStart), newStart: Int(header.newStart))
     }
 
     /// Splits a unified diff into flat rows with old/new line numbers; prefix `+`/`-`/` ` is removed.
     public static func parsePatch(_ patch: String) -> [DiffRow] {
-        let json = enToolsCall(
-            op: "run_files.parse_patch",
-            inputJson: RustBridge.encode(RFPatchReq(patch: patch))
-        )
-        return RustBridge.decode(RFRowsResp.self, from: json)?.rows.map { $0.toModel() } ?? []
+        enTlRfParsePatch(patch: patch).map(DiffRow.init(rust:))
     }
 
     /// Groups parsed rows into structured `DiffHunk` blocks.
     public static func parseHunks(_ patch: String) -> [DiffHunk] {
-        let json = enToolsCall(
-            op: "run_files.parse_hunks",
-            inputJson: RustBridge.encode(RFPatchReq(patch: patch))
-        )
-        return RustBridge.decode(RFHunksResp.self, from: json)?.hunks.map { $0.toModel() } ?? []
+        enTlRfParseHunks(patch: patch).map(DiffHunk.init(rust:))
     }
 
     /// Builds a unified hunk from an `Edit` tool's `old_string` -> `new_string` replacement,
     /// trimming common prefix/suffix lines into context rows around the changed middle.
     public static func synthesizeEditDiff(oldString: String, newString: String, startLine: Int = 1) -> DiffHunk {
-        let req = RFSynthesizeReq(oldString: oldString, newString: newString, startLine: startLine)
-        let json = enToolsCall(op: "run_files.synthesize_edit_diff", inputJson: RustBridge.encode(req))
-        if let wire = RustBridge.decode(RFDiffHunkWire.self, from: json) {
-            return wire.toModel()
+        DiffHunk(rust: enTlRfSynthesizeEditDiff(
+            oldString: oldString,
+            newString: newString,
+            startLine: Int64(startLine)
+        ))
+    }
+}
+
+extension EnTlDiffRowKind: RawRepresentable {
+    public var rawValue: String {
+        switch self {
+        case .hunk: "hunk"
+        case .meta: "meta"
+        case .addition: "addition"
+        case .deletion: "deletion"
+        case .context: "context"
         }
-        return DiffHunk(id: 0, header: "@@ -\(startLine),0 +\(startLine),0 @@", oldStart: startLine, newStart: startLine, rows: [])
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "hunk": self = .hunk
+        case "meta": self = .meta
+        case "addition": self = .addition
+        case "deletion": self = .deletion
+        case "context": self = .context
+        default: return nil
+        }
     }
 }

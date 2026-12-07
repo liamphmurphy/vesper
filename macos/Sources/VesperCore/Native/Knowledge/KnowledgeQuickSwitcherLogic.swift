@@ -3,11 +3,29 @@ import VesperClient
 
 // MARK: - Knowledge Quick Switcher Models
 
-public enum KnowledgeQuickSwitcherScope: String, Sendable, CaseIterable, Hashable, Identifiable {
-    case all = "All"
-    case pages = "Docs"
-    case headings = "Headings"
-    case attachments = "Attachments"
+public typealias KnowledgeQuickSwitcherScope = KlQuickSwitcherScope
+
+extension KlQuickSwitcherScope: RawRepresentable, CaseIterable, Identifiable {
+    public static let allCases: [KlQuickSwitcherScope] = [.all, .pages, .headings, .attachments]
+
+    public var rawValue: String {
+        switch self {
+        case .all: "All"
+        case .pages: "Docs"
+        case .headings: "Headings"
+        case .attachments: "Attachments"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "All": self = .all
+        case "Docs": self = .pages
+        case "Headings": self = .headings
+        case "Attachments": self = .attachments
+        default: return nil
+        }
+    }
 
     public var id: String { rawValue }
 }
@@ -49,44 +67,13 @@ public struct KnowledgeQuickSwitcherItem: Sendable, Equatable, Hashable, Identif
 /// Fuzzy search & ranking engine for Knowledge Quick Switcher (`⌘O`), backed by Rust
 /// (`domains::knowledge::panels::quick_switcher`).
 public enum KnowledgeQuickSwitcherLogic: Sendable {
-    private struct ParseReq: Encodable { let raw: String; let selectedScope: String }
-    private struct ParseRes: Decodable { let scope: String; let text: String }
-    private struct PageDTO: Encodable {
-        let id: String; let displayTitle: String; let path: String; let folderDisplay: String
-        let tags: [String]; let summary: String; let kind: String
-    }
-    private struct CurHeadingDTO: Encodable { let index: Int; let level: Int; let text: String }
-    private struct VaultHeadingDTO: Encodable {
-        let id: String; let pageId: String; let pageTitle: String; let pagePath: String
-        let pageNameFallback: String; let level: Int; let heading: String
-    }
-    private struct AttDTO: Encodable {
-        let id: String; let filename: String; let path: String; let contentType: String
-        let usageSummary: String; let isOrphaned: Bool
-    }
-    private struct SearchReq: Encodable {
-        let query: String; let scope: String; let pages: [PageDTO]; let attachments: [AttDTO]
-        let vaultHeadings: [VaultHeadingDTO]; let currentPageId: String?; let currentPageTitle: String?
-        let currentHeadings: [CurHeadingDTO]; let limit: Int
-    }
-    private struct ResultDTO: Decodable {
-        let id: String; let scope: String; let title: String; let subtitle: String
-        let badge: String?; let targetKind: String; let targetIndex: Int; let pageLabel: String?
-    }
-
     /// Parses optional scope prefix shortcuts (`#query` -> headings, `!query` -> attachments).
     public static func parseQuery(
         _ raw: String,
         selectedScope: KnowledgeQuickSwitcherScope
     ) -> (scope: KnowledgeQuickSwitcherScope, text: String) {
-        let json = knPanelsCall(
-            op: "quick_switcher.parse_query",
-            inputJson: RustBridge.encode(ParseReq(raw: raw, selectedScope: selectedScope.rawValue))
-        )
-        guard let res = RustBridge.decode(ParseRes.self, from: json) else {
-            return (selectedScope, raw.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        return (KnowledgeQuickSwitcherScope(rawValue: res.scope) ?? selectedScope, res.text)
+        let res = klQuickSwitcherParseQuery(raw: raw, selectedScope: selectedScope)
+        return (res.scope, res.text)
     }
 
     public static func search(
@@ -100,9 +87,9 @@ public enum KnowledgeQuickSwitcherLogic: Sendable {
         currentHeadings: [KnowledgeOutlineHeading] = [],
         limit: Int = 40
     ) -> [KnowledgeQuickSwitcherItem] {
-        let req = SearchReq(
+        let input = KlQsSearchInput(
             query: rawQuery,
-            scope: selectedScope.rawValue,
+            scope: selectedScope,
             pages: pages.map { p in
                 let kindStr: String = switch p.kind {
                 case .sheet: "sheet"
@@ -110,7 +97,7 @@ public enum KnowledgeQuickSwitcherLogic: Sendable {
                 case .design: "design"
                 case .document: "document"
                 }
-                return PageDTO(
+                return KlQsPageInput(
                     id: p.id,
                     displayTitle: KnowledgeShellLogic.displayTitle(for: p),
                     path: p.path,
@@ -121,7 +108,7 @@ public enum KnowledgeQuickSwitcherLogic: Sendable {
                 )
             },
             attachments: attachments.map {
-                AttDTO(
+                KlQsAttachmentInput(
                     id: $0.id,
                     filename: $0.filename,
                     path: $0.path,
@@ -131,49 +118,48 @@ public enum KnowledgeQuickSwitcherLogic: Sendable {
                 )
             },
             vaultHeadings: vaultHeadings.map {
-                VaultHeadingDTO(
+                KlQsVaultHeadingInput(
                     id: $0.id,
                     pageId: $0.pageId,
                     pageTitle: $0.pageTitle,
                     pagePath: $0.pagePath,
                     pageNameFallback: KnowledgeShellLogic.nameOf($0.pagePath),
-                    level: $0.level,
+                    level: Int64($0.level),
                     heading: $0.heading
                 )
             },
             currentPageId: currentPageId,
             currentPageTitle: currentPageTitle,
-            currentHeadings: currentHeadings.map { CurHeadingDTO(index: $0.index, level: $0.level, text: $0.text) },
-            limit: max(0, limit)
+            currentHeadings: currentHeadings.map {
+                KlQsCurrentHeadingInput(index: Int64($0.index), level: Int64($0.level), text: $0.text)
+            },
+            limit: UInt32(max(0, limit))
         )
-        let json = knPanelsCall(op: "quick_switcher.search", inputJson: RustBridge.encode(req))
-        let results = RustBridge.decode([ResultDTO].self, from: json, fallback: [])
+        let results = klQuickSwitcherSearch(input: input)
         return results.compactMap { r in
-            let scope = KnowledgeQuickSwitcherScope(rawValue: r.scope) ?? .pages
+            let idx = Int(r.targetIndex)
             let target: KnowledgeQuickSwitcherTarget
             switch r.targetKind {
-            case "page":
-                guard r.targetIndex < pages.count else { return nil }
-                target = .page(pages[r.targetIndex])
-            case "currentHeading":
-                guard let currentPageId, r.targetIndex < currentHeadings.count else { return nil }
+            case .page:
+                guard idx < pages.count else { return nil }
+                target = .page(pages[idx])
+            case .currentHeading:
+                guard let currentPageId, idx < currentHeadings.count else { return nil }
                 target = .currentHeading(
                     pageId: currentPageId,
                     pageTitle: r.pageLabel ?? "Current doc",
-                    heading: currentHeadings[r.targetIndex]
+                    heading: currentHeadings[idx]
                 )
-            case "vaultHeading":
-                guard r.targetIndex < vaultHeadings.count else { return nil }
-                target = .vaultHeading(vaultHeadings[r.targetIndex])
-            case "attachment":
-                guard r.targetIndex < attachments.count else { return nil }
-                target = .attachment(attachments[r.targetIndex])
-            default:
-                return nil
+            case .vaultHeading:
+                guard idx < vaultHeadings.count else { return nil }
+                target = .vaultHeading(vaultHeadings[idx])
+            case .attachment:
+                guard idx < attachments.count else { return nil }
+                target = .attachment(attachments[idx])
             }
             return KnowledgeQuickSwitcherItem(
                 id: r.id,
-                scope: scope,
+                scope: r.scope,
                 title: r.title,
                 subtitle: r.subtitle,
                 badge: r.badge,

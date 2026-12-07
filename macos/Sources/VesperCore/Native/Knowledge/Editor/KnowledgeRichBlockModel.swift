@@ -181,30 +181,16 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
     /// Returns `originalRawText` verbatim when untouched for byte-for-byte identity on no-op saves.
     public func serialize() -> String {
         guard isDirty else { return originalRawText }
-        struct Req: Encodable {
-            let is_dirty: Bool
-            let original_raw_text: String
-            let body: String
-            let line_ending: String
-            let opening_indent: String
-            let fence_char: String
-            let fence_length: Int
-            let info_string: String
-        }
-        let json = knEditorCall(
-            op: "rich_block.serialize",
-            inputJson: RustBridge.encode(Req(
-                is_dirty: isDirty,
-                original_raw_text: originalRawText,
-                body: body,
-                line_ending: lineEnding,
-                opening_indent: openingIndent,
-                fence_char: String(fenceChar),
-                fence_length: fenceLength,
-                info_string: infoString
-            ))
+        return keRichBlockSerialize(
+            isDirty: isDirty,
+            originalRawText: originalRawText,
+            body: body,
+            lineEnding: lineEnding,
+            openingIndent: openingIndent,
+            fenceChar: String(fenceChar),
+            fenceLength: Int64(fenceLength),
+            infoString: infoString
         )
-        return RustBridge.decode(String.self, from: json, fallback: originalRawText)
     }
 
     /// Replaces the inner body of the block and re-parses its payload.
@@ -222,44 +208,24 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
     }
 
     private static func normalizeLineEndings(_ text: String, to target: String) -> String {
-        struct Req: Encodable { let text: String; let target: String }
-        let json = knEditorCall(
-            op: "rich_block.normalize_line_endings",
-            inputJson: RustBridge.encode(Req(text: text, target: target))
-        )
-        return RustBridge.decode(String.self, from: json, fallback: text)
+        keRichBlockNormalizeLineEndings(text: text, target: target)
     }
 
     /// Ensures the serialized fence marker is strictly longer than any matching fence run in `body`.
     public static func minimumSafeFenceLength(for body: String, char: Character) -> Int {
-        struct Req: Encodable { let body: String; let fence_char: String }
-        let json = knEditorCall(
-            op: "rich_block.minimum_safe_fence_length",
-            inputJson: RustBridge.encode(Req(body: body, fence_char: String(char)))
-        )
-        return RustBridge.decode(Int.self, from: json, fallback: 3)
+        Int(keRichBlockMinimumSafeFenceLength(body: body, fenceChar: String(char)))
     }
 
     /// Formats a fenced markdown block with a fence marker guaranteed not to collide with `body`.
     public static func fencedMarkdown(tag: String, body: String, lineEnding: String = "\n") -> String {
-        struct Req: Encodable { let tag: String; let body: String; let line_ending: String }
-        let json = knEditorCall(
-            op: "rich_block.fenced_markdown",
-            inputJson: RustBridge.encode(Req(tag: tag, body: body, line_ending: lineEnding))
-        )
-        return RustBridge.decode(String.self, from: json, fallback: "")
+        keRichBlockFencedMarkdown(tag: tag, body: body, lineEnding: lineEnding)
     }
 
     // MARK: Tag Classification & Payload Parsing
 
     /// Returns `true` if `info` names a rich block fence supported in Knowledge and Docs.
     public static func isSupportedFenceInfo(_ info: String?) -> Bool {
-        struct Req: Encodable { let info: String? }
-        let json = knEditorCall(
-            op: "rich_block.is_supported_fence_info",
-            inputJson: RustBridge.encode(Req(info: info))
-        )
-        return RustBridge.decode(Bool.self, from: json, fallback: false)
+        keRichBlockIsSupportedFenceInfo(info: info)
     }
 
     /// Parses `body` according to `info`, returning `nil` if `info` is not a supported rich block tag.
@@ -394,55 +360,30 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
 
     // MARK: Document Scanner
 
-    struct ScannedDTO: Decodable {
-        struct RangeDTO: Decodable {
-            let location: Int
-            let length: Int
+    static func fromScanned(_ scanned: KeScannedRichBlock) -> KnowledgeRichBlockModel? {
+        guard let payload = parsePayload(info: scanned.infoString, body: scanned.body) else {
+            return nil
         }
-        let id: String
-        let source_range: RangeDTO
-        let utf8_byte_start: Int
-        let utf8_byte_end: Int
-        let original_raw_text: String
-        let line_ending: String
-        let opening_indent: String
-        let fence_char: String
-        let fence_length: Int
-        let info_string: String
-        let tag: String
-        let body: String
-
-        func toModel() -> KnowledgeRichBlockModel? {
-            guard let payload = KnowledgeRichBlockModel.parsePayload(info: info_string, body: body) else {
-                return nil
-            }
-            return KnowledgeRichBlockModel(
-                id: id,
-                sourceRange: NSRange(location: source_range.location, length: source_range.length),
-                utf8ByteRange: utf8_byte_start..<utf8_byte_end,
-                originalRawText: original_raw_text,
-                isDirty: false,
-                lineEnding: line_ending,
-                openingIndent: opening_indent,
-                fenceChar: fence_char.first ?? "`",
-                fenceLength: fence_length,
-                infoString: info_string,
-                tag: tag,
-                body: body,
-                payload: payload
-            )
-        }
+        return KnowledgeRichBlockModel(
+            id: scanned.id,
+            sourceRange: NSRange(location: Int(scanned.sourceRange.location), length: Int(scanned.sourceRange.length)),
+            utf8ByteRange: Int(scanned.utf8ByteStart)..<Int(scanned.utf8ByteEnd),
+            originalRawText: scanned.originalRawText,
+            isDirty: false,
+            lineEnding: scanned.lineEnding,
+            openingIndent: scanned.openingIndent,
+            fenceChar: scanned.fenceChar.first ?? "`",
+            fenceLength: Int(scanned.fenceLength),
+            infoString: scanned.infoString,
+            tag: scanned.tag,
+            body: scanned.body,
+            payload: payload
+        )
     }
 
     /// Scans `markdown` for closed fenced rich blocks outside YAML frontmatter and other fenced code blocks.
     /// Unclosed fences are skipped so a user typing a new fence in prose isn't interrupted.
     public static func parseRichBlocks(in markdown: String) -> [KnowledgeRichBlockModel] {
-        struct Req: Encodable { let markdown: String }
-        let json = knEditorCall(
-            op: "rich_block.parse_rich_blocks",
-            inputJson: RustBridge.encode(Req(markdown: markdown))
-        )
-        let dtos = RustBridge.decode([ScannedDTO].self, from: json, fallback: [])
-        return dtos.compactMap { $0.toModel() }
+        keRichBlockParseRichBlocks(markdown: markdown).compactMap(fromScanned)
     }
 }

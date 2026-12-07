@@ -576,6 +576,241 @@ pub fn find_matches(
     matches
 }
 
+// MARK: - UniFFI Exports
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct KeProseSegment {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum KeSegmentDescriptor {
+    Prose {
+        id: String,
+        text: String,
+    },
+    Table {
+        table: crate::domains::knowledge::editor::table::KeTableModel,
+    },
+    RichBlock {
+        block: crate::domains::knowledge::editor::rich_block::KeScannedRichBlock,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum KeDocSegmentInput {
+    Prose {
+        text: String,
+    },
+    Table {
+        id: String,
+        headers: Vec<String>,
+        rows: Vec<Vec<String>>,
+        alignments: Vec<crate::domains::knowledge::editor::table::KeTableAlignment>,
+        line_ending: String,
+        serialized: String,
+    },
+    RichBlock {
+        body: String,
+        serialized: String,
+    },
+}
+
+impl From<KeDocSegmentInput> for DocSegmentInput {
+    fn from(s: KeDocSegmentInput) -> Self {
+        match s {
+            KeDocSegmentInput::Prose { text } => Self::Prose { text },
+            KeDocSegmentInput::Table {
+                id,
+                headers,
+                rows,
+                alignments,
+                line_ending,
+                serialized,
+            } => Self::Table {
+                id,
+                headers,
+                rows,
+                alignments: alignments.into_iter().map(Into::into).collect(),
+                line_ending,
+                serialized,
+            },
+            KeDocSegmentInput::RichBlock { body, serialized } => {
+                Self::RichBlock { body, serialized }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KeDocPosition {
+    Prose {
+        segment_index: i64,
+        utf16_offset: i64,
+    },
+    TableCell {
+        segment_index: i64,
+        row: i64,
+        column: i64,
+        utf16_offset: i64,
+    },
+    RichBlock {
+        segment_index: i64,
+        utf16_offset: i64,
+    },
+}
+
+impl From<DocPosition> for KeDocPosition {
+    fn from(p: DocPosition) -> Self {
+        match p {
+            DocPosition::Prose {
+                segment_index,
+                utf16_offset,
+            } => Self::Prose {
+                segment_index: segment_index as i64,
+                utf16_offset: utf16_offset as i64,
+            },
+            DocPosition::TableCell {
+                segment_index,
+                row,
+                column,
+                utf16_offset,
+            } => Self::TableCell {
+                segment_index: segment_index as i64,
+                row: row as i64,
+                column: column as i64,
+                utf16_offset: utf16_offset as i64,
+            },
+            DocPosition::RichBlock {
+                segment_index,
+                utf16_offset,
+            } => Self::RichBlock {
+                segment_index: segment_index as i64,
+                utf16_offset: utf16_offset as i64,
+            },
+        }
+    }
+}
+
+impl From<KeDocPosition> for DocPosition {
+    fn from(p: KeDocPosition) -> Self {
+        match p {
+            KeDocPosition::Prose {
+                segment_index,
+                utf16_offset,
+            } => Self::Prose {
+                segment_index: segment_index.max(0) as usize,
+                utf16_offset: utf16_offset.max(0) as usize,
+            },
+            KeDocPosition::TableCell {
+                segment_index,
+                row,
+                column,
+                utf16_offset,
+            } => Self::TableCell {
+                segment_index: segment_index.max(0) as usize,
+                row: row.max(0) as usize,
+                column: column.max(0) as usize,
+                utf16_offset: utf16_offset.max(0) as usize,
+            },
+            KeDocPosition::RichBlock {
+                segment_index,
+                utf16_offset,
+            } => Self::RichBlock {
+                segment_index: segment_index.max(0) as usize,
+                utf16_offset: utf16_offset.max(0) as usize,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct KeDocSelection {
+    pub anchor: KeDocPosition,
+    pub focus: KeDocPosition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct KeDocFindMatch {
+    pub position: KeDocPosition,
+    pub range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pub matched_text: String,
+    pub is_in_table: bool,
+}
+
+#[uniffi::export]
+pub fn ke_document_build_segments(markdown: String) -> Vec<KeSegmentDescriptor> {
+    build_segments(&markdown)
+        .into_iter()
+        .map(|s| match s {
+            SegmentDescriptor::Prose { id, text } => KeSegmentDescriptor::Prose { id, text },
+            SegmentDescriptor::Table { table } => KeSegmentDescriptor::Table {
+                table: table.into(),
+            },
+            SegmentDescriptor::RichBlock { block } => KeSegmentDescriptor::RichBlock {
+                block: block.into(),
+            },
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn ke_document_serialized_utf16_range(
+    segment_texts: Vec<String>,
+    index: i64,
+) -> Option<crate::domains::knowledge::editor::utf16::KeUtf16Range> {
+    if index < 0 {
+        return None;
+    }
+    serialized_utf16_range(&segment_texts, index as usize).map(Into::into)
+}
+
+#[uniffi::export]
+pub fn ke_document_replace_prose(
+    text: String,
+    range: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    replacement: String,
+) -> Option<String> {
+    replace_prose(&text, range.into(), &replacement)
+}
+
+#[uniffi::export]
+pub fn ke_document_coalesce_prose(prev_text: String, next_text: String) -> String {
+    coalesce_prose(&prev_text, &next_text)
+}
+
+#[uniffi::export]
+pub fn ke_document_selected_markdown(
+    segments: Vec<KeDocSegmentInput>,
+    selection: KeDocSelection,
+) -> String {
+    let converted: Vec<DocSegmentInput> = segments.into_iter().map(Into::into).collect();
+    let sel = DocSelection {
+        anchor: selection.anchor.into(),
+        focus: selection.focus.into(),
+    };
+    selected_markdown(&converted, sel)
+}
+
+#[uniffi::export]
+pub fn ke_document_find_matches(
+    segments: Vec<KeDocSegmentInput>,
+    query: String,
+    case_sensitive: bool,
+) -> Vec<KeDocFindMatch> {
+    let converted: Vec<DocSegmentInput> = segments.into_iter().map(Into::into).collect();
+    find_matches(&converted, &query, case_sensitive)
+        .into_iter()
+        .map(|m| KeDocFindMatch {
+            position: m.position.into(),
+            range: m.range.into(),
+            matched_text: m.matched_text,
+            is_in_table: m.is_in_table,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

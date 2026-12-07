@@ -1,163 +1,6 @@
 import Foundation
 import VesperClient
 
-// MARK: - Wire Types
-
-private struct WBScopeReq: Encodable {
-    let scope: String
-}
-
-private struct WBScopeMetaResp: Decodable {
-    let label: String
-    let shortLabel: String
-    let icon: String
-    let apiScope: String
-}
-
-private struct WBFilterBucketSideReq: Encodable {
-    let side: String
-    let suggestionSides: [String]
-    let draftSides: [String]
-    let threadSides: [String]
-}
-
-private struct WBFilterBucketSideResp: Decodable {
-    let suggestionIndices: [Int]
-    let draftIndices: [Int]
-    let threadIndices: [Int]
-}
-
-private struct WBFilterItemWire: Encodable {
-    let index: Int
-    let id: String
-    let title: String
-    let repository: String
-    let authorLogin: String
-    let headRef: String
-    let number: Int
-    let ciState: String
-    let authored: Bool
-    let reviewRequested: Bool
-    let localReviewStatus: String
-    let updatedAt: String
-}
-
-private struct WBFilterAndSortReq: Encodable {
-    let items: [WBFilterItemWire]
-    let scope: String
-    let search: String
-}
-
-private struct WBIndicesResp: Decodable {
-    let indices: [Int]
-}
-
-private struct WBValueReq: Encodable {
-    let value: String
-}
-
-private struct WBOwnerRepoResp: Decodable {
-    let owner: String?
-    let repo: String?
-}
-
-private struct WBPrRouteReq: Encodable {
-    let owner: String
-    let repo: String
-    let number: Int
-}
-
-private struct WBStringResp: Decodable {
-    let value: String
-}
-
-private struct WBOptStringResp: Decodable {
-    let value: String?
-}
-
-private struct WBResolveUrlReq: Encodable {
-    let url: String
-    let openPrsInWorkbench: Bool
-    let openLinksInBrowser: Bool
-    let optionHeld: Bool
-}
-
-private struct WBResolveUrlResp: Decodable {
-    let kind: String
-    let path: String?
-}
-
-private struct WBAnnotationCommentWire: Encodable {
-    let index: Int
-    let id: String
-    let path: String
-    let line: Int
-    let severity: String
-    let status: String
-}
-
-private struct WBAnnotationThreadWire: Encodable {
-    let index: Int
-    let path: String
-    let line: Int
-    let resolved: Bool
-}
-
-private struct WBInlineAnnotationsReq: Encodable {
-    let path: String
-    let draftComments: [WBAnnotationCommentWire]
-    let ghThreads: [WBAnnotationThreadWire]
-}
-
-private struct WBLineBucketWire: Decodable {
-    let line: Int
-    let suggestionIndices: [Int]
-    let draftIndices: [Int]
-    let threadIndices: [Int]
-}
-
-private struct WBInlineAnnotationsResp: Decodable {
-    let buckets: [WBLineBucketWire]
-}
-
-private struct WBFileAnnotationCountsResp: Decodable {
-    let suggestions: Int
-    let drafts: Int
-    let unresolvedThreads: Int
-}
-
-private struct WBAngleMetaResp: Decodable {
-    let id: String
-    let label: String
-    let shortLabel: String
-    let symbol: String
-    let tone: String
-}
-
-private struct WBSeverityMetaResp: Decodable {
-    let id: String
-    let label: String
-    let symbol: String
-    let tone: String
-    let rank: Int
-}
-
-private struct WBBoolResp: Decodable {
-    let value: Bool
-}
-
-private struct WBNavActivateActionWire: Decodable {
-    let kind: String
-    let path: String?
-    let owner: String?
-    let repo: String?
-    let number: Int?
-}
-
-private struct WBNavActivateResp: Decodable {
-    let action: WBNavActivateActionWire?
-}
-
 // MARK: - Queue Scope
 
 /// Queue filter scopes for the PR Review Workbench.
@@ -169,10 +12,8 @@ public enum PRQueueScope: String, CaseIterable, Codable, Sendable, Equatable, Ha
 
     public var id: String { rawValue }
 
-    private var meta: WBScopeMetaResp {
-        let json = enPrCall(op: "workbench.scope_meta", inputJson: RustBridge.encode(WBScopeReq(scope: rawValue)))
-        return RustBridge.decode(WBScopeMetaResp.self, from: json)
-            ?? WBScopeMetaResp(label: "All Open", shortLabel: "All", icon: "tray.full", apiScope: "all")
+    private var meta: EnPrScopeMeta {
+        enPrWbScopeMeta(scope: rawValue)
     }
 
     public var label: String { meta.label }
@@ -212,55 +53,38 @@ public struct PRLineAnnotationBucket: Sendable, Equatable {
 
     /// Returns a filtered bucket matching a specific diff side (`"LEFT"` or `"RIGHT"`).
     public func matching(side: String) -> PRLineAnnotationBucket {
-        let req = WBFilterBucketSideReq(
+        let resp = enPrWbFilterBucketSide(
             side: side,
             suggestionSides: suggestions.map(\.side),
             draftSides: draftComments.map(\.side),
             threadSides: threads.map(\.side)
         )
-        let json = enPrCall(op: "workbench.filter_bucket_side", inputJson: RustBridge.encode(req))
-        guard let resp = RustBridge.decode(WBFilterBucketSideResp.self, from: json) else {
-            return PRLineAnnotationBucket()
-        }
         return PRLineAnnotationBucket(
-            suggestions: resp.suggestionIndices.compactMap { $0 < suggestions.count ? suggestions[$0] : nil },
-            draftComments: resp.draftIndices.compactMap { $0 < draftComments.count ? draftComments[$0] : nil },
-            threads: resp.threadIndices.compactMap { $0 < threads.count ? threads[$0] : nil }
+            suggestions: resp.suggestionIndices.compactMap { idx in
+                let i = Int(idx)
+                return i >= 0 && i < suggestions.count ? suggestions[i] : nil
+            },
+            draftComments: resp.draftIndices.compactMap { idx in
+                let i = Int(idx)
+                return i >= 0 && i < draftComments.count ? draftComments[i] : nil
+            },
+            threads: resp.threadIndices.compactMap { idx in
+                let i = Int(idx)
+                return i >= 0 && i < threads.count ? threads[i] : nil
+            }
         )
     }
 }
 
 /// Display metadata for a 4-angle AI pre-review perspective.
-public struct PRAngleMeta: Sendable, Equatable, Hashable {
-    public var id: String
-    public var label: String
-    public var shortLabel: String
-    public var symbol: String
-    public var tone: String
-
-    public init(id: String, label: String, shortLabel: String, symbol: String, tone: String) {
-        self.id = id
-        self.label = label
-        self.shortLabel = shortLabel
-        self.symbol = symbol
-        self.tone = tone
-    }
-}
+public typealias PRAngleMeta = EnPrAngleMeta
 
 /// Display metadata for an AI pre-review finding severity.
-public struct PRSeverityMeta: Sendable, Equatable, Hashable {
-    public var id: String
-    public var label: String
-    public var symbol: String
-    public var tone: String
-    public var rank: Int
+public typealias PRSeverityMeta = EnPrSeverityMeta
 
+extension EnPrSeverityMeta {
     public init(id: String, label: String, symbol: String, tone: String, rank: Int) {
-        self.id = id
-        self.label = label
-        self.symbol = symbol
-        self.tone = tone
-        self.rank = rank
+        self.init(id: id, label: label, symbol: symbol, tone: tone, rank: Int64(rank))
     }
 }
 
@@ -275,16 +99,16 @@ public enum PRWorkbenchLogic: Sendable {
         scope: PRQueueScope,
         search: String = ""
     ) -> [WorkbenchPRItem] {
-        let req = WBFilterAndSortReq(
+        let indices = enPrWbFilterAndSort(
             items: items.enumerated().map { idx, item in
-                WBFilterItemWire(
-                    index: idx,
+                EnPrFilterItemInput(
+                    index: Int64(idx),
                     id: item.id,
                     title: item.title,
                     repository: item.repository,
                     authorLogin: item.authorLogin,
                     headRef: item.headRef,
-                    number: item.number,
+                    number: Int64(item.number),
                     ciState: item.ciState,
                     authored: item.authored,
                     reviewRequested: item.reviewRequested,
@@ -295,40 +119,27 @@ public enum PRWorkbenchLogic: Sendable {
             scope: scope.rawValue,
             search: search
         )
-        let json = enPrCall(op: "workbench.filter_and_sort", inputJson: RustBridge.encode(req))
-        guard let indices = RustBridge.decode(WBIndicesResp.self, from: json)?.indices else {
-            return items
+        return indices.compactMap { idx in
+            let i = Int(idx)
+            return i >= 0 && i < items.count ? items[i] : nil
         }
-        return indices.compactMap { $0 < items.count ? items[$0] : nil }
     }
 
     /// Parses `"owner/repo"` or a GitHub HTTPS/SSH repository URL into `(owner, repo)`.
     public static func parseRepoOwnerAndName(_ repository: String) -> (owner: String, repo: String)? {
-        let json = enPrCall(
-            op: "workbench.parse_repo_owner_and_name",
-            inputJson: RustBridge.encode(WBValueReq(value: repository))
-        )
-        guard let resp = RustBridge.decode(WBOwnerRepoResp.self, from: json),
-              let owner = resp.owner, let repo = resp.repo
-        else { return nil }
-        return (owner: owner, repo: repo)
+        guard let out = enPrWbParseRepoOwnerAndName(repository: repository) else { return nil }
+        return (owner: out.owner, repo: out.repo)
     }
 
     /// Canonical native route path for one pull request (`/prs/:owner/:repo/:number`).
     public static func prRoutePath(owner: String, repo: String, number: Int) -> String {
-        let req = WBPrRouteReq(owner: owner, repo: repo, number: number)
-        let json = enPrCall(op: "workbench.pr_route_path", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(WBStringResp.self, from: json)?.value ?? "/prs/\(owner)/\(repo)/\(number)"
+        enPrWbPrRoutePath(owner: owner, repo: repo, number: Int64(number))
     }
 
     /// Converts a GitHub pull request web URL (`https://github.com/owner/repo/pull/123...`)
     /// into its native PR Review Workbench path (`/prs/owner/repo/123`).
     public static func workbenchPath(fromGitHubURL url: URL) -> String? {
-        let json = enPrCall(
-            op: "workbench.path_from_github_url",
-            inputJson: RustBridge.encode(WBValueReq(value: url.absoluteString))
-        )
-        return RustBridge.decode(WBOptStringResp.self, from: json)?.value
+        enPrWbPathFromGithubUrl(url: url.absoluteString)
     }
 
     /// Destination for an external `http(s)` URL clicked inside Vesper.
@@ -347,16 +158,12 @@ public enum PRWorkbenchLogic: Sendable {
         openLinksInBrowser: Bool,
         optionHeld: Bool = false
     ) -> ExternalLinkDestination {
-        let req = WBResolveUrlReq(
+        let resp = enPrWbResolveExternalUrl(
             url: url.absoluteString,
             openPrsInWorkbench: openPRsInWorkbench,
             openLinksInBrowser: openLinksInBrowser,
             optionHeld: optionHeld
         )
-        let json = enPrCall(op: "workbench.resolve_external_url", inputJson: RustBridge.encode(req))
-        guard let resp = RustBridge.decode(WBResolveUrlResp.self, from: json) else {
-            return .systemBrowser(url)
-        }
         switch resp.kind {
         case "pr_workbench":
             if let path = resp.path {
@@ -377,32 +184,37 @@ public enum PRWorkbenchLogic: Sendable {
         draftComments: [PRReviewCommentRecord],
         ghThreads: [PRReviewThreadItem]
     ) -> [Int: PRLineAnnotationBucket] {
-        let req = WBInlineAnnotationsReq(
+        let buckets = enPrWbInlineAnnotations(
             path: path,
             draftComments: draftComments.enumerated().map { idx, c in
-                WBAnnotationCommentWire(
-                    index: idx,
+                EnPrAnnotationCommentInput(
+                    index: Int64(idx),
                     id: c.id,
                     path: c.path,
-                    line: c.line,
+                    line: Int64(c.line),
                     severity: c.severity,
                     status: c.status
                 )
             },
             ghThreads: ghThreads.enumerated().map { idx, t in
-                WBAnnotationThreadWire(index: idx, path: t.path, line: t.line, resolved: t.resolved)
+                EnPrAnnotationThreadInput(index: Int64(idx), path: t.path, line: Int64(t.line), resolved: t.resolved)
             }
         )
-        let json = enPrCall(op: "workbench.inline_annotations", inputJson: RustBridge.encode(req))
-        guard let buckets = RustBridge.decode(WBInlineAnnotationsResp.self, from: json)?.buckets else {
-            return [:]
-        }
         var out: [Int: PRLineAnnotationBucket] = [:]
         for b in buckets {
-            out[b.line] = PRLineAnnotationBucket(
-                suggestions: b.suggestionIndices.compactMap { $0 < draftComments.count ? draftComments[$0] : nil },
-                draftComments: b.draftIndices.compactMap { $0 < draftComments.count ? draftComments[$0] : nil },
-                threads: b.threadIndices.compactMap { $0 < ghThreads.count ? ghThreads[$0] : nil }
+            out[Int(b.line)] = PRLineAnnotationBucket(
+                suggestions: b.suggestionIndices.compactMap { idx in
+                    let i = Int(idx)
+                    return i >= 0 && i < draftComments.count ? draftComments[i] : nil
+                },
+                draftComments: b.draftIndices.compactMap { idx in
+                    let i = Int(idx)
+                    return i >= 0 && i < draftComments.count ? draftComments[i] : nil
+                },
+                threads: b.threadIndices.compactMap { idx in
+                    let i = Int(idx)
+                    return i >= 0 && i < ghThreads.count ? ghThreads[i] : nil
+                }
             )
         }
         return out
@@ -414,78 +226,48 @@ public enum PRWorkbenchLogic: Sendable {
         comments: [PRReviewCommentRecord],
         threads: [PRReviewThreadItem]
     ) -> (suggestions: Int, drafts: Int, unresolvedThreads: Int) {
-        let req = WBInlineAnnotationsReq(
+        let out = enPrWbFileAnnotationCounts(
             path: path,
-            draftComments: comments.enumerated().map { idx, c in
-                WBAnnotationCommentWire(
-                    index: idx,
+            comments: comments.enumerated().map { idx, c in
+                EnPrAnnotationCommentInput(
+                    index: Int64(idx),
                     id: c.id,
                     path: c.path,
-                    line: c.line,
+                    line: Int64(c.line),
                     severity: c.severity,
                     status: c.status
                 )
             },
-            ghThreads: threads.enumerated().map { idx, t in
-                WBAnnotationThreadWire(index: idx, path: t.path, line: t.line, resolved: t.resolved)
+            threads: threads.enumerated().map { idx, t in
+                EnPrAnnotationThreadInput(index: Int64(idx), path: t.path, line: Int64(t.line), resolved: t.resolved)
             }
         )
-        let json = enPrCall(op: "workbench.file_annotation_counts", inputJson: RustBridge.encode(req))
-        guard let resp = RustBridge.decode(WBFileAnnotationCountsResp.self, from: json) else {
-            return (0, 0, 0)
-        }
-        return (resp.suggestions, resp.drafts, resp.unresolvedThreads)
+        return (Int(out.suggestions), Int(out.drafts), Int(out.unresolvedThreads))
     }
 
     /// Human-readable metadata, SF Symbol, and tone for a pre-review angle.
     public static func angleMeta(_ angle: String) -> PRAngleMeta {
-        let json = enPrCall(op: "workbench.angle_meta", inputJson: RustBridge.encode(WBValueReq(value: angle)))
-        if let resp = RustBridge.decode(WBAngleMetaResp.self, from: json) {
-            return PRAngleMeta(
-                id: resp.id,
-                label: resp.label,
-                shortLabel: resp.shortLabel,
-                symbol: resp.symbol,
-                tone: resp.tone
-            )
-        }
-        return PRAngleMeta(id: angle.lowercased(), label: "General", shortLabel: "General", symbol: "sparkles", tone: "neutral")
+        enPrWbAngleMeta(angle: angle)
     }
 
     /// Human-readable metadata, SF Symbol, tone, and sort rank for a finding severity.
     public static func severityMeta(_ severity: String) -> PRSeverityMeta {
-        let json = enPrCall(op: "workbench.severity_meta", inputJson: RustBridge.encode(WBValueReq(value: severity)))
-        if let resp = RustBridge.decode(WBSeverityMetaResp.self, from: json) {
-            return PRSeverityMeta(
-                id: resp.id,
-                label: resp.label,
-                symbol: resp.symbol,
-                tone: resp.tone,
-                rank: resp.rank
-            )
-        }
-        return PRSeverityMeta(id: severity.lowercased(), label: "Note", symbol: "info.circle", tone: "neutral", rank: 4)
+        enPrWbSeverityMeta(severity: severity)
     }
 
     /// True if a GitHub check run conclusion represents a failure.
     public static func isCheckFailure(_ conclusion: String) -> Bool {
-        let json = enPrCall(op: "workbench.is_check_failure", inputJson: RustBridge.encode(WBValueReq(value: conclusion)))
-        return RustBridge.decode(WBBoolResp.self, from: json)?.value ?? false
+        enPrWbIsCheckFailure(conclusion: conclusion)
     }
 
     /// Maps a PR CI state (`"passing"`, `"failing"`, `"pending"`, `"unknown"`) to a shell `Tone`.
     public static func ciTone(_ state: String) -> Tone {
-        let json = enPrCall(op: "workbench.ci_tone", inputJson: RustBridge.encode(WBValueReq(value: state)))
-        guard let raw = RustBridge.decode(WBStringResp.self, from: json)?.value else {
-            return .neutral
-        }
-        return Tone(rawValue: raw) ?? .neutral
+        Tone(rawValue: enPrWbCiTone(state: state)) ?? .neutral
     }
 
     /// Human-readable label for a GitHub review submission event.
     public static func reviewEventLabel(_ event: String) -> String {
-        let json = enPrCall(op: "workbench.review_event_label", inputJson: RustBridge.encode(WBValueReq(value: event)))
-        return RustBridge.decode(WBStringResp.self, from: json)?.value ?? "Comment"
+        enPrWbReviewEventLabel(event: event)
     }
 }
 
@@ -511,14 +293,11 @@ public enum PRWorkbenchNav: Sendable {
     public static let fileItemPrefix = "file:"
 
     public static func prNavId(owner: String, repo: String, number: Int) -> String {
-        let req = WBPrRouteReq(owner: owner, repo: repo, number: number)
-        let json = enPrCall(op: "workbench.pr_nav_id", inputJson: RustBridge.encode(req))
-        return RustBridge.decode(WBStringResp.self, from: json)?.value ?? "\(prItemPrefix)\(owner)/\(repo)#\(number)"
+        enPrWbPrNavId(owner: owner, repo: repo, number: Int64(number))
     }
 
     public static func fileNavId(_ path: String) -> String {
-        let json = enPrCall(op: "workbench.file_nav_id", inputJson: RustBridge.encode(WBValueReq(value: path)))
-        return RustBridge.decode(WBStringResp.self, from: json)?.value ?? "\(fileItemPrefix)\(path)"
+        enPrWbFileNavId(path: path)
     }
 
     /// Builds the left sidebar `NavModel` for either the PR queue (`/prs`) or an open PR (`/prs/:owner/:repo/:number`).
@@ -675,11 +454,7 @@ public enum PRWorkbenchNav: Sendable {
 
         case .navActivate(let navigatorId, let itemId, let newTab)
             where navigatorId == navId:
-            let json = enPrCall(
-                op: "workbench.parse_nav_activate",
-                inputJson: RustBridge.encode(WBValueReq(value: itemId))
-            )
-            guard let action = RustBridge.decode(WBNavActivateResp.self, from: json)?.action else {
+            guard let action = enPrWbParseNavActivate(itemId: itemId) else {
                 return nil
             }
             switch action.kind {
@@ -691,7 +466,7 @@ public enum PRWorkbenchNav: Sendable {
                 guard let owner = action.owner, let repo = action.repo, let number = action.number else {
                     return nil
                 }
-                return .openPR(owner: owner, repo: repo, number: number, newTab: newTab)
+                return .openPR(owner: owner, repo: repo, number: Int(number), newTab: newTab)
             default:
                 return nil
             }

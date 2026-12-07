@@ -14,25 +14,18 @@ public struct KnowledgeEmbedDimensions: Sendable, Equatable, Hashable {
         self.height = height
     }
 
-    struct DTO: Codable {
-        let width: Double
-        let height: Double?
+    var keDimensions: KeEmbedDimensions {
+        KeEmbedDimensions(width: Double(width), height: height.map(Double.init))
+    }
 
-        init(_ d: KnowledgeEmbedDimensions) {
-            self.width = Double(d.width)
-            self.height = d.height.map(Double.init)
-        }
-
-        var model: KnowledgeEmbedDimensions {
-            KnowledgeEmbedDimensions(width: CGFloat(width), height: height.map { CGFloat($0) })
-        }
+    init(_ ke: KeEmbedDimensions) {
+        self.width = CGFloat(ke.width)
+        self.height = ke.height.map { CGFloat($0) }
     }
 
     /// Parses an Obsidian dimension token (`"400"` or `"400x300"`), clamping values to sensible display bounds.
     public static func parse(_ raw: String) -> KnowledgeEmbedDimensions? {
-        struct Req: Encodable { let raw: String }
-        let json = knEditorCall(op: "syntax.parse_embed_dimensions", inputJson: RustBridge.encode(Req(raw: raw)))
-        return RustBridge.decode(DTO?.self, from: json, fallback: nil)?.model
+        keSyntaxParseEmbedDimensions(raw: raw).map(KnowledgeEmbedDimensions.init)
     }
 }
 
@@ -75,59 +68,41 @@ public struct KnowledgeWikiTarget: Sendable, Equatable, Hashable {
         self.isEmbed = isEmbed
     }
 
-    struct DTO: Codable {
-        let raw: String
-        let ref: String
-        let target: String
-        let heading: String?
-        let block_id: String?
-        let anchor: String?
-        let alias: String?
-        let is_embed: Bool
+    var keTarget: KeWikiTarget {
+        KeWikiTarget(
+            raw: raw,
+            ref: ref,
+            target: target,
+            heading: heading,
+            blockId: blockID,
+            anchor: anchor,
+            alias: alias,
+            isEmbed: isEmbed
+        )
+    }
 
-        init(_ t: KnowledgeWikiTarget) {
-            self.raw = t.raw
-            self.ref = t.ref
-            self.target = t.target
-            self.heading = t.heading
-            self.block_id = t.blockID
-            self.anchor = t.anchor
-            self.alias = t.alias
-            self.is_embed = t.isEmbed
-        }
-
-        var model: KnowledgeWikiTarget {
-            KnowledgeWikiTarget(
-                raw: raw,
-                ref: ref,
-                target: target,
-                heading: heading,
-                blockID: block_id,
-                anchor: anchor,
-                alias: alias,
-                isEmbed: is_embed
-            )
-        }
+    init(_ ke: KeWikiTarget) {
+        self.init(
+            raw: ke.raw,
+            ref: ke.ref,
+            target: ke.target,
+            heading: ke.heading,
+            blockID: ke.blockId,
+            anchor: ke.anchor,
+            alias: ke.alias,
+            isEmbed: ke.isEmbed
+        )
     }
 
     /// Explicit width (and optional height) parsed from Obsidian-style embed sizing
     /// (`![[img.png|400]]`, `![[img.png|400x260]]`, or `![[img.png|Alt text|400]]`).
     public var embedDimensions: KnowledgeEmbedDimensions? {
-        let json = knEditorCall(
-            op: "syntax.wiki_target_embed_dimensions",
-            inputJson: RustBridge.encode(DTO(self))
-        )
-        return RustBridge.decode(KnowledgeEmbedDimensions.DTO?.self, from: json, fallback: nil)?.model
+        keSyntaxWikiTargetEmbedDimensions(target: keTarget).map(KnowledgeEmbedDimensions.init)
     }
 
     /// Display text matching `defaultLabel` in `web/lib/wikilinks.ts`.
     public func displayLabel(resolvedTitle: String? = nil) -> String {
-        struct Req: Encodable { let target: DTO; let resolved_title: String? }
-        let json = knEditorCall(
-            op: "syntax.wiki_target_display_label",
-            inputJson: RustBridge.encode(Req(target: DTO(self), resolved_title: resolvedTitle))
-        )
-        return RustBridge.decode(String.self, from: json, fallback: target)
+        keSyntaxWikiTargetDisplayLabel(target: keTarget, resolvedTitle: resolvedTitle)
     }
 }
 
@@ -149,6 +124,44 @@ public enum KnowledgeSyntaxKind: Sendable, Equatable, Hashable {
     case blockquote(depth: Int)
     case listItem(ordered: Bool, checked: Bool?)
     case frontmatter
+
+    var keKind: KeSyntaxKind {
+        switch self {
+        case .wikiLink(let t): .wikiLink(target: t.keTarget)
+        case .embed(let t): .embed(target: t.keTarget)
+        case .tag(let n): .tag(name: n)
+        case .blockID(let i): .blockId(id: i)
+        case .heading(let l): .heading(level: Int64(l))
+        case .bold: .bold
+        case .italic: .italic
+        case .boldItalic: .boldItalic
+        case .inlineCode: .inlineCode
+        case .strikethrough: .strikethrough
+        case .fencedCodeBlock(let lang): .fencedCodeBlock(language: lang)
+        case .blockquote(let d): .blockquote(depth: Int64(d))
+        case .listItem(let o, let c): .listItem(ordered: o, checked: c)
+        case .frontmatter: .frontmatter
+        }
+    }
+
+    init(_ ke: KeSyntaxKind) {
+        switch ke {
+        case .wikiLink(let t): self = .wikiLink(KnowledgeWikiTarget(t))
+        case .embed(let t): self = .embed(KnowledgeWikiTarget(t))
+        case .tag(let n): self = .tag(n)
+        case .blockId(let i): self = .blockID(i)
+        case .heading(let l): self = .heading(level: Int(l))
+        case .bold: self = .bold
+        case .italic: self = .italic
+        case .boldItalic: self = .boldItalic
+        case .inlineCode: self = .inlineCode
+        case .strikethrough: self = .strikethrough
+        case .fencedCodeBlock(let lang): self = .fencedCodeBlock(language: lang)
+        case .blockquote(let d): self = .blockquote(depth: Int(d))
+        case .listItem(let o, let c): self = .listItem(ordered: o, checked: c)
+        case .frontmatter: self = .frontmatter
+        }
+    }
 }
 
 /// A scanned markdown syntax token with UTF-16 ranges for live-preview rendering.
@@ -166,6 +179,24 @@ public struct KnowledgeSyntaxToken: Sendable, Equatable, Hashable {
         self.range = range
         self.contentRange = contentRange
         self.syntaxRanges = syntaxRanges
+    }
+
+    var keToken: KeSyntaxToken {
+        KeSyntaxToken(
+            kind: kind.keKind,
+            range: KnowledgeMarkdownSyntax.toKeRange(range),
+            contentRange: KnowledgeMarkdownSyntax.toKeRange(contentRange),
+            syntaxRanges: syntaxRanges.map(KnowledgeMarkdownSyntax.toKeRange)
+        )
+    }
+
+    init(_ ke: KeSyntaxToken) {
+        self.init(
+            kind: KnowledgeSyntaxKind(ke.kind),
+            range: KnowledgeMarkdownSyntax.fromKeRange(ke.range),
+            contentRange: KnowledgeMarkdownSyntax.fromKeRange(ke.contentRange),
+            syntaxRanges: ke.syntaxRanges.map(KnowledgeMarkdownSyntax.fromKeRange)
+        )
     }
 }
 
@@ -186,6 +217,15 @@ public struct KnowledgeLivePreviewState: Sendable, Equatable {
         self.revealedTokenIndices = revealedTokenIndices
         self.hiddenRanges = hiddenRanges
         self.revealedRanges = revealedRanges
+    }
+
+    init(_ ke: KeLivePreviewState) {
+        self.init(
+            tokens: ke.tokens.map(KnowledgeSyntaxToken.init),
+            revealedTokenIndices: Set(ke.revealedTokenIndices.map(Int.init)),
+            hiddenRanges: ke.hiddenRanges.map(KnowledgeMarkdownSyntax.fromKeRange),
+            revealedRanges: ke.revealedRanges.map(KnowledgeMarkdownSyntax.fromKeRange)
+        )
     }
 
     public func isRevealed(tokenAt index: Int) -> Bool {
@@ -274,214 +314,48 @@ public struct KnowledgeInlineEmbedParagraph: Sendable, Equatable, Hashable, Iden
 
 /// Rust-backed scanner for Knowledge live-preview markdown syntax (`domains/knowledge/editor/syntax.rs`).
 public enum KnowledgeMarkdownSyntax: Sendable {
-    // MARK: Rust DTOs
-
-    private struct RangeDTO: Codable {
-        let location: Int
-        let length: Int
-
-        init(_ r: NSRange) {
-            self.location = max(0, r.location)
-            self.length = max(0, r.length)
-        }
-
-        var nsRange: NSRange { NSRange(location: location, length: length) }
+    static func toKeRange(_ r: NSRange) -> KeUtf16Range {
+        KeUtf16Range(location: Int64(max(0, r.location)), length: Int64(max(0, r.length)))
     }
 
-    private struct SyntaxKindDTO: Codable {
-        let type: String
-        let target: KnowledgeWikiTarget.DTO?
-        let name: String?
-        let id: String?
-        let level: Int?
-        let language: String?
-        let depth: Int?
-        let ordered: Bool?
-        let checked: Bool?
-
-        init(_ kind: KnowledgeSyntaxKind) {
-            switch kind {
-            case .wikiLink(let t):
-                self.type = "wikiLink"; self.target = .init(t); self.name = nil; self.id = nil; self.level = nil; self.language = nil; self.depth = nil; self.ordered = nil; self.checked = nil
-            case .embed(let t):
-                self.type = "embed"; self.target = .init(t); self.name = nil; self.id = nil; self.level = nil; self.language = nil; self.depth = nil; self.ordered = nil; self.checked = nil
-            case .tag(let n):
-                self.type = "tag"; self.target = nil; self.name = n; self.id = nil; self.level = nil; self.language = nil; self.depth = nil; self.ordered = nil; self.checked = nil
-            case .blockID(let i):
-                self.type = "blockId"; self.target = nil; self.name = nil; self.id = i; self.level = nil; self.language = nil; self.depth = nil; self.ordered = nil; self.checked = nil
-            case .heading(let l):
-                self.type = "heading"; self.target = nil; self.name = nil; self.id = nil; self.level = l; self.language = nil; self.depth = nil; self.ordered = nil; self.checked = nil
-            case .bold:
-                self.type = "bold"; self.target = nil; self.name = nil; self.id = nil; self.level = nil; self.language = nil; self.depth = nil; self.ordered = nil; self.checked = nil
-            case .italic:
-                self.type = "italic"; self.target = nil; self.name = nil; self.id = nil; self.level = nil; self.language = nil; self.depth = nil; self.ordered = nil; self.checked = nil
-            case .boldItalic:
-                self.type = "boldItalic"; self.target = nil; self.name = nil; self.id = nil; self.level = nil; self.language = nil; self.depth = nil; self.ordered = nil; self.checked = nil
-            case .inlineCode:
-                self.type = "inlineCode"; self.target = nil; self.name = nil; self.id = nil; self.level = nil; self.language = nil; self.depth = nil; self.ordered = nil; self.checked = nil
-            case .strikethrough:
-                self.type = "strikethrough"; self.target = nil; self.name = nil; self.id = nil; self.level = nil; self.language = nil; self.depth = nil; self.ordered = nil; self.checked = nil
-            case .fencedCodeBlock(let lang):
-                self.type = "fencedCodeBlock"; self.target = nil; self.name = nil; self.id = nil; self.level = nil; self.language = lang; self.depth = nil; self.ordered = nil; self.checked = nil
-            case .blockquote(let d):
-                self.type = "blockquote"; self.target = nil; self.name = nil; self.id = nil; self.level = nil; self.language = nil; self.depth = d; self.ordered = nil; self.checked = nil
-            case .listItem(let o, let c):
-                self.type = "listItem"; self.target = nil; self.name = nil; self.id = nil; self.level = nil; self.language = nil; self.depth = nil; self.ordered = o; self.checked = c
-            case .frontmatter:
-                self.type = "frontmatter"; self.target = nil; self.name = nil; self.id = nil; self.level = nil; self.language = nil; self.depth = nil; self.ordered = nil; self.checked = nil
-            }
-        }
-
-        var model: KnowledgeSyntaxKind? {
-            switch type {
-            case "wikiLink": return target.map { .wikiLink($0.model) }
-            case "embed": return target.map { .embed($0.model) }
-            case "tag": return .tag(name ?? "")
-            case "blockId": return .blockID(id ?? "")
-            case "heading": return .heading(level: level ?? 1)
-            case "bold": return .bold
-            case "italic": return .italic
-            case "boldItalic": return .boldItalic
-            case "inlineCode": return .inlineCode
-            case "strikethrough": return .strikethrough
-            case "fencedCodeBlock": return .fencedCodeBlock(language: language)
-            case "blockquote": return .blockquote(depth: depth ?? 1)
-            case "listItem": return .listItem(ordered: ordered ?? false, checked: checked)
-            case "frontmatter": return .frontmatter
-            default: return nil
-            }
-        }
+    static func fromKeRange(_ r: KeUtf16Range) -> NSRange {
+        NSRange(location: Int(r.location), length: Int(r.length))
     }
 
-    private struct TokenDTO: Codable {
-        let kind: SyntaxKindDTO
-        let range: RangeDTO
-        let content_range: RangeDTO
-        let syntax_ranges: [RangeDTO]
-
-        init(_ t: KnowledgeSyntaxToken) {
-            self.kind = SyntaxKindDTO(t.kind)
-            self.range = RangeDTO(t.range)
-            self.content_range = RangeDTO(t.contentRange)
-            self.syntax_ranges = t.syntaxRanges.map(RangeDTO.init)
-        }
-
-        var model: KnowledgeSyntaxToken? {
-            guard let k = kind.model else { return nil }
-            return KnowledgeSyntaxToken(
-                kind: k,
-                range: range.nsRange,
-                contentRange: content_range.nsRange,
-                syntaxRanges: syntax_ranges.map(\.nsRange)
-            )
-        }
-    }
-
-    private struct LivePreviewDTO: Decodable {
-        let tokens: [TokenDTO]
-        let revealed_token_indices: [Int]
-        let hidden_ranges: [RangeDTO]
-        let revealed_ranges: [RangeDTO]
-
-        var model: KnowledgeLivePreviewState {
-            KnowledgeLivePreviewState(
-                tokens: tokens.compactMap(\.model),
-                revealedTokenIndices: Set(revealed_token_indices),
-                hiddenRanges: hidden_ranges.map(\.nsRange),
-                revealedRanges: revealed_ranges.map(\.nsRange)
-            )
-        }
-    }
-
-    private struct EmbedDescriptorDTO: Encodable {
-        let ref: String
-        let available: Bool
-        let has_inline_preview: Bool
-        let is_image_embed: Bool
-
-        init(_ e: KnowledgeEmbed) {
-            self.ref = e.ref
-            self.available = e.available
-            self.has_inline_preview = e.hasInlinePreview
-            self.is_image_embed = e.isImageEmbed
-        }
-    }
-
-    private struct PlacementResultDTO: Decodable {
-        let id: String
-        let occurrence_index: Int
-        let token_range: RangeDTO
-        let line_content_range: RangeDTO
-        let line_range: RangeDTO
-        let is_standalone_line: Bool
-        let target: KnowledgeWikiTarget.DTO
-        let embed_index: Int
-    }
-
-    private struct ParagraphResultDTO: Decodable {
-        let id: String
-        let group_index: Int
-        let line_content_range: RangeDTO
-        let line_range: RangeDTO
-        let is_standalone_line: Bool
-        let placements: [PlacementResultDTO]
-    }
-
-    private struct EmbedRemovalDTO: Decodable {
-        let replacement_range: RangeDTO
-        let replacement: String
-        let caret_utf16: Int
-        let resulting_text: String
-    }
-
-    private struct MinimalDeltaDTO: Decodable {
-        let old_range: RangeDTO
-        let new_range: RangeDTO
-    }
-
-    private struct Size2DDTO: Decodable {
-        let width: Double
-        let height: Double
+    private static func toKeEmbedDescriptor(_ e: KnowledgeEmbed) -> KeEmbedDescriptor {
+        KeEmbedDescriptor(
+            ref: e.ref,
+            available: e.available,
+            hasInlinePreview: e.hasInlinePreview,
+            isImageEmbed: e.isImageEmbed
+        )
     }
 
     // MARK: Wiki Target Parsing
 
     /// Parses a raw `[[...]]` or `![[...]]` string into a structured `KnowledgeWikiTarget`.
     public static func parseWikiTarget(raw: String) -> KnowledgeWikiTarget? {
-        struct Req: Encodable { let raw: String }
-        let json = knEditorCall(op: "syntax.parse_wiki_target", inputJson: RustBridge.encode(Req(raw: raw)))
-        return RustBridge.decode(KnowledgeWikiTarget.DTO?.self, from: json, fallback: nil)?.model
+        keSyntaxParseWikiTarget(raw: raw).map(KnowledgeWikiTarget.init)
     }
 
     // MARK: Document Scanning
 
     /// Scans `markdown` for live-preview tokens, skipping syntax inside frontmatter, fenced code blocks, and inline code.
     public static func scan(_ markdown: String) -> [KnowledgeSyntaxToken] {
-        struct Req: Encodable { let markdown: String }
-        let json = knEditorCall(op: "syntax.scan", inputJson: RustBridge.encode(Req(markdown: markdown)))
-        let dtos = RustBridge.decode([TokenDTO].self, from: json, fallback: [])
-        return dtos.compactMap(\.model)
+        keSyntaxScan(markdown: markdown).map(KnowledgeSyntaxToken.init)
     }
 
     /// Scans only ATX heading tokens in `markdown`, skipping frontmatter and fenced code blocks
     /// without running any inline markdown regexes.
     public static func scanHeadings(_ markdown: String) -> [KnowledgeSyntaxToken] {
-        struct Req: Encodable { let markdown: String }
-        let json = knEditorCall(op: "syntax.scan_headings", inputJson: RustBridge.encode(Req(markdown: markdown)))
-        let dtos = RustBridge.decode([TokenDTO].self, from: json, fallback: [])
-        return dtos.compactMap(\.model)
+        keSyntaxScanHeadings(markdown: markdown).map(KnowledgeSyntaxToken.init)
     }
 
     // MARK: Live-Preview Reveal / Hide
 
     /// Returns `true` when `selection` touches or intersects `tokenRange` (`selection.from <= to && selection.to >= from`).
     public static func intersects(tokenRange: NSRange, selection: NSRange) -> Bool {
-        struct Req: Encodable { let token_range: RangeDTO; let selection: RangeDTO }
-        let json = knEditorCall(
-            op: "syntax.intersects",
-            inputJson: RustBridge.encode(Req(token_range: RangeDTO(tokenRange), selection: RangeDTO(selection)))
-        )
-        return RustBridge.decode(Bool.self, from: json, fallback: false)
+        keSyntaxIntersects(tokenRange: toKeRange(tokenRange), selection: toKeRange(selection))
     }
 
     /// Computes which syntax delimiter ranges should be hidden vs. revealed for `selection`
@@ -492,25 +366,12 @@ public enum KnowledgeMarkdownSyntax: Sendable {
         isFocused: Bool = true,
         activeFindMatch: NSRange? = nil
     ) -> KnowledgeLivePreviewState {
-        struct Req: Encodable {
-            let markdown: String
-            let selection: RangeDTO?
-            let is_focused: Bool
-            let active_find_match: RangeDTO?
-        }
-        let json = knEditorCall(
-            op: "syntax.live_preview",
-            inputJson: RustBridge.encode(Req(
-                markdown: markdown,
-                selection: selection.map(RangeDTO.init),
-                is_focused: isFocused,
-                active_find_match: activeFindMatch.map(RangeDTO.init)
-            ))
-        )
-        if let dto = RustBridge.decode(LivePreviewDTO.self, from: json) {
-            return dto.model
-        }
-        return KnowledgeLivePreviewState(tokens: [], revealedTokenIndices: [], hiddenRanges: [], revealedRanges: [])
+        KnowledgeLivePreviewState(keSyntaxLivePreview(
+            markdown: markdown,
+            selection: selection.map(toKeRange),
+            isFocused: isFocused,
+            activeFindMatch: activeFindMatch.map(toKeRange)
+        ))
     }
 
     /// Computes which syntax delimiter ranges should be hidden vs. revealed for `selection`
@@ -521,25 +382,12 @@ public enum KnowledgeMarkdownSyntax: Sendable {
         isFocused: Bool = true,
         activeFindMatch: NSRange? = nil
     ) -> KnowledgeLivePreviewState {
-        struct Req: Encodable {
-            let tokens: [TokenDTO]
-            let selection: RangeDTO?
-            let is_focused: Bool
-            let active_find_match: RangeDTO?
-        }
-        let json = knEditorCall(
-            op: "syntax.live_preview_tokens",
-            inputJson: RustBridge.encode(Req(
-                tokens: tokens.map(TokenDTO.init),
-                selection: selection.map(RangeDTO.init),
-                is_focused: isFocused,
-                active_find_match: activeFindMatch.map(RangeDTO.init)
-            ))
-        )
-        if let dto = RustBridge.decode(LivePreviewDTO.self, from: json) {
-            return dto.model
-        }
-        return KnowledgeLivePreviewState(tokens: tokens, revealedTokenIndices: [], hiddenRanges: [], revealedRanges: [])
+        KnowledgeLivePreviewState(keSyntaxLivePreviewTokens(
+            tokens: tokens.map(\.keToken),
+            selection: selection.map(toKeRange),
+            isFocused: isFocused,
+            activeFindMatch: activeFindMatch.map(toKeRange)
+        ))
     }
 
     // MARK: ⌘-Click Hit Testing
@@ -551,32 +399,18 @@ public enum KnowledgeMarkdownSyntax: Sendable {
         tokens: [KnowledgeSyntaxToken]? = nil
     ) -> KnowledgeWikiTarget? {
         guard utf16Offset >= 0 else { return nil }
-        struct Req: Encodable {
-            let utf16_offset: Int
-            let markdown: String
-            let tokens: [TokenDTO]?
-        }
-        let json = knEditorCall(
-            op: "syntax.hit_test_link",
-            inputJson: RustBridge.encode(Req(
-                utf16_offset: utf16Offset,
-                markdown: markdown,
-                tokens: tokens?.map(TokenDTO.init)
-            ))
-        )
-        return RustBridge.decode(KnowledgeWikiTarget.DTO?.self, from: json, fallback: nil)?.model
+        return keSyntaxHitTestLink(
+            utf16Offset: Int64(utf16Offset),
+            markdown: markdown,
+            tokens: tokens?.map(\.keToken)
+        ).map(KnowledgeWikiTarget.init)
     }
 
     /// Rewrites an embed token's Obsidian width specifier (`![[target|400]]`), preserving any
     /// non-dimension caption alias (`![[target|Caption|400]]`). Passing `width: nil` removes
     /// any existing dimension suffix to restore default sizing.
     public static func updatingEmbedWidth(in rawToken: String, width: Int?) -> String {
-        struct Req: Encodable { let raw_token: String; let width: Int? }
-        let json = knEditorCall(
-            op: "syntax.updating_embed_width",
-            inputJson: RustBridge.encode(Req(raw_token: rawToken, width: width))
-        )
-        return RustBridge.decode(String.self, from: json, fallback: rawToken)
+        keSyntaxUpdatingEmbedWidth(rawToken: rawToken, width: width.map(Int64.init))
     }
 
     // MARK: Inline Embed Resolution
@@ -588,16 +422,13 @@ public enum KnowledgeMarkdownSyntax: Sendable {
         embeds: [KnowledgeEmbed]
     ) -> [KnowledgeEmbed] {
         guard !embeds.isEmpty else { return [] }
-        struct Req: Encodable {
-            let markdown: String
-            let embeds: [EmbedDescriptorDTO]
+        return keSyntaxResolveInlineEmbeds(
+            markdown: markdown,
+            embeds: embeds.map(toKeEmbedDescriptor)
+        ).compactMap { idx in
+            let i = Int(idx)
+            return i >= 0 && i < embeds.count ? embeds[i] : nil
         }
-        let json = knEditorCall(
-            op: "syntax.resolve_inline_embeds",
-            inputJson: RustBridge.encode(Req(markdown: markdown, embeds: embeds.map(EmbedDescriptorDTO.init)))
-        )
-        let indices = RustBridge.decode([Int].self, from: json, fallback: [])
-        return indices.compactMap { $0 >= 0 && $0 < embeds.count ? embeds[$0] : nil }
     }
 
     /// Resolves every renderable `![[...]]` embed occurrence in `markdown` in document order,
@@ -619,40 +450,31 @@ public enum KnowledgeMarkdownSyntax: Sendable {
         tokens: [KnowledgeSyntaxToken]? = nil
     ) -> [KnowledgeInlineEmbedParagraph] {
         guard !embeds.isEmpty else { return [] }
-        struct Req: Encodable {
-            let markdown: String
-            let embeds: [EmbedDescriptorDTO]
-            let tokens: [TokenDTO]?
-        }
-        let json = knEditorCall(
-            op: "syntax.group_inline_embeds_by_paragraph",
-            inputJson: RustBridge.encode(Req(
-                markdown: markdown,
-                embeds: embeds.map(EmbedDescriptorDTO.init),
-                tokens: tokens?.map(TokenDTO.init)
-            ))
-        )
-        let dtos = RustBridge.decode([ParagraphResultDTO].self, from: json, fallback: [])
-        return dtos.map { groupDTO in
-            let placements: [KnowledgeInlineEmbedPlacement] = groupDTO.placements.compactMap { p in
-                guard p.embed_index >= 0, p.embed_index < embeds.count else { return nil }
+        return keSyntaxGroupInlineEmbedsByParagraph(
+            markdown: markdown,
+            embeds: embeds.map(toKeEmbedDescriptor),
+            tokens: tokens?.map(\.keToken)
+        ).map { group in
+            let placements: [KnowledgeInlineEmbedPlacement] = group.placements.compactMap { p in
+                let idx = Int(p.embedIndex)
+                guard idx >= 0, idx < embeds.count else { return nil }
                 return KnowledgeInlineEmbedPlacement(
                     id: p.id,
-                    occurrenceIndex: p.occurrence_index,
-                    tokenRange: p.token_range.nsRange,
-                    lineContentRange: p.line_content_range.nsRange,
-                    lineRange: p.line_range.nsRange,
-                    isStandaloneLine: p.is_standalone_line,
-                    target: p.target.model,
-                    embed: embeds[p.embed_index]
+                    occurrenceIndex: Int(p.occurrenceIndex),
+                    tokenRange: fromKeRange(p.tokenRange),
+                    lineContentRange: fromKeRange(p.lineContentRange),
+                    lineRange: fromKeRange(p.lineRange),
+                    isStandaloneLine: p.isStandaloneLine,
+                    target: KnowledgeWikiTarget(p.target),
+                    embed: embeds[idx]
                 )
             }
             return KnowledgeInlineEmbedParagraph(
-                id: groupDTO.id,
-                groupIndex: groupDTO.group_index,
-                lineContentRange: groupDTO.line_content_range.nsRange,
-                lineRange: groupDTO.line_range.nsRange,
-                isStandaloneLine: groupDTO.is_standalone_line,
+                id: group.id,
+                groupIndex: Int(group.groupIndex),
+                lineContentRange: fromKeRange(group.lineContentRange),
+                lineRange: fromKeRange(group.lineRange),
+                isStandaloneLine: group.isStandaloneLine,
                 placements: placements
             )
         }
@@ -666,26 +488,14 @@ public enum KnowledgeMarkdownSyntax: Sendable {
         isFocused: Bool,
         activeFindMatch: NSRange? = nil
     ) -> Bool {
-        struct Req: Encodable {
-            let is_standalone_line: Bool
-            let line_content_range: RangeDTO
-            let token_range: RangeDTO
-            let selection: RangeDTO?
-            let is_focused: Bool
-            let active_find_match: RangeDTO?
-        }
-        let json = knEditorCall(
-            op: "syntax.should_reveal_embed_source",
-            inputJson: RustBridge.encode(Req(
-                is_standalone_line: placement.isStandaloneLine,
-                line_content_range: RangeDTO(placement.lineContentRange),
-                token_range: RangeDTO(placement.tokenRange),
-                selection: selection.map(RangeDTO.init),
-                is_focused: isFocused,
-                active_find_match: activeFindMatch.map(RangeDTO.init)
-            ))
+        keSyntaxShouldRevealEmbedSource(
+            isStandaloneLine: placement.isStandaloneLine,
+            lineContentRange: toKeRange(placement.lineContentRange),
+            tokenRange: toKeRange(placement.tokenRange),
+            selection: selection.map(toKeRange),
+            isFocused: isFocused,
+            activeFindMatch: activeFindMatch.map(toKeRange)
         )
-        return RustBridge.decode(Bool.self, from: json, fallback: false)
     }
 
     /// Surgical UTF-16 edit removing a single inline embed placement from markdown prose.
@@ -717,30 +527,19 @@ public enum KnowledgeMarkdownSyntax: Sendable {
               placement.lineContentRange.location >= 0, placement.lineRange.location >= 0 else {
             return nil
         }
-        struct Req: Encodable {
-            let token_range: RangeDTO
-            let line_content_range: RangeDTO
-            let line_range: RangeDTO
-            let markdown: String
+        return keSyntaxRemovingEmbed(
+            tokenRange: toKeRange(placement.tokenRange),
+            lineContentRange: toKeRange(placement.lineContentRange),
+            lineRange: toKeRange(placement.lineRange),
+            markdown: markdown
+        ).map { e in
+            EmbedRemovalEdit(
+                replacementRange: fromKeRange(e.replacementRange),
+                replacement: e.replacement,
+                caretUTF16: Int(e.caretUtf16),
+                resultingText: e.resultingText
+            )
         }
-        let json = knEditorCall(
-            op: "syntax.removing_embed",
-            inputJson: RustBridge.encode(Req(
-                token_range: RangeDTO(placement.tokenRange),
-                line_content_range: RangeDTO(placement.lineContentRange),
-                line_range: RangeDTO(placement.lineRange),
-                markdown: markdown
-            ))
-        )
-        guard let dto = RustBridge.decode(EmbedRemovalDTO?.self, from: json, fallback: nil) else {
-            return nil
-        }
-        return EmbedRemovalEdit(
-            replacementRange: dto.replacement_range.nsRange,
-            replacement: dto.replacement,
-            caretUTF16: dto.caret_utf16,
-            resultingText: dto.resulting_text
-        )
     }
 
     /// Computes the aspect-fitted display size for an inline image.
@@ -751,29 +550,15 @@ public enum KnowledgeMarkdownSyntax: Sendable {
         explicitDimensions: KnowledgeEmbedDimensions? = nil,
         containerMaxWidth: CGFloat? = nil
     ) -> CGSize {
-        struct Req: Encodable {
-            let natural_width: Double
-            let natural_height: Double
-            let max_width: Double
-            let max_height: Double
-            let explicit_dimensions: KnowledgeEmbedDimensions.DTO?
-            let container_max_width: Double?
-        }
-        let json = knEditorCall(
-            op: "syntax.fitted_inline_image_size",
-            inputJson: RustBridge.encode(Req(
-                natural_width: Double(naturalSize.width),
-                natural_height: Double(naturalSize.height),
-                max_width: Double(maxWidth),
-                max_height: Double(maxHeight),
-                explicit_dimensions: explicitDimensions.map(KnowledgeEmbedDimensions.DTO.init),
-                container_max_width: containerMaxWidth.map(Double.init)
-            ))
+        let s = keSyntaxFittedInlineImageSize(
+            naturalWidth: Double(naturalSize.width),
+            naturalHeight: Double(naturalSize.height),
+            maxWidth: Double(maxWidth),
+            maxHeight: Double(maxHeight),
+            explicitDimensions: explicitDimensions?.keDimensions,
+            containerMaxWidth: containerMaxWidth.map(Double.init)
         )
-        if let dto = RustBridge.decode(Size2DDTO.self, from: json) {
-            return CGSize(width: CGFloat(dto.width), height: CGFloat(dto.height))
-        }
-        return CGSize(width: min(max(1, maxWidth), 160), height: min(max(1, maxHeight), 120))
+        return CGSize(width: CGFloat(s.width), height: CGFloat(s.height))
     }
 
     // MARK: Code-Exclusion & Incremental Diff Helpers
@@ -783,46 +568,24 @@ public enum KnowledgeMarkdownSyntax: Sendable {
         from oldText: String,
         to newText: String
     ) -> (oldRange: NSRange, newRange: NSRange)? {
-        struct Req: Encodable { let old_text: String; let new_text: String }
-        let json = knEditorCall(
-            op: "syntax.minimal_edit_delta",
-            inputJson: RustBridge.encode(Req(old_text: oldText, new_text: newText))
-        )
-        guard let dto = RustBridge.decode(MinimalDeltaDTO?.self, from: json, fallback: nil) else {
-            return nil
-        }
-        return (oldRange: dto.old_range.nsRange, newRange: dto.new_range.nsRange)
+        keSyntaxMinimalEditDelta(oldText: oldText, newText: newText)
+            .map { (oldRange: fromKeRange($0.oldRange), newRange: fromKeRange($0.newRange)) }
     }
 
     /// Expands `range` to the full UTF-16 line span(s) covering it (including trailing newline if present).
     public static func lineSpan(covering range: NSRange, in text: String) -> NSRange {
-        struct Req: Encodable { let range: RangeDTO; let text: String }
-        let json = knEditorCall(
-            op: "syntax.line_span",
-            inputJson: RustBridge.encode(Req(range: RangeDTO(range), text: text))
-        )
-        return RustBridge.decode(RangeDTO.self, from: json)?.nsRange ?? NSRange(location: 0, length: 0)
+        fromKeRange(keSyntaxLineSpan(range: toKeRange(range), text: text))
     }
 
     /// Returns `true` if `utf16Offset` falls strictly inside a YAML frontmatter block or fenced code block.
     static func isInsideFencedCodeOrFrontmatter(utf16Offset: Int, in markdown: String) -> Bool {
         guard utf16Offset >= 0 else { return false }
-        struct Req: Encodable { let utf16_offset: Int; let markdown: String; let include_inline_code: Bool }
-        let json = knEditorCall(
-            op: "syntax.is_inside_code_region",
-            inputJson: RustBridge.encode(Req(utf16_offset: utf16Offset, markdown: markdown, include_inline_code: false))
-        )
-        return RustBridge.decode(Bool.self, from: json, fallback: false)
+        return keSyntaxIsInsideCodeRegion(utf16Offset: Int64(utf16Offset), markdown: markdown, includeInlineCode: false)
     }
 
     /// Returns `true` if `utf16Offset` falls inside a fenced code block, frontmatter, or inline code span.
     static func isInsideCodeOrFrontmatter(utf16Offset: Int, in markdown: String) -> Bool {
         guard utf16Offset >= 0 else { return false }
-        struct Req: Encodable { let utf16_offset: Int; let markdown: String; let include_inline_code: Bool }
-        let json = knEditorCall(
-            op: "syntax.is_inside_code_region",
-            inputJson: RustBridge.encode(Req(utf16_offset: utf16Offset, markdown: markdown, include_inline_code: true))
-        )
-        return RustBridge.decode(Bool.self, from: json, fallback: false)
+        return keSyntaxIsInsideCodeRegion(utf16Offset: Int64(utf16Offset), markdown: markdown, includeInlineCode: true)
     }
 }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::domains::knowledge::editor::markdown_source::{
     CITE_SCHEME, WIKI_LINK_SCHEME, percent_decode, wiki_refs,
 };
-use crate::domains::knowledge::editor::utf16::{Utf16Range, find_ranges_utf16};
+use crate::domains::knowledge::editor::utf16::{KeUtf16Range, Utf16Range, find_ranges_utf16};
 
 pub const ACTION_SCHEME: &str = "vesper-markdown";
 
@@ -149,6 +149,82 @@ pub fn find_ranges(query: &str, text: &str, case_sensitive: bool) -> Vec<Utf16Ra
         return Vec::new();
     }
     find_ranges_utf16(query, text, case_sensitive)
+}
+
+// MARK: - UniFFI Exports
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KeLinkTarget {
+    Path { path: String },
+    External { url: String },
+    Anchor { anchor: String },
+    Ghost { target: String },
+    Citation { index: i64 },
+    Footnote { index: i64 },
+    FootnoteReference { index: i64 },
+    CopyCode { index: i64 },
+    ToggleCode { index: i64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum KeLinkState {
+    Resolved { href: String, title: String },
+    Unresolved,
+}
+
+#[uniffi::export]
+pub fn ke_markdown_links_decode_link_target(
+    url_string: String,
+    scheme: Option<String>,
+) -> Option<KeLinkTarget> {
+    decode_link_target(&url_string, scheme.as_deref()).map(|t| match t {
+        LinkTarget::Path { path } => KeLinkTarget::Path { path },
+        LinkTarget::External { url } => KeLinkTarget::External { url },
+        LinkTarget::Anchor { anchor } => KeLinkTarget::Anchor { anchor },
+        LinkTarget::Ghost { target } => KeLinkTarget::Ghost { target },
+        LinkTarget::Citation { index } => KeLinkTarget::Citation { index },
+        LinkTarget::Footnote { index } => KeLinkTarget::Footnote { index },
+        LinkTarget::FootnoteReference { index } => KeLinkTarget::FootnoteReference { index },
+        LinkTarget::CopyCode { index } => KeLinkTarget::CopyCode { index },
+        LinkTarget::ToggleCode { index } => KeLinkTarget::ToggleCode { index },
+    })
+}
+
+#[uniffi::export]
+pub fn ke_markdown_links_resolve_link_state(
+    kind: String,
+    artifact_type: Option<String>,
+    href: Option<String>,
+    display_id: Option<String>,
+    title: String,
+) -> KeLinkState {
+    match resolve_link_state(
+        &kind,
+        artifact_type.as_deref(),
+        href.as_deref(),
+        display_id.as_deref(),
+        &title,
+    ) {
+        LinkStateResult::Resolved { href, title } => KeLinkState::Resolved { href, title },
+        LinkStateResult::Unresolved => KeLinkState::Unresolved,
+    }
+}
+
+#[uniffi::export]
+pub fn ke_markdown_links_slug(text: String) -> String {
+    slug(&text)
+}
+
+#[uniffi::export]
+pub fn ke_markdown_links_find_ranges(
+    query: String,
+    text: String,
+    case_sensitive: bool,
+) -> Vec<KeUtf16Range> {
+    find_ranges(&query, &text, case_sensitive)
+        .into_iter()
+        .map(KeUtf16Range::from)
+        .collect()
 }
 
 #[cfg(test)]

@@ -188,9 +188,9 @@ pub fn changed_ranges(old: &str, new: &str) -> ChangedRangesOutput {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct DiffRowLite {
+pub struct EnPrDiffRow {
     pub id: i64,
     pub kind: String,
     #[serde(default)]
@@ -200,6 +200,8 @@ pub struct DiffRowLite {
     #[serde(default)]
     pub new_line: Option<i64>,
 }
+
+pub type DiffRowLite = EnPrDiffRow;
 
 /// Pairs each removed row with the added row that replaced it by position in a deletion/addition block.
 pub fn replacement_pairs(rows: &[DiffRowLite]) -> Vec<[i64; 2]> {
@@ -318,24 +320,28 @@ pub fn split_rows(row_kinds: &[String]) -> Vec<SplitRowIndices> {
     out
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct DiffHunkLite {
+pub struct EnPrDiffHunk {
     pub id: i64,
     #[serde(default)]
     pub new_start: i64,
     #[serde(default)]
-    pub rows: Vec<DiffRowLite>,
+    pub rows: Vec<EnPrDiffRow>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub type DiffHunkLite = EnPrDiffHunk;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct ChangeStopOutput {
+pub struct EnPrDiffChangeStop {
     pub hunk_id: i64,
     pub row_id: i64,
     pub line: i64,
     pub side: String,
 }
+
+pub type ChangeStopOutput = EnPrDiffChangeStop;
 
 /// The first row of every contiguous run of added or removed lines, in file order.
 pub fn change_stops(hunks: &[DiffHunkLite]) -> Vec<ChangeStopOutput> {
@@ -470,6 +476,166 @@ pub fn stack_notes(desired: &[Option<f64>], heights: &[f64], spacing: f64) -> Ve
         floor = top + height + spacing;
     }
     tops
+}
+
+// --- Typed UniFFI exports ---
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnPrIntRange {
+    pub start: i64,
+    pub end: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnPrChangedRanges {
+    pub old: Vec<EnPrIntRange>,
+    pub new: Vec<EnPrIntRange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnPrIntPair {
+    pub first: i64,
+    pub second: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnPrRowWordChanges {
+    pub row_id: i64,
+    pub ranges: Vec<EnPrIntRange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnPrSplitRowIndices {
+    pub left_index: Option<i64>,
+    pub right_index: Option<i64>,
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_changed_ranges(old: String, new: String) -> EnPrChangedRanges {
+    let out = changed_ranges(&old, &new);
+    EnPrChangedRanges {
+        old: out
+            .old
+            .into_iter()
+            .map(|r| EnPrIntRange {
+                start: r[0] as i64,
+                end: r[1] as i64,
+            })
+            .collect(),
+        new: out
+            .new
+            .into_iter()
+            .map(|r| EnPrIntRange {
+                start: r[0] as i64,
+                end: r[1] as i64,
+            })
+            .collect(),
+    }
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_replacement_pairs(rows: Vec<EnPrDiffRow>) -> Vec<EnPrIntPair> {
+    replacement_pairs(&rows)
+        .into_iter()
+        .map(|[first, second]| EnPrIntPair { first, second })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_word_changes(rows: Vec<EnPrDiffRow>) -> Vec<EnPrRowWordChanges> {
+    word_changes(&rows)
+        .into_iter()
+        .map(|item| EnPrRowWordChanges {
+            row_id: item.row_id,
+            ranges: item
+                .ranges
+                .into_iter()
+                .map(|r| EnPrIntRange {
+                    start: r[0] as i64,
+                    end: r[1] as i64,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_split_rows(row_kinds: Vec<String>) -> Vec<EnPrSplitRowIndices> {
+    split_rows(&row_kinds)
+        .into_iter()
+        .map(|item| EnPrSplitRowIndices {
+            left_index: item.left_index.map(|i| i as i64),
+            right_index: item.right_index.map(|i| i as i64),
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_change_stops(hunks: Vec<EnPrDiffHunk>) -> Vec<EnPrDiffChangeStop> {
+    change_stops(&hunks)
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_step(current: Option<i64>, by: i64, count: i64) -> Option<i64> {
+    step(current, by, count)
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_adjacent_path(
+    paths: Vec<String>,
+    current: Option<String>,
+    by: i64,
+) -> Option<String> {
+    adjacent_path(&paths, current.as_deref(), by)
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_starting_path(
+    order: Vec<String>,
+    guide_files: Option<Vec<super::guide::EnPrGuideFile>>,
+) -> Option<String> {
+    starting_path(&order, guide_files.as_deref())
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_next_unread_path(
+    order: Vec<String>,
+    after: String,
+    guide_files: Option<Vec<super::guide::EnPrGuideFile>>,
+) -> Option<String> {
+    next_unread_path(&order, &after, guide_files.as_deref())
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_hunk_context(header: String) -> String {
+    hunk_context(&header)
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_hidden_lines_before(hunks: Vec<EnPrDiffHunk>) -> Vec<EnPrIntPair> {
+    hidden_lines_before(&hunks)
+        .into_iter()
+        .map(|[first, second]| EnPrIntPair { first, second })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_notes_fit_in_margin(width: f64, split: bool) -> bool {
+    notes_fit_in_margin(width, split)
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_anchor_key(side: String, line: i64) -> String {
+    anchor_key(&side, line)
+}
+
+#[uniffi::export]
+pub fn en_pr_diff_stack_notes(
+    desired: Vec<Option<f64>>,
+    heights: Vec<f64>,
+    spacing: f64,
+) -> Vec<f64> {
+    stack_notes(&desired, &heights, spacing)
 }
 
 // --- Wire structs & dispatcher ---

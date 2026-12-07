@@ -19,8 +19,8 @@ pub const ERD_VERTICAL_GAP: f64 = 36.0;
 pub const ERD_CLUSTER_GAP: f64 = 72.0;
 pub const ERD_PADDING: f64 = 40.0;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ConnectionInfo {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct EnTlDbConnectionInfo {
     #[serde(default)]
     pub id: String,
     #[serde(default)]
@@ -39,8 +39,10 @@ pub struct ConnectionInfo {
     pub read_only_forced: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ColumnSchema {
+pub type ConnectionInfo = EnTlDbConnectionInfo;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct EnTlDbColumnSchema {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -59,12 +61,14 @@ pub struct ColumnSchema {
     pub references_column: String,
 }
 
+pub type ColumnSchema = EnTlDbColumnSchema;
+
 fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TableSchema {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct EnTlDbTableSchema {
     #[serde(default)]
     pub schema: String,
     #[serde(default)]
@@ -74,12 +78,14 @@ pub struct TableSchema {
     #[serde(default)]
     pub row_estimate: i64,
     #[serde(default)]
-    pub columns: Vec<ColumnSchema>,
+    pub columns: Vec<EnTlDbColumnSchema>,
     #[serde(default)]
     pub ddl: String,
 }
 
-impl TableSchema {
+pub type TableSchema = EnTlDbTableSchema;
+
+impl EnTlDbTableSchema {
     pub fn qualified_name(&self) -> String {
         if self.schema.is_empty() {
             self.name.clone()
@@ -89,8 +95,8 @@ impl TableSchema {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ForeignKeyEdge {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct EnTlDbForeignKeyEdge {
     #[serde(default)]
     pub constraint_name: String,
     #[serde(default)]
@@ -107,19 +113,23 @@ pub struct ForeignKeyEdge {
     pub to_column: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SchemaGraph {
+pub type ForeignKeyEdge = EnTlDbForeignKeyEdge;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct EnTlDbSchemaGraph {
     #[serde(default)]
     pub connection_id: String,
     #[serde(default)]
     pub driver: String,
     #[serde(default)]
-    pub tables: Vec<TableSchema>,
+    pub tables: Vec<EnTlDbTableSchema>,
     #[serde(default)]
-    pub foreign_keys: Vec<ForeignKeyEdge>,
+    pub foreign_keys: Vec<EnTlDbForeignKeyEdge>,
     #[serde(default)]
     pub summary_ddl: String,
 }
+
+pub type SchemaGraph = EnTlDbSchemaGraph;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExplainNode {
@@ -177,9 +187,9 @@ pub struct ExplainPlan {
     pub raw_text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct ErdCardFrame {
+pub struct EnTlDbErdCardFrame {
     pub id: String,
     pub x: f64,
     pub y: f64,
@@ -188,13 +198,17 @@ pub struct ErdCardFrame {
     pub cluster_index: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub type ErdCardFrame = EnTlDbErdCardFrame;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
-pub struct ErdLayoutResult {
-    pub frames: Vec<ErdCardFrame>,
+pub struct EnTlDbErdLayoutResult {
+    pub frames: Vec<EnTlDbErdCardFrame>,
     pub canvas_width: f64,
     pub canvas_height: f64,
 }
+
+pub type ErdLayoutResult = EnTlDbErdLayoutResult;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -914,6 +928,267 @@ pub fn sort_rows(rows: &[Vec<Value>], column_index: i64, ascending: bool) -> Vec
         }
     });
     out
+}
+
+// --- Typed UniFFI exports ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EnTlDbExplainSeverity {
+    Normal,
+    Warning,
+    Critical,
+}
+
+impl EnTlDbExplainSeverity {
+    fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "warning" => Self::Warning,
+            "critical" => Self::Critical,
+            _ => Self::Normal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EnTlDbCellFormat {
+    pub display_string: String,
+    pub csv_string: String,
+    pub is_null: bool,
+    pub is_numeric: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct EnTlDbExplainSeverityInput {
+    pub node_type: String,
+    pub warnings: Vec<String>,
+    pub plan_rows: f64,
+    pub actual_rows: f64,
+    pub share_pct: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct EnTlDbExplainFlatRowMeta {
+    pub id: String,
+    pub child_path: Vec<i64>,
+    pub depth: i64,
+    pub parent_id: Option<String>,
+    pub is_last_child: bool,
+    pub ancestor_has_more_siblings: Vec<bool>,
+    pub severity: EnTlDbExplainSeverity,
+    pub row_skew_ratio: Option<f64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_explain_meta(
+    node: &ExplainNode,
+    depth: i64,
+    path_id: String,
+    child_path: Vec<i64>,
+    parent_id: Option<String>,
+    is_last_child: bool,
+    ancestors: Vec<bool>,
+    out: &mut Vec<EnTlDbExplainFlatRowMeta>,
+) {
+    let skew = row_skew_ratio(node.plan_rows, node.actual_rows);
+    let severity = EnTlDbExplainSeverity::from_str_lossy(explain_severity(node));
+    out.push(EnTlDbExplainFlatRowMeta {
+        id: path_id.clone(),
+        child_path: child_path.clone(),
+        depth,
+        parent_id,
+        is_last_child,
+        ancestor_has_more_siblings: ancestors.clone(),
+        severity,
+        row_skew_ratio: skew,
+    });
+    let count = node.children.len();
+    for (idx, child) in node.children.iter().enumerate() {
+        let mut next_ancestors = ancestors.clone();
+        if depth > 0 {
+            next_ancestors.push(!is_last_child);
+        }
+        let mut next_child_path = child_path.clone();
+        next_child_path.push(idx as i64);
+        walk_explain_meta(
+            child,
+            depth + 1,
+            format!("{path_id}.{idx}"),
+            next_child_path,
+            Some(path_id.clone()),
+            idx + 1 == count,
+            next_ancestors,
+            out,
+        );
+    }
+}
+
+#[uniffi::export]
+pub fn en_tl_db_format_cell(value_json: String) -> EnTlDbCellFormat {
+    let val: Value = serde_json::from_str(&value_json).unwrap_or(Value::Null);
+    EnTlDbCellFormat {
+        display_string: cell_display_string(&val),
+        csv_string: cell_csv_string(&val),
+        is_null: val.is_null(),
+        is_numeric: val.is_number(),
+    }
+}
+
+#[uniffi::export]
+pub fn en_tl_db_format_csv(columns: Vec<String>, rows_json: String) -> String {
+    let rows: Vec<Vec<Value>> = serde_json::from_str(&rows_json).unwrap_or_default();
+    format_csv(&columns, &rows)
+}
+
+#[uniffi::export]
+pub fn en_tl_db_format_json(columns: Vec<String>, rows_json: String) -> String {
+    let rows: Vec<Vec<Value>> = serde_json::from_str(&rows_json).unwrap_or_default();
+    format_json(&columns, &rows)
+}
+
+#[uniffi::export]
+pub fn en_tl_db_build_persona_schema_prompt(
+    connection: Option<EnTlDbConnectionInfo>,
+    schema: Option<EnTlDbSchemaGraph>,
+    selected_tables: Vec<EnTlDbTableSchema>,
+    sql: String,
+    last_error: Option<String>,
+    explain_plan_json: Option<String>,
+) -> String {
+    let explain_plan: Option<ExplainPlan> = explain_plan_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok());
+    build_persona_schema_prompt(
+        connection.as_ref(),
+        schema.as_ref(),
+        &selected_tables,
+        &sql,
+        last_error.as_deref(),
+        explain_plan.as_ref(),
+    )
+}
+
+#[uniffi::export]
+pub fn en_tl_db_layout_erd(
+    tables: Vec<EnTlDbTableSchema>,
+    foreign_keys: Vec<EnTlDbForeignKeyEdge>,
+) -> EnTlDbErdLayoutResult {
+    layout_erd(&tables, &foreign_keys)
+}
+
+#[uniffi::export]
+pub fn en_tl_db_flatten_explain_tree(root_json: String) -> Vec<EnTlDbExplainFlatRowMeta> {
+    let Ok(root) = serde_json::from_str::<ExplainNode>(&root_json) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    walk_explain_meta(
+        &root,
+        0,
+        "0".to_string(),
+        Vec::new(),
+        None,
+        true,
+        Vec::new(),
+        &mut out,
+    );
+    out
+}
+
+#[uniffi::export]
+pub fn en_tl_db_row_skew_ratio(plan_rows: f64, actual_rows: f64) -> Option<f64> {
+    row_skew_ratio(plan_rows, actual_rows)
+}
+
+#[uniffi::export]
+pub fn en_tl_db_explain_severity(input: EnTlDbExplainSeverityInput) -> EnTlDbExplainSeverity {
+    let node = ExplainNode {
+        node_type: input.node_type,
+        relation_name: String::new(),
+        alias: String::new(),
+        index_name: String::new(),
+        startup_cost: 0.0,
+        total_cost: 0.0,
+        plan_rows: input.plan_rows,
+        actual_rows: input.actual_rows,
+        actual_total_time_ms: 0.0,
+        actual_loops: 0.0,
+        shared_hit_blocks: 0,
+        shared_read_blocks: 0,
+        filter: String::new(),
+        detail: String::new(),
+        share_pct: input.share_pct,
+        warnings: input.warnings,
+        children: Vec::new(),
+    };
+    EnTlDbExplainSeverity::from_str_lossy(explain_severity(&node))
+}
+
+#[uniffi::export]
+pub fn en_tl_db_format_row_estimate(count: i64) -> String {
+    format_row_estimate(count)
+}
+
+#[uniffi::export]
+pub fn en_tl_db_format_duration_int(ms: i64) -> String {
+    format_duration_int(ms)
+}
+
+#[uniffi::export]
+pub fn en_tl_db_format_duration_double(ms: f64) -> String {
+    format_duration_double(ms)
+}
+
+#[uniffi::export]
+pub fn en_tl_db_format_bytes(bytes: i64) -> String {
+    format_bytes(bytes)
+}
+
+#[uniffi::export]
+pub fn en_tl_db_generate_select_sql(
+    schema: String,
+    name: String,
+    driver: String,
+    limit: i64,
+) -> String {
+    generate_select_sql(&schema, &name, &driver, limit)
+}
+
+#[uniffi::export]
+pub fn en_tl_db_sort_row_indices(
+    rows_json: String,
+    column_index: i64,
+    ascending: bool,
+) -> Vec<i64> {
+    let rows: Vec<Vec<Value>> = serde_json::from_str(&rows_json).unwrap_or_default();
+    if column_index < 0 {
+        return (0..rows.len() as i64).collect();
+    }
+    let col = column_index as usize;
+    let mut indices: Vec<usize> = (0..rows.len()).collect();
+    indices.sort_by(|&li, &ri| {
+        let a = rows
+            .get(li)
+            .and_then(|r| r.get(col))
+            .unwrap_or(&Value::Null);
+        let b = rows
+            .get(ri)
+            .and_then(|r| r.get(col))
+            .unwrap_or(&Value::Null);
+        match (a.is_null(), b.is_null()) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            (false, false) => {
+                let ord = if let (Some(na), Some(nb)) = (a.as_f64(), b.as_f64()) {
+                    na.total_cmp(&nb)
+                } else {
+                    natural_cmp(&cell_display_string(a), &cell_display_string(b))
+                };
+                if ascending { ord } else { ord.reverse() }
+            }
+        }
+    });
+    indices.into_iter().map(|i| i as i64).collect()
 }
 
 // MARK: - Wire DTOs & Dispatch

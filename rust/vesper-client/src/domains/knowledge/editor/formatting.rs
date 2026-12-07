@@ -277,6 +277,97 @@ fn leading_heading_prefix(line: &str) -> Option<String> {
     None
 }
 
+// MARK: - UniFFI Exports
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeEditResult {
+    pub text: String,
+    pub selection: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+}
+
+impl From<EditResult> for KeEditResult {
+    fn from(r: EditResult) -> Self {
+        Self {
+            text: r.text,
+            selection: r.selection.into(),
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn ke_formatting_wrap_or_toggle(
+    text: String,
+    selection: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    prefix: String,
+    suffix: String,
+) -> KeEditResult {
+    wrap_or_toggle(&text, selection.into(), &prefix, &suffix).into()
+}
+
+#[uniffi::export]
+pub fn ke_formatting_toggle_line_prefix(
+    text: String,
+    selection: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    prefix: String,
+) -> KeEditResult {
+    toggle_line_prefix(&text, selection.into(), &prefix).into()
+}
+
+#[uniffi::export]
+pub fn ke_formatting_insert_block(
+    text: String,
+    selection: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    block: String,
+) -> KeEditResult {
+    insert_block(&text, selection.into(), &block).into()
+}
+
+#[uniffi::export]
+pub fn ke_formatting_apply_link(
+    text: String,
+    selection: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    url: String,
+) -> KeEditResult {
+    apply_link(&text, selection.into(), &url).into()
+}
+
+#[uniffi::export]
+pub fn ke_formatting_pastable_url(raw: String) -> Option<String> {
+    pastable_url(&raw)
+}
+
+#[uniffi::export]
+pub fn ke_formatting_paste_url_over_selection(
+    text: String,
+    selection: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    pasted_string: String,
+) -> Option<KeEditResult> {
+    paste_url_over_selection(&text, selection.into(), &pasted_string).map(KeEditResult::from)
+}
+
+#[uniffi::export]
+pub fn ke_formatting_paste_library_embed(
+    text: String,
+    selection: crate::domains::knowledge::editor::utf16::KeUtf16Range,
+    replacement: String,
+) -> Option<KeEditResult> {
+    paste_library_embed(&text, selection.into(), &replacement).map(KeEditResult::from)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[uniffi::export]
+pub fn ke_formatting_screenshot_filename(
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: i32,
+    ext: String,
+) -> String {
+    screenshot_filename(year, month, day, hour, minute, second, &ext)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

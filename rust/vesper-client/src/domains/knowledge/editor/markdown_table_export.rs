@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::domains::knowledge::editor::markdown_source::{
     CITE_SCHEME, WIKI_LINK_SCHEME, percent_decode,
 };
+use crate::markdown::{MdAlignment, MdInline, MdTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -306,6 +307,143 @@ pub fn column_widths_resolve(natural: &[f64], minimum: &[f64], available: Option
         .zip(slack.iter())
         .map(|(&n, &s)| n - deficit * (s / slack_total))
         .collect()
+}
+
+// MARK: - UniFFI Exports
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, uniffi::Enum)]
+pub enum KeTableCellStatus {
+    Yes,
+    Partial,
+    No,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeSplitStatusResult {
+    pub status: KeTableCellStatus,
+    pub remainder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct KeTableColumnWidths {
+    pub natural: Vec<f64>,
+    pub minimum: Vec<f64>,
+}
+
+fn md_inline_to_export(inline: MdInline) -> ExportInline {
+    match inline {
+        MdInline::Text { text } => ExportInline::Text { value: text },
+        MdInline::Emphasis { children } => ExportInline::Emphasis {
+            children: children.into_iter().map(md_inline_to_export).collect(),
+        },
+        MdInline::Strong { children } => ExportInline::Strong {
+            children: children.into_iter().map(md_inline_to_export).collect(),
+        },
+        MdInline::Strikethrough { children } => ExportInline::Strikethrough {
+            children: children.into_iter().map(md_inline_to_export).collect(),
+        },
+        MdInline::Code { code } => ExportInline::Code { value: code },
+        MdInline::Math { tex } => ExportInline::Math { value: tex },
+        MdInline::Html { html } => ExportInline::Html { value: html },
+        MdInline::Link {
+            url,
+            title,
+            children,
+        } => ExportInline::Link {
+            url,
+            title,
+            children: children.into_iter().map(md_inline_to_export).collect(),
+        },
+        MdInline::Image { url, alt, title } => ExportInline::Image { url, alt, title },
+        MdInline::LineBreak => ExportInline::LineBreak,
+        MdInline::FootnoteReference { number } => ExportInline::FootnoteReference { number },
+    }
+}
+
+fn md_table_to_export(table: MdTable) -> ExportTable {
+    ExportTable {
+        alignments: table
+            .alignments
+            .into_iter()
+            .map(|a| {
+                a.map(|al| match al {
+                    MdAlignment::Left => ExportAlignment::Left,
+                    MdAlignment::Center => ExportAlignment::Center,
+                    MdAlignment::Right => ExportAlignment::Right,
+                })
+            })
+            .collect(),
+        header: table
+            .header
+            .into_iter()
+            .map(|cell| cell.into_iter().map(md_inline_to_export).collect())
+            .collect(),
+        rows: table
+            .rows
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|cell| cell.into_iter().map(md_inline_to_export).collect())
+                    .collect()
+            })
+            .collect(),
+    }
+}
+
+#[uniffi::export]
+pub fn ke_markdown_table_export_split_status(first_text: String) -> Option<KeSplitStatusResult> {
+    split_status(&first_text).map(|r| KeSplitStatusResult {
+        status: match r.status {
+            CellStatus::Yes => KeTableCellStatus::Yes,
+            CellStatus::Partial => KeTableCellStatus::Partial,
+            CellStatus::No => KeTableCellStatus::No,
+        },
+        remainder: r.remainder,
+    })
+}
+
+#[uniffi::export]
+pub fn ke_markdown_table_export_markdown(table: MdTable) -> String {
+    export_markdown(&md_table_to_export(table))
+}
+
+#[uniffi::export]
+pub fn ke_markdown_table_export_csv(table: MdTable) -> String {
+    export_csv(&md_table_to_export(table))
+}
+
+#[uniffi::export]
+pub fn ke_markdown_table_export_plain_text(inlines: Vec<MdInline>) -> String {
+    let converted: Vec<_> = inlines.into_iter().map(md_inline_to_export).collect();
+    plain_text(&converted)
+}
+
+#[uniffi::export]
+pub fn ke_markdown_table_export_column_count(table: MdTable) -> i64 {
+    column_count(&md_table_to_export(table)) as i64
+}
+
+#[uniffi::export]
+pub fn ke_markdown_table_export_column_widths_init(
+    ideal_widths: Vec<f64>,
+    min_bound: f64,
+    max_bound: f64,
+    comfortable: f64,
+) -> KeTableColumnWidths {
+    let w = column_widths_init(&ideal_widths, min_bound, max_bound, comfortable);
+    KeTableColumnWidths {
+        natural: w.natural,
+        minimum: w.minimum,
+    }
+}
+
+#[uniffi::export]
+pub fn ke_markdown_table_export_column_widths_resolve(
+    natural: Vec<f64>,
+    minimum: Vec<f64>,
+    available: Option<f64>,
+) -> Vec<f64> {
+    column_widths_resolve(&natural, &minimum, available)
 }
 
 #[cfg(test)]
