@@ -1,0 +1,169 @@
+//! Build-time generated OpenAPI 3.0.3 schemas and operations from `api/openapi.yaml`.
+
+#[allow(dead_code, clippy::all, non_camel_case_types, non_snake_case)]
+pub mod schemas {
+    include!(concat!(env!("OUT_DIR"), "/openapi_schemas.rs"));
+}
+
+#[allow(dead_code, clippy::all, non_camel_case_types, non_snake_case)]
+pub mod operations {
+    include!(concat!(env!("OUT_DIR"), "/openapi_operations.rs"));
+}
+
+/// Summary of the OpenAPI contract compiled into `vesper-client`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ApiOpenApiSummary {
+    pub spec_version: String,
+    pub schema_count: u32,
+    pub operation_count: u32,
+}
+
+/// Returns metadata about the build-time generated OpenAPI schemas and operations.
+#[uniffi::export]
+pub fn api_openapi_summary() -> ApiOpenApiSummary {
+    ApiOpenApiSummary {
+        spec_version: operations::OPENAPI_SPEC_VERSION.to_string(),
+        schema_count: operations::SCHEMA_COUNT as u32,
+        operation_count: operations::OPERATION_COUNT as u32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use operations::{ApiOperationId, OPERATIONS, build_operation_path, find_operation};
+    use schemas::{ChatMessage, ChatSession, Error as ApiSpecError, InboxItem, Run};
+
+    #[test]
+    fn openapi_summary_reports_hundreds_of_schemas_and_operations() {
+        let summary = api_openapi_summary();
+        assert_eq!(summary.spec_version, "0.2.0");
+        assert!(
+            summary.schema_count >= 100,
+            "expected >= 100 schemas, got {}",
+            summary.schema_count
+        );
+        assert!(
+            summary.operation_count >= 100,
+            "expected >= 100 operations, got {}",
+            summary.operation_count
+        );
+        assert_eq!(OPERATIONS.len(), summary.operation_count as usize);
+    }
+
+    #[test]
+    fn operations_table_lookup_and_path_builder() {
+        let list_inbox = find_operation("listInbox").expect("listInbox operation must exist");
+        assert_eq!(list_inbox.method, "GET");
+        assert_eq!(list_inbox.path_template, "/inbox");
+        assert!(list_inbox.requires_auth);
+        assert_eq!(ApiOperationId::ListInbox.spec(), list_inbox);
+        assert_eq!(ApiOperationId::ListInbox.as_str(), "listInbox");
+
+        let health = OPERATIONS
+            .iter()
+            .find(|op| op.path_template == "/health")
+            .expect("/health operation must exist");
+        assert_eq!(health.method, "GET");
+        assert!(!health.requires_auth);
+
+        assert_eq!(
+            build_operation_path("/artifacts/{id}", &[("id", "ART-1/../x y")], &[]),
+            "/api/v1/artifacts/ART-1%2F..%2Fx%20y"
+        );
+        assert_eq!(
+            build_operation_path("/artifacts", &[], &[("type", "spec"), ("q", "a+b c&d")],),
+            "/api/v1/artifacts?type=spec&q=a%2Bb%20c%26d"
+        );
+        assert_eq!(
+            build_operation_path("/api/v1/inbox", &[], &[]),
+            "/api/v1/inbox"
+        );
+    }
+
+    #[test]
+    fn core_openapi_schemas_round_trip_serde() {
+        let err_json = r#"{"code":"validation","field":"title","message":"Title is required"}"#;
+        let err: ApiSpecError = serde_json::from_str(err_json).expect("Error decode");
+        assert_eq!(err.message, "Title is required");
+        assert_eq!(err.field.as_deref(), Some("title"));
+        let err_rt: ApiSpecError =
+            serde_json::from_str(&serde_json::to_string(&err).unwrap()).unwrap();
+        assert_eq!(err_rt.message, err.message);
+
+        // Unknown enum value preserves raw string on round-trip
+        let unknown_err_json = r#"{"code":"future_code_v99","message":"boom"}"#;
+        let unknown_err: ApiSpecError = serde_json::from_str(unknown_err_json).unwrap();
+        assert_eq!(unknown_err.code.as_str(), "future_code_v99");
+        assert_eq!(
+            serde_json::to_value(&unknown_err).unwrap()["code"],
+            "future_code_v99"
+        );
+
+        let inbox_json = r#"{
+            "id": "inb-1",
+            "kind": "approval",
+            "title": "Approve PR",
+            "summary": "Ready for review",
+            "href": "/runs/run-1",
+            "needs_you": true,
+            "read": false,
+            "resolved": false,
+            "created_at": "2026-12-07T00:00:00Z"
+        }"#;
+        let inbox: InboxItem = serde_json::from_str(inbox_json).expect("InboxItem decode");
+        assert_eq!(inbox.id, "inb-1");
+        assert!(inbox.needs_you);
+        let inbox_rt: InboxItem =
+            serde_json::from_str(&serde_json::to_string(&inbox).unwrap()).unwrap();
+        assert_eq!(inbox_rt.title, "Approve PR");
+
+        // Run with Go-nil arrays (`null` -> empty Vec)
+        let run_json = r#"{
+            "id": "run-1",
+            "agent": {"id": "ag-1", "name": "Dev", "handle": "dev", "color_index": 0},
+            "mode": "autonomous",
+            "purpose": "chat",
+            "state": "running",
+            "harness": "claude",
+            "model": "claude-sonnet-4",
+            "started_at": "2026-12-07T00:00:00Z",
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "tool_calls": 2,
+            "cost_usd": 0.01,
+            "plan": null,
+            "scopes": null
+        }"#;
+        let run: Run = serde_json::from_str(run_json).expect("Run decode");
+        assert_eq!(run.id, "run-1");
+        assert!(run.plan.is_empty());
+        assert!(run.scopes.is_empty());
+        let run_rt: Run = serde_json::from_str(&serde_json::to_string(&run).unwrap()).unwrap();
+        assert_eq!(run_rt.model, "claude-sonnet-4");
+
+        // ChatSession & ChatMessage default + round-trip
+        let session = ChatSession {
+            id: "chat-1".to_string(),
+            title: "Architecture".to_string(),
+            model: "claude-sonnet-4".to_string(),
+            revision: 3,
+            ..Default::default()
+        };
+        let session_rt: ChatSession =
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        assert_eq!(session_rt.id, "chat-1");
+        assert_eq!(session_rt.title, "Architecture");
+        assert_eq!(session_rt.revision, 3);
+
+        let msg = ChatMessage {
+            id: "msg-1".to_string(),
+            body_md: "Hello from Rust".to_string(),
+            ..Default::default()
+        };
+        let msg_rt: ChatMessage =
+            serde_json::from_str(&serde_json::to_string(&msg).unwrap()).unwrap();
+        assert_eq!(msg_rt.id, "msg-1");
+        assert_eq!(msg_rt.body_md, "Hello from Rust");
+    }
+}

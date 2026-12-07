@@ -1,26 +1,17 @@
-import CryptoKit
 import Foundation
 import Security
+import VesperClient
 
 /// SHA-256 certificate pinning helpers for the Mac companion's self-signed TLS listener.
 public enum CompanionTLSPinning {
     /// Returns the lowercase 64-character hex SHA-256 digest of a DER-encoded X.509 certificate.
     public static func fingerprintSHA256(of derData: Data) -> String {
-        let digest = SHA256.hash(data: derData)
-        return digest.map { String(format: "%02x", $0) }.joined()
+        apiSha256FingerprintHex(derBytes: derData)
     }
 
     /// Constant-time comparison between a certificate's DER bytes and an expected hex SHA-256 pin.
     public static func matches(derData: Data, expectedHex: String) -> Bool {
-        let normalized = expectedHex.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard normalized.count == 64 else { return false }
-        let actual = fingerprintSHA256(of: derData)
-        let a = Array(actual.utf8)
-        let b = Array(normalized.utf8)
-        guard a.count == b.count else { return false }
-        var diff: UInt8 = 0
-        for i in 0..<a.count { diff |= a[i] ^ b[i] }
-        return diff == 0
+        apiTlsPinMatches(derBytes: derData, expectedHex: expectedHex)
     }
 
     /// Builds an ephemeral `URLSession` pinned to the given leaf certificate SHA-256 fingerprint.
