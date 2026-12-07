@@ -1,6 +1,37 @@
 import Foundation
+import VesperClient
 
 private struct InboxResponse: Decodable { var items: [InboxItem]? }
+
+private func seInboxItem(from item: InboxItem) -> SeInboxItem {
+    SeInboxItem(
+        id: item.id,
+        kind: item.kind,
+        title: item.title,
+        summary: item.summary,
+        href: item.href,
+        createdAt: item.createdAt,
+        resolved: item.resolved,
+        read: item.read,
+        needsYou: item.needsYou,
+        agentName: item.agent?.name,
+        agentHandle: item.agent?.handle,
+        runId: item.runId
+    )
+}
+
+private func desktopAlert(from alert: SeDesktopAlert) -> DesktopAlert {
+    DesktopAlert(
+        title: alert.title,
+        body: alert.body,
+        href: alert.href,
+        signature: alert.signature,
+        kind: alert.kind,
+        itemId: alert.itemId,
+        runId: alert.runId,
+        agentHandle: alert.agentHandle
+    )
+}
 
 /// Watches GET /api/v1/inbox so the Dock badge, the menu bar and notifications stay accurate even
 /// when no window is showing (desktop/src/notifications.ts `InboxMonitor`). It fetches now, then
@@ -20,8 +51,7 @@ public final class InboxMonitor {
 
     private let pollInterval: Duration
     private var client: APIClient?
-    private var seen = Set<String>()
-    private var baselineInitialized = false
+    private var state = seInboxMonitorStateNew()
     private var refreshing = false
     private var refreshPending = false
     private var pollTask: Task<Void, Never>?
@@ -33,8 +63,7 @@ public final class InboxMonitor {
     public func start(client: APIClient) {
         stop()
         self.client = client
-        seen.removeAll()
-        baselineInitialized = false
+        state = seInboxMonitorStateNew()
         Task { await refreshNow() }
         let interval = pollInterval
         pollTask = Task { [weak self] in
@@ -54,7 +83,7 @@ public final class InboxMonitor {
 
     /// Feed every SSE event type here.
     public func handleServerEvent(_ type: String) {
-        if NotificationLogic.shouldRefreshInbox(forEvent: type) { Task { await refreshNow() } }
+        if seInboxMonitorShouldRefresh(eventType: type) { Task { await refreshNow() } }
     }
 
     public func refreshNow() async {
@@ -75,13 +104,17 @@ public final class InboxMonitor {
             let response: InboxResponse = try await client.get("/api/v1/inbox", timeout: 5)
             guard self.client != nil else { return }
             let items = response.items ?? []
-            let (badgeCount, alerts) = NotificationLogic.collectNewNotifications(
-                seen: &seen, items: items, baselineInitialized: baselineInitialized
+            let result = seInboxMonitorReconcile(
+                state: state,
+                items: items.map(seInboxItem(from:))
             )
-            baselineInitialized = true
-            onBadgeChange?(NotificationLogic.formatDockBadge(badgeCount), badgeCount)
+            state = result.state
+            onBadgeChange?(result.badgeText, Int(result.badgeCount))
             onItems?(items)
-            for alert in alerts where shouldNotify?(alert.href) ?? true { onAlert?(alert) }
+            for rawAlert in result.alerts {
+                let alert = desktopAlert(from: rawAlert)
+                if shouldNotify?(alert.href) ?? true { onAlert?(alert) }
+            }
         } catch APIError.unauthorized {
             onBadgeChange?("", 0)
         } catch {
