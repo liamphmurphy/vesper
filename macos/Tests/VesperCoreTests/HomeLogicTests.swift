@@ -18,7 +18,7 @@ final class HomeLogicTests: XCTestCase {
         XCTAssertTrue(HomeLogic.showsEngineeringHero(summary: busy, lens: .engineering))
     }
 
-    func testWaitingPillsFilterByLens() {
+    func testQueueGlanceCountsWhatMissionControlHolds() {
         let counts = HomeCounts(
             approvals: 3,
             mailFollowups: 2,
@@ -30,17 +30,22 @@ final class HomeLogicTests: XCTestCase {
             pendingPushes: 1,
             totalWaiting: 7
         )
+        // Reminders and calendar proposals live in Calendar, not Mission Control.
+        XCTAssertEqual(
+            HomeLogic.queueGlance(counts: counts),
+            HomeLogic.QueueGlance(title: "6 need you", detail: "3 approvals · 1 review · 2 follow-ups", isClear: false)
+        )
+        XCTAssertEqual(
+            HomeLogic.queueGlance(counts: HomeCounts(approvals: 1)),
+            HomeLogic.QueueGlance(title: "1 needs you", detail: "1 approval", isClear: false)
+        )
+    }
 
-        let allPills = HomeLogic.waitingPills(counts: counts, lens: .all)
-        XCTAssertEqual(allPills.map(\.id), ["approvals", "mail", "reminders"])
-        XCTAssertEqual(allPills[2].label, "1 overdue, 2 today ›")
-
-        let personalPills = HomeLogic.waitingPills(counts: counts, lens: .personal)
-        XCTAssertEqual(personalPills.map(\.id), ["reminders", "mail", "proposals"])
-
-        let engPills = HomeLogic.waitingPills(counts: counts, lens: .engineering)
-        XCTAssertEqual(engPills.map(\.id), ["pushes", "approvals", "reviews"])
-        XCTAssertEqual(engPills[1].label, "2 approvals ›")
+    func testQueueGlanceIsAllClearWhenNothingWaits() {
+        let glance = HomeLogic.queueGlance(counts: HomeCounts(overdueReminders: 2, calendarProposals: 1, activeRuns: 3, totalWaiting: 3))
+        XCTAssertTrue(glance.isClear)
+        XCTAssertEqual(glance.title, "All clear")
+        XCTAssertEqual(glance.detail, "Nothing in Mission Control needs you.")
     }
 
     private func customApp(slug: String, name: String, description: String = "", icon: String = "dashboard") -> API.CustomAppSummary {
