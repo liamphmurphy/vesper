@@ -4,7 +4,7 @@ import XCTest
 final class PaletteTokensTests: XCTestCase {
     func testAll18PresetsCoverCompleteColorContractAndContrast() {
         XCTAssertEqual(PaletteTokens.presets.count, 18)
-        XCTAssertEqual(PaletteTokens.presets.first?.id, "neutral")
+        XCTAssertEqual(PaletteTokens.presets.first?.id, "macos")
         XCTAssertEqual(Set(PaletteTokens.presets.map(\.id)).count, 18)
 
         let expectedKeys = PaletteTokens.presets[0].dark.keys.sorted()
@@ -118,7 +118,7 @@ final class PaletteTokensTests: XCTestCase {
 
         let hostileJSON = Data(##"{"version":1,"palette":"custom","custom":{"base":"unknown","dark":{"bg":"red; evil()","text":"#ABCDEF","unknown-key":"#123456"}}}"##.utf8)
         let cleaned = try AppearancePreference.importPaletteJSON(hostileJSON, preserving: pref)
-        XCTAssertEqual(cleaned.custom.base, "neutral")
+        XCTAssertEqual(cleaned.custom.base, "macos")
         XCTAssertEqual(cleaned.custom.dark, ["text": "#abcdef"])
         XCTAssertEqual(cleaned.custom.light, [:])
 
@@ -137,5 +137,24 @@ final class PaletteTokensTests: XCTestCase {
         let warnings = PaletteTokens.contrastWarnings(for: tokens)
         XCTAssertFalse(warnings.isEmpty)
         XCTAssertTrue(warnings.contains(where: { $0.name.contains("Text on Background") }))
+    }
+
+    func testDefaultPaletteIsMacOS() {
+        XCTAssertEqual(PaletteTokens.presets.first?.id, "macos")
+        XCTAssertTrue(PaletteTokens.presets.first?.description.lowercased().contains("default") == true)
+        XCTAssertFalse(PaletteTokens.palette(id: "neutral")?.description.lowercased().contains("default") == true)
+        XCTAssertEqual(AppearancePreference().palette, "macos")
+        XCTAssertEqual(AppearancePreference.macOSDefault.palette, "macos")
+        XCTAssertEqual(CustomPaletteOverrides().base, "macos")
+
+        let mac = PaletteTokens.palette(id: "macos")!
+        XCTAssertEqual(
+            PaletteTokens.resolvedRawTokens(for: AppearancePreference(palette: "unknown"), mode: .dark),
+            mac.dark
+        )
+        XCTAssertEqual(
+            PaletteTokens.resolvedRawTokens(for: AppearancePreference(palette: "unknown"), mode: .light),
+            mac.light
+        )
     }
 }

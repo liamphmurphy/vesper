@@ -61,7 +61,7 @@ public struct CustomPaletteOverrides: Codable, Sendable, Equatable {
     public var dark: [String: String]
     public var light: [String: String]
 
-    public init(base: String = "neutral", dark: [String: String] = [:], light: [String: String] = [:]) {
+    public init(base: String = "macos", dark: [String: String] = [:], light: [String: String] = [:]) {
         self.base = base
         self.dark = dark
         self.light = light

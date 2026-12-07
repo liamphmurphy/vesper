@@ -71,7 +71,7 @@ The light accent is darker than the dark-theme accent so white text on it still 
 
 ### Color palettes
 
-Mode (`dark` / `light` / `system`) and palette are independent. **Neutral** (`neutral`) is the default palette (`DEFAULT_APPEARANCE` in `lib/palettes.ts`), paired with **Dusk** (`dusk`) and 15 additional presets (17 total). See [PALETTES.md](PALETTES.md) for the presets, custom radial controls, visualization colors, persistence, and export behavior.
+Mode (`dark` / `light` / `system`) and palette are independent. **macOS** (`macos`) is the default palette (`AppearancePreference.macOSDefault` in `PaletteTokens.swift`), paired with **Neutral** (`neutral`), **Dusk** (`dusk`), and 15 additional presets (18 total). See [PALETTES.md](PALETTES.md) for the presets, custom controls, visualization colors, persistence, and export behavior.
 
 ### Dusk (v0.4)
 

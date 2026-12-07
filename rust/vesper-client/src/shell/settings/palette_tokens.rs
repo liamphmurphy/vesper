@@ -25,7 +25,7 @@ pub struct ShSetCustomPaletteOverrides {
 impl Default for ShSetCustomPaletteOverrides {
     fn default() -> Self {
         Self {
-            base: "neutral".to_string(),
+            base: "macos".to_string(),
             dark: HashMap::new(),
             light: HashMap::new(),
         }
@@ -1108,7 +1108,7 @@ fn build_macos_preset() -> ShSetPalettePreset {
     ShSetPalettePreset {
         id: "macos".into(),
         name: "macOS".into(),
-        description: "Matches your Mac · follows its accent in the Mac app".into(),
+        description: "Vesper default · matches your Mac & accent".into(),
         source: None,
         dark,
         light,
@@ -1119,10 +1119,11 @@ fn presets_cache() -> &'static Vec<ShSetPalettePreset> {
     static PRESETS: OnceLock<Vec<ShSetPalettePreset>> = OnceLock::new();
     PRESETS.get_or_init(|| {
         vec![
+            build_macos_preset(),
             build_preset(
                 "neutral",
                 "Neutral",
-                "Balanced grays · Vesper default",
+                "Balanced grays · Violet accent",
                 None,
                 Seed {
                     bg: "#18181b",
@@ -1517,7 +1518,6 @@ fn presets_cache() -> &'static Vec<ShSetPalettePreset> {
                     ],
                 },
             ),
-            build_macos_preset(),
             build_preset(
                 "high-contrast",
                 "High Contrast",
@@ -1795,7 +1795,7 @@ mod tests {
     fn all_18_presets_cover_complete_color_contract_and_contrast() {
         let presets = sh_set_palette_presets();
         assert_eq!(presets.len(), 18);
-        assert_eq!(presets[0].id, "neutral");
+        assert_eq!(presets[0].id, "macos");
         let unique_ids: HashSet<&str> = presets.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(unique_ids.len(), 18);
 
@@ -1992,7 +1992,7 @@ mod tests {
         else {
             panic!("expected Ok");
         };
-        assert_eq!(cleaned.custom.base, "neutral");
+        assert_eq!(cleaned.custom.base, "macos");
         assert_eq!(
             cleaned.custom.dark,
             HashMap::from([("text".into(), "#abcdef".into())])

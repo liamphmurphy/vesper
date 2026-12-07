@@ -44,8 +44,9 @@ final class SettingsHelpersTests: XCTestCase {
             XCTFail("expected credential rejection")
         }
 
-        XCTAssertNil(PersonaUIHelpers.contrastWarning(hex: "#ffffff", against: "#18181b"))
-        XCTAssertNotNil(PersonaUIHelpers.contrastWarning(hex: "#222222", against: "#18181b"))
+        XCTAssertEqual(PersonaUIHelpers.chatBg, PaletteTokens.palette(id: "macos")?.dark["bg"])
+        XCTAssertNil(PersonaUIHelpers.contrastWarning(hex: "#ffffff", against: "#1e1e1e"))
+        XCTAssertNotNil(PersonaUIHelpers.contrastWarning(hex: "#222222", against: "#1e1e1e"))
     }
 
     func testAPISecretAndProviderHelpers() {
