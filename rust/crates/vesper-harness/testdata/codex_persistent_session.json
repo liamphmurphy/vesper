@@ -1,0 +1,229 @@
+{
+  "client_lines": [
+    "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"vesper\",\"version\":\"1.0.0\"}}}",
+    "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}",
+    "{\"id\":2,\"jsonrpc\":\"2.0\",\"method\":\"hooks/list\",\"params\":{\"cwd\":\"/workspace\"}}",
+    "{\"id\":3,\"jsonrpc\":\"2.0\",\"method\":\"thread/start\",\"params\":{\"approvalPolicy\":\"never\",\"config\":{\"bypass_hook_trust\":true},\"cwd\":\"/workspace\",\"model\":\"gpt-6-codex\"}}",
+    "{\"id\":10,\"jsonrpc\":\"2.0\",\"method\":\"turn/start\",\"params\":{\"cwd\":\"/workspace\",\"effort\":\"low\",\"input\":[{\"text\":\"one\",\"type\":\"text\"}],\"sandboxPolicy\":{\"type\":\"workspaceWrite\",\"writableRoots\":[\"/cache\"]},\"threadId\":\"t-warm\"}}",
+    "{\"id\":11,\"jsonrpc\":\"2.0\",\"method\":\"turn/start\",\"params\":{\"cwd\":\"/workspace\",\"effort\":\"low\",\"input\":[{\"text\":\"two\",\"type\":\"text\"},{\"path\":\"/workspace/shot.png\",\"type\":\"localImage\"}],\"sandboxPolicy\":{\"type\":\"workspaceWrite\",\"writableRoots\":[\"/cache\"]},\"threadId\":\"t-warm\"}}",
+    "{\"id\":101,\"jsonrpc\":\"2.0\",\"method\":\"turn/steer\",\"params\":{\"expectedTurnId\":\"turn-2\",\"input\":[{\"text\":\"focus on tests\",\"type\":\"text\"}],\"threadId\":\"t-warm\"}}",
+    "{\"id\":102,\"jsonrpc\":\"2.0\",\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"t-warm\",\"turnId\":\"turn-2\"}}"
+  ],
+  "open": {
+    "context_tokens": null,
+    "deltas": null,
+    "events": [],
+    "policy": null,
+    "sessions": [
+      "t-warm"
+    ]
+  },
+  "prices": {
+    "gpt-6-codex": {
+      "input_per_million": 2,
+      "cached_input_per_million": 0.5,
+      "output_per_million": 10
+    }
+  },
+  "steps": [
+    {
+      "recv": "initialize"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"
+    },
+    {
+      "recv": "initialized"
+    },
+    {
+      "recv": "hooks/list"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"data\":[{\"hooks\":[{\"enabled\":true,\"source\":\"sessionFlags\",\"handlerType\":\"command\",\"command\":\"python3 '/workspace/.vesper-run/tool-policy.py'\",\"eventName\":\"preToolUse\",\"matcher\":\"*\"}]}]}}"
+    },
+    {
+      "recv": "thread/start"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"thread\":{\"id\":\"t-warm\"}}}"
+    },
+    {
+      "recv": "turn/start"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":10,\"result\":{\"turn\":{\"id\":\"turn-1\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"thread/tokenUsage/updated\",\"params\":{\"tokenUsage\":{\"total\":{\"inputTokens\":1000,\"cachedInputTokens\":200,\"outputTokens\":100},\"last\":{\"inputTokens\":1000}}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"m1\",\"type\":\"agentMessage\",\"text\":\"codex 1\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"turn/completed\",\"params\":{\"turn\":{\"status\":\"completed\"}}}"
+    },
+    {
+      "recv": "turn/start"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":11,\"result\":{\"turn\":{\"id\":\"turn-2\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"m2\",\"delta\":\"work\"}}"
+    },
+    {
+      "recv": "turn/steer"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":101,\"result\":{}}"
+    },
+    {
+      "recv": "turn/interrupt"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"thread/tokenUsage/updated\",\"params\":{\"tokenUsage\":{\"total\":{\"inputTokens\":2500,\"cachedInputTokens\":1000,\"outputTokens\":250},\"last\":{\"inputTokens\":1500}}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"turn/completed\",\"params\":{\"turn\":{\"status\":\"interrupted\"}}}"
+    }
+  ],
+  "turns": [
+    {
+      "alive": true,
+      "callbacks": {
+        "context_tokens": [
+          1000
+        ],
+        "deltas": null,
+        "events": [
+          {
+            "payload": {
+              "harness": "codex",
+              "model": "gpt-6-codex",
+              "session_id": "t-warm",
+              "state": "harness_started"
+            },
+            "type": "lifecycle"
+          },
+          {
+            "payload": {
+              "role": "assistant",
+              "text": "codex 1"
+            },
+            "type": "message"
+          },
+          {
+            "payload": {
+              "cache_reported_input_tokens": 1000,
+              "cached_tokens": 200,
+              "cost_known": true,
+              "cost_source": "computed",
+              "cost_usd": 0.0027,
+              "input_tokens": 1000,
+              "output_tokens": 100
+            },
+            "type": "usage"
+          }
+        ],
+        "policy": null,
+        "sessions": null
+      },
+      "result": {
+        "error": "",
+        "final": "codex 1",
+        "images": null,
+        "is_error": false,
+        "opening": "",
+        "rate_limits": null,
+        "session_id": "t-warm",
+        "usage": {
+          "session_id": "t-warm",
+          "session_input_tokens": 1000,
+          "session_output_tokens": 100,
+          "session_cached_tokens": 200,
+          "session_cache_known": true,
+          "input_tokens": 1000,
+          "output_tokens": 100,
+          "cache_reported_input_tokens": 1000,
+          "cached_tokens": 200,
+          "tool_calls": 0,
+          "cost_usd": 0.0027,
+          "cost_source": "computed",
+          "context_tokens": 1000
+        },
+        "usage_limited": false
+      },
+      "turn": {
+        "images": null,
+        "prompt": "one"
+      }
+    },
+    {
+      "alive": true,
+      "callbacks": {
+        "context_tokens": [
+          1500
+        ],
+        "deltas": [
+          "work"
+        ],
+        "events": [
+          {
+            "payload": {
+              "harness": "codex",
+              "model": "gpt-6-codex",
+              "session_id": "t-warm",
+              "state": "harness_started"
+            },
+            "type": "lifecycle"
+          },
+          {
+            "payload": {
+              "cache_reported_input_tokens": 1500,
+              "cached_tokens": 800,
+              "cost_known": true,
+              "cost_source": "computed",
+              "cost_usd": 0.0033,
+              "input_tokens": 1500,
+              "output_tokens": 150
+            },
+            "type": "usage"
+          }
+        ],
+        "policy": null,
+        "sessions": null
+      },
+      "result": {
+        "error": "",
+        "final": "",
+        "images": null,
+        "is_error": false,
+        "opening": "",
+        "rate_limits": null,
+        "session_id": "t-warm",
+        "usage": {
+          "session_id": "t-warm",
+          "session_input_tokens": 2500,
+          "session_output_tokens": 250,
+          "session_cached_tokens": 1000,
+          "session_cache_known": true,
+          "input_tokens": 1500,
+          "output_tokens": 150,
+          "cache_reported_input_tokens": 1500,
+          "cached_tokens": 800,
+          "tool_calls": 0,
+          "cost_usd": 0.0033,
+          "cost_source": "computed",
+          "context_tokens": 1500
+        },
+        "usage_limited": false
+      },
+      "turn": {
+        "images": [
+          "shot.png"
+        ],
+        "prompt": "two"
+      }
+    }
+  ]
+}

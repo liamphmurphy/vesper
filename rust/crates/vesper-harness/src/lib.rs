@@ -6,6 +6,7 @@
 
 pub mod agentdef; // server/internal/agentdef
 pub mod claude; // claude.go, claude_session.go
+pub mod codex; // codex.go, codex_session.go
 pub mod core; // harness.go contract, pricing, activity, plans, reply blocks, tool hooks
 pub mod gocompat; // Go stdlib formatting (strconv.Quote, encoding/json strings, time.ParseDuration)
 pub mod instructions; // instructions.go and the generated AGENTS.md sections

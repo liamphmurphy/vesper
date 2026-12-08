@@ -1,0 +1,593 @@
+[
+  {
+    "exec": {
+      "argv": [
+        "codex",
+        "exec",
+        "--add-dir",
+        "/runner/cache",
+        "--json",
+        "--skip-git-repo-check",
+        "--dangerously-bypass-hook-trust",
+        "--strict-config",
+        "-m",
+        "gpt-5-codex",
+        "-c",
+        "features.hooks=true",
+        "-c",
+        "features.multi_agent=false",
+        "-c",
+        "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=\"python3 '/workspace/.vesper-run/tool-policy.py'\",timeout=20}]}]",
+        "-c",
+        "approval_policy=\"never\"",
+        "-c",
+        "project_doc_max_bytes=131072",
+        "-c",
+        "mcp_servers.vesper.url=\"http://api:8000/mcp\"",
+        "-c",
+        "mcp_servers.vesper.bearer_token_env_var=\"VESPER_TOKEN\"",
+        "-c",
+        "mcp_servers.vesper.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.vesper.required=true",
+        "-c",
+        "mcp_servers.vesper.tool_timeout_sec=2400",
+        "-c",
+        "mcp_servers.ext.url=\"https://example.com/mcp\"",
+        "-c",
+        "mcp_servers.ext.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.gh.url=\"http://api:8000/mcp/connectors/gh\"",
+        "-c",
+        "mcp_servers.gh.bearer_token_env_var=\"VESPER_TOKEN\"",
+        "-c",
+        "mcp_servers.gh.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.gh.tool_timeout_sec=2400",
+        "-c",
+        "default_permissions=\"vesper-repo-write\"",
+        "-c",
+        "permissions.vesper-repo-write={extends=\":workspace\",filesystem={\":workspace_roots\"={\".git\"=\"write\"}},network={enabled=true}}",
+        "-c",
+        "web_search=\"live\"",
+        "-c",
+        "features.image_generation=false",
+        "-c",
+        "model_reasoning_effort=\"high\"",
+        "go"
+      ],
+      "env": {
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
+        "VESPER_POLICY_TOKEN": "la_tok",
+        "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim",
+        "VESPER_TOKEN": "la_tok"
+      },
+      "files": {
+        ".agents/skills/deploy/SKILL.md": "---\nname: \"deploy\"\ndescription: \"Ship \\\"it\\\"\"\n---\n\nRun make deploy.\n\n",
+        ".vesper-run/skills-exclude.txt": "/.agents/skills/deploy/\n",
+        ".vesper-run/tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "name": "plain_chat",
+    "session": {
+      "argv": [
+        "codex",
+        "app-server",
+        "--listen",
+        "stdio://",
+        "--strict-config",
+        "-c",
+        "features.hooks=true",
+        "-c",
+        "features.multi_agent=false",
+        "-c",
+        "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=\"python3 '/workspace/.vesper-run/tool-policy.py'\",timeout=20}]}]",
+        "-c",
+        "approval_policy=\"never\"",
+        "-c",
+        "project_doc_max_bytes=131072",
+        "-c",
+        "mcp_servers.vesper.url=\"http://api:8000/mcp\"",
+        "-c",
+        "mcp_servers.vesper.bearer_token_env_var=\"VESPER_TOKEN\"",
+        "-c",
+        "mcp_servers.vesper.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.vesper.required=true",
+        "-c",
+        "mcp_servers.vesper.tool_timeout_sec=2400",
+        "-c",
+        "mcp_servers.ext.url=\"https://example.com/mcp\"",
+        "-c",
+        "mcp_servers.ext.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.gh.url=\"http://api:8000/mcp/connectors/gh\"",
+        "-c",
+        "mcp_servers.gh.bearer_token_env_var=\"VESPER_TOKEN\"",
+        "-c",
+        "mcp_servers.gh.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.gh.tool_timeout_sec=2400",
+        "-c",
+        "default_permissions=\"vesper-repo-write\"",
+        "-c",
+        "permissions.vesper-repo-write={extends=\":workspace\",filesystem={\":workspace_roots\"={\".git\"=\"write\"},\"/runner/cache\"=\"write\"},network={enabled=true}}",
+        "-c",
+        "web_search=\"live\"",
+        "-c",
+        "features.image_generation=false",
+        "-c",
+        "model_reasoning_effort=\"high\""
+      ],
+      "env": {
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
+        "VESPER_POLICY_TOKEN": "la_tok",
+        "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim",
+        "VESPER_TOKEN": "la_tok"
+      },
+      "files": {
+        ".agents/skills/deploy/SKILL.md": "---\nname: \"deploy\"\ndescription: \"Ship \\\"it\\\"\"\n---\n\nRun make deploy.\n\n",
+        ".vesper-run/skills-exclude.txt": "/.agents/skills/deploy/\n",
+        ".vesper-run/tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "turn_start": {
+      "cwd": "/workspace",
+      "effort": "high",
+      "input": [
+        {
+          "text": "go",
+          "type": "text"
+        }
+      ],
+      "threadId": "thr"
+    }
+  },
+  {
+    "exec": {
+      "argv": [
+        "codex",
+        "exec",
+        "--add-dir",
+        "/runner/cache",
+        "--json",
+        "--skip-git-repo-check",
+        "--dangerously-bypass-hook-trust",
+        "--strict-config",
+        "-m",
+        "gpt-5-codex",
+        "-c",
+        "features.hooks=true",
+        "-c",
+        "features.multi_agent=false",
+        "-c",
+        "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=\"python3 '/workspace/.vesper-run/t1-tool-policy.py'\",timeout=20}]}]",
+        "-c",
+        "approval_policy=\"never\"",
+        "-c",
+        "project_doc_max_bytes=131072",
+        "-c",
+        "mcp_servers.vesper.url=\"http://api:8000/mcp\"",
+        "-c",
+        "mcp_servers.vesper.bearer_token_env_var=\"VESPER_TOKEN\"",
+        "-c",
+        "mcp_servers.vesper.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.vesper.required=true",
+        "-c",
+        "mcp_servers.vesper.tool_timeout_sec=2400",
+        "-c",
+        "mcp_servers.ext.url=\"https://example.com/mcp\"",
+        "-c",
+        "mcp_servers.ext.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.gh.url=\"http://api:8000/mcp/connectors/gh\"",
+        "-c",
+        "mcp_servers.gh.bearer_token_env_var=\"VESPER_TOKEN\"",
+        "-c",
+        "mcp_servers.gh.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.gh.tool_timeout_sec=2400",
+        "-c",
+        "sandbox_mode=\"danger-full-access\"",
+        "-c",
+        "web_search=\"live\"",
+        "-c",
+        "features.image_generation=false",
+        "-c",
+        "model_reasoning_effort=\"high\"",
+        "go"
+      ],
+      "env": {
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/t1-tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/t1-tool-policy.py",
+        "VESPER_POLICY_TOKEN": "la_tok",
+        "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim",
+        "VESPER_TOKEN": "la_tok"
+      },
+      "files": {
+        ".agents/skills/deploy/SKILL.md": "---\nname: \"deploy\"\ndescription: \"Ship \\\"it\\\"\"\n---\n\nRun make deploy.\n\n",
+        ".vesper-run/skills-exclude.txt": "/.agents/skills/deploy/\n",
+        ".vesper-run/t1-tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "name": "container_sandbox",
+    "session": {
+      "argv": [
+        "codex",
+        "app-server",
+        "--listen",
+        "stdio://",
+        "--strict-config",
+        "-c",
+        "features.hooks=true",
+        "-c",
+        "features.multi_agent=false",
+        "-c",
+        "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=\"python3 '/workspace/.vesper-run/t1-tool-policy.py'\",timeout=20}]}]",
+        "-c",
+        "approval_policy=\"never\"",
+        "-c",
+        "project_doc_max_bytes=131072",
+        "-c",
+        "mcp_servers.vesper.url=\"http://api:8000/mcp\"",
+        "-c",
+        "mcp_servers.vesper.bearer_token_env_var=\"VESPER_TOKEN\"",
+        "-c",
+        "mcp_servers.vesper.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.vesper.required=true",
+        "-c",
+        "mcp_servers.vesper.tool_timeout_sec=2400",
+        "-c",
+        "mcp_servers.ext.url=\"https://example.com/mcp\"",
+        "-c",
+        "mcp_servers.ext.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.gh.url=\"http://api:8000/mcp/connectors/gh\"",
+        "-c",
+        "mcp_servers.gh.bearer_token_env_var=\"VESPER_TOKEN\"",
+        "-c",
+        "mcp_servers.gh.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.gh.tool_timeout_sec=2400",
+        "-c",
+        "sandbox_mode=\"danger-full-access\"",
+        "-c",
+        "web_search=\"live\"",
+        "-c",
+        "features.image_generation=false",
+        "-c",
+        "model_reasoning_effort=\"high\""
+      ],
+      "env": {
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/t1-tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/t1-tool-policy.py",
+        "VESPER_POLICY_TOKEN": "la_tok",
+        "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim",
+        "VESPER_TOKEN": "la_tok"
+      },
+      "files": {
+        ".agents/skills/deploy/SKILL.md": "---\nname: \"deploy\"\ndescription: \"Ship \\\"it\\\"\"\n---\n\nRun make deploy.\n\n",
+        ".vesper-run/skills-exclude.txt": "/.agents/skills/deploy/\n",
+        ".vesper-run/t1-tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "turn_start": {
+      "cwd": "/workspace",
+      "effort": "high",
+      "input": [
+        {
+          "text": "go",
+          "type": "text"
+        }
+      ],
+      "threadId": "thr"
+    }
+  },
+  {
+    "exec": {
+      "argv": [
+        "codex",
+        "exec",
+        "resume",
+        "--image",
+        ".vesper-run/references/persona.png,/abs/person.jpg",
+        "--json",
+        "--skip-git-repo-check",
+        "--dangerously-bypass-hook-trust",
+        "--strict-config",
+        "-m",
+        "gpt-5-codex",
+        "-c",
+        "features.hooks=true",
+        "-c",
+        "features.multi_agent=false",
+        "-c",
+        "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=\"python3 '/workspace/.vesper-run/tool-policy.py'\",timeout=20}]}]",
+        "-c",
+        "approval_policy=\"never\"",
+        "-c",
+        "project_doc_max_bytes=131072",
+        "-c",
+        "mcp_servers.vesper.url=\"http://api:8000/mcp\"",
+        "-c",
+        "mcp_servers.vesper.bearer_token_env_var=\"VESPER_TOKEN\"",
+        "-c",
+        "mcp_servers.vesper.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.vesper.required=true",
+        "-c",
+        "mcp_servers.vesper.tool_timeout_sec=2400",
+        "-c",
+        "default_permissions=\"vesper-image-outbox\"",
+        "-c",
+        "permissions.vesper-image-outbox={extends=\":read-only\",filesystem={\":workspace_roots\"={\".vesper-run/outbox\"=\"write\"}}}",
+        "-c",
+        "web_search=\"cached\"",
+        "-c",
+        "features.image_generation=true",
+        "th1",
+        "draw"
+      ],
+      "env": {
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
+        "VESPER_POLICY_TOKEN": "la_tok",
+        "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim",
+        "VESPER_TOKEN": "la_tok"
+      },
+      "files": {
+        ".vesper-run/tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "name": "resume_images",
+    "session": {
+      "argv": [
+        "codex",
+        "app-server",
+        "--listen",
+        "stdio://",
+        "--strict-config",
+        "-c",
+        "features.hooks=true",
+        "-c",
+        "features.multi_agent=false",
+        "-c",
+        "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=\"python3 '/workspace/.vesper-run/tool-policy.py'\",timeout=20}]}]",
+        "-c",
+        "approval_policy=\"never\"",
+        "-c",
+        "project_doc_max_bytes=131072",
+        "-c",
+        "mcp_servers.vesper.url=\"http://api:8000/mcp\"",
+        "-c",
+        "mcp_servers.vesper.bearer_token_env_var=\"VESPER_TOKEN\"",
+        "-c",
+        "mcp_servers.vesper.default_tools_approval_mode=\"approve\"",
+        "-c",
+        "mcp_servers.vesper.required=true",
+        "-c",
+        "mcp_servers.vesper.tool_timeout_sec=2400",
+        "-c",
+        "default_permissions=\"vesper-image-outbox\"",
+        "-c",
+        "permissions.vesper-image-outbox={extends=\":read-only\",filesystem={\":workspace_roots\"={\".vesper-run/outbox\"=\"write\"}}}",
+        "-c",
+        "web_search=\"cached\"",
+        "-c",
+        "features.image_generation=true"
+      ],
+      "env": {
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
+        "VESPER_POLICY_TOKEN": "la_tok",
+        "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim",
+        "VESPER_TOKEN": "la_tok"
+      },
+      "files": {
+        ".vesper-run/tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "turn_start": {
+      "cwd": "/workspace",
+      "input": [
+        {
+          "text": "draw",
+          "type": "text"
+        },
+        {
+          "path": "/workspace/.vesper-run/references/persona.png",
+          "type": "localImage"
+        },
+        {
+          "path": "/abs/person.jpg",
+          "type": "localImage"
+        }
+      ],
+      "threadId": "thr"
+    }
+  },
+  {
+    "exec": {
+      "argv": [
+        "codex",
+        "exec",
+        "--json",
+        "--skip-git-repo-check",
+        "--dangerously-bypass-hook-trust",
+        "--strict-config",
+        "-m",
+        "gpt-5-codex",
+        "-c",
+        "features.hooks=true",
+        "-c",
+        "features.multi_agent=false",
+        "-c",
+        "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=\"python3 '/workspace/.vesper-run/tool-policy.py'\",timeout=20}]}]",
+        "-c",
+        "approval_policy=\"never\"",
+        "-c",
+        "project_doc_max_bytes=131072",
+        "-c",
+        "sandbox_mode=\"read-only\"",
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "features.image_generation=false",
+        "hi"
+      ],
+      "env": {
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py"
+      },
+      "files": {
+        ".vesper-run/tool-policy.py": "\"\"\"Policy hook for a turn with no tools: denies every call, without asking Vesper.\"\"\"\nimport json\nimport sys\n\nif sys.argv[1:] == [\"--check\"]:\n    print(\"{}\")\nelse:\n    sys.stdin.read()\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"This turn has no tools.\"}}))\n"
+      }
+    },
+    "name": "no_tools",
+    "session": {
+      "argv": [
+        "codex",
+        "app-server",
+        "--listen",
+        "stdio://",
+        "--strict-config",
+        "-c",
+        "features.hooks=true",
+        "-c",
+        "features.multi_agent=false",
+        "-c",
+        "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=\"python3 '/workspace/.vesper-run/tool-policy.py'\",timeout=20}]}]",
+        "-c",
+        "approval_policy=\"never\"",
+        "-c",
+        "project_doc_max_bytes=131072",
+        "-c",
+        "sandbox_mode=\"read-only\"",
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "features.image_generation=false"
+      ],
+      "env": {
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py"
+      },
+      "files": {
+        ".vesper-run/tool-policy.py": "\"\"\"Policy hook for a turn with no tools: denies every call, without asking Vesper.\"\"\"\nimport json\nimport sys\n\nif sys.argv[1:] == [\"--check\"]:\n    print(\"{}\")\nelse:\n    sys.stdin.read()\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"This turn has no tools.\"}}))\n"
+      }
+    },
+    "turn_start": {
+      "cwd": "/workspace",
+      "input": [
+        {
+          "text": "hi",
+          "type": "text"
+        }
+      ],
+      "threadId": "thr"
+    }
+  },
+  {
+    "exec": {
+      "argv": [
+        "codex",
+        "exec",
+        "--add-dir",
+        "/runner/cache",
+        "--json",
+        "--skip-git-repo-check",
+        "--dangerously-bypass-hook-trust",
+        "--strict-config",
+        "-c",
+        "features.hooks=true",
+        "-c",
+        "features.multi_agent=false",
+        "-c",
+        "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=\"python3 '/workspace/.vesper-run/tool-policy.py'\",timeout=20}]}]",
+        "-c",
+        "approval_policy=\"never\"",
+        "-c",
+        "project_doc_max_bytes=131072",
+        "-c",
+        "sandbox_mode=\"workspace-write\"",
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "features.image_generation=false",
+        "test it"
+      ],
+      "env": {
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
+        "VESPER_POLICY_TOKEN": "la_tok",
+        "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim"
+      },
+      "files": {
+        ".vesper-run/tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "name": "no_mcp",
+    "session": {
+      "argv": [
+        "codex",
+        "app-server",
+        "--listen",
+        "stdio://",
+        "--strict-config",
+        "-c",
+        "features.hooks=true",
+        "-c",
+        "features.multi_agent=false",
+        "-c",
+        "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=\"python3 '/workspace/.vesper-run/tool-policy.py'\",timeout=20}]}]",
+        "-c",
+        "approval_policy=\"never\"",
+        "-c",
+        "project_doc_max_bytes=131072",
+        "-c",
+        "sandbox_mode=\"workspace-write\"",
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "features.image_generation=false"
+      ],
+      "env": {
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
+        "VESPER_POLICY_TOKEN": "la_tok",
+        "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim"
+      },
+      "files": {
+        ".vesper-run/tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "turn_start": {
+      "cwd": "/workspace",
+      "input": [
+        {
+          "text": "test it",
+          "type": "text"
+        }
+      ],
+      "sandboxPolicy": {
+        "type": "workspaceWrite",
+        "writableRoots": [
+          "/runner/cache"
+        ]
+      },
+      "threadId": "thr"
+    }
+  }
+]

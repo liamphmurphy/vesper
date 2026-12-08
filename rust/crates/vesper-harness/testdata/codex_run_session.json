@@ -1,0 +1,404 @@
+{
+  "baseline": {
+    "session_id": "t-old",
+    "session_input_tokens": 1000,
+    "session_output_tokens": 100,
+    "session_cached_tokens": 500,
+    "session_cache_known": true,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_reported_input_tokens": 0,
+    "cached_tokens": 0,
+    "tool_calls": 0,
+    "cost_usd": 0,
+    "cost_source": ""
+  },
+  "callbacks": {
+    "context_tokens": [
+      2000
+    ],
+    "deltas": [
+      "Here:\n```app\n",
+      "x\n```\nok"
+    ],
+    "events": [
+      {
+        "payload": {
+          "harness": "codex",
+          "model": "gpt-6-codex",
+          "session_id": "t-old",
+          "state": "harness_started"
+        },
+        "type": "lifecycle"
+      },
+      {
+        "payload": {
+          "phase": "thinking",
+          "state": "activity"
+        },
+        "type": "lifecycle"
+      },
+      {
+        "payload": {
+          "kind": "app",
+          "state": "reply_block"
+        },
+        "type": "lifecycle"
+      },
+      {
+        "payload": {
+          "source": "codex",
+          "state": "plan",
+          "steps": [
+            {
+              "id": "1",
+              "title": "Read",
+              "status": "completed"
+            },
+            {
+              "id": "2",
+              "title": "Edit",
+              "status": "in_progress"
+            }
+          ]
+        },
+        "type": "lifecycle"
+      },
+      {
+        "payload": {
+          "id": "c1",
+          "input": {
+            "command": "ls"
+          },
+          "tool": "Bash"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "exit_code": 0,
+          "id": "c1",
+          "is_error": false,
+          "output": "a\n",
+          "tool": "Bash"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "exit_code": 0,
+          "id": "c2",
+          "is_error": true,
+          "output": "",
+          "tool": "Bash"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "p1",
+          "input": {
+            "x": 1
+          },
+          "tool": "whoami"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "id": "p1",
+          "is_error": true,
+          "output": "{\"content\": [ ], \"isError\": true}",
+          "tool": "whoami"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "p2",
+          "is_error": true,
+          "output": "{\"message\":\"boom\"}",
+          "tool": "mcp__ext__fetch"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "f1",
+          "input": {
+            "files": [
+              "update a.go",
+              "b.go"
+            ]
+          },
+          "status": "completed",
+          "tool": "apply_patch"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "id": "w1",
+          "input": {
+            "query": "vesper"
+          },
+          "tool": "WebSearch"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "kind": "thinking",
+          "text": "Sum one\nSum two"
+        },
+        "type": "message"
+      },
+      {
+        "payload": {
+          "kind": "thinking",
+          "text": "Raw thought"
+        },
+        "type": "message"
+      },
+      {
+        "payload": {
+          "message": "stream hiccup"
+        },
+        "type": "error"
+      },
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "Done."
+        },
+        "type": "message"
+      },
+      {
+        "payload": {
+          "cache_reported_input_tokens": 4000,
+          "cached_tokens": 500,
+          "cost_known": true,
+          "cost_source": "computed",
+          "cost_usd": 0.00925,
+          "input_tokens": 4000,
+          "output_tokens": 200
+        },
+        "type": "usage"
+      },
+      {
+        "payload": {
+          "message": "quota hit"
+        },
+        "type": "error"
+      }
+    ],
+    "policy": [
+      {
+        "input": {
+          "command": "ls",
+          "cwd": "/workspace"
+        },
+        "tool": "Bash"
+      },
+      {
+        "input": {
+          "command": "rm -rf x",
+          "cwd": "/w"
+        },
+        "tool": "Bash"
+      },
+      {
+        "input": {
+          "file_path": "/workspace/src",
+          "reason": "edit"
+        },
+        "tool": "Edit"
+      },
+      {
+        "input": {
+          "fileChanges": {
+            "a.go": {
+              "type": "update"
+            }
+          },
+          "file_path": "/workspace"
+        },
+        "tool": "Edit"
+      }
+    ],
+    "sessions": [
+      "t-old"
+    ]
+  },
+  "client_lines": [
+    "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"initialize\",\"params\":{\"capabilities\":{\"experimentalApi\":true},\"clientInfo\":{\"name\":\"vesper\",\"version\":\"1\"}}}",
+    "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}",
+    "{\"id\":2,\"jsonrpc\":\"2.0\",\"method\":\"hooks/list\",\"params\":{\"cwd\":\"/workspace\"}}",
+    "{\"id\":3,\"jsonrpc\":\"2.0\",\"method\":\"thread/resume\",\"params\":{\"approvalPolicy\":\"never\",\"config\":{\"bypass_hook_trust\":true},\"cwd\":\"/workspace\",\"developerInstructions\":\"Be brief.\",\"model\":\"gpt-6-codex\",\"threadId\":\"t-old\"}}",
+    "{\"id\":4,\"jsonrpc\":\"2.0\",\"method\":\"turn/start\",\"params\":{\"cwd\":\"/workspace\",\"effort\":\"low\",\"input\":[{\"text\":\"fix it\",\"type\":\"text\"},{\"path\":\"/workspace/a.png\",\"type\":\"localImage\"},{\"path\":\"/abs/b.png\",\"type\":\"localImage\"},{\"path\":\"/up/c.png\",\"type\":\"localImage\"}],\"sandboxPolicy\":{\"type\":\"workspaceWrite\",\"writableRoots\":[\"/cache\"]},\"threadId\":\"t-old\"}}",
+    "{\"id\":50,\"jsonrpc\":\"2.0\",\"result\":{\"decision\":\"accept\"}}",
+    "{\"id\":51,\"jsonrpc\":\"2.0\",\"result\":{\"decision\":\"denied\"}}",
+    "{\"id\":\"f-52\",\"jsonrpc\":\"2.0\",\"result\":{\"decision\":\"accept\"}}",
+    "{\"id\":53,\"jsonrpc\":\"2.0\",\"result\":{\"decision\":\"denied\"}}",
+    "{\"error\":{\"code\":-32601,\"message\":\"unsupported server request: item/tool/requestUserInput\"},\"id\":54,\"jsonrpc\":\"2.0\"}"
+  ],
+  "prices": {
+    "gpt-6-codex": {
+      "input_per_million": 2,
+      "cached_input_per_million": 0.5,
+      "output_per_million": 10
+    }
+  },
+  "result": {
+    "error": "quota hit",
+    "final": "Done.",
+    "images": null,
+    "is_error": true,
+    "opening": "",
+    "rate_limits": null,
+    "session_id": "t-old",
+    "usage": {
+      "session_id": "t-old",
+      "session_input_tokens": 5000,
+      "session_output_tokens": 300,
+      "session_cached_tokens": 1000,
+      "session_cache_known": true,
+      "input_tokens": 4000,
+      "output_tokens": 200,
+      "cache_reported_input_tokens": 4000,
+      "cached_tokens": 500,
+      "tool_calls": 4,
+      "cost_usd": 0.00925,
+      "cost_source": "computed",
+      "context_tokens": 2000,
+      "shell_output_bytes": 2,
+      "other_output_bytes": 51
+    },
+    "usage_limited": false
+  },
+  "steps": [
+    {
+      "recv": "initialize"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"
+    },
+    {
+      "recv": "initialized"
+    },
+    {
+      "recv": "hooks/list"
+    },
+    {
+      "send": "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"data\":[{\"hooks\":[{\"command\":\"python3 '/workspace/.vesper-run/tool-policy.py'\",\"enabled\":true,\"eventName\":\"preToolUse\",\"handlerType\":\"command\",\"matcher\":\"*\",\"source\":\"sessionFlags\",\"trustStatus\":\"untrusted\"},{\"command\":\"other\",\"enabled\":true,\"eventName\":\"preToolUse\",\"handlerType\":\"command\",\"matcher\":\"*\",\"source\":\"user\",\"trustStatus\":\"trusted\"},{\"command\":\"off\",\"enabled\":false,\"handlerType\":\"command\",\"source\":\"user\",\"trustStatus\":\"untrusted\"}]}]}}"
+    },
+    {
+      "recv": "thread/resume"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"thread\":{\"id\":\"t-old\"}}}"
+    },
+    {
+      "recv": "turn/start"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"turn\":{\"id\":\"turn-1\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"thread/started\",\"params\":{\"thread\":{\"id\":\"t-old\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"command\":\"ls\",\"cwd\":\"/workspace\"}}"
+    },
+    {
+      "recv": "reply"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"execCommandApproval\",\"params\":{\"command\":[\"rm\",\"-rf\",\"x\"],\"cwd\":\"/w\"}}"
+    },
+    {
+      "recv": "reply"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":\"f-52\",\"method\":\"item/fileChange/requestApproval\",\"params\":{\"grantRoot\":\"/workspace/src\",\"reason\":\"edit\"}}"
+    },
+    {
+      "recv": "reply"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":53,\"method\":\"applyPatchApproval\",\"params\":{\"grantRoot\":\"/workspace\",\"fileChanges\":{\"a.go\":{\"type\":\"update\"}}}}"
+    },
+    {
+      "recv": "reply"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"id\":54,\"method\":\"item/tool/requestUserInput\",\"params\":{}}"
+    },
+    {
+      "recv": "reply"
+    },
+    {
+      "send": "not json"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/reasoning/textDelta\",\"params\":{\"delta\":\"Planning the change.\\n\"}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"m1\",\"delta\":\"Here:\\n```app\\n\"}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"m1\",\"delta\":\"x\\n```\\nok\"}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"turn/plan/updated\",\"params\":{\"plan\":[{\"step\":\"Read\",\"status\":\"completed\"},{\"step\":\"Edit\",\"status\":\"inProgress\"}]}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/started\",\"params\":{\"item\":{\"id\":\"c1\",\"type\":\"commandExecution\",\"command\":\"ls\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"c1\",\"type\":\"commandExecution\",\"command\":\"ls\",\"aggregatedOutput\":\"a\\n\",\"exitCode\":0,\"status\":\"completed\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"c2\",\"type\":\"commandExecution\",\"command\":\"rm\",\"exitCode\":null,\"status\":\"declined\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/started\",\"params\":{\"item\":{\"id\":\"p1\",\"type\":\"mcpToolCall\",\"server\":\"vesper\",\"tool\":\"whoami\",\"arguments\":{\"x\":1}}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"p1\",\"type\":\"mcpToolCall\",\"server\":\"vesper\",\"tool\":\"whoami\",\"status\":\"completed\",\"result\":{\"content\": [ ], \"isError\": true}}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"p2\",\"type\":\"mcpToolCall\",\"server\":\"ext\",\"tool\":\"fetch\",\"status\":\"completed\",\"result\":null,\"error\":{\"message\":\"boom\"}}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"f1\",\"type\":\"fileChange\",\"changes\":[{\"path\":\"a.go\",\"kind\":{\"type\":\"update\"}},{\"path\":\"b.go\",\"kind\":{}}],\"status\":\"completed\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/started\",\"params\":{\"item\":{\"id\":\"w1\",\"type\":\"webSearch\",\"query\":\"\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"w1\",\"type\":\"webSearch\",\"query\":\"vesper\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"r1\",\"type\":\"reasoning\",\"summary\":[\"Sum one\",\"Sum two\"]}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"r2\",\"type\":\"reasoning\",\"summary\":[\"ignored\"],\"content\":[\"Raw thought\"]}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"thread/tokenUsage/updated\",\"params\":{\"tokenUsage\":{\"total\":{\"inputTokens\":5000,\"cachedInputTokens\":1000,\"outputTokens\":300},\"last\":{\"inputTokens\":2000}}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"error\",\"params\":{\"message\":\"Reconnecting... 1/5\"}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"error\",\"params\":{\"error\":{\"message\":\"stream hiccup\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"m1\",\"type\":\"agentMessage\",\"text\":\"Done.\"}}}"
+    },
+    {
+      "send": "{\"jsonrpc\":\"2.0\",\"method\":\"turn/completed\",\"params\":{\"turn\":{\"status\":\"failed\",\"error\":{\"message\":\"quota hit\",\"codexErrorInfo\":\"usageLimitExceeded\"}}}}"
+    }
+  ]
+}
