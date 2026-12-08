@@ -742,7 +742,7 @@ fn write_budgeted(b: &mut String, s: &str, remaining: &mut i64) {
     *remaining -= n;
 }
 
-fn short_sha(sha: &str) -> &str {
+pub(super) fn short_sha(sha: &str) -> &str {
     if sha.len() > 7 {
         sha.get(..7).unwrap_or(sha)
     } else {

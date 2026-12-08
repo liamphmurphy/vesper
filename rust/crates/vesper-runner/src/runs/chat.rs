@@ -685,22 +685,15 @@ pub trait ChatRefResolver: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<ChatRefDoc>, AppError>>;
 }
 
-/// What a handoff carries beyond the messages: the chat's canvases and
-/// image prompts (Go `loadHandoffContext`, `handoff_artifacts.go`) and its
-/// repositories' git state (Go `buildChatGitBrief`, `chat_compact.go`). A
-/// stand-in until the canvas and code-review domains are ported.
+/// What a handoff carries beyond the messages and git brief: the chat's
+/// canvases and image prompts (Go `loadHandoffContext`,
+/// `handoff_artifacts.go`). A stand-in until that domain is ported.
 pub trait HandoffArtifacts: Send + Sync {
     fn load_handoff_context<'a>(
         &'a self,
         conn: &'a mut PgConnection,
         chat_id: Uuid,
     ) -> BoxFuture<'a, Result<HandoffContext, AppError>>;
-
-    fn chat_git_brief<'a>(
-        &'a self,
-        conn: &'a mut PgConnection,
-        chat_id: Uuid,
-    ) -> BoxFuture<'a, Result<String, AppError>>;
 }
 
 /// Stops the research and workflow runs a deleted chat started (Go
@@ -1035,16 +1028,13 @@ impl Service {
         }
     }
 
-    /// The chat's git brief; empty without [`Service::handoff_artifacts`].
+    /// The chat's repositories' git state (Go `buildChatGitBrief`).
     pub(super) async fn chat_git_brief(
         &self,
         conn: &mut PgConnection,
         chat_id: Uuid,
     ) -> Result<String, AppError> {
-        match &self.handoff_artifacts {
-            Some(h) => h.chat_git_brief(conn, chat_id).await,
-            None => Ok(String::new()),
-        }
+        super::chat_compact::build_chat_git_brief(conn, chat_id).await
     }
 
     /// Posts `input` to a locked chat (Go `postChatMessageWithRollover`):

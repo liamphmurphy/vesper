@@ -150,7 +150,6 @@ pub struct Service {
     /// The repository catalog (Go `Repositories`); `None` builds one over
     /// `pool` and `secrets`.
     pub repository_catalog: Option<Arc<crate::repositories::Service>>,
-
     // @port:workflows
 
     // @port:automations
@@ -190,7 +189,6 @@ impl Service {
             chat_work: None,
             transcripts: None,
             repository_catalog: None,
-
             // @port:workflows
 
             // @port:automations

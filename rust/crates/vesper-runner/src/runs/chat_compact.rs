@@ -1,18 +1,31 @@
-//! Compacting a chat onto a fresh context window. Partial port of
-//! `server/internal/runs/chat_compact.go`: the
-//! rollover thresholds and the compact/fork prompt a turn needs. The
-//! compaction request itself and the git brief (`buildChatGitBrief`, reached
-//! through [`super::chat::HandoffArtifacts`]) aren't ported yet.
+//! Compacting a chat onto a fresh context window: the person's compaction
+//! request, the rollover thresholds, the repository git brief and the
+//! compact/fork prompt a turn needs. Port of
+//! `server/internal/runs/chat_compact.go`.
 
+use std::fmt::Write as _;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
+use uuid::Uuid;
 use vesper_core::error::AppError;
 
+use super::chat::{lock_chat, one};
+use super::chat_asides::short_sha;
 use super::chat_checklists::{apply_checklist_state, parse_checklist_state};
-use crate::runs::Service;
 use crate::runs::handoff::{HandoffMessage, HandoffOptions, render_handoff_with};
-use crate::store::chat::{list_bookmarked_chat_messages, list_recent_chat_messages};
+use crate::runs::{Service, event};
+use crate::store::chat::{
+    self as qc, AppendChatMessageParams, list_bookmarked_chat_messages, list_recent_chat_messages,
+};
 use crate::store::models::ChatSession;
+use crate::store::{code_review, runner, runs as q};
 
+/// The longest focus note a compaction takes, in characters.
+const MAX_COMPACT_FOCUS_CHARS: usize = 500;
+/// The most changed files the git brief lists across repositories.
+const MAX_GIT_BRIEF_FILES: usize = 30;
 /// The most bookmarked messages a compacted prompt pins.
 const MAX_PINNED_COMPACT_ROWS: i32 = 20;
 
@@ -51,6 +64,110 @@ pub fn effective_chat_auto_rollover_with_workspace(
         .unwrap_or_else(|| effective_workspace_auto_rollover(workspace_default, server_default))
 }
 
+/// The active auto-compaction token threshold for a chat without a
+/// workspace default: its own override (0 disables), else the server's
+/// `ROLLOVER_CONTEXT_TOKENS` when set, else
+/// [`DEFAULT_CHAT_AUTO_ROLLOVER_TOKENS`].
+pub fn effective_chat_auto_rollover(chat: &ChatSession, server_default: i64) -> i64 {
+    effective_chat_auto_rollover_with_workspace(chat, None, server_default)
+}
+
+#[derive(Deserialize)]
+struct BriefCommit {
+    #[serde(default)]
+    sha: String,
+    #[serde(default)]
+    subject: String,
+}
+
+#[derive(Deserialize)]
+struct BriefFile {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    old_path: String,
+    #[serde(default)]
+    status: String,
+}
+
+/// The length of a JSON column as Go sees it: its encoded bytes. `[]` and
+/// `null` both count as empty (at most two bytes).
+fn raw_len(v: &Value) -> usize {
+    serde_json::to_string(v).map_or(0, |s| s.len())
+}
+
+/// Decodes a JSON array column, treating anything else as empty (Go
+/// ignores the unmarshal error).
+fn decode_list<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<T> {
+    serde_json::from_value(v.clone()).unwrap_or_default()
+}
+
+/// Summarizes the persisted branch, commit and changed-file state of a
+/// coding chat, so a compacted or forked prompt starts grounded in the
+/// repository state without a runner round-trip (Go `buildChatGitBrief`).
+pub(crate) async fn build_chat_git_brief(
+    conn: &mut PgConnection,
+    chat_id: Uuid,
+) -> Result<String, AppError> {
+    let reviews = code_review::chat_code_reviews(conn, chat_id)
+        .await
+        .map_err(AppError::internal)?;
+    let mut b = String::new();
+    let mut remaining_files = MAX_GIT_BRIEF_FILES;
+    for r in &reviews {
+        if r.branch.is_none()
+            && r.head_sha.is_none()
+            && !r.dirty
+            && raw_len(&r.files) <= 2
+            && raw_len(&r.commits) <= 2
+        {
+            continue;
+        }
+        let _ = write!(b, "- Repository: {}", r.repo_url);
+        if let Some(branch) = r.branch.as_deref().filter(|s| !s.is_empty()) {
+            let _ = write!(b, " (branch: {branch})");
+        }
+        if let Some(head) = r.head_sha.as_deref().filter(|s| !s.is_empty()) {
+            let _ = write!(b, " [HEAD {}]", short_sha(head));
+        }
+        if r.dirty {
+            b.push_str(" [uncommitted working tree changes]");
+        }
+        b.push('\n');
+
+        let commits: Vec<BriefCommit> = decode_list(&r.commits);
+        if let Some(latest) = commits.last() {
+            let _ = writeln!(
+                b,
+                "  commits ahead ({}): latest {} {}",
+                commits.len(),
+                short_sha(&latest.sha),
+                latest.subject.trim()
+            );
+        }
+
+        let files: Vec<BriefFile> = decode_list(&r.files);
+        let mut shown = 0;
+        for f in &files {
+            if remaining_files == 0 {
+                break;
+            }
+            let label = if !f.old_path.is_empty() && f.old_path != f.path {
+                format!("{} -> {}", f.old_path, f.path)
+            } else {
+                f.path.clone()
+            };
+            let _ = writeln!(b, "  - {}: {label}", f.status);
+            remaining_files -= 1;
+            shown += 1;
+        }
+        if files.len() > shown {
+            let _ = writeln!(b, "  - (+{} more files)", files.len() - shown);
+        }
+    }
+    Ok(b.trim().to_owned())
+}
+
 /// Applies a message's persisted checklist ticks for a handoff.
 pub(super) fn handoff_message(
     seq: i64,
@@ -77,6 +194,94 @@ pub(super) fn handoff_message(
 }
 
 impl Service {
+    /// Resets the chat's harness session while keeping its run and
+    /// workspace, so the next turn starts a fresh context window with the
+    /// conversation compacted into it, plus an optional focus note and the
+    /// git brief (Go `CompactChat`).
+    pub async fn compact_chat(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        id: Uuid,
+        focus: &str,
+    ) -> Result<ChatSession, AppError> {
+        let focus = focus.trim();
+        if focus.chars().count() > MAX_COMPACT_FOCUS_CHARS {
+            return Err(AppError::invalid(
+                "focus",
+                format!("must be at most {MAX_COMPACT_FOCUS_CHARS} characters"),
+            ));
+        }
+        let mut tx = self.pool.begin().await.map_err(AppError::internal)?;
+        let chat = lock_chat(&mut tx, ws, user, id).await?;
+        if chat.archived {
+            return Err(AppError::conflict("the chat is archived"));
+        }
+        if chat.state == "running" {
+            return Err(AppError::conflict(
+                "wait for the current reply to finish before compacting",
+            ));
+        }
+        let total = qc::count_chat_history(&mut *tx, chat.id)
+            .await
+            .map_err(AppError::internal)?
+            .unwrap_or(0);
+        if total == 0 && chat.current_run_id.is_none() {
+            return Err(AppError::invalid("chat", "nothing to compact yet"));
+        }
+        if let Some(run_id) = chat.current_run_id {
+            let run = one(q::lock_run(&mut *tx, run_id).await)?;
+            runner::set_run_session(&mut *tx, run.id, None)
+                .await
+                .map_err(AppError::internal)?;
+            runner::set_run_context_tokens(&mut *tx, run.id, 0)
+                .await
+                .map_err(AppError::internal)?;
+            event(
+                &mut tx,
+                run.id,
+                "lifecycle",
+                json!({
+                    "state": "chat_compacted",
+                    "reason": "manual",
+                    "focus": focus,
+                    "previous_context_tokens": run.context_tokens,
+                }),
+            )
+            .await
+            .map_err(AppError::internal)?;
+        }
+        let mut chat = one(qc::set_chat_compact_pending(&mut *tx, chat.id, true, focus).await)?;
+        let mut note =
+            "Context compacted — next turn starts a fresh context window keeping your workspace."
+                .to_owned();
+        if !focus.is_empty() {
+            note.push_str(" Focus: ");
+            note.push_str(focus);
+        }
+        let appended = one(qc::append_chat_message(
+            &mut *tx,
+            &AppendChatMessageParams {
+                session_id: chat.id,
+                role: "system".to_owned(),
+                body_md: note,
+                harness: None,
+                model: None,
+                run_id: chat.current_run_id,
+                run_turn_id: None,
+                context_refs: json!([]),
+                citations: json!([]),
+                usage: None,
+                persona_id: None,
+            },
+        )
+        .await)?;
+        tx.commit().await.map_err(AppError::internal)?;
+        chat.last_message_at = Some(appended.created_at);
+        chat.updated_at = appended.created_at;
+        Ok(chat)
+    }
+
     /// The first prompt of a compacted or forked segment: the conversation
     /// so far under `lead` (and the person's `focus`), the chat's git
     /// summary and bookmarked messages, then `footer` and `body`.
@@ -145,3 +350,7 @@ impl Service {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "chat_compact_tests.rs"]
+mod tests;
