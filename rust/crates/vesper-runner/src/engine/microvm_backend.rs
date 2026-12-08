@@ -237,6 +237,10 @@ pub(crate) struct State {
     nix_rev: RwLock<String>,
     runs: StdMutex<Runs>,
     spare: StdMutex<SparePool>,
+    /// Caps the throwaway utility VMs listing models at once.
+    pub(crate) list_sem: tokio::sync::Semaphore,
+    /// Caps the throwaway utility VMs checking usage at once.
+    pub(crate) usage_sem: tokio::sync::Semaphore,
 }
 
 /// Runs each Vesper run in an isolated NIC-less Linux microVM.
@@ -476,6 +480,12 @@ impl MicroVm {
                 nix_rev: RwLock::new(rev),
                 runs: StdMutex::new(Runs::default()),
                 spare: StdMutex::new(SparePool::default()),
+                list_sem: tokio::sync::Semaphore::new(
+                    crate::engine::microvm_utility::MAX_CONCURRENT_LISTINGS,
+                ),
+                usage_sem: tokio::sync::Semaphore::new(
+                    crate::engine::microvm_utility::MAX_CONCURRENT_USAGE_CHECKS,
+                ),
             }),
         }
     }
@@ -760,7 +770,7 @@ impl MicroVm {
         None
     }
 
-    fn cache_handler(&self) -> Option<Router> {
+    pub(crate) fn cache_handler(&self) -> Option<Router> {
         if let Some(h) = &self.cfg.cache_handler {
             return Some(h.clone());
         }
@@ -938,7 +948,7 @@ impl MicroVm {
     /// Logs rather than returns a failure to install the extra CA roots: the VM
     /// still works for every host the proxy doesn't inspect, and a turn that
     /// hits an inspected one reports the TLS error itself.
-    async fn trust_new_vm(&self, client: &GuestClient) {
+    pub(crate) async fn trust_new_vm(&self, client: &GuestClient) {
         if let Err(e) = install_extra_ca_certs(Some(client), &self.cfg.extra_ca_certs).await {
             tracing::warn!(err = %e, "microvm: extra CA certificates not installed");
         }
@@ -1808,52 +1818,51 @@ struct MicroVmProc {
     git_proxy_set: bool,
 }
 
-impl MicroVmProc {
-    /// Persists a login the process refreshed, when it's a valid successor of
-    /// the one it started with.
-    #[allow(clippy::too_many_arguments)]
-    async fn keep_refreshed(
-        &self,
-        client: &GuestClient,
-        guest_file: &str,
-        current: &str,
-        scope: &str,
-        save: Option<&SaveAuthFn>,
-        valid: fn(&str, &str) -> bool,
-        verify: Option<&VerifyAuthFn>,
-    ) {
-        let Some(save) = save else { return };
-        if current.is_empty() {
-            return;
-        }
-        let Ok(b) = client
-            .read_file(guest_file, MAX_AUTH_READ_BYTES as i64 + 1)
-            .await
-        else {
-            return;
-        };
-        if b.len() > MAX_AUTH_READ_BYTES {
-            return;
-        }
-        let next = String::from_utf8_lossy(&b).into_owned();
-        if !valid(current, &next) {
-            return;
-        }
-        if let Some(verify) = verify
-            && let Err(e) = verify(next.clone()).await
-        {
-            tracing::warn!(file = guest_file, err = %e, "refreshed oauth failed verification; refusing to persist");
-            return;
-        }
-        if let Err(e) = save(scope.to_string(), next).await {
-            tracing::warn!(file = guest_file, err = %e, "save refreshed oauth failed");
-        }
+/// Persists a login a guest process refreshed, when `guest_file` holds a valid
+/// successor of `current` and `verify` (when set) accepts it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn keep_refreshed(
+    client: &GuestClient,
+    guest_file: &str,
+    current: &str,
+    scope: &str,
+    save: Option<&SaveAuthFn>,
+    valid: fn(&str, &str) -> bool,
+    verify: Option<&VerifyAuthFn>,
+) {
+    let Some(save) = save else { return };
+    if current.is_empty() {
+        return;
+    }
+    let Ok(b) = client
+        .read_file(guest_file, MAX_AUTH_READ_BYTES as i64 + 1)
+        .await
+    else {
+        return;
+    };
+    if b.len() > MAX_AUTH_READ_BYTES {
+        return;
+    }
+    let next = String::from_utf8_lossy(&b).into_owned();
+    if !valid(current, &next) {
+        return;
+    }
+    if let Some(verify) = verify
+        && let Err(e) = verify(next.clone()).await
+    {
+        tracing::warn!(file = guest_file, err = %e, "refreshed oauth failed verification; refusing to persist");
+        return;
+    }
+    if let Err(e) = save(scope.to_string(), next).await {
+        tracing::warn!(file = guest_file, err = %e, "save refreshed oauth failed");
     }
 }
 
 /// An `AsyncWrite` that forwards to a guest process's stdin, closing it when
 /// shut down or dropped.
-fn stdin_writer(mut stdin: vesper_guest_proto::RemoteStdin<Box<dyn ByteStream>>) -> ProcessWriter {
+pub(crate) fn stdin_writer(
+    mut stdin: vesper_guest_proto::RemoteStdin<Box<dyn ByteStream>>,
+) -> ProcessWriter {
     let (w, mut r) = tokio::io::duplex(64 << 10);
     tokio::spawn(async move {
         let mut buf = vec![0u8; 32 << 10];
@@ -1947,7 +1956,7 @@ impl MicroVmProc {
             {
                 *lock(&self.nix_manifest) = Some(b);
             }
-            self.keep_refreshed(
+            keep_refreshed(
                 &client,
                 &path_join(HOME_PATH, CLAUDE_AUTH_PATH),
                 &self.claude_auth,
@@ -1957,7 +1966,7 @@ impl MicroVmProc {
                 self.b.cfg.verify_claude_auth.as_ref(),
             )
             .await;
-            self.keep_refreshed(
+            keep_refreshed(
                 &client,
                 &path_join(HOME_PATH, CODEX_AUTH_PATH),
                 &self.codex_auth,
@@ -2085,4 +2094,4 @@ impl SpareWarmer for MicroVm {
 
 #[cfg(test)]
 #[path = "microvm_backend_tests.rs"]
-mod tests;
+pub(crate) mod tests;
