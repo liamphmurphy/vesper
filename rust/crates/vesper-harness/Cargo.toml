@@ -12,14 +12,22 @@ workspace = true
 [dependencies]
 base64.workspace = true
 chrono.workspace = true
+# LimitReset resolves IANA zone names ("resets 9pm (America/Los_Angeles)")
+# like Go's time.LoadLocation, without relying on the guest's zoneinfo.
+chrono-tz = "0.10"
 futures-util.workspace = true
+# LocalSpawner signals the harness's whole process group (SIGINT/SIGKILL),
+# as the Go fake backend does with Setpgid.
+libc = "0.2"
 regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+# io-std: the vesper-harness binary reads the hook event from stdin.
+tokio = { workspace = true, features = ["io-std"] }
+tokio-util.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true

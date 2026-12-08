@@ -5,8 +5,9 @@
 //! JSONL/JSON-RPC quirks and tool-policy hooks stay behind it.
 
 pub mod agentdef; // server/internal/agentdef
-pub mod core; // harness.go types, Harness/Parser traits, usage limits, pricing, tools, activity, plan, reply blocks
-pub mod instructions; // instructions.go + AGENTS.md composition from harness.go
-pub mod policy; // native replacement for tool_hook.py / no_tools_hook.py (policy-check)
-pub mod session; // session.go: persistent session traits and process plumbing
+pub mod core; // harness.go contract, pricing, activity, plans, reply blocks, tool hooks
+pub mod gocompat; // Go stdlib formatting (strconv.Quote, encoding/json strings, time.ParseDuration)
+pub mod instructions; // instructions.go and the generated AGENTS.md sections
+pub mod policy; // native tool_hook.py / no_tools_hook.py
+pub mod session; // session.go: persistent sessions and the Spawner seam
 pub mod skills; // skills.go
