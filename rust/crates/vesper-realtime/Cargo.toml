@@ -11,21 +11,28 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+vesper-proto.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+# getifaddrs/gethostname for companion LAN/Tailscale discovery (Go: net.Interfaces, os.Hostname).
+libc = "0.2"
 p256.workspace = true
 rand.workspace = true
 rcgen.workspace = true
 reqwest.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
+# rcgen certificate validity dates (rcgen takes time::OffsetDateTime).
+time = "0.3"
 tokio.workspace = true
 tokio-stream.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# Paused clock for the 45s SSE heartbeat test.
+tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

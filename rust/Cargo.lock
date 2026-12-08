@@ -4722,6 +4722,7 @@ dependencies = [
  "sha2",
  "syntect",
  "uniffi",
+ "vesper-proto",
 ]
 
 [[package]]
@@ -4756,11 +4757,13 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
+ "libc",
  "rand 0.8.8",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
+ "sqlx",
  "tempfile",
  "thiserror",
  "tokio",
@@ -4774,13 +4777,16 @@ name = "vesper-db"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "hex",
  "rand 0.8.8",
+ "sha2",
  "sqlx",
  "thiserror",
  "tokio",
  "tracing",
  "url",
  "uuid",
+ "vesper-db",
 ]
 
 [[package]]
@@ -4811,6 +4817,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "futures-util",
+ "libc",
  "p256",
  "rand 0.8.8",
  "rcgen",
@@ -4821,10 +4828,12 @@ dependencies = [
  "sqlx",
  "tempfile",
  "thiserror",
+ "time",
  "tokio",
  "tokio-stream",
  "tracing",
  "uuid",
+ "vesper-proto",
 ]
 
 [[package]]

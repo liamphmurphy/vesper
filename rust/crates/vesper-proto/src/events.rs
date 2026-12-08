@@ -45,7 +45,7 @@ pub const HEARTBEAT_INTERVAL_SECS: u64 = 45;
 ///
 /// `reset: true` with an empty `delta` tells the client to clear the text
 /// streamed so far in this segment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatDeltaEvent {
     pub r#type: String,
     #[serde(default)]
