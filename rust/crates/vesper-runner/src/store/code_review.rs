@@ -75,3 +75,72 @@ ON CONFLICT (chat_id, repo_url) DO UPDATE SET
 // @port:media
 
 // @port:chatmisc
+
+/// `AddChatWorkBranch` (`code_review.sql`).
+pub async fn add_chat_work_branch<'e>(
+    db: impl PgExecutor<'e>,
+    chat_id: Uuid,
+    repo_url: &str,
+    branch: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE chat_repositories SET work_branches = array_append(work_branches, $3::text)
+WHERE chat_id = $1 AND repo_url = $2 AND NOT ($3::text = ANY(work_branches))"#,
+    )
+    .bind(chat_id)
+    .bind(repo_url)
+    .bind(branch)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// `GetPushRequest` (`code_review.sql`).
+pub async fn get_push_request<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<Option<super::models::PushRequest>> {
+    sqlx::query_as(
+        r#"SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report FROM push_requests WHERE id = $1 AND workspace_id = $2 AND user_id = $3"#,
+    )
+        .bind(id)
+        .bind(workspace_id)
+        .bind(user_id)
+        .fetch_optional(db)
+        .await
+}
+
+/// `SetRepositoryGateConfigParams`: the parameters of [`set_repository_gate_config`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetRepositoryGateConfigParams {
+    pub workspace_id: Uuid,
+    pub user_id: Uuid,
+    pub repo_url: String,
+    pub gate_config: Option<serde_json::Value>,
+    pub gate_storage: Option<String>,
+}
+
+/// `SetRepositoryGateConfig` (`code_review.sql`).
+pub async fn set_repository_gate_config<'e>(
+    db: impl PgExecutor<'e>,
+    p: &SetRepositoryGateConfigParams,
+) -> sqlx::Result<Option<super::models::RepositoryPushPolicy>> {
+    sqlx::query_as(
+        r#"INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, gate_storage, updated_at)
+VALUES ($1, $2, $3, false, COALESCE($4::jsonb, '{}'::jsonb), COALESCE($5::text, 'unset'), now())
+ON CONFLICT (user_id, repo_url) DO UPDATE SET
+  gate_config = COALESCE($4::jsonb, repository_push_policies.gate_config),
+  gate_storage = COALESCE($5::text, repository_push_policies.gate_storage),
+  updated_at = now()
+RETURNING workspace_id, user_id, repo_url, auto_push, updated_at, gate_config, gate_storage"#,
+    )
+        .bind(p.workspace_id)
+        .bind(p.user_id)
+        .bind(&p.repo_url)
+        .bind(&p.gate_config)
+        .bind(&p.gate_storage)
+        .fetch_optional(db)
+        .await
+}

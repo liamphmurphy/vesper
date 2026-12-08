@@ -166,6 +166,15 @@ pub struct Service {
     // @port:media
 
     // @port:chatmisc
+    /// Validates playground specs and reads a repository's test
+    /// environment recipe (Go `playground.Spec.Validate`, `testenv.Recipe`).
+    /// A stand-in until those domains are ported: without one playgrounds
+    /// can't be started.
+    pub playground_rules: Option<Arc<dyn playgrounds::PlaygroundRules>>,
+    /// The PR quality gates engine (Go `prgates`). A stand-in until that
+    /// domain is ported: without one repository gate settings can't be
+    /// proposed and failed gates can't be remediated.
+    pub pr_gates_engine: Option<Arc<dyn pr_gates::PrGatesEngine>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -206,6 +215,8 @@ impl Service {
             // @port:media
 
             // @port:chatmisc
+            playground_rules: None,
+            pr_gates_engine: None,
         }
     }
 }
