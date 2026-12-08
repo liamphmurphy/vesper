@@ -4954,6 +4954,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "vesper-runner"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "chrono-tz",
+ "futures-util",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "percent-encoding",
+ "rand 0.8.8",
+ "regex",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
+ "vesper-core",
+ "vesper-db",
+ "vesper-guest-proto",
+ "vesper-harness",
+ "vesper-proto",
+ "vesper-realtime",
+]
+
+[[package]]
 name = "vesper-sandbox"
 version = "0.1.0"
 dependencies = [

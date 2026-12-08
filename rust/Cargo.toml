@@ -14,6 +14,7 @@ members = [
     "crates/vesper-http",
     "crates/vesper-guest-proto",
     "crates/vesper-harness",
+    "crates/vesper-runner",
     "bins/vesper",
     "bins/vesper-guest-agent",
     "bins/fake-harness",
@@ -54,6 +55,7 @@ vesper-realtime = { path = "crates/vesper-realtime" }
 vesper-http = { path = "crates/vesper-http" }
 vesper-guest-proto = { path = "crates/vesper-guest-proto" }
 vesper-harness = { path = "crates/vesper-harness" }
+vesper-runner = { path = "crates/vesper-runner" }
 
 aes-gcm = "0.10"
 anyhow = "1"
