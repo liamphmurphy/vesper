@@ -31,7 +31,7 @@ pub struct HandoffMessage {
 const HANDOFF_CLIP: &str = "\n[…message clipped]";
 
 /// Opens a handoff's header; an aside replaces it with its own.
-const HANDOFF_LEAD: &str =
+pub(super) const HANDOFF_LEAD: &str =
     "This conversation continues from earlier turns answered by a different harness or model.";
 pub const COMPACT_LEAD: &str = "This conversation was compacted onto a fresh context window on the same harness. Prior messages are below, oldest first, as context only.";
 pub const FORK_LEAD: &str = "This conversation was forked from an earlier chat at this point. The prior messages up to the fork point are below, oldest first, as context only.";
@@ -133,7 +133,7 @@ pub const HANDOFF_FOOTER: &str = "---\nNew message from the user (answer this on
 /// message from the user, only the hand-over note.
 pub const RELAY_FOOTER: &str = "---\n";
 
-fn clip_runes(s: &str, n: usize) -> String {
+pub(super) fn clip_runes(s: &str, n: usize) -> String {
     if runes(s) <= n {
         return s.to_string();
     }

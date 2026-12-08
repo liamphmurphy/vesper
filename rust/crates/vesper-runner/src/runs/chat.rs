@@ -76,7 +76,7 @@ pub(super) fn one<T>(r: sqlx::Result<Option<T>>) -> Result<T, AppError> {
 
 /// A child thread paused on its token budget (Go
 /// `CoordinatorStatePausedBudget`, `coordinator.go`, not ported yet).
-const COORDINATOR_STATE_PAUSED_BUDGET: &str = "paused_budget";
+pub(super) const COORDINATOR_STATE_PAUSED_BUDGET: &str = "paused_budget";
 
 /// What a chat's persona lets it do beyond answering, loaded fresh from the
 /// chat and its persona whenever a segment is created or checked. Only these
@@ -785,7 +785,7 @@ impl Service {
         }
     }
 
-    fn handoff_budget(&self) -> usize {
+    pub(super) fn handoff_budget(&self) -> usize {
         self.handoff_chars.unwrap_or(0)
     }
 

@@ -203,6 +203,6 @@ pub(super) fn clip(s: &str, max: usize) -> String {
     out
 }
 
-fn quote(s: &str) -> String {
+pub(super) fn quote(s: &str) -> String {
     format!("> {}", s.replace('\n', "\n> "))
 }
