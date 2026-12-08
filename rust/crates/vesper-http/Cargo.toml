@@ -1,0 +1,19 @@
+[package]
+name = "vesper-http"
+description = "Layer 3: axum HTTP surface (Phase 0: health, sign-in and the auth middleware)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+vesper-proto.workspace = true
+vesper-core.workspace = true
+vesper-db.workspace = true
+vesper-realtime.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tracing.workspace = true

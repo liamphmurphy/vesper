@@ -1,0 +1,21 @@
+[package]
+name = "vesper"
+description = "Rust port of the vesper server binary (Phase 0: serve with health and sign-in)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+vesper-core.workspace = true
+vesper-db.workspace = true
+vesper-http.workspace = true
+vesper-realtime.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

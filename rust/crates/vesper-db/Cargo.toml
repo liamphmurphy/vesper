@@ -1,0 +1,20 @@
+[package]
+name = "vesper-db"
+description = "Layer 1: sqlx Postgres pool, goose-compatible migrator over server/migrations, template-DB test helper and identity queries."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+rand.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
