@@ -8,6 +8,7 @@
 //! [`ServiceNotice`] here stand in for them, with the context-carried notice
 //! hook passed as an argument.
 
+use crate::microvm::Vm;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
@@ -121,54 +122,69 @@ impl DockerTransport for VsockDocker {
             let Some(vm) = vm else {
                 return Err(io::Error::other("microvm: vm stopped"));
             };
-            let work = async {
-                let stream = vm.dial_vsock(PORT_DOCKER).await?;
-                let (mut sender, conn) =
-                    hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
-                        .await
-                        .map_err(io::Error::other)?;
-                tokio::spawn(async move {
-                    let _ = conn.await;
-                });
-                let mut b = http::Request::builder()
-                    .method(req.method)
-                    .uri(format!("{API_BASE}{}", req.uri))
-                    .header(http::header::HOST, "docker");
-                let body = match &req.json_body {
-                    Some(v) => {
-                        b = b.header(http::header::CONTENT_TYPE, "application/json");
-                        Bytes::from(serde_json::to_vec(v).map_err(io::Error::other)?)
-                    }
-                    None => Bytes::new(),
-                };
-                let request = b.body(Full::new(body)).map_err(io::Error::other)?;
-                let resp = sender
-                    .send_request(request)
-                    .await
-                    .map_err(io::Error::other)?;
-                let status = resp.status().as_u16();
-                let mut body = resp.into_body();
-                let mut out = Vec::new();
-                while let Some(frame) = body.frame().await {
-                    let frame = frame.map_err(io::Error::other)?;
-                    if let Some(d) = frame.data_ref() {
-                        let rem = req.max_body.saturating_sub(out.len());
-                        out.extend_from_slice(&d[..d.len().min(rem)]);
-                        if out.len() >= req.max_body {
-                            break;
-                        }
-                    }
-                }
-                Ok(DockerResponse { status, body: out })
-            };
-            match tokio::time::timeout(REQUEST_TIMEOUT, work).await {
-                Ok(r) => r,
-                Err(_) => Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "context deadline exceeded",
-                )),
-            }
+            vm_round_trip(&vm, req).await
         })
+    }
+}
+
+/// As [`VsockDocker`], for a VM that no run holds (a playground's).
+pub(crate) struct VmDocker {
+    pub(crate) vm: Arc<dyn Vm>,
+}
+
+impl DockerTransport for VmDocker {
+    fn round_trip(&self, req: DockerRequest) -> BoxFuture<'_, io::Result<DockerResponse>> {
+        Box::pin(vm_round_trip(&self.vm, req))
+    }
+}
+
+async fn vm_round_trip(vm: &Arc<dyn Vm>, req: DockerRequest) -> io::Result<DockerResponse> {
+    let work = async {
+        let stream = vm.dial_vsock(PORT_DOCKER).await?;
+        let (mut sender, conn) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+                .await
+                .map_err(io::Error::other)?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let mut b = http::Request::builder()
+            .method(req.method)
+            .uri(format!("{API_BASE}{}", req.uri))
+            .header(http::header::HOST, "docker");
+        let body = match &req.json_body {
+            Some(v) => {
+                b = b.header(http::header::CONTENT_TYPE, "application/json");
+                Bytes::from(serde_json::to_vec(v).map_err(io::Error::other)?)
+            }
+            None => Bytes::new(),
+        };
+        let request = b.body(Full::new(body)).map_err(io::Error::other)?;
+        let resp = sender
+            .send_request(request)
+            .await
+            .map_err(io::Error::other)?;
+        let status = resp.status().as_u16();
+        let mut body = resp.into_body();
+        let mut out = Vec::new();
+        while let Some(frame) = body.frame().await {
+            let frame = frame.map_err(io::Error::other)?;
+            if let Some(d) = frame.data_ref() {
+                let rem = req.max_body.saturating_sub(out.len());
+                out.extend_from_slice(&d[..d.len().min(rem)]);
+                if out.len() >= req.max_body {
+                    break;
+                }
+            }
+        }
+        Ok(DockerResponse { status, body: out })
+    };
+    match tokio::time::timeout(REQUEST_TIMEOUT, work).await {
+        Ok(r) => r,
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "context deadline exceeded",
+        )),
     }
 }
 
@@ -586,7 +602,7 @@ impl MicroVm {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn start_guest_services(
+    pub(crate) async fn start_guest_services(
         &self,
         ctx: &CancellationToken,
         client: &crate::microvm::driver::GuestClient,

@@ -247,6 +247,28 @@ pub struct PlaygroundSpec {
     pub nix_packages: Vec<String>,
 }
 
+impl PlaygroundSpec {
+    /// The process serving a request path: the longest route that is the path
+    /// or a directory above it (`playground.Spec.Route`).
+    pub fn route(&self, path: &str) -> Option<&PlaygroundProcess> {
+        let under = |prefix: &str| {
+            prefix == "/"
+                || path == prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
+        let mut best: Option<&PlaygroundRoute> = None;
+        for r in &self.routes {
+            if under(&r.path) && best.is_none_or(|b| r.path.len() > b.path.len()) {
+                best = Some(r);
+            }
+        }
+        let best = best?;
+        self.processes.iter().find(|p| p.name == best.process)
+    }
+}
+
 /// One line a playground's container wrote (`playground.LogLine`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaygroundLogLine {
@@ -340,6 +362,42 @@ pub trait PlaygroundBackend: Send + Sync {
         follow: bool,
         emit: EmitLogFn<'a>,
     ) -> BoxFuture<'a, io::Result<()>>;
+}
+
+/// Go's `time.Duration.String` ("15m0s", "1h2m3.5s", "100ms").
+pub(crate) fn go_duration(d: Duration) -> String {
+    fn frac(n: u32, unit_digits: usize) -> String {
+        let s = format!("{n:0unit_digits$}");
+        let t = s.trim_end_matches('0');
+        if t.is_empty() {
+            String::new()
+        } else {
+            format!(".{t}")
+        }
+    }
+    if d.is_zero() {
+        return "0s".to_string();
+    }
+    if d < Duration::from_secs(1) {
+        let nanos = d.subsec_nanos();
+        return if nanos >= 1_000_000 {
+            format!("{}{}ms", nanos / 1_000_000, frac(nanos % 1_000_000, 6))
+        } else if nanos >= 1_000 {
+            format!("{}{}µs", nanos / 1_000, frac(nanos % 1_000, 3))
+        } else {
+            format!("{nanos}ns")
+        };
+    }
+    let secs = d.as_secs();
+    let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+    let sec = format!("{s}{}s", frac(d.subsec_nanos(), 9));
+    if h > 0 {
+        format!("{h}h{m}m{sec}")
+    } else if m > 0 {
+        format!("{m}m{sec}")
+    } else {
+        sec
+    }
 }
 
 /// The random end of a v7 UUID.

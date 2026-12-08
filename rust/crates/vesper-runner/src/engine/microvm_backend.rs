@@ -249,6 +249,8 @@ pub(crate) struct State {
     pub(crate) custom_apps:
         StdMutex<HashMap<uuid::Uuid, Arc<crate::engine::microvm_customapp::CustomAppVm>>>,
     pub(crate) custom_app_rpc: StdMutex<Option<Router>>,
+    pub(crate) playgrounds:
+        StdMutex<HashMap<uuid::Uuid, Arc<crate::engine::microvm_playground::ActivePlaygroundVm>>>,
 }
 
 /// Runs each Vesper run in an isolated NIC-less Linux microVM.
@@ -494,6 +496,7 @@ impl MicroVm {
                 dev_vms: StdMutex::new(HashMap::new()),
                 custom_apps: StdMutex::new(HashMap::new()),
                 custom_app_rpc: StdMutex::new(None),
+                playgrounds: StdMutex::new(HashMap::new()),
                 usage_sem: tokio::sync::Semaphore::new(
                     crate::engine::microvm_utility::MAX_CONCURRENT_USAGE_CHECKS,
                 ),
@@ -518,7 +521,7 @@ impl MicroVm {
         run_dir(&self.cfg.state_dir, run_id)
     }
 
-    fn host_workspace_path(&self, run_id: &str) -> Option<PathBuf> {
+    pub(crate) fn host_workspace_path(&self, run_id: &str) -> Option<PathBuf> {
         host_workspace_path(&self.cfg.state_dir, run_id)
     }
 
@@ -530,7 +533,7 @@ impl MicroVm {
         }
     }
 
-    fn driver(&self) -> io::Result<&Arc<dyn Driver>> {
+    pub(crate) fn driver(&self) -> io::Result<&Arc<dyn Driver>> {
         self.cfg
             .driver
             .as_ref()
@@ -1302,6 +1305,7 @@ impl MicroVm {
             }
             gp.rewrite_instead_of_env(&mut env, &self.cfg.git_rewrite_from);
         }
+        let pg_proxy_set = self.attach_playground_proxy(&spec, &mut env, eg.as_ref());
 
         // Hold the logins before writing them: a process exiting meanwhile
         // either finished its sweep before the hold (it sweeps under the
@@ -1336,6 +1340,9 @@ impl MicroVm {
                 if git_proxy_set && let Some(eg) = &eg {
                     eg.set_git_handler(self.cfg.git_handler.clone());
                 }
+                if pg_proxy_set && let Some(eg) = &eg {
+                    eg.set_playground_handler(None);
+                }
                 return Err(e);
             }
         };
@@ -1360,6 +1367,7 @@ impl MicroVm {
             sweep_paths,
             nix_manifest: StdMutex::new(None),
             git_proxy_set,
+            pg_proxy_set,
         }))
     }
 
@@ -1425,6 +1433,7 @@ impl MicroVm {
         for id in ids {
             self.stop_run_vm(ctx, &id).await;
         }
+        self.cleanup_playgrounds(ctx).await;
         self.cleanup_dev_workspaces(ctx).await;
         self.cleanup_custom_apps(ctx).await;
         self.stop_spares().await;
@@ -1777,42 +1786,58 @@ fn is_executable(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// A reverse proxy to `upstream` (Go's `httputil.NewSingleHostReverseProxy`).
-fn reverse_proxy(upstream: url::Url) -> Router {
+/// A client for [`proxy_request`]. Like Go's `ReverseProxy` transport it never
+/// follows a redirect (the caller gets the 3xx), and `use_env_proxy` says
+/// whether `HTTP_PROXY` and friends apply.
+pub(crate) fn proxy_client(use_env_proxy: bool) -> reqwest::Client {
+    let b = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    let b = if use_env_proxy { b } else { b.no_proxy() };
+    b.build().unwrap_or_default()
+}
+
+/// Forwards `req` to `upstream` (Go's `httputil.NewSingleHostReverseProxy`).
+pub(crate) async fn proxy_request(
+    client: &reqwest::Client,
+    upstream: &url::Url,
+    req: axum::extract::Request,
+) -> axum::response::Response {
     use axum::body::Body;
-    use axum::extract::Request;
     use axum::response::{IntoResponse, Response};
-    let client = reqwest::Client::new();
+    let (parts, body) = req.into_parts();
+    let mut target = upstream.clone();
+    let base = target.path().trim_end_matches('/').to_string();
+    target.set_path(&format!("{base}{}", parts.uri.path()));
+    target.set_query(parts.uri.query());
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return http::StatusCode::BAD_GATEWAY.into_response();
+    };
+    let mut rb = client.request(parts.method, target).body(bytes);
+    for (k, v) in &parts.headers {
+        if k != http::header::HOST {
+            rb = rb.header(k, v);
+        }
+    }
+    match rb.send().await {
+        Ok(resp) => {
+            let mut out = Response::builder().status(resp.status());
+            for (k, v) in resp.headers() {
+                out = out.header(k, v);
+            }
+            out.body(Body::from_stream(resp.bytes_stream()))
+                .unwrap_or_else(|_| http::StatusCode::BAD_GATEWAY.into_response())
+        }
+        Err(_) => http::StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
+/// A reverse proxy to `upstream`.
+fn reverse_proxy(upstream: url::Url) -> Router {
+    use axum::extract::Request;
+    let client = proxy_client(true);
     let upstream = Arc::new(upstream);
     Router::new().fallback(move |req: Request| {
         let (client, upstream) = (client.clone(), upstream.clone());
-        async move {
-            let (parts, body) = req.into_parts();
-            let mut target = (*upstream).clone();
-            let base = target.path().trim_end_matches('/').to_string();
-            target.set_path(&format!("{base}{}", parts.uri.path()));
-            target.set_query(parts.uri.query());
-            let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
-                return http::StatusCode::BAD_GATEWAY.into_response();
-            };
-            let mut rb = client.request(parts.method, target).body(bytes);
-            for (k, v) in &parts.headers {
-                if k != http::header::HOST {
-                    rb = rb.header(k, v);
-                }
-            }
-            match rb.send().await {
-                Ok(resp) => {
-                    let mut out = Response::builder().status(resp.status());
-                    for (k, v) in resp.headers() {
-                        out = out.header(k, v);
-                    }
-                    out.body(Body::from_stream(resp.bytes_stream()))
-                        .unwrap_or_else(|_| http::StatusCode::BAD_GATEWAY.into_response())
-                }
-                Err(_) => http::StatusCode::BAD_GATEWAY.into_response(),
-            }
-        }
+        async move { proxy_request(&client, &upstream, req).await }
     })
 }
 
@@ -1834,6 +1859,7 @@ struct MicroVmProc {
     sweep_paths: Vec<String>,
     nix_manifest: StdMutex<Option<Vec<u8>>>,
     git_proxy_set: bool,
+    pg_proxy_set: bool,
 }
 
 /// Persists a login a guest process refreshed, when `guest_file` holds a valid
@@ -1968,6 +1994,11 @@ impl Process for MicroVmProc {
                 && let Some(eg) = &self.eg
             {
                 eg.set_git_handler(self.b.cfg.git_handler.clone());
+            }
+            if self.pg_proxy_set
+                && let Some(eg) = &self.eg
+            {
+                eg.set_playground_handler(None);
             }
             if let Some(host_dir) = self.b.host_workspace_path(&self.rvm.run_id) {
                 let _ = tokio::task::spawn_blocking(move || ensure_safe_host_git_config(&host_dir))
