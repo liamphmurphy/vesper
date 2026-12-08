@@ -5,16 +5,12 @@
 //! The pure half (`fencedBlocks`, `compactArtifacts`, `renderArtifacts`, and
 //! the `HandoffArtifact`, `HandoffContext` and `HandoffCanvas` types) was
 //! ported with `handoff.go` in [`handoff`](super::handoff). What is here is
-//! `loadHandoffContext` and `handoffCanvases`, which read the database, and
-//! [`HandoffArtifactLoader`], the implementation of the
-//! [`HandoffArtifacts`] stand-in that `chat` takes.
+//! `loadHandoffContext` and `handoffCanvases`, which read the database.
 
-use futures_util::future::BoxFuture;
 use sqlx::PgConnection;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 
-use super::chat::HandoffArtifacts;
 use super::handoff::{HandoffCanvas, HandoffContext};
 use crate::store::chat_canvases::{latest_chat_canvas_version, list_chat_canvases};
 use crate::store::chat_image_jobs::recent_chat_image_prompts;
@@ -26,20 +22,6 @@ const HANDOFF_IMAGE_PROMPTS: i32 = 5;
 
 fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
-}
-
-/// Loads a handoff's canvases and image prompts from the database.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct HandoffArtifactLoader;
-
-impl HandoffArtifacts for HandoffArtifactLoader {
-    fn load_handoff_context<'a>(
-        &'a self,
-        conn: &'a mut PgConnection,
-        chat_id: Uuid,
-    ) -> BoxFuture<'a, Result<HandoffContext, AppError>> {
-        Box::pin(load_handoff_context(conn, chat_id))
-    }
 }
 
 /// Gathers what a fresh segment needs beyond the messages.

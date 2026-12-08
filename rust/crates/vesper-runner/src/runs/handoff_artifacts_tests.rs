@@ -2,8 +2,6 @@
 //! the rendering half, which was ported with it into `handoff_tests.rs`; what
 //! is here is `loadHandoffContext`, against a database.
 
-use std::sync::Arc;
-
 use vesper_db::testdb;
 
 use super::*;
@@ -171,10 +169,10 @@ async fn loads_canvases_oldest_first_with_the_newest_inline() {
     let (other, _) = e.coding_chat(false).await;
     e.canvas(other.id, "Elsewhere", 1, &["x"]).await;
 
-    // Through the stand-in trait, as `chat` calls it.
-    let loader: Arc<dyn HandoffArtifacts> = Arc::new(HandoffArtifactLoader);
+    // Through the Service, as a handoff loads it.
     let mut conn = e.svc.pool.acquire().await.unwrap();
-    let hc = loader
+    let hc = e
+        .svc
         .load_handoff_context(&mut conn, chat.id)
         .await
         .unwrap();

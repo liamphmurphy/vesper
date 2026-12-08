@@ -11,8 +11,8 @@
 //! `chat_classifiers`, `chat_checklists`, `chat_compact` and `spaces`.
 //! Domains outside `runs` that chat.go reaches (context refs, handoff
 //! canvases and git briefs, research and workflow runs, YouTube
-//! transcripts) join [`Service`] as narrow stand-in traits:
-//! [`HandoffArtifacts`], [`ChatWorkStopper`] and [`TranscriptPrefetcher`].
+//! transcripts) join [`Service`] as narrow stand-in traits; only
+//! [`TranscriptPrefetcher`] is left.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -670,35 +670,6 @@ pub struct ChatRefDoc {
     pub artifact_id: Option<Uuid>,
 }
 
-/// What a handoff carries beyond the messages and git brief: the chat's
-/// canvases and image prompts (Go `loadHandoffContext`,
-/// `handoff_artifacts.go`). A stand-in until that domain is ported.
-pub trait HandoffArtifacts: Send + Sync {
-    fn load_handoff_context<'a>(
-        &'a self,
-        conn: &'a mut PgConnection,
-        chat_id: Uuid,
-    ) -> BoxFuture<'a, Result<HandoffContext, AppError>>;
-}
-
-/// Stops the research and workflow runs a deleted chat started (Go
-/// `stopResearchForChat`, `research.go`, and `stopWorkflowsForChat`,
-/// `workflow.go`), in the caller's transaction. A stand-in until those
-/// domains are ported.
-pub trait ChatWorkStopper: Send + Sync {
-    fn stop_research_for_chat<'a>(
-        &'a self,
-        conn: &'a mut PgConnection,
-        chat_id: Uuid,
-    ) -> BoxFuture<'a, Result<(), AppError>>;
-
-    fn stop_workflows_for_chat<'a>(
-        &'a self,
-        conn: &'a mut PgConnection,
-        chat_id: Uuid,
-    ) -> BoxFuture<'a, Result<(), AppError>>;
-}
-
 /// Fetches a chat message's YouTube transcripts ahead of its turn (Go
 /// `transcript.YouTube.Prefetch`); returns at once. A stand-in until the
 /// transcript domain is ported.
@@ -985,16 +956,14 @@ impl Service {
         super::chatrefs::resolve_chat_refs(&self.chat_refs, conn, ws, chat, refs).await
     }
 
-    /// The chat's handoff context; empty without [`Service::handoff_artifacts`].
+    /// The chat's canvases and image prompts for a handoff (Go
+    /// `loadHandoffContext`).
     pub(super) async fn load_handoff_context(
         &self,
         conn: &mut PgConnection,
         chat_id: Uuid,
     ) -> Result<HandoffContext, AppError> {
-        match &self.handoff_artifacts {
-            Some(h) => h.load_handoff_context(conn, chat_id).await,
-            None => Ok(HandoffContext::default()),
-        }
+        super::handoff_artifacts::load_handoff_context(conn, chat_id).await
     }
 
     /// The chat's repositories' git state (Go `buildChatGitBrief`).
@@ -1942,10 +1911,8 @@ impl Service {
                 .await
                 .map_err(db)?;
             }
-            if let Some(w) = &self.chat_work {
-                w.stop_research_for_chat(conn, chat.id).await?;
-                w.stop_workflows_for_chat(conn, chat.id).await?;
-            }
+            self.stop_research_for_chat(conn, chat.id).await?;
+            self.stop_workflows_for_chat(conn, chat.id).await?;
             // KeepWorkflowImagesForSweep (workflow_images.sql): a chat's
             // deletion cascades to its runs' image rows, so objects nothing
             // else holds become detached attachments for the stale sweep.

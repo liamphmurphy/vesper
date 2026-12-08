@@ -135,14 +135,6 @@ pub struct Service {
     /// Resolves a chat message's context refs (Go `ResolveChatRefs`,
     /// `chatrefs.go`), with the canvas stand-in it reads.
     pub chat_refs: chatrefs::ChatRefs,
-    /// Loads a handoff's canvases, image prompts and git brief (Go
-    /// `loadHandoffContext` and `buildChatGitBrief`). A stand-in until those
-    /// domains are ported: without one a handoff carries only messages.
-    pub handoff_artifacts: Option<Arc<dyn chat::HandoffArtifacts>>,
-    /// Stops a deleted chat's research and workflow runs (Go
-    /// `stopResearchForChat`, `stopWorkflowsForChat`). A stand-in until those
-    /// domains are ported: without one they are left running.
-    pub chat_work: Option<Arc<dyn chat::ChatWorkStopper>>,
     /// Prefetches YouTube transcripts a message links (Go `Transcripts`). A
     /// stand-in until that domain is ported: without one nothing is fetched.
     pub transcripts: Option<Arc<dyn chat::TranscriptPrefetcher>>,
@@ -168,8 +160,8 @@ pub struct Service {
 
     // @port:learning
     /// Checks a lesson's diagrams and charts (Go `CheckLessonDiagram` and
-    /// `CheckLessonChart`, `visuals.go`). A stand-in until that file is
-    /// ported: without one a lesson with a diagram or chart is refused.
+    /// `CheckLessonChart`, `visuals.go`); [`visuals::LessonVisuals`] unless a
+    /// test substitutes one. `None` refuses a lesson with a diagram or chart.
     pub learning_visuals: Option<Arc<dyn learning_content::LessonVisualChecker>>,
     /// Creates a finished research report's artifact (Go `Artifacts.Create`).
     /// A stand-in until that domain is ported: without one a report can't be
@@ -220,8 +212,6 @@ impl Service {
             handoff_chars: None,
             rollover_context_tokens: 0,
             chat_refs: chatrefs::ChatRefs::default(),
-            handoff_artifacts: None,
-            chat_work: None,
             transcripts: None,
             repository_catalog: None,
             // @port:workflows
@@ -232,7 +222,7 @@ impl Service {
             custom_app_mcp: None,
 
             // @port:learning
-            learning_visuals: None,
+            learning_visuals: Some(Arc::new(visuals::LessonVisuals)),
             report_artifacts: None,
             // @port:media
             gemini_image_status: None,

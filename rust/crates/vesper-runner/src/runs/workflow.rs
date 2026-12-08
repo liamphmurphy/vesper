@@ -574,8 +574,7 @@ impl Service {
     }
 
     /// For a chat being deleted: its runs go with it (Go
-    /// `stopWorkflowsForChat`). Runs in the caller's transaction; meant to
-    /// replace the `ChatWorkStopper` stand-in in `chat.rs`.
+    /// `stopWorkflowsForChat`). Runs in the caller's transaction.
     pub async fn stop_workflows_for_chat(
         &self,
         conn: &mut PgConnection,

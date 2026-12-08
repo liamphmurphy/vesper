@@ -3,10 +3,8 @@
 //! learner's attempts and tutor messages.
 //!
 //! The diagram and chart checks (Go `CheckLessonDiagram` and
-//! `CheckLessonChart`, `visuals.go`) belong to a module ported separately:
-//! they join as [`LessonVisualChecker`] on
-//! [`Service::learning_visuals`](super::Service). Without one a lesson with a
-//! diagram or chart is refused.
+//! `CheckLessonChart`, `visuals.go`) come through [`LessonVisualChecker`] on
+//! [`Service::learning_visuals`](super::Service).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -48,9 +46,9 @@ fn is_zero(v: &i64) -> bool {
 }
 
 /// Checks a lesson's diagrams and charts (Go `CheckLessonDiagram` and
-/// `CheckLessonChart`, `visuals.go`). A stand-in until that file is ported:
-/// without one a lesson with a diagram or chart is refused. An `Err` is the
-/// reason the visual was refused.
+/// `CheckLessonChart`, `visuals.go`, implemented by
+/// [`super::visuals::LessonVisuals`]); a trait so tests can substitute one.
+/// An `Err` is the reason the visual was refused.
 pub trait LessonVisualChecker: Send + Sync {
     /// Refuses an SVG that wouldn't draw well in every theme, or isn't
     /// self-contained. `steps` is the number of captions, 0 for a static
