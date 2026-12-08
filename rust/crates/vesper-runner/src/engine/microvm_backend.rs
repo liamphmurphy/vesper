@@ -206,7 +206,7 @@ pub(crate) struct RunVmState {
     pub(crate) paused_at: Option<PausedAt>,
 }
 
-fn stop_timer(t: &mut Option<JoinHandle<()>>) {
+pub(crate) fn stop_timer(t: &mut Option<JoinHandle<()>>) {
     if let Some(h) = t.take() {
         h.abort();
     }
@@ -246,6 +246,9 @@ pub(crate) struct State {
     pub(crate) usage_sem: tokio::sync::Semaphore,
     pub(crate) dev_vms:
         StdMutex<HashMap<uuid::Uuid, crate::engine::microvm_dev_workspace::DevWorkspaceVm>>,
+    pub(crate) custom_apps:
+        StdMutex<HashMap<uuid::Uuid, Arc<crate::engine::microvm_customapp::CustomAppVm>>>,
+    pub(crate) custom_app_rpc: StdMutex<Option<Router>>,
 }
 
 /// Runs each Vesper run in an isolated NIC-less Linux microVM.
@@ -489,6 +492,8 @@ impl MicroVm {
                     crate::engine::microvm_utility::MAX_CONCURRENT_LISTINGS,
                 ),
                 dev_vms: StdMutex::new(HashMap::new()),
+                custom_apps: StdMutex::new(HashMap::new()),
+                custom_app_rpc: StdMutex::new(None),
                 usage_sem: tokio::sync::Semaphore::new(
                     crate::engine::microvm_utility::MAX_CONCURRENT_USAGE_CHECKS,
                 ),
@@ -616,7 +621,7 @@ impl MicroVm {
         }
     }
 
-    async fn ensure_ext4_template(
+    pub(crate) async fn ensure_ext4_template(
         &self,
         ctx: &CancellationToken,
         name: &str,
@@ -1057,7 +1062,7 @@ impl MicroVm {
         }
     }
 
-    fn clock_sync_after(&self) -> Duration {
+    pub(crate) fn clock_sync_after(&self) -> Duration {
         if self.cfg.clock_sync_after.is_zero() {
             DEFAULT_CLOCK_SYNC_AFTER
         } else {
@@ -1069,7 +1074,7 @@ impl MicroVm {
     /// certificate and OAuth expiry checks inside the guest do not see stale
     /// time. It gives up (hanging up the exec) after a second or when `ctx`
     /// ends.
-    async fn sync_guest_clock(&self, ctx: &CancellationToken, vm: &Arc<dyn Vm>) {
+    pub(crate) async fn sync_guest_clock(&self, ctx: &CancellationToken, vm: &Arc<dyn Vm>) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
         let secs = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -1421,6 +1426,7 @@ impl MicroVm {
             self.stop_run_vm(ctx, &id).await;
         }
         self.cleanup_dev_workspaces(ctx).await;
+        self.cleanup_custom_apps(ctx).await;
         self.stop_spares().await;
         Ok(())
     }
