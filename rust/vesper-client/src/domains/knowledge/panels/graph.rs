@@ -544,10 +544,7 @@ pub fn build_snapshot(
             {
                 return false;
             }
-            if !filter.include_agent && node.audience == "agent" {
-                return false;
-            }
-            true
+            filter.include_agent || node.audience != "agent"
         })
         .cloned()
         .collect();
