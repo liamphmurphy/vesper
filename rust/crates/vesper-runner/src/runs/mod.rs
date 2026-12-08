@@ -171,6 +171,13 @@ pub struct Service {
     /// saved.
     pub report_artifacts: Option<Arc<dyn research::ReportArtifacts>>,
     // @port:media
+    /// Reports whether the Gemini API can make images for a workspace (Go
+    /// `GeminiImageStatus`). Without one it reads as not configured.
+    pub gemini_image_status: Option<image_engine::GeminiImageStatusFn>,
+    /// The artifact store a chat's mockups are saved to and reviewed in (Go
+    /// `Artifacts`, `mockups.go`). A stand-in until that domain is ported:
+    /// without one a mockup can't be created or reviewed.
+    pub mockup_artifacts: Option<Arc<dyn mockups::MockupArtifacts>>,
 
     // @port:chatmisc
     /// Validates playground specs and reads a repository's test
@@ -222,6 +229,8 @@ impl Service {
             learning_visuals: None,
             report_artifacts: None,
             // @port:media
+            gemini_image_status: None,
+            mockup_artifacts: None,
 
             // @port:chatmisc
             playground_rules: None,

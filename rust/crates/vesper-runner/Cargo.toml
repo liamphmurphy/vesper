@@ -47,6 +47,7 @@ vesper-guest-proto.workspace = true
 vesper-harness.workspace = true
 vesper-proto.workspace = true
 vesper-realtime.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

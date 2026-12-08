@@ -89,6 +89,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.dev]
 # Omit full DWARF debuginfo in dev/test builds so vesper-client's UniFFI proc-macro
