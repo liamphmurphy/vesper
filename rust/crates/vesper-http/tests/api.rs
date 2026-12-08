@@ -1,0 +1,780 @@
+//! The Phase 0 routes end to end against a migrated clone
+//! (TEST_DATABASE_URL), ported from Go's `signin_test.go` and
+//! `owner_signin_test.go` plus the middleware's edge cases.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Method, Request, StatusCode, header};
+use axum::response::Response;
+use futures_util::StreamExt as _;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tower::ServiceExt as _;
+use vesper_core::blob;
+use vesper_db::testdb::{self, TestDb};
+use vesper_http::{AppState, Pinger, router, session};
+use vesper_realtime::companion::mint_device_token;
+use vesper_realtime::hub::Hub;
+
+const SIGN_IN_MESSAGE: &str = "Sign in with the link from `make signin`.";
+const OWNER_CREDS: &str = r#"{"login":"Liam","password":"correct horse"}"#;
+
+struct Fixture {
+    db: TestDb,
+    state: AppState,
+    _blobs: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn app(&self) -> Router {
+        router(self.state.clone())
+    }
+    fn pool(&self) -> &PgPool {
+        &self.db.pool
+    }
+}
+
+async fn fixture(seed: bool) -> Option<Fixture> {
+    let db = match testdb::new().await {
+        Ok(db) => db,
+        Err(e) if e.is_skip() => {
+            eprintln!("skipping: {e}");
+            return None;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    if seed {
+        let opts = vesper_db::seed::Options {
+            user_name: "Liam".into(),
+            ..Default::default()
+        };
+        vesper_db::seed::run(&db.pool, &opts, vesper_core::auth::hash_password)
+            .await
+            .unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Arc::new(blob::Store::with_dir(dir.path(), vec!["artifacts".into()]));
+    blobs.ensure_buckets().await.unwrap();
+    let state = AppState::new(db.pool.clone(), Hub::new(), blobs, "test-version");
+    Some(Fixture {
+        db,
+        state,
+        _blobs: dir,
+    })
+}
+
+fn request(
+    method: Method,
+    path: &str,
+    body: Option<&str>,
+    headers: &[(&str, &str)],
+) -> Request<Body> {
+    let mut b = Request::builder().method(method).uri(path);
+    if body.is_some() {
+        b = b.header(header::CONTENT_TYPE, "application/json");
+    }
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    b.body(body.map_or_else(Body::empty, |s| Body::from(s.to_owned())))
+        .unwrap()
+}
+
+async fn send(app: &Router, req: Request<Body>) -> Response {
+    app.clone().oneshot(req).await.unwrap()
+}
+
+async fn get(app: &Router, path: &str, cookie: Option<&str>) -> Response {
+    let h: Vec<(&str, &str)> = cookie.map(|c| ("Cookie", c)).into_iter().collect();
+    send(app, request(Method::GET, path, None, &h)).await
+}
+
+async fn post(
+    app: &Router,
+    path: &str,
+    body: &str,
+    cookie: Option<&str>,
+    extra: &[(&str, &str)],
+) -> Response {
+    let mut h: Vec<(&str, &str)> = cookie.map(|c| ("Cookie", c)).into_iter().collect();
+    h.extend_from_slice(extra);
+    send(app, request(Method::POST, path, Some(body), &h)).await
+}
+
+async fn body_text(resp: Response) -> String {
+    String::from_utf8(to_bytes(resp.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap()
+}
+
+async fn body_json(resp: Response) -> Value {
+    serde_json::from_str(&body_text(resp).await).unwrap()
+}
+
+/// `name=value` of the response's session cookie, ready for a Cookie header.
+fn session_cookie(resp: &Response) -> Option<String> {
+    resp.headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("vesper_session="))
+        .map(|v| v.split(';').next().unwrap().to_owned())
+}
+
+/// Whether the sign-in check refused the request.
+async fn wants_browser_session(resp: Response) -> bool {
+    let status = resp.status();
+    let text = body_text(resp).await;
+    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    status == StatusCode::UNAUTHORIZED
+        && v["code"] == "unauthenticated"
+        && v["message"] == SIGN_IN_MESSAGE
+}
+
+async fn sign_in(f: &Fixture) -> String {
+    let code = session::new_sign_in_code(f.pool()).await.unwrap();
+    let resp = get(&f.app(), &format!("/api/v1/sign-in?code={code}"), None).await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(resp.headers()[header::LOCATION], "/");
+    session_cookie(&resp).expect("sign-in link set no session cookie")
+}
+
+async fn status(app: &Router, cookie: Option<&str>) -> Value {
+    let resp = get(app, "/api/v1/auth/status", cookie).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+    body_json(resp).await
+}
+
+#[tokio::test]
+async fn person_facing_api_requires_browser_session() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    for path in ["/api/v1/bootstrap", "/api/v1/secrets", "/events"] {
+        assert!(
+            wants_browser_session(get(&app, path, None).await).await,
+            "{path}"
+        );
+    }
+    let resp = get(
+        &app,
+        "/api/v1/bootstrap",
+        Some("vesper_session=not-a-session"),
+    )
+    .await;
+    assert!(wants_browser_session(resp).await);
+
+    // Probes, agents and the OAuth callback stay open (unported routes 404).
+    for path in [
+        "/api/v1/health",
+        "/api/v1/agent/tools/whoami",
+        "/api/v1/connector-oauth/callback",
+    ] {
+        assert!(
+            !wants_browser_session(get(&app, path, None).await).await,
+            "{path}"
+        );
+    }
+    // An exempt prefix mustn't open the rest of the API by path tricks.
+    for path in [
+        "/api/v1/agent/../bootstrap",
+        "/api/v1/agent/%2e%2e/bootstrap",
+        "/api/v1/health/../bootstrap",
+    ] {
+        assert_ne!(
+            get(&app, path, None).await.status(),
+            StatusCode::OK,
+            "{path}"
+        );
+    }
+
+    let cookie = sign_in(&f).await;
+    // Signed in, an unported person-facing route reaches Go's mux 404.
+    let resp = get(&app, "/api/v1/bootstrap", Some(&cookie)).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        resp.headers()[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(body_text(resp).await, "404 page not found\n");
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn sign_in_link_sets_go_cookie_and_works_once() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    let code = session::new_sign_in_code(f.pool()).await.unwrap();
+    let link = format!("/api/v1/sign-in?code={code}");
+    let resp = get(&app, &link, None).await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(resp.headers()[header::LOCATION], "/");
+    assert_eq!(
+        resp.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    let set_cookie = resp.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(set_cookie.contains("; Path=/; Expires="), "{set_cookie}");
+    assert!(
+        set_cookie.ends_with("; HttpOnly; SameSite=Strict"),
+        "{set_cookie}"
+    );
+    assert_eq!(body_text(resp).await, "<a href=\"/\">See Other</a>.\n\n");
+
+    for path in [
+        link.as_str(),
+        "/api/v1/sign-in?code=made-up",
+        "/api/v1/sign-in",
+    ] {
+        let resp = get(&app, path, None).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(resp.headers()[header::LOCATION], "/sign-in?error=invalid");
+        assert!(session_cookie(&resp).is_none(), "{path} set a cookie");
+    }
+
+    // Behind an HTTPS proxy the cookie is Secure.
+    let code = session::new_sign_in_code(f.pool()).await.unwrap();
+    let req = request(
+        Method::GET,
+        &format!("/api/v1/sign-in?code={code}"),
+        None,
+        &[("X-Forwarded-Proto", "https")],
+    );
+    let resp = send(&app, req).await;
+    let set_cookie = resp.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(set_cookie.ends_with("; HttpOnly; Secure; SameSite=Strict"));
+
+    let resp = get(&app, "/sign-in", None).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+    let page = body_text(resp).await;
+    let go_page = include_str!("../../../../server/internal/httpapi/signin_page.html");
+    assert_eq!(page, go_page);
+    assert!(page.contains("Sign in to Vesper") && page.contains(r#"name="login""#));
+    let resp = get(&app, "/sign-in?error=invalid", None).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn person_facing_api_refuses_cross_origin_writes() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+    let put = |method: Method, site: &'static str| {
+        let mut h = vec![("Cookie", cookie.as_str())];
+        if !site.is_empty() {
+            h.push(("Sec-Fetch-Site", site));
+        }
+        request(method, "/api/v1/runner/test-environments", Some("{}"), &h)
+    };
+    for site in ["same-site", "cross-site"] {
+        let resp = send(&app, put(Method::PUT, site)).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{site}");
+        assert_eq!(
+            body_text(resp).await,
+            "{\"code\":\"forbidden\",\"message\":\"cross-origin writes are refused\"}\n"
+        );
+    }
+    for site in ["same-origin", "none", ""] {
+        let resp = send(&app, put(Method::PUT, site)).await;
+        assert_ne!(resp.status(), StatusCode::FORBIDDEN, "{site:?}");
+    }
+    let resp = send(&app, put(Method::GET, "same-site")).await;
+    assert_ne!(resp.status(), StatusCode::FORBIDDEN);
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn first_run_setup_claims_the_instance_once() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    assert_eq!(
+        status(&app, None).await,
+        json!({"claimed": false, "password_set": false, "signed_in": false})
+    );
+    let resp = post(&app, "/api/v1/auth/setup", OWNER_CREDS, None, &[]).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cookie = session_cookie(&resp).expect("setup started no session");
+    assert_eq!(
+        body_text(resp).await,
+        "{\"claimed\":true,\"password_set\":true,\"signed_in\":true,\"login\":\"liam\"}\n"
+    );
+    assert_eq!(
+        get(&app, "/api/v1/bootstrap", Some(&cookie)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        status(&app, Some(&cookie)).await,
+        json!({"claimed": true, "password_set": true, "signed_in": true, "login": "liam"})
+    );
+
+    let mallory = r#"{"login":"mallory","password":"hunter2hunter2"}"#;
+    let resp = post(&app, "/api/v1/auth/setup", mallory, None, &[]).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        body_json(resp).await["message"],
+        "Vesper is already set up: sign in with your username and password"
+    );
+    let resp = post(&app, "/api/v1/auth/setup", mallory, Some(&cookie), &[]).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let resp = post(&app, "/api/v1/auth/login", OWNER_CREDS, None, &[]).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn password_sign_in() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    assert_eq!(
+        post(&app, "/api/v1/auth/setup", OWNER_CREDS, None, &[])
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    for body in [
+        r#"{"login":"liam","password":"wrong password"}"#,
+        r#"{"login":"someone","password":"correct horse"}"#,
+        r#"{"login":"","password":""}"#,
+    ] {
+        let resp = post(&app, "/api/v1/auth/login", body, None, &[]).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{body}");
+        assert!(session_cookie(&resp).is_none());
+        assert_eq!(
+            body_text(resp).await,
+            "{\"code\":\"unauthenticated\",\"message\":\"That username and password don't match.\"}\n"
+        );
+    }
+    // Malformed bodies are a 400, as Go's decoder fails them.
+    for body in ["not json", "[1]", r#"{"login":1}"#] {
+        let resp = post(&app, "/api/v1/auth/login", body, None, &[]).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            body_text(resp).await,
+            "{\"code\":\"invalid\",\"message\":\"send a JSON body with login and password\"}\n"
+        );
+    }
+    let resp = post(
+        &app,
+        "/api/v1/auth/login",
+        r#"{"login":"  LIAM ","password":"correct horse"}"#,
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cookie = session_cookie(&resp).unwrap();
+    assert_eq!(status(&app, Some(&cookie)).await["signed_in"], true);
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn login_refused_before_setup() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    let resp = post(&app, "/api/v1/auth/login", OWNER_CREDS, None, &[]).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(status(&app, None).await["claimed"], false);
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn claimed_install_sets_password_only_when_signed_in() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+    sqlx::query("UPDATE users SET claimed_at = now()")
+        .execute(f.pool())
+        .await
+        .unwrap();
+
+    let resp = post(&app, "/api/v1/auth/setup", OWNER_CREDS, None, &[]).await;
+    assert!(wants_browser_session(resp).await);
+    let resp = post(&app, "/api/v1/auth/setup", OWNER_CREDS, Some(&cookie), &[]).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        session_cookie(&resp).is_none(),
+        "a signed-in browser got a second session"
+    );
+    let resp = post(&app, "/api/v1/auth/login", OWNER_CREDS, None, &[]).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn setup_validates_and_refuses_cross_origin() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    for (body, field, message) in [
+        (
+            r#"{"login":"liam","password":"short"}"#,
+            "password",
+            "use 8 to 256 characters",
+        ),
+        (
+            r#"{"login":"has space","password":"long enough"}"#,
+            "login",
+            "use 1 to 64 letters, digits, or . _ @ -",
+        ),
+        (
+            r#"{"login":"","password":"long enough"}"#,
+            "login",
+            "use 1 to 64 letters, digits, or . _ @ -",
+        ),
+    ] {
+        let resp = post(&app, "/api/v1/auth/setup", body, None, &[]).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            body_text(resp).await,
+            format!("{{\"code\":\"invalid\",\"field\":\"{field}\",\"message\":\"{message}\"}}\n")
+        );
+    }
+    let resp = post(
+        &app,
+        "/api/v1/auth/setup",
+        OWNER_CREDS,
+        None,
+        &[("Sec-Fetch-Site", "same-site")],
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let resp = post(
+        &app,
+        "/api/v1/auth/login",
+        OWNER_CREDS,
+        None,
+        &[("Sec-Fetch-Site", "cross-site")],
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(status(&app, None).await["claimed"], false);
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn login_throttles_guesses() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    assert_eq!(
+        post(&app, "/api/v1/auth/setup", OWNER_CREDS, None, &[])
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    for _ in 0..10 {
+        let resp = post(
+            &app,
+            "/api/v1/auth/login",
+            r#"{"login":"liam","password":"guess"}"#,
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    let resp = post(&app, "/api/v1/auth/login", OWNER_CREDS, None, &[]).await;
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry: u64 = resp.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=901).contains(&retry), "{retry}");
+    assert!(session_cookie(&resp).is_none());
+    assert_eq!(body_json(resp).await["code"], "unauthenticated");
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn status_shows_login_only_when_signed_in() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    let resp = post(&app, "/api/v1/auth/setup", OWNER_CREDS, None, &[]).await;
+    let cookie = session_cookie(&resp).unwrap();
+    let text = body_text(get(&app, "/api/v1/auth/status", None).await).await;
+    assert_eq!(
+        text,
+        "{\"claimed\":true,\"password_set\":true,\"signed_in\":false}\n"
+    );
+    assert_eq!(status(&app, Some(&cookie)).await["login"], "liam");
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn change_password() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    let next = r#"{"login":"Ada","password":"new battery staple"}"#;
+    let resp = post(&app, "/api/v1/auth/password", next, None, &[]).await;
+    assert!(wants_browser_session(resp).await);
+
+    let cookie = sign_in(&f).await;
+    let resp = post(&app, "/api/v1/auth/password", next, Some(&cookie), &[]).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        body_json(resp).await["message"],
+        "No owner password is set yet: set one first."
+    );
+
+    assert_eq!(
+        post(&app, "/api/v1/auth/setup", OWNER_CREDS, Some(&cookie), &[])
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let other = sign_in(&f).await;
+
+    let resp = post(
+        &app,
+        "/api/v1/auth/password",
+        r#"{"login":"ada","password":"short"}"#,
+        Some(&cookie),
+        &[],
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(resp).await["field"], "password");
+
+    let resp = post(&app, "/api/v1/auth/password", next, Some(&cookie), &[]).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(resp).await,
+        json!({"claimed": true, "password_set": true, "signed_in": true, "login": "ada"})
+    );
+    assert_eq!(
+        post(&app, "/api/v1/auth/login", OWNER_CREDS, None, &[])
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post(&app, "/api/v1/auth/login", next, None, &[])
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(status(&app, Some(&cookie)).await["signed_in"], true);
+    assert_eq!(status(&app, Some(&other)).await["signed_in"], false);
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn no_user_yet_is_503() {
+    let Some(f) = fixture(false).await else {
+        return;
+    };
+    let app = f.app();
+    let resp = get(&app, "/api/v1/auth/status", None).await;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/json");
+    assert_eq!(
+        body_text(resp).await,
+        "{\"code\":\"no_user\",\"message\":\"no workspace user yet: restart the API to seed one\"}\n"
+    );
+    // Health and non-API paths don't need a user.
+    assert_eq!(
+        get(&app, "/api/v1/health", None).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(get(&app, "/sign-in", None).await.status(), StatusCode::OK);
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn anonymous_api_skips_the_session_check() {
+    let Some(mut f) = fixture(true).await else {
+        return;
+    };
+    f.state.anonymous_api = true;
+    let app = f.app();
+    assert_eq!(
+        get(&app, "/api/v1/bootstrap", None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(status(&app, None).await["signed_in"], true);
+    // Cross-origin writes are refused even so.
+    let resp = send(
+        &app,
+        request(
+            Method::PUT,
+            "/api/v1/x",
+            Some("{}"),
+            &[("Sec-Fetch-Site", "cross-site")],
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn companion_bearer_tokens() {
+    let Some(mut f) = fixture(true).await else {
+        return;
+    };
+    let user = vesper_db::identity::get_local_user(f.pool())
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, phone) = mint_device_token(f.pool(), user.id, "Phone", "ios")
+        .await
+        .unwrap();
+    let (_, cli) = mint_device_token(f.pool(), user.id, "Laptop", "cli")
+        .await
+        .unwrap();
+    let bearer = |t: &str| format!("Bearer {t}");
+    let call = |app: Router, path: &'static str, token: String| async move {
+        let req = request(
+            Method::GET,
+            path,
+            None,
+            &[("Authorization", token.as_str())],
+        );
+        app.oneshot(req).await.unwrap()
+    };
+
+    // `vesper serve` runs no companion listener: phones are refused, CLIs work.
+    let resp = call(f.app(), "/api/v1/bootstrap", bearer(&phone)).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        body_json(resp).await["message"],
+        "companion access is disabled"
+    );
+    let resp = call(f.app(), "/api/v1/bootstrap", bearer(&cli)).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let resp = call(f.app(), "/api/v1/bootstrap", bearer("vcd_unknown")).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    f.state.companion_enabled = true;
+    let resp = call(f.app(), "/api/v1/bootstrap", bearer(&phone)).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let resp = call(f.app(), "/api/v1/bootstrap", bearer("vcd_unknown")).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        body_json(resp).await["message"],
+        "paired device token is invalid or revoked"
+    );
+    let resp = call(f.app(), "/api/v1/auth/password", bearer(&phone)).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        body_json(resp).await["message"],
+        "companion devices are not permitted to access this endpoint"
+    );
+    sqlx::query("UPDATE companion_devices SET revoked_at = now()")
+        .execute(f.pool())
+        .await
+        .unwrap();
+    let resp = call(f.app(), "/api/v1/bootstrap", bearer(&phone)).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    // Not a device token: falls through to the session check.
+    let resp = call(f.app(), "/api/v1/bootstrap", bearer("agent-token")).await;
+    assert!(wants_browser_session(resp).await);
+    f.db.close().await;
+}
+
+struct Down;
+
+impl Pinger for Down {
+    fn ping(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async { Err("dial tcp: refused".to_owned()) })
+    }
+}
+
+#[tokio::test]
+async fn health_reports_checks() {
+    let Some(mut f) = fixture(false).await else {
+        return;
+    };
+    let resp = get(&f.app(), "/api/v1/health", None).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/json");
+    let v = body_json(resp).await;
+    assert_eq!(v["status"], "ok");
+    assert_eq!(v["version"], "test-version");
+    assert_eq!(v["checks"]["postgres"]["ok"], true);
+    assert_eq!(v["checks"]["s3"]["ok"], true);
+    assert!(v["checks"]["s3"]["latency_ms"].is_i64());
+
+    let mut checks: Vec<(String, Arc<dyn Pinger>)> = f.state.checks.to_vec();
+    checks.push(("db".into(), Arc::new(Down)));
+    f.state.checks = checks.into();
+    let resp = get(&f.app(), "/api/v1/health", None).await;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let v = body_json(resp).await;
+    assert_eq!(v["status"], "degraded");
+    assert_eq!(
+        v["checks"]["db"],
+        json!({"error": "dial tcp: refused", "latency_ms": 0, "ok": false})
+    );
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn unrouted_paths_and_methods_answer_like_go_mux() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    let resp = get(&app, "/nope", None).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(resp.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    let resp = get(&app, "/api/v1/auth/login", None).await;
+    assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(resp.headers().contains_key(header::ALLOW));
+    assert_eq!(body_text(resp).await, "Method Not Allowed\n");
+    assert_eq!(
+        get(&app, "/a%zz", None).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn events_stream_starts_with_reset() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+    let resp = get(&app, "/events", Some(&cookie)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/event-stream");
+    assert_eq!(
+        resp.headers()[header::CACHE_CONTROL],
+        "no-cache, no-transform"
+    );
+    assert_eq!(resp.headers()["x-accel-buffering"], "no");
+    let mut body = resp.into_body().into_data_stream();
+    let first = body.next().await.unwrap().unwrap();
+    assert_eq!(&first[..], b"data: {\"type\":\"reset\",\"ids\":[]}\n\n");
+    f.state
+        .hub
+        .publish_raw(r#"{"type":"chat.updated","ids":["x"]}"#.to_owned());
+    let next = body.next().await.unwrap().unwrap();
+    assert_eq!(
+        &next[..],
+        b"data: {\"type\":\"chat.updated\",\"ids\":[\"x\"]}\n\n"
+    );
+
+    // Closing the hub ends open streams and refuses new ones.
+    f.state.hub.close();
+    assert!(body.next().await.is_none());
+    let resp = get(&app, "/events", Some(&cookie)).await;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp.headers()[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(body_text(resp).await, "shutting down\n");
+    f.db.close().await;
+}

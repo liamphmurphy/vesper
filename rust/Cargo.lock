@@ -4698,7 +4698,12 @@ name = "vesper"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
+ "chrono",
  "clap",
+ "reqwest",
+ "serde_json",
+ "sqlx",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -4794,8 +4799,17 @@ name = "vesper-http"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
  "tokio",
+ "tower",
  "tracing",
+ "url",
+ "uuid",
  "vesper-core",
  "vesper-db",
  "vesper-proto",

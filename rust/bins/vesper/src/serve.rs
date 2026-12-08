@@ -1,0 +1,141 @@
+//! `vesper serve`, ported from `serve` in `server/cmd/vesper/main.go` for
+//! the Phase 0 surface: migrate, ensure blob buckets, seed the first
+//! workspace, start the realtime hub and serve vesper-http's router. The
+//! background workers Go starts here (runs, mail, semantic, push, ...)
+//! arrive with their services in later phases.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, anyhow};
+use sqlx::PgPool;
+use tokio::net::TcpListener;
+use vesper_core::auth::{SIGN_IN_CODE_TTL, hash_password};
+use vesper_core::blob;
+use vesper_core::config::Config;
+use vesper_core::secrets::SecretBox;
+use vesper_db::identity;
+use vesper_http::{AppState, router, session};
+use vesper_realtime::hub::Hub;
+
+use crate::commands::{Shutdown, connect, go_duration, sign_in_link};
+
+/// Go's `hs.Shutdown` budget once a signal arrives.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub async fn serve(shutdown: Shutdown) -> anyhow::Result<()> {
+    let cfg = Config::from_env()?;
+    let pool = connect(&cfg, shutdown.clone()).await?;
+    tracing::info!("migrations applied");
+    let result = run(&cfg, pool.clone(), shutdown).await;
+    pool.close().await;
+    result
+}
+
+async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<()> {
+    let blobs = Arc::new(blob::Store::new(&cfg.blob));
+    tokio::time::timeout(Duration::from_secs(60), blobs.ensure_buckets())
+        .await
+        .map_err(|_| anyhow!("context deadline exceeded"))??;
+
+    let opts = vesper_db::seed::Options {
+        demo: cfg.seed,
+        user_name: cfg.local_user_name.clone(),
+        user_email: cfg.local_user_email.clone(),
+    };
+    let created = vesper_db::seed::run(&pool, &opts, hash_password)
+        .await
+        .context("seed")?;
+    if created {
+        tracing::info!(demo = cfg.seed, "seeded first workspace");
+    }
+
+    // Nothing in Phase 0 stores secrets, but a bad SECRETS_KEY must still
+    // stop the server, as it does Go's.
+    if SecretBox::new(&cfg.secrets_key)?.is_none() {
+        tracing::warn!("SECRETS_KEY is not set: storing secrets is disabled");
+    }
+
+    let hub = Hub::new();
+    let hub_task = tokio::spawn({
+        let (hub, pool, stop) = (hub.clone(), pool.clone(), shutdown.clone());
+        async move { hub.run(pool, stop.wait()).await }
+    });
+    if cfg.no_sign_in {
+        tracing::warn!(
+            "VESPER_NO_SIGNIN is on: the API serves anyone who reaches it as the local user, without signing in"
+        );
+    }
+    let mut state = AppState::new(pool.clone(), hub.clone(), blobs, cfg.version.as_str());
+    state.anonymous_api = cfg.no_sign_in;
+
+    let listener = bind(&cfg.addr).await?;
+    tracing::info!(addr = %cfg.addr, version = %cfg.version, "listening");
+    log_first_sign_in_link(cfg, &pool).await?;
+
+    let server = axum::serve(listener, router(state)).with_graceful_shutdown({
+        let (hub, stop) = (hub.clone(), shutdown.clone());
+        async move {
+            stop.wait().await;
+            // Open /events streams would hold graceful shutdown to its deadline.
+            hub.close();
+        }
+    });
+    let mut server = std::pin::pin!(server.into_future());
+    let result = tokio::select! {
+        r = &mut server => r.map_err(anyhow::Error::from),
+        () = shutdown.wait() => match tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut server).await {
+            Ok(r) => r.map_err(anyhow::Error::from),
+            Err(_) => Err(anyhow!("context deadline exceeded")),
+        },
+    };
+    hub.close();
+    hub_task.abort();
+    result
+}
+
+/// Binds Go's address forms: ":8000" listens on every interface (IPv6
+/// dual-stack where available, else IPv4), "host:port" on that host.
+async fn bind(addr: &str) -> anyhow::Result<TcpListener> {
+    let Some(port) = addr.strip_prefix(':') else {
+        return TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("listen tcp {addr}"));
+    };
+    match TcpListener::bind(format!("[::]:{port}")).await {
+        Ok(l) => Ok(l),
+        Err(_) => TcpListener::bind(format!("0.0.0.0:{port}"))
+            .await
+            .with_context(|| format!("listen tcp {addr}")),
+    }
+}
+
+/// Tells a fresh install's owner where to start: an unclaimed install is
+/// set up in the browser, and a claimed one with no password and no
+/// signed-in browser can only be opened with a sign-in link. The link is
+/// one-time and short-lived; `vesper sign-in-link` makes more.
+async fn log_first_sign_in_link(cfg: &Config, pool: &PgPool) -> anyhow::Result<()> {
+    if cfg.no_sign_in {
+        return Ok(());
+    }
+    let Some(user) = identity::get_local_user(pool).await? else {
+        return Ok(());
+    };
+    if user.claimed_at.is_none() {
+        tracing::info!(
+            url = %cfg.web_url,
+            "Vesper isn't set up yet: open it in a browser to choose your username and password"
+        );
+        return Ok(());
+    }
+    if user.password_set_at.is_some() || identity::count_browser_sessions(pool).await? > 0 {
+        return Ok(());
+    }
+    let code = session::new_sign_in_code(pool).await?;
+    tracing::info!(
+        url = %sign_in_link(cfg, &code),
+        expires_in = %go_duration(SIGN_IN_CODE_TTL),
+        "no browser is signed in yet: open this link to sign in"
+    );
+    Ok(())
+}
