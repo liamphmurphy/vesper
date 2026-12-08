@@ -15,6 +15,8 @@ members = [
     "crates/vesper-guest-proto",
     "crates/vesper-harness",
     "bins/vesper",
+    "bins/vesper-guest-agent",
+    "bins/fake-harness",
 ]
 # Plain `cargo build --bins` (stage-mac-resources.sh, CI's live-stack E2E,
 # test-server-changed.sh) builds only the shipping sidecars and client crates.
