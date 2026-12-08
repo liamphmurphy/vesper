@@ -11,4 +11,5 @@ workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+# raw_value: RunEventPush forwards the runner's payload bytes untouched, as Go's json.RawMessage does.
+serde_json = { workspace = true, features = ["raw_value"] }
