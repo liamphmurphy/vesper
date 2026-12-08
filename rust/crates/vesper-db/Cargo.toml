@@ -5,16 +5,28 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
+build = "build.rs"
 
 [lints]
 workspace = true
 
+[features]
+# Template-database cloning for integration tests (vesper_db::testdb). Off in
+# production builds; other crates enable it from their [dev-dependencies].
+testdb = []
+
 [dependencies]
 chrono.workspace = true
+hex.workspace = true
 rand.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+# Enables the testdb feature for this crate's own tests.
+vesper-db = { path = ".", features = ["testdb"] }
