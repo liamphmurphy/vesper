@@ -149,6 +149,12 @@ pub trait Vm: Send + Sync {
     /// Stops the microVM and releases its resources.
     fn stop(&self) -> BoxFuture<'_, io::Result<()>>;
 
+    /// Whether [`pause`](Self::pause) and [`resume`](Self::resume) work (Go's
+    /// optional `Pauser` interface).
+    fn can_pause(&self) -> bool {
+        false
+    }
+
     /// Pauses guest vCPUs while idle without losing booted state.
     fn pause(&self) -> BoxFuture<'_, io::Result<()>> {
         Box::pin(async {
@@ -173,13 +179,20 @@ pub trait Vm: Send + Sync {
 /// Starts isolated microVM instances.
 pub trait Driver: Send + Sync {
     fn start(&self, cfg: VmConfig) -> BoxFuture<'_, io::Result<Arc<dyn Vm>>>;
+
+    /// Whether this is the in-memory test driver (Go type-asserts `*MemDriver`).
+    fn is_memory(&self) -> bool {
+        false
+    }
 }
 
 /// In-memory [`Driver`] for unit tests that do not boot a real VM.
 #[derive(Default)]
 pub struct MemDriver {
     started: Mutex<Vec<VmConfig>>,
+    vms: Mutex<Vec<Arc<MemVm>>>,
     handler: Option<VSockHandler>,
+    extra_listeners: Mutex<HashMap<u32, VSockHandler>>,
 }
 
 impl MemDriver {
@@ -190,18 +203,28 @@ impl MemDriver {
     pub fn with_handler(handler: VSockHandler) -> Self {
         Self {
             started: Mutex::new(Vec::new()),
+            vms: Mutex::new(Vec::new()),
             handler: Some(handler),
+            extra_listeners: Mutex::new(HashMap::new()),
         }
     }
 
     /// Starts a [`MemVm`] and returns its concrete handle for test assertions.
-    pub fn start_mem(&self, cfg: VmConfig) -> Arc<MemVm> {
+    pub fn start_mem(&self, mut cfg: VmConfig) -> Arc<MemVm> {
+        for (port, h) in self
+            .extra_listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            cfg.listeners.entry(*port).or_insert_with(|| h.clone());
+        }
         {
             let mut started = self.started.lock().unwrap_or_else(|e| e.into_inner());
             started.push(cfg.clone());
         }
         let target = cfg.memory_bytes;
-        Arc::new(MemVm {
+        let vm = Arc::new(MemVm {
             inner: Arc::new(MemVmInner {
                 state: Mutex::new(MemVmState {
                     target,
@@ -213,7 +236,26 @@ impl MemDriver {
                 cfg,
                 handler: self.handler.clone(),
             }),
-        })
+        });
+        self.vms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Arc::clone(&vm));
+        vm
+    }
+
+    /// Serves `port` in every VM started after this call (the guest side of a
+    /// service a test stands in for, such as dockerd).
+    pub fn listen(&self, port: u32, handler: VSockHandler) {
+        self.extra_listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(port, handler);
+    }
+
+    /// The VMs started so far, in order.
+    pub fn vms(&self) -> Vec<Arc<MemVm>> {
+        self.vms.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Copy of the configs VMs were started with, safe to call concurrently.
@@ -224,6 +266,10 @@ impl MemDriver {
 }
 
 impl Driver for MemDriver {
+    fn is_memory(&self) -> bool {
+        true
+    }
+
     fn start(&self, cfg: VmConfig) -> BoxFuture<'_, io::Result<Arc<dyn Vm>>> {
         let vm = self.start_mem(cfg);
         Box::pin(async move { Ok(vm as Arc<dyn Vm>) })
@@ -321,6 +367,10 @@ impl MemVm {
 }
 
 impl Vm for MemVm {
+    fn can_pause(&self) -> bool {
+        true
+    }
+
     fn client(&self) -> GuestClient {
         let inner = Arc::clone(&self.inner);
         Client::new(VmDialer::new(move || {

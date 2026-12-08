@@ -1,15 +1,15 @@
 //! Dependency setup script, shared caches and environment-report parsing.
 //!
-//! Ported from `server/internal/runner/dependencies.go`. `recordEnvironment`
-//! is a method on the unported `Runner` (it writes a lifecycle event), so only
-//! its parsing core, [`extract_environment_reports`], is here.
+//! Ported from `server/internal/runner/dependencies.go`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::backend::{Fake, abs_path, shell_quote};
+use super::execution::Ctx;
+use super::runner_lifecycle::{RunCtx, Runner};
 
 /// The setup program, embedded from `dependencies.py` (shared with the Go server).
 pub const DEPENDENCY_SETUP: &str =
@@ -98,6 +98,31 @@ pub fn extract_environment_reports(
         reports.push(report);
     }
     (log.join("\n"), reports)
+}
+
+impl Runner {
+    /// Records each environment report setup printed as a lifecycle event
+    /// and returns the log without them (Go `recordEnvironment`).
+    pub async fn record_environment(
+        &self,
+        ctx: &Ctx,
+        c: &RunCtx,
+        output: &str,
+        failed: bool,
+    ) -> String {
+        let (log, reports) = extract_environment_reports(output, failed);
+        for report in reports {
+            self.event(
+                ctx,
+                c.run.id,
+                "lifecycle",
+                json!({"state": "environment_snapshot", "runner_id": self.cfg.id,
+                    "backend": self.backend.name(), "report": report}),
+            )
+            .await;
+        }
+        log
+    }
 }
 
 #[cfg(test)]

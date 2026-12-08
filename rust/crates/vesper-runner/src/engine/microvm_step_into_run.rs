@@ -1,0 +1,212 @@
+//! Stepping into a chat run's VM: an interactive terminal in its checkout and
+//! quick non-interactive git commands.
+//!
+//! Ported from `server/internal/runner/microvm_step_into_run.go`.
+
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio_util::sync::CancellationToken;
+use vesper_guest_proto::ExecReq;
+
+use super::microvm_backend::{MicroVm, RunVm, guest_err, or_cancelled, path_clean, path_join};
+use super::microvm_dev_workspace::{GuestPty, collect_output, term_size};
+use super::sandbox_shared::{DevPty, RunPtyBackend, ScriptOutcome, WORKSPACE_PATH};
+use crate::microvm::Vm;
+use crate::microvm::driver::BoxFuture;
+
+const MAX_GIT_OUTPUT: usize = 256 << 10;
+
+/// The guest directory a run's PTY or git command starts in: the workspace
+/// root, or `repo_dir` under it (an absolute one is used as given).
+pub fn resolve_run_work_dir(repo_dir: &str) -> String {
+    let repo_dir = repo_dir.trim();
+    if repo_dir.is_empty() || repo_dir == "." {
+        return WORKSPACE_PATH.to_string();
+    }
+    if repo_dir.starts_with('/') {
+        return path_clean(repo_dir);
+    }
+    path_clean(&path_join(WORKSPACE_PATH, repo_dir))
+}
+
+impl MicroVm {
+    async fn leased_vm(&self, rvm: &Arc<RunVm>) -> Option<Arc<dyn Vm>> {
+        rvm.st.lock().await.vm.clone()
+    }
+
+    /// Attaches an interactive tmux/LazyVim PTY directly inside a chat run's
+    /// microVM checkout, holding a VM reference until the PTY closes so the
+    /// guest stays awake and at full memory while the person edits.
+    pub async fn open_run_pty(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        work_dir: &str,
+        cols: i32,
+        rows: i32,
+    ) -> io::Result<Box<dyn DevPty>> {
+        let rvm = self.acquire_vm(ctx, run_id).await?;
+        let Some(vm) = self.leased_vm(&rvm).await else {
+            self.release_vm(&rvm).await;
+            return Err(io::Error::other(format!(
+                "run microVM {run_id} is not running"
+            )));
+        };
+        let (r_cols, r_rows) = term_size(cols, rows, 120, 36);
+        let mut env = self.dev_shell_env();
+        env.insert("TERM".into(), "xterm-256color".into());
+        env.insert("VESPER_STEP_INTO_RUN".into(), "1".into());
+        let dir = resolve_run_work_dir(work_dir);
+
+        let cmd = "if command -v tmux >/dev/null 2>&1; then exec tmux -u new-session -A -s vesper-run; fi; exec bash -l";
+        let client = vm.client();
+        let started = or_cancelled(ctx, async {
+            client
+                .start_exec(&ExecReq {
+                    argv: vec!["sh".into(), "-c".into(), cmd.to_string()],
+                    env: env.into_iter().collect(),
+                    dir,
+                    uid: 1000,
+                    gid: 1000,
+                    tty: true,
+                    rows: r_rows,
+                    cols: r_cols,
+                    ..ExecReq::default()
+                })
+                .await
+                .map_err(guest_err)
+        })
+        .await;
+        let rp = match started {
+            Ok(rp) => rp,
+            Err(e) => {
+                self.release_vm(&rvm).await;
+                return Err(e);
+            }
+        };
+        let b = self.clone();
+        let release: BoxFuture<'static, ()> = Box::pin(async move { b.release_vm(&rvm).await });
+        Ok(Box::new(GuestPty::new(rp, Some(release), true)?))
+    }
+
+    /// Runs a short non-interactive git command inside the chat run's microVM
+    /// checkout (for checkpointing base_sha, computing human diffs, or
+    /// reverting edits) and releases the VM lease immediately on completion.
+    pub async fn exec_run_git(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        work_dir: &str,
+        script: &str,
+    ) -> ScriptOutcome {
+        let fail = |output: String, code: i32, e: io::Error| ScriptOutcome {
+            output,
+            code,
+            error: Some(e),
+        };
+        let rvm = match self.acquire_vm(ctx, run_id).await {
+            Ok(r) => r,
+            Err(e) => return fail(String::new(), -1, e),
+        };
+        let out = self
+            .exec_run_git_leased(ctx, &rvm, run_id, work_dir, script)
+            .await;
+        self.release_vm(&rvm).await;
+        out
+    }
+
+    async fn exec_run_git_leased(
+        &self,
+        ctx: &CancellationToken,
+        rvm: &Arc<RunVm>,
+        run_id: &str,
+        work_dir: &str,
+        script: &str,
+    ) -> ScriptOutcome {
+        let fail = |output: String, code: i32, e: io::Error| ScriptOutcome {
+            output,
+            code,
+            error: Some(e),
+        };
+        let Some(vm) = self.leased_vm(rvm).await else {
+            return fail(
+                String::new(),
+                -1,
+                io::Error::other(format!("run microVM {run_id} is not running")),
+            );
+        };
+        let client = vm.client();
+        let req = ExecReq {
+            argv: vec!["sh".into(), "-c".into(), script.to_string()],
+            env: self.dev_shell_env().into_iter().collect(),
+            dir: resolve_run_work_dir(work_dir),
+            uid: 1000,
+            gid: 1000,
+            ..ExecReq::default()
+        };
+        let sctx = ctx.child_token();
+        let run = async {
+            let mut rp = or_cancelled(&sctx, async {
+                client.start_exec(&req).await.map_err(guest_err)
+            })
+            .await?;
+            let _ = rp.stdin().close().await;
+            let out = collect_output(rp.take_stdout(), rp.take_stderr(), MAX_GIT_OUTPUT).await;
+            Ok::<_, io::Error>((rp, out))
+        };
+        let (rp, out) = match tokio::time::timeout(Duration::from_secs(20), run).await {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => return fail(String::new(), -1, e),
+            Err(_) => {
+                return fail(
+                    String::new(),
+                    -1,
+                    io::Error::other("context deadline exceeded"),
+                );
+            }
+        };
+        let text = String::from_utf8_lossy(&out).into_owned();
+        match rp.wait().await {
+            Err(e) => fail(text, -1, guest_err(e)),
+            Ok(ex) if !ex.error.is_empty() && ex.code == 0 => {
+                fail(text, 1, io::Error::other(ex.error))
+            }
+            Ok(ex) => ScriptOutcome {
+                output: text,
+                code: i32::try_from(ex.code).unwrap_or(-1),
+                error: None,
+            },
+        }
+    }
+}
+
+impl RunPtyBackend for MicroVm {
+    fn open_run_pty<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        work_dir: &'a str,
+        cols: i32,
+        rows: i32,
+    ) -> BoxFuture<'a, io::Result<Box<dyn DevPty>>> {
+        Box::pin(MicroVm::open_run_pty(
+            self, ctx, run_id, work_dir, cols, rows,
+        ))
+    }
+
+    fn exec_run_git<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        work_dir: &'a str,
+        script: &'a str,
+    ) -> BoxFuture<'a, ScriptOutcome> {
+        Box::pin(MicroVm::exec_run_git(self, ctx, run_id, work_dir, script))
+    }
+}
+
+#[cfg(test)]
+#[path = "microvm_step_into_run_tests.rs"]
+mod tests;

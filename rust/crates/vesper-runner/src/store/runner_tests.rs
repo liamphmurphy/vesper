@@ -523,3 +523,258 @@ async fn chats_push_requests_and_environments() {
     assert_eq!(one.len(), 1);
     assert_eq!((one[0].run_id, one[0].runner_id.as_str()), (paused, "r1"));
 }
+
+// Runner core (Phase 1c).
+
+#[tokio::test]
+async fn runner_core_reads() {
+    let Some(e) = env().await else { return };
+    let db = &e.pool;
+
+    let agent = get_agent(db, e.agent, e.ws).await.unwrap().unwrap();
+    assert_eq!(agent.handle, "runner-agent");
+    assert!(
+        get_agent(db, e.agent, Uuid::new_v4())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    sqlx::query(
+        "INSERT INTO harness_model_listings (workspace_id, harness, login_version, status, listed_at)
+         VALUES ($1, 'codex', 'v1', 'done', now()), ($1, 'claude-code', 'v1', 'pending', NULL)",
+    )
+    .bind(e.ws)
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(expire_model_listings(db).await.unwrap(), 1);
+    assert_eq!(expire_model_listings(db).await.unwrap(), 0);
+
+    sqlx::query(
+        "INSERT INTO provider_limits (workspace_id, harness, until) VALUES ($1, 'codex', now() + interval '1 hour'), ($1, 'claude-code', now() + interval '1 hour')",
+    )
+    .bind(e.ws)
+    .execute(db)
+    .await
+    .unwrap();
+    clear_provider_limit(db, e.ws, "codex").await.unwrap();
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT harness FROM provider_limits WHERE workspace_id = $1")
+            .bind(e.ws)
+            .fetch_all(db)
+            .await
+            .unwrap();
+    assert_eq!(left, ["claude-code"]);
+
+    // A learning course's authoring run finds its course.
+    let chat = e.chat(None).await;
+    let course: Uuid = sqlx::query_scalar(
+        "INSERT INTO learning_courses (workspace_id, user_id, chat_id, topic, level, minutes_budget)
+         VALUES ($1, $2, $3, 'Rust', 'new', 30) RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(chat)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let author = e.run("running", "learning").await;
+    sqlx::query("INSERT INTO learning_runs (run_id, course_id, role) VALUES ($1, $2, 'author')")
+        .bind(author)
+        .bind(course)
+        .execute(db)
+        .await
+        .unwrap();
+    let got = learning_course_for_run(db, author).await.unwrap().unwrap();
+    assert_eq!((got.id, got.topic.as_str()), (course, "Rust"));
+    assert!(
+        learning_course_for_run(db, e.run("running", "learning").await)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Earlier segments of the chat with an unsaved workspace, oldest first.
+    let current = e.run("running", "chat").await;
+    let mut older = Vec::new();
+    for (state, volume, checkpointed) in [
+        ("completed", Some("v1"), false),
+        ("failed", Some("v2"), false),
+        ("completed", None, false),
+        ("completed", Some("v3"), true),
+        ("running", Some("v4"), false),
+    ] {
+        let run = e.run(state, "chat").await;
+        sqlx::query(
+            "UPDATE runs SET workspace_volume = $2, checkpoint_at = CASE WHEN $3 THEN now() END,
+             ended_at = now() + make_interval(secs => $4) WHERE id = $1",
+        )
+        .bind(run)
+        .bind(volume)
+        .bind(checkpointed)
+        .bind(older.len() as f64)
+        .execute(db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chat_messages (session_id, seq, role, body_md, run_id)
+             VALUES ($1, $2, 'assistant', 'hi', $3)",
+        )
+        .bind(chat)
+        .bind(older.len() as i64 + 1)
+        .bind(run)
+        .execute(db)
+        .await
+        .unwrap();
+        older.push(run);
+    }
+    let prev: Vec<Uuid> = previous_chat_workspaces(db, current, chat)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(prev, older[..2]);
+
+    // A dead runner's image step is failed; another run's is left alone.
+    let turn = e.turn(current, 1, "running").await;
+    let other = e.run("running", "chat").await;
+    let other_turn = e.turn(other, 1, "running").await;
+    for (run, turn) in [(current, turn), (other, other_turn)] {
+        sqlx::query(
+            "INSERT INTO chat_image_jobs (workspace_id, run_id, turn_id, chat_id, prompt, model, state)
+             VALUES ($1, $2, $3, $4, 'a cat', 'gpt-image', 'running')",
+        )
+        .bind(e.ws)
+        .bind(run)
+        .bind(turn)
+        .bind(chat)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    fail_stale_chat_image_jobs(db, current).await.unwrap();
+    let states: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
+        "SELECT run_id, state, error FROM chat_image_jobs ORDER BY run_id = $1 DESC",
+    )
+    .bind(current)
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        states,
+        [
+            (current, "failed".into(), Some("interrupted".into())),
+            (other, "running".into(), None)
+        ]
+    );
+
+    // Detached jobs go with the objects only they hold; the Library's copy
+    // and a running job's stay.
+    sqlx::query(
+        "INSERT INTO library_items (workspace_id, user_id, kind, title, filename, content_type, size_bytes, blob_key)
+         VALUES ($1, $2, 'video', 'Kept', 'kept.mp4', 'video/mp4', 1, 'kept.mp4'),
+                ($1, $2, 'document', 'Kept', 'kept.mp3', 'audio/mpeg', 1, 'kept.mp3')",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .execute(db)
+    .await
+    .unwrap();
+    for (state, output, attached) in [
+        ("done", "gone.mp4", false),
+        ("done", "kept.mp4", false),
+        ("running", "", false),
+        ("done", "attached.mp4", true),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_video_jobs (workspace_id, user_id, chat_id, title, width, height, fps, duration_ms, state, output_blob_key)
+             VALUES ($1, $2, CASE WHEN $3 THEN $4::uuid END, 'Clip', 640, 480, 30, 1000, $5, NULLIF($6, '')) RETURNING id",
+        )
+        .bind(e.ws)
+        .bind(e.me)
+        .bind(attached)
+        .bind(chat)
+        .bind(state)
+        .bind(output)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chat_video_frames (job_id, kind, idx, blob_key, content_type, size_bytes, source_stamp)
+             VALUES ($1, 'poster', 0, $2, 'image/png', 1, 's')",
+        )
+        .bind(id)
+        .bind(format!("{output}.png"))
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    let mut keys = delete_detached_chat_video_jobs(db, 10).await.unwrap();
+    keys.sort();
+    assert_eq!(keys, ["gone.mp4", "gone.mp4.png", "kept.mp4.png"]);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_video_jobs")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(left, 2);
+
+    for (state, output) in [("done", "gone.mp3"), ("done", "kept.mp3"), ("running", "")] {
+        sqlx::query(
+            "INSERT INTO chat_audio_jobs (workspace_id, user_id, title, duration_ms, state, output_blob_key)
+             VALUES ($1, $2, 'Song', 1000, $3, NULLIF($4, ''))",
+        )
+        .bind(e.ws)
+        .bind(e.me)
+        .bind(state)
+        .bind(output)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        delete_detached_chat_audio_jobs(db, 10).await.unwrap(),
+        ["gone.mp3"]
+    );
+    assert!(
+        delete_detached_chat_audio_jobs(db, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Old previews go, oldest first, within the limit.
+    for (url, age_days, key) in [
+        ("https://a", 100, "a.png"),
+        ("https://b", 95, ""),
+        ("https://c", 1, "c.png"),
+    ] {
+        sqlx::query(
+            "INSERT INTO link_previews (workspace_id, url, kind, blob_key, fetched_at)
+             VALUES ($1, $2, 'site', $3, now() - make_interval(days => $4))",
+        )
+        .bind(e.ws)
+        .bind(url)
+        .bind(key)
+        .bind(age_days)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    let before = Utc::now() - Duration::days(90);
+    assert_eq!(
+        delete_stale_link_previews(db, before, 1).await.unwrap(),
+        ["a.png"]
+    );
+    assert_eq!(
+        delete_stale_link_previews(db, before, 10).await.unwrap(),
+        [""]
+    );
+    assert!(
+        delete_stale_link_previews(db, before, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

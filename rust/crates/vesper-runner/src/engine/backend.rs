@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use super::dependencies::dependency_env;
 use super::outbox::OutboxFile;
 use super::root::Root;
+use super::videofiles::{VideoFile, VideoFilesRequest};
 use crate::microvm::driver::BoxFuture;
 
 /// Env var holding a Claude Code OAuth token (`prepare.go`).
@@ -76,6 +77,11 @@ pub trait Process: Send + Sync {
     /// Releases the read ends once the stream has been drained (Go's optional
     /// `io.Closer`).
     fn close(&self) {}
+    /// The Nix profile manifest read from the sandbox after the process exited
+    /// (Go's optional `NixManifestProcess`); valid once `wait` has returned.
+    fn nix_manifest(&self) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// Runs processes in a run's persistent workspace.
@@ -123,6 +129,22 @@ pub trait Backend: Send + Sync {
         run_id: &'a str,
         names: &'a [String],
     ) -> BoxFuture<'a, io::Result<()>>;
+    /// A chat's video job's changed files.
+    fn read_video_files<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        req: &'a VideoFilesRequest,
+    ) -> BoxFuture<'a, io::Result<Vec<VideoFile>>>;
+    /// Opens one regular file of the workspace for reading, with its size;
+    /// `NotFound` if it isn't there.
+    fn open_workspace_file<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        rel: &'a str,
+        limit: u64,
+    ) -> BoxFuture<'a, io::Result<(ProcessReader, u64)>>;
     /// Removes processes a previous runner left behind.
     fn cleanup<'a>(&'a self, ctx: &'a CancellationToken) -> BoxFuture<'a, io::Result<()>>;
 }
@@ -474,6 +496,23 @@ impl Backend for Fake {
         names: &'a [String],
     ) -> BoxFuture<'a, io::Result<()>> {
         Box::pin(async move { self.remove_outbox_files(run_id, names) })
+    }
+    fn read_video_files<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        run_id: &'a str,
+        req: &'a VideoFilesRequest,
+    ) -> BoxFuture<'a, io::Result<Vec<VideoFile>>> {
+        Box::pin(async move { Fake::read_video_files(self, run_id, req) })
+    }
+    fn open_workspace_file<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        run_id: &'a str,
+        rel: &'a str,
+        limit: u64,
+    ) -> BoxFuture<'a, io::Result<(ProcessReader, u64)>> {
+        Box::pin(async move { Fake::open_workspace_file(self, run_id, rel, limit) })
     }
     /// Processes die with the runner.
     fn cleanup<'a>(&'a self, _ctx: &'a CancellationToken) -> BoxFuture<'a, io::Result<()>> {
