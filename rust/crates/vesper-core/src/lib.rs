@@ -10,3 +10,4 @@ pub mod error; // server/internal/apperr
 pub mod httpclient; // SSRF-safe client from server/internal/usersecrets/send.go
 pub mod pgembed; // server/internal/pgembed
 pub mod secrets; // server/internal/secrets (Box only)
+pub mod secretscan; // memory.DetectSecret from server/internal/memory/secrets.go
