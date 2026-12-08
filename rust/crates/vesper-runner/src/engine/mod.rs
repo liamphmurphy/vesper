@@ -75,4 +75,5 @@ pub mod microvm_dev_workspace;
 pub mod microvm_docker;
 pub mod microvm_step_into_run;
 pub mod microvm_utility;
+pub mod microvm_vmdeps;
 pub mod sandbox_shared;

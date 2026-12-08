@@ -529,7 +529,7 @@ impl MicroVm {
             .ok_or_else(|| io::Error::other("microvm: Driver is required"))
     }
 
-    fn driver_is_memory(&self) -> bool {
+    pub(crate) fn driver_is_memory(&self) -> bool {
         self.cfg.driver.as_ref().is_some_and(|d| d.is_memory())
     }
 
@@ -1459,7 +1459,7 @@ impl MicroVm {
         *self.st.nix_rev.write().unwrap_or_else(|e| e.into_inner()) = rev.trim().to_string();
     }
 
-    fn nixpkgs_rev(&self) -> String {
+    pub(crate) fn nixpkgs_rev(&self) -> String {
         self.st
             .nix_rev
             .read()

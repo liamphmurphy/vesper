@@ -105,7 +105,7 @@ pub fn clean_cli_stderr(raw: &str) -> String {
         .join("; ")
 }
 
-fn limit_str(r: Option<DuplexStream>, limit: usize) -> tokio::task::JoinHandle<Vec<u8>> {
+pub(crate) fn limit_str(r: Option<DuplexStream>, limit: usize) -> tokio::task::JoinHandle<Vec<u8>> {
     tokio::spawn(async move {
         let mut buf = Vec::new();
         if let Some(mut r) = r {
