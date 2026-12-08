@@ -5,3 +5,9 @@
 //! Antigravity and local models, and separates host-side execution
 //! (`vesper-guest-proto` + microVM driver/egress proxy or fake backend) from
 //! Postgres run/turn orchestration.
+
+pub mod capprofile;
+pub mod codemode;
+pub mod ingestguard;
+pub mod policy;
+pub mod schedule;
