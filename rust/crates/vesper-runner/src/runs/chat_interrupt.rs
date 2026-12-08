@@ -1,10 +1,9 @@
 //! A message the person sends while a reply is running interrupts it: the
 //! reply is stopped, and the next turn answers the new message together with
 //! the one before it and what the stopped reply had already said and done.
-//! Partial port of `server/internal/runs/chat_interrupt.go`, declared from
-//! `chat.rs`: stopping a turn and the interruption notes.
-//! `RestartChatSegment` and `ResumeInterruptedChat` (runner callbacks)
-//! aren't ported yet.
+//! Port of `server/internal/runs/chat_interrupt.go`: stopping a turn, the
+//! interruption notes, and the runner's callbacks that restart a segment or
+//! answer the interrupting message once the stopped turn has exited.
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -12,10 +11,15 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 
-use super::chat::one;
-use crate::runs::event;
-use crate::store::models::{ChatSession, RunTurn};
+use super::chat::{ChatTurnOptions, one};
+use super::chat_personas::{relay_limit_in, route_human_message};
+use crate::runs::{Service, event};
+use crate::store::chat::{AppendChatMessageParams, SetChatMessageTurnParams, SetChatSpeakerParams};
+use crate::store::models::{ChatSession, Run, RunTurn};
 use crate::store::{chat as qc, runner, runs as q};
+
+/// The note a restarted segment leaves in the chat.
+const CHAT_SEGMENT_RESTARTED: &str = "This chat continued in a new session with its recent messages, because its earlier session isn't available on this runner.";
 
 /// Bounds on what the interruption note quotes from the stopped turn.
 const INTERRUPT_QUOTE_RUNES: usize = 4000;
@@ -86,6 +90,161 @@ pub(super) fn replaced_turn_note(dropped: Option<&RunTurn>) -> String {
             t.input_message
         ),
         _ => String::new(),
+    }
+}
+
+impl Service {
+    /// Ends a segment that can't continue on this runner and answers
+    /// `turn`'s message from a fresh one, which gets the conversation so
+    /// far (Go `RestartChatSegment`). Runs in the runner's transaction with
+    /// the chat and run locked. `false`, changing nothing, when the turn
+    /// isn't answering a person's message.
+    pub async fn restart_chat_segment(
+        &self,
+        conn: &mut PgConnection,
+        chat: ChatSession,
+        run: &Run,
+        turn: &RunTurn,
+    ) -> Result<bool, AppError> {
+        if chat.archived || chat.interrupt_message_id.is_some() {
+            return Ok(false);
+        }
+        let Some(msg) = qc::chat_message_for_turn(&mut *conn, Some(turn.id))
+            .await
+            .map_err(AppError::internal)?
+        else {
+            return Ok(false);
+        };
+        let outcome = "The chat's session wasn't available on this runner.";
+        one(q::set_run_state(&mut *conn, run.id, "completed", None, Some(outcome)).await)?;
+        runner::drop_pending_turns(&mut *conn, run.id)
+            .await
+            .map_err(AppError::internal)?;
+        q::expire_run_approvals(&mut *conn, run.id)
+            .await
+            .map_err(AppError::internal)?;
+        event(
+            conn,
+            run.id,
+            "lifecycle",
+            json!({"state": "chat_segment_ended", "reason": "session_unavailable"}),
+        )
+        .await
+        .map_err(AppError::internal)?;
+        one(qc::append_chat_message(
+            &mut *conn,
+            &AppendChatMessageParams {
+                session_id: chat.id,
+                role: "system".to_owned(),
+                body_md: CHAT_SEGMENT_RESTARTED.to_owned(),
+                harness: None,
+                model: None,
+                run_id: Some(run.id),
+                run_turn_id: None,
+                context_refs: json!([]),
+                citations: json!([]),
+                usage: None,
+                persona_id: None,
+            },
+        )
+        .await)?;
+        let chat = one(qc::set_chat_run_state(&mut *conn, chat.id, None, "idle").await)?;
+        let (_, next, next_turn) = self
+            .start_classified_chat_turn(
+                conn,
+                chat,
+                &msg.body_md,
+                &msg.body_md,
+                false,
+                false,
+                false,
+                0,
+                0,
+                ChatTurnOptions::default(),
+            )
+            .await?;
+        qc::set_chat_message_turn(
+            conn,
+            &SetChatMessageTurnParams {
+                id: msg.id,
+                run_id: Some(next.id),
+                run_turn_id: Some(next_turn.id),
+                harness: Some(next.harness),
+                model: Some(next.model),
+            },
+        )
+        .await
+        .map_err(AppError::internal)?;
+        Ok(true)
+    }
+
+    /// Starts the turn that answers the message which interrupted a stopped
+    /// turn, if any (Go `ResumeInterruptedChat`). Runs in the runner's
+    /// transaction once the stopped turn's process has exited and the chat
+    /// is idle, with the chat lock held. `since` is when the stopped turn
+    /// began; `None` when it never got to run.
+    pub async fn resume_interrupted_chat(
+        &self,
+        conn: &mut PgConnection,
+        chat_id: Uuid,
+        run_id: Uuid,
+        since: Option<DateTime<Utc>>,
+        handoff_chars: usize,
+    ) -> Result<(), AppError> {
+        // Go returns pgx.ErrNoRows for a missing chat; `one` keeps that an error.
+        let chat = one(qc::lock_chat_session_by_id(&mut *conn, chat_id).await)?;
+        let Some(msg_id) = chat.interrupt_message_id else {
+            return Ok(());
+        };
+        let chat = one(qc::set_chat_interrupt(&mut *conn, None, chat.id).await)?;
+        if chat.archived || chat.state == "running" {
+            return Ok(());
+        }
+        let Some(msg) = qc::get_chat_message(&mut *conn, msg_id)
+            .await
+            .map_err(AppError::internal)?
+        else {
+            return Ok(());
+        };
+        let note = interrupt_note(conn, &chat, msg.seq, Some(run_id), since).await?;
+        let (speaker, queue) = route_human_message(conn, &chat, &msg.body_md).await?;
+        let chat = one(qc::set_chat_speaker(
+            &mut *conn,
+            &SetChatSpeakerParams {
+                speaker_persona_id: speaker,
+                queued_persona_ids: queue,
+                relay_turns: 0,
+                relay_limit: relay_limit_in(&msg.body_md),
+                id: chat.id,
+            },
+        )
+        .await)?;
+        let (_, run, turn) = self
+            .start_classified_chat_turn(
+                conn,
+                chat,
+                &format!("{note}{}", msg.body_md),
+                &msg.body_md,
+                true,
+                false,
+                false,
+                handoff_chars,
+                0,
+                ChatTurnOptions::default(),
+            )
+            .await?;
+        qc::set_chat_message_turn(
+            conn,
+            &SetChatMessageTurnParams {
+                id: msg.id,
+                run_id: Some(run.id),
+                run_turn_id: Some(turn.id),
+                harness: Some(run.harness),
+                model: Some(run.model),
+            },
+        )
+        .await
+        .map_err(AppError::internal)
     }
 }
 
@@ -206,3 +365,7 @@ pub(super) fn clip(s: &str, max: usize) -> String {
 pub(super) fn quote(s: &str) -> String {
     format!("> {}", s.replace('\n', "\n> "))
 }
+
+#[cfg(test)]
+#[path = "chat_interrupt_tests.rs"]
+mod tests;
