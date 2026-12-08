@@ -5,6 +5,7 @@
 //! JSONL/JSON-RPC quirks and tool-policy hooks stay behind it.
 
 pub mod agentdef; // server/internal/agentdef
+pub mod antigravity; // antigravity.go, antigravity_session.go, agy_policy.py, agy_launch.py
 pub mod claude; // claude.go, claude_session.go
 pub mod codex; // codex.go, codex_session.go
 pub mod core; // harness.go contract, pricing, activity, plans, reply blocks, tool hooks

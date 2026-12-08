@@ -1,0 +1,186 @@
+{
+  "lines": [
+    [
+      {
+        "payload": {
+          "harness": "antigravity",
+          "model": "gemini-3.8-flash",
+          "session_id": "e94c1262-923f-4bbb-bf7f-2d9cd9792aa9",
+          "state": "harness_started"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [],
+    [
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "I'll check the tickets.\n"
+        },
+        "type": "message"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "agy_step_2",
+          "input": {
+            "q": "probe"
+          },
+          "tool": "list_tickets"
+        },
+        "type": "tool_call"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "agy_step_2",
+          "is_error": false,
+          "output": "LAZYAGENTS-1 probe ticket",
+          "tool": "list_tickets"
+        },
+        "type": "tool_result"
+      }
+    ],
+    [],
+    [
+      {
+        "payload": {
+          "id": "agy_step_4",
+          "input": {
+            "file_path": "/workspace/notes.txt"
+          },
+          "tool": "Read"
+        },
+        "type": "tool_call"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "agy_step_4",
+          "is_error": false,
+          "output": "1 lines, 25 bytes",
+          "tool": "Read"
+        },
+        "type": "tool_result"
+      }
+    ],
+    [],
+    [
+      {
+        "payload": {
+          "id": "agy_step_6",
+          "input": {
+            "command": "go test ./..."
+          },
+          "tool": "Bash"
+        },
+        "type": "tool_call"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "agy_step_6",
+          "is_error": true,
+          "output": "tool call denied by pre-tool hook: probe policy",
+          "tool": "Bash"
+        },
+        "type": "tool_result"
+      }
+    ],
+    [],
+    [
+      {
+        "payload": {
+          "id": "agy_step_8",
+          "input": {
+            "file_path": "/workspace/new.txt"
+          },
+          "tool": "Write"
+        },
+        "type": "tool_call"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "agy_step_8",
+          "is_error": true,
+          "output": "permission check failed for write_file \"/workspace/new.txt\": Permission denied for write_file(/workspace/new.txt). Matches user-configured deny rule.",
+          "tool": "Write"
+        },
+        "type": "tool_result"
+      }
+    ],
+    [],
+    [
+      {
+        "payload": {
+          "id": "agy_step_10",
+          "input": {
+            "description": ""
+          },
+          "tool": "Agent"
+        },
+        "type": "tool_call"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "agy_step_10",
+          "is_error": true,
+          "output": "the subagent did not run",
+          "tool": "Agent"
+        },
+        "type": "tool_result"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "Done.\n"
+        },
+        "type": "message"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "cache_reported_input_tokens": 7200,
+          "cached_tokens": 6000,
+          "cost_known": true,
+          "cost_source": "computed",
+          "cost_usd": 0.001566,
+          "input_tokens": 7200,
+          "output_tokens": 222
+        },
+        "type": "usage"
+      }
+    ]
+  ],
+  "result": {
+    "error": "",
+    "final": "Done.\n",
+    "images": [],
+    "is_error": false,
+    "session_id": "e94c1262-923f-4bbb-bf7f-2d9cd9792aa9",
+    "usage": {
+      "session_id": "e94c1262-923f-4bbb-bf7f-2d9cd9792aa9",
+      "input_tokens": 7200,
+      "output_tokens": 222,
+      "cache_reported_input_tokens": 7200,
+      "cached_tokens": 6000,
+      "tool_calls": 5,
+      "cost_usd": 0.001566,
+      "cost_source": "computed",
+      "context_tokens": 1200
+    },
+    "usage_limited": false
+  }
+}

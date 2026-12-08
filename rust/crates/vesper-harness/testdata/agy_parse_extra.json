@@ -1,0 +1,261 @@
+{
+  "lines": [
+    [
+      {
+        "payload": {
+          "harness": "antigravity",
+          "model": "gemini-4-carbon",
+          "session_id": "c-extra",
+          "state": "harness_started"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "detail": "Planning the work",
+          "phase": "thinking",
+          "state": "activity"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [],
+    [],
+    [
+      {
+        "payload": {
+          "phase": "thinking",
+          "state": "activity"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "detail": "Checking tests",
+          "phase": "thinking",
+          "state": "activity"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "kind": "chart",
+          "state": "reply_block"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [],
+    [
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "Here is a chart of everything I found while reading the repository, with a long enough introduction that the reply counts as being drafted rather than a short opening line before tools.\n```chart\n{\"type\":\"bar\"}\n```\nSaved /home/agent/.gemini/antigravity-cli/brain/x/one.png and /tmp/two.jpeg"
+        },
+        "type": "message"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "agy_step_3",
+          "input": {
+            "path": "/workspace",
+            "pattern": "TODO"
+          },
+          "tool": "Grep"
+        },
+        "type": "tool_call"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "agy_step_3",
+          "is_error": false,
+          "output": "{\"matches\":3}",
+          "tool": "Grep"
+        },
+        "type": "tool_result"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "agy_step_4",
+          "input": {
+            "q": "x"
+          },
+          "tool": "search_knowledge"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "id": "agy_step_4",
+          "is_error": false,
+          "output": "",
+          "tool": "search_knowledge"
+        },
+        "type": "tool_result"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "agy_step_5",
+          "input": {
+            "repo": "a/b"
+          },
+          "tool": "mcp__github__list_issues"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "id": "agy_step_5",
+          "is_error": false,
+          "output": "ok",
+          "tool": "mcp__github__list_issues"
+        },
+        "type": "tool_result"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "agy_step_6",
+          "input": {
+            "description": "Image Generator",
+            "subagent_type": "image-generator"
+          },
+          "tool": "Agent"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "id": "agy_step_6",
+          "is_error": true,
+          "output": "the subagent did not run",
+          "tool": "Agent"
+        },
+        "type": "tool_result"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "agy_step_7",
+          "input": {
+            "description": ""
+          },
+          "tool": "Agent"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "id": "agy_step_7",
+          "is_error": false,
+          "output": "",
+          "tool": "Agent"
+        },
+        "type": "tool_result"
+      }
+    ],
+    [],
+    [
+      {
+        "payload": {
+          "id": "agy_step_8",
+          "input": {
+            "command": "ls",
+            "description": "List"
+          },
+          "tool": "Bash"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "id": "agy_step_8",
+          "is_error": false,
+          "output": "a.png\n/tmp/out/b.webp",
+          "tool": "Bash"
+        },
+        "type": "tool_result"
+      }
+    ],
+    [],
+    [],
+    [],
+    [
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "Partial answer that never finished"
+        },
+        "type": "message"
+      },
+      {
+        "payload": {
+          "cache_reported_input_tokens": 410,
+          "cached_tokens": 100,
+          "cost_known": true,
+          "cost_source": "computed",
+          "cost_usd": 0.000316,
+          "input_tokens": 410,
+          "output_tokens": 52
+        },
+        "type": "usage"
+      }
+    ],
+    [],
+    [
+      {
+        "payload": {
+          "message": "{\"short_error\":\"\",\"status\":\"UNAVAILABLE\"}"
+        },
+        "type": "error"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "message": "plain failure text"
+        },
+        "type": "error"
+      }
+    ]
+  ],
+  "result": {
+    "error": "plain failure text",
+    "final": "Partial answer that never finished",
+    "images": [
+      "/home/agent/.gemini/antigravity-cli/brain/x/one.png",
+      "/tmp/two.jpeg",
+      "/tmp/out/b.webp"
+    ],
+    "is_error": true,
+    "session_id": "c-extra-final",
+    "usage": {
+      "session_id": "c-extra-final",
+      "input_tokens": 410,
+      "output_tokens": 52,
+      "cache_reported_input_tokens": 410,
+      "cached_tokens": 100,
+      "tool_calls": 6,
+      "cost_usd": 0.000316,
+      "cost_source": "computed",
+      "context_tokens": 10
+    },
+    "usage_limited": false
+  }
+}

@@ -1,0 +1,426 @@
+[
+  {
+    "contexts": [],
+    "deltas": [
+      "Waiting.",
+      "All done."
+    ],
+    "events": [
+      {
+        "payload": {
+          "id": "tc1",
+          "input": {
+            "command": "echo ok"
+          },
+          "tool": "Bash"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "Waiting."
+        },
+        "type": "message"
+      },
+      {
+        "payload": {
+          "id": "tc1",
+          "is_error": false,
+          "output": "ok\n",
+          "tool": "Bash"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "All done."
+        },
+        "type": "message"
+      }
+    ],
+    "finish": "{\"stopReason\":\"end_turn\"}",
+    "model": "gemini-4-neon",
+    "name": "content-array",
+    "prices": null,
+    "result": {
+      "error": "",
+      "final": "All done.",
+      "images": [],
+      "is_error": false,
+      "session_id": "sess-1",
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_reported_input_tokens": 0,
+        "cached_tokens": 0,
+        "tool_calls": 1,
+        "cost_usd": 0,
+        "cost_source": "",
+        "shell_output_bytes": 3
+      },
+      "usage_limited": false
+    },
+    "rpc_error": null,
+    "updates": [
+      "{\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tc1\",\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo ok\",\"WaitMsBeforeAsync\":500}}}",
+      "{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Waiting.\"}}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tc1\",\"name\":\"run_command\",\"status\":\"completed\",\"rawOutput\":{\"output\":\"ok\\n\",\"exit_code\":0},\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"ok\\n\"}}]}}",
+      "{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"All done.\"}}}"
+    ]
+  },
+  {
+    "contexts": [],
+    "deltas": [],
+    "events": [
+      {
+        "payload": {
+          "id": "sh1",
+          "input": {
+            "command": "ls"
+          },
+          "tool": "Bash"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "id": "sh1",
+          "is_error": false,
+          "output": "go.mod\n",
+          "tool": "Bash"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "ws1",
+          "input": {
+            "query": "vesper"
+          },
+          "tool": "WebSearch"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "id": "ws1",
+          "is_error": false,
+          "output": "Vesper: an app for running agents (example.com/vesper)",
+          "tool": "WebSearch"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "cache_reported_input_tokens": 1000000,
+          "cached_tokens": 250000,
+          "cost_known": true,
+          "cost_source": "computed",
+          "cost_usd": 0.6875,
+          "input_tokens": 1000000,
+          "output_tokens": 100000
+        },
+        "type": "usage"
+      }
+    ],
+    "finish": "{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":750000,\"cachedReadTokens\":250000,\"outputTokens\":100000}}",
+    "model": "gemini-3.8-flash",
+    "name": "caps",
+    "prices": null,
+    "result": {
+      "error": "",
+      "final": "",
+      "images": [],
+      "is_error": false,
+      "session_id": "sess-1",
+      "usage": {
+        "session_id": "sess-1",
+        "input_tokens": 1000000,
+        "output_tokens": 100000,
+        "cache_reported_input_tokens": 1000000,
+        "cached_tokens": 250000,
+        "tool_calls": 2,
+        "cost_usd": 0.6875,
+        "cost_source": "computed",
+        "shell_output_bytes": 7,
+        "other_output_bytes": 54
+      },
+      "usage_limited": false
+    },
+    "rpc_error": null,
+    "updates": [
+      "{\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"sh1\",\"name\":\"run_command\",\"args\":{\"CommandLine\":\"ls\"}}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"sh1\",\"name\":\"run_command\",\"status\":\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"go.mod\\n\"}}]}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"ws1\",\"name\":\"search_web\",\"args\":{\"query\":\"vesper\"}}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"ws1\",\"name\":\"search_web\",\"status\":\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"Vesper: an app for running agents (example.com/vesper)\"}}]}}"
+    ]
+  },
+  {
+    "contexts": [
+      4321
+    ],
+    "deltas": [
+      "Intro line that is long enough to count as drafting a reply for the status card, padded out with more words to pass the byte threshold easily.\n```chart\n",
+      "{}\n```\n",
+      "Final words"
+    ],
+    "events": [
+      {
+        "payload": {
+          "detail": "Looking around",
+          "phase": "thinking",
+          "state": "activity"
+        },
+        "type": "lifecycle"
+      },
+      {
+        "payload": {
+          "kind": "thinking",
+          "text": "**Looking around**\nfirst"
+        },
+        "type": "message"
+      },
+      {
+        "payload": {
+          "kind": "chart",
+          "state": "reply_block"
+        },
+        "type": "lifecycle"
+      },
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "Intro line that is long enough to count as drafting a reply for the status card, padded out with more words to pass the byte threshold easily.\n```chart\n{}\n```\n"
+        },
+        "type": "message"
+      },
+      {
+        "payload": {
+          "id": "m1",
+          "input": {
+            "q": "x"
+          },
+          "tool": "list_tickets"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "id": "m1",
+          "is_error": true,
+          "output": "boom",
+          "tool": "list_tickets"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "r1",
+          "input": {
+            "file_path": "/workspace/a.go"
+          },
+          "tool": "Read"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "id": "r1",
+          "is_error": false,
+          "output": "file saved at /home/u/.gemini/x/pic.png",
+          "tool": "Read"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "b1",
+          "input": {
+            "command": "false"
+          },
+          "tool": "Bash"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "id": "b1",
+          "is_error": true,
+          "output": "bad",
+          "tool": "Bash"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "Final words"
+        },
+        "type": "message"
+      },
+      {
+        "payload": {
+          "cache_reported_input_tokens": 1000000,
+          "cached_tokens": 250000,
+          "cost_known": true,
+          "cost_source": "computed",
+          "cost_usd": 2.55,
+          "input_tokens": 1000000,
+          "output_tokens": 100000
+        },
+        "type": "usage"
+      }
+    ],
+    "finish": "{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":750000,\"cachedReadTokens\":250000,\"outputTokens\":100000}}",
+    "model": "custom-gemini",
+    "name": "mixed",
+    "prices": {
+      "custom-gemini": {
+        "input_per_million": 2,
+        "cached_input_per_million": 0.2,
+        "output_per_million": 10
+      }
+    },
+    "result": {
+      "error": "",
+      "final": "Final words",
+      "images": [
+        "/home/u/.gemini/x/pic.png"
+      ],
+      "is_error": false,
+      "session_id": "sess-1",
+      "usage": {
+        "session_id": "sess-1",
+        "input_tokens": 1000000,
+        "output_tokens": 100000,
+        "cache_reported_input_tokens": 1000000,
+        "cached_tokens": 250000,
+        "tool_calls": 3,
+        "cost_usd": 2.55,
+        "cost_source": "computed",
+        "context_tokens": 4321,
+        "explore_output_bytes": 39,
+        "shell_output_bytes": 3,
+        "other_output_bytes": 4
+      },
+      "usage_limited": false
+    },
+    "rpc_error": null,
+    "updates": [
+      "{\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"**Looking around**\\nfirst\"}}}",
+      "{\"update\":{\"sessionUpdate\":\"agent_thought_chunk\"}}",
+      "{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Intro line that is long enough to count as drafting a reply for the status card, padded out with more words to pass the byte threshold easily.\\n\\u0060\\u0060\\u0060chart\\n\"}}}",
+      "{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"{}\\n\\u0060\\u0060\\u0060\\n\"}}}",
+      "{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":[]}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"m1\",\"title\":\"call_mcp_tool\",\"rawInput\":{\"ServerName\":\"vesper\",\"ToolName\":\"list_tickets\",\"Arguments\":{\"q\":\"x\"}}}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"m1\",\"status\":\"failed\",\"rawOutput\":{\"error\":\"boom\"}}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"r1\",\"name\":\"view_file\",\"args\":{\"AbsolutePath\":\"/workspace/a.go\"}}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"r1\",\"status\":\"completed\",\"rawOutput\":\"file saved at /home/u/.gemini/x/pic.png\"}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"r1\",\"status\":\"completed\",\"rawOutput\":\"again\"}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"b1\",\"name\":\"run_command\",\"args\":{\"CommandLine\":\"false\"}}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"b1\",\"status\":\"completed\",\"rawOutput\":{\"output\":\"bad\",\"exit_code\":1}}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c1\",\"status\":\"cancelled\",\"rawOutput\":[1,2]}}",
+      "{\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"\",\"name\":\"x\"}}",
+      "{\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":4321}}",
+      "{\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":0}}",
+      "{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Final words\"}}}"
+    ]
+  },
+  {
+    "contexts": [],
+    "deltas": [],
+    "events": [
+      {
+        "payload": {
+          "message": "agent executor error: Error 429, Message: You exceeded your current quota, Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:41s]]"
+        },
+        "type": "error"
+      }
+    ],
+    "finish": "{\"stopReason\":\"end_turn\"}",
+    "model": "gemini-3.8-flash",
+    "name": "executor-error",
+    "prices": null,
+    "result": {
+      "error": "agent executor error: Error 429, Message: You exceeded your current quota, Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:41s]]",
+      "final": "",
+      "images": [],
+      "is_error": true,
+      "session_id": "sess-1",
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_reported_input_tokens": 0,
+        "cached_tokens": 0,
+        "tool_calls": 0,
+        "cost_usd": 0,
+        "cost_source": ""
+      },
+      "usage_limited": true
+    },
+    "rpc_error": null,
+    "updates": [
+      "{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"  agent executor error: Error 429, Message: You exceeded your current quota, Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:41s]]\\n\"}}}",
+      "not json"
+    ]
+  },
+  {
+    "contexts": [],
+    "deltas": [],
+    "events": [
+      {
+        "payload": {
+          "phase": "thinking",
+          "state": "activity"
+        },
+        "type": "lifecycle"
+      },
+      {
+        "payload": {
+          "kind": "thinking",
+          "text": "pending thought"
+        },
+        "type": "message"
+      },
+      {
+        "payload": {
+          "message": "Internal error: {\"details\":\"quota exceeded\"}"
+        },
+        "type": "error"
+      }
+    ],
+    "finish": "",
+    "model": "gemini-3.8-flash",
+    "name": "rpc-error",
+    "prices": null,
+    "result": {
+      "error": "Internal error: {\"details\":\"quota exceeded\"}",
+      "final": "",
+      "images": [],
+      "is_error": true,
+      "session_id": "sess-1",
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_reported_input_tokens": 0,
+        "cached_tokens": 0,
+        "tool_calls": 0,
+        "cost_usd": 0,
+        "cost_source": ""
+      },
+      "usage_limited": true
+    },
+    "rpc_error": {
+      "code": -32603,
+      "data": {
+        "details": "quota exceeded"
+      },
+      "message": "Internal error"
+    },
+    "updates": [
+      "{\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"pending thought\"}}}"
+    ]
+  }
+]
