@@ -21,11 +21,13 @@ http.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 libc = "0.2"
 percent-encoding = "2"
 rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
+quick-xml = "0.42"
 ring = "0.17"
 serde.workspace = true
 serde_json.workspace = true

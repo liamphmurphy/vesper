@@ -6,10 +6,16 @@
 //! (`vesper-guest-proto` + microVM driver/egress proxy or fake backend) from
 //! Postgres run/turn orchestration.
 
+pub mod agents;
 pub mod capprofile;
+pub mod chatmodels;
 pub mod codemode;
+pub mod heartbeat;
 pub mod ingestguard;
+pub mod localmodel;
 pub mod microvm;
+pub mod personas;
 pub mod policy;
 pub mod schedule;
+pub mod usage;
 pub mod vmdeps;
