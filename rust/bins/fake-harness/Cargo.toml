@@ -11,11 +11,11 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
-reqwest = { workspace = true, features = ["blocking"] }
-serde.workspace = true
-serde_json.workspace = true
-uuid.workspace = true
+# SIGINT/SIGTERM handlers, strerror and the SIGPIPE Go dies of.
 libc = "0.2"
+regex.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
