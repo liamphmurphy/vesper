@@ -1,0 +1,275 @@
+//! Chat playbooks delivered as harness skills, ported from
+//! `server/internal/agents/assistant_skills.go`.
+//!
+//! Playbooks for features a turn rarely uses go to the harness as skills,
+//! not into AGENTS.md: every harness (Claude Code, Codex, agy) lists a
+//! skill's name and description and loads its body only when the task
+//! matches. Inline, they made a chat's AGENTS.md several times bigger than
+//! agy's 24,000-byte rule cap and Codex's default `project_doc_max_bytes`,
+//! so the repository's own AGENTS.md at the end was cut off
+//! (LAZYAGENTS-253). The descriptions are what a model sees when deciding,
+//! so each names the tools and the moment to read it.
+
+use std::sync::LazyLock;
+
+use vesper_harness::agentdef::Skill;
+
+use super::assistant::{
+    ASSISTANT_AUDIO_SECTION, ASSISTANT_CANVAS_SECTION, ASSISTANT_CUSTOM_APPS_SECTION,
+    ASSISTANT_PDF_SECTION, ASSISTANT_PERSONA_CHARACTER_SECTION, ASSISTANT_PLAYGROUND_SECTION,
+    ASSISTANT_SVG_SECTION, ASSISTANT_VIDEO_SECTION, ASSISTANT_WORKFLOW_BUILD_SECTION,
+};
+
+/// Specifies every rich reply block (run, estimate, statblock, …). The
+/// macOS parser tests read the same file and parse each of its examples, so
+/// the playbook and the app can't drift apart. Go embeds it with
+/// `//go:embed`; this includes the very same file from the Go tree, the
+/// single source of truth until the Go server is deleted.
+pub const RICH_BLOCKS_PLAYBOOK: &str =
+    include_str!("../../../../../server/internal/agents/rich_blocks_skill.md");
+
+/// A playbook as a skill. The body keeps its section heading.
+fn assistant_skill(name: &str, description: &str, section: &str) -> Skill {
+    Skill {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        body: section.trim().to_owned(),
+    }
+}
+
+pub static SKILL_VIDEOS: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-videos",
+        "Read before making a video for the person (start_video, update_video, finish_video, fail_video): how to render it in the workspace, the stills check, progress files and the video card.",
+        ASSISTANT_VIDEO_SECTION,
+    )
+});
+
+pub static SKILL_AUDIO: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-audio",
+        "Read before making music or a sound for the person (start_audio, update_audio, finish_audio, fail_audio): how to render it with code, measure it and hand it to the audio card.",
+        ASSISTANT_AUDIO_SECTION,
+    )
+});
+
+pub static SKILL_PLAYGROUND: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-playground",
+        "Read before letting the person try a web UI or API you built (start_playground, playground_status, stop_playground, set_playground_openapi) or mapping an app's API: processes, routes, the playground card and checking your work in it.",
+        ASSISTANT_PLAYGROUND_SECTION,
+    )
+});
+
+pub static SKILL_CANVASES: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-canvases",
+        "Read before creating or changing a canvas, design or mockup (canvas_create, canvas_patch, canvas_comment, design_create, design_patch, create_mockup): drafts the person revises with you, mockups for them to approve, wireframes, flows and diagrams, and answering their comments.",
+        ASSISTANT_CANVAS_SECTION,
+    )
+});
+
+pub static SKILL_CUSTOM_APPS: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-custom-apps",
+        "Read before building, changing or querying a Custom App, a persistent app at /apps/<slug> with its own SQLite database, real React 19 UI, and optional Nix/polyglot backend (list_custom_apps, get_custom_app, create_custom_app, update_custom_app, custom_app_sql, sync_custom_app_nix_profile, delete_custom_app).",
+        ASSISTANT_CUSTOM_APPS_SECTION,
+    )
+});
+
+pub static SKILL_PDFS: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-pdfs",
+        "Read before making a PDF with render_pdf: page setup, offline HTML and CSS, embedding Knowledge and Library images, visual QA of previews, the pdf card, and placing PDFs in Knowledge.",
+        ASSISTANT_PDF_SECTION,
+    )
+});
+
+pub static SKILL_WORKFLOW_EDITING: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-workflow-editing",
+        "Read before building or changing one of the person's workflows or event automations (list_workflows, read_workflow, propose_workflow_edit, list_triggers, propose_trigger, test_trigger): node types (including branch and deterministic action nodes), opt-in tool_scopes, local model pinning, checks, gates, and image steps.",
+        ASSISTANT_WORKFLOW_BUILD_SECTION,
+    )
+});
+
+pub static SKILL_SVG_IMAGES: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-svg-images",
+        "Read before drawing any SVG in a reply (svg-image or svg-steps blocks, an SVG canvas): required structure, the theme palette, and layout rules for diagrams.",
+        ASSISTANT_SVG_SECTION,
+    )
+});
+
+pub static SKILL_RICH_BLOCKS: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-rich-blocks",
+        "Read before writing a run, stacktrace, changeset, flame, logs, cron, code-tour, estimate, decision, positions, palette, gauge, annotate, ask, quiz, week, workout, recipe, itinerary, statblock, initiative, handout or scene block in a chat reply, Knowledge page or Doc: when each fits, its JSON fields and a working example.",
+        RICH_BLOCKS_PLAYBOOK,
+    )
+});
+
+pub static SKILL_PERSONA_CHARACTER: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-persona-character",
+        "Read before designing or iterating on an animated 64x64 SVG character for a persona (propose_persona_character, or character_svg on propose_persona): viewBox rules, currentColor, action-state animations (idle, thinking, reading, coding, creating, needs-you), and layer visibility.",
+        ASSISTANT_PERSONA_CHARACTER_SECTION,
+    )
+});
+
+/// The playbooks a chat gets as skills: `coding` is whether it may write
+/// and run code, `workflows` whether its persona may build workflows, `svg`
+/// whether it may draw SVG images.
+pub fn assistant_skills(coding: bool, workflows: bool, svg: bool) -> Vec<Skill> {
+    let mut out: Vec<Skill> = [
+        &SKILL_CANVASES,
+        &SKILL_CUSTOM_APPS,
+        &SKILL_PDFS,
+        &SKILL_PERSONA_CHARACTER,
+        &SKILL_RICH_BLOCKS,
+    ]
+    .into_iter()
+    .map(|s| (**s).clone())
+    .collect();
+    if coding {
+        out.extend([&SKILL_VIDEOS, &SKILL_AUDIO, &SKILL_PLAYGROUND].map(|s| (**s).clone()));
+    }
+    if workflows {
+        out.push((*SKILL_WORKFLOW_EDITING).clone());
+    }
+    if svg {
+        out.push((*SKILL_SVG_IMAGES).clone());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use regex::Regex;
+
+    use super::super::assistant::ASSISTANT_RICH_REPLIES_SECTION;
+    use super::*;
+
+    /// The rich block kinds the macOS app draws (`ChatRichBlockKind`).
+    const RICH_BLOCK_TAGS: [&str; 23] = [
+        "run",
+        "stacktrace",
+        "changeset",
+        "flame",
+        "logs",
+        "cron",
+        "code-tour",
+        "estimate",
+        "decision",
+        "positions",
+        "palette",
+        "gauge",
+        "annotate",
+        "ask",
+        "quiz",
+        "week",
+        "workout",
+        "recipe",
+        "itinerary",
+        "statblock",
+        "initiative",
+        "handout",
+        "scene",
+    ];
+
+    // Every chat can write every rich block: the playbook documents each
+    // one with a working example, the skill that carries it is always
+    // offered, and the inline index names each so a persona knows to reach
+    // for it.
+    #[test]
+    fn agents_rich_blocks_playbook_documents_every_block() {
+        let fence = Regex::new("(?s)```([a-z-]+)\n(.*?)\n```").unwrap();
+        let mut examples: BTreeMap<&str, usize> = BTreeMap::new();
+        for m in fence.captures_iter(RICH_BLOCKS_PLAYBOOK) {
+            let (tag, body) = (m.get(1).unwrap().as_str(), m.get(2).unwrap().as_str());
+            *examples.entry(tag).or_default() += 1;
+            if body.trim().starts_with('{') {
+                assert!(
+                    serde_json::from_str::<serde_json::Value>(body).is_ok(),
+                    "the {tag} example isn't valid JSON:\n{body}"
+                );
+            }
+        }
+        for tag in RICH_BLOCK_TAGS {
+            assert!(
+                examples.contains_key(tag),
+                "the playbook has no {tag} example"
+            );
+            assert!(
+                RICH_BLOCKS_PLAYBOOK.contains(&format!("#### {tag}:")),
+                "the playbook has no {tag} section"
+            );
+            assert!(
+                SKILL_RICH_BLOCKS.description.contains(&format!(" {tag}")),
+                "the skill's description doesn't name {tag}"
+            );
+            let s = ASSISTANT_RICH_REPLIES_SECTION;
+            assert!(
+                [" ", ",", "."]
+                    .iter()
+                    .any(|end| s.contains(&format!(" {tag}{end}"))),
+                "the inline index doesn't name {tag}"
+            );
+        }
+        for tag in examples.keys() {
+            assert!(
+                RICH_BLOCK_TAGS.contains(tag),
+                "the playbook documents {tag}, which the app doesn't draw"
+            );
+        }
+    }
+
+    #[test]
+    fn agents_rich_blocks_skill_is_offered_to_every_chat() {
+        for (coding, workflows, svg) in [(false, false, false), (true, true, true)] {
+            let found = assistant_skills(coding, workflows, svg)
+                .into_iter()
+                .any(|s| s.name == "vesper-rich-blocks" && s.body == RICH_BLOCKS_PLAYBOOK.trim());
+            assert!(
+                found,
+                "assistant_skills({coding}, {workflows}, {svg}) lacks the full vesper-rich-blocks playbook"
+            );
+        }
+    }
+
+    #[test]
+    fn agents_assistant_skills_by_capability() {
+        let names = |c, w, s| -> Vec<String> {
+            assistant_skills(c, w, s)
+                .into_iter()
+                .map(|k| k.name)
+                .collect()
+        };
+        assert_eq!(
+            names(false, false, false),
+            [
+                "vesper-canvases",
+                "vesper-custom-apps",
+                "vesper-pdfs",
+                "vesper-persona-character",
+                "vesper-rich-blocks"
+            ]
+        );
+        assert_eq!(
+            names(true, true, true)[5..],
+            [
+                "vesper-videos",
+                "vesper-audio",
+                "vesper-playground",
+                "vesper-workflow-editing",
+                "vesper-svg-images"
+            ]
+        );
+        // Every skill passes agentdef's own validation.
+        let mut spec = super::super::service::default_spec();
+        spec.skills = assistant_skills(true, true, true);
+        spec.normalize().unwrap();
+    }
+}
