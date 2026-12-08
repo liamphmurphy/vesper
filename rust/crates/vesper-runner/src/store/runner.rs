@@ -5,7 +5,7 @@
 //! Plus the per-workspace runner settings and the run bookkeeping the runner
 //! writes as a run progresses.
 
-use super::models::{Run, RunTurn, Runner};
+use super::models::{LearningCourse, Run, RunTurn, Runner};
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
@@ -1060,6 +1060,174 @@ WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(db)
+    .await
+}
+
+// Runner core (Phase 1c).
+//
+// Queries of other sqlc files the runner engine reads: Go's `store.Queries`
+// is one type, so the Go runner calls them directly.
+
+/// GetAgent (`catalog.sql`): one agent of a workspace.
+pub async fn get_agent<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    workspace_id: Uuid,
+) -> sqlx::Result<Option<crate::agents::store::Agent>> {
+    sqlx::query_as(
+        "SELECT id, workspace_id, name, handle, color_index, role, specialty, model, status, max_concurrency, created_at, updated_at, current_definition_version_id, kind, archived_at FROM agents WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// ExpireModelListings (`model_listings.sql`): a runner starting may bring a
+/// different harness CLI, whose aliases resolve to different models. Saved
+/// models stay readable while they're listed again.
+pub async fn expire_model_listings<'e>(db: impl PgExecutor<'e>) -> sqlx::Result<u64> {
+    sqlx::query("UPDATE harness_model_listings SET listed_at = NULL WHERE listed_at IS NOT NULL")
+        .execute(db)
+        .await
+        .map(|r| r.rows_affected())
+}
+
+/// ClearProviderLimit (`provider_limits.sql`).
+pub async fn clear_provider_limit<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    harness: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "DELETE FROM provider_limits
+WHERE workspace_id = $1 AND harness = $2",
+    )
+    .bind(workspace_id)
+    .bind(harness)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+/// LearningCourseForRun (`learning.sql`).
+pub async fn learning_course_for_run<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+) -> sqlx::Result<Option<LearningCourse>> {
+    sqlx::query_as(
+        "SELECT c.id, c.workspace_id, c.user_id, c.chat_id, c.research_job_id, c.topic, c.goal, c.level, c.minutes_budget, c.state, c.error, c.round, c.max_sources, c.max_minutes, c.max_cost_micros, c.outline, c.current_lesson, c.created_at, c.ready_at, c.part FROM learning_courses c JOIN learning_runs l ON l.course_id = c.id WHERE l.run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// PreviousChatWorkspaces (`repositories.sql`): a chat's earlier segments
+/// whose workspaces haven't been checkpointed yet.
+pub async fn previous_chat_workspaces<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+    chat_id: Uuid,
+) -> sqlx::Result<Vec<Run>> {
+    sqlx::query_as(&format!(
+        "SELECT {RUN_COLUMNS} FROM runs r WHERE r.id <> $1 AND r.purpose = 'chat'
+AND r.state IN ('completed', 'failed', 'cancelled') AND r.workspace_volume IS NOT NULL AND r.checkpoint_at IS NULL
+AND r.id IN (SELECT m.run_id FROM chat_messages m WHERE m.session_id = $2)
+ORDER BY r.ended_at, r.id
+"
+    ))
+    .bind(run_id)
+    .bind(chat_id)
+    .fetch_all(db)
+    .await
+}
+
+/// FailStaleChatImageJobs (`chat_image_jobs.sql`): a runner that died
+/// mid-step leaves its job running; end it so it stops granting the step's
+/// tool allowances.
+pub async fn fail_stale_chat_image_jobs<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE chat_image_jobs SET state = 'failed', error = 'interrupted', failure_kind = 'error', finished_at = now()
+WHERE run_id = $1 AND state = 'running'
+",
+    )
+    .bind(run_id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+/// DeleteDetachedChatVideoJobs (`chat_videos.sql`): removes up to
+/// `row_limit` jobs whose chat is gone, returning the objects only they
+/// held: their frames, and their video unless the Library keeps it.
+pub async fn delete_detached_chat_video_jobs<'e>(
+    db: impl PgExecutor<'e>,
+    row_limit: i32,
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "WITH j AS (
+  SELECT id FROM chat_video_jobs WHERE chat_id IS NULL AND state <> 'running'
+  ORDER BY created_at LIMIT $1 FOR UPDATE SKIP LOCKED
+), f AS (
+  DELETE FROM chat_video_frames WHERE job_id IN (SELECT id FROM j) RETURNING blob_key
+), d AS (
+  DELETE FROM chat_video_jobs WHERE id IN (SELECT id FROM j) RETURNING output_blob_key
+)
+SELECT f.blob_key::text FROM f
+UNION ALL
+SELECT d.output_blob_key::text FROM d WHERE d.output_blob_key IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM library_items l WHERE l.blob_key = d.output_blob_key)
+",
+    )
+    .bind(row_limit)
+    .fetch_all(db)
+    .await
+}
+
+/// DeleteDetachedChatAudioJobs (`chat_audio.sql`): removes up to
+/// `row_limit` jobs whose chat is gone, returning the files only they held
+/// (the Library keeps its own).
+pub async fn delete_detached_chat_audio_jobs<'e>(
+    db: impl PgExecutor<'e>,
+    row_limit: i32,
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "WITH j AS (
+  SELECT id FROM chat_audio_jobs WHERE chat_id IS NULL AND state <> 'running'
+  ORDER BY created_at LIMIT $1 FOR UPDATE SKIP LOCKED
+), d AS (
+  DELETE FROM chat_audio_jobs WHERE id IN (SELECT id FROM j) RETURNING output_blob_key
+)
+SELECT d.output_blob_key::text FROM d WHERE d.output_blob_key IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM library_items l WHERE l.blob_key = d.output_blob_key)
+",
+    )
+    .bind(row_limit)
+    .fetch_all(db)
+    .await
+}
+
+/// DeleteStaleLinkPreviews (`link_previews.sql`): a batch of previews old
+/// enough to refetch if anyone opens their reply again. Saved links hold
+/// their own copy of the image.
+pub async fn delete_stale_link_previews<'e>(
+    db: impl PgExecutor<'e>,
+    before: DateTime<Utc>,
+    row_limit: i32,
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "DELETE FROM link_previews WHERE id IN (
+  SELECT l.id FROM link_previews l WHERE l.fetched_at < $1 ORDER BY l.fetched_at LIMIT $2
+) RETURNING blob_key
+",
+    )
+    .bind(before)
+    .bind(row_limit)
+    .fetch_all(db)
     .await
 }
 
