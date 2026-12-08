@@ -40,7 +40,7 @@
 //!   finishes it with `finishVideoSync`).
 //! - `playgrounds.rs`: `turn_playground` (no networks), `serve_playgrounds`,
 //!   `tick_playgrounds`, `sweep_playgrounds`, `stop_run_playgrounds`.
-//! - `signin.rs`: `tick_sign_ins`. `dev_workspace.rs`:
+//! - `dev_workspace.rs`:
 //!   `init_dev_workspaces`, `tick_dev_workspace`. `step_into_run.rs`:
 //!   `init_chat_dev_sessions`, `tick_chat_dev_session`. `vm_deps.rs`:
 //!   `sync_nixpkgs_rev_from_db`, `refresh_nixpkgs_async`,

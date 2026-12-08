@@ -634,3 +634,13 @@ impl MicroVm {
 #[cfg(test)]
 #[path = "microvm_utility_tests.rs"]
 mod tests;
+
+impl super::signin::LoginStarter for MicroVm {
+    fn start_login<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        spec: LoginSpec,
+    ) -> BoxFuture<'a, io::Result<Box<dyn LoginProcess>>> {
+        Box::pin(MicroVm::start_login(self, ctx, spec))
+    }
+}
