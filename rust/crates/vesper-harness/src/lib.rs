@@ -13,5 +13,6 @@ pub mod gocompat; // Go stdlib formatting (strconv.Quote, encoding/json strings,
 pub mod instructions; // instructions.go and the generated AGENTS.md sections
 pub mod local; // local.go + localmodel's agent loop (client.go, mcp_bridge.go)
 pub mod policy; // native tool_hook.py / no_tools_hook.py
+pub mod registry; // harness.For / ForConfigured
 pub mod session; // session.go: persistent sessions and the Spawner seam
 pub mod skills; // skills.go
