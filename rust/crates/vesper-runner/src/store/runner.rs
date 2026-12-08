@@ -1139,6 +1139,106 @@ WHERE workspace_id = $1 AND until > now()",
     .await
 }
 
+/// A `sign_ins` row (`sign_ins.sql`'s `SELECT *`): a sign-in started from
+/// Settings, which a runner carries out.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct SignInRow {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub provider: String,
+    pub status: String,
+    pub url: String,
+    pub user_code: String,
+    pub pasted_code: Option<String>,
+    pub error: String,
+    pub runner_id: Option<String>,
+    pub requested_by: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// ClaimSignIn (`sign_ins.sql`): the oldest pending sign-in, now this
+/// runner's.
+pub async fn claim_sign_in<'e>(
+    db: impl PgExecutor<'e>,
+    runner_id: &str,
+) -> sqlx::Result<Option<SignInRow>> {
+    sqlx::query_as(
+        "UPDATE sign_ins SET status = 'running', runner_id = $1, updated_at = now()
+WHERE id = (SELECT s.id FROM sign_ins s WHERE s.status = 'pending' AND s.expires_at > now()
+            ORDER BY s.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+RETURNING id, workspace_id, provider, status, url, user_code, pasted_code, error, runner_id, requested_by, created_at, updated_at, expires_at",
+    )
+    .bind(runner_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// SetSignInPrompt (`sign_ins.sql`): the link (and code) the person needs.
+pub async fn set_sign_in_prompt<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    url: &str,
+    user_code: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sign_ins SET url = $2, user_code = $3, updated_at = now()
+WHERE id = $1 AND status = 'running'",
+    )
+    .bind(id)
+    .bind(url)
+    .bind(user_code)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+/// TakeSignInCode (`sign_ins.sql`): hands the pasted code to the runner once
+/// and forgets it.
+pub async fn take_sign_in_code<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "UPDATE sign_ins s SET pasted_code = NULL, status = 'verifying', updated_at = now()
+FROM (SELECT o.id AS old_id, o.pasted_code FROM sign_ins o
+      WHERE o.id = $1 AND o.status = 'running' AND o.pasted_code IS NOT NULL FOR UPDATE) old
+WHERE s.id = old.old_id
+RETURNING old.pasted_code::text AS code",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+/// SignInStatus (`sign_ins.sql`).
+pub async fn sign_in_status<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT status FROM sign_ins WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+/// FinishSignIn (`sign_ins.sql`): ends a sign-in still in progress.
+pub async fn finish_sign_in<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    status: &str,
+    error: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sign_ins SET status = $2, error = $3, pasted_code = NULL, updated_at = now()
+WHERE id = $1 AND status IN ('pending', 'running', 'verifying')",
+    )
+    .bind(id)
+    .bind(status)
+    .bind(error)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
 /// ClearProviderLimit (`provider_limits.sql`).
 pub async fn clear_provider_limit<'e>(
     db: impl PgExecutor<'e>,
