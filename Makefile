@@ -91,8 +91,24 @@ test-worker: worker-deps ## Typecheck the design worker and run its unit tests
 	cd design-worker && npm run typecheck
 	cd design-worker && npm test
 
-test-rust: ## Run Rust unit tests (vesper-sandbox, vesper-codegraph, vesper-client)
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} cargo test --manifest-path rust/Cargo.toml --workspace
+# Rust build-speed hygiene (Knowledge: Architecture/Go server to Rust migration plan):
+# link through mold on Linux when ld.mold is installed, and run tests with
+# cargo-nextest when it's installed. The linker flag goes in the host target's
+# rustflags only for these targets (`mold --run` isn't usable through Nix's ld
+# wrapper), so make test-rust and lint-rust share one build cache with each
+# other but not with plain cargo. Server-crate DB tests need TEST_DATABASE_URL;
+# they skip without it locally and fail in CI or a Vesper run.
+RUST_HOST := $(shell rustc -vV 2>/dev/null | sed -n 's/^host: //p')
+RUST_LINK := $(if $(and $(filter Linux,$(shell uname -s)),$(shell command -v ld.mold 2>/dev/null),$(RUST_HOST)),CARGO_TARGET_$(shell echo '$(RUST_HOST)' | tr 'a-z-' 'A-Z_')_RUSTFLAGS='-C link-arg=-fuse-ld=mold',)
+RUST_NEXTEST := $(shell cargo nextest --version >/dev/null 2>&1 && echo yes)
+
+test-rust: ## Run the Rust workspace tests (client, sidecars, TUI and server crates)
+ifeq ($(RUST_NEXTEST),yes)
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo nextest run --manifest-path rust/Cargo.toml --workspace --no-tests=pass
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo test --manifest-path rust/Cargo.toml --workspace --doc
+else
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo test --manifest-path rust/Cargo.toml --workspace
+endif
 
 test-mac: ## Build and run the macOS app Swift tests (macos/Makefile)
 	$(MAKE) -C macos check
@@ -148,7 +164,7 @@ lint-worker: worker-deps ## Typecheck the design worker
 
 lint-rust: ## Run cargo fmt --check and clippy on the Rust workspace
 	cargo fmt --manifest-path rust/Cargo.toml --all -- --check
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
 
 lint-vendor-agnostic: ## Verify new Vesper tooling and features are vendor-agnostic across harnesses
 	@scripts/lint-vendor-agnostic.sh
