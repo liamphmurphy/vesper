@@ -85,6 +85,12 @@ jobs:
           components: rustfmt, clippy
       - uses: rui314/setup-mold@v1
       - uses: taiki-e/install-action@nextest
+      # The guest agent and fake-harness tests build the Go binaries and
+      # compare them with the Rust ports; they fail on CI without Go.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
