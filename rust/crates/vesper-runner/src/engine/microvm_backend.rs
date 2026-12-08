@@ -43,6 +43,9 @@ use super::microvm_spare::{
 use super::microvm_trust::{GUEST_CA_BUNDLE_PATH, apply_trust_env, install_extra_ca_certs};
 use super::outbox::{OutboxFile, read_outbox_exec, remove_outbox_exec};
 use super::sandbox_shared::{CLAUDE_AUTH_PATH, CODEX_AUTH_PATH, HOME_PATH, WORKSPACE_PATH};
+use super::videofiles::{
+    VideoFile, VideoFilesRequest, open_workspace_file_exec, read_video_files_exec,
+};
 use crate::chatmodels::{
     claude_auth_refreshed, clean_antigravity_rel_path, codex_auth_refreshed, parse_antigravity_auth,
 };
@@ -2092,6 +2095,25 @@ impl Backend for MicroVm {
         names: &'a [String],
     ) -> BoxFuture<'a, io::Result<()>> {
         Box::pin(MicroVm::remove_outbox(self, ctx, run_id, names))
+    }
+
+    fn read_video_files<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        req: &'a VideoFilesRequest,
+    ) -> BoxFuture<'a, io::Result<Vec<VideoFile>>> {
+        Box::pin(read_video_files_exec(ctx, self, run_id, req))
+    }
+
+    fn open_workspace_file<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        rel: &'a str,
+        limit: u64,
+    ) -> BoxFuture<'a, io::Result<(ProcessReader, u64)>> {
+        Box::pin(open_workspace_file_exec(ctx, self, run_id, rel, limit))
     }
 
     fn cleanup<'a>(&'a self, ctx: &'a CancellationToken) -> BoxFuture<'a, io::Result<()>> {

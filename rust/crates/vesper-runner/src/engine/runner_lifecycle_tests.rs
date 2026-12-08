@@ -11,9 +11,10 @@ use sqlx::postgres::PgPoolOptions;
 use tokio::sync::Notify;
 
 use super::*;
-use crate::engine::backend::{ExecSpec, Fake, Process};
+use crate::engine::backend::{ExecSpec, Fake, Process, ProcessReader};
 use crate::engine::outbox::OutboxFile;
 use crate::engine::test_support::setup;
+use crate::engine::videofiles::{VideoFile, VideoFilesRequest};
 use crate::store::{runner as qr, runs as qs};
 
 /// A runner whose pool never connects, for tests that touch no database.
@@ -297,6 +298,23 @@ impl Backend for BlockingCleanup {
         names: &'a [String],
     ) -> BoxFuture<'a, io::Result<()>> {
         self.inner.remove_outbox(ctx, run_id, names)
+    }
+    fn read_video_files<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        req: &'a VideoFilesRequest,
+    ) -> BoxFuture<'a, io::Result<Vec<VideoFile>>> {
+        self.inner.read_video_files(ctx, run_id, req)
+    }
+    fn open_workspace_file<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        rel: &'a str,
+        limit: u64,
+    ) -> BoxFuture<'a, io::Result<(ProcessReader, u64)>> {
+        self.inner.open_workspace_file(ctx, run_id, rel, limit)
     }
     fn cleanup<'a>(&'a self, ctx: &'a CancellationToken) -> BoxFuture<'a, io::Result<()>> {
         Box::pin(async move {
