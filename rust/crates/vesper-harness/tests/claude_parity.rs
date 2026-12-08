@@ -1,0 +1,273 @@
+//! Byte and event parity with the Go Claude Code adapter. The golden files
+//! under testdata/claude_*.json were dumped from `server/internal/harness`
+//! (ClaudeCode.NewParser, Invocation, SessionInvocation) for the same inputs.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+
+use base64::Engine;
+use serde_json::{Value, json};
+
+use vesper_harness::agentdef::Resolved;
+use vesper_harness::claude::ClaudeCode;
+use vesper_harness::core::{
+    Event, Harness, InlineImage, TOOL_HOOK_PATH, Turn, TurnResult, Usage, Workspace,
+};
+use vesper_harness::session::SessionHarness;
+
+const CRATE: &str = env!("CARGO_MANIFEST_DIR");
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(format!("{CRATE}/{path}")).unwrap()
+}
+
+fn golden(name: &str) -> Value {
+    serde_json::from_str(&read(&format!("testdata/{name}"))).unwrap()
+}
+
+/// Go decodes every JSON number in an event as float64 (and encodes whole
+/// floats without a fraction); compare numbers by value.
+fn norm(v: Value) -> Value {
+    match v {
+        Value::Number(n) => json!(n.as_f64().unwrap()),
+        Value::Array(xs) => Value::Array(xs.into_iter().map(norm).collect()),
+        Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (k, norm(v))).collect()),
+        v => v,
+    }
+}
+
+fn events_json(evs: Vec<Event>) -> Value {
+    Value::Array(
+        evs.into_iter()
+            .map(|e| json!({"type": e.kind.as_str(), "payload": e.payload}))
+            .collect(),
+    )
+}
+
+fn result_json(r: &TurnResult) -> Value {
+    json!({
+        "usage_limited": r.usage_limited,
+        "session_id": r.session_id,
+        "usage": r.usage,
+        "is_error": r.is_error,
+        "error": r.error,
+        "final_text": r.final_text,
+        "opening": r.opening,
+        "images": r.images,
+        "rate_limits": r.rate_limits,
+    })
+}
+
+fn check_parse(stream: &str, golden_name: &str) {
+    let g = golden(golden_name);
+    let baseline: Usage = serde_json::from_value(g["baseline"].clone()).unwrap();
+    let h = ClaudeCode { baseline };
+    let mut p = h.new_parser("");
+    let want_lines = g["lines"].as_array().unwrap();
+    let got_lines: Vec<&str> = stream.lines().collect();
+    assert_eq!(
+        got_lines.len(),
+        want_lines.len(),
+        "{golden_name}: line count"
+    );
+    for (i, (line, want)) in got_lines.iter().zip(want_lines).enumerate() {
+        let got = events_json(p.line(line.as_bytes()));
+        assert_eq!(
+            norm(got),
+            norm(want.clone()),
+            "{golden_name}: line {} events differ",
+            i + 1
+        );
+    }
+    assert_eq!(
+        norm(result_json(&p.result())),
+        norm(g["result"].clone()),
+        "{golden_name}: result"
+    );
+}
+
+#[test]
+fn parses_the_recorded_turn_like_go() {
+    check_parse(
+        &read("../../../server/internal/harness/testdata/claude-turn.jsonl"),
+        "claude_parse_turn.json",
+    );
+}
+
+#[test]
+fn parses_the_auth_error_like_go() {
+    check_parse(
+        &read("../../../server/internal/harness/testdata/claude-auth-error.jsonl"),
+        "claude_parse_auth_error.json",
+    );
+}
+
+/// Streaming activity, rich blocks, sub agents, rate limits, WebSearch links
+/// (clipped output, a swapped query, an error result), cache usage,
+/// resumed-session cost, harness denials, and malformed lines.
+#[test]
+fn parses_the_rich_stream_like_go() {
+    check_parse(
+        &read("testdata/claude_rich.jsonl"),
+        "claude_parse_rich.json",
+    );
+}
+
+#[test]
+fn parses_a_usage_limit_like_go() {
+    check_parse(
+        &read("testdata/claude_limit.jsonl"),
+        "claude_parse_limit.json",
+    );
+}
+
+struct Case {
+    name: String,
+    ws: Workspace,
+    turn: Turn,
+    invocation: Value,
+    session_invocation: Value,
+}
+
+fn cases() -> Vec<Case> {
+    let s = |v: &Value| v.as_str().unwrap().to_string();
+    golden("claude_invocations.json")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let w = &c["workspace"];
+            let t = &c["turn"];
+            let spec: Resolved = serde_json::from_value(t["spec"].clone()).unwrap();
+            Case {
+                name: s(&c["name"]),
+                ws: Workspace {
+                    dir: s(&w["dir"]),
+                    mcp_url: s(&w["mcp_url"]),
+                    token: s(&w["token"]),
+                    token_env: s(&w["token_env"]),
+                    policy_token: s(&w["policy_token"]),
+                    ..Workspace::default()
+                },
+                turn: Turn {
+                    spec,
+                    prompt: s(&t["prompt"]),
+                    session_id: s(&t["session_id"]),
+                    system_append: s(&t["system_append"]),
+                    config_tag: s(&t["config_tag"]),
+                    inline_images: t["inline_images"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|im| InlineImage {
+                            media_type: s(&im["media_type"]),
+                            data: base64::engine::general_purpose::STANDARD
+                                .decode(s(&im["data"]))
+                                .unwrap(),
+                        })
+                        .collect(),
+                    ..Turn::default()
+                },
+                invocation: c["invocation"].clone(),
+                session_invocation: c["session_invocation"].clone(),
+            }
+        })
+        .collect()
+}
+
+fn check_invocation(name: &str, got: &vesper_harness::core::Invocation, want: &Value) {
+    let argv: Vec<String> = serde_json::from_value(want["argv"].clone()).unwrap();
+    assert_eq!(got.argv, argv, "{name}: argv");
+    let env: BTreeMap<String, String> = serde_json::from_value(want["env"].clone()).unwrap();
+    assert_eq!(got.env, env, "{name}: env");
+    let files: BTreeMap<String, String> = serde_json::from_value(want["files"].clone()).unwrap();
+    let files: BTreeMap<String, Vec<u8>> = files
+        .into_iter()
+        .map(|(k, v)| (k, v.into_bytes()))
+        .collect();
+    assert_eq!(
+        got.files.keys().collect::<Vec<_>>(),
+        files.keys().collect::<Vec<_>>(),
+        "{name}: file names"
+    );
+    for (path, body) in &files {
+        assert!(
+            got.files[path] == *body,
+            "{name}: {path} differs:\n got {}\nwant {}",
+            String::from_utf8_lossy(&got.files[path]),
+            String::from_utf8_lossy(body)
+        );
+    }
+}
+
+/// Python-hook mode (no native hook command) writes exactly Go's argv, env
+/// and files, byte for byte.
+#[test]
+fn invocations_match_go() {
+    let cases = cases();
+    assert_eq!(cases.len(), 5);
+    for c in &cases {
+        let inv = ClaudeCode::default().invocation(&c.ws, &c.turn).unwrap();
+        check_invocation(&c.name, &inv, &c.invocation);
+        let sinv = ClaudeCode::default()
+            .session_invocation(&c.ws, &c.turn)
+            .unwrap();
+        check_invocation(
+            &format!("{} (session)", c.name),
+            &sinv,
+            &c.session_invocation,
+        );
+    }
+}
+
+/// The documented difference (core::tool_hook): with the guest's native
+/// `vesper-harness` binary the hook command runs `policy-check` and no
+/// python script is written; everything else stays Go's.
+#[test]
+fn native_hook_replaces_only_the_python_bridge() {
+    let bin = "/opt/vesper/bin/vesper-harness";
+    let native = "'/opt/vesper/bin/vesper-harness' policy-check";
+    let python = "python3 '/workspace/.vesper-run/tool-policy.py'";
+    for c in cases() {
+        let ws = Workspace {
+            policy_hook_command: vec![bin.into()],
+            ..c.ws.clone()
+        };
+        let inv = ClaudeCode::default().invocation(&ws, &c.turn).unwrap();
+        let mut want = c.invocation.clone();
+        want["env"]["VESPER_POLICY_HOOK_COMMAND"] = json!(native);
+        want["env"]["VESPER_POLICY_HOOK_PATH"] = json!(bin);
+        let files = want["files"].as_object_mut().unwrap();
+        assert!(files.remove(TOOL_HOOK_PATH).is_some(), "{}", c.name);
+        for (path, body) in files.iter_mut() {
+            if path.ends_with("claude-settings.json") {
+                // The command is a JSON string inside the settings file.
+                let quoted = |s: &str| serde_json::to_string(s).unwrap();
+                *body = json!(
+                    body.as_str()
+                        .unwrap()
+                        .replace(&quoted(python), &quoted(native))
+                );
+            }
+        }
+        check_invocation(&format!("{} (native)", c.name), &inv, &want);
+        // Sessions answer hooks in-process: no command either way.
+        let sinv = ClaudeCode::default()
+            .session_invocation(&ws, &c.turn)
+            .unwrap();
+        check_invocation(
+            &format!("{} (native session)", c.name),
+            &sinv,
+            &c.session_invocation,
+        );
+    }
+}
+
+#[test]
+fn harness_surface() {
+    let h = ClaudeCode::default();
+    assert_eq!(h.name(), "claude-code");
+    assert!(h.as_session().is_some());
+    assert!(h.as_persistent().is_some());
+}

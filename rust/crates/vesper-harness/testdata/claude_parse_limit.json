@@ -1,0 +1,76 @@
+{
+  "baseline": {
+    "session_id": "other",
+    "session_cost_usd": 9,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_reported_input_tokens": 0,
+    "cached_tokens": 0,
+    "tool_calls": 0,
+    "cost_usd": 0,
+    "cost_source": ""
+  },
+  "lines": [
+    [
+      {
+        "payload": {
+          "harness": "claude-code",
+          "model": "m",
+          "session_id": "s2",
+          "state": "harness_started"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "Claude AI usage limit reached"
+        },
+        "type": "message"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "cache_reported_input_tokens": 0,
+          "cached_tokens": -3,
+          "cost_known": false,
+          "cost_source": "unknown",
+          "cost_usd": null,
+          "duration_ms": 0,
+          "input_tokens": 2,
+          "num_turns": 0,
+          "output_tokens": 0
+        },
+        "type": "usage"
+      },
+      {
+        "payload": {
+          "message": "Hit your session limit · resets 9pm (America/Los_Angeles)"
+        },
+        "type": "error"
+      }
+    ]
+  ],
+  "result": {
+    "error": "Hit your session limit · resets 9pm (America/Los_Angeles)",
+    "final_text": "Claude AI usage limit reached",
+    "images": [],
+    "is_error": true,
+    "opening": "",
+    "rate_limits": [],
+    "session_id": "s2",
+    "usage": {
+      "input_tokens": 2,
+      "output_tokens": 0,
+      "cache_reported_input_tokens": 0,
+      "cached_tokens": -3,
+      "tool_calls": 0,
+      "cost_usd": 0,
+      "cost_source": "unknown"
+    },
+    "usage_limited": true
+  }
+}

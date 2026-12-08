@@ -1,0 +1,58 @@
+{
+  "err": {
+    "response": {
+      "error": "unsupported control request: foo",
+      "request_id": "r2",
+      "subtype": "error"
+    },
+    "type": "control_response"
+  },
+  "ok": {
+    "response": {
+      "request_id": "r1",
+      "response": {
+        "behavior": "allow",
+        "updatedInput": {
+          "a": 1
+        }
+      },
+      "subtype": "success"
+    },
+    "type": "control_response"
+  },
+  "user_images": {
+    "message": {
+      "content": [
+        {
+          "text": "look",
+          "type": "text"
+        },
+        {
+          "source": {
+            "data": "iVBORwABAg==",
+            "media_type": "image/png",
+            "type": "base64"
+          },
+          "type": "image"
+        },
+        {
+          "source": {
+            "data": "anBlZ2RhdGE=",
+            "media_type": "image/jpeg",
+            "type": "base64"
+          },
+          "type": "image"
+        }
+      ],
+      "role": "user"
+    },
+    "type": "user"
+  },
+  "user_plain": {
+    "message": {
+      "content": "hello \u003cb\u003e",
+      "role": "user"
+    },
+    "type": "user"
+  }
+}

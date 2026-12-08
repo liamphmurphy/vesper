@@ -81,6 +81,12 @@ impl ReplyScanner {
         ReplyScanner::default()
     }
 
+    /// Whether the reply is inside a code fence, where the prose activity
+    /// threshold doesn't apply (a block's body isn't "writing a reply").
+    pub fn in_fence(&self) -> bool {
+        self.in_fence
+    }
+
     pub fn feed(&mut self, mut text: &str) -> Vec<Event> {
         let mut out = Vec::new();
         while let Some(i) = text.find('\n') {
