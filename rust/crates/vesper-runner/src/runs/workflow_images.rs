@@ -4,11 +4,7 @@
 //! Generate -> Verify -> Gate -> Chat delivers Generate's image even though
 //! Verify only writes text.
 //!
-//! Picking an engine (Go `PickImageEngineWith`, `image_engine.go`, not ported
-//! yet) joins as the stand-in [`ImageEnginePicker`] on
-//! [`WorkflowSeams`](super::workflow::WorkflowSeams): without one an image
-//! step fails with "Image steps aren't available to this process". The
-//! engine names and `ImageEnginePreference` are mirrored privately.
+//! Picking an engine is [`image_engine`](super::image_engine)'s.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
@@ -22,14 +18,14 @@ use vesper_core::error::AppError;
 use vesper_harness::agentdef::can_make_images;
 
 use super::chat_personas::chat_speaker_id;
+pub(super) use super::image_engine::{ENGINE_AUTO, ENGINE_GEMINI, GeminiImageInfo};
+use super::image_engine::{image_engine_preference, pick_image_engine_with};
 use super::workflow::WorkflowEngine;
 use super::workflow_graph::{
     NODE_AGENT, WorkflowGraph, WorkflowNode, workflow_order, workflow_parents,
 };
-use crate::chatmodels::Harness;
 use crate::personas::store::get_persona;
 use crate::store::models::ChatSession;
-use crate::store::runner;
 use crate::store::workflows::{self as qw, LatestWorkflowStepsRow, ListWorkflowRunImagesRow};
 
 fn db(e: sqlx::Error) -> AppError {
@@ -42,10 +38,6 @@ pub const MAX_WORKFLOW_IMAGES_PER_STEP: usize = 4;
 const MAX_WORKFLOW_INPUT_IMAGES: usize = 8;
 /// Bounds model discovery, which runs under the chat's lock.
 const WORKFLOW_IMAGE_LOOKUP: Duration = Duration::from_secs(20);
-
-/// Go's `EngineAuto` and `EngineGemini` (`image_engine.go`, not ported yet).
-pub(super) const ENGINE_AUTO: &str = "auto";
-pub(super) const ENGINE_GEMINI: &str = "gemini";
 
 /// The step instructions' image section, with `%d` replaced by
 /// [`MAX_WORKFLOW_IMAGES_PER_STEP`] (Go `workflowImageInstructions`).
@@ -216,55 +208,10 @@ pub(super) async fn workflow_image_persona(
     }
 }
 
-/// The Gemini API image provider's readiness (Go `GeminiImageInfo`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GeminiImageInfo {
-    pub available: bool,
-    pub model: String,
-    pub reason: String,
-}
-
-/// An image engine and model chosen for a request, or the reason none was.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ImagePick {
-    pub engine: String,
-    pub model: String,
-    pub reason: String,
-}
-
-/// Chooses the engine and model that make an image (Go `PickImageEngineWith`,
-/// `image_engine.go`): `preference` is an engine, `auto` or empty. A
-/// stand-in until that file is ported.
-pub trait ImageEnginePicker: Send + Sync {
-    fn pick(&self, catalog: &[Harness], gemini: &GeminiImageInfo, preference: &str) -> ImagePick;
-}
-
 /// Reports whether the Gemini media provider is ready for image generation in
 /// a workspace: (model, available, reason) (Go `Service.GeminiImageStatus`).
 pub type GeminiImageStatusFn =
     Arc<dyn Fn(Uuid) -> BoxFuture<'static, (String, bool, String)> + Send + Sync>;
-
-/// The engine a request should use: the persona's own choice when it has one,
-/// else the workspace's (Go `ImageEnginePreference`, `image_engine.go`).
-async fn image_engine_preference(
-    conn: &mut PgConnection,
-    ws: Uuid,
-    persona_engine: &str,
-) -> Result<String, AppError> {
-    if !persona_engine.is_empty() && persona_engine != ENGINE_AUTO {
-        return Ok(persona_engine.to_owned());
-    }
-    let Some(engine) = runner::workspace_image_engine(&mut *conn, ws)
-        .await
-        .map_err(db)?
-    else {
-        return Ok(ENGINE_AUTO.to_owned());
-    };
-    if persona_engine == ENGINE_AUTO {
-        return Ok(ENGINE_AUTO.to_owned());
-    }
-    Ok(engine)
-}
 
 impl WorkflowEngine {
     /// Picks the harness and model for an image step: the step's own engine,
@@ -288,13 +235,6 @@ impl WorkflowEngine {
         {
             return Ok((chat.harness.clone(), chat.model.clone(), String::new()));
         }
-        let Some(picker) = &self.seams.image_engines else {
-            return Ok((
-                String::new(),
-                String::new(),
-                "Image steps aren't available to this process.".to_owned(),
-            ));
-        };
         // Go bounds the lookup with a context deadline, which fails the call.
         let catalog = tokio::time::timeout(
             WORKFLOW_IMAGE_LOOKUP,
@@ -303,18 +243,16 @@ impl WorkflowEngine {
         .await
         .map_err(|_| AppError::internal("context deadline exceeded"))??;
         let gemini = self.gemini_image_info(chat.workspace_id).await;
-        let pick = picker.pick(&catalog, &gemini, &preference);
-        if !pick.reason.is_empty() {
-            return Ok((
+        match pick_image_engine_with(&catalog, &gemini, &preference) {
+            Ok((engine, model)) => Ok((engine, model, String::new())),
+            Err(reason) => Ok((
                 String::new(),
                 String::new(),
                 format!(
-                    "Image steps need an image engine: {}. Configure one in Settings → Workspace → Media providers, then run this again.",
-                    pick.reason
+                    "Image steps need an image engine: {reason}. Configure one in Settings → Workspace → Media providers, then run this again."
                 ),
-            ));
+            )),
         }
-        Ok((pick.engine, pick.model, String::new()))
     }
 
     async fn gemini_image_info(&self, ws: Uuid) -> GeminiImageInfo {

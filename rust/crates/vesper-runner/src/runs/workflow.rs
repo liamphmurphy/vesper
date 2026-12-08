@@ -41,9 +41,9 @@ use super::workflow_graph::{
     validate_workflow, walk_workflow, workflow_children, workflow_parents, workflow_schedule,
 };
 use super::workflow_images::{
-    ENGINE_GEMINI, GeminiImageStatusFn, ImageEnginePicker, strip_workflow_image_links,
-    workflow_image_instructions, workflow_image_instructions_collected, workflow_image_persona,
-    workflow_image_title, workflow_input_images, workflow_step_wanted_image,
+    ENGINE_GEMINI, GeminiImageStatusFn, strip_workflow_image_links, workflow_image_instructions,
+    workflow_image_instructions_collected, workflow_image_persona, workflow_image_title,
+    workflow_input_images, workflow_step_wanted_image,
 };
 use super::{Service, TERMINAL, event, truncate};
 use crate::chatmodels::Catalog;
@@ -145,8 +145,6 @@ pub struct WorkflowSeams {
     pub sheets: Option<Arc<dyn WorkflowSheets>>,
     /// Go's `WebhookTransport` and `usersecrets.SafeTransport`.
     pub webhook: Option<Arc<dyn WebhookSender>>,
-    /// Go `image_engine.go`'s `PickImageEngineWith`.
-    pub image_engines: Option<Arc<dyn ImageEnginePicker>>,
     /// Go `WorkflowEngine.GeminiImageStatus`.
     pub gemini_image_status: Option<GeminiImageStatusFn>,
 }

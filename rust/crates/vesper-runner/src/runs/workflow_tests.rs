@@ -16,7 +16,7 @@ use crate::runs::workflow_actions::{
     WorkflowSheet, WorkflowSheets, WorkflowWorkbook,
 };
 use crate::runs::workflow_graph::{WorkflowConfig, WorkflowEdge};
-use crate::runs::workflow_images::{GeminiImageInfo, ImagePick, workflow_step_input_images};
+use crate::runs::workflow_images::workflow_step_input_images;
 use crate::store::runs as qr;
 
 struct Env {
@@ -2092,34 +2092,6 @@ async fn an_agent_step_is_frozen_read_only_with_its_overrides() {
     assert_ne!(run.state, "failed", "{}", run.error);
 }
 
-struct Picker;
-
-impl ImageEnginePicker for Picker {
-    fn pick(
-        &self,
-        _catalog: &[crate::chatmodels::Harness],
-        gemini: &GeminiImageInfo,
-        preference: &str,
-    ) -> ImagePick {
-        match preference {
-            "gemini" if gemini.available => ImagePick {
-                engine: "gemini".into(),
-                model: gemini.model.clone(),
-                reason: String::new(),
-            },
-            "gemini" => ImagePick {
-                reason: "Gemini API isn't configured".into(),
-                ..Default::default()
-            },
-            _ => ImagePick {
-                engine: "codex".into(),
-                model: "img-model".into(),
-                reason: String::new(),
-            },
-        }
-    }
-}
-
 #[tokio::test]
 async fn an_image_step_needs_a_persona_and_an_engine() {
     let Some(mut e) = env().await else { return };
@@ -2164,17 +2136,30 @@ async fn an_image_step_needs_a_persona_and_an_engine() {
         .unwrap();
     sqlx::query("UPDATE chat_sessions SET persona_id = (SELECT id FROM personas WHERE workspace_id = $1 LIMIT 1), speaker_persona_id = NULL, harness = 'claude-code', model = 'm' WHERE id = $2")
         .bind(e.ws).bind(chat.id).execute(&e.svc.pool).await.unwrap();
-    // No engine picker in this process.
+    // No harness in the catalog can make images.
     let run = e.start(&w, chat.id).await;
-    assert_eq!(
-        run.error,
-        "gen: Image steps aren't available to this process."
+    assert!(
+        run.error
+            .starts_with("gen: Image steps need an image engine: no image engine is connected ("),
+        "{}",
+        run.error
     );
 
-    e.svc.workflow_seams = Some(WorkflowSeams {
-        image_engines: Some(Arc::new(Picker)),
-        ..Default::default()
-    });
+    // Codex lists a model, so the ported picker chooses it.
+    e.svc.model_discovery = Some(Arc::new(|harness, _k| {
+        Box::pin(async move {
+            Ok(if harness == "codex" {
+                vec![crate::chatmodels::Model {
+                    id: "img-model".to_owned(),
+                    label: "Img".to_owned(),
+                    default: true,
+                    ..Default::default()
+                }]
+            } else {
+                vec![]
+            })
+        })
+    }));
     let run = e.start(&w, chat.id).await;
     assert_eq!(run.state, "running", "{}", run.error);
     let spec = e.agent_spec(run.id, "gen").await;
@@ -2204,7 +2189,6 @@ async fn an_image_step_needs_a_persona_and_an_engine() {
 
     // The Gemini API is called directly: the options carry the engine.
     e.svc.workflow_seams = Some(WorkflowSeams {
-        image_engines: Some(Arc::new(Picker)),
         gemini_image_status: Some(Arc::new(|_ws| {
             Box::pin(async { ("gem-img".to_owned(), true, String::new()) })
         })),
