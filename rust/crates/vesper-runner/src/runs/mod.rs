@@ -10,6 +10,11 @@ pub mod approvals;
 pub mod attachments;
 pub mod brief;
 pub mod chat;
+pub mod chat_checklists;
+pub mod chat_classifiers;
+pub mod chat_compact;
+pub mod chat_interrupt;
+pub mod chat_personas;
 pub mod chat_tools;
 pub mod coordinator_spec;
 pub mod files;
@@ -17,6 +22,7 @@ pub mod handoff;
 pub mod inbox;
 pub mod schedule;
 pub mod shellpolicy;
+pub mod spaces;
 pub mod subagents;
 pub mod toolpolicy;
 
@@ -88,6 +94,24 @@ pub struct Service {
     /// Mirrors the runner's `ROLLOVER_CONTEXT_TOKENS`: a run at least this
     /// large continues in a fresh session. 0 is off.
     pub rollover_context_tokens: i64,
+    /// Resolves a chat message's context refs (Go `ResolveChatRefs`,
+    /// `chatrefs.go`). A stand-in until that domain is ported: without one
+    /// only messages with no refs can be posted.
+    pub chat_refs: Option<Arc<dyn chat::ChatRefResolver>>,
+    /// Loads a handoff's canvases, image prompts and git brief (Go
+    /// `loadHandoffContext` and `buildChatGitBrief`). A stand-in until those
+    /// domains are ported: without one a handoff carries only messages.
+    pub handoff_artifacts: Option<Arc<dyn chat::HandoffArtifacts>>,
+    /// Stops a deleted chat's research and workflow runs (Go
+    /// `stopResearchForChat`, `stopWorkflowsForChat`). A stand-in until those
+    /// domains are ported: without one they are left running.
+    pub chat_work: Option<Arc<dyn chat::ChatWorkStopper>>,
+    /// Prefetches YouTube transcripts a message links (Go `Transcripts`). A
+    /// stand-in until that domain is ported: without one nothing is fetched.
+    pub transcripts: Option<Arc<dyn chat::TranscriptPrefetcher>>,
+    /// The repository catalog (Go `Repositories`); `None` builds one over
+    /// `pool` and `secrets`.
+    pub repository_catalog: Option<Arc<crate::repositories::Service>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -113,6 +137,11 @@ impl Service {
             poll: None,
             handoff_chars: None,
             rollover_context_tokens: 0,
+            chat_refs: None,
+            handoff_artifacts: None,
+            chat_work: None,
+            transcripts: None,
+            repository_catalog: None,
         }
     }
 }
