@@ -10,11 +10,16 @@ publish = false
 workspace = true
 
 [dependencies]
+base64.workspace = true
+bytes.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# raw_value keeps request/response `v` payloads as raw JSON (Go's
+# json.RawMessage) so struct field order survives re-encoding.
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 tokio.workspace = true
-bytes.workspace = true
+tokio-util.workspace = true
 
 [dev-dependencies]
+hex.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
