@@ -1093,6 +1093,52 @@ pub async fn expire_model_listings<'e>(db: impl PgExecutor<'e>) -> sqlx::Result<
         .map(|r| r.rows_affected())
 }
 
+/// MarkProviderLimited (`provider_limits.sql`): a workspace's account for a
+/// harness is exhausted until `until`.
+pub async fn mark_provider_limited<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    harness: &str,
+    until: DateTime<Utc>,
+    reason: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO provider_limits (workspace_id, harness, until, reason)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (workspace_id, harness)
+DO UPDATE SET until = EXCLUDED.until, reason = EXCLUDED.reason, updated_at = now()",
+    )
+    .bind(workspace_id)
+    .bind(harness)
+    .bind(until)
+    .bind(reason)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+/// ActiveProviderLimitsRow (`provider_limits.sql`).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct ActiveProviderLimitsRow {
+    pub harness: String,
+    pub until: DateTime<Utc>,
+}
+
+/// ActiveProviderLimits (`provider_limits.sql`): the harnesses a workspace
+/// can't use right now.
+pub async fn active_provider_limits<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+) -> sqlx::Result<Vec<ActiveProviderLimitsRow>> {
+    sqlx::query_as(
+        "SELECT harness, until FROM provider_limits
+WHERE workspace_id = $1 AND until > now()",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await
+}
+
 /// ClearProviderLimit (`provider_limits.sql`).
 pub async fn clear_provider_limit<'e>(
     db: impl PgExecutor<'e>,

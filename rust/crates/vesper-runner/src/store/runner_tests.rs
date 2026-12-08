@@ -558,6 +558,51 @@ async fn runner_core_reads() {
     .execute(db)
     .await
     .unwrap();
+    // Only unexpired limits are active; marking again moves the deadline.
+    mark_provider_limited(
+        db,
+        e.ws,
+        "antigravity",
+        Utc::now() - Duration::hours(1),
+        "old",
+    )
+    .await
+    .unwrap();
+    let mut active: Vec<String> = active_provider_limits(db, e.ws)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| l.harness)
+        .collect();
+    active.sort();
+    assert_eq!(active, ["claude-code", "codex"]);
+    mark_provider_limited(
+        db,
+        e.ws,
+        "antigravity",
+        Utc::now() + Duration::hours(2),
+        "new",
+    )
+    .await
+    .unwrap();
+    mark_provider_limited(
+        db,
+        e.ws,
+        "antigravity",
+        Utc::now() + Duration::hours(3),
+        "newer",
+    )
+    .await
+    .unwrap();
+    let reason: String = sqlx::query_scalar(
+        "SELECT reason FROM provider_limits WHERE workspace_id = $1 AND harness = 'antigravity'",
+    )
+    .bind(e.ws)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(reason, "newer");
+    clear_provider_limit(db, e.ws, "antigravity").await.unwrap();
     clear_provider_limit(db, e.ws, "codex").await.unwrap();
     let left: Vec<String> =
         sqlx::query_scalar("SELECT harness FROM provider_limits WHERE workspace_id = $1")
