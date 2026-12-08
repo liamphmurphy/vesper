@@ -192,6 +192,7 @@ pub struct MemDriver {
     started: Mutex<Vec<VmConfig>>,
     vms: Mutex<Vec<Arc<MemVm>>>,
     handler: Option<VSockHandler>,
+    extra_listeners: Mutex<HashMap<u32, VSockHandler>>,
 }
 
 impl MemDriver {
@@ -204,11 +205,20 @@ impl MemDriver {
             started: Mutex::new(Vec::new()),
             vms: Mutex::new(Vec::new()),
             handler: Some(handler),
+            extra_listeners: Mutex::new(HashMap::new()),
         }
     }
 
     /// Starts a [`MemVm`] and returns its concrete handle for test assertions.
-    pub fn start_mem(&self, cfg: VmConfig) -> Arc<MemVm> {
+    pub fn start_mem(&self, mut cfg: VmConfig) -> Arc<MemVm> {
+        for (port, h) in self
+            .extra_listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            cfg.listeners.entry(*port).or_insert_with(|| h.clone());
+        }
         {
             let mut started = self.started.lock().unwrap_or_else(|e| e.into_inner());
             started.push(cfg.clone());
@@ -232,6 +242,15 @@ impl MemDriver {
             .unwrap_or_else(|e| e.into_inner())
             .push(Arc::clone(&vm));
         vm
+    }
+
+    /// Serves `port` in every VM started after this call (the guest side of a
+    /// service a test stands in for, such as dockerd).
+    pub fn listen(&self, port: u32, handler: VSockHandler) {
+        self.extra_listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(port, handler);
     }
 
     /// The VMs started so far, in order.

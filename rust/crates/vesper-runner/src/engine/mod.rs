@@ -71,5 +71,6 @@ pub mod war_room;
 pub mod workflow_images;
 // MicroVM backend (Phase 1c).
 pub mod microvm_backend;
+pub mod microvm_docker;
 pub mod microvm_utility;
 pub mod sandbox_shared;

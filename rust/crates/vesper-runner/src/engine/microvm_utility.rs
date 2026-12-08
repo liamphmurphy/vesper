@@ -250,7 +250,7 @@ impl MicroVm {
         };
         Ok(Box::new(MicroVmLoginProc {
             vm,
-            egress: eg,
+            _egress: eg,
             rp: Arc::new(rp),
             out: StdMutex::new(Some(Box::new(out_r))),
             input: StdMutex::new(input),
@@ -262,7 +262,8 @@ impl MicroVm {
 /// A sign-in CLI running in a utility VM.
 struct MicroVmLoginProc {
     vm: Arc<dyn Vm>,
-    egress: Arc<Egress>,
+    /// Serves the VM's egress; dropped with the process.
+    _egress: Arc<Egress>,
     rp: Arc<vesper_guest_proto::RemoteProcess<Box<dyn crate::microvm::ByteStream>>>,
     out: StdMutex<Option<ProcessReader>>,
     input: StdMutex<Option<ProcessWriter>>,
@@ -335,7 +336,6 @@ impl LoginProcess for MicroVmLoginProc {
             let _ = self.rp.stdin().close().await;
             let _ = self.rp.signal(9).await;
             let _ = within(Duration::from_secs(5), self.vm.stop()).await;
-            let _ = &self.egress;
         })
     }
 }
