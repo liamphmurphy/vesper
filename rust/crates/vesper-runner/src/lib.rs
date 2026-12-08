@@ -9,5 +9,7 @@
 pub mod capprofile;
 pub mod codemode;
 pub mod ingestguard;
+pub mod microvm;
 pub mod policy;
 pub mod schedule;
+pub mod vmdeps;

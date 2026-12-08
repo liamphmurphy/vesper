@@ -1,0 +1,2124 @@
+//! Host-side strictly-downward pull-through package cache served to microVMs at
+//! `http://cache.vesper.internal`.
+//!
+//! Ported from `server/internal/runner/microvm/cache.go`. Guest VMs can read
+//! through host upstream fetches (`/goproxy/`, `/npm/`, `/nix/`, `/v2/`) but
+//! can never push to or pollute shared host caches.
+
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::Request;
+use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use bytes::Bytes;
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, WWW_AUTHENTICATE};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use rand::Rng as _;
+use regex::Regex;
+use ring::rand::{SecureRandom as _, SystemRandom};
+use ring::signature::{Ed25519KeyPair, KeyPair as _};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use tokio::sync::Mutex as AsyncMutex;
+use url::Url;
+
+use super::egress::INTERNAL_CACHE_HOST;
+
+pub const CACHE_KIND_GOMOD: &str = "gomod";
+pub const CACHE_KIND_NPM: &str = "npm";
+pub const CACHE_KIND_NIX: &str = "nix";
+pub const CACHE_KIND_OCI: &str = "oci";
+
+/// Throttles mtime updates on immutable cache hits so LRU/age eviction
+/// preserves actively used artifacts without per-hit syscall churn.
+pub const DEFAULT_CACHE_HIT_TOUCH_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+
+/// Keeps unreferenced Nix cache artifacts warm across at least two bi-weekly
+/// pin refreshes before eviction.
+pub const DEFAULT_NIX_CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
+
+/// Caps the host pull-through Nix cache at 8 GiB.
+pub const DEFAULT_NIX_CACHE_MAX_BYTES: u64 = 8 << 30;
+
+const MAX_CACHE_BODY_BYTES: usize = 512 << 20;
+const MAX_BEARER_BODY_BYTES: usize = 1 << 20;
+const NIX_KEY_NAME: &str = "vesper-cache-1";
+
+static HEADER_VESPER_CACHE: HeaderName = HeaderName::from_static("x-vesper-cache");
+static HEADER_DOCKER_CONTENT_DIGEST: HeaderName = HeaderName::from_static("docker-content-digest");
+static HEADER_DOCKER_API_VERSION: HeaderName =
+    HeaderName::from_static("docker-distribution-api-version");
+
+/// In-process request extension marking a cache request as offline-only (local
+/// disk hits only, zero upstream fetches). Because this lives in
+/// `http::Extensions` rather than HTTP headers, guest VMs cannot spoof it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheOfflineOnly(pub bool);
+
+/// Attaches the offline-only flag to an HTTP request's in-process extensions.
+pub fn with_cache_offline_only<B>(
+    mut req: http::Request<B>,
+    offline_only: bool,
+) -> http::Request<B> {
+    req.extensions_mut().insert(CacheOfflineOnly(offline_only));
+    req
+}
+
+/// Reports whether a request is restricted to local disk cache hits only.
+pub fn is_cache_offline_only<B>(req: &http::Request<B>) -> bool {
+    req.extensions()
+        .get::<CacheOfflineOnly>()
+        .is_some_and(|flag| flag.0)
+}
+
+/// Read-only EROFS drive descriptor for attaching compacted cache snapshots to
+/// newly booted microVMs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErofsDrive {
+    pub path: String,
+    pub read_only: bool,
+}
+
+/// Alias matching Go's `DriveSpec` return type for `latest_erofs_drives`.
+pub type DriveSpec = ErofsDrive;
+
+/// Errors returned by [`CacheStore`] construction and maintenance operations.
+#[derive(Debug, thiserror::Error)]
+pub enum CacheError {
+    #[error("microvm: cache dir is required")]
+    MissingDir,
+    #[error("unknown cache kind {0:?}")]
+    UnknownKind(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("nix cache key: {0}")]
+    NixKey(String),
+    #[error("upstream cache fetch disabled while public egress is denied")]
+    OfflineOnly,
+    #[error("upstream HTTP error: {0}")]
+    Http(String),
+    #[error("oci auth: {0}")]
+    OciAuth(String),
+    #[error("mkfs.erofs not found in PATH")]
+    MkfsNotFound,
+    #[error("mkfs.erofs failed: {0}")]
+    MkfsFailed(String),
+}
+
+/// Clock callback type used by [`CacheStoreConfig`] for deterministic tests.
+pub type ClockFn = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+
+/// Configures host-side pull-through caches served to microVMs at
+/// `http://cache.vesper.internal`.
+#[derive(Clone)]
+pub struct CacheStoreConfig {
+    pub dir: PathBuf,
+    /// Defaults to `https://proxy.golang.org`.
+    pub go_upstream: String,
+    /// Defaults to `https://registry.npmjs.org`.
+    pub npm_upstream: String,
+    /// Defaults to `https://cache.nixos.org`.
+    pub nix_upstream: String,
+    /// Defaults to `https://registry-1.docker.io`.
+    pub oci_upstream: String,
+    pub http_client: Option<reqwest::Client>,
+    /// `None` uses [`DEFAULT_CACHE_HIT_TOUCH_INTERVAL`]; `Some(Duration::ZERO)`
+    /// disables mtime touches on cache hits.
+    pub hit_touch_interval: Option<Duration>,
+    /// Optional clock for tests; defaults to [`SystemTime::now`].
+    pub now: Option<ClockFn>,
+}
+
+impl Default for CacheStoreConfig {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::new(),
+            go_upstream: "https://proxy.golang.org".to_owned(),
+            npm_upstream: "https://registry.npmjs.org".to_owned(),
+            nix_upstream: "https://cache.nixos.org".to_owned(),
+            oci_upstream: "https://registry-1.docker.io".to_owned(),
+            http_client: None,
+            hit_touch_interval: None,
+            now: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for CacheStoreConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CacheStoreConfig")
+            .field("dir", &self.dir)
+            .field("go_upstream", &self.go_upstream)
+            .field("npm_upstream", &self.npm_upstream)
+            .field("nix_upstream", &self.nix_upstream)
+            .field("oci_upstream", &self.oci_upstream)
+            .field("hit_touch_interval", &self.hit_touch_interval)
+            .finish()
+    }
+}
+
+#[derive(Debug, Default)]
+struct CacheCounters {
+    hits: AtomicI64,
+    misses: AtomicI64,
+}
+
+/// Summarizes disk usage and pull-through hit statistics for one cache bucket
+/// (`nix`, `oci`, `gomod`, `npm`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CacheBucketStats {
+    pub kind: String,
+    pub bytes: i64,
+    pub objects: usize,
+    pub hits: i64,
+    pub misses: i64,
+    pub hit_rate: f64,
+    pub route_path: String,
+}
+
+/// Summarizes all host-side strictly-downward pull-through caches.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CacheStats {
+    pub total_bytes: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub nix_public_key: String,
+    pub nix_closures: usize,
+    pub buckets: Vec<CacheBucketStats>,
+}
+
+/// Manages immutable host-side caches, signed Nix binary cache metadata, and
+/// EROFS snapshot compaction.
+pub struct CacheStore {
+    cfg: CacheStoreConfig,
+    client: reqwest::Client,
+    nix_key_name: String,
+    nix_pub_key: String,
+    nix_key_pair: Ed25519KeyPair,
+    counters: HashMap<&'static str, CacheCounters>,
+    write_mu: Mutex<()>,
+    compact_mu: AsyncMutex<()>,
+}
+
+impl std::fmt::Debug for CacheStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CacheStore")
+            .field("cfg", &self.cfg)
+            .field("nix_pub_key", &self.nix_pub_key)
+            .finish()
+    }
+}
+
+impl CacheStore {
+    /// Creates a new [`CacheStore`], initializing bucket directories and
+    /// loading or generating the persistent Ed25519 Nix cache signing key.
+    pub fn new(mut cfg: CacheStoreConfig) -> Result<Self, CacheError> {
+        if cfg.dir.as_os_str().is_empty() {
+            return Err(CacheError::MissingDir);
+        }
+        if cfg.go_upstream.is_empty() {
+            cfg.go_upstream = "https://proxy.golang.org".to_owned();
+        }
+        if cfg.npm_upstream.is_empty() {
+            cfg.npm_upstream = "https://registry.npmjs.org".to_owned();
+        }
+        if cfg.nix_upstream.is_empty() {
+            cfg.nix_upstream = "https://cache.nixos.org".to_owned();
+        }
+        if cfg.oci_upstream.is_empty() {
+            cfg.oci_upstream = "https://registry-1.docker.io".to_owned();
+        }
+        for kind in [
+            CACHE_KIND_GOMOD,
+            CACHE_KIND_NPM,
+            CACHE_KIND_NIX,
+            CACHE_KIND_OCI,
+            "erofs",
+        ] {
+            fs::create_dir_all(cfg.dir.join(kind))?;
+        }
+        let client = match cfg.http_client.clone() {
+            Some(c) => c,
+            None => reqwest::Client::builder()
+                .timeout(Duration::from_secs(60))
+                .build()
+                .map_err(|e| CacheError::Http(e.to_string()))?,
+        };
+        let (nix_key_pair, nix_pub_key) = load_or_create_nix_key(&cfg.dir, NIX_KEY_NAME)?;
+        let mut counters = HashMap::with_capacity(4);
+        counters.insert(CACHE_KIND_NIX, CacheCounters::default());
+        counters.insert(CACHE_KIND_OCI, CacheCounters::default());
+        counters.insert(CACHE_KIND_GOMOD, CacheCounters::default());
+        counters.insert(CACHE_KIND_NPM, CacheCounters::default());
+
+        Ok(Self {
+            cfg,
+            client,
+            nix_key_name: NIX_KEY_NAME.to_owned(),
+            nix_pub_key,
+            nix_key_pair,
+            counters,
+            write_mu: Mutex::new(()),
+            compact_mu: AsyncMutex::new(()),
+        })
+    }
+
+    /// Returns the Nix binary cache public key (`"vesper-cache-1:<base64>"`).
+    pub fn nix_public_key(&self) -> &str {
+        &self.nix_pub_key
+    }
+
+    /// Returns the effective mtime touch throttle interval for immutable hits.
+    pub fn hit_touch_interval(&self) -> Duration {
+        self.cfg
+            .hit_touch_interval
+            .unwrap_or(DEFAULT_CACHE_HIT_TOUCH_INTERVAL)
+    }
+
+    /// Builds an [`axum::Router`] serving all pull-through cache routes.
+    ///
+    /// Reads the in-process [`CacheOfflineOnly`] extension from each request so
+    /// [`super::egress::Egress`] can enforce offline-only mode without relying
+    /// on spoofable HTTP headers.
+    pub fn router(self: Arc<Self>) -> Router {
+        Router::new().fallback(move |req: Request| {
+            let store = Arc::clone(&self);
+            async move {
+                let offline_only = is_cache_offline_only(&req);
+                store.serve_request(req, offline_only).await
+            }
+        })
+    }
+
+    /// Handles a single read-only pull-through HTTP request for `/goproxy/`,
+    /// `/npm/`, `/nix/`, or `/v2/`.
+    pub async fn serve_request(&self, req: Request, offline_only: bool) -> Response {
+        let method = req.method().clone();
+        if method != Method::GET && method != Method::HEAD {
+            return text_response(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "vesper cache is read-only from inside microVMs\n",
+            );
+        }
+
+        let raw_path = req.uri().path().to_owned();
+        if raw_path.contains("..") {
+            return text_response(StatusCode::BAD_REQUEST, "invalid path\n");
+        }
+        let cleaned = clean_url_path(&raw_path);
+        let accept = req
+            .headers()
+            .get(ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let path_and_query = req
+            .uri()
+            .path_and_query()
+            .map(|pq| pq.as_str().to_owned())
+            .unwrap_or_else(|| raw_path.clone());
+
+        if cleaned.starts_with("/goproxy/") {
+            let rel = raw_path.strip_prefix("/goproxy").unwrap_or("");
+            self.handle_goproxy(&method, rel, accept.as_deref(), offline_only)
+                .await
+        } else if cleaned.starts_with("/npm/") {
+            let rel = raw_path.strip_prefix("/npm").unwrap_or("");
+            self.handle_npm(&method, rel, accept.as_deref(), offline_only)
+                .await
+        } else if cleaned.starts_with("/nix/") {
+            let rel = raw_path.strip_prefix("/nix").unwrap_or("");
+            self.handle_nix(&method, rel, accept.as_deref(), offline_only)
+                .await
+        } else if cleaned == "/v2" || cleaned.starts_with("/v2/") {
+            self.handle_oci(
+                &method,
+                &raw_path,
+                &path_and_query,
+                accept.as_deref(),
+                offline_only,
+            )
+            .await
+        } else {
+            StatusCode::NOT_FOUND.into_response()
+        }
+    }
+
+    /// Walks the host pull-through cache directories and combines disk totals
+    /// with live hit/miss counters.
+    pub fn stats(&self) -> CacheStats {
+        const ORDER: [(&str, &str); 4] = [
+            (CACHE_KIND_NIX, "/nix/"),
+            (CACHE_KIND_OCI, "/v2/"),
+            (CACHE_KIND_GOMOD, "/goproxy/"),
+            (CACHE_KIND_NPM, "/npm/"),
+        ];
+
+        let mut out = CacheStats {
+            total_bytes: 0,
+            nix_public_key: self.nix_pub_key.clone(),
+            nix_closures: 0,
+            buckets: Vec::with_capacity(ORDER.len()),
+        };
+
+        for (kind, route) in ORDER {
+            let mut bytes_total: i64 = 0;
+            let mut obj_count: usize = 0;
+            let mut nix_closures: usize = 0;
+            let dir = self.cfg.dir.join(kind);
+            walk_files(&dir, &mut |path, meta| {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name.starts_with(".tmp-") {
+                    return;
+                }
+                bytes_total += meta.len() as i64;
+                obj_count += 1;
+                if kind == CACHE_KIND_NIX && name.ends_with(".narinfo") {
+                    nix_closures += 1;
+                }
+            });
+
+            let (hits, misses) = match self.counters.get(kind) {
+                Some(ctr) => (
+                    ctr.hits.load(Ordering::Relaxed),
+                    ctr.misses.load(Ordering::Relaxed),
+                ),
+                None => (0, 0),
+            };
+            let total = hits + misses;
+            let hit_rate = if total > 0 {
+                hits as f64 / total as f64
+            } else {
+                0.0
+            };
+            if kind == CACHE_KIND_NIX {
+                out.nix_closures = nix_closures;
+            }
+            out.total_bytes += bytes_total;
+            out.buckets.push(CacheBucketStats {
+                kind: kind.to_owned(),
+                bytes: bytes_total,
+                objects: obj_count,
+                hits,
+                misses,
+                hit_rate,
+                route_path: route.to_owned(),
+            });
+        }
+        out
+    }
+
+    /// Deletes cached files in `kind` (`"nix"`, `"oci"`, `"gomod"`, `"npm"`, or
+    /// `""`/`"all"`) without touching the Nix signing key or EROFS snapshots.
+    /// Returns `(freed_bytes, removed_files)`.
+    pub fn prune(&self, kind: &str) -> Result<(i64, usize), CacheError> {
+        let kinds = resolve_kinds(kind)?;
+        let _guard = self.write_mu.lock().unwrap_or_else(|e| e.into_inner());
+        let mut freed_bytes: i64 = 0;
+        let mut removed: usize = 0;
+        for k in kinds {
+            let dir = self.cfg.dir.join(k);
+            walk_files(&dir, &mut |_path, meta| {
+                freed_bytes += meta.len() as i64;
+                removed += 1;
+            });
+            if dir.exists() {
+                fs::remove_dir_all(&dir)?;
+            }
+            fs::create_dir_all(&dir)?;
+        }
+        Ok((freed_bytes, removed))
+    }
+
+    /// Evicts cached files in `kind` older than `max_age` (when non-zero), then
+    /// evicts least-recently-used files (oldest mtime first) until total size
+    /// is at or below `max_bytes` (when non-zero).
+    pub fn prune_lru(
+        &self,
+        kind: &str,
+        max_age: Duration,
+        max_bytes: u64,
+    ) -> Result<(i64, usize), CacheError> {
+        if max_age.is_zero() && max_bytes == 0 {
+            return Ok((0, 0));
+        }
+        let kinds = resolve_kinds(kind)?;
+
+        let _guard = self.write_mu.lock().unwrap_or_else(|e| e.into_inner());
+        let now = self.now();
+        let mut entries: Vec<LruEntry> = Vec::new();
+        let mut dirs: Vec<PathBuf> = Vec::new();
+
+        for k in kinds {
+            let root = self.cfg.dir.join(k);
+            collect_lru_entries(&root, &root, &mut entries, &mut dirs);
+        }
+
+        let mut freed_bytes: i64 = 0;
+        let mut removed: usize = 0;
+        let mut remaining: Vec<LruEntry> = Vec::with_capacity(entries.len());
+        let mut remaining_bytes: u64 = 0;
+
+        // Pass 1: age eviction.
+        for e in entries {
+            let age = now.duration_since(e.mod_time).unwrap_or(Duration::ZERO);
+            if !max_age.is_zero() && age > max_age {
+                match fs::remove_file(&e.path) {
+                    Ok(()) => {
+                        freed_bytes += e.size as i64;
+                        removed += 1;
+                        continue;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => {}
+                }
+            }
+            remaining_bytes = remaining_bytes.saturating_add(e.size);
+            remaining.push(e);
+        }
+
+        // Pass 2: LRU size cap eviction (oldest mtime first).
+        if max_bytes > 0 && remaining_bytes > max_bytes {
+            remaining.sort_by(|a, b| {
+                a.mod_time
+                    .cmp(&b.mod_time)
+                    .then_with(|| a.path.cmp(&b.path))
+            });
+            for e in remaining {
+                if remaining_bytes <= max_bytes {
+                    break;
+                }
+                match fs::remove_file(&e.path) {
+                    Ok(()) => {
+                        freed_bytes += e.size as i64;
+                        remaining_bytes = remaining_bytes.saturating_sub(e.size);
+                        removed += 1;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        remaining_bytes = remaining_bytes.saturating_sub(e.size);
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+
+        // Best-effort cleanup of empty subdirectories deepest-first.
+        if removed > 0 && !dirs.is_empty() {
+            dirs.sort_by_key(|d| std::cmp::Reverse(d.as_os_str().len()));
+            for d in dirs {
+                let _ = fs::remove_dir(d);
+            }
+        }
+
+        Ok((freed_bytes, removed))
+    }
+
+    /// Returns read-only cache EROFS drives for newly booted microVMs.
+    pub fn latest_erofs_drives(&self) -> Vec<DriveSpec> {
+        let erofs_dir = self.cfg.dir.join("erofs");
+        let Ok(entries) = fs::read_dir(&erofs_dir) else {
+            return Vec::new();
+        };
+        let mut latest: HashMap<&'static str, String> = HashMap::new();
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".erofs") {
+                continue;
+            }
+            for kind in [
+                CACHE_KIND_GOMOD,
+                CACHE_KIND_NPM,
+                CACHE_KIND_NIX,
+                CACHE_KIND_OCI,
+            ] {
+                let prefix = format!("cache-{kind}-");
+                if name.starts_with(&prefix) {
+                    let replace = latest.get(kind).is_none_or(|prev| name > *prev);
+                    if replace {
+                        latest.insert(kind, name.clone());
+                    }
+                }
+            }
+        }
+        let mut kinds: Vec<&'static str> = latest.keys().copied().collect();
+        kinds.sort_unstable();
+        kinds
+            .into_iter()
+            .filter_map(|k| {
+                latest.get(k).map(|fname| DriveSpec {
+                    path: erofs_dir.join(fname).to_string_lossy().into_owned(),
+                    read_only: true,
+                })
+            })
+            .collect()
+    }
+
+    /// Packs a cache kind directory into a generation-stamped EROFS drive if
+    /// `mkfs.erofs` is available on `PATH`.
+    pub async fn compact_to_erofs(&self, kind: &str) -> Result<PathBuf, CacheError> {
+        let _guard = self.compact_mu.lock().await;
+        let mkfs = find_in_path("mkfs.erofs").ok_or(CacheError::MkfsNotFound)?;
+        let src_dir = self.cfg.dir.join(kind);
+        fs::metadata(&src_dir)?;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let out_name = format!("cache-{kind}-{nanos}.erofs");
+        let dst = self.cfg.dir.join("erofs").join(out_name);
+        let tmp = PathBuf::from(format!("{}.tmp", dst.display()));
+        let _ = fs::remove_file(&tmp);
+
+        let label = format!("cache-{kind}");
+        let output = tokio::process::Command::new(mkfs)
+            .arg("-L")
+            .arg(&label)
+            .arg(&tmp)
+            .arg(&src_dir)
+            .output()
+            .await?;
+        if !output.status.success() {
+            let _ = fs::remove_file(&tmp);
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Err(CacheError::MkfsFailed(combined));
+        }
+        if let Err(err) = fs::rename(&tmp, &dst) {
+            let _ = fs::remove_file(&tmp);
+            return Err(CacheError::Io(err));
+        }
+        Ok(dst)
+    }
+
+    fn now(&self) -> SystemTime {
+        match &self.cfg.now {
+            Some(clock) => clock(),
+            None => SystemTime::now(),
+        }
+    }
+
+    fn record_hit(&self, kind: &str) {
+        if let Some(ctr) = self.counters.get(kind) {
+            ctr.hits.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn record_miss(&self, kind: &str) {
+        if let Some(ctr) = self.counters.get(kind) {
+            ctr.misses.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn touch_hit_mtime(&self, disk_path: &Path, mod_time: SystemTime, now: SystemTime) {
+        let interval = self.hit_touch_interval();
+        if interval.is_zero() {
+            return;
+        }
+        let elapsed = now.duration_since(mod_time).unwrap_or(Duration::ZERO);
+        if elapsed < interval {
+            return;
+        }
+        if let Ok(file) = OpenOptions::new().write(true).open(disk_path) {
+            let _ = file.set_modified(now);
+        }
+    }
+
+    fn cache_path_for(&self, kind: &str, rel: &str) -> Option<PathBuf> {
+        let cleaned = clean_url_path(rel);
+        if cleaned == "/" || cleaned.contains("..") {
+            return None;
+        }
+        let trimmed = cleaned.trim_start_matches('/');
+        let root = self.cfg.dir.join(kind);
+        let full = root.join(trimmed);
+        if !full.starts_with(&root) || full == root {
+            return None;
+        }
+        Some(full)
+    }
+
+    fn write_atomic(&self, dst: &Path, data: &[u8]) -> Result<(), std::io::Error> {
+        let _guard = self.write_mu.lock().unwrap_or_else(|e| e.into_inner());
+        let parent = dst.parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent dir")
+        })?;
+        fs::create_dir_all(parent)?;
+        let suffix: u64 = rand::thread_rng().r#gen();
+        let tmp_path = parent.join(format!(".tmp-{suffix:016x}"));
+        let write_res = (|| -> Result<(), std::io::Error> {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
+            file.write_all(data)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                file.set_permissions(fs::Permissions::from_mode(0o644))?;
+            }
+            file.sync_data()?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        if let Err(err) = fs::rename(&tmp_path, dst) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn serve_cached_or_fetch<F>(
+        &self,
+        method: &Method,
+        kind: &str,
+        key_rel: &str,
+        upstream_url: &str,
+        ttl: Duration,
+        accept: Option<&str>,
+        offline_only: bool,
+        transform: Option<F>,
+    ) -> Response
+    where
+        F: FnOnce(Vec<u8>) -> Vec<u8>,
+    {
+        let Some(disk_path) = self.cache_path_for(kind, key_rel) else {
+            return text_response(StatusCode::BAD_REQUEST, "bad cache key\n");
+        };
+
+        if let Ok(meta) = fs::metadata(&disk_path)
+            && meta.is_file()
+        {
+            let now = self.now();
+            let mod_time = meta.modified().unwrap_or(UNIX_EPOCH);
+            let fresh =
+                ttl.is_zero() || now.duration_since(mod_time).unwrap_or(Duration::ZERO) < ttl;
+            if fresh {
+                if ttl.is_zero() {
+                    self.touch_hit_mtime(&disk_path, mod_time, now);
+                }
+                if let Ok(bytes) = fs::read(&disk_path) {
+                    self.record_hit(kind);
+                    return build_cache_response(
+                        StatusCode::OK,
+                        "HIT",
+                        None,
+                        method == Method::HEAD,
+                        Bytes::from(bytes),
+                    );
+                }
+            }
+        }
+
+        if offline_only {
+            self.record_miss(kind);
+            return build_offline_denied_response();
+        }
+
+        let mut req_builder = self.client.request(method.clone(), upstream_url);
+        if let Some(acc) = accept {
+            req_builder = req_builder.header(ACCEPT, acc);
+        }
+        let res = match req_builder.send().await {
+            Ok(r) => r,
+            Err(err) => return text_response(StatusCode::BAD_GATEWAY, format!("{err}\n")),
+        };
+
+        let status = res.status();
+        let headers = res.headers().clone();
+        if status != StatusCode::OK {
+            let body = if *method == Method::GET {
+                read_bounded_body(res, MAX_CACHE_BODY_BYTES)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            return build_raw_response(status, &headers, Bytes::from(body));
+        }
+
+        if *method == Method::HEAD {
+            return build_cache_response(
+                StatusCode::OK,
+                "MISS",
+                Some(&headers),
+                true,
+                Bytes::new(),
+            );
+        }
+
+        let mut body = match read_bounded_body(res, MAX_CACHE_BODY_BYTES).await {
+            Ok(b) => b,
+            Err(err) => return text_response(StatusCode::BAD_GATEWAY, format!("{err}\n")),
+        };
+        if let Some(tx) = transform {
+            body = tx(body);
+        }
+        let _ = self.write_atomic(&disk_path, &body);
+        self.record_miss(kind);
+        build_cache_response(
+            StatusCode::OK,
+            "MISS",
+            Some(&headers),
+            false,
+            Bytes::from(body),
+        )
+    }
+
+    async fn handle_goproxy(
+        &self,
+        method: &Method,
+        rel: &str,
+        accept: Option<&str>,
+        offline_only: bool,
+    ) -> Response {
+        let ttl = if rel.ends_with("/@v/list") || rel.ends_with("/@latest") {
+            Duration::from_secs(5 * 60)
+        } else {
+            Duration::ZERO
+        };
+        let key_rel = if rel.ends_with("/@v/list") {
+            format!("{rel}.txt")
+        } else if rel.ends_with("/@latest") {
+            format!("{rel}.json")
+        } else {
+            rel.to_owned()
+        };
+        let upstream = format!("{}{rel}", self.cfg.go_upstream.trim_end_matches('/'));
+        self.serve_cached_or_fetch::<fn(Vec<u8>) -> Vec<u8>>(
+            method,
+            CACHE_KIND_GOMOD,
+            &key_rel,
+            &upstream,
+            ttl,
+            accept,
+            offline_only,
+            None,
+        )
+        .await
+    }
+
+    async fn handle_npm(
+        &self,
+        method: &Method,
+        rel: &str,
+        accept: Option<&str>,
+        offline_only: bool,
+    ) -> Response {
+        let is_tarball = rel.ends_with(".tgz");
+        let ttl = if is_tarball {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(5 * 60)
+        };
+        let key_rel = if is_tarball {
+            rel.to_owned()
+        } else {
+            format!("{}/metadata.json", rel.trim_end_matches('/'))
+        };
+        let upstream_base = self.cfg.npm_upstream.trim_end_matches('/').to_owned();
+        let upstream = format!("{upstream_base}{rel}");
+        let mirror_base = format!("http://{INTERNAL_CACHE_HOST}/npm");
+
+        if is_tarball {
+            self.serve_cached_or_fetch::<fn(Vec<u8>) -> Vec<u8>>(
+                method,
+                CACHE_KIND_NPM,
+                &key_rel,
+                &upstream,
+                ttl,
+                accept,
+                offline_only,
+                None,
+            )
+            .await
+        } else {
+            self.serve_cached_or_fetch(
+                method,
+                CACHE_KIND_NPM,
+                &key_rel,
+                &upstream,
+                ttl,
+                accept,
+                offline_only,
+                Some(move |body: Vec<u8>| {
+                    replace_bytes(&body, upstream_base.as_bytes(), mirror_base.as_bytes())
+                }),
+            )
+            .await
+        }
+    }
+
+    async fn handle_nix(
+        &self,
+        method: &Method,
+        rel: &str,
+        accept: Option<&str>,
+        offline_only: bool,
+    ) -> Response {
+        if rel == "/nix-cache-info" {
+            let body = if *method == Method::HEAD {
+                Bytes::new()
+            } else {
+                Bytes::from_static(b"StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 30\n")
+            };
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, "text/x-nix-cache-info")
+                .body(Body::from(body))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+        let upstream = format!("{}{rel}", self.cfg.nix_upstream.trim_end_matches('/'));
+        if rel.ends_with(".narinfo") {
+            self.serve_cached_or_fetch(
+                method,
+                CACHE_KIND_NIX,
+                rel,
+                &upstream,
+                Duration::ZERO,
+                accept,
+                offline_only,
+                Some(|body: Vec<u8>| self.sign_narinfo(&body)),
+            )
+            .await
+        } else {
+            self.serve_cached_or_fetch::<fn(Vec<u8>) -> Vec<u8>>(
+                method,
+                CACHE_KIND_NIX,
+                rel,
+                &upstream,
+                Duration::ZERO,
+                accept,
+                offline_only,
+                None,
+            )
+            .await
+        }
+    }
+
+    fn sign_narinfo(&self, raw: &[u8]) -> Vec<u8> {
+        let text = String::from_utf8_lossy(raw);
+        let trimmed = text.trim_end_matches('\n');
+        let mut fields: HashMap<String, String> = HashMap::new();
+        let mut out_lines: Vec<String> = Vec::new();
+        let mut has_sig = false;
+        let sig_prefix = format!("{}:", self.nix_key_name);
+
+        for line in trimmed.split('\n') {
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim();
+                let val = v.trim();
+                fields.insert(key.to_owned(), val.to_owned());
+                if key == "Sig" && val.starts_with(&sig_prefix) {
+                    has_sig = true;
+                }
+            }
+            out_lines.push(line.to_owned());
+        }
+
+        if !has_sig
+            && let (Some(store_path), Some(nar_hash), Some(nar_size)) = (
+                fields.get("StorePath").filter(|s| !s.is_empty()),
+                fields.get("NarHash").filter(|s| !s.is_empty()),
+                fields.get("NarSize").filter(|s| !s.is_empty()),
+            )
+        {
+            let refs: Vec<String> = fields
+                .get("References")
+                .map(|r| {
+                    r.split_whitespace()
+                        .map(|item| {
+                            if item.starts_with("/nix/store/") {
+                                item.to_owned()
+                            } else {
+                                format!("/nix/store/{item}")
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let fp = format!("1;{store_path};{nar_hash};{nar_size};{}", refs.join(" "));
+            let sig = self.nix_key_pair.sign(fp.as_bytes());
+            out_lines.push(format!(
+                "Sig: {}:{encoded}",
+                self.nix_key_name,
+                encoded = BASE64_STD.encode(sig.as_ref())
+            ));
+        }
+
+        let mut out = out_lines.join("\n");
+        out.push('\n');
+        out.into_bytes()
+    }
+
+    async fn handle_oci(
+        &self,
+        method: &Method,
+        raw_path: &str,
+        path_and_query: &str,
+        accept: Option<&str>,
+        offline_only: bool,
+    ) -> Response {
+        if raw_path == "/v2" || raw_path == "/v2/" {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(HEADER_DOCKER_API_VERSION.clone(), "registry/2.0")
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+
+        if let Some(digest) = extract_oci_blob_digest(raw_path) {
+            let hex_digest = digest.strip_prefix("sha256:").unwrap_or("");
+            let key_rel = format!("blobs/{hex_digest}");
+            let disk_path = self.cache_path_for(CACHE_KIND_OCI, &key_rel);
+
+            if let Some(ref dp) = disk_path
+                && let Ok(meta) = fs::metadata(dp)
+                && meta.is_file()
+            {
+                let mod_time = meta.modified().unwrap_or(UNIX_EPOCH);
+                self.touch_hit_mtime(dp, mod_time, self.now());
+                if let Ok(bytes) = fs::read(dp) {
+                    self.record_hit(CACHE_KIND_OCI);
+                    let mut resp = build_cache_response(
+                        StatusCode::OK,
+                        "HIT",
+                        None,
+                        *method == Method::HEAD,
+                        Bytes::from(bytes),
+                    );
+                    if let Ok(val) = HeaderValue::from_str(&digest) {
+                        resp.headers_mut()
+                            .insert(HEADER_DOCKER_CONTENT_DIGEST.clone(), val);
+                    }
+                    return resp;
+                }
+            }
+
+            if offline_only {
+                self.record_miss(CACHE_KIND_OCI);
+                return build_offline_denied_response();
+            }
+
+            let upstream_url = format!("{}{raw_path}", self.cfg.oci_upstream.trim_end_matches('/'));
+            let res = match self
+                .do_oci_upstream(offline_only, method, &upstream_url, accept)
+                .await
+            {
+                Ok(r) => r,
+                Err(err) => return text_response(StatusCode::BAD_GATEWAY, format!("{err}\n")),
+            };
+
+            let status = res.status();
+            let headers = res.headers().clone();
+            if status != StatusCode::OK {
+                let body = read_bounded_body(res, MAX_CACHE_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
+                return build_raw_response(status, &headers, Bytes::from(body));
+            }
+            if *method == Method::HEAD {
+                return build_cache_response(
+                    StatusCode::OK,
+                    "MISS",
+                    Some(&headers),
+                    true,
+                    Bytes::new(),
+                );
+            }
+
+            let body = match read_bounded_body(res, MAX_CACHE_BODY_BYTES).await {
+                Ok(b) => b,
+                Err(err) => return text_response(StatusCode::BAD_GATEWAY, format!("{err}\n")),
+            };
+            let actual_hex = hex::encode(Sha256::digest(&body));
+            if actual_hex != hex_digest {
+                return text_response(StatusCode::BAD_GATEWAY, "OCI blob digest mismatch\n");
+            }
+            if let Some(ref dp) = disk_path {
+                let _ = self.write_atomic(dp, &body);
+            }
+            self.record_miss(CACHE_KIND_OCI);
+            let mut resp = build_cache_response(
+                StatusCode::OK,
+                "MISS",
+                Some(&headers),
+                false,
+                Bytes::from(body),
+            );
+            if let Ok(val) = HeaderValue::from_str(&digest) {
+                resp.headers_mut()
+                    .insert(HEADER_DOCKER_CONTENT_DIGEST.clone(), val);
+            }
+            return resp;
+        }
+
+        // Manifest / tag references proxy through (not cached immutably so tags stay fresh).
+        if offline_only {
+            return build_offline_denied_response();
+        }
+        let upstream_url = format!(
+            "{}{path_and_query}",
+            self.cfg.oci_upstream.trim_end_matches('/')
+        );
+        let res = match self
+            .do_oci_upstream(offline_only, method, &upstream_url, accept)
+            .await
+        {
+            Ok(r) => r,
+            Err(err) => return text_response(StatusCode::BAD_GATEWAY, format!("{err}\n")),
+        };
+        let status = res.status();
+        let headers = res.headers().clone();
+        let body = if *method == Method::HEAD {
+            Vec::new()
+        } else {
+            read_bounded_body(res, MAX_CACHE_BODY_BYTES)
+                .await
+                .unwrap_or_default()
+        };
+        build_raw_response(status, &headers, Bytes::from(body))
+    }
+
+    /// Sends an upstream OCI registry request with automatic Bearer
+    /// `WWW-Authenticate` token exchange. Refuses immediately when
+    /// `offline_only` is true as defense-in-depth.
+    pub(crate) async fn do_oci_upstream(
+        &self,
+        offline_only: bool,
+        method: &Method,
+        raw_url: &str,
+        accept: Option<&str>,
+    ) -> Result<reqwest::Response, CacheError> {
+        if offline_only {
+            return Err(CacheError::OfflineOnly);
+        }
+        let send_with_token = |tok: Option<&str>| {
+            let mut rb = self.client.request(method.clone(), raw_url);
+            if let Some(acc) = accept {
+                rb = rb.header(ACCEPT, acc);
+            }
+            if let Some(t) = tok {
+                rb = rb.header(AUTHORIZATION, format!("Bearer {t}"));
+            }
+            rb.send()
+        };
+
+        let res = send_with_token(None)
+            .await
+            .map_err(|e| CacheError::Http(e.to_string()))?;
+        if res.status() != StatusCode::UNAUTHORIZED {
+            return Ok(res);
+        }
+        let www_auth = res
+            .headers()
+            .get(WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        drop(res);
+
+        let tok = fetch_bearer_token(&self.client, &www_auth).await?;
+        send_with_token(Some(&tok))
+            .await
+            .map_err(|e| CacheError::Http(e.to_string()))
+    }
+}
+
+async fn fetch_bearer_token(
+    client: &reqwest::Client,
+    challenge: &str,
+) -> Result<String, CacheError> {
+    let rest = challenge
+        .strip_prefix("Bearer ")
+        .ok_or_else(|| CacheError::OciAuth("unsupported auth challenge".to_owned()))?;
+    let mut params: HashMap<String, String> = HashMap::new();
+    for part in rest.split(',') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            params.insert(k.trim().to_owned(), v.trim().trim_matches('"').to_owned());
+        }
+    }
+    let realm = params
+        .get("realm")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CacheError::OciAuth("missing bearer realm".to_owned()))?;
+    let mut url =
+        Url::parse(realm).map_err(|e| CacheError::OciAuth(format!("invalid realm url: {e}")))?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        if let Some(service) = params.get("service").filter(|s| !s.is_empty()) {
+            pairs.append_pair("service", service);
+        }
+        if let Some(scope) = params.get("scope").filter(|s| !s.is_empty()) {
+            pairs.append_pair("scope", scope);
+        }
+    }
+    let res = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| CacheError::OciAuth(e.to_string()))?;
+    if res.status() != StatusCode::OK {
+        return Err(CacheError::OciAuth(format!(
+            "token status {}",
+            res.status().as_u16()
+        )));
+    }
+    let body = read_bounded_body(res, MAX_BEARER_BODY_BYTES)
+        .await
+        .map_err(|e| CacheError::OciAuth(e.to_string()))?;
+    let json: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|_| CacheError::OciAuth("invalid bearer token json".to_owned()))?;
+    if let Some(tok) = json
+        .get("token")
+        .or_else(|| json.get("access_token"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(tok.to_owned());
+    }
+    Err(CacheError::OciAuth(
+        "no token in bearer response".to_owned(),
+    ))
+}
+
+fn load_or_create_nix_key(
+    dir: &Path,
+    key_name: &str,
+) -> Result<(Ed25519KeyPair, String), CacheError> {
+    let key_path = dir.join("nix-cache-key.ed25519");
+    if let Ok(raw_text) = fs::read_to_string(&key_path)
+        && let Ok(decoded) = BASE64_STD.decode(raw_text.trim())
+    {
+        // Go's crypto/ed25519 stores 64 bytes: seed(32) || pubkey(32).
+        let loaded = if decoded.len() == 64 {
+            Ed25519KeyPair::from_seed_and_public_key(&decoded[..32], &decoded[32..64]).ok()
+        } else {
+            Ed25519KeyPair::from_pkcs8(&decoded).ok()
+        };
+        if let Some(kp) = loaded {
+            let pub_b64 = BASE64_STD.encode(kp.public_key().as_ref());
+            return Ok((kp, format!("{key_name}:{pub_b64}")));
+        }
+    }
+
+    let rng = SystemRandom::new();
+    let mut seed = [0u8; 32];
+    rng.fill(&mut seed)
+        .map_err(|_| CacheError::NixKey("failed to generate random seed".to_owned()))?;
+    let kp = Ed25519KeyPair::from_seed_unchecked(&seed)
+        .map_err(|e| CacheError::NixKey(format!("key generation failed: {e}")))?;
+    let pub_bytes = kp.public_key().as_ref();
+    let mut combined = Vec::with_capacity(64);
+    combined.extend_from_slice(&seed);
+    combined.extend_from_slice(pub_bytes);
+
+    let encoded = format!("{}\n", BASE64_STD.encode(&combined));
+    {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&key_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(encoded.as_bytes())?;
+    }
+    let pub_b64 = BASE64_STD.encode(pub_bytes);
+    Ok((kp, format!("{key_name}:{pub_b64}")))
+}
+
+fn resolve_kinds(kind: &str) -> Result<Vec<&'static str>, CacheError> {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "" | "all" => Ok(vec![
+            CACHE_KIND_NIX,
+            CACHE_KIND_OCI,
+            CACHE_KIND_GOMOD,
+            CACHE_KIND_NPM,
+        ]),
+        CACHE_KIND_NIX => Ok(vec![CACHE_KIND_NIX]),
+        CACHE_KIND_OCI => Ok(vec![CACHE_KIND_OCI]),
+        CACHE_KIND_GOMOD => Ok(vec![CACHE_KIND_GOMOD]),
+        CACHE_KIND_NPM => Ok(vec![CACHE_KIND_NPM]),
+        other => Err(CacheError::UnknownKind(other.to_owned())),
+    }
+}
+
+fn clean_url_path(raw: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in raw.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    if parts.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{}", parts.join("/"))
+    }
+}
+
+fn extract_oci_blob_digest(path: &str) -> Option<String> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let re = RE
+        .get_or_init(|| Regex::new(r"/blobs/(sha256:[0-9a-f]{64})$").ok())
+        .as_ref()?;
+    re.captures(path)
+        .and_then(|caps| caps.get(1))
+        .map(|m| m.as_str().to_owned())
+}
+
+fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return haystack.to_vec();
+    }
+    let mut out = Vec::with_capacity(haystack.len());
+    let mut i = 0;
+    while i + needle.len() <= haystack.len() {
+        if &haystack[i..i + needle.len()] == needle {
+            out.extend_from_slice(replacement);
+            i += needle.len();
+        } else {
+            out.push(haystack[i]);
+            i += 1;
+        }
+    }
+    out.extend_from_slice(&haystack[i..]);
+    out
+}
+
+async fn read_bounded_body(
+    mut res: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, reqwest::Error> {
+    let mut out = Vec::new();
+    while let Some(chunk) = res.chunk().await? {
+        let remaining = limit.saturating_sub(out.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        out.extend_from_slice(&chunk[..take]);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn text_response(status: StatusCode, msg: impl Into<String>) -> Response {
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Body::from(msg.into()))
+        .unwrap_or_else(|_| status.into_response())
+}
+
+fn build_offline_denied_response() -> Response {
+    Response::builder()
+        .status(StatusCode::FORBIDDEN)
+        .header(HEADER_VESPER_CACHE.clone(), "MISS")
+        .header(CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Body::from(format!("{}\n", CacheError::OfflineOnly)))
+        .unwrap_or_else(|_| StatusCode::FORBIDDEN.into_response())
+}
+
+fn build_cache_response(
+    status: StatusCode,
+    cache_state: &'static str,
+    upstream_headers: Option<&HeaderMap>,
+    head_only: bool,
+    body: Bytes,
+) -> Response {
+    let mut builder = Response::builder()
+        .status(status)
+        .header(HEADER_VESPER_CACHE.clone(), cache_state);
+    if let Some(h) = upstream_headers {
+        for key in [CONTENT_TYPE, HEADER_DOCKER_CONTENT_DIGEST.clone()] {
+            if let Some(v) = h.get(&key) {
+                builder = builder.header(key, v.clone());
+            }
+        }
+        if head_only && let Some(cl) = h.get(CONTENT_LENGTH) {
+            builder = builder.header(CONTENT_LENGTH, cl.clone());
+        }
+    }
+    let payload = if head_only {
+        Body::empty()
+    } else {
+        Body::from(body)
+    };
+    builder
+        .body(payload)
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn build_raw_response(status: StatusCode, upstream_headers: &HeaderMap, body: Bytes) -> Response {
+    let mut builder = Response::builder().status(status);
+    for key in [
+        CONTENT_TYPE,
+        HEADER_DOCKER_CONTENT_DIGEST.clone(),
+        CONTENT_LENGTH,
+    ] {
+        if let Some(v) = upstream_headers.get(&key) {
+            builder = builder.header(key, v.clone());
+        }
+    }
+    builder
+        .body(Body::from(body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn walk_files(dir: &Path, visit: &mut impl FnMut(&Path, &fs::Metadata)) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            walk_files(&path, visit);
+        } else if meta.is_file() {
+            visit(&path, &meta);
+        }
+    }
+}
+
+fn collect_lru_entries<T>(root: &Path, dir: &Path, entries: &mut Vec<T>, dirs: &mut Vec<PathBuf>)
+where
+    T: From<(PathBuf, u64, SystemTime)>,
+{
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            if path != root {
+                dirs.push(path.clone());
+            }
+            collect_lru_entries(root, &path, entries, dirs);
+            continue;
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with(".tmp-") {
+            continue;
+        }
+        let mod_time = meta.modified().unwrap_or(UNIX_EPOCH);
+        entries.push(T::from((path, meta.len(), mod_time)));
+    }
+}
+
+impl From<(PathBuf, u64, SystemTime)> for LruEntry {
+    fn from(v: (PathBuf, u64, SystemTime)) -> Self {
+        Self {
+            path: v.0,
+            size: v.1,
+            mod_time: v.2,
+        }
+    }
+}
+
+struct LruEntry {
+    path: PathBuf,
+    size: u64,
+    mod_time: SystemTime,
+}
+
+fn find_in_path(bin: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(bin);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    // Also allow explicit relative/absolute paths without PATH lookup.
+    let p = Path::new(bin);
+    if p.components().any(|c| matches!(c, Component::RootDir)) && p.is_file() {
+        return Some(p.to_path_buf());
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::get;
+    use http_body_util::BodyExt as _;
+    use ring::signature::{ED25519, UnparsedPublicKey};
+    use std::sync::atomic::AtomicUsize;
+    use tokio::net::TcpListener;
+
+    async fn spawn_upstream(app: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}")
+    }
+
+    async fn read_resp_body(resp: Response) -> String {
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn set_mtime(path: &Path, t: SystemTime) {
+        let file = OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(t).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pull_through_is_strictly_downward_and_verifies_nix_and_oci() {
+        let go_hits = Arc::new(AtomicUsize::new(0));
+        let npm_hits = Arc::new(AtomicUsize::new(0));
+        let nix_hits = Arc::new(AtomicUsize::new(0));
+        let oci_hits = Arc::new(AtomicUsize::new(0));
+
+        let blob_data = b"oci-layer-bytes".to_vec();
+        let blob_digest = format!("sha256:{}", hex::encode(Sha256::digest(&blob_data)));
+        let bad_digest = format!("sha256:{}", hex::encode(Sha256::digest(b"different-bytes")));
+
+        let base_url_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+
+        let go_hits_c = Arc::clone(&go_hits);
+        let npm_hits_c = Arc::clone(&npm_hits);
+        let nix_hits_c = Arc::clone(&nix_hits);
+        let oci_hits_c = Arc::clone(&oci_hits);
+        let base_holder_c = Arc::clone(&base_url_holder);
+        let blob_data_c = blob_data.clone();
+        let blob_path = format!("/v2/library/alpine/blobs/{blob_digest}");
+        let bad_blob_path = format!("/v2/library/alpine/blobs/{bad_digest}");
+
+        let upstream = Router::new()
+            .route(
+                "/goproxy/example.com/mod/@v/v1.0.0.info",
+                get(move || {
+                    let h = Arc::clone(&go_hits_c);
+                    async move {
+                        h.fetch_add(1, Ordering::Relaxed);
+                        r#"{"Version":"v1.0.0"}"#
+                    }
+                }),
+            )
+            .route(
+                "/npm/is-odd",
+                get(move || {
+                    let h = Arc::clone(&npm_hits_c);
+                    let u = Arc::clone(&base_holder_c);
+                    async move {
+                        h.fetch_add(1, Ordering::Relaxed);
+                        let base = u.lock().unwrap().clone();
+                        format!(r#"{{"tarball":"{base}/npm/is-odd/-/is-odd-3.0.1.tgz"}}"#)
+                    }
+                }),
+            )
+            .route(
+                "/nix/abc.narinfo",
+                get(move || {
+                    let h = Arc::clone(&nix_hits_c);
+                    async move {
+                        h.fetch_add(1, Ordering::Relaxed);
+                        "StorePath: /nix/store/abc-hello\nNarHash: sha256:0000\nNarSize: 12\n"
+                    }
+                }),
+            )
+            .route(
+                &blob_path,
+                get(move || {
+                    let h = Arc::clone(&oci_hits_c);
+                    let data = blob_data_c.clone();
+                    async move {
+                        h.fetch_add(1, Ordering::Relaxed);
+                        data
+                    }
+                }),
+            )
+            .route(
+                &bad_blob_path,
+                get(|| async { b"corrupted-payload".to_vec() }),
+            );
+
+        let base = spawn_upstream(upstream).await;
+        *base_url_holder.lock().unwrap() = base.clone();
+
+        let dir = tempfile::tempdir().unwrap();
+        let cs = CacheStore::new(CacheStoreConfig {
+            dir: dir.path().to_path_buf(),
+            go_upstream: format!("{base}/goproxy"),
+            npm_upstream: format!("{base}/npm"),
+            nix_upstream: format!("{base}/nix"),
+            oci_upstream: base.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(cs.nix_public_key().starts_with("vesper-cache-1:"));
+
+        // Write methods rejected (strictly downward).
+        for m in [Method::PUT, Method::POST, Method::DELETE] {
+            let req = http::Request::builder()
+                .method(m.clone())
+                .uri(format!("http://{INTERNAL_CACHE_HOST}/goproxy/evil"))
+                .body(Body::empty())
+                .unwrap();
+            let resp = cs.serve_request(req, false).await;
+            assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        }
+
+        // Path traversal rejected with 400.
+        let req = http::Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "http://{INTERNAL_CACHE_HOST}/goproxy/../../etc/passwd"
+            ))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            cs.serve_request(req, false).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Go proxy miss then hit.
+        let req1 = http::Request::builder()
+            .uri(format!(
+                "http://{INTERNAL_CACHE_HOST}/goproxy/example.com/mod/@v/v1.0.0.info"
+            ))
+            .body(Body::empty())
+            .unwrap();
+        let r1 = cs.serve_request(req1, false).await;
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert_eq!(r1.headers().get("x-vesper-cache").unwrap(), "MISS");
+        assert!(read_resp_body(r1).await.contains("v1.0.0"));
+
+        let req2 = http::Request::builder()
+            .uri(format!(
+                "http://{INTERNAL_CACHE_HOST}/goproxy/example.com/mod/@v/v1.0.0.info"
+            ))
+            .body(Body::empty())
+            .unwrap();
+        let r2 = cs.serve_request(req2, false).await;
+        assert_eq!(r2.status(), StatusCode::OK);
+        assert_eq!(r2.headers().get("x-vesper-cache").unwrap(), "HIT");
+        assert_eq!(go_hits.load(Ordering::Relaxed), 1);
+
+        // npm metadata rewrites tarball URL to http://cache.vesper.internal/npm/...
+        let req_npm = http::Request::builder()
+            .uri(format!("http://{INTERNAL_CACHE_HOST}/npm/is-odd"))
+            .body(Body::empty())
+            .unwrap();
+        let r_npm = cs.serve_request(req_npm, false).await;
+        assert_eq!(r_npm.status(), StatusCode::OK);
+        let npm_body = read_resp_body(r_npm).await;
+        assert!(npm_body.contains(&format!(
+            "http://{INTERNAL_CACHE_HOST}/npm/is-odd/-/is-odd-3.0.1.tgz"
+        )));
+        assert_eq!(npm_hits.load(Ordering::Relaxed), 1);
+
+        // Nix cache info & Ed25519 narinfo signature verification.
+        let req_info = http::Request::builder()
+            .uri(format!("http://{INTERNAL_CACHE_HOST}/nix/nix-cache-info"))
+            .body(Body::empty())
+            .unwrap();
+        let r_info = cs.serve_request(req_info, false).await;
+        assert_eq!(r_info.status(), StatusCode::OK);
+        assert!(
+            read_resp_body(r_info)
+                .await
+                .contains("StoreDir: /nix/store")
+        );
+
+        let req_nix = http::Request::builder()
+            .uri(format!("http://{INTERNAL_CACHE_HOST}/nix/abc.narinfo"))
+            .body(Body::empty())
+            .unwrap();
+        let r_nix = cs.serve_request(req_nix, false).await;
+        assert_eq!(r_nix.status(), StatusCode::OK);
+        let nix_body = read_resp_body(r_nix).await;
+        let sig_line = nix_body
+            .lines()
+            .find(|l| l.starts_with("Sig: vesper-cache-1:"))
+            .expect("missing Sig line");
+        let sig_b64 = sig_line.trim_start_matches("Sig: vesper-cache-1:");
+        let sig_bytes = BASE64_STD.decode(sig_b64).unwrap();
+        let pub_b64 = cs.nix_public_key().trim_start_matches("vesper-cache-1:");
+        let pub_bytes = BASE64_STD.decode(pub_b64).unwrap();
+        let fp = b"1;/nix/store/abc-hello;sha256:0000;12;";
+        UnparsedPublicKey::new(&ED25519, &pub_bytes)
+            .verify(fp, &sig_bytes)
+            .expect("ed25519 signature verification failed");
+        assert_eq!(nix_hits.load(Ordering::Relaxed), 1);
+
+        // OCI blob caches cleanly after sha256 verification.
+        let req_oci = http::Request::builder()
+            .uri(format!("http://{INTERNAL_CACHE_HOST}{blob_path}"))
+            .body(Body::empty())
+            .unwrap();
+        let r_oci = cs.serve_request(req_oci, false).await;
+        assert_eq!(r_oci.status(), StatusCode::OK);
+        assert_eq!(r_oci.headers().get("x-vesper-cache").unwrap(), "MISS");
+        assert_eq!(read_resp_body(r_oci).await.as_bytes(), blob_data.as_slice());
+
+        let req_oci2 = http::Request::builder()
+            .uri(format!("http://{INTERNAL_CACHE_HOST}{blob_path}"))
+            .body(Body::empty())
+            .unwrap();
+        let r_oci2 = cs.serve_request(req_oci2, false).await;
+        assert_eq!(r_oci2.status(), StatusCode::OK);
+        assert_eq!(r_oci2.headers().get("x-vesper-cache").unwrap(), "HIT");
+        assert_eq!(oci_hits.load(Ordering::Relaxed), 1);
+
+        // OCI digest mismatch rejected with 502 Bad Gateway.
+        let req_bad = http::Request::builder()
+            .uri(format!("http://{INTERNAL_CACHE_HOST}{bad_blob_path}"))
+            .body(Body::empty())
+            .unwrap();
+        let r_bad = cs.serve_request(req_bad, false).await;
+        assert_eq!(r_bad.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn oci_bearer_token_exchange_succeeds() {
+        let blob_data = b"authed-oci-blob".to_vec();
+        let blob_digest = format!("sha256:{}", hex::encode(Sha256::digest(&blob_data)));
+        let blob_path = format!("/v2/library/alpine/blobs/{blob_digest}");
+        let base_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let base_c = Arc::clone(&base_holder);
+        let blob_c = blob_data.clone();
+
+        let app = Router::new()
+            .route(
+                "/token",
+                get(|| async { r#"{"token":"secret-bearer-tok"}"# }),
+            )
+            .route(
+                &blob_path,
+                get(move |headers: HeaderMap| {
+                    let base_c = Arc::clone(&base_c);
+                    let blob_c = blob_c.clone();
+                    async move {
+                        let auth = headers
+                            .get(AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if auth == "Bearer secret-bearer-tok" {
+                            (StatusCode::OK, blob_c).into_response()
+                        } else {
+                            let base = base_c.lock().unwrap().clone();
+                            let challenge = format!(
+                                r#"Bearer realm="{base}/token",service="registry.test",scope="repository:library/alpine:pull""#
+                            );
+                            Response::builder()
+                                .status(StatusCode::UNAUTHORIZED)
+                                .header(WWW_AUTHENTICATE, challenge)
+                                .body(Body::empty())
+                                .unwrap()
+                        }
+                    }
+                }),
+            );
+
+        let base = spawn_upstream(app).await;
+        *base_holder.lock().unwrap() = base.clone();
+
+        let dir = tempfile::tempdir().unwrap();
+        let cs = CacheStore::new(CacheStoreConfig {
+            dir: dir.path().to_path_buf(),
+            oci_upstream: base,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let req = http::Request::builder()
+            .uri(format!("http://{INTERNAL_CACHE_HOST}{blob_path}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = cs.serve_request(req, false).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(read_resp_body(resp).await.as_bytes(), blob_data.as_slice());
+    }
+
+    #[tokio::test]
+    async fn offline_only_blocks_upstream_misses_and_serves_local_hits() {
+        let upstream_hits = Arc::new(AtomicUsize::new(0));
+        let blob_data = b"cached-oci-layer".to_vec();
+        let cached_digest = format!("sha256:{}", hex::encode(Sha256::digest(&blob_data)));
+        let uncached_digest = format!(
+            "sha256:{}",
+            hex::encode(Sha256::digest(b"uncached-oci-layer"))
+        );
+
+        let hits_c = Arc::clone(&upstream_hits);
+        let blob_c = blob_data.clone();
+        let cached_blob_path = format!("/v2/library/alpine/blobs/{cached_digest}");
+        let app = Router::new()
+            .route(
+                "/goproxy/example.com/mod/@v/v1.0.0.info",
+                get({
+                    let h = Arc::clone(&hits_c);
+                    move || async move {
+                        h.fetch_add(1, Ordering::Relaxed);
+                        r#"{"Version":"v1.0.0"}"#
+                    }
+                }),
+            )
+            .route(
+                "/npm/is-odd",
+                get({
+                    let h = Arc::clone(&hits_c);
+                    move || async move {
+                        h.fetch_add(1, Ordering::Relaxed);
+                        r#"{"name":"is-odd"}"#
+                    }
+                }),
+            )
+            .route(
+                "/nix/abc.narinfo",
+                get({
+                    let h = Arc::clone(&hits_c);
+                    move || async move {
+                        h.fetch_add(1, Ordering::Relaxed);
+                        "StorePath: /nix/store/abc-hello\nNarHash: sha256:0000\nNarSize: 12\n"
+                    }
+                }),
+            )
+            .route(
+                &cached_blob_path,
+                get({
+                    let h = Arc::clone(&hits_c);
+                    move || {
+                        let b = blob_c.clone();
+                        async move {
+                            h.fetch_add(1, Ordering::Relaxed);
+                            b
+                        }
+                    }
+                }),
+            )
+            .fallback(move || {
+                let h = Arc::clone(&hits_c);
+                async move {
+                    h.fetch_add(1, Ordering::Relaxed);
+                    "upstream-ok"
+                }
+            });
+
+        let base = spawn_upstream(app).await;
+        let dir = tempfile::tempdir().unwrap();
+        let cs = CacheStore::new(CacheStoreConfig {
+            dir: dir.path().to_path_buf(),
+            go_upstream: format!("{base}/goproxy"),
+            npm_upstream: format!("{base}/npm"),
+            nix_upstream: format!("{base}/nix"),
+            oci_upstream: base.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let populated = [
+            "/goproxy/example.com/mod/@v/v1.0.0.info",
+            "/npm/is-odd",
+            "/nix/abc.narinfo",
+            &cached_blob_path,
+        ];
+        for p in populated {
+            let req = http::Request::builder()
+                .uri(format!("http://{INTERNAL_CACHE_HOST}{p}"))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(cs.serve_request(req, false).await.status(), StatusCode::OK);
+        }
+        assert_eq!(upstream_hits.load(Ordering::Relaxed), 4);
+
+        // Offline-only misses return 403 with X-Vesper-Cache: MISS and 0 upstream calls.
+        upstream_hits.store(0, Ordering::Relaxed);
+        let uncached_blob = format!("/v2/attacker.com/exfil/blobs/{uncached_digest}");
+        let misses = [
+            "/goproxy/attacker.com/exfil/@v/list",
+            "/npm/@attacker/secret-payload",
+            "/nix/exfil.narinfo",
+            &uncached_blob,
+            "/v2/attacker.com/exfil/manifests/latest",
+        ];
+        for method in [Method::GET, Method::HEAD] {
+            for p in misses {
+                let req = http::Request::builder()
+                    .method(method.clone())
+                    .uri(format!("http://{INTERNAL_CACHE_HOST}{p}"))
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = cs.serve_request(req, true).await;
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+                assert_eq!(resp.headers().get("x-vesper-cache").unwrap(), "MISS");
+            }
+        }
+        assert_eq!(upstream_hits.load(Ordering::Relaxed), 0);
+
+        // Offline-only local hits and static endpoints succeed with 0 upstream calls.
+        for p in populated {
+            let req = http::Request::builder()
+                .uri(format!("http://{INTERNAL_CACHE_HOST}{p}"))
+                .body(Body::empty())
+                .unwrap();
+            let resp = cs.serve_request(req, true).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(resp.headers().get("x-vesper-cache").unwrap(), "HIT");
+        }
+        for p in ["/nix/nix-cache-info", "/v2/"] {
+            let req = http::Request::builder()
+                .uri(format!("http://{INTERNAL_CACHE_HOST}{p}"))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(cs.serve_request(req, true).await.status(), StatusCode::OK);
+        }
+        assert_eq!(upstream_hits.load(Ordering::Relaxed), 0);
+
+        // Defense-in-depth: do_oci_upstream refuses offline-only directly.
+        let err = cs
+            .do_oci_upstream(
+                true,
+                &Method::GET,
+                &format!("{base}/v2/test/manifests/latest"),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CacheError::OfflineOnly));
+        assert_eq!(upstream_hits.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn stats_and_prune_preserve_nix_key() {
+        let app = Router::new()
+            .route(
+                "/nix/abc.narinfo",
+                get(|| async {
+                    "StorePath: /nix/store/abc-rustc\nNarHash: sha256:1111\nNarSize: 100\n"
+                }),
+            )
+            .route(
+                "/goproxy/example.com/mod/@v/v1.0.0.info",
+                get(|| async { r#"{"Version":"v1.0.0"}"# }),
+            );
+        let base = spawn_upstream(app).await;
+        let dir = tempfile::tempdir().unwrap();
+        let cs = CacheStore::new(CacheStoreConfig {
+            dir: dir.path().to_path_buf(),
+            go_upstream: format!("{base}/goproxy"),
+            nix_upstream: format!("{base}/nix"),
+            ..Default::default()
+        })
+        .unwrap();
+        let orig_key = cs.nix_public_key().to_owned();
+
+        for p in [
+            "/nix/abc.narinfo",
+            "/nix/abc.narinfo",
+            "/goproxy/example.com/mod/@v/v1.0.0.info",
+        ] {
+            let req = http::Request::builder()
+                .uri(format!("http://{INTERNAL_CACHE_HOST}{p}"))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(cs.serve_request(req, false).await.status(), StatusCode::OK);
+        }
+
+        let st = cs.stats();
+        assert_eq!(st.nix_closures, 1);
+        assert!(st.total_bytes > 0);
+        assert_eq!(st.nix_public_key, orig_key);
+        let nix_bucket = st
+            .buckets
+            .iter()
+            .find(|b| b.kind == CACHE_KIND_NIX)
+            .unwrap();
+        assert_eq!(nix_bucket.hits, 1);
+        assert_eq!(nix_bucket.misses, 1);
+        assert!((nix_bucket.hit_rate - 0.5).abs() < f64::EPSILON);
+
+        let (freed, removed) = cs.prune(CACHE_KIND_NIX).unwrap();
+        assert!(freed > 0);
+        assert_eq!(removed, 1);
+        assert_eq!(cs.stats().nix_closures, 0);
+        assert_eq!(cs.nix_public_key(), orig_key);
+        assert!(cs.prune("unknown").is_err());
+    }
+
+    #[tokio::test]
+    async fn prune_lru_preserves_hot_entries_and_enforces_age_and_size_caps() {
+        let app = Router::new()
+            .route(
+                "/nix/hot.narinfo",
+                get(|| async {
+                    "StorePath: /nix/store/hot-pkg\nNarHash: sha256:1111\nNarSize: 100\n"
+                }),
+            )
+            .route(
+                "/nix/warm.narinfo",
+                get(|| async {
+                    "StorePath: /nix/store/warm-pkg\nNarHash: sha256:2222\nNarSize: 100\n"
+                }),
+            )
+            .route(
+                "/nix/cold.narinfo",
+                get(|| async {
+                    "StorePath: /nix/store/cold-pkg\nNarHash: sha256:3333\nNarSize: 100\n"
+                }),
+            )
+            .route("/nix/nar/big-old.nar", get(|| async { vec![b'a'; 200] }))
+            .route("/nix/nar/big-new.nar", get(|| async { vec![b'b'; 200] }));
+
+        let base = spawn_upstream(app).await;
+        let base_now = UNIX_EPOCH + Duration::from_secs(1_796_558_400);
+        let clock = Arc::new(Mutex::new(base_now));
+        let clock_c = Arc::clone(&clock);
+
+        let dir = tempfile::tempdir().unwrap();
+        let cs = CacheStore::new(CacheStoreConfig {
+            dir: dir.path().to_path_buf(),
+            nix_upstream: format!("{base}/nix"),
+            hit_touch_interval: Some(Duration::from_secs(3600)),
+            now: Some(Arc::new(move || *clock_c.lock().unwrap())),
+            ..Default::default()
+        })
+        .unwrap();
+
+        for p in [
+            "/nix/hot.narinfo",
+            "/nix/warm.narinfo",
+            "/nix/cold.narinfo",
+            "/nix/nar/big-old.nar",
+            "/nix/nar/big-new.nar",
+        ] {
+            let req = http::Request::builder()
+                .uri(format!("http://{INTERNAL_CACHE_HOST}{p}"))
+                .body(Body::empty())
+                .unwrap();
+            let resp = cs.serve_request(req, false).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(resp.headers().get("x-vesper-cache").unwrap(), "MISS");
+        }
+
+        let day = Duration::from_secs(24 * 3600);
+        let old_time = base_now - day * 40;
+        let mid_time = base_now - day * 10;
+        set_mtime(
+            &dir.path().join(CACHE_KIND_NIX).join("hot.narinfo"),
+            old_time,
+        );
+        set_mtime(
+            &dir.path().join(CACHE_KIND_NIX).join("cold.narinfo"),
+            old_time,
+        );
+        set_mtime(
+            &dir.path().join(CACHE_KIND_NIX).join("warm.narinfo"),
+            mid_time,
+        );
+        set_mtime(
+            &dir.path()
+                .join(CACHE_KIND_NIX)
+                .join("nar")
+                .join("big-old.nar"),
+            mid_time,
+        );
+        set_mtime(
+            &dir.path()
+                .join(CACHE_KIND_NIX)
+                .join("nar")
+                .join("big-new.nar"),
+            base_now - day * 2,
+        );
+
+        // Cache hit on hot.narinfo (>1h old) bumps its mtime to base_now.
+        let req = http::Request::builder()
+            .uri(format!("http://{INTERNAL_CACHE_HOST}/nix/hot.narinfo"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = cs.serve_request(req, false).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers().get("x-vesper-cache").unwrap(), "HIT");
+
+        let hot_meta = fs::metadata(dir.path().join(CACHE_KIND_NIX).join("hot.narinfo")).unwrap();
+        let hot_mtime = hot_meta.modified().unwrap();
+        assert!(
+            hot_mtime
+                .duration_since(base_now)
+                .or_else(|e| Ok::<_, ()>(e.duration()))
+                .unwrap()
+                < Duration::from_secs(2)
+        );
+
+        // Phase 1: age eviction (30 days) removes cold.narinfo only.
+        let (freed, removed) = cs.prune_lru(CACHE_KIND_NIX, day * 30, 0).unwrap();
+        assert_eq!(removed, 1);
+        assert!(freed > 0);
+        assert!(
+            !dir.path()
+                .join(CACHE_KIND_NIX)
+                .join("cold.narinfo")
+                .exists()
+        );
+        assert!(dir.path().join(CACHE_KIND_NIX).join("hot.narinfo").exists());
+
+        // Phase 2: size cap eviction removes warm.narinfo + big-old.nar.
+        let cap_bytes = hot_meta.len() + 200;
+        let (freed2, removed2) = cs
+            .prune_lru(CACHE_KIND_NIX, Duration::ZERO, cap_bytes)
+            .unwrap();
+        assert_eq!(removed2, 2);
+        assert!(freed2 > 0);
+        assert!(
+            !dir.path()
+                .join(CACHE_KIND_NIX)
+                .join("nar")
+                .join("big-old.nar")
+                .exists()
+        );
+        assert!(
+            !dir.path()
+                .join(CACHE_KIND_NIX)
+                .join("warm.narinfo")
+                .exists()
+        );
+        assert!(
+            dir.path()
+                .join(CACHE_KIND_NIX)
+                .join("nar")
+                .join("big-new.nar")
+                .exists()
+        );
+        assert!(dir.path().join(CACHE_KIND_NIX).join("hot.narinfo").exists());
+    }
+}
