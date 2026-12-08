@@ -31,6 +31,8 @@ serde_yaml = { version = "0.9", optional = true }
 sha2 = "0.10"
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
 uniffi = "0.33"
+# Layer 0 wire types shared with the Rust server. Never depend on a server crate here.
+vesper-proto = { path = "../crates/vesper-proto" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rusqlite = { version = "0.32", features = ["bundled"] }

@@ -60,18 +60,35 @@ jobs:
           make gen-check
 
   rust:
-    name: rust sidecars (fmt, clippy, test)
+    name: rust workspace (fmt, clippy, test)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
+    # The Rust server crates (vesper-db, vesper-realtime, vesper-http) test
+    # against Postgres like the Go server suite does.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: vesper
+          POSTGRES_PASSWORD: vesper
+          POSTGRES_DB: vesper
+        ports: ["5432:5432"]
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=1g
+          --health-cmd "pg_isready -U vesper" --health-interval 2s --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://vesper:vesper@localhost:5432/vesper?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: rui314/setup-mold@v1
+      - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-      - name: Lint and test Rust sidecars
+      - name: Lint and test the Rust workspace
         run: make lint-rust test-rust
 
   server:

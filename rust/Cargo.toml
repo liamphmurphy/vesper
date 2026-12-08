@@ -6,12 +6,80 @@ members = [
     "vesper-client",
     "vesper-transport",
     "vesper-tui",
+    # Go -> Rust server port (Knowledge: Architecture/Go server to Rust migration plan).
+    "crates/vesper-proto",
+    "crates/vesper-core",
+    "crates/vesper-db",
+    "crates/vesper-realtime",
+    "crates/vesper-http",
+    "bins/vesper",
+]
+# Plain `cargo build --bins` (stage-mac-resources.sh, CI's live-stack E2E,
+# test-server-changed.sh) builds only the shipping sidecars and client crates.
+# The Rust server stays out of Vesper.app until the Phase 4 cutover; the
+# workspace-wide targets (make test-rust / lint-rust) still cover it.
+default-members = [
+    "vesper-sandbox",
+    "vesper-codegraph",
+    "vesper-client",
+    "vesper-transport",
+    "vesper-tui",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+
+# Anti-shortcut guardrails for agent-written server code: no panicking escape
+# hatches around the borrow checker and no locks held across .await. Crates
+# opt in with `[lints] workspace = true`; rust/clippy.toml relaxes the
+# unwrap/expect/panic lints inside #[cfg(test)] and #[test] code.
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+
+[workspace.dependencies]
+vesper-proto = { path = "crates/vesper-proto" }
+vesper-core = { path = "crates/vesper-core" }
+vesper-db = { path = "crates/vesper-db" }
+vesper-realtime = { path = "crates/vesper-realtime" }
+vesper-http = { path = "crates/vesper-http" }
+
+aes-gcm = "0.10"
+anyhow = "1"
+argon2 = "0.5"
+async-stream = "0.3"
+axum = { version = "0.8", features = ["macros"] }
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = "0.3"
+hex = "0.4"
+http = "1"
+p256 = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"] }
+rand = "0.8"
+rcgen = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json", "macros"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "signal", "process", "fs", "io-util", "net"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
 [profile.dev]
 # Omit full DWARF debuginfo in dev/test builds so vesper-client's UniFFI proc-macro

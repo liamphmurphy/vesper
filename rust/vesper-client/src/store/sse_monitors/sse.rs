@@ -2,6 +2,7 @@
 //! hints), and reconnect backoff/jitter/cursor-tracking policy.
 
 use serde_json::Value;
+use vesper_proto::events::{CHAT_DELTA_TYPE, RUN_EVENT_TYPE};
 
 /// Ephemeral token chunk streamed in memory over `GET /events` while a chat turn writes.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -292,7 +293,7 @@ fn parse_data_payload(rest: &str) -> Option<SeServerEvent> {
         })
         .unwrap_or_default();
 
-    if event_type == "chat.delta"
+    if event_type == CHAT_DELTA_TYPE
         && let Some(chat_id) = obj
             .get("chat_id")
             .and_then(Value::as_str)
@@ -327,7 +328,7 @@ fn parse_data_payload(rest: &str) -> Option<SeServerEvent> {
         });
     }
 
-    if event_type == "run.event"
+    if event_type == RUN_EVENT_TYPE
         && let (Some(run_id), Some(inner_event_type)) = (
             obj.get("run_id")
                 .and_then(Value::as_str)
