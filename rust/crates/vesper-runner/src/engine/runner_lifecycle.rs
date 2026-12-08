@@ -1204,3 +1204,7 @@ impl Runner {
         lock.lock_owned().await
     }
 }
+
+#[cfg(test)]
+#[path = "runner_lifecycle_tests.rs"]
+mod tests;

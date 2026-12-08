@@ -328,3 +328,7 @@ impl Runner {
         last
     }
 }
+
+#[cfg(test)]
+#[path = "execution_tests.rs"]
+mod tests;

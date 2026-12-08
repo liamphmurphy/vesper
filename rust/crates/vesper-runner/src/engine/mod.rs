@@ -60,6 +60,8 @@ pub mod skill_telemetry;
 pub mod step_into_run;
 pub mod stream;
 pub mod subagents;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod testenv;
 pub mod turn_checkpoint;
 pub mod usage_checks;

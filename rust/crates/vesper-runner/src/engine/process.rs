@@ -539,3 +539,7 @@ impl Runner {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "process_tests.rs"]
+mod tests;
