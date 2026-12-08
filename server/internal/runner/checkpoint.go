@@ -74,7 +74,8 @@ const checkpointCommit = `set -eu
 git remote get-url origin >/dev/null 2>&1 || exit 0
 git rev-parse -q --verify HEAD >/dev/null || exit 0
 idx=$(git rev-parse --git-path vesper-checkpoint-index)
-trap 'rm -f "$idx"' EXIT
+trap 'rm -f "$idx" "$idx.lock"' EXIT
+rm -f "$idx.lock"
 cp "$(git rev-parse --git-path index)" "$idx"
 GIT_INDEX_FILE="$idx" git add -A -- .
 tree=$(GIT_INDEX_FILE="$idx" git write-tree)
@@ -137,6 +138,10 @@ func (r *Runner) runScript(ctx context.Context, runID uuid.UUID, name, script st
 // up. Runs with no repository or no repo:write have nowhere they may push, and
 // are left alone. An error means the work is not safe: keep the workspace.
 func (r *Runner) checkpoint(ctx context.Context, runID uuid.UUID) error {
+	// Serialize per-workspace checkpoints so the background sweep and a new
+	// chat turn cannot race on the same scratch index or bundle path.
+	unlock := r.wtLock(runID.String())
+	defer unlock()
 	if has, err := r.Backend.HasWorkspace(ctx, runID.String()); err == nil && !has {
 		return nil // on the other backend, which saves it
 	}
@@ -381,7 +386,7 @@ func (r *Runner) pushChatCheckpoint(ctx context.Context, c runCtx, chatID uuid.U
 	bundle := pushRoot + "/checkpoint-" + c.run.ID.String() + ".bundle"
 	bare := pushRoot + "/checkpoint-" + c.run.ID.String() + ".git"
 	defer func() {
-		_, _ = r.runScript(context.WithoutCancel(ctx), c.run.ID, "vesper-checkpoint-cleanup", "rm -rf "+shellQuote(bundle)+" "+shellQuote(bare), nil)
+		_, _ = r.runScript(context.WithoutCancel(ctx), c.run.ID, "vesper-checkpoint-cleanup", "rm -rf "+shellQuote(bundle)+" "+shellQuote(bundle+".lock")+" "+shellQuote(bare), nil)
 	}()
 	out, err := r.runScript(ctx, c.run.ID, "vesper-checkpoint-bundle", BundleScript(repo.Directory, chatCheckpointRef, bundle), nil)
 	if err != nil {
