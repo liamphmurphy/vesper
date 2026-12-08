@@ -155,7 +155,14 @@ pub struct Service {
     // @port:automations
 
     // @port:learning
-
+    /// Checks a lesson's diagrams and charts (Go `CheckLessonDiagram` and
+    /// `CheckLessonChart`, `visuals.go`). A stand-in until that file is
+    /// ported: without one a lesson with a diagram or chart is refused.
+    pub learning_visuals: Option<Arc<dyn learning_content::LessonVisualChecker>>,
+    /// Creates a finished research report's artifact (Go `Artifacts.Create`).
+    /// A stand-in until that domain is ported: without one a report can't be
+    /// saved.
+    pub report_artifacts: Option<Arc<dyn research::ReportArtifacts>>,
     // @port:media
 
     // @port:chatmisc
@@ -194,7 +201,8 @@ impl Service {
             // @port:automations
 
             // @port:learning
-
+            learning_visuals: None,
+            report_artifacts: None,
             // @port:media
 
             // @port:chatmisc
