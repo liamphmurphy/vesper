@@ -10,6 +10,7 @@ pub mod codex; // codex.go, codex_session.go
 pub mod core; // harness.go contract, pricing, activity, plans, reply blocks, tool hooks
 pub mod gocompat; // Go stdlib formatting (strconv.Quote, encoding/json strings, time.ParseDuration)
 pub mod instructions; // instructions.go and the generated AGENTS.md sections
+pub mod local; // local.go + localmodel's agent loop (client.go, mcp_bridge.go)
 pub mod policy; // native tool_hook.py / no_tools_hook.py
 pub mod session; // session.go: persistent sessions and the Spawner seam
 pub mod skills; // skills.go
