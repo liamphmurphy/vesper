@@ -150,6 +150,11 @@ pub struct Service {
     /// `pool` and `secrets`.
     pub repository_catalog: Option<Arc<crate::repositories::Service>>,
     // @port:workflows
+    /// The services workflow steps write to (Go `WorkflowEngine`'s wiki,
+    /// custom apps, blobs, calendar, mail, sheets, webhook and image-engine
+    /// fields). Stand-ins until those domains are ported: without one the
+    /// step that needs it fails as "isn't available to this process".
+    pub workflow_seams: Option<workflow::WorkflowSeams>,
 
     // @port:automations
     /// Starts and publishes workflows (Go `WorkflowEngine` and the workflow
@@ -220,6 +225,7 @@ impl Service {
             transcripts: None,
             repository_catalog: None,
             // @port:workflows
+            workflow_seams: None,
 
             // @port:automations
             workflow_launcher: None,
