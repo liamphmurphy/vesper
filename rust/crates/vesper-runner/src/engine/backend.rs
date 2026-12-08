@@ -223,9 +223,13 @@ pub fn write_files(root: &Path, files: &HashMap<String, Vec<u8>>) -> io::Result<
                 "runner: file {rel:?} escapes the workspace"
             )));
         }
-        if let Some(parent) = Path::new(rel).parent() {
-            r.mkdir_all(parent, 0o755)?;
-        }
+        // Go's filepath.Dir: a bare file name's parent is ".", not "" (which
+        // Root, like os.Root, refuses as an empty path).
+        let parent = match Path::new(rel).parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        r.mkdir_all(parent, 0o755)?;
         r.write_file(Path::new(rel), data, 0o600)?;
     }
     Ok(())

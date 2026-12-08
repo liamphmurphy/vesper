@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::backend::clean_path;
-use super::root::Root;
+use super::root::{Root, RootMetadata};
 
 pub const HOST_WORKSPACE_MARKER: &str = "host_workspace";
 pub const MAX_HOST_GIT_POINTER_BYTES: u64 = 64 << 10;
@@ -114,11 +114,11 @@ fn is_escape(rel: &Path) -> bool {
     rel.is_absolute() || rel.components().next() == Some(Component::ParentDir)
 }
 
-fn perm_has_owner_write(md: &std::fs::Metadata) -> bool {
+fn perm_has_owner_write(md: &RootMetadata) -> bool {
     md.permissions().mode() & 0o200 != 0
 }
 
-fn add_owner_write(path: &Path, md: &std::fs::Metadata) {
+fn add_owner_write(path: &Path, md: &RootMetadata) {
     let mode = (md.permissions().mode() & 0o7777) | 0o200;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
 }
