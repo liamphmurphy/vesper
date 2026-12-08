@@ -1,1 +1,1069 @@
-//! Port of `server/internal/store/queries/runner.sql` (stub; filled in by the Phase 1b store port).
+//! Port of `server/internal/store/queries/runner.sql` (sqlc's
+//! `server/internal/store/runner.sql.go`).
+//!
+//! The runner (docs/dev/plan.md §6.4–6.6): queue, turns, heartbeats, PR sync.
+//! Plus the per-workspace runner settings and the run bookkeeping the runner
+//! writes as a run progresses.
+
+use chrono::{DateTime, Utc};
+use sqlx::PgExecutor;
+use uuid::Uuid;
+
+use super::models::{Run, RunTurn, Runner};
+
+/// The columns of a `runs` row, in table order (sqlc's expansion of `*`).
+const RUN_COLUMNS: &str = "id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names";
+
+/// The columns of a `run_turns` row, in table order.
+const TURN_COLUMNS: &str = "id, run_id, seq, trigger, input_message, started_at, ended_at, exit_code, status, process_started_at, log_key, usage, effort, effort_level, effort_reasons, execution_token, execution_expires_at, spoken";
+
+/// A run id with its workspace (sqlc's `AbandonedChatCancellationsRow` and
+/// `IdleChatRunsRow`, which have the same shape).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct RunWorkspaceRow {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+}
+
+/// AbandonedChatCancellations: paused chat runs whose execution lease
+/// lapsed (or whose owner is this runner, none, or a dead runner).
+pub async fn abandoned_chat_cancellations<'e>(
+    db: impl PgExecutor<'e>,
+    runner_id: Option<&str>,
+) -> sqlx::Result<Vec<RunWorkspaceRow>> {
+    sqlx::query_as(
+        r#"SELECT r.id, r.workspace_id FROM runs r JOIN chat_sessions c ON c.current_run_id = r.id
+WHERE r.purpose IN ('chat', 'space_coordinator') AND r.state = 'paused'
+  AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
+  AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.execution_expires_at > now())
+  AND (r.execution_token IS NOT NULL
+    OR EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.execution_token IS NOT NULL)
+    OR r.runner_id = $1 OR r.runner_id IS NULL
+    OR r.runner_id NOT IN (SELECT id FROM runners WHERE heartbeat_at > now() - interval '45 seconds'))
+"#,
+    )
+    .bind(runner_id)
+    .fetch_all(db)
+    .await
+}
+
+/// ClaimPendingTurn: the next turn to execute: a pending turn of a running
+/// managed run whose previous turn has exited (a reply can arrive while the
+/// agent is still ending its turn; one process per workspace at a time).
+pub async fn claim_pending_turn<'e>(
+    db: impl PgExecutor<'e>,
+    execution_token: Option<Uuid>,
+    execution_expires_at: Option<DateTime<Utc>>,
+) -> sqlx::Result<Option<RunTurn>> {
+    sqlx::query_as(&format!(
+        r#"UPDATE run_turns SET status = 'running', process_started_at = now(),
+  execution_token = $1, execution_expires_at = $2
+WHERE status = 'pending' AND id = (
+  SELECT t.id FROM run_turns t JOIN runs r ON r.id = t.run_id
+  WHERE t.status = 'pending' AND r.mode = 'managed' AND r.state = 'running'
+    AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
+    AND NOT EXISTS (SELECT 1 FROM run_turns b WHERE b.run_id = t.run_id AND (b.status = 'running' OR b.execution_expires_at > now()))
+  ORDER BY t.seq
+  FOR UPDATE OF t SKIP LOCKED
+  LIMIT 1
+)
+RETURNING {TURN_COLUMNS}
+"#
+    ))
+    .bind(execution_token)
+    .bind(execution_expires_at)
+    .fetch_optional(db)
+    .await
+}
+
+/// ClaimQueuedRun: the oldest queued run whose agent has a free slot
+/// (max_concurrency from the frozen definition; waiting runs don't hold a
+/// slot).
+pub async fn claim_queued_run<'e>(
+    db: impl PgExecutor<'e>,
+    runner_id: Option<&str>,
+    execution_token: Option<Uuid>,
+    execution_expires_at: Option<DateTime<Utc>>,
+) -> sqlx::Result<Option<Run>> {
+    sqlx::query_as(&format!(
+        r#"UPDATE runs SET state = 'starting', runner_id = $1,
+  execution_token = $2, execution_expires_at = $3
+WHERE id = (
+  SELECT r.id FROM runs r
+  WHERE r.state = 'queued'
+    AND (r.purpose IN ('chat', 'space_coordinator') OR (SELECT count(*) FROM runs o WHERE o.agent_id = r.agent_id AND o.purpose NOT IN ('chat', 'space_coordinator') AND o.state IN ('starting', 'running'))
+        < greatest(coalesce((r.resolved_spec->>'max_concurrency')::int, 1), 1))
+  -- Research waits behind every other kind of run.
+  ORDER BY r.purpose IN ('research', 'workflow', 'learning'), r.started_at
+  FOR UPDATE SKIP LOCKED
+  LIMIT 1
+)
+RETURNING {RUN_COLUMNS}
+"#
+    ))
+    .bind(runner_id)
+    .bind(execution_token)
+    .bind(execution_expires_at)
+    .fetch_optional(db)
+    .await
+}
+
+/// ClearRunHold: a turn got past the limit: the next hold is a new episode.
+pub async fn clear_run_hold<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE runs SET hold_until = NULL, hold_started_at = NULL, hold_attempts = 0, hold_reset_known = false
+WHERE id = $1 AND hold_started_at IS NOT NULL",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// DeleteRunner.
+pub async fn delete_runner<'e>(db: impl PgExecutor<'e>, id: &str) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM runners WHERE id = $1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// DropPendingTurns: a run that ended can't execute queued turns.
+pub async fn drop_pending_turns<'e>(db: impl PgExecutor<'e>, run_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE run_turns SET status = 'done', ended_at = coalesce(ended_at, now()) WHERE run_id = $1 AND status = 'pending'",
+    )
+    .bind(run_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// DueHeldRuns: held runs to resume now, or to fail because they have been
+/// held too long.
+pub async fn due_held_runs<'e>(
+    db: impl PgExecutor<'e>,
+    expired_before: DateTime<Utc>,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT id FROM runs
+WHERE state = 'waiting_for_quota' AND (hold_until <= now() OR hold_started_at <= $1::timestamptz)
+ORDER BY hold_until LIMIT 50",
+    )
+    .bind(expired_before)
+    .fetch_all(db)
+    .await
+}
+
+/// EndedRunsWithWorkspace: workspaces of runs that completed while no turn
+/// was running; the runner removes them. Failed and cancelled runs keep
+/// theirs (unpushed work), except chat runs: their scratch workspace never
+/// holds work worth keeping.
+pub async fn ended_runs_with_workspace<'e>(
+    db: impl PgExecutor<'e>,
+    skip: &[Uuid],
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        r#"SELECT id FROM runs r
+WHERE r.workspace_volume IS NOT NULL
+  AND (r.state = 'completed' OR (r.purpose IN ('chat', 'space_coordinator') AND r.state IN ('failed', 'cancelled')))
+  AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status = 'running')
+  AND r.id <> ALL($1::uuid[]) -- workspaces on another backend
+ORDER BY r.checkpoint_error IS NOT NULL -- a stuck checkpoint must not starve the rest
+LIMIT 20
+"#,
+    )
+    .bind(skip)
+    .fetch_all(db)
+    .await
+}
+
+/// FinishTurn.
+pub async fn finish_turn<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    exit_code: Option<i32>,
+    log_key: Option<&str>,
+    usage: &serde_json::Value,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE run_turns SET status = 'done', ended_at = coalesce(ended_at, now()), exit_code = coalesce(exit_code, $2),
+  log_key = $3, usage = $4
+WHERE id = $1",
+    )
+    .bind(id)
+    .bind(exit_code)
+    .bind(log_key)
+    .bind(usage)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// GetTurn.
+pub async fn get_turn<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<Option<RunTurn>> {
+    sqlx::query_as(&format!(
+        "SELECT {TURN_COLUMNS} FROM run_turns WHERE id = $1"
+    ))
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+/// HasPendingTurn.
+pub async fn has_pending_turn<'e>(db: impl PgExecutor<'e>, run_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM run_turns WHERE run_id = $1 AND status = 'pending')::bool",
+    )
+    .bind(run_id)
+    .fetch_one(db)
+    .await
+}
+
+/// Parameters of [`heartbeat`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeartbeatParams {
+    pub id: String,
+    pub backend: String,
+    pub max_concurrent: i32,
+    pub running: i32,
+    pub version: String,
+    pub host_workspaces_dir: String,
+    /// NULL keeps the stored stats (`'{}'` for a new runner).
+    pub cache_stats: Option<serde_json::Value>,
+}
+
+/// Heartbeat: registers the runner or refreshes its row.
+pub async fn heartbeat<'e>(db: impl PgExecutor<'e>, p: &HeartbeatParams) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO runners (id, backend, max_concurrent, running, version, host_workspaces_dir, cache_stats)
+VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::jsonb, '{}'::jsonb))
+ON CONFLICT (id) DO UPDATE SET backend = EXCLUDED.backend, max_concurrent = EXCLUDED.max_concurrent,
+  running = EXCLUDED.running, version = EXCLUDED.version, host_workspaces_dir = EXCLUDED.host_workspaces_dir,
+  cache_stats = COALESCE($7::jsonb, runners.cache_stats),
+  heartbeat_at = now()",
+    )
+    .bind(&p.id)
+    .bind(&p.backend)
+    .bind(p.max_concurrent)
+    .bind(p.running)
+    .bind(&p.version)
+    .bind(&p.host_workspaces_dir)
+    .bind(&p.cache_stats)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// HoldRun: holds a run at a provider limit. The first hold of an episode
+/// starts the max-hold clock; later ones keep it.
+pub async fn hold_run<'e>(
+    db: impl PgExecutor<'e>,
+    hold_until: Option<DateTime<Utc>>,
+    hold_reset_known: bool,
+    id: Uuid,
+) -> sqlx::Result<Option<Run>> {
+    sqlx::query_as(&format!(
+        "UPDATE runs SET state = 'waiting_for_quota', wait_reason = NULL, hold_until = $1,
+  hold_reset_known = $2, hold_attempts = hold_attempts + 1,
+  hold_started_at = coalesce(hold_started_at, now())
+WHERE id = $3 RETURNING {RUN_COLUMNS}"
+    ))
+    .bind(hold_until)
+    .bind(hold_reset_known)
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+/// HostFolderWorkspaces.
+pub async fn host_folder_workspaces<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+) -> sqlx::Result<Option<bool>> {
+    sqlx::query_scalar("SELECT host_folder_workspaces FROM workspaces WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+/// IdleChatRuns: chat segments waiting on the person with no activity since
+/// the cutoff and no turn queued or running; the runner ends them so their
+/// workspace is freed.
+pub async fn idle_chat_runs<'e>(
+    db: impl PgExecutor<'e>,
+    cutoff: DateTime<Utc>,
+) -> sqlx::Result<Vec<RunWorkspaceRow>> {
+    sqlx::query_as(
+        "SELECT r.id, r.workspace_id FROM runs r
+WHERE r.purpose IN ('chat', 'space_coordinator') AND r.state = 'waiting' AND r.updated_at < $1::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status IN ('pending', 'running'))
+ORDER BY r.updated_at
+LIMIT 20",
+    )
+    .bind(cutoff)
+    .fetch_all(db)
+    .await
+}
+
+/// LiveRunners.
+pub async fn live_runners<'e>(db: impl PgExecutor<'e>) -> sqlx::Result<Vec<Runner>> {
+    sqlx::query_as(
+        "SELECT id, backend, max_concurrent, running, version, started_at, heartbeat_at, host_workspaces_dir, slot_limit, cache_stats FROM runners WHERE heartbeat_at > now() - interval '45 seconds' ORDER BY started_at",
+    )
+    .fetch_all(db)
+    .await
+}
+
+/// LiveWorkRunsCount: runs in flight for the Runs nav count; Personal
+/// Assistant chats belong to Chat.
+pub async fn live_work_runs_count<'e>(db: impl PgExecutor<'e>) -> sqlx::Result<i32> {
+    sqlx::query_scalar(
+        "SELECT count(*)::int FROM runs WHERE state IN ('starting', 'running') AND purpose NOT IN ('chat', 'space_coordinator', 'research', 'workflow', 'learning')",
+    )
+    .fetch_one(db)
+    .await
+}
+
+/// LockRunNoWait: plain read used by the runner (it locks inside its own
+/// transactions).
+pub async fn lock_run_no_wait<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<Option<Run>> {
+    sqlx::query_as(&format!("SELECT {RUN_COLUMNS} FROM runs WHERE id = $1"))
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+/// LockTurn.
+pub async fn lock_turn<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<Option<RunTurn>> {
+    sqlx::query_as(&format!(
+        "SELECT {TURN_COLUMNS} FROM run_turns WHERE id = $1 FOR UPDATE"
+    ))
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+/// OwnsRunExecution.
+pub async fn owns_run_execution<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+    token: Option<Uuid>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+  SELECT 1 FROM runs r WHERE r.id = $1 AND r.execution_token = $2 AND r.execution_expires_at > now()
+  UNION ALL
+  SELECT 1 FROM run_turns t WHERE t.run_id = $1 AND t.execution_token = $2 AND t.execution_expires_at > now()
+)::bool",
+    )
+    .bind(run_id)
+    .bind(token)
+    .fetch_one(db)
+    .await
+}
+
+/// A push request with an open PR (sqlc's `PushRequestsWithOpenPRsRow` and
+/// `SpacePushRequestsWithOpenPRsRow`, which have the same shape).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct OpenPrPushRequestRow {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub chat_id: Uuid,
+    pub repo_url: String,
+    pub branch: String,
+    pub run_id: Option<Uuid>,
+    pub pr_url: Option<String>,
+    pub pr_number: Option<i32>,
+    pub pr_state: Option<String>,
+}
+
+/// PushRequestsWithOpenPRs.
+pub async fn push_requests_with_open_prs<'e>(
+    db: impl PgExecutor<'e>,
+    min_age_s: i32,
+) -> sqlx::Result<Vec<OpenPrPushRequestRow>> {
+    sqlx::query_as(
+        "SELECT p.id, p.workspace_id, p.chat_id, p.repo_url, p.branch, p.run_id, p.pr_url, p.pr_number, p.pr_state
+FROM push_requests p
+JOIN chat_sessions cs ON cs.id = p.chat_id
+WHERE p.pr_url IS NOT NULL AND coalesce(p.pr_state, 'open') IN ('draft', 'open')
+  AND (p.pr_synced_at IS NULL OR p.pr_synced_at < now() - make_interval(secs => $1::int))
+ORDER BY p.pr_synced_at NULLS FIRST
+LIMIT 50",
+    )
+    .bind(min_age_s)
+    .fetch_all(db)
+    .await
+}
+
+/// QueuedRunsCount.
+pub async fn queued_runs_count<'e>(db: impl PgExecutor<'e>) -> sqlx::Result<i32> {
+    sqlx::query_scalar("SELECT count(*)::int FROM runs WHERE state = 'queued'")
+        .fetch_one(db)
+        .await
+}
+
+/// ReleaseSetupExecution.
+pub async fn release_setup_execution<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    execution_token: Option<Uuid>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE runs SET execution_expires_at = now() WHERE id = $1 AND execution_token = $2",
+    )
+    .bind(id)
+    .bind(execution_token)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// ReleaseTurnExecution.
+pub async fn release_turn_execution<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    execution_token: Option<Uuid>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE run_turns SET execution_expires_at = now() WHERE id = $1 AND execution_token = $2",
+    )
+    .bind(id)
+    .bind(execution_token)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// RenewSetupExecution. `None` when the lease is no longer this caller's.
+pub async fn renew_setup_execution<'e>(
+    db: impl PgExecutor<'e>,
+    expires_at: Option<DateTime<Utc>>,
+    id: Uuid,
+    token: Option<Uuid>,
+) -> sqlx::Result<Option<Option<DateTime<Utc>>>> {
+    sqlx::query_scalar(
+        "UPDATE runs SET execution_expires_at = $1
+WHERE id = $2 AND execution_token = $3 AND execution_expires_at > now()
+RETURNING execution_expires_at",
+    )
+    .bind(expires_at)
+    .bind(id)
+    .bind(token)
+    .fetch_optional(db)
+    .await
+}
+
+/// RenewTurnExecution. `None` when the lease is no longer this caller's.
+pub async fn renew_turn_execution<'e>(
+    db: impl PgExecutor<'e>,
+    expires_at: Option<DateTime<Utc>>,
+    id: Uuid,
+    token: Option<Uuid>,
+) -> sqlx::Result<Option<Option<DateTime<Utc>>>> {
+    sqlx::query_scalar(
+        "UPDATE run_turns SET execution_expires_at = $1
+WHERE id = $2 AND execution_token = $3 AND execution_expires_at > now()
+RETURNING execution_expires_at",
+    )
+    .bind(expires_at)
+    .bind(id)
+    .bind(token)
+    .fetch_optional(db)
+    .await
+}
+
+/// RequestHoldResume: a person asked to try now; the runner resumes it on
+/// its next tick.
+pub async fn request_hold_resume<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET hold_until = now() WHERE id = $1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// RequeueInterrupted: on every poll: expired worker leases run again (the
+/// harness resumes). Unleased records from older runners use their owner's
+/// heartbeat instead.
+pub async fn requeue_interrupted<'e>(
+    db: impl PgExecutor<'e>,
+    runner_id: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE run_turns SET status = 'pending', process_started_at = NULL, ended_at = NULL, exit_code = NULL,
+  execution_token = NULL, execution_expires_at = NULL
+WHERE status = 'running' AND (
+  (execution_token IS NOT NULL AND execution_expires_at <= now()) OR
+  (execution_token IS NULL AND run_id IN (
+  SELECT r.id FROM runs r WHERE r.runner_id = $1 OR r.runner_id IS NULL
+    OR r.runner_id NOT IN (SELECT id FROM runners WHERE heartbeat_at > now() - interval '45 seconds'))))
+  -- Paused chats are settled with their session lock and interruption below.
+  -- Ended runs must also release stale running rows so workspace cleanup works.
+  AND run_id IN (SELECT id FROM runs WHERE state <> 'paused')
+"#,
+    )
+    .bind(runner_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// RequeueStarting.
+pub async fn requeue_starting<'e>(
+    db: impl PgExecutor<'e>,
+    runner_id: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE runs SET state = 'queued', execution_token = NULL, execution_expires_at = NULL
+WHERE state = 'starting' AND (
+  (execution_token IS NOT NULL AND execution_expires_at <= now()) OR
+  (execution_token IS NULL AND (runner_id = $1 OR runner_id IS NULL
+    OR runner_id NOT IN (SELECT id FROM runners WHERE heartbeat_at > now() - interval '45 seconds'))))",
+    )
+    .bind(runner_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The result of [`run_active_seconds`] (sqlc's `RunActiveSecondsRow`).
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct RunActiveSecondsRow {
+    pub turns: i32,
+    pub seconds: f64,
+}
+
+/// RunActiveSeconds: time the harness actually ran, across turns (waits
+/// don't count).
+pub async fn run_active_seconds<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+) -> sqlx::Result<RunActiveSecondsRow> {
+    sqlx::query_as(
+        "SELECT count(*)::int AS turns,
+  coalesce(sum(extract(epoch FROM (coalesce(ended_at, now()) - process_started_at))), 0)::float8 AS seconds
+FROM run_turns WHERE run_id = $1 AND process_started_at IS NOT NULL",
+    )
+    .bind(run_id)
+    .fetch_one(db)
+    .await
+}
+
+/// A row of [`run_context_tokens`] (sqlc's `RunContextTokensRow`).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct RunContextTokensRow {
+    pub id: Uuid,
+    pub context_tokens: i64,
+}
+
+/// RunContextTokens.
+pub async fn run_context_tokens<'e>(
+    db: impl PgExecutor<'e>,
+    ids: &[Uuid],
+) -> sqlx::Result<Vec<RunContextTokensRow>> {
+    sqlx::query_as("SELECT id, context_tokens FROM runs WHERE id = ANY($1::uuid[])")
+        .bind(ids)
+        .fetch_all(db)
+        .await
+}
+
+/// The result of [`run_tool_output_bytes`] (sqlc's `RunToolOutputBytesRow`).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct RunToolOutputBytesRow {
+    pub explore_output_bytes: i64,
+    pub shell_output_bytes: i64,
+    pub other_output_bytes: i64,
+}
+
+/// RunToolOutputBytes: what filled a run's context: its turns' tool output
+/// bytes, by group.
+pub async fn run_tool_output_bytes<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+) -> sqlx::Result<RunToolOutputBytesRow> {
+    sqlx::query_as(
+        "SELECT
+  coalesce(sum((usage->>'explore_output_bytes')::bigint), 0)::bigint AS explore_output_bytes,
+  coalesce(sum((usage->>'shell_output_bytes')::bigint), 0)::bigint AS shell_output_bytes,
+  coalesce(sum((usage->>'other_output_bytes')::bigint), 0)::bigint AS other_output_bytes
+FROM run_turns WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(db)
+    .await
+}
+
+/// A row of [`run_workspace_host_paths`] (sqlc's `RunWorkspaceHostPathsRow`).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct RunWorkspaceHostPathsRow {
+    pub id: Uuid,
+    pub path: String,
+}
+
+/// RunWorkspaceHostPaths: host folders of runs that still have their
+/// workspace.
+pub async fn run_workspace_host_paths<'e>(
+    db: impl PgExecutor<'e>,
+    ids: &[Uuid],
+) -> sqlx::Result<Vec<RunWorkspaceHostPathsRow>> {
+    sqlx::query_as(
+        "SELECT id, workspace_host_path::text AS path FROM runs
+WHERE id = ANY($1::uuid[]) AND workspace_host_path IS NOT NULL AND workspace_volume IS NOT NULL",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await
+}
+
+/// A row of [`runner_environments`] (sqlc's `RunnerEnvironmentsRow`).
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct RunnerEnvironmentsRow {
+    pub run_id: Uuid,
+    pub runner_id: String,
+    pub recorded_at: DateTime<Utc>,
+    pub payload: serde_json::Value,
+}
+
+/// RunnerEnvironments: latest observed setup per runner, or the exact run
+/// requested.
+pub async fn runner_environments<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    run_id: Option<Uuid>,
+) -> sqlx::Result<Vec<RunnerEnvironmentsRow>> {
+    sqlx::query_as(
+        "SELECT run_id, runner_id, recorded_at, payload FROM (
+  SELECT DISTINCT ON (coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''))
+    r.id AS run_id, coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, '')::text AS runner_id,
+    e.at AS recorded_at, e.payload
+  FROM run_events e
+  JOIN runs r ON r.id = e.run_id
+  WHERE r.workspace_id = $1
+    AND e.type = 'lifecycle' AND e.payload->>'state' = 'environment_snapshot'
+    AND ($2::uuid IS NULL OR r.id = $2)
+  ORDER BY coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), e.at DESC, e.seq DESC
+) AS snapshots
+ORDER BY recorded_at DESC
+LIMIT 50",
+    )
+    .bind(workspace_id)
+    .bind(run_id)
+    .fetch_all(db)
+    .await
+}
+
+/// RunnerSlotLimit: the cap set with SetRunnerSlotLimit; NULL means none.
+/// The outer `None` is an unknown runner.
+pub async fn runner_slot_limit<'e>(
+    db: impl PgExecutor<'e>,
+    id: &str,
+) -> sqlx::Result<Option<Option<i32>>> {
+    sqlx::query_scalar("SELECT slot_limit FROM runners WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+/// A row of [`secrets_for_run`] (sqlc's `SecretsForRunRow`).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct SecretsForRunRow {
+    pub id: Uuid,
+    pub name: String,
+    pub grants_scope: Option<String>,
+}
+
+/// SecretsForRun: workspace secrets for a run.
+pub async fn secrets_for_run<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+) -> sqlx::Result<Vec<SecretsForRunRow>> {
+    sqlx::query_as(
+        "SELECT DISTINCT ON (name) id, name, grants_scope FROM secrets
+WHERE workspace_id = $1
+ORDER BY name",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await
+}
+
+/// SetHostFolderWorkspaces.
+pub async fn set_host_folder_workspaces<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    host_folder_workspaces: bool,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE workspaces SET host_folder_workspaces = $2, updated_at = now() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(host_folder_workspaces)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// SetIdleTurns.
+pub async fn set_idle_turns<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    idle_turns: i32,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET idle_turns = $2 WHERE id = $1")
+        .bind(id)
+        .bind(idle_turns)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// SetRunCheckpoint.
+pub async fn set_run_checkpoint<'e>(
+    db: impl PgExecutor<'e>,
+    branch: Option<&str>,
+    id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE runs SET checkpoint_branch = $1, checkpoint_at = now(), checkpoint_error = NULL WHERE id = $2",
+    )
+    .bind(branch)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// SetRunCheckpointError.
+pub async fn set_run_checkpoint_error<'e>(
+    db: impl PgExecutor<'e>,
+    error: Option<&str>,
+    id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET checkpoint_error = $1 WHERE id = $2")
+        .bind(error)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// SetRunContextTokens.
+pub async fn set_run_context_tokens<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    context_tokens: i64,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET context_tokens = $2 WHERE id = $1")
+        .bind(id)
+        .bind(context_tokens)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// SetRunCost: harness-reported cost replaces computed or self-reported
+/// cost.
+pub async fn set_run_cost<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    cost_source: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET cost_source = $2 WHERE id = $1")
+        .bind(id)
+        .bind(cost_source)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// SetRunDispatcher.
+pub async fn set_run_dispatcher<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    dispatched_by_user_id: Option<Uuid>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET dispatched_by_user_id = $2 WHERE id = $1")
+        .bind(id)
+        .bind(dispatched_by_user_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// SetRunReport.
+pub async fn set_run_report<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    report: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET report = $2 WHERE id = $1")
+        .bind(id)
+        .bind(report)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// SetRunRolloverRequested.
+pub async fn set_run_rollover_requested<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    rollover_requested: bool,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET rollover_requested = $2 WHERE id = $1")
+        .bind(id)
+        .bind(rollover_requested)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// SetRunSession.
+pub async fn set_run_session<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    harness_session_id: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET harness_session_id = $2 WHERE id = $1")
+        .bind(id)
+        .bind(harness_session_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// SetRunWorkspace.
+pub async fn set_run_workspace<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    workspace_volume: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET workspace_volume = $2 WHERE id = $1")
+        .bind(id)
+        .bind(workspace_volume)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// SetRunWorkspaceHostPath.
+pub async fn set_run_workspace_host_path<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    workspace_host_path: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runs SET workspace_host_path = $2 WHERE id = $1")
+        .bind(id)
+        .bind(workspace_host_path)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// SetRunnerSlotLimit: caps (or, with NULL, uncaps) every registered
+/// runner. Read back on each heartbeat; a runner that registers later starts
+/// uncapped.
+pub async fn set_runner_slot_limit<'e>(
+    db: impl PgExecutor<'e>,
+    slot_limit: Option<i32>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE runners SET slot_limit = $1")
+        .bind(slot_limit)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// SetWorkspaceDefaultAutoRollover.
+pub async fn set_workspace_default_auto_rollover<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    default_auto_rollover_tokens: Option<i64>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE workspaces
+SET default_auto_rollover_tokens = $2, updated_at = now()
+WHERE id = $1",
+    )
+    .bind(id)
+    .bind(default_auto_rollover_tokens)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// SetWorkspaceImageEngine.
+pub async fn set_workspace_image_engine<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    image_engine: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE workspaces SET image_engine = $2, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(image_engine)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Parameters of [`set_workspace_runner_settings`]; `None` keeps a setting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetWorkspaceRunnerSettingsParams {
+    pub id: Uuid,
+    pub host_folder_workspaces: Option<bool>,
+    pub max_concurrent_subagents: Option<i32>,
+    pub subagent_tier_routing: Option<bool>,
+    pub subagent_tier_models: Option<serde_json::Value>,
+}
+
+/// SetWorkspaceRunnerSettings.
+pub async fn set_workspace_runner_settings<'e>(
+    db: impl PgExecutor<'e>,
+    p: &SetWorkspaceRunnerSettingsParams,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE workspaces
+SET host_folder_workspaces = coalesce($2::boolean, host_folder_workspaces),
+    max_concurrent_subagents = coalesce($3::int, max_concurrent_subagents),
+    subagent_tier_routing = coalesce($4::boolean, subagent_tier_routing),
+    subagent_tier_models = coalesce($5::jsonb, subagent_tier_models),
+    updated_at = now()
+WHERE id = $1",
+    )
+    .bind(p.id)
+    .bind(p.host_folder_workspaces)
+    .bind(p.max_concurrent_subagents)
+    .bind(p.subagent_tier_routing)
+    .bind(&p.subagent_tier_models)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// SpacePushRequestsWithOpenPRs: open PRs in one space for on-demand
+/// refresh (bypasses min_age_s).
+pub async fn space_push_requests_with_open_prs<'e>(
+    db: impl PgExecutor<'e>,
+    space_id: Option<Uuid>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<Vec<OpenPrPushRequestRow>> {
+    sqlx::query_as(
+        "SELECT p.id, p.workspace_id, p.chat_id, p.repo_url, p.branch, p.run_id, p.pr_url, p.pr_number, p.pr_state
+FROM push_requests p
+JOIN chat_sessions cs ON cs.id = p.chat_id
+WHERE cs.space_id = $1 AND cs.workspace_id = $2 AND cs.created_by = $3
+  AND NOT cs.hidden AND NOT cs.archived
+  AND p.pr_url IS NOT NULL AND coalesce(p.pr_state, 'open') IN ('draft', 'open')
+ORDER BY p.pr_synced_at NULLS FIRST
+LIMIT 50",
+    )
+    .bind(space_id)
+    .bind(workspace_id)
+    .bind(user_id)
+    .fetch_all(db)
+    .await
+}
+
+/// StrandedRuns: managed runs left running with no turn to execute: a
+/// runner shut down mid-turn and finished the turn instead of leaving it for
+/// RequeueInterrupted. Only this runner's and dead runners' runs, since a
+/// live runner may be between a turn and its follow-up.
+pub async fn stranded_runs<'e>(
+    db: impl PgExecutor<'e>,
+    runner_id: Option<&str>,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT r.id FROM runs r
+WHERE r.mode = 'managed' AND r.state = 'running' AND r.purpose NOT IN ('chat', 'space_coordinator')
+  AND (r.runner_id = $1 OR r.runner_id IS NULL
+    OR r.runner_id NOT IN (SELECT id FROM runners WHERE heartbeat_at > now() - interval '45 seconds'))
+  AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status IN ('pending', 'running'))
+  AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
+  AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.execution_expires_at > now())",
+    )
+    .bind(runner_id)
+    .fetch_all(db)
+    .await
+}
+
+/// TouchPushRequestPRSync.
+pub async fn touch_push_request_pr_sync<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("UPDATE push_requests SET pr_synced_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// UpdatePushRequestPRSync.
+pub async fn update_push_request_pr_sync<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    pr_state: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE push_requests SET pr_state = $2, pr_synced_at = now()
+WHERE id = $1",
+    )
+    .bind(id)
+    .bind(pr_state)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// WorkspaceDefaultAutoRollover. The outer `None` is an unknown workspace.
+pub async fn workspace_default_auto_rollover<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+) -> sqlx::Result<Option<Option<i64>>> {
+    sqlx::query_scalar("SELECT default_auto_rollover_tokens FROM workspaces WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+/// WorkspaceImageEngine.
+pub async fn workspace_image_engine<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT image_engine FROM workspaces WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+/// The result of [`workspace_runner_settings`] (sqlc's
+/// `WorkspaceRunnerSettingsRow`).
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct WorkspaceRunnerSettingsRow {
+    pub host_folder_workspaces: bool,
+    pub max_concurrent_subagents: i32,
+    pub subagent_tier_routing: bool,
+    pub subagent_tier_models: serde_json::Value,
+    pub default_auto_rollover_tokens: Option<i64>,
+}
+
+/// WorkspaceRunnerSettings.
+pub async fn workspace_runner_settings<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+) -> sqlx::Result<Option<WorkspaceRunnerSettingsRow>> {
+    sqlx::query_as(
+        "SELECT host_folder_workspaces, max_concurrent_subagents, subagent_tier_routing, subagent_tier_models, default_auto_rollover_tokens
+FROM workspaces
+WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+#[cfg(test)]
+#[path = "runner_tests.rs"]
+mod tests;
