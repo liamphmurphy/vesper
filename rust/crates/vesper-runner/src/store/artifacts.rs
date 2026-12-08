@@ -1,13 +1,8 @@
 //! Port of the sqlc queries in `server/internal/store/queries/artifacts.sql` the
 //! runs and runner packages call.
 
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
+use sqlx::PgExecutor;
+use uuid::Uuid;
 
 /// `LockArtifact` (`artifacts.sql`).
 pub async fn lock_artifact<'e>(
@@ -76,11 +71,6 @@ WHERE id = $1 RETURNING id, artifact_id, seq, label, body_md, blob_key, filename
     .fetch_optional(db)
     .await
 }
-
-// @port:chatmisc
-
-use sqlx::PgExecutor;
-use uuid::Uuid;
 
 /// `GetArtifact` (`artifacts.sql`).
 pub async fn get_artifact<'e>(

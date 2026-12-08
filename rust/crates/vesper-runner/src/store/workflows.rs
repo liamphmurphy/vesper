@@ -1,12 +1,10 @@
 //! Port of the sqlc queries in `server/internal/store/queries/workflows.sql` the
 //! runs and runner packages call.
 
-// @port:workflows
+use super::models::{Workflow, WorkflowProposal, WorkflowRun, WorkflowStep};
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
-
-use super::models::{Workflow, WorkflowProposal, WorkflowRun, WorkflowStep};
 
 /// Go's `store.ActiveWorkflowRunsRow`.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -512,8 +510,6 @@ pub async fn workflow_step_for_agent_run<'e>(
         .await
 }
 
-// @port:automations
-
 /// Parameters of [`create_triggered_workflow_run`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateTriggeredWorkflowRunParams {
@@ -559,9 +555,3 @@ pub async fn create_triggered_workflow_run<'e>(
     .fetch_optional(db)
     .await
 }
-
-// @port:learning
-
-// @port:media
-
-// @port:chatmisc

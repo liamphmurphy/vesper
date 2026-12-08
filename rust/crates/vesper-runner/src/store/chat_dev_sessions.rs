@@ -1,20 +1,9 @@
 //! Port of the sqlc queries in `server/internal/store/queries/chat_dev_sessions.sql` the
 //! runs and runner packages call.
 
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
-// @port:chatmisc
-
+use super::models::ChatDevSession;
 use sqlx::PgExecutor;
 use uuid::Uuid;
-
-use super::models::ChatDevSession;
 
 /// `GetChatDevSession` (`chat_dev_sessions.sql`).
 pub async fn get_chat_dev_session<'e>(

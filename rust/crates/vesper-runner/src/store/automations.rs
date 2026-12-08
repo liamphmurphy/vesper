@@ -1,10 +1,6 @@
 //! Port of the sqlc queries in `server/internal/store/queries/automations.sql` the
 //! runs and runner packages call.
 
-// @port:workflows
-
-// @port:automations
-
 /// A workflow trigger joined with its workflow's name and published version
 /// (sqlc's `GetWorkflowTriggerRow`; the list queries return the same columns).
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -484,9 +480,3 @@ RETURNING id, workspace_id, user_id, workflow_id, space_id, name, kind, filter_j
     .fetch_optional(db)
     .await
 }
-
-// @port:learning
-
-// @port:media
-
-// @port:chatmisc

@@ -1,10 +1,9 @@
 //! Port of the sqlc queries in `server/internal/store/queries/code_review.sql` the
 //! runs and runner packages call.
 
+use super::models::ChatCodeReview;
 use sqlx::PgExecutor;
 use uuid::Uuid;
-
-use super::models::ChatCodeReview;
 
 /// `ChatCodeReviews` (`code_review.sql`).
 pub async fn chat_code_reviews<'e>(
@@ -65,16 +64,6 @@ ON CONFLICT (chat_id, repo_url) DO UPDATE SET
     .await
     .map(|_| ())
 }
-
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
-// @port:chatmisc
 
 /// `AddChatWorkBranch` (`code_review.sql`).
 pub async fn add_chat_work_branch<'e>(

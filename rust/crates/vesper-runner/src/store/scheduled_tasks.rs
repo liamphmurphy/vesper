@@ -4,11 +4,10 @@
 //! Scheduled tasks are private to one person: every read and write by a
 //! person filters by workspace and user.
 
+use super::models::{ScheduledTask, ScheduledTaskRun};
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
-
-use super::models::{ScheduledTask, ScheduledTaskRun};
 
 /// The columns of a `scheduled_tasks` row, in table order (sqlc's expansion
 /// of `*`).
@@ -665,13 +664,3 @@ WHERE id = $1 AND workspace_id = $2 AND revision = $3 RETURNING {TASK_COLUMNS}"
 #[cfg(test)]
 #[path = "scheduled_tasks_tests.rs"]
 mod tests;
-
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
-// @port:chatmisc

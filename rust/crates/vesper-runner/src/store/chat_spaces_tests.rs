@@ -1,11 +1,10 @@
 //! Runs every `chat_spaces.sql` query against a migrated database.
 
+use super::*;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_db::testdb;
-
-use super::*;
 
 struct Env {
     _db: testdb::TestDb,

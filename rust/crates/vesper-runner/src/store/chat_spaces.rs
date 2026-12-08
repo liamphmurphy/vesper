@@ -4,14 +4,13 @@
 //! Chat spaces. Every query is scoped to one person: (workspace_id, user_id)
 //! or a space id already checked to be theirs.
 
-use chrono::{DateTime, Utc};
-use sqlx::PgExecutor;
-use uuid::Uuid;
-
 use super::models::{
     ChatSession, ChatSpace, ChatSpaceKnowledgeLink, ChatSpaceRepository, ChatSpaceSource,
     ChatSpaceTask,
 };
+use chrono::{DateTime, Utc};
+use sqlx::PgExecutor;
+use uuid::Uuid;
 
 /// Go's `store.ChatLastRepliesRow`.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -1158,13 +1157,3 @@ RETURNING id, space_id, title, notes, done, chat_id, position, created_at, updat
 #[cfg(test)]
 #[path = "chat_spaces_tests.rs"]
 mod tests;
-
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
-// @port:chatmisc

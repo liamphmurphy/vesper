@@ -1,13 +1,12 @@
 //! Runs every `chat.sql` query against a migrated database: the SQL is only
 //! checked at runtime, so each one executes at least once here.
 
+use super::*;
 use chrono::{Duration, Utc};
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_db::testdb;
-
-use super::*;
 
 struct Env {
     _db: testdb::TestDb,

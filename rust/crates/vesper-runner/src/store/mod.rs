@@ -15,7 +15,6 @@ pub mod chat_canvases;
 pub mod chat_dev_sessions;
 pub mod chat_image_jobs;
 pub mod chat_spaces;
-pub mod chat_suggestions;
 pub mod chat_videos;
 pub mod code_review;
 pub mod connectors;

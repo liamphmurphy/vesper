@@ -1,14 +1,6 @@
 //! Port of the sqlc queries in `server/internal/store/queries/chat_audio.sql` the
 //! runs and runner packages call.
 
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
 use super::models::ChatAudioJob;
 use sqlx::PgExecutor;
 use uuid::Uuid;
@@ -140,5 +132,3 @@ pub async fn lock_chat_audio_job<'e>(
     .fetch_optional(db)
     .await
 }
-
-// @port:chatmisc

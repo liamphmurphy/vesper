@@ -1,7 +1,6 @@
 //! Port of the sqlc queries in `server/internal/store/queries/custom_apps.sql` the
 //! runs and runner packages call.
 
-// @port:workflows
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
@@ -37,8 +36,6 @@ ORDER BY lower(a.name), a.id"#)
         .fetch_all(db)
         .await
 }
-
-// @port:automations
 
 /// A row of [`get_custom_app_with_mcp_by_slug`] (sqlc's
 /// `GetCustomAppWithMCPBySlugRow`).
@@ -78,9 +75,3 @@ WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.slug = $3",
     .fetch_optional(db)
     .await
 }
-
-// @port:learning
-
-// @port:media
-
-// @port:chatmisc

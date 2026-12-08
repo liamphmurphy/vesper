@@ -1,14 +1,6 @@
 //! Port of the sqlc queries in `server/internal/store/queries/chat_image_jobs.sql` the
 //! runs and runner packages call.
 
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
 use super::models::{ChatImageJob, RunTurn};
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
@@ -112,5 +104,3 @@ ORDER BY created_at DESC, id DESC LIMIT $2"#,
     .fetch_all(db)
     .await
 }
-
-// @port:chatmisc

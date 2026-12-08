@@ -1,9 +1,8 @@
+use super::*;
+use crate::agents::store::{CreateAgentParams, create_agent};
 use serde_json::json;
 use sqlx::PgPool;
 use vesper_db::testdb;
-
-use super::*;
-use crate::agents::store::{CreateAgentParams, create_agent};
 
 struct Env {
     _db: testdb::TestDb,

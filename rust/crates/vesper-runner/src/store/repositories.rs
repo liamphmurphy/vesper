@@ -1,20 +1,9 @@
 //! Port of the sqlc queries in `server/internal/store/queries/repositories.sql` the
 //! runs and runner packages call.
 
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
-// @port:chatmisc
-
+use super::models::ChatRepository;
 use sqlx::PgExecutor;
 use uuid::Uuid;
-
-use super::models::ChatRepository;
 
 /// `ChatRepositories` (`repositories.sql`).
 pub async fn chat_repositories<'e>(

@@ -1,13 +1,12 @@
 //! Database tests for the `runner.sql` port: every query runs at least once
 //! against a migrated database.
 
+use super::*;
 use chrono::{Duration, Utc};
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_db::testdb;
-
-use super::*;
 
 struct Env {
     _db: testdb::TestDb,

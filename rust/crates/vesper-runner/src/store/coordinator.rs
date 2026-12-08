@@ -4,11 +4,10 @@
 //! Space Coordinator queries: per-space coordinator settings, child-thread
 //! lifecycle, spend/approval rollups, taint checks, and Space memory proposals.
 
+use super::models::{ChatSession, ChatSpace, SpaceMemoryProposal};
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
-
-use super::models::{ChatSession, ChatSpace, SpaceMemoryProposal};
 
 /// Distinct untrusted external-data tools invoked across all runs of a chat,
 /// including both direct tool_call events and tainted Code Mode script runs.
@@ -643,13 +642,3 @@ RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current
 #[cfg(test)]
 #[path = "coordinator_tests.rs"]
 mod tests;
-
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
-// @port:chatmisc

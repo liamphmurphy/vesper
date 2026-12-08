@@ -1,8 +1,6 @@
-use std::collections::BTreeMap;
-
-use vesper_db::testdb;
-
 use super::models::GENERATED_SCHEMA;
+use std::collections::BTreeMap;
+use vesper_db::testdb;
 
 /// models.rs is generated from the migrated schema; a migration that changes
 /// one of its tables needs `scripts/gen-runner-store-models.py` rerun.

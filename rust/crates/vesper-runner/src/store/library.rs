@@ -1,11 +1,9 @@
 //! Port of the sqlc queries in `server/internal/store/queries/library.sql` the
 //! runs and runner packages call.
 
-// @port:workflows
+use super::models::LibraryItem;
 use sqlx::PgExecutor;
 use uuid::Uuid;
-
-use super::models::LibraryItem;
 
 /// `CreateLibraryItem`'s parameters.
 #[derive(Debug, Clone, Default)]
@@ -45,12 +43,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id, workspace_id
         .await
 }
 
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
 /// `LibraryReferences` (`library.sql`).
 pub async fn library_references<'e>(
     db: impl PgExecutor<'e>,
@@ -70,5 +62,3 @@ ORDER BY reference"#,
     .fetch_all(db)
     .await
 }
-
-// @port:chatmisc

@@ -1,10 +1,6 @@
 //! Port of the sqlc queries in `server/internal/store/queries/connectors.sql` the
 //! runs and runner packages call.
 
-// @port:workflows
-
-// @port:automations
-
 /// GetConnector.
 pub async fn get_connector<'e>(
     db: impl sqlx::PgExecutor<'e>,
@@ -34,9 +30,3 @@ pub async fn has_pending_connector_approval<'e>(
     .fetch_one(db)
     .await
 }
-
-// @port:learning
-
-// @port:media
-
-// @port:chatmisc

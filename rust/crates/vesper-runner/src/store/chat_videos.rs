@@ -1,14 +1,6 @@
 //! Port of the sqlc queries in `server/internal/store/queries/chat_videos.sql` the
 //! runs and runner packages call.
 
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
 use super::models::ChatVideoJob;
 use sqlx::PgExecutor;
 use uuid::Uuid;
@@ -142,5 +134,3 @@ pub async fn lock_chat_video_job<'e>(
     .fetch_optional(db)
     .await
 }
-
-// @port:chatmisc

@@ -5,11 +5,10 @@
 //! Plus the per-workspace runner settings and the run bookkeeping the runner
 //! writes as a run progresses.
 
+use super::models::{Run, RunTurn, Runner};
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
-
-use super::models::{Run, RunTurn, Runner};
 
 /// The columns of a `runs` row, in table order (sqlc's expansion of `*`).
 const RUN_COLUMNS: &str = "id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names";
@@ -1067,13 +1066,3 @@ WHERE id = $1",
 #[cfg(test)]
 #[path = "runner_tests.rs"]
 mod tests;
-
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
-// @port:chatmisc

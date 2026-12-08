@@ -1,16 +1,9 @@
 //! Port of the sqlc queries in `server/internal/store/queries/research.sql` the
 //! runs and runner packages call.
 
+use super::models::{ResearchJob, ResearchTask};
 use sqlx::PgExecutor;
 use uuid::Uuid;
-
-use super::models::{ResearchJob, ResearchTask};
-
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
 
 /// Go's `store.ActiveResearchJobsRow`.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -261,7 +254,3 @@ pub async fn writing_research_job_for_chat<'e>(
         .fetch_optional(db)
         .await
 }
-
-// @port:media
-
-// @port:chatmisc

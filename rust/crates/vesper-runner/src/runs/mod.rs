@@ -141,14 +141,12 @@ pub struct Service {
     /// The repository catalog (Go `Repositories`); `None` builds one over
     /// `pool` and `secrets`.
     pub repository_catalog: Option<Arc<crate::repositories::Service>>,
-    // @port:workflows
     /// The services workflow steps write to (Go `WorkflowEngine`'s wiki,
     /// custom apps, blobs, calendar, mail, sheets, webhook and image-engine
     /// fields). Stand-ins until those domains are ported: without one the
     /// step that needs it fails as "isn't available to this process".
     pub workflow_seams: Option<workflow::WorkflowSeams>,
 
-    // @port:automations
     /// Overrides the workflow engine automations and scheduled tasks use
     /// (Go `WorkflowEngine` and the workflow service); `None` is the ported
     /// one, [`automations::PortedWorkflows`].
@@ -158,7 +156,6 @@ pub struct Service {
     /// tasks can't be created or run.
     pub custom_app_mcp: Option<Arc<dyn scheduled::CustomAppMcp>>,
 
-    // @port:learning
     /// Checks a lesson's diagrams and charts (Go `CheckLessonDiagram` and
     /// `CheckLessonChart`, `visuals.go`); [`visuals::LessonVisuals`] unless a
     /// test substitutes one. `None` refuses a lesson with a diagram or chart.
@@ -167,7 +164,6 @@ pub struct Service {
     /// A stand-in until that domain is ported: without one a report can't be
     /// saved.
     pub report_artifacts: Option<Arc<dyn research::ReportArtifacts>>,
-    // @port:media
     /// Reports whether the Gemini API can make images for a workspace (Go
     /// `GeminiImageStatus`). Without one it reads as not configured.
     pub gemini_image_status: Option<image_engine::GeminiImageStatusFn>,
@@ -176,7 +172,6 @@ pub struct Service {
     /// without one a mockup can't be created or reviewed.
     pub mockup_artifacts: Option<Arc<dyn mockups::MockupArtifacts>>,
 
-    // @port:chatmisc
     /// Validates playground specs and reads a repository's test
     /// environment recipe (Go `playground.Spec.Validate`, `testenv.Recipe`).
     /// A stand-in until those domains are ported: without one playgrounds
@@ -214,21 +209,16 @@ impl Service {
             chat_refs: chatrefs::ChatRefs::default(),
             transcripts: None,
             repository_catalog: None,
-            // @port:workflows
             workflow_seams: None,
 
-            // @port:automations
             workflow_launcher: None,
             custom_app_mcp: None,
 
-            // @port:learning
             learning_visuals: Some(Arc::new(visuals::LessonVisuals)),
             report_artifacts: None,
-            // @port:media
             gemini_image_status: None,
             mockup_artifacts: None,
 
-            // @port:chatmisc
             playground_rules: None,
             pr_gates_engine: None,
         }

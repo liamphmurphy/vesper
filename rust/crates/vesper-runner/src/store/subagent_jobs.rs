@@ -2,10 +2,9 @@
 //! `server/internal/store/subagent_jobs.sql.go`): the subagent job queue a
 //! run's coordinator fills and drains.
 
+use super::models::SubagentJob;
 use sqlx::PgExecutor;
 use uuid::Uuid;
-
-use super::models::SubagentJob;
 
 /// CancelPendingSubagentJobsForRun: cancels the run's queued and running jobs.
 pub async fn cancel_pending_subagent_jobs_for_run<'e>(
@@ -236,13 +235,3 @@ WHERE id = $7"#,
 #[cfg(test)]
 #[path = "subagent_jobs_tests.rs"]
 mod tests;
-
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
-// @port:chatmisc

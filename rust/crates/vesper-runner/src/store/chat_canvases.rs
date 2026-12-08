@@ -1,14 +1,6 @@
 //! Port of the sqlc queries in `server/internal/store/queries/chat_canvases.sql` the
 //! runs and runner packages call.
 
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
-
-// @port:media
-
 use super::models::ChatCanvasVersion;
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
@@ -54,5 +46,3 @@ pub async fn latest_chat_canvas_version<'e>(
     .fetch_optional(db)
     .await
 }
-
-// @port:chatmisc

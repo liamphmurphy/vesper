@@ -1,18 +1,11 @@
 //! Port of the sqlc queries in `server/internal/store/queries/learning.sql` the
 //! runs and runner packages call.
 
-use sqlx::PgExecutor;
-use uuid::Uuid;
-
 use super::models::{
     LearningAttempt, LearningCheck, LearningCourse, LearningLesson, LearningRun, LearningSource,
 };
-
-// @port:workflows
-
-// @port:automations
-
-// @port:learning
+use sqlx::PgExecutor;
+use uuid::Uuid;
 
 /// Go's `store.ListLearningRunsRow`: a course run with its run's state.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -561,7 +554,3 @@ pub async fn set_learning_lesson_status<'e>(
         .await
         .map(|_| ())
 }
-
-// @port:media
-
-// @port:chatmisc
