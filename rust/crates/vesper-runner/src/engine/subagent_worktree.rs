@@ -1,15 +1,18 @@
 //! Ephemeral git worktrees for delegated helper runs.
 //!
-//! Ported from `server/internal/runner/subagent_worktree.go`. The Go
-//! `prepareSubagentWorktree` / `synthesizeSubagentWorktree` are methods on the
-//! unported `Runner` (they run their scripts through `Runner.execIn` under
-//! `Runner.wtLock` and log through `Runner.Log`), so this module carries what
-//! they compute: the paths, the shell scripts, and the parsing of what the
-//! scripts print.
+//! Ported from `server/internal/runner/subagent_worktree.go`: the paths, the
+//! shell scripts and the parsing of what the scripts print, and the
+//! [`Runner`] methods that run them under the workspace's worktree lock.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
+use uuid::Uuid;
+use vesper_core::error::AppError;
+
 use super::backend::shell_quote;
+use super::execution::Ctx;
+use super::runner_lifecycle::Runner;
 
 pub const SUBAGENT_WORKTREES_REL_DIR: &str = ".vesper-run/subagent-worktrees";
 pub const MAX_SUBAGENT_DIFF_PATCH_BYTES: usize = 64 * 1024;
@@ -321,6 +324,145 @@ head -c @MAXDIFF@ "$text_patch"
 echo ""
 echo "===END_DIFF==="
 "####;
+
+/// A helper's ephemeral worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentWorktree {
+    /// Path relative to the workspace root.
+    pub rel_dir: String,
+    /// Path relative to the parent directory.
+    pub sub_path: String,
+    pub base_sha: String,
+}
+
+/// `ctx` with a deadline (Go `context.WithTimeout`): the returned context is
+/// cancelled once `d` passes; the timer stops when the guard drops.
+fn with_timeout(ctx: &Ctx, d: Duration) -> (Ctx, tokio::task::AbortHandle) {
+    let tctx = ctx.child();
+    let cancel = tctx.cancel.clone();
+    let timer = tokio::spawn(async move {
+        tokio::time::sleep(d).await;
+        cancel.cancel();
+    });
+    (tctx, timer.abort_handle())
+}
+
+impl Runner {
+    /// Creates an ephemeral detached git worktree under
+    /// `.vesper-run/subagent-worktrees/<job id>` carrying any uncommitted
+    /// tracked edits from `parent_dir` and recording a detached baseline
+    /// commit. `None` when `parent_dir` is not a git worktree (or has no
+    /// HEAD commit yet): the helper runs in `parent_dir` instead.
+    pub async fn prepare_subagent_worktree(
+        &self,
+        ctx: &Ctx,
+        ws: &str,
+        parent_dir: &str,
+        job_id: Uuid,
+        env: &HashMap<String, String>,
+    ) -> Result<Option<SubagentWorktree>, AppError> {
+        let _unlock = self.wt_lock(ws).await;
+        let id = job_id.to_string();
+        let paths = subagent_worktree_paths(parent_dir, &id);
+        let script = prepare_subagent_worktree_script(&id);
+        let (pctx, timer) = with_timeout(ctx, SUBAGENT_WORKTREE_PREP_TIMEOUT);
+        let (out, code, err) = self
+            .exec_in(
+                &pctx,
+                ws,
+                parent_dir,
+                &format!("vesper-subwt-prep-{id}"),
+                &script,
+                env.clone(),
+            )
+            .await;
+        timer.abort();
+        if let Some(err) = err {
+            return Err(AppError::internal(format!(
+                "prepare subagent worktree: {err}"
+            )));
+        }
+        if code != 0 {
+            return Err(AppError::internal(format!(
+                "prepare subagent worktree (exit {code}): {}",
+                last_lines(out.trim(), 8)
+            )));
+        }
+        let Some(base_sha) = parse_prepare_output(&out).map_err(AppError::internal)? else {
+            return Ok(None);
+        };
+        Ok(Some(SubagentWorktree {
+            rel_dir: paths.rel_dir,
+            sub_path: paths.sub_path,
+            base_sha,
+        }))
+    }
+
+    /// Removes a helper's worktree (Go's `subagentWorktree.cleanup`).
+    pub async fn cleanup_subagent_worktree(
+        &self,
+        ws: &str,
+        parent_dir: &str,
+        job_id: Uuid,
+        wt: &SubagentWorktree,
+        env: &HashMap<String, String>,
+    ) {
+        let _unlock = self.wt_lock(ws).await;
+        let (cctx, timer) = with_timeout(&Ctx::default(), SUBAGENT_WORKTREE_CLEANUP_TIMEOUT);
+        let script = cleanup_subagent_worktree_script(&wt.sub_path);
+        let name = format!("vesper-subwt-clean-{job_id}");
+        let (_, _, err) = self
+            .exec_in(&cctx, ws, parent_dir, &name, &script, env.clone())
+            .await;
+        timer.abort();
+        if let Some(err) = err {
+            tracing::debug!(job = %job_id, %err, "cleanup subagent worktree");
+        }
+    }
+
+    /// Computes the helper's net diff against `base_sha` in its ephemeral
+    /// worktree and applies it back into `parent_dir` (see
+    /// [`synthesize_subagent_worktree_script`]).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn synthesize_subagent_worktree(
+        &self,
+        ctx: &Ctx,
+        ws: &str,
+        parent_dir: &str,
+        sub_path: &str,
+        base_sha: &str,
+        job_id: Uuid,
+        env: &HashMap<String, String>,
+    ) -> Result<SubagentSynthResult, AppError> {
+        let _unlock = self.wt_lock(ws).await;
+        let id = job_id.to_string();
+        let script = synthesize_subagent_worktree_script(sub_path, base_sha, &id);
+        let (sctx, timer) = with_timeout(ctx, SUBAGENT_WORKTREE_SYNTH_TIMEOUT);
+        let (out, code, err) = self
+            .exec_in(
+                &sctx,
+                ws,
+                parent_dir,
+                &format!("vesper-subwt-synth-{id}"),
+                &script,
+                env.clone(),
+            )
+            .await;
+        timer.abort();
+        if let Some(err) = err {
+            return Err(AppError::internal(format!(
+                "synthesize subagent worktree: {err}"
+            )));
+        }
+        if code != 0 {
+            return Err(AppError::internal(format!(
+                "synthesize subagent worktree (exit {code}): {}",
+                last_lines(out.trim(), 8)
+            )));
+        }
+        Ok(parse_subagent_synth_output(&out))
+    }
+}
 
 #[cfg(test)]
 mod tests {
