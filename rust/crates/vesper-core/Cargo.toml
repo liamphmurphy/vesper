@@ -18,6 +18,7 @@ chrono.workspace = true
 futures-util.workspace = true
 libc = "0.2"
 rand.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

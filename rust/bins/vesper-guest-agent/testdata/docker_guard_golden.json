@@ -1,0 +1,4296 @@
+[
+  {
+    "name": "create own container",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"Labels\":{\"com.docker.compose.project\":\"app\"}}",
+    "status": 201,
+    "response": "{\"Id\":\"c1\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"alpine\",\"Labels\":{\"com.docker.compose.project\":\"app\",\"dev.vesper.proxy\":\"run-1\"}}"
+    ]
+  },
+  {
+    "name": "create other turn's container",
+    "guard": "b",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c2\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-2%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-2\"}}"
+    ]
+  },
+  {
+    "name": "create network",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/networks/create",
+    "body": "{\"Name\":\"appnet\",\"Driver\":\"bridge\",\"Internal\":false,\"Attachable\":null,\"Options\":{\"x\":\"y\"},\"IPAM\":{\"Config\":[{\"Subnet\":\"10.0.0.0/8\"}]}}",
+    "status": 201,
+    "response": "{\"Id\":\"appnet\",\"Name\":\"appnet\"}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/networks/create {\"Attachable\":null,\"Driver\":\"bridge\",\"Internal\":false,\"Labels\":{\"dev.vesper.proxy\":\"run-1\"},\"Name\":\"appnet\"}"
+    ]
+  },
+  {
+    "name": "create volume",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/volumes/create",
+    "body": "{\"Name\":\"pgdata\",\"Labels\":{\"k\":\"v\"}}",
+    "status": 201,
+    "response": "{\"Id\":\"pgdata\",\"Name\":\"pgdata\"}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/volumes/create {\"Driver\":\"local\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\",\"k\":\"v\"},\"Name\":\"pgdata\"}"
+    ]
+  },
+  {
+    "name": "other turn network",
+    "guard": "b",
+    "method": "POST",
+    "target": "/v1.47/networks/create",
+    "body": "{\"Name\":\"theirnet\"}",
+    "status": 201,
+    "response": "{\"Id\":\"theirnet\",\"Name\":\"theirnet\"}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/networks/create {\"Driver\":\"bridge\",\"Labels\":{\"dev.vesper.proxy\":\"run-2\"},\"Name\":\"theirnet\"}"
+    ]
+  },
+  {
+    "name": "other turn volume",
+    "guard": "b",
+    "method": "POST",
+    "target": "/v1.47/volumes/create",
+    "body": "{\"Name\":\"theirvol\"}",
+    "status": 201,
+    "response": "{\"Id\":\"theirvol\",\"Name\":\"theirvol\"}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/volumes/create {\"Driver\":\"local\",\"Labels\":{\"dev.vesper.proxy\":\"run-2\"},\"Name\":\"theirvol\"}"
+    ]
+  },
+  {
+    "name": "rebuilt create",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"postgres\",\"Cmd\":[],\"Env\":[\"A=\u003cb\u003e\u0026c\",\"U=\\u2028\"],\"hostname\":\"h\",\"ExposedPorts\":{\"5432/tcp\":{}},\"StopTimeout\":15.0,\"Healthcheck\":{\"Test\":[\"CMD\",\"true\"],\"Interval\":1000000000.0,\"Retries\":1e+21,\"Timeout\":1e-07},\"UnknownTopLevel\":{\"Privileged\":true},\"HostConfig\":{\"Binds\":[\"${WS}/src:/app:ro,rshared\",\"${SCRATCH}/mine:/scratch\",\"pgdata:/var/lib/postgresql\",\"${WS}/in-link:/in\",\"pgdata\"],\"NetworkMode\":\"appnet\",\"PortBindings\":{\"5432/tcp\":[{\"HostPort\":\"\"}]},\"RestartPolicy\":{\"Name\":\"on-failure\",\"MaximumRetryCount\":3},\"LogConfig\":{\"Type\":\"syslog\"},\"OomScoreAdj\":200.9,\"Sysctls\":{\"net.core.somaxconn\":\"1024\"},\"Mounts\":[{\"Type\":\"tmpfs\",\"Target\":\"/t\",\"TmpfsOptions\":{\"SizeBytes\":1048576,\"Mode\":1777,\"Options\":[[\"exec\"]]}},{\"Type\":\"volume\",\"Source\":\"pgdata\",\"Target\":\"/v\",\"VolumeOptions\":{\"NoCopy\":true,\"Labels\":{\"a\":\"b\"},\"Subpath\":\"x\"}},{\"Type\":\"volume\",\"Target\":\"/anon\",\"VolumeOptions\":{\"DriverConfig\":{}}},{\"Type\":\"bind\",\"Source\":\"${WS}/file.txt\",\"Target\":\"/f\",\"ReadOnly\":true}],\"SecurityOpt\":[\"no-new-privileges:true\",\"no-new-privileges\"],\"CapDrop\":[\"ALL\"],\"Memory\":536870912,\"ShmSize\":null,\"Init\":true,\"Devices\":[],\"CapAdd\":null},\"NetworkingConfig\":{\"EndpointsConfig\":{\"appnet\":{\"Aliases\":[\"db\"]}}},\"Labels\":{\"dev.vesper.proxy\":\"spoof\",\"x\":\"y\"}}",
+    "status": 201,
+    "response": "{\"Id\":\"c3\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "GET /volumes/pgdata",
+      "GET /volumes/pgdata",
+      "GET /volumes/pgdata",
+      "GET /networks/appnet",
+      "POST /v1.47/containers/create {\"Cmd\":null,\"Env\":[\"A=\\u003cb\\u003e\\u0026c\",\"U=\\u2028\"],\"ExposedPorts\":{\"5432/tcp\":{}},\"Healthcheck\":{\"Interval\":1000000000,\"Retries\":1e+21,\"Test\":[\"CMD\",\"true\"],\"Timeout\":1e-7},\"HostConfig\":{\"Binds\":[\"pgdata:/var/lib/postgresql\",\"pgdata\"],\"CapDrop\":[\"ALL\"],\"Init\":true,\"Memory\":536870912,\"Mounts\":[{\"ReadOnly\":true,\"Source\":\"${WS}/src\",\"Target\":\"/app\",\"Type\":\"bind\"},{\"ReadOnly\":false,\"Source\":\"${SCRATCH}/mine\",\"Target\":\"/scratch\",\"Type\":\"bind\"},{\"ReadOnly\":false,\"Source\":\"${WS}/src\",\"Target\":\"/in\",\"Type\":\"bind\"},{\"ReadOnly\":false,\"Target\":\"/t\",\"TmpfsOptions\":{\"Mode\":1777,\"SizeBytes\":1048576},\"Type\":\"tmpfs\"},{\"ReadOnly\":false,\"Source\":\"pgdata\",\"Target\":\"/v\",\"Type\":\"volume\",\"VolumeOptions\":{\"Labels\":{\"a\":\"b\"},\"NoCopy\":true}},{\"ReadOnly\":false,\"Source\":\"\",\"Target\":\"/anon\",\"Type\":\"volume\"},{\"ReadOnly\":true,\"Source\":\"${WS}/file.txt\",\"Target\":\"/f\",\"Type\":\"bind\"}],\"NetworkMode\":\"appnet\",\"OomScoreAdj\":200,\"PortBindings\":{\"5432/tcp\":[{\"HostPort\":\"\"}]},\"RestartPolicy\":{\"MaximumRetryCount\":3,\"Name\":\"on-failure\"},\"SecurityOpt\":[\"no-new-privileges\"],\"Sysctls\":{\"net.core.somaxconn\":\"1024\"}},\"Hostname\":\"h\",\"Image\":\"postgres\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\",\"x\":\"y\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"appnet\":{\"Aliases\":[\"db\"]}}},\"StopTimeout\":15}"
+    ]
+  },
+  {
+    "name": "plain checkout bind",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\",\"HostConfig\":{\"Binds\":[\"${WS}:/ws\",\"${WS}//src/../src/:/w2\"]}}",
+    "status": 201,
+    "response": "{\"Id\":\"c4\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"Mounts\":[{\"ReadOnly\":false,\"Source\":\"${WS}\",\"Target\":\"/ws\",\"Type\":\"bind\"},{\"ReadOnly\":false,\"Source\":\"${WS}/src\",\"Target\":\"/w2\",\"Type\":\"bind\"}],\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"}}"
+    ]
+  },
+  {
+    "name": "no host config",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\",\"NetworkingConfig\":{\"EndpointsConfig\":{\"bridge\":null}},\"Labels\":\"notamap\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c5\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"bridge\":null}}}"
+    ]
+  },
+  {
+    "name": "restart always dropped",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\",\"HostConfig\":{\"RestartPolicy\":{\"name\":\"always\"},\"NetworkMode\":\"none\",\"Sysctls\":{}}}",
+    "status": 201,
+    "response": "{\"Id\":\"c6\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"NetworkMode\":\"none\",\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"}}"
+    ]
+  },
+  {
+    "name": "endpoint default name",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\",\"NetworkingConfig\":{\"EndpointsConfig\":{\"\":{}}}}",
+    "status": 201,
+    "response": "{\"Id\":\"c7\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"\":{}}}}"
+    ]
+  },
+  {
+    "name": "safe query params",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create?name=web\u0026platform=linux/amd64",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c8\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "POST /v1.47/containers/create?name=web\u0026platform=linux%2Famd64 {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"}}"
+    ]
+  },
+  {
+    "name": "privileged",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Privileged isn't allowed: a privileged container controls the VM\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "privileged false ok",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":false}}",
+    "status": 201,
+    "response": "{\"Id\":\"c9\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"alpine\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"}}"
+    ]
+  },
+  {
+    "name": "cap add",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"CapAdd\":[\"SYS_ADMIN\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.CapAdd isn't allowed: it reaches past the container\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "devices",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Devices\":[{\"PathOnHost\":\"/dev/vda\"}]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Devices isn't allowed: it reaches past the container\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "device requests",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"DeviceRequests\":[{}]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.DeviceRequests isn't allowed: it reaches past the container\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "device cgroup rules",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"DeviceCgroupRules\":[\"c 1:3 mr\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.DeviceCgroupRules isn't allowed: it reaches past the container\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "volumes from",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"VolumesFrom\":[\"svc\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.VolumesFrom isn't allowed: it reaches past the container\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "links",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Links\":[\"svc:db\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Links isn't allowed: it reaches past the container\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "cgroup parent",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"CgroupParent\":\"/\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.CgroupParent isn't allowed: it changes how the VM runs the container\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "runtime",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Runtime\":\"runc-unsafe\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Runtime isn't allowed: it changes how the VM runs the container\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "cgroup",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Cgroup\":\"x\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Cgroup isn't allowed: it changes how the VM runs the container\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "volume driver",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"VolumeDriver\":\"local\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.VolumeDriver isn't allowed: it changes how the VM runs the container\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "pid host",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"PidMode\":\"host\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.PidMode isn't allowed: it shares another namespace\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "ipc container",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"IpcMode\":\"container:abc\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.IpcMode isn't allowed: it shares another namespace\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "uts host",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"UTSMode\":\"host\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.UTSMode isn't allowed: it shares another namespace\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "userns host",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"UsernsMode\":\"host\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.UsernsMode isn't allowed: it shares another namespace\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "cgroupns host",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"CgroupnsMode\":\"host\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.CgroupnsMode isn't allowed: it shares another namespace\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "pid private ok",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"PidMode\":\"private\"}}",
+    "status": 201,
+    "response": "{\"Id\":\"c10\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"alpine\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"}}"
+    ]
+  },
+  {
+    "name": "seccomp unconfined",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"SecurityOpt\":[\"seccomp=unconfined\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.SecurityOpt isn't allowed: only no-new-privileges is accepted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "apparmor unconfined",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"SecurityOpt\":[\"apparmor=unconfined\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.SecurityOpt isn't allowed: only no-new-privileges is accepted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "security opt non-string",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"SecurityOpt\":[1]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.SecurityOpt isn't allowed: only no-new-privileges is accepted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "oom negative",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"OomScoreAdj\":-1}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.OomScoreAdj isn't allowed: must be between 0 and 1000\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "oom huge",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"OomScoreAdj\":1001}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.OomScoreAdj isn't allowed: must be between 0 and 1000\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "oom string",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"OomScoreAdj\":\"5\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.OomScoreAdj isn't allowed: must be between 0 and 1000\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "oom null ok",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"OomScoreAdj\":null}}",
+    "status": 201,
+    "response": "{\"Id\":\"c11\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"alpine\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"}}"
+    ]
+  },
+  {
+    "name": "sysctls not map",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Sysctls\":\"x\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Sysctls isn't allowed: must be a map of strings\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "sysctl unsafe",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Sysctls\":{\"kernel.core_pattern\":\"|/bin/sh\"}}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Sysctls isn't allowed: sysctl \\\"kernel.core_pattern\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "sysctl non-string",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Sysctls\":{\"net.core.somaxconn\":1024}}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Sysctls isn't allowed: sysctl \\\"net.core.somaxconn\\\" must have a string value\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "network host",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"NetworkMode\":\"host\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.NetworkMode isn't allowed: it shares the VM's or another container's network\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "network container",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"NetworkMode\":\"container:c1\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.NetworkMode isn't allowed: it shares the VM's or another container's network\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "network foreign",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"NetworkMode\":\"theirnet\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.NetworkMode isn't allowed: network \\\"theirnet\\\" wasn't created by this turn\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "GET /networks/theirnet"
+    ]
+  },
+  {
+    "name": "network service",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"NetworkMode\":\"vesper-svc-run-1\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.NetworkMode isn't allowed: network \\\"vesper-svc-run-1\\\" wasn't created by this turn\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "GET /networks/vesper-svc-run-1"
+    ]
+  },
+  {
+    "name": "network unknown",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"NetworkMode\":\"nonet\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.NetworkMode isn't allowed: network \\\"nonet\\\" wasn't created by this turn\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "GET /networks/nonet"
+    ]
+  },
+  {
+    "name": "network default ok",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"NetworkMode\":\"default\"}}",
+    "status": 201,
+    "response": "{\"Id\":\"c12\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"NetworkMode\":\"default\",\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"alpine\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"}}"
+    ]
+  },
+  {
+    "name": "bind /etc",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"/etc:/e\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"/etc:/e\\\": only paths in the checkout (under ${WS}) or your own under ${SCRATCH} can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind dotdot",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${WS}/../x:/e\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"${WS}/../x:/e\\\": only paths in the checkout (under ${WS}) or your own under ${SCRATCH} can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind dotdot deep",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${WS}/src/../../../etc:/e\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"${WS}/src/../../../etc:/e\\\": only paths in the checkout (under ${WS}) or your own under ${SCRATCH} can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind abs symlink",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${WS}/etc-link:/e\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"${WS}/etc-link:/e\\\": resolve it: invalid cross-device link\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind rel symlink out",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${WS}/rel-out:/e\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"${WS}/rel-out:/e\\\": resolve it: invalid cross-device link\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind through rel symlink",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${WS}/rel-out/x:/e\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"${WS}/rel-out/x:/e\\\": resolve it: invalid cross-device link\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind missing",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${WS}/missing:/m\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"${WS}/missing:/m\\\": resolve it: no such file or directory\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind all of scratch",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${SCRATCH}:/s\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"${SCRATCH}:/s\\\": only paths in the checkout (under ${WS}) or your own under ${SCRATCH} can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind scratch dot",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${SCRATCH}/.:/s\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"${SCRATCH}/.:/s\\\": only paths in the checkout (under ${WS}) or your own under ${SCRATCH} can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind scratch symlink to ws",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${SCRATCH}/mine/abs-link:/x\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"${SCRATCH}/mine/abs-link:/x\\\": resolve it: invalid cross-device link\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind docker socket",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"/var/run/docker.sock:/var/run/docker.sock\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"/var/run/docker.sock:/var/run/docker.sock\\\": only paths in the checkout (under ${WS}) or your own under ${SCRATCH} can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind relative",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"./rel:/x\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"./rel:/x\\\": only paths in the checkout (under /workspace), your own files under /tmp and volumes this turn created can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind empty src",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\":/x\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\":/x\\\": only paths in the checkout (under /workspace), your own files under /tmp and volumes this turn created can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind foreign volume",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"theirvol:/x\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"theirvol:/x\\\": only paths in the checkout (under /workspace), your own files under /tmp and volumes this turn created can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "GET /volumes/theirvol"
+    ]
+  },
+  {
+    "name": "bind unowned svc volume",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"svcvol:/x\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"svcvol:/x\\\": only paths in the checkout (under /workspace), your own files under /tmp and volumes this turn created can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "GET /volumes/svcvol"
+    ]
+  },
+  {
+    "name": "bind path without target",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${WS}\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"${WS}\\\": only paths in the checkout (under /workspace), your own files under /tmp and volumes this turn created can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "GET /volumes/${WS_ESCAPED}"
+    ]
+  },
+  {
+    "name": "bind non-string",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[5]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"\\\": only paths in the checkout (under /workspace), your own files under /tmp and volumes this turn created can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "bind nul",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${WS}/src\\u0000x:/x\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"${WS}/src\\\\x00x:/x\\\": resolve it: invalid argument\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "mount bind root",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Mounts\":[{\"Type\":\"bind\",\"Source\":\"/\",\"Target\":\"/r\"}]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Mounts isn't allowed: bind \\\"/\\\": only paths in the checkout (under ${WS}) or your own under ${SCRATCH} can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "mount bind empty",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Mounts\":[{\"Type\":\"bind\",\"Target\":\"/r\"}]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Mounts isn't allowed: bind \\\"\\\": the source must be an absolute path\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "mount bind relative",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Mounts\":[{\"Type\":\"bind\",\"Source\":\"src\",\"Target\":\"/r\"}]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Mounts isn't allowed: bind \\\"src\\\": the source must be an absolute path\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "mount npipe",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Mounts\":[{\"Type\":\"npipe\",\"Source\":\"x\",\"Target\":\"/r\"}]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Mounts isn't allowed: \\\"npipe\\\" mounts reach past the container; use a volume, a tmpfs or a bind from the checkout\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "mount no type",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Mounts\":[{\"Target\":\"/r\"}]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Mounts isn't allowed: \\\"\\\" mounts reach past the container; use a volume, a tmpfs or a bind from the checkout\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "mount non-object",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Mounts\":[5]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Mounts isn't allowed: \\\"\\\" mounts reach past the container; use a volume, a tmpfs or a bind from the checkout\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "mount foreign volume",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Mounts\":[{\"Type\":\"volume\",\"Source\":\"theirvol\",\"Target\":\"/r\"}]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Mounts isn't allowed: volume \\\"theirvol\\\" wasn't created by this turn\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "GET /volumes/theirvol"
+    ]
+  },
+  {
+    "name": "mount volume driver config",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Mounts\":[{\"Type\":\"volume\",\"Target\":\"/h\",\"VolumeOptions\":{\"DriverConfig\":{\"Name\":\"local\",\"Options\":{\"type\":\"none\",\"o\":\"bind\",\"device\":\"/home/node\"}}}}]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Mounts isn't allowed: volume driver options can mount any path\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "mount cluster",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Mounts\":[{\"Type\":\"cluster\",\"Source\":\"x\",\"Target\":\"/r\"}]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Mounts isn't allowed: \\\"cluster\\\" mounts reach past the container; use a volume, a tmpfs or a bind from the checkout\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "endpoint foreign network",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{},\"NetworkingConfig\":{\"EndpointsConfig\":{\"vesper-svc-run-1\":{}}}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.NetworkingConfig isn't allowed: network \\\"vesper-svc-run-1\\\" wasn't created by this turn\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "GET /networks/vesper-svc-run-1"
+    ]
+  },
+  {
+    "name": "endpoint same as mode",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"NetworkMode\":\"bridge\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"bridge\":{\"IPAddress\":\"1.2.3.4\"}}}}",
+    "status": 201,
+    "response": "{\"Id\":\"c13\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"NetworkMode\":\"bridge\",\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"alpine\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"},\"NetworkingConfig\":{\"EndpointsConfig\":{\"bridge\":{\"IPAddress\":\"1.2.3.4\"}}}}"
+    ]
+  },
+  {
+    "name": "other uid scratch bind",
+    "guard": "u",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${SCRATCH}/mine:/s\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"${SCRATCH}/mine:/s\\\": only files and folders you created under ${SCRATCH} can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "other uid workspace bind",
+    "guard": "u",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Binds\":[\"${WS}/src:/w\"]}}",
+    "status": 201,
+    "response": "{\"Id\":\"c14\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"Mounts\":[{\"ReadOnly\":false,\"Source\":\"${WS}/src\",\"Target\":\"/w\",\"Type\":\"bind\"}],\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"alpine\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"}}"
+    ]
+  },
+  {
+    "name": "query unknown param",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create?unknown=1",
+    "body": "{\"Image\":\"alpine\"}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: container create query parameter \\\"unknown\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "query dup name",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create?name=a\u0026name=b",
+    "body": "{\"Image\":\"alpine\"}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: duplicate query parameter \\\"name\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "query semicolon",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create?name=a;b",
+    "body": "{\"Image\":\"alpine\"}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: query: invalid semicolon separator in query\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "query bad escape",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/create?name=%zz",
+    "body": "{\"Image\":\"alpine\"}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: query: invalid URL escape \\\"%zz\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "dup HostConfig",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{},\"hostconfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: duplicate JSON key \\\"hostconfig\\\" (case-insensitive)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "dup Labels",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"Labels\":{\"a\":\"1\"},\"labels\":{\"b\":\"2\"}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: duplicate JSON key \\\"labels\\\" (case-insensitive)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "dup nested privileged",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":false,\"privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: duplicate JSON key \\\"privileged\\\" (case-insensitive)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "dup deep",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"PortBindings\":{\"80/tcp\":[],\"80/TCP\":[]}}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: duplicate JSON key \\\"80/TCP\\\" (case-insensitive)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "dup exact",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"a\",\"Image\":\"b\"}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: duplicate JSON key \\\"Image\\\" (case-insensitive)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "dup dotted capital I",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"a\",\"İmage\":\"b\"}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: duplicate JSON key \\\"İmage\\\" (case-insensitive)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "fold long s smuggles",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HoſtConfig\":{\"Privileged\":true}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Privileged isn't allowed: a privileged container controls the VM\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D"
+    ]
+  },
+  {
+    "name": "fold kelvin key unknown",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"Key\":1}",
+    "status": 201,
+    "response": "{\"Id\":\"c15\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"alpine\",\"Labels\":{\"dev.vesper.proxy\":\"run-3\"}}"
+    ]
+  },
+  {
+    "name": "lowercase privileged",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"hostconfig\":{\"privileged\":true}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Privileged isn't allowed: a privileged container controls the VM\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D"
+    ]
+  },
+  {
+    "name": "lowercase binds",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"hostconfig\":{\"binds\":[\"/:/host\"]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Binds isn't allowed: \\\"/:/host\\\": only paths in the checkout (under ${WS}) or your own under ${SCRATCH} can be mounted\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D"
+    ]
+  },
+  {
+    "name": "lowercase networkingconfig",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"networkingconfig\":{\"endpointsconfig\":{\"vesper-svc-run-1\":{}}}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.NetworkingConfig isn't allowed: network \\\"vesper-svc-run-1\\\" wasn't created by this turn\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D",
+      "GET /networks/vesper-svc-run-1"
+    ]
+  },
+  {
+    "name": "lowercase volumeoptions",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"hostconfig\":{\"mounts\":[{\"type\":\"volume\",\"target\":\"/h\",\"volumeoptions\":{\"driverconfig\":{\"name\":\"local\",\"options\":{\"type\":\"none\",\"o\":\"bind\",\"device\":\"/\"}}}}]}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: HostConfig.Mounts isn't allowed: volume driver options can mount any path\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D"
+    ]
+  },
+  {
+    "name": "lowercase image kept",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"image\":\"alpine\",\"cmd\":[\"a\"]}",
+    "status": 201,
+    "response": "{\"Id\":\"c16\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D",
+      "POST /v1.47/containers/create {\"Cmd\":[\"a\"],\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"alpine\",\"Labels\":{\"dev.vesper.proxy\":\"run-3\"}}"
+    ]
+  },
+  {
+    "name": "unknown top level",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"alpine\",\"UnknownTopLevel\":{\"Privileged\":true}}",
+    "status": 201,
+    "response": "{\"Id\":\"c17\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"alpine\",\"Labels\":{\"dev.vesper.proxy\":\"run-3\"}}"
+    ]
+  },
+  {
+    "name": "trunc after colon",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: EOF\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trunc after value",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"a\"",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: EOF\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trunc in string",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"a",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: unexpected EOF\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trunc in literal",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":tr",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: unexpected EOF\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trunc number",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":-",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: unexpected EOF\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trailing comma",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"a\",}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character '}' looking for beginning of object key string\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "array top",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "[1]",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: expected JSON object\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "string top",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "\"x\"",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: expected JSON object\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "number top",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "12",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: expected JSON object\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trailing object",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{} {}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: unexpected trailing JSON token {\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trailing number",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{} 123456789",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: unexpected trailing JSON token 1.23456789e+08\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trailing small",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{} 0.00001",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: unexpected trailing JSON token 1e-05\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trailing string",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{} \"s\"",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: unexpected trailing JSON token s\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trailing null",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{} null",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: unexpected trailing JSON token \\u003cnil\\u003e\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trailing true",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{} true",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: unexpected trailing JSON token true\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trailing garbage",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{} x",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character 'x' looking for beginning of value\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trailing close",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{} }",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character '}' looking for beginning of value\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "huge number",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":1e400}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: json: cannot unmarshal number 1e400 into Go value of type float64\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "bad escape",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":\"\\x\"}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character 'x' in string escape code\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "bad unicode escape",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":\"\\u12g4\"}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character 'g' in \\\\u hexadecimal character escape\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "control char",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":\"\u0001\"}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character '\\\\x01' in string literal\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "bad literal",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":tru}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character '}' in literal true (expecting 'e')\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "leading zero",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":01}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character '1' after object key:value pair\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "missing colon",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\" 1}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character '1' after object key\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "number key",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{1:2}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character '1'\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "missing comma",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":1 \"b\":2}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character '\\\"' after object key:value pair\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "wrong close",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":1]",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character ']' after object key:value pair\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "array trailing comma",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":[1,]}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character ']' looking for beginning of value\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "array missing comma",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":[1 2]}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character '2' after array element\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "colon in array",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":[1:2]}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character ':' after array element\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "empty value",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character '}' looking for beginning of value\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "dot number",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":1.x}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character 'x' after decimal point in numeric literal\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "exp number",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"a\":1ex}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character 'x' in exponent of numeric literal\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "whitespace body",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "  \n\t ",
+    "status": 201,
+    "response": "{\"Id\":\"c18\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Labels\":{\"dev.vesper.proxy\":\"run-3\"}}"
+    ]
+  },
+  {
+    "name": "vtab body",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "\u000b",
+    "status": 201,
+    "response": "{\"Id\":\"c19\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Labels\":{\"dev.vesper.proxy\":\"run-3\"}}"
+    ]
+  },
+  {
+    "name": "vtab then object",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "\u000b{}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character '\\\\v' looking for beginning of value\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "bom",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "﻿{}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character 'ï' looking for beginning of value\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "nbsp body",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": " ",
+    "status": 201,
+    "response": "{\"Id\":\"c20\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Labels\":{\"dev.vesper.proxy\":\"run-3\"}}"
+    ]
+  },
+  {
+    "name": "depth 64 ok",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"a\",\"Env\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+    "status": 201,
+    "response": "{\"Id\":\"c21\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D",
+      "POST /v1.47/containers/create {\"Env\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[null]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"a\",\"Labels\":{\"dev.vesper.proxy\":\"run-3\"}}"
+    ]
+  },
+  {
+    "name": "depth 65 refused",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"a\",\"Env\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+    "status": 201,
+    "response": "{\"Id\":\"c22\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D",
+      "POST /v1.47/containers/create {\"Env\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[null]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"a\",\"Labels\":{\"dev.vesper.proxy\":\"run-3\"}}"
+    ]
+  },
+  {
+    "name": "depth 66 refused",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"a\",\"Env\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: JSON nesting depth exceeded\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "surrogates",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"\\ud83d\\ude00 \\ud800 \\udc00x \\ud83d\\u0041\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c23\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"😀 � �x �A\",\"Labels\":{\"dev.vesper.proxy\":\"run-3\"}}"
+    ]
+  },
+  {
+    "name": "escaped html",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"\\u003cb\\u003e \\/ \\b\\f\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c24\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"\\u003cb\\u003e / \\b\\f\",\"Labels\":{\"dev.vesper.proxy\":\"run-3\"}}"
+    ]
+  },
+  {
+    "name": "floats",
+    "guard": "c",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"a\",\"StopTimeout\":1E2,\"Env\":[-0,0.1,1e-7,123456789012345678901234,5e-324]}",
+    "status": 201,
+    "response": "{\"Id\":\"c25\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-3%22%5D%7D",
+      "POST /v1.47/containers/create {\"Env\":[-0,0.1,1e-7,1.2345678901234569e+23,5e-324],\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"a\",\"Labels\":{\"dev.vesper.proxy\":\"run-3\"},\"StopTimeout\":100}"
+    ]
+  },
+  {
+    "name": "cap 0",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c26\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 1",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c27\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 2",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c28\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 3",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c29\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 4",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c30\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 5",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c31\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 6",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c32\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 7",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c33\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 8",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c34\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 9",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c35\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 10",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c36\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 11",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c37\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 12",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c38\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 13",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c39\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 14",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c40\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 15",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c41\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 16",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c42\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 17",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c43\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 18",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c44\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 19",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 201,
+    "response": "{\"Id\":\"c45\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D",
+      "POST /v1.47/containers/create {\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"no\"},\"SecurityOpt\":[\"no-new-privileges\"]},\"Image\":\"x\",\"Labels\":{\"dev.vesper.proxy\":\"run-4\"}}"
+    ]
+  },
+  {
+    "name": "cap 20",
+    "guard": "d",
+    "method": "POST",
+    "target": "/v1.47/containers/create",
+    "body": "{\"Image\":\"x\"}",
+    "status": 429,
+    "response": "{\"message\":\"vesper guard: a turn may have at most 20 containers; remove some first\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-4%22%5D%7D"
+    ]
+  },
+  {
+    "name": "exec own",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/c1/exec",
+    "body": "{\"Cmd\":[\"sh\"],\"privileged\":false,\"User\":\"root\",\"Env\":null,\"Privileged2\":1,\"Detach\":true}",
+    "status": 201,
+    "response": "{\"Id\":\"e46\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c1/json",
+      "POST /v1.47/containers/c1/exec {\"Cmd\":[\"sh\"],\"Privileged\":false,\"User\":\"root\"}"
+    ]
+  },
+  {
+    "name": "exec privileged lowercase",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/c1/exec",
+    "body": "{\"Cmd\":[\"sh\"],\"privileged\":true}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: privileged exec isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c1/json"
+    ]
+  },
+  {
+    "name": "exec other turn",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/c2/exec",
+    "body": "{\"Cmd\":[\"sh\"]}",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such container in this turn: c2\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c2/json"
+    ]
+  },
+  {
+    "name": "exec svc",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/svc/exec",
+    "body": "{\"Cmd\":[\"sh\"]}",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such container in this turn: svc\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/svc/json"
+    ]
+  },
+  {
+    "name": "exec bad body",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/c1/exec",
+    "body": "nope",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request body: invalid character 'o' in literal null (expecting 'u')\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c1/json"
+    ]
+  },
+  {
+    "name": "other turn exec",
+    "guard": "b",
+    "method": "POST",
+    "target": "/v1.47/containers/c2/exec",
+    "body": "{\"Cmd\":[\"sh\"]}",
+    "status": 201,
+    "response": "{\"Id\":\"e47\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c2/json",
+      "POST /v1.47/containers/c2/exec {\"Cmd\":[\"sh\"],\"Privileged\":false}"
+    ]
+  },
+  {
+    "name": "inspect own",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/c1/json",
+    "body": "",
+    "status": 200,
+    "response": "{\"Config\":{\"Labels\":{\"com.docker.compose.project\":\"app\",\"dev.vesper.proxy\":\"run-1\"}},\"Id\":\"c1\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c1/json",
+      "GET /v1.47/containers/c1/json"
+    ]
+  },
+  {
+    "name": "logs own",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/c1/logs?follow=1\u0026tail=10",
+    "body": "",
+    "status": 204,
+    "response": "",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c1/json",
+      "GET /v1.47/containers/c1/logs?follow=1\u0026tail=10"
+    ]
+  },
+  {
+    "name": "update refused",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/c1/update",
+    "body": "{\"Memory\":0}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST update on a container isn't available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "start own",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/c1/start",
+    "body": "",
+    "status": 204,
+    "response": "",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c1/json",
+      "POST /v1.47/containers/c1/start"
+    ]
+  },
+  {
+    "name": "archive put",
+    "guard": "a",
+    "method": "PUT",
+    "target": "/v1.47/containers/c1/archive?path=/tmp",
+    "body": "tarbytes",
+    "status": 204,
+    "response": "",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c1/json",
+      "PUT /v1.47/containers/c1/archive?path=/tmp tarbytes"
+    ]
+  },
+  {
+    "name": "archive head",
+    "guard": "a",
+    "method": "HEAD",
+    "target": "/v1.47/containers/c1/archive?path=/",
+    "body": "",
+    "status": 204,
+    "response": "",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c1/json",
+      "HEAD /v1.47/containers/c1/archive?path=/"
+    ]
+  },
+  {
+    "name": "archive extra",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/c1/archive/extra",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET archive/extra on a container isn't available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "delete other",
+    "guard": "a",
+    "method": "DELETE",
+    "target": "/v1.47/containers/c2",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such container in this turn: c2\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c2/json"
+    ]
+  },
+  {
+    "name": "prune refused",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/prune",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST on a container isn't available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "get create",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/create",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET on a container isn't available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "inspect svc",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/svc/json",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such container in this turn: svc\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/svc/json"
+    ]
+  },
+  {
+    "name": "inspect space id",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/a%20b/json",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such container in this turn: a b\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/a%20b/json"
+    ]
+  },
+  {
+    "name": "inspect ff id",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/%ff/json",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such container in this turn: \\ufffd\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/%FF/json"
+    ]
+  },
+  {
+    "name": "lowercase method",
+    "guard": "a",
+    "method": "get",
+    "target": "/v1.47/containers/c1/json",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: get json on a container isn't available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "attach without upgrade",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/c1/attach?stream=1",
+    "body": "",
+    "status": 204,
+    "response": "",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c1/json",
+      "POST /v1.47/containers/c1/attach?stream=1"
+    ]
+  },
+  {
+    "name": "kill own",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/containers/c1/kill?signal=TERM",
+    "body": "",
+    "status": 204,
+    "response": "",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c1/json",
+      "POST /v1.47/containers/c1/kill?signal=TERM"
+    ]
+  },
+  {
+    "name": "trailing space action",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/c1/json%20",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET json on a container isn't available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "exec start own",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/exec/${ID:exec own}/start",
+    "body": "{}",
+    "status": 200,
+    "response": "{\"ContainerID\":\"c1\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /exec/e46/json",
+      "GET /containers/c1/json",
+      "POST /v1.47/exec/e46/start {}"
+    ]
+  },
+  {
+    "name": "exec json own",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/exec/${ID:exec own}/json",
+    "body": "",
+    "status": 200,
+    "response": "{\"ContainerID\":\"c1\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /exec/e46/json",
+      "GET /containers/c1/json",
+      "GET /v1.47/exec/e46/json"
+    ]
+  },
+  {
+    "name": "exec stop refused",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/exec/${ID:exec own}/stop",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST stop on an exec isn't available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "exec start theirs",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/exec/${ID:other turn exec}/start",
+    "body": "{}",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such exec in this turn: e47\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /exec/e47/json",
+      "GET /containers/c2/json"
+    ]
+  },
+  {
+    "name": "exec missing",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/exec/nope/start",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such exec in this turn: nope\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /exec/nope/json"
+    ]
+  },
+  {
+    "name": "exec json via post",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/exec/${ID:exec own}/json",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST json on an exec isn't available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "exec too deep",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/exec/${ID:exec own}/start/x",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST /exec/e46/start/x isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "list all",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?all=1",
+    "body": "",
+    "status": 200,
+    "response": "[{\"Id\":\"c1\"},{\"Id\":\"c10\"},{\"Id\":\"c11\"},{\"Id\":\"c12\"},{\"Id\":\"c13\"},{\"Id\":\"c14\"},{\"Id\":\"c3\"},{\"Id\":\"c4\"},{\"Id\":\"c5\"},{\"Id\":\"c6\"},{\"Id\":\"c7\"},{\"Id\":\"c8\"},{\"Id\":\"c9\"}]\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "list status",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=%7B%22status%22%3A%5B%22running%22%5D%7D",
+    "body": "",
+    "status": 200,
+    "response": "[{\"Id\":\"c1\"},{\"Id\":\"c10\"},{\"Id\":\"c11\"},{\"Id\":\"c12\"},{\"Id\":\"c13\"},{\"Id\":\"c14\"},{\"Id\":\"c3\"},{\"Id\":\"c4\"},{\"Id\":\"c5\"},{\"Id\":\"c6\"},{\"Id\":\"c7\"},{\"Id\":\"c8\"},{\"Id\":\"c9\"}]\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/containers/json?filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%2C%22status%22%3A%5B%22running%22%5D%7D"
+    ]
+  },
+  {
+    "name": "list legacy",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=%7B%22label%22%3A%7B%22x%3Dy%22%3Atrue%2C%22z%22%3Afalse%7D%2C%22status%22%3A%7B%22exited%22%3Atrue%7D%7D",
+    "body": "",
+    "status": 200,
+    "response": "[{\"Id\":\"c3\"}]\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/containers/json?filters=%7B%22label%22%3A%5B%22x%3Dy%22%2C%22dev.vesper.proxy%3Drun-1%22%5D%2C%22status%22%3A%5B%22exited%22%5D%7D"
+    ]
+  },
+  {
+    "name": "list notjson",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=notjson",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: filters: invalid character 'o' in literal null (expecting 'u')\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "list label string",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=%7B%22label%22%3A%22x%22%7D",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: filters: json: cannot unmarshal string into Go value of type []string\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "list dup filters",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=%7B%7D\u0026filters=%7B%7D",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: duplicate query parameter \\\"filters\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "list null",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=null",
+    "body": "",
+    "status": -1,
+    "response": "",
+    "builder_version": "",
+    "engine": null
+  },
+  {
+    "name": "list nil and empty",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=%7B%22a%22%3Anull%2C%22b%22%3A%5B%5D%7D",
+    "body": "",
+    "status": 200,
+    "response": "[{\"Id\":\"c1\"},{\"Id\":\"c10\"},{\"Id\":\"c11\"},{\"Id\":\"c12\"},{\"Id\":\"c13\"},{\"Id\":\"c14\"},{\"Id\":\"c3\"},{\"Id\":\"c4\"},{\"Id\":\"c5\"},{\"Id\":\"c6\"},{\"Id\":\"c7\"},{\"Id\":\"c8\"},{\"Id\":\"c9\"}]\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/containers/json?filters=%7B%22a%22%3Anull%2C%22b%22%3A%5B%5D%2C%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "list semicolon",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?a;b",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: query: invalid semicolon separator in query\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "list bad escape",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=%zz",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: query: invalid URL escape \\\"%zz\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "list array",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=%5B%5D",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: filters: json: cannot unmarshal array into Go value of type map[string][]string\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "list number elems",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=%7B%22a%22%3A%5B1%5D%7D",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: filters: json: cannot unmarshal number into Go value of type string\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "list null elem",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=%7B%22a%22%3A%5Bnull%2C%22x%22%5D%7D",
+    "body": "",
+    "status": 200,
+    "response": "[{\"Id\":\"c1\"},{\"Id\":\"c10\"},{\"Id\":\"c11\"},{\"Id\":\"c12\"},{\"Id\":\"c13\"},{\"Id\":\"c14\"},{\"Id\":\"c3\"},{\"Id\":\"c4\"},{\"Id\":\"c5\"},{\"Id\":\"c6\"},{\"Id\":\"c7\"},{\"Id\":\"c8\"},{\"Id\":\"c9\"}]\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/containers/json?filters=%7B%22a%22%3A%5B%22%22%2C%22x%22%5D%2C%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "list legacy null",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=%7B%22a%22%3Anull%2C%22label%22%3A%7B%22q%22%3Atrue%7D%7D",
+    "body": "",
+    "status": 200,
+    "response": "null\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/containers/json?filters=%7B%22a%22%3Anull%2C%22label%22%3A%5B%22q%22%2C%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "list legacy bad",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=%7B%22label%22%3A%7B%22q%22%3A%22yes%22%7D%7D",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: filters: json: cannot unmarshal object into Go value of type []string\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "list empty filters",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=",
+    "body": "",
+    "status": 200,
+    "response": "[{\"Id\":\"c1\"},{\"Id\":\"c10\"},{\"Id\":\"c11\"},{\"Id\":\"c12\"},{\"Id\":\"c13\"},{\"Id\":\"c14\"},{\"Id\":\"c3\"},{\"Id\":\"c4\"},{\"Id\":\"c5\"},{\"Id\":\"c6\"},{\"Id\":\"c7\"},{\"Id\":\"c8\"},{\"Id\":\"c9\"}]\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/containers/json?filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "list plus space",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters=%7B%22name%22%3A%5B%22a+b%22%5D%7D",
+    "body": "",
+    "status": 200,
+    "response": "[{\"Id\":\"c1\"},{\"Id\":\"c10\"},{\"Id\":\"c11\"},{\"Id\":\"c12\"},{\"Id\":\"c13\"},{\"Id\":\"c14\"},{\"Id\":\"c3\"},{\"Id\":\"c4\"},{\"Id\":\"c5\"},{\"Id\":\"c6\"},{\"Id\":\"c7\"},{\"Id\":\"c8\"},{\"Id\":\"c9\"}]\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/containers/json?filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%2C%22name%22%3A%5B%22a+b%22%5D%7D"
+    ]
+  },
+  {
+    "name": "list networks",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/networks?filters=%7B%22driver%22%3A%5B%22bridge%22%5D%7D",
+    "body": "",
+    "status": 200,
+    "response": "[{\"Id\":\"appnet\"}]\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/networks?filters=%7B%22driver%22%3A%5B%22bridge%22%5D%2C%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "list volumes",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/volumes",
+    "body": "",
+    "status": 200,
+    "response": "{\"Volumes\":[{\"Name\":\"pgdata\"}]}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/volumes?filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "head networks",
+    "guard": "a",
+    "method": "HEAD",
+    "target": "/v1.47/networks",
+    "body": "",
+    "status": 200,
+    "response": "",
+    "builder_version": "",
+    "engine": [
+      "HEAD /v1.47/networks?filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "network inspect own",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/networks/appnet",
+    "body": "",
+    "status": 200,
+    "response": "{\"Labels\":{\"dev.vesper.proxy\":\"run-1\"},\"Name\":\"appnet\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /networks/appnet",
+      "GET /v1.47/networks/appnet"
+    ]
+  },
+  {
+    "name": "network inspect theirs",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/networks/theirnet",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such network in this turn: theirnet\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /networks/theirnet"
+    ]
+  },
+  {
+    "name": "network delete svc",
+    "guard": "a",
+    "method": "DELETE",
+    "target": "/v1.47/networks/vesper-svc-run-1",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such network in this turn: vesper-svc-run-1\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /networks/vesper-svc-run-1"
+    ]
+  },
+  {
+    "name": "connect own",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/networks/appnet/connect",
+    "body": "{\"container\":\"c1\",\"EndpointConfig\":{\"Aliases\":[\"x\"]},\"extra\":1}",
+    "status": 200,
+    "response": "{\"Labels\":{\"dev.vesper.proxy\":\"run-1\"},\"Name\":\"appnet\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /networks/appnet",
+      "GET /containers/c1/json",
+      "POST /v1.47/networks/appnet/connect {\"Container\":\"c1\",\"EndpointConfig\":{\"Aliases\":[\"x\"]}}"
+    ]
+  },
+  {
+    "name": "connect svc",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/networks/appnet/connect",
+    "body": "{\"Container\":\"svc\"}",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such container in this turn: svc\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /networks/appnet",
+      "GET /containers/svc/json"
+    ]
+  },
+  {
+    "name": "connect empty",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/networks/appnet/connect",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such container in this turn: \"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /networks/appnet"
+    ]
+  },
+  {
+    "name": "disconnect own",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/networks/appnet/disconnect",
+    "body": "{\"Container\":\"c1\",\"Force\":true,\"EndpointConfig\":{}}",
+    "status": 200,
+    "response": "{\"Labels\":{\"dev.vesper.proxy\":\"run-1\"},\"Name\":\"appnet\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /networks/appnet",
+      "GET /containers/c1/json",
+      "POST /v1.47/networks/appnet/disconnect {\"Container\":\"c1\",\"Force\":true}"
+    ]
+  },
+  {
+    "name": "network inspect action",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/networks/appnet/inspect",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST inspect on a network isn't available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "network post bare",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/networks/appnet",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST  on a network isn't available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "network macvlan",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/networks/create",
+    "body": "{\"Name\":\"n\",\"Driver\":\"macvlan\"}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: only bridge networks are available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "network rebuilt",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/networks/create",
+    "body": "{\"Name\":\"n2\",\"driver\":\"bridge\",\"Labels\":\"notamap\",\"EnableIPv6\":true,\"CheckDuplicate\":null}",
+    "status": 201,
+    "response": "{\"Id\":\"n2\",\"Name\":\"n2\"}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/networks/create {\"CheckDuplicate\":null,\"Driver\":\"bridge\",\"EnableIPv6\":true,\"Labels\":{\"dev.vesper.proxy\":\"run-1\"},\"Name\":\"n2\"}"
+    ]
+  },
+  {
+    "name": "network no name",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/networks/create",
+    "body": "{\"Name\":5}",
+    "status": 201,
+    "response": "{\"Id\":\"\",\"Name\":\"\"}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/networks/create {\"Driver\":\"bridge\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"},\"Name\":5}"
+    ]
+  },
+  {
+    "name": "network prune",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/networks/prune",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST  on a network isn't available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "network head",
+    "guard": "a",
+    "method": "HEAD",
+    "target": "/v1.47/networks/appnet",
+    "body": "",
+    "status": 403,
+    "response": "",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "volume driveropts lowercase",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/volumes/create",
+    "body": "{\"Name\":\"v\",\"driveropts\":{\"type\":\"none\",\"o\":\"bind\",\"device\":\"/\"}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: volume driver options can mount any path\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "volume nfs",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/volumes/create",
+    "body": "{\"Name\":\"v2\",\"Driver\":\"nfs\"}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: only local volumes are available to agents\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "volume empty opts",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/volumes/create",
+    "body": "{\"Name\":\"v3\",\"DriverOpts\":{},\"Driver\":\"local\"}",
+    "status": 201,
+    "response": "{\"Id\":\"v3\",\"Name\":\"v3\"}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/volumes/create {\"Driver\":\"local\",\"Labels\":{\"dev.vesper.proxy\":\"run-1\"},\"Name\":\"v3\"}"
+    ]
+  },
+  {
+    "name": "volume inspect own",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/volumes/pgdata",
+    "body": "",
+    "status": 200,
+    "response": "{\"Labels\":{\"dev.vesper.proxy\":\"run-1\",\"k\":\"v\"},\"Name\":\"pgdata\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /volumes/pgdata",
+      "GET /v1.47/volumes/pgdata"
+    ]
+  },
+  {
+    "name": "volume inspect theirs",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/volumes/theirvol",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such volume in this turn: theirvol\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /volumes/theirvol"
+    ]
+  },
+  {
+    "name": "volume delete own",
+    "guard": "a",
+    "method": "DELETE",
+    "target": "/v1.47/volumes/v3",
+    "body": "",
+    "status": 204,
+    "response": "",
+    "builder_version": "",
+    "engine": [
+      "GET /volumes/v3",
+      "DELETE /v1.47/volumes/v3"
+    ]
+  },
+  {
+    "name": "volume post",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/volumes/pgdata",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST /volumes/pgdata isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "volume prune",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/volumes/prune",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST /volumes/prune isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "volume too big",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/volumes/create",
+    "body": "${BIG}",
+    "status": 413,
+    "response": "{\"message\":\"vesper guard: request body over 4194304 bytes\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "volume deep path",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/volumes/pgdata/x",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET /volumes/pgdata/x isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "images list",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/images/json",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/images/json"
+    ]
+  },
+  {
+    "name": "image dotted",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/images/ghcr.io/org/app:1.0/json",
+    "body": "",
+    "status": 200,
+    "response": "{\"Id\":\"sha256:123\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/images/ghcr.io/org/app:1.0/json"
+    ]
+  },
+  {
+    "name": "image history",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/images/postgres/history",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/images/postgres/history"
+    ]
+  },
+  {
+    "name": "image bare get",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/images/postgres",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET /images/postgres isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "pull new",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create?fromImage=postgres\u0026tag=17",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/postgres:17/json",
+      "POST /v1.47/images/create?fromImage=postgres\u0026tag=17"
+    ]
+  },
+  {
+    "name": "pull registry image",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create?fromImage=postgres\u0026tag=17-alpine",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/postgres:17-alpine/json",
+      "POST /v1.47/images/create?fromImage=postgres\u0026tag=17-alpine"
+    ]
+  },
+  {
+    "name": "import over service",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create?fromSrc=-\u0026repo=postgres\u0026tag=17-alpine",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: postgres:17-alpine already exists and wasn't made by a turn; pick another name\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/postgres:17-alpine/json"
+    ]
+  },
+  {
+    "name": "import labelled",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create?fromSrc=-\u0026repo=tiny\u0026tag=test\u0026changes=CMD+x\u0026changes=ENV+a%3Db",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/tiny:test/json",
+      "POST /v1.47/images/create?changes=CMD+x\u0026changes=ENV+a%3Db\u0026changes=LABEL+dev.vesper.proxy%3Drun-1\u0026fromSrc=-\u0026repo=tiny\u0026tag=test"
+    ]
+  },
+  {
+    "name": "import url",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create?fromSrc=http://example.com/rootfs.tar",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: import from a URL isn't available to agents; upload the tarball (docker import -)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "pull local unlabelled",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create?fromImage=local\u0026tag=1",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: local:1 already exists and wasn't made by a turn; pick another name\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/local:1/json"
+    ]
+  },
+  {
+    "name": "pull turn image",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create?fromImage=turnimg\u0026tag=1",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/turnimg:1/json",
+      "POST /v1.47/images/create?fromImage=turnimg\u0026tag=1"
+    ]
+  },
+  {
+    "name": "pull digest",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create?fromImage=alpine@sha256:abc\u0026tag=x",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/alpine@sha256:abc/json",
+      "POST /v1.47/images/create?fromImage=alpine%40sha256%3Aabc\u0026tag=x"
+    ]
+  },
+  {
+    "name": "pull bad labels image",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create?fromImage=badimg\u0026tag=1",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: badimg:1 already exists and wasn't made by a turn; pick another name\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/badimg:1/json"
+    ]
+  },
+  {
+    "name": "pull unknown param",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create?fromImage=a\u0026unknown=1",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: image create query parameter \\\"unknown\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "pull dup",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create?fromImage=a\u0026fromImage=b",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: duplicate query parameter \\\"fromImage\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "import dup src",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create?fromSrc=-\u0026fromSrc=http://evil.example/a.tar",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: duplicate query parameter \\\"fromSrc\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "pull no params",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/create",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/images/create"
+    ]
+  },
+  {
+    "name": "remove service image",
+    "guard": "a",
+    "method": "DELETE",
+    "target": "/v1.47/images/postgres:17-alpine",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: postgres:17-alpine wasn't made by a turn; only images turns build or import can be removed\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/postgres:17-alpine/json"
+    ]
+  },
+  {
+    "name": "remove turn image",
+    "guard": "a",
+    "method": "DELETE",
+    "target": "/v1.47/images/turnimg:1?force=1",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/turnimg:1/json",
+      "DELETE /v1.47/images/turnimg:1?force=1"
+    ]
+  },
+  {
+    "name": "remove missing",
+    "guard": "a",
+    "method": "DELETE",
+    "target": "/v1.47/images/missing",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such image made by this run: missing\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/missing/json"
+    ]
+  },
+  {
+    "name": "remove unlabelled dotted",
+    "guard": "a",
+    "method": "DELETE",
+    "target": "/v1.47/images/ghcr.io/org/app:1.0",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: ghcr.io/org/app:1.0 wasn't made by a turn; only images turns build or import can be removed\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/ghcr.io%2Forg%2Fapp:1.0/json"
+    ]
+  },
+  {
+    "name": "remove bad labels",
+    "guard": "a",
+    "method": "DELETE",
+    "target": "/v1.47/images/badimg:1",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such image made by this run: badimg:1\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/badimg:1/json"
+    ]
+  },
+  {
+    "name": "tag refused",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/images/postgres/tag?repo=x",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST /images/postgres/tag isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "distribution",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/distribution/postgres/json",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/distribution/postgres/json"
+    ]
+  },
+  {
+    "name": "distribution short",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/distribution/x",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET /distribution/x isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "images get create",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/images/create",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET /images/create isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build classic",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?t=app:dev",
+    "body": "context-tar-bytes",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/app:dev/json",
+      "POST /v1.47/build?labels=%7B%22dev.vesper.proxy%22%3A%22run-1%22%7D\u0026t=app%3Adev\u0026version=1 context-tar-bytes"
+    ]
+  },
+  {
+    "name": "build v2",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?version=2",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: BuildKit isn't available to agents; build with DOCKER_BUILDKIT=0\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build v1",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?version=1",
+    "body": "context-tar-bytes",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/build?labels=%7B%22dev.vesper.proxy%22%3A%22run-1%22%7D\u0026version=1 context-tar-bytes"
+    ]
+  },
+  {
+    "name": "build host net",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?networkmode=host",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: builds run on the default bridge, not \\\"host\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build dup netmode",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?networkmode=bridge\u0026networkmode=host",
+    "body": "context-tar-bytes",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: duplicate query parameter \\\"networkmode\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build dup version",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?version=1\u0026version=2",
+    "body": "context-tar-bytes",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: duplicate query parameter \\\"version\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build remote",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?remote=http://169.254.169.254/latest/meta-data",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: build query parameter \\\"remote\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build cgroupparent",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?cgroupparent=/",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: build query parameter \\\"cgroupparent\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build securityopt",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?securityopt=seccomp=unconfined",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: build query parameter \\\"securityopt\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build extrahosts",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?extrahosts=host.docker.internal:127.0.0.1",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: build query parameter \\\"extrahosts\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build outputs",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?outputs=type=local,dest=/etc",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: build query parameter \\\"outputs\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build session",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?session=abc",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: build query parameter \\\"session\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build shmsize",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?shmsize=67108864",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: build query parameter \\\"shmsize\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build dockerfile dotdot",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?dockerfile=../../etc/passwd",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: dockerfile path \\\"../../etc/passwd\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build dockerfile abs",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?dockerfile=/etc/passwd",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: dockerfile path \\\"/etc/passwd\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build dockerfile backslash",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?dockerfile=foo%5cbar",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: dockerfile path \\\"foo\\\\\\\\bar\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build dockerfile dotdot name",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?dockerfile=a/..b",
+    "body": "context-tar-bytes",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/build?dockerfile=a%2F..b\u0026labels=%7B%22dev.vesper.proxy%22%3A%22run-1%22%7D\u0026version=1 context-tar-bytes"
+    ]
+  },
+  {
+    "name": "build dockerfile nul",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?dockerfile=a%00b",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: dockerfile path \\\"a\\\\x00b\\\" isn't allowed\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build labels notjson",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?labels=not-json",
+    "body": "context-tar-bytes",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: labels: invalid character 'o' in literal null (expecting 'u')\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build labels dup",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?labels=%7B%22a%22%3A%221%22%2C%22A%22%3A%222%22%7D",
+    "body": "context-tar-bytes",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: labels: duplicate JSON key \\\"A\\\" (case-insensitive)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build labels spoof",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?labels=%7B%22env%22%3A%22test%22%2C%22dev.vesper.proxy%22%3A%22x%22%2C%22n%22%3A1%7D",
+    "body": "context-tar-bytes",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/build?labels=%7B%22dev.vesper.proxy%22%3A%22run-1%22%2C%22env%22%3A%22test%22%2C%22n%22%3A1%7D\u0026version=1 context-tar-bytes"
+    ]
+  },
+  {
+    "name": "build tag service",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?t=postgres:17-alpine",
+    "body": "context-tar-bytes",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: tag postgres:17-alpine names an image a turn didn't make; pick another tag\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/postgres:17-alpine/json"
+    ]
+  },
+  {
+    "name": "build tags ok",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?t=turnimg:1\u0026t=new:1",
+    "body": "context-tar-bytes",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /images/turnimg:1/json",
+      "GET /images/new:1/json",
+      "POST /v1.47/build?labels=%7B%22dev.vesper.proxy%22%3A%22run-1%22%7D\u0026t=turnimg%3A1\u0026t=new%3A1\u0026version=1 context-tar-bytes"
+    ]
+  },
+  {
+    "name": "build semicolon",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?t=app:1;remote=http://evil",
+    "body": "context-tar-bytes",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: query: invalid semicolon separator in query\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build dup q",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?q=1\u0026q=1",
+    "body": "context-tar-bytes",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: duplicate query parameter \\\"q\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "build safe params",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?dockerfile=docker%2FDockerfile.prod\u0026buildargs=%7B%22GO_VERSION%22%3A%221.24%22%7D\u0026target=builder\u0026nocache=1\u0026pull=1\u0026rm=1\u0026forcerm=1\u0026q=1\u0026networkmode=bridge\u0026memory=536870912\u0026platform=linux%2Farm64",
+    "body": "context-tar-bytes",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/build?buildargs=%7B%22GO_VERSION%22%3A%221.24%22%7D\u0026dockerfile=docker%2FDockerfile.prod\u0026forcerm=1\u0026labels=%7B%22dev.vesper.proxy%22%3A%22run-1%22%7D\u0026memory=536870912\u0026networkmode=bridge\u0026nocache=1\u0026platform=linux%2Farm64\u0026pull=1\u0026q=1\u0026rm=1\u0026target=builder\u0026version=1 context-tar-bytes"
+    ]
+  },
+  {
+    "name": "build netmode none",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/build?networkmode=none\u0026version=",
+    "body": "context-tar-bytes",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/build?labels=%7B%22dev.vesper.proxy%22%3A%22run-1%22%7D\u0026networkmode=none\u0026version=1 context-tar-bytes"
+    ]
+  },
+  {
+    "name": "ping",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/_ping",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "1",
+    "engine": [
+      "GET /v1.47/_ping"
+    ]
+  },
+  {
+    "name": "ping head",
+    "guard": "a",
+    "method": "HEAD",
+    "target": "/v1.47/_ping",
+    "body": "",
+    "status": 200,
+    "response": "",
+    "builder_version": "1",
+    "engine": [
+      "HEAD /v1.47/_ping"
+    ]
+  },
+  {
+    "name": "version",
+    "guard": "a",
+    "method": "GET",
+    "target": "/version",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /version"
+    ]
+  },
+  {
+    "name": "info",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/info",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/info"
+    ]
+  },
+  {
+    "name": "events",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/events",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET /events isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "session",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/session",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST /session isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "grpc",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/grpc",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST /grpc isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "plugins",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/plugins",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET /plugins isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "swarm",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/swarm/init",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST /swarm/init isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "system df",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/system/df",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET /system/df isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "root",
+    "guard": "a",
+    "method": "GET",
+    "target": "/",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET / isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "version only",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET / isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "version slash",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET / isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "v1 ping",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1/_ping",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "1",
+    "engine": [
+      "GET /v1/_ping"
+    ]
+  },
+  {
+    "name": "v1 dot ping",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1./_ping",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET /v1./_ping isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "upper V",
+    "guard": "a",
+    "method": "GET",
+    "target": "/V1.47/_ping",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET /V1.47/_ping isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "ping trailing slash",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/_ping/",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "1",
+    "engine": [
+      "GET /v1.47/_ping"
+    ]
+  },
+  {
+    "name": "ping force query",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/_ping?",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "1",
+    "engine": [
+      "GET /v1.47/_ping?"
+    ]
+  },
+  {
+    "name": "ping semicolon query",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/_ping?a;b",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "1",
+    "engine": [
+      "GET /v1.47/_ping"
+    ]
+  },
+  {
+    "name": "ping bad escape query",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/_ping?x=%zz\u0026y=1",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "1",
+    "engine": [
+      "GET /v1.47/_ping?y=1"
+    ]
+  },
+  {
+    "name": "ping unsorted query",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/_ping?b=2\u0026a=1",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "1",
+    "engine": [
+      "GET /v1.47/_ping?b=2\u0026a=1"
+    ]
+  },
+  {
+    "name": "ping post",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/_ping",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: POST /_ping isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav images dotdot",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.45/images/../containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains dot segment \\\"..\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav foo dotdot",
+    "guard": "a",
+    "method": "POST",
+    "target": "/containers/foo/../create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains dot segment \\\"..\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav dot",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.45/./build",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains dot segment \\\".\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav double slash",
+    "guard": "a",
+    "method": "POST",
+    "target": "//containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains empty segment\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav version double slash",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.45//containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains empty segment\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav enc dotdot",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.45/%2e%2e/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains dot segment \\\"..\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav enc DOTDOT",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.45/%2E%2E/containers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains dot segment \\\"..\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav enc slash dotdot",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.45/images%2f..%2fcontainers/create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains dot segment \\\"..\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav enc slash",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.45/containers%2Fcreate",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains forbidden escape %2f\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav enc backslash",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.45/containers%5ccreate",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains forbidden character\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav enc nul",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.45/containers/create%00",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains forbidden character\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav get dotdot",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.45/images/postgres/../../containers/json",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains dot segment \\\"..\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav backslash raw",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.45/containers\\create",
+    "body": "{\"Image\":\"alpine\",\"HostConfig\":{\"Privileged\":true}}",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains forbidden character\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav single dot enc",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.45/%2e/_ping",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains dot segment \\\".\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "bad path escape",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.45/%zz",
+    "body": "",
+    "status": 400,
+    "response": "400 Bad Request",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "trav trailing dotdot",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.45/images/x/..",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains dot segment \\\"..\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "abs form ping",
+    "guard": "a",
+    "method": "GET",
+    "target": "http://docker/v1.47/_ping",
+    "body": "",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "1",
+    "engine": [
+      "GET /v1.47/_ping"
+    ]
+  },
+  {
+    "name": "abs form dotdot",
+    "guard": "a",
+    "method": "GET",
+    "target": "http://docker/v1.47/images/../containers/json",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains dot segment \\\"..\\\"\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "abs form no path",
+    "guard": "a",
+    "method": "GET",
+    "target": "http://docker",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: invalid request path\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "enc dot inside name",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.45/images/a%2Eb/json",
+    "body": "",
+    "status": 400,
+    "response": "{\"message\":\"vesper guard: request path contains forbidden escape %2e\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "enc colon",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.45/images/a%3Ab/json",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"not found\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.45/images/a:b/json"
+    ]
+  },
+  {
+    "name": "enc unicode",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.45/images/%C3%A9/json",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"not found\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.45/images/%C3%A9/json"
+    ]
+  },
+  {
+    "name": "version dotted twice",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.2.3/_ping",
+    "body": "",
+    "status": 403,
+    "response": "{\"message\":\"vesper guard: GET /v1.2.3/_ping isn't available to agents (BuildKit sessions, swarm, plugins and system calls reach past the turn)\"}\n",
+    "builder_version": "",
+    "engine": []
+  },
+  {
+    "name": "percent 25",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.45/images/a%25b/json",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"not found\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.45/images/a%25b/json"
+    ]
+  },
+  {
+    "name": "auth",
+    "guard": "a",
+    "method": "POST",
+    "target": "/v1.47/auth",
+    "body": "{\"username\":\"x\",\"password\":\"y\"}",
+    "status": 200,
+    "response": "{}\n",
+    "builder_version": "",
+    "engine": [
+      "POST /v1.47/auth {\"username\":\"x\",\"password\":\"y\"}"
+    ]
+  },
+  {
+    "name": "angle brackets in path",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/\u003cx\u003e/json",
+    "body": "",
+    "status": 404,
+    "response": "{\"message\":\"vesper guard: no such container in this turn: \\u003cx\\u003e\"}\n",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/%3Cx%3E/json"
+    ]
+  },
+  {
+    "name": "raw json query",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?filters={\"a\":[\"b\"]}",
+    "body": "",
+    "status": 200,
+    "response": "[{\"Id\":\"c1\"},{\"Id\":\"c10\"},{\"Id\":\"c11\"},{\"Id\":\"c12\"},{\"Id\":\"c13\"},{\"Id\":\"c14\"},{\"Id\":\"c3\"},{\"Id\":\"c4\"},{\"Id\":\"c5\"},{\"Id\":\"c6\"},{\"Id\":\"c7\"},{\"Id\":\"c8\"},{\"Id\":\"c9\"}]\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/containers/json?filters=%7B%22a%22%3A%5B%22b%22%5D%2C%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "delete own container",
+    "guard": "a",
+    "method": "DELETE",
+    "target": "/v1.47/containers/c1?force=1",
+    "body": "",
+    "status": 204,
+    "response": "",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/c1/json",
+      "DELETE /v1.47/containers/c1?force=1"
+    ]
+  },
+  {
+    "name": "cleanup run-1",
+    "guard": "a",
+    "method": "CLEANUP",
+    "target": "",
+    "body": "",
+    "status": 0,
+    "response": "",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "DELETE /containers/c10?force=1\u0026v=1",
+      "DELETE /containers/c11?force=1\u0026v=1",
+      "DELETE /containers/c12?force=1\u0026v=1",
+      "DELETE /containers/c13?force=1\u0026v=1",
+      "DELETE /containers/c14?force=1\u0026v=1",
+      "DELETE /containers/c3?force=1\u0026v=1",
+      "DELETE /containers/c4?force=1\u0026v=1",
+      "DELETE /containers/c5?force=1\u0026v=1",
+      "DELETE /containers/c6?force=1\u0026v=1",
+      "DELETE /containers/c7?force=1\u0026v=1",
+      "DELETE /containers/c8?force=1\u0026v=1",
+      "DELETE /containers/c9?force=1\u0026v=1",
+      "GET /networks?filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "DELETE /networks/",
+      "DELETE /networks/appnet",
+      "DELETE /networks/n2",
+      "GET /volumes?filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "DELETE /volumes/pgdata?force=1"
+    ]
+  },
+  {
+    "name": "list after cleanup",
+    "guard": "a",
+    "method": "GET",
+    "target": "/v1.47/containers/json?all=1",
+    "body": "",
+    "status": 200,
+    "response": "null\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  },
+  {
+    "name": "other turn list after cleanup",
+    "guard": "b",
+    "method": "GET",
+    "target": "/v1.47/containers/json?all=1",
+    "body": "",
+    "status": 200,
+    "response": "[{\"Id\":\"c2\"}]\n",
+    "builder_version": "",
+    "engine": [
+      "GET /v1.47/containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-2%22%5D%7D"
+    ]
+  },
+  {
+    "name": "cleanup run-2",
+    "guard": "b",
+    "method": "CLEANUP",
+    "target": "",
+    "body": "",
+    "status": 0,
+    "response": "",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-2%22%5D%7D",
+      "DELETE /containers/c2?force=1\u0026v=1",
+      "GET /networks?filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-2%22%5D%7D",
+      "DELETE /networks/theirnet",
+      "GET /volumes?filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-2%22%5D%7D",
+      "DELETE /volumes/theirvol?force=1"
+    ]
+  },
+  {
+    "name": "cleanup twice",
+    "guard": "a",
+    "method": "CLEANUP",
+    "target": "",
+    "body": "",
+    "status": 0,
+    "response": "",
+    "builder_version": "",
+    "engine": [
+      "GET /containers/json?all=1\u0026filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "GET /networks?filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D",
+      "DELETE /networks/",
+      "GET /volumes?filters=%7B%22label%22%3A%5B%22dev.vesper.proxy%3Drun-1%22%5D%7D"
+    ]
+  }
+]

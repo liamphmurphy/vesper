@@ -12,7 +12,12 @@ members = [
     "crates/vesper-db",
     "crates/vesper-realtime",
     "crates/vesper-http",
+    "crates/vesper-guest-proto",
+    "crates/vesper-harness",
+    "crates/vesper-runner",
     "bins/vesper",
+    "bins/vesper-guest-agent",
+    "bins/fake-harness",
 ]
 # Plain `cargo build --bins` (stage-mac-resources.sh, CI's live-stack E2E,
 # test-server-changed.sh) builds only the shipping sidecars and client crates.
@@ -48,6 +53,9 @@ vesper-core = { path = "crates/vesper-core" }
 vesper-db = { path = "crates/vesper-db" }
 vesper-realtime = { path = "crates/vesper-realtime" }
 vesper-http = { path = "crates/vesper-http" }
+vesper-guest-proto = { path = "crates/vesper-guest-proto" }
+vesper-harness = { path = "crates/vesper-harness" }
+vesper-runner = { path = "crates/vesper-runner" }
 
 aes-gcm = "0.10"
 anyhow = "1"
@@ -64,6 +72,7 @@ http = "1"
 p256 = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"] }
 rand = "0.8"
 rcgen = "0.13"
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

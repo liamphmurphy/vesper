@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","session_id":"s2","model":"m","mcp_servers":[]}
+{"type":"assistant","error":"rate_limit","session_id":"s2","message":{"content":[{"type":"text","text":"Claude AI usage limit reached"}]}}
+{"type":"result","is_error":true,"result":"","terminal_reason":"Hit your session limit \u00b7 resets 9pm (America/Los_Angeles)","session_id":"s2","usage":{"input_tokens":5,"output_tokens":0,"cache_read_input_tokens":-3}}

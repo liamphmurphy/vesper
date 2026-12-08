@@ -1,0 +1,751 @@
+[
+  {
+    "invocation": {
+      "argv": [
+        "claude",
+        "-p",
+        "Hi \u003cthere\u003e \u0026 \"friend\"",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        "claude-opus-5-5",
+        "--mcp-config",
+        ".vesper-run/mcp.json",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "acceptEdits",
+        "--permission-prompts",
+        "none",
+        "--settings",
+        ".vesper-run/claude-settings.json",
+        "--setting-sources",
+        "project,local",
+        "--allowedTools",
+        "mcp__vesper,Read,Edit,Write,Glob,Grep,TodoWrite,TaskCreate,TaskUpdate,Skill,ToolSearch,mcp__github,mcp__docs,Bash,WebFetch,WebSearch",
+        "--include-partial-messages",
+        "--effort",
+        "high"
+      ],
+      "env": {
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+        "DISABLE_BUG_COMMAND": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_TELEMETRY": "1",
+        "MCP_TOOL_TIMEOUT": "2400000",
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
+        "VESPER_POLICY_TOKEN": "vsp_tok",
+        "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim",
+        "VESPER_TOKEN": "vsp_tok"
+      },
+      "files": {
+        ".claude/skills/deploy/SKILL.md": "---\nname: \"deploy\"\ndescription: \"Ship it \\u0026 \\u003ccheck\\u003e\"\n---\n\nRun make deploy.\n",
+        ".vesper-run/claude-settings.json": "{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"python3 '/workspace/.vesper-run/tool-policy.py'\",\"timeout\":20,\"type\":\"command\"}],\"matcher\":\"*\"}]}}",
+        ".vesper-run/mcp.json": "{\n  \"mcpServers\": {\n    \"docs\": {\n      \"type\": \"http\",\n      \"url\": \"https://docs.example/mcp?a=1\\u0026b=\\u003c2\\u003e\"\n    },\n    \"github\": {\n      \"type\": \"http\",\n      \"url\": \"http://api:8000/mcp/connectors/github\",\n      \"headers\": {\n        \"Authorization\": \"Bearer vsp_tok\"\n      }\n    },\n    \"vesper\": {\n      \"type\": \"http\",\n      \"url\": \"http://api:8000/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer vsp_tok\"\n      }\n    }\n  }\n}",
+        ".vesper-run/skills-exclude.txt": "/.claude/skills/deploy/\n",
+        ".vesper-run/tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "name": "plain_chat",
+    "session_invocation": {
+      "argv": [
+        "claude",
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-prompt-tool",
+        "stdio",
+        "--model",
+        "claude-opus-5-5",
+        "--mcp-config",
+        ".vesper-run/mcp.json",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "acceptEdits",
+        "--settings",
+        ".vesper-run/claude-settings.json",
+        "--setting-sources",
+        "project,local",
+        "--allowedTools",
+        "mcp__vesper,Read,Edit,Write,Glob,Grep,TodoWrite,TaskCreate,TaskUpdate,Skill,ToolSearch,mcp__github,mcp__docs,Bash,WebFetch,WebSearch",
+        "--include-partial-messages",
+        "--effort",
+        "high"
+      ],
+      "env": {
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+        "DISABLE_BUG_COMMAND": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_TELEMETRY": "1",
+        "MCP_TOOL_TIMEOUT": "2400000",
+        "VESPER_TOKEN": "vsp_tok"
+      },
+      "files": {
+        ".claude/skills/deploy/SKILL.md": "---\nname: \"deploy\"\ndescription: \"Ship it \\u0026 \\u003ccheck\\u003e\"\n---\n\nRun make deploy.\n",
+        ".vesper-run/claude-settings.json": "{}",
+        ".vesper-run/mcp.json": "{\n  \"mcpServers\": {\n    \"docs\": {\n      \"type\": \"http\",\n      \"url\": \"https://docs.example/mcp?a=1\\u0026b=\\u003c2\\u003e\"\n    },\n    \"github\": {\n      \"type\": \"http\",\n      \"url\": \"http://api:8000/mcp/connectors/github\",\n      \"headers\": {\n        \"Authorization\": \"Bearer vsp_tok\"\n      }\n    },\n    \"vesper\": {\n      \"type\": \"http\",\n      \"url\": \"http://api:8000/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer vsp_tok\"\n      }\n    }\n  }\n}",
+        ".vesper-run/skills-exclude.txt": "/.claude/skills/deploy/\n"
+      }
+    },
+    "turn": {
+      "config_tag": "",
+      "inline_images": [],
+      "prompt": "Hi \u003cthere\u003e \u0026 \"friend\"",
+      "session_id": "",
+      "spec": {
+        "harness": "claude-code",
+        "model": "opus-5.5",
+        "instructions": "",
+        "scopes": [
+          {
+            "scope": "repo:read",
+            "mode": "allowed",
+            "source": "agent"
+          },
+          {
+            "scope": "repo:write",
+            "mode": "allowed",
+            "source": "agent"
+          },
+          {
+            "scope": "web:read",
+            "mode": "requires_approval",
+            "source": "agent"
+          }
+        ],
+        "budget": {},
+        "max_concurrency": 0,
+        "mcp_servers": [
+          {
+            "name": "github",
+            "url": "",
+            "connector": true
+          },
+          {
+            "name": "docs",
+            "url": "https://docs.example/mcp?a=1\u0026b=\u003c2\u003e"
+          }
+        ],
+        "harness_options": {
+          "effort": "high"
+        },
+        "setup": null,
+        "memory": {
+          "enabled": false,
+          "inject": "",
+          "max_tokens": 0
+        },
+        "skills": [
+          {
+            "name": "deploy",
+            "description": "Ship it \u0026 \u003ccheck\u003e",
+            "body": "Run make deploy."
+          }
+        ],
+        "provenance": null
+      },
+      "system_append": ""
+    },
+    "workspace": {
+      "dir": "/workspace",
+      "mcp_url": "http://api:8000/mcp",
+      "policy_token": "",
+      "token": "vsp_tok",
+      "token_env": "VESPER_TOKEN"
+    }
+  },
+  {
+    "invocation": {
+      "argv": [
+        "claude",
+        "-p",
+        "title this chat",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        "claude-haiku-5-5",
+        "--mcp-config",
+        ".vesper-run/aside-mcp.json",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "acceptEdits",
+        "--permission-prompts",
+        "none",
+        "--settings",
+        ".vesper-run/aside-claude-settings.json",
+        "--setting-sources",
+        "project,local",
+        "--tools",
+        ""
+      ],
+      "env": {
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+        "DISABLE_BUG_COMMAND": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_TELEMETRY": "1",
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
+        "VESPER_POLICY_TOKEN": "vsp_policy",
+        "VESPER_POLICY_URL": "http://api:8000/base/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/base/api/v1/agent/steers/claim"
+      },
+      "files": {
+        ".vesper-run/aside-claude-settings.json": "{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"python3 '/workspace/.vesper-run/tool-policy.py'\",\"timeout\":20,\"type\":\"command\"}],\"matcher\":\"*\"}]}}",
+        ".vesper-run/aside-mcp.json": "{\n  \"mcpServers\": {}\n}",
+        ".vesper-run/tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "name": "no_tools",
+    "session_invocation": {
+      "argv": [
+        "claude",
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-prompt-tool",
+        "stdio",
+        "--model",
+        "claude-haiku-5-5",
+        "--mcp-config",
+        ".vesper-run/aside-mcp.json",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "acceptEdits",
+        "--settings",
+        ".vesper-run/aside-claude-settings.json",
+        "--setting-sources",
+        "project,local",
+        "--tools",
+        ""
+      ],
+      "env": {
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+        "DISABLE_BUG_COMMAND": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_TELEMETRY": "1"
+      },
+      "files": {
+        ".vesper-run/aside-claude-settings.json": "{}",
+        ".vesper-run/aside-mcp.json": "{\n  \"mcpServers\": {}\n}"
+      }
+    },
+    "turn": {
+      "config_tag": "aside",
+      "inline_images": [],
+      "prompt": "title this chat",
+      "session_id": "",
+      "spec": {
+        "harness": "claude-code",
+        "model": "haiku-5.5",
+        "instructions": "",
+        "scopes": [
+          {
+            "scope": "repo:read",
+            "mode": "allowed",
+            "source": "agent"
+          }
+        ],
+        "budget": {},
+        "max_concurrency": 0,
+        "mcp_servers": [
+          {
+            "name": "github",
+            "url": "",
+            "connector": true
+          },
+          {
+            "name": "docs",
+            "url": "https://docs.example/mcp?a=1\u0026b=\u003c2\u003e"
+          }
+        ],
+        "harness_options": {
+          "no_tools": "true"
+        },
+        "setup": null,
+        "memory": {
+          "enabled": false,
+          "inject": "",
+          "max_tokens": 0
+        },
+        "skills": null,
+        "provenance": null
+      },
+      "system_append": ""
+    },
+    "workspace": {
+      "dir": "/workspace",
+      "mcp_url": "http://api:8000/base/mcp",
+      "policy_token": "vsp_policy",
+      "token": "vsp_tok",
+      "token_env": "VESPER_TOKEN"
+    }
+  },
+  {
+    "invocation": {
+      "argv": [
+        "sh",
+        "-c",
+        "exec \"$@\" \u003c .vesper-run/t1-claude-input.jsonl",
+        "vesper-claude-input",
+        "claude",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        "claude-sonnet-5-5",
+        "--mcp-config",
+        ".vesper-run/t1-mcp.json",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "default",
+        "--permission-prompts",
+        "none",
+        "--settings",
+        ".vesper-run/t1-claude-settings.json",
+        "--setting-sources",
+        "project,local",
+        "--allowedTools",
+        "mcp__vesper,Read,Glob,Grep,ToolSearch,mcp__github,WebSearch,WebFetch",
+        "--disallowedTools",
+        "Edit,Write,NotebookEdit,Bash,Bash(git push:*),Bash(gh pr create:*)",
+        "--include-partial-messages",
+        "--resume",
+        "sess-123",
+        "--append-system-prompt",
+        "Be brief.\nUse 'quotes'.",
+        "--input-format",
+        "stream-json"
+      ],
+      "env": {
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+        "DISABLE_BUG_COMMAND": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_TELEMETRY": "1",
+        "MCP_TOOL_TIMEOUT": "2400000",
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
+        "VESPER_POLICY_TOKEN": "vsp_tok",
+        "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim",
+        "VESPER_TOKEN": "vsp_tok"
+      },
+      "files": {
+        ".vesper-run/t1-claude-input.jsonl": "{\"message\":{\"content\":[{\"text\":\"what's in these?\",\"type\":\"text\"},{\"source\":{\"data\":\"iVBORwABAg==\",\"media_type\":\"image/png\",\"type\":\"base64\"},\"type\":\"image\"},{\"source\":{\"data\":\"anBlZ2RhdGE=\",\"media_type\":\"image/jpeg\",\"type\":\"base64\"},\"type\":\"image\"}],\"role\":\"user\"},\"type\":\"user\"}\n",
+        ".vesper-run/t1-claude-settings.json": "{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"python3 '/workspace/.vesper-run/tool-policy.py'\",\"timeout\":20,\"type\":\"command\"}],\"matcher\":\"*\"}]}}",
+        ".vesper-run/t1-mcp.json": "{\n  \"mcpServers\": {\n    \"docs\": {\n      \"type\": \"http\",\n      \"url\": \"https://docs.example/mcp?a=1\\u0026b=\\u003c2\\u003e\"\n    },\n    \"github\": {\n      \"type\": \"http\",\n      \"url\": \"http://api:8000/mcp/connectors/github\",\n      \"headers\": {\n        \"Authorization\": \"Bearer vsp_tok\"\n      }\n    },\n    \"vesper\": {\n      \"type\": \"http\",\n      \"url\": \"http://api:8000/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer vsp_tok\"\n      }\n    }\n  }\n}",
+        ".vesper-run/tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "name": "resume_images_readonly",
+    "session_invocation": {
+      "argv": [
+        "claude",
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-prompt-tool",
+        "stdio",
+        "--model",
+        "claude-sonnet-5-5",
+        "--mcp-config",
+        ".vesper-run/t1-mcp.json",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "default",
+        "--settings",
+        ".vesper-run/t1-claude-settings.json",
+        "--setting-sources",
+        "project,local",
+        "--allowedTools",
+        "mcp__vesper,Read,Glob,Grep,ToolSearch,mcp__github,WebSearch,WebFetch",
+        "--disallowedTools",
+        "Edit,Write,NotebookEdit,Bash,Bash(git push:*),Bash(gh pr create:*)",
+        "--include-partial-messages",
+        "--resume",
+        "sess-123",
+        "--append-system-prompt",
+        "Be brief.\nUse 'quotes'."
+      ],
+      "env": {
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+        "DISABLE_BUG_COMMAND": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_TELEMETRY": "1",
+        "MCP_TOOL_TIMEOUT": "2400000",
+        "VESPER_TOKEN": "vsp_tok"
+      },
+      "files": {
+        ".vesper-run/t1-claude-settings.json": "{}",
+        ".vesper-run/t1-mcp.json": "{\n  \"mcpServers\": {\n    \"docs\": {\n      \"type\": \"http\",\n      \"url\": \"https://docs.example/mcp?a=1\\u0026b=\\u003c2\\u003e\"\n    },\n    \"github\": {\n      \"type\": \"http\",\n      \"url\": \"http://api:8000/mcp/connectors/github\",\n      \"headers\": {\n        \"Authorization\": \"Bearer vsp_tok\"\n      }\n    },\n    \"vesper\": {\n      \"type\": \"http\",\n      \"url\": \"http://api:8000/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer vsp_tok\"\n      }\n    }\n  }\n}"
+      }
+    },
+    "turn": {
+      "config_tag": "t1",
+      "inline_images": [
+        {
+          "data": "iVBORwABAg==",
+          "media_type": "image/png"
+        },
+        {
+          "data": "anBlZ2RhdGE=",
+          "media_type": "image/jpeg"
+        }
+      ],
+      "prompt": "what's in these?",
+      "session_id": "sess-123",
+      "spec": {
+        "harness": "claude-code",
+        "model": "sonnet-5.5",
+        "instructions": "",
+        "scopes": [
+          {
+            "scope": "repo:read",
+            "mode": "allowed",
+            "source": "agent"
+          },
+          {
+            "scope": "web:read",
+            "mode": "denied",
+            "source": "agent"
+          }
+        ],
+        "budget": {},
+        "max_concurrency": 0,
+        "mcp_servers": [
+          {
+            "name": "github",
+            "url": "",
+            "connector": true
+          },
+          {
+            "name": "docs",
+            "url": "https://docs.example/mcp?a=1\u0026b=\u003c2\u003e"
+          }
+        ],
+        "harness_options": {
+          "permission_mode": "plan",
+          "readonly": "true",
+          "web_search": "true"
+        },
+        "setup": null,
+        "memory": {
+          "enabled": false,
+          "inject": "",
+          "max_tokens": 0
+        },
+        "skills": null,
+        "provenance": null
+      },
+      "system_append": "Be brief.\nUse 'quotes'."
+    },
+    "workspace": {
+      "dir": "/workspace",
+      "mcp_url": "http://api:8000/mcp",
+      "policy_token": "",
+      "token": "vsp_tok",
+      "token_env": "VESPER_TOKEN"
+    }
+  },
+  {
+    "invocation": {
+      "argv": [
+        "claude",
+        "-p",
+        "fix it",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        "custom-model",
+        "--mcp-config",
+        ".vesper-run/mcp.json",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "bypassPermissions",
+        "--permission-prompts",
+        "none",
+        "--settings",
+        ".vesper-run/claude-settings.json",
+        "--setting-sources",
+        "project,local",
+        "--allowedTools",
+        "Read,Edit,Write,Glob,Grep,TodoWrite,TaskCreate,TaskUpdate,Skill,ToolSearch,Bash",
+        "--disallowedTools",
+        "WebSearch,WebFetch,Bash(git push:*),Bash(gh pr create:*)",
+        "--include-partial-messages"
+      ],
+      "env": {
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+        "DISABLE_BUG_COMMAND": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_TELEMETRY": "1",
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
+        "VESPER_POLICY_TOKEN": "vsp_tok",
+        "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim"
+      },
+      "files": {
+        ".vesper-run/claude-settings.json": "{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"python3 '/workspace/.vesper-run/tool-policy.py'\",\"timeout\":20,\"type\":\"command\"}],\"matcher\":\"*\"}]}}",
+        ".vesper-run/mcp.json": "{\n  \"mcpServers\": {}\n}",
+        ".vesper-run/tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "name": "restricted_no_mcp",
+    "session_invocation": {
+      "argv": [
+        "claude",
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-prompt-tool",
+        "stdio",
+        "--model",
+        "custom-model",
+        "--mcp-config",
+        ".vesper-run/mcp.json",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "bypassPermissions",
+        "--settings",
+        ".vesper-run/claude-settings.json",
+        "--setting-sources",
+        "project,local",
+        "--allowedTools",
+        "Read,Edit,Write,Glob,Grep,TodoWrite,TaskCreate,TaskUpdate,Skill,ToolSearch,Bash",
+        "--disallowedTools",
+        "WebSearch,WebFetch,Bash(git push:*),Bash(gh pr create:*)",
+        "--include-partial-messages"
+      ],
+      "env": {
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+        "DISABLE_BUG_COMMAND": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_TELEMETRY": "1"
+      },
+      "files": {
+        ".vesper-run/claude-settings.json": "{}",
+        ".vesper-run/mcp.json": "{\n  \"mcpServers\": {}\n}"
+      }
+    },
+    "turn": {
+      "config_tag": "",
+      "inline_images": [],
+      "prompt": "fix it",
+      "session_id": "",
+      "spec": {
+        "harness": "claude-code",
+        "model": "custom-model",
+        "instructions": "",
+        "scopes": [
+          {
+            "scope": "repo:read",
+            "mode": "allowed",
+            "source": "agent"
+          },
+          {
+            "scope": "repo:write",
+            "mode": "denied",
+            "source": "agent"
+          },
+          {
+            "scope": "tests:run",
+            "mode": "denied",
+            "source": "agent"
+          },
+          {
+            "scope": "web:read",
+            "mode": "denied",
+            "source": "agent"
+          }
+        ],
+        "budget": {},
+        "max_concurrency": 0,
+        "mcp_servers": [
+          {
+            "name": "github",
+            "url": "",
+            "connector": true
+          },
+          {
+            "name": "docs",
+            "url": "https://docs.example/mcp?a=1\u0026b=\u003c2\u003e"
+          }
+        ],
+        "harness_options": {
+          "no_mcp": "true",
+          "permission_mode": "bypassPermissions"
+        },
+        "setup": null,
+        "memory": {
+          "enabled": false,
+          "inject": "",
+          "max_tokens": 0
+        },
+        "skills": null,
+        "provenance": null
+      },
+      "system_append": ""
+    },
+    "workspace": {
+      "dir": "/workspace",
+      "mcp_url": "http://api:8000/mcp",
+      "policy_token": "",
+      "token": "vsp_tok",
+      "token_env": ""
+    }
+  },
+  {
+    "invocation": {
+      "argv": [
+        "claude",
+        "-p",
+        "plan",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        "claude-opus-5-5",
+        "--mcp-config",
+        ".vesper-run/mcp.json",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "default",
+        "--permission-prompts",
+        "none",
+        "--settings",
+        ".vesper-run/claude-settings.json",
+        "--setting-sources",
+        "project,local",
+        "--allowedTools",
+        "Read,Glob,Grep,ToolSearch",
+        "--disallowedTools",
+        "Edit,Write,NotebookEdit,Bash,WebSearch,WebFetch,Bash(git push:*),Bash(gh pr create:*)",
+        "--include-partial-messages"
+      ],
+      "env": {
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+        "DISABLE_BUG_COMMAND": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_TELEMETRY": "1",
+        "VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
+        "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
+        "VESPER_POLICY_TOKEN": "vsp_tok",
+        "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim"
+      },
+      "files": {
+        ".vesper-run/claude-settings.json": "{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"python3 '/workspace/.vesper-run/tool-policy.py'\",\"timeout\":20,\"type\":\"command\"}],\"matcher\":\"*\"}]}}",
+        ".vesper-run/mcp.json": "{\n  \"mcpServers\": {}\n}",
+        ".vesper-run/tool-policy.py": "\"\"\"Run-scoped policy bridge shared by Claude Code and Codex. Fail closed.\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.request\n\ndef main():\n    try:\n        event = {\"tool_name\": \"mcp__vesper__whoami\", \"tool_input\": {}} if sys.argv[1:] == [\"--check\"] else json.load(sys.stdin)\n        headers = {\"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + os.environ[\"VESPER_POLICY_TOKEN\"]}\n        job_id = os.environ.get(\"VESPER_SUBAGENT_JOB_ID\", \"\")\n        if job_id:\n            headers[\"X-Vesper-Subagent-Job\"] = job_id\n        request = urllib.request.Request(\n            os.environ[\"VESPER_POLICY_URL\"],\n            data=json.dumps({\"tool\": event[\"tool_name\"], \"input\": event.get(\"tool_input\", {})}).encode(),\n            headers=headers,\n            method=\"POST\",\n        )\n        # Credentials must never follow a redirect to another origin.\n        class NoRedirect(urllib.request.HTTPRedirectHandler):\n            def redirect_request(self, req, fp, code, msg, headers, newurl):\n                return None\n        with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:\n            decision = json.load(response)\n        if decision.get(\"decision\") == \"allow\":\n            print(\"{}\")\n            return\n        reason = decision.get(\"reason\", \"Vesper denied the tool\")\n    except Exception:\n        reason = \"Vesper tool policy is unavailable. Do not run this tool; end the turn and ask for help.\"\n    print(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": reason}}))\n\nif __name__ == \"__main__\":\n    main()\n"
+      }
+    },
+    "name": "readonly_no_mcp_web_denied",
+    "session_invocation": {
+      "argv": [
+        "claude",
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-prompt-tool",
+        "stdio",
+        "--model",
+        "claude-opus-5-5",
+        "--mcp-config",
+        ".vesper-run/mcp.json",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "default",
+        "--settings",
+        ".vesper-run/claude-settings.json",
+        "--setting-sources",
+        "project,local",
+        "--allowedTools",
+        "Read,Glob,Grep,ToolSearch",
+        "--disallowedTools",
+        "Edit,Write,NotebookEdit,Bash,WebSearch,WebFetch,Bash(git push:*),Bash(gh pr create:*)",
+        "--include-partial-messages"
+      ],
+      "env": {
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+        "DISABLE_BUG_COMMAND": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_TELEMETRY": "1"
+      },
+      "files": {
+        ".vesper-run/claude-settings.json": "{}",
+        ".vesper-run/mcp.json": "{\n  \"mcpServers\": {}\n}"
+      }
+    },
+    "turn": {
+      "config_tag": "",
+      "inline_images": [],
+      "prompt": "plan",
+      "session_id": "",
+      "spec": {
+        "harness": "claude-code",
+        "model": "opus-5.5",
+        "instructions": "",
+        "scopes": [
+          {
+            "scope": "web:read",
+            "mode": "allowed",
+            "source": "agent"
+          }
+        ],
+        "budget": {},
+        "max_concurrency": 0,
+        "mcp_servers": null,
+        "harness_options": {
+          "no_mcp": "true",
+          "readonly": "true"
+        },
+        "setup": null,
+        "memory": {
+          "enabled": false,
+          "inject": "",
+          "max_tokens": 0
+        },
+        "skills": null,
+        "provenance": null
+      },
+      "system_append": ""
+    },
+    "workspace": {
+      "dir": "/workspace",
+      "mcp_url": "http://api:8000/mcp",
+      "policy_token": "",
+      "token": "vsp_tok",
+      "token_env": "VESPER_TOKEN"
+    }
+  }
+]

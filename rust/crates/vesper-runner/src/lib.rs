@@ -1,0 +1,21 @@
+//! Layer 2 runner engine and supporting domain services for Vesper's Rust
+//! server port (`Architecture/Go server to Rust migration plan`, Phase 1).
+//!
+//! Targets the unified [`vesper_harness`] contract across Claude Code, Codex,
+//! Antigravity and local models, and separates host-side execution
+//! (`vesper-guest-proto` + microVM driver/egress proxy or fake backend) from
+//! Postgres run/turn orchestration.
+
+pub mod agents;
+pub mod capprofile;
+pub mod chatmodels;
+pub mod codemode;
+pub mod heartbeat;
+pub mod ingestguard;
+pub mod localmodel;
+pub mod microvm;
+pub mod personas;
+pub mod policy;
+pub mod schedule;
+pub mod usage;
+pub mod vmdeps;

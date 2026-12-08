@@ -1,0 +1,20 @@
+== .agents/skills/deploy/SKILL.md ==
+---
+name: "deploy"
+description: "Deploy \u003cprod\u003e \u0026 more"
+---
+
+d
+== .agents/skills/go-errors/SKILL.md ==
+---
+name: "go-errors"
+description: "Use \u003cwhen\u003e \u0026 \"quotes\" \u2028 tab\t \b\f\u0001 é 😀 \\"
+---
+
+body
+
+== .vesper-run/skills-exclude.txt ==
+/.agents/skills/deploy/
+/.agents/skills/go-errors/
+/.agents/skills/go-errors/
+== exclude ==

@@ -1,0 +1,42 @@
+{
+  "lines": [
+    [
+      {
+        "payload": {
+          "harness": "antigravity",
+          "model": "gemini-3.8-flash",
+          "session_id": "68b376cb-29e0-4f39-8763-0a6822b58c48",
+          "state": "harness_started"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [],
+    [],
+    [
+      {
+        "payload": {
+          "message": "agent executor error: generating and executing: Error 429, Message: You exceeded your current quota, please check your plan and billing details., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:41s]]"
+        },
+        "type": "error"
+      }
+    ]
+  ],
+  "result": {
+    "error": "agent executor error: generating and executing: Error 429, Message: You exceeded your current quota, please check your plan and billing details., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:41s]]",
+    "final": "",
+    "images": [],
+    "is_error": true,
+    "session_id": "68b376cb-29e0-4f39-8763-0a6822b58c48",
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cache_reported_input_tokens": 0,
+      "cached_tokens": 0,
+      "tool_calls": 0,
+      "cost_usd": 0,
+      "cost_source": ""
+    },
+    "usage_limited": true
+  }
+}

@@ -1,0 +1,408 @@
+{
+  "baseline": {
+    "session_id": "s1",
+    "session_cost_usd": 0.25,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_reported_input_tokens": 0,
+    "cached_tokens": 0,
+    "tool_calls": 0,
+    "cost_usd": 0,
+    "cost_source": ""
+  },
+  "lines": [
+    [
+      {
+        "payload": {
+          "harness": "claude-code",
+          "model": "claude-opus-5-5",
+          "session_id": "s1",
+          "state": "harness_started"
+        },
+        "type": "lifecycle"
+      },
+      {
+        "payload": {
+          "message": "MCP server github is failed"
+        },
+        "type": "error"
+      }
+    ],
+    [],
+    [],
+    [
+      {
+        "payload": {
+          "phase": "thinking",
+          "state": "activity"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "detail": "Planning the fix",
+          "phase": "thinking",
+          "state": "activity"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "detail": "Reading main.rs",
+          "phase": "thinking",
+          "state": "activity"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [],
+    [
+      {
+        "payload": {
+          "kind": "chart",
+          "state": "reply_block"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [],
+    [
+      {
+        "payload": {
+          "phase": "writing_reply",
+          "state": "activity"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "Let me search."
+        },
+        "type": "message"
+      },
+      {
+        "payload": {
+          "kind": "thinking",
+          "text": "Considering the options"
+        },
+        "type": "message"
+      },
+      {
+        "payload": {
+          "context_tokens": 1210,
+          "id": "ws1",
+          "input": {
+            "query": "rust async"
+          },
+          "tool": "WebSearch"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "context_tokens": 1210,
+          "id": "ws1",
+          "input": {
+            "query": "swapped"
+          },
+          "tool": "WebSearch"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "context_tokens": 1210,
+          "id": "m1",
+          "input": {
+            "steps": [
+              1,
+              2.5,
+              "x"
+            ]
+          },
+          "tool": "set_plan"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "context_tokens": 1210,
+          "id": "m2",
+          "input": null,
+          "tool": "mcp__github__get_issue"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "context_tokens": 1210,
+          "id": "a1",
+          "input": {
+            "prompt": "where?",
+            "subagent_type": "explorer"
+          },
+          "tool": "Agent"
+        },
+        "type": "tool_call"
+      }
+    ],
+    [],
+    [
+      {
+        "payload": {
+          "id": "s1",
+          "input": {
+            "pattern": "x"
+          },
+          "subagent": true,
+          "tool": "Grep"
+        },
+        "type": "tool_call"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "id": "s1",
+          "is_error": false,
+          "output": "x.go:1",
+          "subagent": true,
+          "tool": "Grep"
+        },
+        "type": "tool_result"
+      }
+    ],
+    [],
+    [
+      {
+        "payload": {
+          "id": "ws1",
+          "is_error": false,
+          "links": [
+            "https://example.com/a/00?x=1\u0026y=2",
+            "https://example.com/a/01?x=1\u0026y=2",
+            "https://example.com/a/02?x=1\u0026y=2",
+            "https://example.com/a/03?x=1\u0026y=2",
+            "https://example.com/a/04?x=1\u0026y=2",
+            "https://example.com/a/05?x=1\u0026y=2",
+            "https://example.com/a/06?x=1\u0026y=2",
+            "https://example.com/a/07?x=1\u0026y=2",
+            "https://example.com/a/08?x=1\u0026y=2",
+            "https://example.com/a/09?x=1\u0026y=2",
+            "https://example.com/a/10?x=1\u0026y=2",
+            "https://example.com/a/11?x=1\u0026y=2",
+            "https://example.com/a/12?x=1\u0026y=2",
+            "https://example.com/a/13?x=1\u0026y=2",
+            "https://example.com/a/14?x=1\u0026y=2",
+            "https://example.com/a/15?x=1\u0026y=2",
+            "https://example.com/a/16?x=1\u0026y=2",
+            "https://example.com/a/17?x=1\u0026y=2",
+            "https://example.com/a/18?x=1\u0026y=2",
+            "https://example.com/a/19?x=1\u0026y=2",
+            "https://example.com/a/20?x=1\u0026y=2",
+            "https://example.com/a/21?x=1\u0026y=2",
+            "https://example.com/a/22?x=1\u0026y=2",
+            "https://example.com/a/23?x=1\u0026y=2",
+            "https://example.com/a/24?x=1\u0026y=2",
+            "https://example.com/a/25?x=1\u0026y=2",
+            "https://example.com/a/26?x=1\u0026y=2",
+            "https://example.com/a/27?x=1\u0026y=2",
+            "https://example.com/a/28?x=1\u0026y=2",
+            "https://example.com/a/29?x=1\u0026y=2",
+            "https://example.com/a/30?x=1\u0026y=2",
+            "https://example.com/a/31?x=1\u0026y=2",
+            "https://example.com/a/32?x=1\u0026y=2",
+            "https://example.com/a/33?x=1\u0026y=2",
+            "https://example.com/a/34?x=1\u0026y=2",
+            "https://example.com/a/35?x=1\u0026y=2",
+            "https://example.com/a/36?x=1\u0026y=2",
+            "https://example.com/a/37?x=1\u0026y=2",
+            "https://example.com/a/38?x=1\u0026y=2",
+            "https://example.com/a/39?x=1\u0026y=2"
+          ],
+          "output": "Web search results for query: \"rust async\"\n\nLinks: [{\"title\": \"T00 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/00?x=1\u0026y=2\"}, {\"title\": \"T01 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/01?x=1\u0026y=2\"}, {\"title\": \"T02 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/02?x=1\u0026y=2\"}, {\"title\": \"T03 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/03?x=1\u0026y=2\"}, {\"title\": \"T04 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/04?x=1\u0026y=2\"}, {\"title\": \"T05 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/05?x=1\u0026y=2\"}, {\"title\": \"T06 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/06?x=1\u0026y=2\"}, {\"title\": \"T07 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/07?x=1\u0026y=2\"}, {\"title\": \"T08 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/08?x=1\u0026y=2\"}, {\"title\": \"T09 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/09?x=1\u0026y=2\"}, {\"title\": \"T10 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/10?x=1\u0026y=2\"}, {\"title\": \"T11 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/11?x=1\u0026y=2\"}, {\"title\": \"T12 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/12?x=1\u0026y=2\"}, {\"title\": \"T13 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/13?x=1\u0026y=2\"}, {\"title\": \"T14 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/14?x=1\u0026y=2\"}, {\"title\": \"T15 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/15?x=1\u0026y=2\"}, {\"title\": \"T16 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/16?x=1\u0026y=2\"}, {\"title\": \"T17 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/17?x=1\u0026y=2\"}, {\"title\": \"T18 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/18?x=1\u0026y=2\"}, {\"title\": \"T19 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/19?x=1\u0026y=2\"}, {\"title\": \"T20 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/20?x=1\u0026y=2\"}, {\"title\": \"T21 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/21?x=1\u0026y=2\"}, {\"title\": \"T22 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/22?x=1\u0026y=2\"}, {\"title\": \"T23 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/23?x=1\u0026y=2\"}, {\"title\": \"T24 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/24?x=1\u0026y=2\"}, {\"title\": \"T25 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/25?x=1\u0026y=2… (2141 more bytes)",
+          "tool": "WebSearch"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "ws1",
+          "is_error": false,
+          "output": "Web search results for query: \"swapped\"\n\nLinks: [{\"title\": \"T00 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/00?x=1\u0026y=2\"}, {\"title\": \"T01 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/01?x=1\u0026y=2\"}, {\"title\": \"T02 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/02?x=1\u0026y=2\"}, {\"title\": \"T03 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/03?x=1\u0026y=2\"}, {\"title\": \"T04 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/04?x=1\u0026y=2\"}, {\"title\": \"T05 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/05?x=1\u0026y=2\"}, {\"title\": \"T06 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/06?x=1\u0026y=2\"}, {\"title\": \"T07 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/07?x=1\u0026y=2\"}, {\"title\": \"T08 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/08?x=1\u0026y=2\"}, {\"title\": \"T09 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/09?x=1\u0026y=2\"}, {\"title\": \"T10 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/10?x=1\u0026y=2\"}, {\"title\": \"T11 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/11?x=1\u0026y=2\"}, {\"title\": \"T12 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/12?x=1\u0026y=2\"}, {\"title\": \"T13 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/13?x=1\u0026y=2\"}, {\"title\": \"T14 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/14?x=1\u0026y=2\"}, {\"title\": \"T15 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/15?x=1\u0026y=2\"}, {\"title\": \"T16 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/16?x=1\u0026y=2\"}, {\"title\": \"T17 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/17?x=1\u0026y=2\"}, {\"title\": \"T18 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/18?x=1\u0026y=2\"}, {\"title\": \"T19 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/19?x=1\u0026y=2\"}, {\"title\": \"T20 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/20?x=1\u0026y=2\"}, {\"title\": \"T21 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/21?x=1\u0026y=2\"}, {\"title\": \"T22 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/22?x=1\u0026y=2\"}, {\"title\": \"T23 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/23?x=1\u0026y=2\"}, {\"title\": \"T24 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/24?x=1\u0026y=2\"}, {\"title\": \"T25 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/25?x=1\u0026y=2\"},… (2147 more bytes)",
+          "tool": "WebSearch"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "ws1",
+          "is_error": true,
+          "output": "Web search results for query: \"rust async\"\n\nLinks: [{\"title\": \"T00 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/00?x=1\u0026y=2\"}, {\"title\": \"T01 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/01?x=1\u0026y=2\"}, {\"title\": \"T02 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/02?x=1\u0026y=2\"}, {\"title\": \"T03 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/03?x=1\u0026y=2\"}, {\"title\": \"T04 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/04?x=1\u0026y=2\"}, {\"title\": \"T05 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/05?x=1\u0026y=2\"}, {\"title\": \"T06 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/06?x=1\u0026y=2\"}, {\"title\": \"T07 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/07?x=1\u0026y=2\"}, {\"title\": \"T08 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/08?x=1\u0026y=2\"}, {\"title\": \"T09 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/09?x=1\u0026y=2\"}, {\"title\": \"T10 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/10?x=1\u0026y=2\"}, {\"title\": \"T11 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/11?x=1\u0026y=2\"}, {\"title\": \"T12 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/12?x=1\u0026y=2\"}, {\"title\": \"T13 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/13?x=1\u0026y=2\"}, {\"title\": \"T14 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/14?x=1\u0026y=2\"}, {\"title\": \"T15 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/15?x=1\u0026y=2\"}, {\"title\": \"T16 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/16?x=1\u0026y=2\"}, {\"title\": \"T17 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/17?x=1\u0026y=2\"}, {\"title\": \"T18 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/18?x=1\u0026y=2\"}, {\"title\": \"T19 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/19?x=1\u0026y=2\"}, {\"title\": \"T20 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/20?x=1\u0026y=2\"}, {\"title\": \"T21 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/21?x=1\u0026y=2\"}, {\"title\": \"T22 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/22?x=1\u0026y=2\"}, {\"title\": \"T23 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/23?x=1\u0026y=2\"}, {\"title\": \"T24 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/24?x=1\u0026y=2\"}, {\"title\": \"T25 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"url\": \"https://example.com/a/25?x=1\u0026y=2… (2141 more bytes)",
+          "tool": "WebSearch"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "m1",
+          "is_error": false,
+          "output": "line one\nline two",
+          "tool": "set_plan"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "m2",
+          "is_error": false,
+          "output": "42",
+          "tool": "mcp__github__get_issue"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "unknown",
+          "is_error": false,
+          "output": "",
+          "tool": ""
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "a1",
+          "is_error": false,
+          "output": "It's in x.go:1.",
+          "tool": "Agent"
+        },
+        "type": "tool_result"
+      },
+      {
+        "payload": {
+          "id": "b0",
+          "is_error": false,
+          "output": "héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo héllo hé… (2300 more bytes)",
+          "tool": ""
+        },
+        "type": "tool_result"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "Done."
+        },
+        "type": "message"
+      }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [
+      {
+        "payload": {
+          "id": "z1",
+          "input": {},
+          "tool": "Read"
+        },
+        "type": "tool_call"
+      }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+      {
+        "payload": {
+          "role": "assistant",
+          "text": "Final answer: all good."
+        },
+        "type": "message"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "cache_reported_input_tokens": 1000,
+          "cached_tokens": 950,
+          "cost_known": true,
+          "cost_source": "harness",
+          "cost_usd": 1,
+          "duration_ms": 900,
+          "input_tokens": 1000,
+          "num_turns": 3,
+          "output_tokens": 10
+        },
+        "type": "usage"
+      },
+      {
+        "payload": {
+          "denied_by_harness": true,
+          "id": "d1",
+          "input": {
+            "command": "git push"
+          },
+          "tool": "Bash"
+        },
+        "type": "tool_call"
+      },
+      {
+        "payload": {
+          "denied_by_harness": true,
+          "id": "d2",
+          "input": null,
+          "tool": "WebFetch"
+        },
+        "type": "tool_call"
+      }
+    ]
+  ],
+  "result": {
+    "error": "",
+    "final_text": "Final answer: all good.",
+    "images": [],
+    "is_error": false,
+    "opening": "",
+    "rate_limits": [
+      {
+        "status": "allowed",
+        "resetsAt": 1765000000,
+        "rateLimitType": "five_hour"
+      }
+    ],
+    "session_id": "s1",
+    "usage": {
+      "session_id": "s1",
+      "session_cost_usd": 1.25,
+      "input_tokens": 1000,
+      "output_tokens": 10,
+      "cache_reported_input_tokens": 1000,
+      "cached_tokens": 950,
+      "tool_calls": 6,
+      "subagent_tool_calls": 1,
+      "cost_usd": 1,
+      "cost_source": "harness",
+      "context_tokens": 1210,
+      "other_output_bytes": 24763
+    },
+    "usage_limited": false
+  }
+}

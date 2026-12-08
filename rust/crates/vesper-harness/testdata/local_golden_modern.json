@@ -1,0 +1,380 @@
+{
+ "llm": [
+  {
+   "body": {
+    "messages": [
+     {
+      "content": "Be brief.",
+      "role": "system"
+     },
+     {
+      "content": "Read a.md please",
+      "role": "user"
+     }
+    ],
+    "model": "qwen2.5:7b",
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "tools": [
+     {
+      "function": {
+       "description": "Read a file",
+       "name": "read_file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      },
+      "type": "function"
+     },
+     {
+      "function": {
+       "name": "custom_ro",
+       "parameters": {
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "headers": {
+    "Accept": "text/event-stream, application/json",
+    "Authorization": "Bearer llm-key",
+    "Content-Type": "application/json"
+   },
+   "method": "POST",
+   "path": "/v1/chat/completions"
+  },
+  {
+   "body": {
+    "messages": [
+     {
+      "content": "Be brief.",
+      "role": "system"
+     },
+     {
+      "content": "Read a.md please",
+      "role": "user"
+     },
+     {
+      "content": "Let me look ",
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"path\":\"a.md\"}",
+         "name": "read_file"
+        },
+        "id": "c1",
+        "type": "function"
+       },
+       {
+        "function": {
+         "arguments": "{}",
+         "name": "write_file"
+        },
+        "id": "call_2",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "line1 <ok>\nline2",
+      "name": "read_file",
+      "role": "tool",
+      "tool_call_id": "c1"
+     },
+     {
+      "content": "local-harness: tool \"write_file\" is blocked in read-only mode",
+      "name": "write_file",
+      "role": "tool",
+      "tool_call_id": "call_2"
+     }
+    ],
+    "model": "qwen2.5:7b",
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "tools": [
+     {
+      "function": {
+       "description": "Read a file",
+       "name": "read_file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      },
+      "type": "function"
+     },
+     {
+      "function": {
+       "name": "custom_ro",
+       "parameters": {
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "headers": {
+    "Accept": "text/event-stream, application/json",
+    "Authorization": "Bearer llm-key",
+    "Content-Type": "application/json"
+   },
+   "method": "POST",
+   "path": "/v1/chat/completions"
+  }
+ ],
+ "mcp": [
+  {
+   "body": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "server/discover",
+    "params": {
+     "_meta": {
+      "io.modelcontextprotocol/clientCapabilities": {
+       "roots": {
+        "listChanged": true
+       }
+      },
+      "io.modelcontextprotocol/clientInfo": {
+       "name": "vesper-local-harness",
+       "version": "1"
+      },
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+     }
+    }
+   },
+   "headers": {
+    "Accept": "application/json, text/event-stream",
+    "Authorization": "Bearer vsp_tok",
+    "Content-Type": "application/json",
+    "Mcp-Protocol-Version": "2026-07-28"
+   },
+   "method": "POST",
+   "path": "/mcp"
+  },
+  {
+   "body": {
+    "id": 2,
+    "jsonrpc": "2.0",
+    "method": "tools/list",
+    "params": {
+     "_meta": {
+      "io.modelcontextprotocol/clientCapabilities": {
+       "roots": {
+        "listChanged": true
+       }
+      },
+      "io.modelcontextprotocol/clientInfo": {
+       "name": "vesper-local-harness",
+       "version": "1"
+      },
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+     }
+    }
+   },
+   "headers": {
+    "Accept": "application/json, text/event-stream",
+    "Authorization": "Bearer vsp_tok",
+    "Content-Type": "application/json",
+    "Mcp-Protocol-Version": "2026-07-28"
+   },
+   "method": "POST",
+   "path": "/mcp"
+  },
+  {
+   "body": {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "method": "tools/call",
+    "params": {
+     "_meta": {
+      "io.modelcontextprotocol/clientCapabilities": {
+       "roots": {
+        "listChanged": true
+       }
+      },
+      "io.modelcontextprotocol/clientInfo": {
+       "name": "vesper-local-harness",
+       "version": "1"
+      },
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+     },
+     "arguments": {
+      "path": "a.md"
+     },
+     "name": "read_file"
+    }
+   },
+   "headers": {
+    "Accept": "application/json, text/event-stream",
+    "Authorization": "Bearer vsp_tok",
+    "Content-Type": "application/json",
+    "Mcp-Protocol-Version": "2026-07-28"
+   },
+   "method": "POST",
+   "path": "/mcp"
+  }
+ ],
+ "parser_events": [
+  {
+   "Payload": {
+    "harness": "local",
+    "model": "fallback-model",
+    "session_id": "s-1",
+    "state": "harness_started"
+   },
+   "Type": "lifecycle"
+  },
+  {
+   "Payload": {
+    "delta": "Let me look ",
+    "role": "assistant",
+    "streaming": true,
+    "text": "Let me look "
+   },
+   "Type": "message"
+  },
+  {
+   "Payload": {
+    "cost_known": true,
+    "cost_source": "computed",
+    "cost_usd": 0,
+    "input_tokens": 10,
+    "output_tokens": 5
+   },
+   "Type": "usage"
+  },
+  {
+   "Payload": {
+    "id": "c1",
+    "input": {
+     "path": "a.md"
+    },
+    "tool": "read_file"
+   },
+   "Type": "tool_call"
+  },
+  {
+   "Payload": {
+    "id": "c1",
+    "is_error": false,
+    "output": "line1 <ok>\nline2",
+    "tool": "read_file"
+   },
+   "Type": "tool_result"
+  },
+  {
+   "Payload": {
+    "id": "call_2",
+    "input": {},
+    "tool": "write_file"
+   },
+   "Type": "tool_call"
+  },
+  {
+   "Payload": {
+    "id": "call_2",
+    "is_error": true,
+    "output": "local-harness: tool \"write_file\" is blocked in read-only mode",
+    "tool": "write_file"
+   },
+   "Type": "tool_result"
+  },
+  {
+   "Payload": {
+    "delta": "All <done> & good",
+    "role": "assistant",
+    "streaming": true,
+    "text": "All <done> & good"
+   },
+   "Type": "message"
+  },
+  {
+   "Payload": {
+    "cost_known": true,
+    "cost_source": "computed",
+    "cost_usd": 0,
+    "input_tokens": 40,
+    "output_tokens": 12
+   },
+   "Type": "usage"
+  },
+  {
+   "Payload": {
+    "role": "assistant",
+    "text": "All <done> & good"
+   },
+   "Type": "message"
+  },
+  {
+   "Payload": {
+    "cost_known": true,
+    "cost_source": "computed",
+    "cost_usd": 0,
+    "input_tokens": 40,
+    "output_tokens": 12
+   },
+   "Type": "usage"
+  },
+  {
+   "Payload": {
+    "message": "429 rate limit exceeded"
+   },
+   "Type": "error"
+  }
+ ],
+ "parser_result": {
+  "Error": "429 rate limit exceeded",
+  "Final": "All <done> & good",
+  "Images": null,
+  "IsError": true,
+  "Opening": "",
+  "RateLimits": null,
+  "SessionID": "s-1",
+  "Usage": {
+   "cache_reported_input_tokens": 0,
+   "cached_tokens": 0,
+   "cost_source": "computed",
+   "cost_usd": 0,
+   "input_tokens": 40,
+   "other_output_bytes": 77,
+   "output_tokens": 12,
+   "tool_calls": 2
+  },
+  "UsageLimited": true
+ },
+ "stdout": [
+  "{\"type\":\"text_delta\",\"text\":\"Let me look \",\"iteration\":1,\"model\":\"qwen2.5:7b\"}",
+  "{\"type\":\"usage\",\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15},\"iteration\":1,\"model\":\"qwen2.5:7b\"}",
+  "{\"type\":\"tool_call\",\"tool_call_id\":\"c1\",\"tool_name\":\"read_file\",\"tool_args\":\"{\\\"path\\\":\\\"a.md\\\"}\",\"iteration\":1,\"model\":\"qwen2.5:7b\"}",
+  "{\"type\":\"tool_result\",\"tool_call_id\":\"c1\",\"tool_name\":\"read_file\",\"tool_output\":\"line1 \\u003cok\\u003e\\nline2\",\"iteration\":1,\"model\":\"qwen2.5:7b\"}",
+  "{\"type\":\"tool_call\",\"tool_call_id\":\"call_2\",\"tool_name\":\"write_file\",\"tool_args\":\"{}\",\"iteration\":1,\"model\":\"qwen2.5:7b\"}",
+  "{\"type\":\"tool_result\",\"tool_call_id\":\"call_2\",\"tool_name\":\"write_file\",\"tool_output\":\"local-harness: tool \\\"write_file\\\" is blocked in read-only mode\",\"is_error\":true,\"iteration\":1,\"model\":\"qwen2.5:7b\"}",
+  "{\"type\":\"text_delta\",\"text\":\"All \\u003cdone\\u003e \\u0026 good\",\"iteration\":2,\"model\":\"qwen2.5:7b\"}",
+  "{\"type\":\"usage\",\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":7},\"iteration\":2,\"model\":\"qwen2.5:7b\"}",
+  "{\"type\":\"done\",\"text\":\"All \\u003cdone\\u003e \\u0026 good\",\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":12,\"total_tokens\":52},\"iteration\":2,\"model\":\"qwen2.5:7b\"}"
+ ]
+}

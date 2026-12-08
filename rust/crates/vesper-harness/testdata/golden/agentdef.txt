@@ -1,0 +1,74 @@
+{"fallbacks":[{"harness":"codex","model":"gpt-5","harness_options":{"sandbox":"x"}}],"harness":"codex","model":"opus-5.5","instructions":"You own backend changes.\n\nMore.\n","scopes":[{"scope":"db:migrate","mode":"requires_approval","source":"agent"},{"scope":"deploy:staging","mode":"denied","source":"agent"},{"scope":"prod:*","mode":"denied","source":"project"},{"scope":"repo:write","mode":"requires_approval","source":"project"},{"scope":"tests:run","mode":"allowed","source":"agent"}],"budget":{"max_runtime":"30m","max_turns":20},"max_concurrency":1,"mcp_servers":[{"name":"context7","url":"https://mcp.context7.com/mcp"}],"harness_options":{"sandbox":"workspace-write"},"setup":["make"],"services":[{"name":"postgres","image":"postgres:17-alpine","user":"postgres","env":{"PGDATA":"/var/lib/postgresql/data/pgdata","POSTGRES_PASSWORD":"pw"},"tmpfs":["/var/lib/postgresql/data","/var/run/postgresql"],"healthcheck":["CMD","pg_isready","-U","postgres"],"expose":{"TEST_DATABASE_URL":"postgres://postgres:pw@postgres:5432/postgres?sslmode=disable"}}],"memory":{"enabled":true,"inject":"selective","max_tokens":1500},"skills":[{"name":"a","description":"d","body":"b"},{"name":"x","description":"y","body":"z"}],"provenance":{"budget":"project","harness":"project","instructions":"project","scopes":"project","services":"project","setup":"project","skills":"project"}}
+{"fallbacks":[{"harness":"codex","model":"gpt-5","harness_options":{"sandbox":"x"}}],"harness":"claude-code","model":"opus-5.5","instructions":"You own backend changes.\n","scopes":{"db:migrate":"requires_approval","deploy:staging":"denied","repo:write":"allowed","tests:run":"allowed"},"budget":{"max_runtime":"2h","max_turns":20},"max_concurrency":1,"mcp_servers":[{"name":"context7","url":"https://mcp.context7.com/mcp"}],"harness_options":{"claude-code":{"permission_mode":"acceptEdits"},"codex":{"sandbox":"workspace-write"}},"memory":{"enabled":true,"inject":"selective","max_tokens":1500},"skills":[{"name":"a","description":"d","body":"b"}]}
+{"harness":"codex","instructions_append":"More.","scopes":{"prod:*":"denied","repo:write":"requires_approval"},"budget":{"max_runtime":"30m"},"setup":["make"],"skills_add":[{"name":"x","description":"y","body":"z"}],"services":[{"name":"postgres","image":"postgres:17-alpine","user":"postgres","env":{"PGDATA":"/var/lib/postgresql/data/pgdata","POSTGRES_PASSWORD":"pw"},"tmpfs":["/var/lib/postgresql/data","/var/run/postgresql"],"healthcheck":["CMD","pg_isready","-U","postgres"],"expose":{"TEST_DATABASE_URL":"postgres://postgres:pw@postgres:5432/postgres?sslmode=disable"}}]}
+harness → codex
++ instructions: “More.”
+prod:* → denied
+repo:write → requires_approval
++ skill x
+max runtime ≤ 30m
+setup: make
++ service postgres (postgres:17-alpine)
+{"antigravity":{"tool_gating":true,"permission_prompt":true,"native_cost":false,"resume":true,"workflow_image_gen":true,"collects_generated_images":true,"reports_context_tokens":true,"mcp_tool_timeout_sec":2400,"skills_dir":".agents/skills","steer":true,"vision":true,"subagents":true,"full_tier":true},"claude-code":{"tool_gating":true,"permission_prompt":true,"native_cost":true,"resume":true,"reports_context_tokens":true,"cumulative_session_usage":true,"mcp_tool_timeout_sec":2400,"skills_dir":".claude/skills","steer":true,"search_result_urls":true,"vision":true,"subagents":true,"full_tier":true},"codex":{"tool_gating":true,"permission_prompt":true,"native_cost":false,"resume":true,"chat_inline_image_gen":true,"workflow_image_gen":true,"reports_context_tokens":true,"cumulative_session_usage":true,"mcp_tool_timeout_sec":2400,"skills_dir":".agents/skills","steer":true,"vision":true,"subagents":true,"full_tier":true},"local":{"tool_gating":true,"permission_prompt":true,"native_cost":true,"resume":true,"reports_context_tokens":true,"mcp_tool_timeout_sec":2400}}
+repo:write allowed claude-code credential The git:pat secret is injected into the container
+repo:write allowed codex credential The git:pat secret is injected into the container
+repo:write allowed antigravity credential The git:pat secret is injected into the container
+repo:write allowed local credential The git:pat secret is injected into the container
+repo:write requires_approval claude-code harness Each use prompts for approval through Vesper
+repo:write requires_approval codex harness Each use prompts for approval through Vesper
+repo:write requires_approval antigravity harness Each use prompts for approval through Vesper
+repo:write requires_approval local harness Each use prompts for approval through Vesper
+repo:write denied claude-code credential The git:pat secret is never injected
+repo:write denied codex credential The git:pat secret is never injected
+repo:write denied antigravity credential The git:pat secret is never injected
+repo:write denied local credential The git:pat secret is never injected
+db:migrate allowed claude-code credential The db:staging secret is injected into the container
+db:migrate allowed codex credential The db:staging secret is injected into the container
+db:migrate allowed antigravity credential The db:staging secret is injected into the container
+db:migrate allowed local credential The db:staging secret is injected into the container
+db:migrate requires_approval claude-code brokered Runs server-side after a person approves
+db:migrate requires_approval codex brokered Runs server-side after a person approves
+db:migrate requires_approval antigravity brokered Runs server-side after a person approves
+db:migrate requires_approval local brokered Runs server-side after a person approves
+db:migrate denied claude-code credential The db:staging secret is never injected
+db:migrate denied codex credential The db:staging secret is never injected
+db:migrate denied antigravity credential The db:staging secret is never injected
+db:migrate denied local credential The db:staging secret is never injected
+wiki:write allowed claude-code brokered Edits go through Vesper and publish directly
+wiki:write allowed codex brokered Edits go through Vesper and publish directly
+wiki:write allowed antigravity brokered Edits go through Vesper and publish directly
+wiki:write allowed local brokered Edits go through Vesper and publish directly
+wiki:write requires_approval claude-code brokered Edits are saved as suggestions a person accepts
+wiki:write requires_approval codex brokered Edits are saved as suggestions a person accepts
+wiki:write requires_approval antigravity brokered Edits are saved as suggestions a person accepts
+wiki:write requires_approval local brokered Edits are saved as suggestions a person accepts
+wiki:write denied claude-code brokered Only the agent's own memory pages can be written
+wiki:write denied codex brokered Only the agent's own memory pages can be written
+wiki:write denied antigravity brokered Only the agent's own memory pages can be written
+wiki:write denied local brokered Only the agent's own memory pages can be written
+tracker:epics allowed claude-code brokered check_epic_criterion is served by Vesper
+tracker:epics allowed codex brokered check_epic_criterion is served by Vesper
+tracker:epics allowed antigravity brokered check_epic_criterion is served by Vesper
+tracker:epics allowed local brokered check_epic_criterion is served by Vesper
+tracker:epics requires_approval claude-code brokered check_epic_criterion is refused unless allowed (requires_approval counts as denied in v1)
+tracker:epics requires_approval codex brokered check_epic_criterion is refused unless allowed (requires_approval counts as denied in v1)
+tracker:epics requires_approval antigravity brokered check_epic_criterion is refused unless allowed (requires_approval counts as denied in v1)
+tracker:epics requires_approval local brokered check_epic_criterion is refused unless allowed (requires_approval counts as denied in v1)
+tracker:epics denied claude-code brokered check_epic_criterion is refused unless allowed (requires_approval counts as denied in v1)
+tracker:epics denied codex brokered check_epic_criterion is refused unless allowed (requires_approval counts as denied in v1)
+tracker:epics denied antigravity brokered check_epic_criterion is refused unless allowed (requires_approval counts as denied in v1)
+tracker:epics denied local brokered check_epic_criterion is refused unless allowed (requires_approval counts as denied in v1)
+tests:run allowed claude-code harness Matching tools are allowed
+tests:run allowed codex harness Matching tools are allowed
+tests:run allowed antigravity harness Matching tools are allowed
+tests:run allowed local harness Matching tools are allowed
+tests:run requires_approval claude-code harness Each use prompts for approval through Vesper
+tests:run requires_approval codex harness Each use prompts for approval through Vesper
+tests:run requires_approval antigravity harness Each use prompts for approval through Vesper
+tests:run requires_approval local harness Each use prompts for approval through Vesper
+tests:run denied claude-code harness Matching tools are disallowed
+tests:run denied codex harness Matching tools are disallowed
+tests:run denied antigravity harness Matching tools are disallowed
+tests:run denied local harness Matching tools are disallowed
+Start in-turn subagents with Vesper's MCP tools: `explorer` for broad read-only code searches, `helper` for a self-contained task. Use them when work splits into independent parts you can run in parallel, or when answering means reading across many files and you only need the conclusion; their output stays out of your context. Use `run_subagent` for a single subagent, and always use `run_subagents` with a `tasks` array when launching 2 or more subagents in parallel—Vesper enqueues the whole batch at once, runs them concurrently up to the workspace's limit, and returns every report before your turn continues. Never end your turn waiting for background work. Pick each task's `tier` to fit the work (scales reasoning effort by default, or follows your workspace's model ladder when configured, capped at your own tier): `fast` for search, reading, summaries, mechanical edits, or running tests (default for `explorer`); `standard` for well-scoped implementation, tests, or routine review (default for `helper`); `deep` only for hard debugging, subtle concurrency/security/architecture review, or ambiguous multi-file design. Include a brief 1-sentence `reason` explaining why you are spawning each subagent and why that tier fits. Do the work yourself when it's a handful of tool calls or you already know where to look. A subagent knows only its prompt, so make each brief self-contained.
+When a turn's work takes several steps, keep its checklist with `set_plan`: send the whole list when you start, then again as each step starts, finishes or fails (add optional `detail` on an active step when waiting on a long build or test run). The person sees it above the message box while you work. Skip it for quick answers.

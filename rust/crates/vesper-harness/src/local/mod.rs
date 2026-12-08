@@ -1,0 +1,318 @@
+//! The local/offline model harness (ported from
+//! `server/internal/harness/local.go` and the agent loop of
+//! `server/internal/localmodel`).
+//!
+//! As in Go, a local turn is a CLI like the vendor harnesses: the runner
+//! executes `vesper local-harness` (see `run_cli`), which talks to the
+//! OpenAI-compatible provider and bridges the model's tool calls to Vesper's
+//! MCP endpoint with the run token, and `LocalParser` reads its JSON lines.
+//! Tool policy is enforced by the MCP server behind that token, so this
+//! adapter has no in-process hook. Local models cost nothing: usage is
+//! reported as computed at $0.
+//!
+//! Provider configuration (stored providers, secrets, Local Only locks)
+//! stays server-side with `localmodel/service.go`.
+
+mod cli;
+mod client;
+mod mcp;
+#[cfg(test)]
+mod tests;
+
+pub use cli::{is_read_only_tool, local_mcp_timeout, run_cli};
+pub use client::{
+    APPLE_FOUNDATION_TOKEN_ENV, AgentLoopRequest, AgentLoopResult, ChatCompletionRequest,
+    ChatCompletionResult, ChatMessage, Client, DiscoveredModel, KIND_APPLE_FOUNDATION, KIND_MLX,
+    KIND_OLLAMA, KIND_OPENAI_COMPAT, StreamDelta, StreamEvent, TokenUsage, ToolCall,
+    ToolCallFunction, ToolDefinition, ToolExecutor, ToolFunctionSchema, effective_api_key,
+    effective_api_key_with, error_message, is_loopback_url, validate_local_base_url,
+};
+pub use mcp::{McpSession, McpTool, McpToolAnnotations};
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde_json::Value;
+
+use crate::agentdef::{self, HARNESS_LOCAL, OPTION_NO_MCP, OPTION_NO_TOOLS};
+use crate::core::{
+    Event, EventType, Harness, HarnessError, Invocation, Parser, Payload, Turn, TurnResult,
+    Workspace, clip, usage_limit,
+};
+
+/// Adapts `vesper local-harness` to the `Harness` contract.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalHarness {
+    /// The executable; "vesper" when empty.
+    pub binary: String,
+    /// The provider base URL when the turn's `local_base_url` option is unset.
+    pub base_url: String,
+    /// A provider API key, passed as `VESPER_LOCAL_API_KEY`.
+    pub api_key: String,
+}
+
+impl Default for LocalHarness {
+    fn default() -> Self {
+        LocalHarness {
+            binary: "vesper".into(),
+            base_url: String::new(),
+            api_key: String::new(),
+        }
+    }
+}
+
+fn local_prompt_file(tag: &str) -> String {
+    if tag.is_empty() {
+        ".vesper-run/local-prompt.txt".into()
+    } else {
+        format!(".vesper-run/{tag}-local-prompt.txt")
+    }
+}
+
+impl Harness for LocalHarness {
+    fn name(&self) -> &'static str {
+        HARNESS_LOCAL
+    }
+
+    fn invocation(&self, ws: &Workspace, t: &Turn) -> Result<Invocation, HarnessError> {
+        let bin = match self.binary.trim() {
+            "" => "vesper",
+            b => b,
+        };
+        let spec = &t.spec;
+        let opt = |k: &str| spec.harness_options.get(k).map_or("", String::as_str);
+        let model = spec.model.trim();
+        let base_url = match opt("local_base_url").trim() {
+            "" => self.base_url.trim(),
+            u => u,
+        };
+        let no_tools = opt(OPTION_NO_TOOLS) == "true";
+        let no_mcp = no_tools || opt(OPTION_NO_MCP) == "true";
+        let readonly = opt("readonly") == "true";
+
+        let prompt_rel = local_prompt_file(&t.config_tag);
+        let mut env = BTreeMap::new();
+        env.insert("VESPER_LOCAL_MODEL".to_string(), model.to_string());
+        if !base_url.is_empty() {
+            env.insert("VESPER_LOCAL_BASE_URL".into(), base_url.to_string());
+        }
+        if !self.api_key.is_empty() {
+            env.insert("VESPER_LOCAL_API_KEY".into(), self.api_key.clone());
+        }
+        if !no_mcp && !ws.mcp_url.is_empty() {
+            env.insert("VESPER_LOCAL_MCP_URL".into(), ws.mcp_url.clone());
+            if !ws.token.is_empty() {
+                env.insert("VESPER_LOCAL_MCP_TOKEN".into(), ws.token.clone());
+            }
+            let timeout = agentdef::caps_of(HARNESS_LOCAL).mcp_tool_timeout_sec;
+            if timeout > 0 {
+                env.insert("VESPER_LOCAL_MCP_TIMEOUT_SEC".into(), timeout.to_string());
+            }
+        }
+        if !no_mcp && !ws.token_env.is_empty() && !ws.token.is_empty() {
+            env.insert(ws.token_env.clone(), ws.token.clone());
+        }
+        if !t.session_id.is_empty() {
+            env.insert("VESPER_LOCAL_SESSION_ID".into(), t.session_id.clone());
+        }
+        if !t.system_append.trim().is_empty() {
+            env.insert("VESPER_LOCAL_SYSTEM_APPEND".into(), t.system_append.clone());
+        }
+        if no_tools {
+            env.insert("VESPER_LOCAL_NO_TOOLS".into(), "1".into());
+        }
+        if readonly {
+            env.insert("VESPER_LOCAL_READONLY".into(), "1".into());
+        }
+
+        let mut argv = vec![
+            bin.to_string(),
+            "local-harness".into(),
+            "--prompt-file".into(),
+            prompt_rel.clone(),
+        ];
+        if !model.is_empty() {
+            argv.extend(["--model".into(), model.to_string()]);
+        }
+        if !ws.dir.is_empty() {
+            argv.extend(["--workspace".into(), ws.dir.clone()]);
+        }
+        if !t.session_id.is_empty() {
+            argv.extend(["--session".into(), t.session_id.clone()]);
+        }
+
+        let mut files = BTreeMap::new();
+        files.insert(prompt_rel, t.prompt.as_bytes().to_vec());
+        Ok(Invocation { argv, env, files })
+    }
+
+    fn new_parser(&self, model: &str) -> Box<dyn Parser + Send> {
+        Box::new(LocalParser {
+            model: model.to_string(),
+            ..LocalParser::default()
+        })
+    }
+}
+
+/// Reads `local-harness` JSON lines (`StreamEvent`s) into run events.
+#[derive(Debug, Default)]
+pub struct LocalParser {
+    model: String,
+    /// Tool names by call ID, for results that don't repeat the name.
+    tools: HashMap<String, String>,
+    /// Text since the last tool call.
+    buf: String,
+    res: TurnResult,
+}
+
+impl LocalParser {
+    fn usage_event(&self) -> Event {
+        let mut p = Payload::new();
+        p.insert("input_tokens".into(), self.res.usage.input_tokens.into());
+        p.insert("output_tokens".into(), self.res.usage.output_tokens.into());
+        p.insert("cost_usd".into(), Value::from(0.0));
+        p.insert("cost_source".into(), "computed".into());
+        p.insert("cost_known".into(), true.into());
+        Event::new(EventType::Usage, p)
+    }
+
+    fn mark_free(&mut self) {
+        self.res.usage.cost_usd = 0.0;
+        self.res.usage.cost_source = "computed".into();
+    }
+}
+
+impl Parser for LocalParser {
+    fn line(&mut self, line: &[u8]) -> Vec<Event> {
+        let Ok(ev) = serde_json::from_slice::<StreamEvent>(line) else {
+            return Vec::new();
+        };
+        if ev.kind.is_empty() {
+            return Vec::new();
+        }
+        if !ev.session_id.is_empty() {
+            self.res.session_id.clone_from(&ev.session_id);
+        }
+
+        match ev.kind.as_str() {
+            "init" | "lifecycle" => {
+                let model = if ev.model.is_empty() {
+                    self.model.clone()
+                } else {
+                    ev.model
+                };
+                let mut p = Payload::new();
+                p.insert("state".into(), "harness_started".into());
+                p.insert("harness".into(), HARNESS_LOCAL.into());
+                p.insert("model".into(), model.into());
+                p.insert("session_id".into(), self.res.session_id.clone().into());
+                vec![Event::new(EventType::Lifecycle, p)]
+            }
+            "text_delta" => {
+                if ev.text.is_empty() {
+                    return Vec::new();
+                }
+                self.buf.push_str(&ev.text);
+                self.res.final_text.clone_from(&self.buf);
+                let mut p = Payload::new();
+                p.insert("role".into(), "assistant".into());
+                p.insert("text".into(), ev.text.clone().into());
+                p.insert("delta".into(), ev.text.into());
+                p.insert("streaming".into(), true.into());
+                vec![Event::new(EventType::Message, p)]
+            }
+            "tool_call" => {
+                self.buf.clear();
+                self.tools
+                    .insert(ev.tool_call_id.clone(), ev.tool_name.clone());
+                self.res.usage.tool_calls += 1;
+                let input = if ev.tool_args.is_empty() {
+                    Value::Null
+                } else {
+                    serde_json::from_str(&ev.tool_args)
+                        .unwrap_or_else(|_| Value::String(ev.tool_args.clone()))
+                };
+                let mut p = Payload::new();
+                p.insert("id".into(), ev.tool_call_id.into());
+                p.insert("tool".into(), ev.tool_name.into());
+                p.insert("input".into(), input);
+                vec![Event::new(EventType::ToolCall, p)]
+            }
+            "tool_result" => {
+                let tool = if ev.tool_name.is_empty() {
+                    self.tools
+                        .get(&ev.tool_call_id)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    ev.tool_name
+                };
+                let n = i64::try_from(ev.tool_output.len()).unwrap_or(i64::MAX);
+                self.res.usage.add_tool_output(&tool, n);
+                let mut p = Payload::new();
+                p.insert("id".into(), ev.tool_call_id.into());
+                p.insert("tool".into(), tool.into());
+                p.insert("is_error".into(), ev.is_error.into());
+                p.insert("output".into(), clip(&ev.tool_output, 4000).into());
+                vec![Event::new(EventType::ToolResult, p)]
+            }
+            "usage" => {
+                let Some(u) = ev.usage else {
+                    return Vec::new();
+                };
+                self.res.usage.input_tokens += u.prompt_tokens;
+                self.res.usage.output_tokens += u.completion_tokens;
+                self.mark_free();
+                vec![self.usage_event()]
+            }
+            "done" => {
+                let final_text = if ev.text.is_empty() {
+                    self.buf.clone()
+                } else {
+                    ev.text
+                };
+                if !final_text.is_empty() {
+                    self.res.final_text.clone_from(&final_text);
+                }
+                // "done" carries the loop's cumulative totals when present.
+                if let Some(u) = ev.usage {
+                    if u.prompt_tokens >= self.res.usage.input_tokens {
+                        self.res.usage.input_tokens = u.prompt_tokens;
+                    }
+                    if u.completion_tokens >= self.res.usage.output_tokens {
+                        self.res.usage.output_tokens = u.completion_tokens;
+                    }
+                }
+                self.mark_free();
+                let mut out = Vec::with_capacity(2);
+                if !final_text.is_empty() {
+                    let mut p = Payload::new();
+                    p.insert("role".into(), "assistant".into());
+                    p.insert("text".into(), final_text.into());
+                    out.push(Event::new(EventType::Message, p));
+                }
+                out.push(self.usage_event());
+                out
+            }
+            "error" => {
+                let msg = if ev.error.is_empty() {
+                    ev.text
+                } else {
+                    ev.error
+                };
+                self.res.is_error = true;
+                self.res.error.clone_from(&msg);
+                if usage_limit(&msg) {
+                    self.res.usage_limited = true;
+                }
+                let mut p = Payload::new();
+                p.insert("message".into(), msg.into());
+                vec![Event::new(EventType::Error, p)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn result(&self) -> TurnResult {
+        self.res.clone()
+    }
+}

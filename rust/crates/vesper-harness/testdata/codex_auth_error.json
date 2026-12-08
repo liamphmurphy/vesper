@@ -1,0 +1,61 @@
+{
+  "lines": [
+    [
+      {
+        "payload": {
+          "harness": "codex",
+          "model": "some-new-model",
+          "session_id": "01a19da6-460d-7ca1-b8a0-9bd2553d3410",
+          "state": "harness_started"
+        },
+        "type": "lifecycle"
+      }
+    ],
+    [],
+    [],
+    [
+      {
+        "payload": {
+          "message": "Falling back from WebSockets to HTTPS transport. unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: wss://api.openai.com/v1/responses"
+        },
+        "type": "error"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "message": "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses"
+        },
+        "type": "error"
+      }
+    ],
+    [
+      {
+        "payload": {
+          "message": "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses"
+        },
+        "type": "error"
+      }
+    ]
+  ],
+  "model": "some-new-model",
+  "result": {
+    "error": "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses",
+    "final": "",
+    "images": null,
+    "is_error": true,
+    "opening": "",
+    "rate_limits": null,
+    "session_id": "01a19da6-460d-7ca1-b8a0-9bd2553d3410",
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cache_reported_input_tokens": 0,
+      "cached_tokens": 0,
+      "tool_calls": 0,
+      "cost_usd": 0,
+      "cost_source": ""
+    },
+    "usage_limited": false
+  }
+}
