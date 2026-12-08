@@ -14,8 +14,6 @@
 //! - `prepare.rs`: `chat_turn_context`, `chat_turn_attachments`,
 //!   `agents_section_with_pool`, `space_source_files` (all Err). The secret
 //!   plan, setup scripts, turn wrapper and commit author are ported.
-//! - `fallback.rs`: `select_harness` (Err), `fallback` (Ok(false), so a
-//!   usage-limited run holds), `mark_provider_limited`, `record_usage`.
 //! - `services.rs`: `start_turn_environment` (no-op stop), `gate_turn`
 //!   (None), `wait_turn_environment` (no networks, no failure).
 //! - `checkpoint.rs`: `checkpoint` (Err: a workspace is never discarded
