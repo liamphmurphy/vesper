@@ -1,0 +1,134 @@
+//! Port of the sqlc queries in `server/internal/store/queries/chat_audio.sql` the
+//! runs and runner packages call.
+
+use super::models::ChatAudioJob;
+use sqlx::PgExecutor;
+use uuid::Uuid;
+
+/// `CountChatAudioJobsForTurn` (`chat_audio.sql`).
+pub async fn count_chat_audio_jobs_for_turn<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Option<Uuid>,
+    turn_id: Option<Uuid>,
+) -> sqlx::Result<i32> {
+    sqlx::query_scalar(
+        r#"SELECT count(*)::int FROM chat_audio_jobs WHERE run_id = $1 AND turn_id = $2"#,
+    )
+    .bind(run_id)
+    .bind(turn_id)
+    .fetch_one(db)
+    .await
+}
+
+/// `CreateChatAudioJob`'s parameters.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateChatAudioJobParams {
+    pub workspace_id: Uuid,
+    pub user_id: Uuid,
+    pub chat_id: Option<Uuid>,
+    pub run_id: Option<Uuid>,
+    pub turn_id: Option<Uuid>,
+    pub persona_id: Option<Uuid>,
+    pub title: String,
+    pub duration_ms: i32,
+    pub script_path: String,
+    pub method: String,
+}
+
+/// `CreateChatAudioJob` (`chat_audio.sql`).
+pub async fn create_chat_audio_job<'e>(
+    db: impl PgExecutor<'e>,
+    p: &CreateChatAudioJobParams,
+) -> sqlx::Result<Option<ChatAudioJob>> {
+    sqlx::query_as(
+        r#"INSERT INTO chat_audio_jobs (workspace_id, user_id, chat_id, run_id, turn_id, persona_id, title, duration_ms, script_path, method)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, workspace_id, user_id, chat_id, run_id, turn_id, message_id, persona_id, title, duration_ms, script_path, method, stage, state, checks, percent, stage_note, error, failure_kind, error_log, output_blob_key, output_filename, output_content_type, output_size_bytes, output_duration_ms, library_item_id, created_at, updated_at, finished_at, source_kind, provider_id, prompt, lyrics, instrumental, error_kind"#,
+    )
+    .bind(p.workspace_id)
+    .bind(p.user_id)
+    .bind(p.chat_id)
+    .bind(p.run_id)
+    .bind(p.turn_id)
+    .bind(p.persona_id)
+    .bind(&p.title)
+    .bind(p.duration_ms)
+    .bind(&p.script_path)
+    .bind(&p.method)
+    .fetch_optional(db)
+    .await
+}
+
+/// `SetChatAudioStage`'s parameters.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SetChatAudioStageParams {
+    pub stage: String,
+    pub checks: Option<serde_json::Value>,
+    pub script_path: Option<String>,
+    pub method: Option<String>,
+    pub id: Uuid,
+}
+
+/// `SetChatAudioStage` (`chat_audio.sql`).
+pub async fn set_chat_audio_stage<'e>(
+    db: impl PgExecutor<'e>,
+    p: &SetChatAudioStageParams,
+) -> sqlx::Result<Option<ChatAudioJob>> {
+    sqlx::query_as(
+        r#"UPDATE chat_audio_jobs SET stage = $1,
+  checks = coalesce($2::jsonb, checks),
+  script_path = coalesce($3::text, script_path),
+  method = coalesce($4::text, method),
+  updated_at = now()
+WHERE id = $5 AND state = 'running'
+RETURNING id, workspace_id, user_id, chat_id, run_id, turn_id, message_id, persona_id, title, duration_ms, script_path, method, stage, state, checks, percent, stage_note, error, failure_kind, error_log, output_blob_key, output_filename, output_content_type, output_size_bytes, output_duration_ms, library_item_id, created_at, updated_at, finished_at, source_kind, provider_id, prompt, lyrics, instrumental, error_kind"#,
+    )
+    .bind(&p.stage)
+    .bind(p.checks.as_ref())
+    .bind(p.script_path.as_deref())
+    .bind(p.method.as_deref())
+    .bind(p.id)
+    .fetch_optional(db)
+    .await
+}
+
+/// `FailChatAudioJob`'s parameters.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FailChatAudioJobParams {
+    pub error: Option<String>,
+    pub failure_kind: Option<String>,
+    pub error_log: String,
+    pub id: Uuid,
+}
+
+/// `FailChatAudioJob` (`chat_audio.sql`).
+pub async fn fail_chat_audio_job<'e>(
+    db: impl PgExecutor<'e>,
+    p: &FailChatAudioJobParams,
+) -> sqlx::Result<Option<ChatAudioJob>> {
+    sqlx::query_as(
+        r#"UPDATE chat_audio_jobs SET state = 'failed', error = $1, failure_kind = $2, error_log = $3, updated_at = now(), finished_at = now()
+WHERE id = $4 AND state = 'running'
+RETURNING id, workspace_id, user_id, chat_id, run_id, turn_id, message_id, persona_id, title, duration_ms, script_path, method, stage, state, checks, percent, stage_note, error, failure_kind, error_log, output_blob_key, output_filename, output_content_type, output_size_bytes, output_duration_ms, library_item_id, created_at, updated_at, finished_at, source_kind, provider_id, prompt, lyrics, instrumental, error_kind"#,
+    )
+    .bind(p.error.as_deref())
+    .bind(p.failure_kind.as_deref())
+    .bind(&p.error_log)
+    .bind(p.id)
+    .fetch_optional(db)
+    .await
+}
+
+/// `LockChatAudioJob` (`chat_audio.sql`).
+pub async fn lock_chat_audio_job<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    run_id: Option<Uuid>,
+) -> sqlx::Result<Option<ChatAudioJob>> {
+    sqlx::query_as(
+        r#"SELECT id, workspace_id, user_id, chat_id, run_id, turn_id, message_id, persona_id, title, duration_ms, script_path, method, stage, state, checks, percent, stage_note, error, failure_kind, error_log, output_blob_key, output_filename, output_content_type, output_size_bytes, output_duration_ms, library_item_id, created_at, updated_at, finished_at, source_kind, provider_id, prompt, lyrics, instrumental, error_kind FROM chat_audio_jobs WHERE id = $1 AND run_id = $2 FOR UPDATE"#,
+    )
+    .bind(id)
+    .bind(run_id)
+    .fetch_optional(db)
+    .await
+}
