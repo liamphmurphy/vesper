@@ -513,6 +513,30 @@ impl Egress {
         }
     }
 
+    /// The `PORT_EGRESS_DNS` and `PORT_EGRESS_TCP` vsock handlers to wire into
+    /// `VmConfig::listeners` (Go's `Egress.Listeners`). Each connection is
+    /// served on its own task, so call this inside a Tokio runtime.
+    pub fn listeners(self: &Arc<Self>) -> HashMap<u32, super::driver::VSockHandler> {
+        let dns = Arc::clone(self);
+        let tcp = Arc::clone(self);
+        let mut m: HashMap<u32, super::driver::VSockHandler> = HashMap::new();
+        m.insert(
+            vesper_guest_proto::PORT_EGRESS_DNS,
+            Arc::new(move |conn| {
+                let eg = Arc::clone(&dns);
+                tokio::spawn(async move { eg.serve_dns_conn(conn).await });
+            }),
+        );
+        m.insert(
+            vesper_guest_proto::PORT_EGRESS_TCP,
+            Arc::new(move |conn| {
+                let eg = Arc::clone(&tcp);
+                tokio::spawn(async move { eg.serve_tcp_conn(conn).await });
+            }),
+        );
+        m
+    }
+
     pub fn table(&self) -> &SyntheticTable {
         &self.table
     }

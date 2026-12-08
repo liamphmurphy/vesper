@@ -149,6 +149,12 @@ pub trait Vm: Send + Sync {
     /// Stops the microVM and releases its resources.
     fn stop(&self) -> BoxFuture<'_, io::Result<()>>;
 
+    /// Whether [`pause`](Self::pause) and [`resume`](Self::resume) work (Go's
+    /// optional `Pauser` interface).
+    fn can_pause(&self) -> bool {
+        false
+    }
+
     /// Pauses guest vCPUs while idle without losing booted state.
     fn pause(&self) -> BoxFuture<'_, io::Result<()>> {
         Box::pin(async {
@@ -173,12 +179,18 @@ pub trait Vm: Send + Sync {
 /// Starts isolated microVM instances.
 pub trait Driver: Send + Sync {
     fn start(&self, cfg: VmConfig) -> BoxFuture<'_, io::Result<Arc<dyn Vm>>>;
+
+    /// Whether this is the in-memory test driver (Go type-asserts `*MemDriver`).
+    fn is_memory(&self) -> bool {
+        false
+    }
 }
 
 /// In-memory [`Driver`] for unit tests that do not boot a real VM.
 #[derive(Default)]
 pub struct MemDriver {
     started: Mutex<Vec<VmConfig>>,
+    vms: Mutex<Vec<Arc<MemVm>>>,
     handler: Option<VSockHandler>,
 }
 
@@ -190,6 +202,7 @@ impl MemDriver {
     pub fn with_handler(handler: VSockHandler) -> Self {
         Self {
             started: Mutex::new(Vec::new()),
+            vms: Mutex::new(Vec::new()),
             handler: Some(handler),
         }
     }
@@ -201,7 +214,7 @@ impl MemDriver {
             started.push(cfg.clone());
         }
         let target = cfg.memory_bytes;
-        Arc::new(MemVm {
+        let vm = Arc::new(MemVm {
             inner: Arc::new(MemVmInner {
                 state: Mutex::new(MemVmState {
                     target,
@@ -213,7 +226,17 @@ impl MemDriver {
                 cfg,
                 handler: self.handler.clone(),
             }),
-        })
+        });
+        self.vms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Arc::clone(&vm));
+        vm
+    }
+
+    /// The VMs started so far, in order.
+    pub fn vms(&self) -> Vec<Arc<MemVm>> {
+        self.vms.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Copy of the configs VMs were started with, safe to call concurrently.
@@ -224,6 +247,10 @@ impl MemDriver {
 }
 
 impl Driver for MemDriver {
+    fn is_memory(&self) -> bool {
+        true
+    }
+
     fn start(&self, cfg: VmConfig) -> BoxFuture<'_, io::Result<Arc<dyn Vm>>> {
         let vm = self.start_mem(cfg);
         Box::pin(async move { Ok(vm as Arc<dyn Vm>) })
@@ -321,6 +348,10 @@ impl MemVm {
 }
 
 impl Vm for MemVm {
+    fn can_pause(&self) -> bool {
+        true
+    }
+
     fn client(&self) -> GuestClient {
         let inner = Arc::clone(&self.inner);
         Client::new(VmDialer::new(move || {

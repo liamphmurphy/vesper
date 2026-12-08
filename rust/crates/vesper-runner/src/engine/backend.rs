@@ -76,6 +76,11 @@ pub trait Process: Send + Sync {
     /// Releases the read ends once the stream has been drained (Go's optional
     /// `io.Closer`).
     fn close(&self) {}
+    /// The Nix profile manifest read from the sandbox after the process exited
+    /// (Go's optional `NixManifestProcess`); valid once `wait` has returned.
+    fn nix_manifest(&self) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// Runs processes in a run's persistent workspace.

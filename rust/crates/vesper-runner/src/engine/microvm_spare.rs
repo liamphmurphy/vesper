@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::microvm::{DriveSpec, Egress, Vm};
 
@@ -20,15 +20,33 @@ pub trait SpareWarmer: Send + Sync {
     fn warm_spares(&self);
 }
 
+/// When a VM was paused: Go's `time.Time` carries both clocks, and the elapsed
+/// time is the greater of the two (the monotonic clock can freeze across host
+/// sleep).
+#[derive(Debug, Clone, Copy)]
+pub struct PausedAt {
+    pub mono: Instant,
+    pub wall: SystemTime,
+}
+
+impl PausedAt {
+    pub fn now() -> Self {
+        PausedAt {
+            mono: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+}
+
 /// A VM booted on fresh disks that no run owns yet. It idles ballooned to the
 /// idle memory target and paused until a new run claims it.
 pub struct SpareVm {
     pub dir: PathBuf,
     pub vm: Arc<dyn Vm>,
-    pub egress: Option<Egress>,
+    pub egress: Option<Arc<Egress>>,
     /// The cache drives it booted with.
     pub cache: Vec<DriveSpec>,
-    pub paused_at: Option<Instant>,
+    pub paused_at: Option<PausedAt>,
 }
 
 /// Bounds one spare's disks and boot; a first boot may also format the disk

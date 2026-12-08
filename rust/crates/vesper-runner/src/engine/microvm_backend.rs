@@ -1,0 +1,2088 @@
+//! The microVM sandbox backend: each Vesper run gets an isolated NIC-less Linux
+//! microVM driven through [`Driver`].
+//!
+//! Ported from `server/internal/runner/microvm_backend.go` and the `MicroVM`
+//! methods of `microvm_spare.go`, `microvm_trust.go` and
+//! `microvm_hostfolders.go`. The Go struct's exported fields are
+//! [`MicroVmConfig`]; its run, spare and VM tables are private state behind
+//! [`MicroVm`], which is cheap to clone (timers and spare boots hold a clone).
+//!
+//! Differences from Go, all forced by the Rust trait shapes:
+//! - [`Process::interrupt`] and [`Process::kill`] are synchronous, so they hand
+//!   the signal to a task and report success; a failed send is logged.
+//! - Go's `*MemDriver` / `Pauser` type assertions are `Driver::is_memory` and
+//!   `Vm::can_pause`.
+//! - The git upload proxy (`microvm_git.go`) is not ported: [`GitProxy`] stands
+//!   in for it and, without one, SSH/PAT git access is not wired into VMs.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::time::{Duration, SystemTime};
+
+use axum::Router;
+use serde_json::json;
+use tokio::io::{AsyncReadExt, DuplexStream};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use vesper_guest_proto::{DirEntry, ExecReq, FileWrite};
+
+use super::backend::{
+    ANTIGRAVITY_AUTH_ENV, Backend, CLAUDE_AUTH_ENV, CLAUDE_AUTH_SCOPE_ENV, CODEX_AUTH_ENV,
+    CODEX_AUTH_SCOPE_ENV, ExecSpec, HostFolders, Process, ProcessReader, ProcessWriter,
+};
+use super::microvm_hostfolders::{
+    ensure_host_workspace, ensure_safe_host_git_config, host_workspace_path, run_dir,
+};
+use super::microvm_spare::{
+    PausedAt, SPARE_BOOT_TIMEOUT, SpareVm, SpareWarmer, discard_spare, idle_memory_mb, spares_dir,
+    take_spare,
+};
+use super::microvm_trust::{GUEST_CA_BUNDLE_PATH, apply_trust_env, install_extra_ca_certs};
+use super::outbox::{OutboxFile, read_outbox_exec, remove_outbox_exec};
+use super::sandbox_shared::{CLAUDE_AUTH_PATH, CODEX_AUTH_PATH, HOME_PATH, WORKSPACE_PATH};
+use crate::chatmodels::{
+    claude_auth_refreshed, clean_antigravity_rel_path, codex_auth_refreshed, parse_antigravity_auth,
+};
+use crate::microvm::driver::{BoxFuture, ByteStream, GuestClient};
+use crate::microvm::{
+    CacheStore, DriveSpec, Driver, Egress, EgressConfig, INTERNAL_CACHE_HOST, VirtioFsSpec, Vm,
+    VmConfig,
+};
+use crate::vmdeps::nix_registry_json;
+
+/// Size of a workspace disk template (64 GiB sparse).
+pub const WS_TEMPLATE_SIZE: i64 = 64 << 30;
+/// Size of a home disk template (16 GiB sparse).
+pub const HOME_TEMPLATE_SIZE: i64 = 16 << 30;
+/// Size of a Docker disk template (32 GiB sparse).
+pub const DKR_TEMPLATE_SIZE: i64 = 32 << 30;
+/// Size of a Nix disk template (32 GiB sparse; dev workspaces).
+pub const NIX_TEMPLATE_SIZE: i64 = 32 << 30;
+
+pub const WS_DISK_LABEL: &str = "vesper-ws";
+pub const HOME_DISK_LABEL: &str = "vesper-home";
+pub const DKR_DISK_LABEL: &str = "vesper-dkr";
+pub const NIX_DISK_LABEL: &str = "vesper-nix";
+
+/// Bounds a login file read back from a guest.
+pub const MAX_AUTH_READ_BYTES: usize = 16 << 10;
+/// Bounds the Nix profile manifest read back from a guest.
+pub const MAX_NIX_MANIFEST_BYTES: i64 = 4 << 20;
+
+/// Keeps guest page cache and full RAM hot across back-to-back conversational
+/// turns before reclaiming memory via ballooning.
+pub const DEFAULT_CACHE_DROP_DELAY: Duration = Duration::from_secs(60);
+/// Gives the guest balloon driver time to return pages before vCPUs pause.
+pub const DEFAULT_PAUSE_SETTLE_DELAY: Duration = Duration::from_secs(2);
+const DEFAULT_CLOCK_SYNC_AFTER: Duration = Duration::from_secs(30);
+
+/// Env var that holds the SSH deploy key for a run (`prepare.go`).
+pub const SSH_KEY_ENV: &str = "VESPER_SSH_KEY";
+
+/// Antigravity's home, which holds its login and its conversations.
+pub const AGY_HOME: &str = "/home/node/.gemini";
+
+/// Entries under [`AGY_HOME`] that `agy --conversation ID` resumes a
+/// conversation from (agy 1.5.9). The run's home persists between turns, as
+/// Claude Code's `~/.claude/projects` and Codex's `~/.codex/sessions` do.
+const AGY_CONVERSATION_STATE: [&str; 7] = [
+    "antigravity-cli/conversations",
+    "antigravity-cli/brain",
+    "antigravity-cli/implicit",
+    "antigravity-cli/annotations",
+    "antigravity-cli/conversation_summaries.db",
+    "antigravity-cli/conversation_summaries.db-wal",
+    "antigravity-cli/conversation_summaries.db-shm",
+];
+
+/// Persists a refreshed login: `(scope, auth)`.
+pub type SaveAuthFn =
+    Arc<dyn Fn(String, String) -> BoxFuture<'static, io::Result<()>> + Send + Sync>;
+/// Validates a refreshed login before it's persisted.
+pub type VerifyAuthFn = Arc<dyn Fn(String) -> BoxFuture<'static, io::Result<()>> + Send + Sync>;
+
+/// Stand-in for the git upload proxy of `microvm_git.go` (not yet ported): the
+/// host-side fetch proxy a VM's git traffic goes through, so a deploy key or
+/// token never enters the VM. Without an implementation git credentials are
+/// not wired into VMs.
+pub trait GitProxy: Send + Sync {
+    /// `newGitUploadProxy(upstreamBase, pat)`.
+    fn upload_proxy(&self, upstream_base: &str, pat: &str) -> Router;
+    /// `rewriteGitInsteadOfEnv(env, from)`: points git's URL rewriting at the
+    /// proxy.
+    fn rewrite_instead_of_env(&self, env: &mut HashMap<String, String>, from: &str);
+}
+
+/// The settings of a [`MicroVm`] (the exported fields of Go's `MicroVM`).
+#[derive(Default)]
+pub struct MicroVmConfig {
+    pub driver: Option<Arc<dyn Driver>>,
+    pub state_dir: PathBuf,
+    pub kernel_path: PathBuf,
+    pub rootfs_path: PathBuf,
+    pub host_workspaces: String,
+    pub cpus: i64,
+    pub memory_mb: i64,
+    /// Balloon target between turns (default 192 MiB).
+    pub idle_memory_mb: i64,
+    pub pids_limit: i64,
+    pub warm_ttl: Duration,
+    /// Defers cache drop and balloon deflation after a turn ends so rapid
+    /// follow-up turns reuse warm guest page cache. Zero drops immediately.
+    pub cache_drop_delay: Duration,
+    /// Waits after balloon deflation before pausing vCPUs. Zero pauses
+    /// immediately.
+    pub pause_settle_delay: Duration,
+    /// Resyncs guest wall-clock time on resume when a VM sat paused at least
+    /// this long (zero uses 30 s).
+    pub clock_sync_after: Duration,
+    /// VMs kept booted for new runs to claim (0 = none).
+    pub spare_vms: usize,
+    pub mcp_url: String,
+    pub api_handler: Option<Router>,
+    /// `http(s)://host:port` used when `api_handler` is unset.
+    pub api_upstream: String,
+    pub cache_store: Option<Arc<CacheStore>>,
+    pub cache_handler: Option<Router>,
+    pub git_handler: Option<Router>,
+    /// Defaults to `https://github.com`.
+    pub git_upstream_base: String,
+    /// Defaults to `https://github.com/`.
+    pub git_rewrite_from: String,
+    pub git_proxy: Option<Arc<dyn GitProxy>>,
+    pub resolver: Option<crate::microvm::egress::ResolverFn>,
+    pub test_upstreams: HashMap<String, String>,
+    /// PEM roots every VM trusts on top of its image's, for a TLS-inspecting
+    /// corporate proxy.
+    pub extra_ca_certs: Vec<u8>,
+    /// Pins the `nixpkgs` flake identifier in every VM's registry.
+    pub nixpkgs_rev: String,
+    pub save_claude_auth: Option<SaveAuthFn>,
+    pub save_codex_auth: Option<SaveAuthFn>,
+    pub verify_claude_auth: Option<VerifyAuthFn>,
+    pub verify_codex_auth: Option<VerifyAuthFn>,
+    pub models_timeout: Duration,
+    pub usage_timeout: Duration,
+    /// Disk template sizes (default 64G/16G/32G sparse ext4 images).
+    pub test_workspace_bytes: i64,
+    pub test_home_bytes: i64,
+    pub test_docker_bytes: i64,
+    pub test_nix_bytes: i64,
+    pub test_custom_app_work_bytes: i64,
+    /// Custom App microVM tuning (defaults: 2 vCPU, 1024 MiB RAM, max 4 VMs,
+    /// 45 s idle pause, 10 min idle stop).
+    pub custom_app_cpus: i64,
+    pub custom_app_memory_mb: i64,
+    pub custom_app_max_vms: usize,
+    pub custom_app_idle_pause_delay: Duration,
+    pub custom_app_idle_stop_ttl: Duration,
+}
+
+/// A run's VM and the timers that wind it down.
+pub(crate) struct RunVm {
+    pub(crate) run_id: String,
+    pub(crate) st: tokio::sync::Mutex<RunVmState>,
+    /// Orders credential writes and sweeps in this VM (a process's post-exit
+    /// sweep must not delete a login another process just wrote), and counts
+    /// running processes per home credential path they wrote.
+    creds: tokio::sync::Mutex<HashMap<String, usize>>,
+}
+
+#[derive(Default)]
+pub(crate) struct RunVmState {
+    pub(crate) vm: Option<Arc<dyn Vm>>,
+    pub(crate) egress: Option<Arc<Egress>>,
+    pub(crate) vm_gen: u64,
+    pub(crate) active_turns: u32,
+    idle_timer: Option<JoinHandle<()>>,
+    cache_drop_timer: Option<JoinHandle<()>>,
+    pause_timer: Option<JoinHandle<()>>,
+    pub(crate) paused_at: Option<PausedAt>,
+}
+
+fn stop_timer(t: &mut Option<JoinHandle<()>>) {
+    if let Some(h) = t.take() {
+        h.abort();
+    }
+}
+
+impl RunVmState {
+    fn stop_timers(&mut self) {
+        stop_timer(&mut self.idle_timer);
+        stop_timer(&mut self.cache_drop_timer);
+        stop_timer(&mut self.pause_timer);
+    }
+}
+
+#[derive(Default)]
+struct Runs {
+    locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    vms: HashMap<String, Arc<RunVm>>,
+}
+
+#[derive(Default)]
+struct SparePool {
+    spares: Vec<SpareVm>,
+    booting: usize,
+    closed: bool,
+    cancel: Option<CancellationToken>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+pub(crate) struct State {
+    tmpl: tokio::sync::Mutex<()>,
+    nix_rev: RwLock<String>,
+    runs: StdMutex<Runs>,
+    spare: StdMutex<SparePool>,
+}
+
+/// Runs each Vesper run in an isolated NIC-less Linux microVM.
+#[derive(Clone)]
+pub struct MicroVm {
+    pub(crate) cfg: Arc<MicroVmConfig>,
+    pub(crate) st: Arc<State>,
+}
+
+fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "context canceled")
+}
+
+/// Runs `f`, giving up with a cancellation error when `ctx` ends first.
+pub(crate) async fn or_cancelled<T>(
+    ctx: &CancellationToken,
+    f: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    tokio::select! {
+        biased;
+        () = ctx.cancelled() => Err(cancelled()),
+        r = f => r,
+    }
+}
+
+/// Bounds `f` by `d`.
+pub(crate) async fn within<T>(
+    d: Duration,
+    f: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    match tokio::time::timeout(d, f).await {
+        Ok(r) => r,
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "context deadline exceeded",
+        )),
+    }
+}
+
+pub(crate) fn guest_err(e: vesper_guest_proto::Error) -> io::Error {
+    io::Error::other(e.to_string())
+}
+
+/// Resolves a workspace-relative directory to its path in the guest.
+pub fn resolve_workspace_dir(rel: &str) -> io::Result<String> {
+    if rel.is_empty() {
+        return Ok(WORKSPACE_PATH.to_string());
+    }
+    let invalid = || io::Error::other(format!("microvm: invalid workspace dir {rel:?}"));
+    if rel.starts_with('/') {
+        return Err(invalid());
+    }
+    let cleaned = path_clean(rel);
+    if cleaned == "." {
+        return Ok(WORKSPACE_PATH.to_string());
+    }
+    if cleaned == ".." || cleaned.starts_with("../") {
+        return Err(invalid());
+    }
+    Ok(format!("{WORKSPACE_PATH}/{cleaned}"))
+}
+
+/// Resolves a file path relative to `base_dir`, refusing absolute and
+/// escaping ones.
+pub fn resolve_workspace_file(base_dir: &str, rel: &str) -> io::Result<String> {
+    let invalid = || io::Error::other(format!("microvm: invalid workspace file path {rel:?}"));
+    if rel.is_empty() || rel.starts_with('/') {
+        return Err(invalid());
+    }
+    let cleaned = path_clean(rel);
+    if cleaned == "." || cleaned == ".." || cleaned.starts_with("../") {
+        return Err(invalid());
+    }
+    Ok(path_join(base_dir, &cleaned))
+}
+
+/// Go's `path.Clean` for a slash-separated path.
+pub fn path_clean(p: &str) -> String {
+    if p.is_empty() {
+        return ".".to_string();
+    }
+    let rooted = p.starts_with('/');
+    let mut out: Vec<&str> = Vec::new();
+    for part in p.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if out.last().is_some_and(|l| *l != "..") {
+                    out.pop();
+                } else if !rooted {
+                    out.push("..");
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    let joined = out.join("/");
+    match (rooted, joined.is_empty()) {
+        (true, _) => format!("/{joined}"),
+        (false, true) => ".".to_string(),
+        (false, false) => joined,
+    }
+}
+
+/// Go's `path.Join`.
+pub fn path_join(a: &str, b: &str) -> String {
+    if a.is_empty() {
+        return if b.is_empty() {
+            String::new()
+        } else {
+            path_clean(b)
+        };
+    }
+    path_clean(&format!("{a}/{b}"))
+}
+
+/// The greater of the monotonic and wall-clock time since `paused`. A monotonic
+/// clock can freeze while a laptop sleeps, so the wall-clock delta makes guest
+/// clocks resync after host sleep/wake.
+pub fn elapsed_since_pause(paused: PausedAt, now: PausedAt) -> Duration {
+    let mono = now.mono.saturating_duration_since(paused.mono);
+    let wall = now
+        .wall
+        .duration_since(paused.wall)
+        .unwrap_or(Duration::ZERO);
+    mono.max(wall)
+}
+
+/// Whether an env var holds a credential that stays on the host: logins are
+/// written as files the run holds, and git credentials are used by the host's
+/// fetch proxy and pushes.
+pub fn host_only_env(k: &str) -> bool {
+    matches!(
+        k,
+        CLAUDE_AUTH_ENV
+            | CLAUDE_AUTH_SCOPE_ENV
+            | CODEX_AUTH_ENV
+            | CODEX_AUTH_SCOPE_ENV
+            | ANTIGRAVITY_AUTH_ENV
+            | "GH_TOKEN"
+            | "GITHUB_TOKEN"
+            | "GIT_PAT"
+            | SSH_KEY_ENV
+    )
+}
+
+pub(crate) fn format_mem_limit(mb: i64) -> String {
+    format!("{mb} MiB")
+}
+
+/// Narrows the sweep of [`AGY_HOME`] to everything but its conversation state:
+/// without it, the next turn's `--conversation` silently starts a fresh
+/// conversation. Removing every other entry, rather than a list of known login
+/// files, keeps a login file Vesper doesn't know of from outliving the turn.
+/// `entries` is [`AGY_HOME`] walked two deep; with no state among them (none
+/// listed, or it isn't a directory) the whole of it goes.
+pub fn agy_sweep_paths(entries: &[DirEntry]) -> Vec<String> {
+    let mut sweep = Vec::new();
+    let mut kept = false;
+    for e in entries {
+        let (top, rest, nested) = match e.rel.split_once('/') {
+            Some((t, r)) => (t, r, true),
+            None => (e.rel.as_str(), "", false),
+        };
+        if AGY_CONVERSATION_STATE.contains(&e.rel.as_str()) {
+            kept = true;
+        } else if !nested && top == "antigravity-cli" && e.is_dir {
+            // Its entries are swept one by one below.
+        } else if !nested || (top == "antigravity-cli" && !rest.contains('/')) {
+            sweep.push(path_join(AGY_HOME, &e.rel));
+        }
+    }
+    if !kept {
+        return vec![AGY_HOME.to_string()];
+    }
+    sweep
+}
+
+impl RunVm {
+    fn new(run_id: &str) -> Arc<RunVm> {
+        Arc::new(RunVm {
+            run_id: run_id.to_string(),
+            st: tokio::sync::Mutex::new(RunVmState::default()),
+            creds: tokio::sync::Mutex::new(HashMap::new()),
+        })
+    }
+}
+
+/// Records that a starting process writes `paths`.
+pub(crate) fn hold_credentials(holds: &mut HashMap<String, usize>, paths: &[String]) {
+    for p in paths {
+        *holds.entry(p.clone()).or_insert(0) += 1;
+    }
+}
+
+fn credential_held(holds: &HashMap<String, usize>, p: &str) -> bool {
+    holds
+        .keys()
+        .any(|h| h == p || h.starts_with(&format!("{p}/")))
+}
+
+/// Drops one hold per path in `held` and returns the `sweep` paths nothing
+/// holds any more. A swept directory is kept while a held file lies under it.
+pub(crate) fn release_holds(
+    holds: &mut HashMap<String, usize>,
+    held: &[String],
+    sweep: &[String],
+) -> Vec<String> {
+    for p in held {
+        match holds.get(p).copied().unwrap_or(0) {
+            0 | 1 => {
+                holds.remove(p);
+            }
+            n => {
+                holds.insert(p.clone(), n - 1);
+            }
+        }
+    }
+    sweep
+        .iter()
+        .filter(|p| !credential_held(holds, p))
+        .cloned()
+        .collect()
+}
+
+impl MicroVm {
+    pub fn new(cfg: MicroVmConfig) -> MicroVm {
+        let rev = cfg.nixpkgs_rev.trim().to_string();
+        MicroVm {
+            cfg: Arc::new(cfg),
+            st: Arc::new(State {
+                tmpl: tokio::sync::Mutex::new(()),
+                nix_rev: RwLock::new(rev),
+                runs: StdMutex::new(Runs::default()),
+                spare: StdMutex::new(SparePool::default()),
+            }),
+        }
+    }
+
+    pub fn config(&self) -> &MicroVmConfig {
+        &self.cfg
+    }
+
+    pub fn dependency_cache_dir(&self) -> &'static str {
+        "/cache"
+    }
+
+    fn run_lock(&self, run_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut r = lock(&self.st.runs);
+        r.locks.entry(run_id.to_string()).or_default().clone()
+    }
+
+    pub(crate) fn run_dir(&self, run_id: &str) -> io::Result<PathBuf> {
+        run_dir(&self.cfg.state_dir, run_id)
+    }
+
+    fn host_workspace_path(&self, run_id: &str) -> Option<PathBuf> {
+        host_workspace_path(&self.cfg.state_dir, run_id)
+    }
+
+    fn mem_mb(&self) -> i64 {
+        if self.cfg.memory_mb <= 0 {
+            2048
+        } else {
+            self.cfg.memory_mb
+        }
+    }
+
+    fn driver(&self) -> io::Result<&Arc<dyn Driver>> {
+        self.cfg
+            .driver
+            .as_ref()
+            .ok_or_else(|| io::Error::other("microvm: Driver is required"))
+    }
+
+    fn driver_is_memory(&self) -> bool {
+        self.cfg.driver.as_ref().is_some_and(|d| d.is_memory())
+    }
+
+    pub async fn ensure_workspace(&self, ctx: &CancellationToken, run_id: &str) -> io::Result<()> {
+        let dir = self.run_dir(run_id)?;
+        let mu = self.run_lock(run_id);
+        let _g = mu.lock().await;
+
+        if !dir.exists() {
+            // A new run: take a booted spare's disks and VM when there is one.
+            // Host-folder runs already have their dir (ensure_host_workspace).
+            self.claim_spare(run_id, &dir).await;
+            self.warm_spares();
+        }
+        self.create_disks(ctx, &dir).await?;
+        let meta_path = dir.join("meta.json");
+        if !meta_path.exists() {
+            let meta = json!({"run_id": run_id, "created_at": chrono::Utc::now()});
+            std::fs::write(&meta_path, meta.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Gives `dir` the disks a run's VM boots on, cloned from the formatted
+    /// templates, keeping any it already has.
+    pub(crate) async fn create_disks(&self, ctx: &CancellationToken, dir: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let size = |v: i64, default: i64| if v <= 0 { default } else { v };
+        let ws = size(self.cfg.test_workspace_bytes, WS_TEMPLATE_SIZE);
+        let home = size(self.cfg.test_home_bytes, HOME_TEMPLATE_SIZE);
+        let dkr = size(self.cfg.test_docker_bytes, DKR_TEMPLATE_SIZE);
+        let nix = if self.cfg.test_nix_bytes > 0 {
+            self.cfg.test_nix_bytes
+        } else if self.driver_is_memory() && self.cfg.test_docker_bytes > 0 {
+            self.cfg.test_docker_bytes
+        } else {
+            NIX_TEMPLATE_SIZE
+        };
+        let specs = [
+            ("workspace.ext4", "ws.ext4", WS_DISK_LABEL, ws),
+            ("home.ext4", "home.ext4", HOME_DISK_LABEL, home),
+            ("docker.ext4", "dkr.ext4", DKR_DISK_LABEL, dkr),
+            ("nix.ext4", "nix.ext4", NIX_DISK_LABEL, nix),
+        ];
+        for (file, tmpl, label, size) in specs {
+            let dst = dir.join(file);
+            if dst.exists() {
+                continue;
+            }
+            let tmpl = self
+                .ensure_ext4_template(ctx, tmpl, label, size)
+                .await
+                .map_err(|e| io::Error::other(format!("template {file}: {e}")))?;
+            let dst2 = dst.clone();
+            tokio::task::spawn_blocking(move || super::disk::clone_file(&tmpl, &dst2))
+                .await
+                .map_err(io::Error::other)?
+                .map_err(|e| io::Error::other(format!("clone {file}: {e}")))?;
+        }
+        Ok(())
+    }
+
+    pub async fn has_workspace(&self, run_id: &str) -> io::Result<bool> {
+        let dir = self.run_dir(run_id)?;
+        match std::fs::metadata(dir.join("workspace.ext4")) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub async fn remove_workspace(&self, ctx: &CancellationToken, run_id: &str) -> io::Result<()> {
+        let dir = self.run_dir(run_id)?;
+        let mu = self.run_lock(run_id);
+        let _g = mu.lock().await;
+
+        self.stop_run_vm(ctx, run_id).await;
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    async fn ensure_ext4_template(
+        &self,
+        ctx: &CancellationToken,
+        name: &str,
+        label: &str,
+        size: i64,
+    ) -> io::Result<PathBuf> {
+        let _g = self.st.tmpl.lock().await;
+
+        let tmpl_dir = self.cfg.state_dir.join("templates");
+        std::fs::create_dir_all(&tmpl_dir)?;
+        let dst = tmpl_dir.join(format!("{name}-{label}-{size}"));
+        if has_ext4_magic(&dst) {
+            return Ok(dst);
+        }
+
+        let mut tmp = dst.clone().into_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        let _ = std::fs::remove_file(&tmp);
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&tmp)?;
+        if let Err(e) = f.set_len(u64::try_from(size).unwrap_or(0)) {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        drop(f);
+
+        if let Err(e) = self.format_ext4(ctx, &tmp, label).await {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        if let Err(e) = std::fs::rename(&tmp, &dst) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        Ok(dst)
+    }
+
+    async fn format_ext4(
+        &self,
+        ctx: &CancellationToken,
+        img_path: &Path,
+        label: &str,
+    ) -> io::Result<()> {
+        if let Some(mke2fs) = find_mke2fs() {
+            let child = tokio::process::Command::new(&mke2fs)
+                .args(["-t", "ext4", "-L", label, "-F", "-q"])
+                .arg(img_path)
+                .kill_on_drop(true)
+                .output();
+            let out = or_cancelled(ctx, child).await?;
+            if !out.status.success() {
+                return Err(io::Error::other(format!(
+                    "{}: {} ({}{})",
+                    mke2fs.display(),
+                    out.status,
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                )));
+            }
+            return Ok(());
+        }
+        // If host lacks mke2fs (e.g., packaged macOS app), format the sparse
+        // image inside an ephemeral microVM using the bundled mkfs.ext4 in
+        // agent-base.erofs.
+        let Some(driver) = &self.cfg.driver else {
+            return Err(io::Error::other(
+                "microvm: no mke2fs tool and no VM driver to format ext4 template",
+            ));
+        };
+        if driver.is_memory() {
+            // MemDriver tests without host mke2fs write an ext4 superblock magic stub.
+            use std::os::unix::fs::FileExt;
+            let f = std::fs::OpenOptions::new().write(true).open(img_path)?;
+            return f.write_all_at(&[0x53, 0xEF], 1024 + 0x38);
+        }
+        let vm = or_cancelled(
+            ctx,
+            driver.start(VmConfig {
+                kernel_path: self.cfg.kernel_path.clone(),
+                cpus: 1,
+                memory_bytes: 512 << 20,
+                drives: vec![
+                    DriveSpec {
+                        path: self.cfg.rootfs_path.clone(),
+                        read_only: true,
+                    },
+                    DriveSpec {
+                        path: img_path.to_path_buf(),
+                        read_only: false,
+                    },
+                ],
+                ..VmConfig::default()
+            }),
+        )
+        .await
+        .map_err(|e| io::Error::other(format!("boot formatter VM: {e}")))?;
+        let res = self.guest_mkfs(ctx, &vm, label).await;
+        let _ = vm.stop().await;
+        res
+    }
+
+    async fn guest_mkfs(
+        &self,
+        ctx: &CancellationToken,
+        vm: &Arc<dyn Vm>,
+        label: &str,
+    ) -> io::Result<()> {
+        let client = vm.client();
+        let mut proc = or_cancelled(ctx, async {
+            client
+                .start_exec(&ExecReq {
+                    argv: ["/sbin/mkfs.ext4", "-L", label, "-F", "-q", "/dev/vdb"]
+                        .map(String::from)
+                        .to_vec(),
+                    ..ExecReq::default()
+                })
+                .await
+                .map_err(guest_err)
+        })
+        .await?;
+        if let Some(mut out) = proc.take_stdout() {
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut out, &mut tokio::io::sink()).await;
+            });
+        }
+        let mut err_buf = Vec::new();
+        if let Some(e) = proc.take_stderr() {
+            let _ = e.take(64 << 10).read_to_end(&mut err_buf).await;
+        }
+        let ex = proc.wait().await.map_err(guest_err)?;
+        if ex.code != 0 {
+            return Err(io::Error::other(format!(
+                "guest mkfs.ext4 exit {}: {}",
+                ex.code,
+                String::from_utf8_lossy(&err_buf)
+            )));
+        }
+        Ok(())
+    }
+
+    fn api_handler(&self) -> Option<Router> {
+        if let Some(h) = &self.cfg.api_handler {
+            return Some(h.clone());
+        }
+        if !self.cfg.api_upstream.is_empty()
+            && let Ok(u) = url::Url::parse(&self.cfg.api_upstream)
+            && u.host_str().is_some()
+        {
+            return Some(reverse_proxy(u));
+        }
+        None
+    }
+
+    fn cache_handler(&self) -> Option<Router> {
+        if let Some(h) = &self.cfg.cache_handler {
+            return Some(h.clone());
+        }
+        self.cfg
+            .cache_store
+            .as_ref()
+            .map(|c| Arc::clone(c).router())
+    }
+
+    fn run_vm(&self, run_id: &str) -> Arc<RunVm> {
+        let mut r = lock(&self.st.runs);
+        r.vms
+            .entry(run_id.to_string())
+            .or_insert_with(|| RunVm::new(run_id))
+            .clone()
+    }
+
+    pub(crate) async fn acquire_vm(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+    ) -> io::Result<Arc<RunVm>> {
+        self.ensure_workspace(ctx, run_id).await?;
+        let rvm = self.run_vm(run_id);
+
+        let mut st = rvm.st.lock().await;
+        stop_timer(&mut st.idle_timer);
+        stop_timer(&mut st.cache_drop_timer);
+        stop_timer(&mut st.pause_timer);
+        let mem_mb = self.mem_mb();
+        if let Some(vm) = st.vm.clone() {
+            let mut paused_dur = Duration::ZERO;
+            let mut resumed: Option<Arc<dyn Vm>> = None;
+            if vm.can_pause() {
+                let resumed_ok = if ctx.is_cancelled() {
+                    Err(cancelled())
+                } else {
+                    or_cancelled(ctx, vm.resume()).await
+                };
+                match resumed_ok {
+                    Err(e) if ctx.is_cancelled() => {
+                        // The caller gave up, not the VM: leave it paused for the
+                        // next turn and restore the idle stop this call cancelled.
+                        if st.active_turns == 0 {
+                            let generation = st.vm_gen;
+                            self.arm_idle_timer(&rvm, &mut st, generation);
+                        }
+                        return Err(e);
+                    }
+                    Err(e) => {
+                        tracing::warn!(run = run_id, err = %e, "microvm: resume paused vm failed; rebooting");
+                        let dead_vm = st.vm.take();
+                        st.egress = None;
+                        st.paused_at = None;
+                        drop(st);
+                        if let Some(v) = dead_vm {
+                            let _ = v.stop().await;
+                        }
+                        st = rvm.st.lock().await;
+                    }
+                    Ok(()) => {
+                        if let Some(p) = st.paused_at.take() {
+                            paused_dur = elapsed_since_pause(p, PausedAt::now());
+                            resumed = Some(vm.clone());
+                        }
+                    }
+                }
+            }
+            if let Some(vm) = st.vm.clone() {
+                let _ = vm
+                    .set_memory_target(u64::try_from(mem_mb).unwrap_or(0) << 20)
+                    .await;
+                st.active_turns += 1;
+                drop(st);
+                if let Some(v) = resumed
+                    && paused_dur >= self.clock_sync_after()
+                {
+                    self.sync_guest_clock(ctx, &v).await;
+                }
+                return Ok(rvm);
+            }
+        }
+
+        let dir = self.run_dir(run_id)?;
+        let host_dir = self.host_workspace_path(run_id);
+        let (vm, eg, _) = self.boot_vm(ctx, &dir, host_dir.as_deref()).await?;
+        st.egress = Some(eg);
+        st.vm = Some(vm);
+        st.paused_at = None;
+        st.vm_gen += 1;
+        st.active_turns += 1;
+        drop(st);
+        Ok(rvm)
+    }
+
+    /// Boots a VM on the disks in `dir`, with `host_dir` (when set) shared as
+    /// its workspace instead of `dir`'s workspace disk, and the cache drives
+    /// that are current now, which it returns.
+    pub(crate) async fn boot_vm(
+        &self,
+        ctx: &CancellationToken,
+        dir: &Path,
+        host_dir: Option<&Path>,
+    ) -> io::Result<(Arc<dyn Vm>, Arc<Egress>, Vec<DriveSpec>)> {
+        let driver = self.driver()?;
+        let mem_mb = self.mem_mb();
+        let cpus = if self.cfg.cpus <= 0 { 2 } else { self.cfg.cpus };
+
+        let eg = Arc::new(Egress::new(EgressConfig {
+            api_handler: self.api_handler(),
+            cache_handler: self.cache_handler(),
+            git_handler: self.cfg.git_handler.clone(),
+            resolver: self.cfg.resolver.clone(),
+            test_upstreams: self.cfg.test_upstreams.clone(),
+            ..EgressConfig::default()
+        }));
+        let mut drives = vec![DriveSpec {
+            path: self.cfg.rootfs_path.clone(),
+            read_only: true,
+        }];
+        let mut shares = Vec::new();
+        match host_dir {
+            Some(h) => shares.push(VirtioFsSpec {
+                tag: "workspace".to_string(),
+                host_dir: h.to_path_buf(),
+                read_only: false,
+            }),
+            None => drives.push(DriveSpec {
+                path: dir.join("workspace.ext4"),
+                read_only: false,
+            }),
+        }
+        for f in ["home.ext4", "docker.ext4", "nix.ext4"] {
+            drives.push(DriveSpec {
+                path: dir.join(f),
+                read_only: false,
+            });
+        }
+        let mut cache = Vec::new();
+        if let Some(cs) = &self.cfg.cache_store {
+            cache = cache_drives(cs);
+            drives.extend(cache.iter().cloned());
+        }
+        let vm = or_cancelled(
+            ctx,
+            driver.start(VmConfig {
+                kernel_path: self.cfg.kernel_path.clone(),
+                cpus: u32::try_from(cpus).unwrap_or(2),
+                memory_bytes: u64::try_from(mem_mb).unwrap_or(0) << 20,
+                drives,
+                shares,
+                listeners: eg.listeners(),
+                ..VmConfig::default()
+            }),
+        )
+        .await?;
+        let client = vm.client();
+        self.trust_new_vm(&client).await;
+        let mut nix_files = Vec::new();
+        nix_files.extend(self.nix_conf_file_write());
+        nix_files.extend(self.nix_registry_file_write());
+        if !nix_files.is_empty() {
+            let _ = client.write_files(nix_files).await;
+        }
+        // Start nix-daemon after writing nix.conf/registry.json so unprivileged
+        // turns (uid 1000) can install into their persistent nix.ext4 store.
+        if let Err(e) = client.start_nix_daemon().await
+            && !self.driver_is_memory()
+        {
+            tracing::warn!(err = %e, "microvm: start nix-daemon");
+        }
+        Ok((vm, eg, cache))
+    }
+
+    /// Logs rather than returns a failure to install the extra CA roots: the VM
+    /// still works for every host the proxy doesn't inspect, and a turn that
+    /// hits an inspected one reports the TLS error itself.
+    async fn trust_new_vm(&self, client: &GuestClient) {
+        if let Err(e) = install_extra_ca_certs(Some(client), &self.cfg.extra_ca_certs).await {
+            tracing::warn!(err = %e, "microvm: extra CA certificates not installed");
+        }
+    }
+
+    pub(crate) async fn release_vm(&self, rvm: &Arc<RunVm>) {
+        let mut st = rvm.st.lock().await;
+        if st.active_turns > 0 {
+            st.active_turns -= 1;
+        }
+        let idle_now = st.active_turns == 0 && st.vm.is_some();
+        let generation = st.vm_gen;
+        if idle_now {
+            self.arm_idle_timer(rvm, &mut st, generation);
+            if !self.cfg.cache_drop_delay.is_zero() {
+                stop_timer(&mut st.cache_drop_timer);
+                let (b, rvm2, delay) = (self.clone(), rvm.clone(), self.cfg.cache_drop_delay);
+                st.cache_drop_timer = Some(tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    b.deflate_vm(&rvm2, generation).await;
+                }));
+                return;
+            }
+        }
+        drop(st);
+        if !idle_now {
+            return;
+        }
+        self.deflate_vm(rvm, generation).await;
+    }
+
+    /// Frees guest page cache and deflates guest memory toward
+    /// `idle_memory_mb` via the balloon once the VM has stayed idle.
+    async fn deflate_vm(&self, rvm: &Arc<RunVm>, generation: u64) {
+        let vm = {
+            let st = rvm.st.lock().await;
+            if st.active_turns != 0 || st.vm_gen != generation {
+                return;
+            }
+            match &st.vm {
+                Some(v) => v.clone(),
+                None => return,
+            }
+        };
+        let _ =
+            tokio::time::timeout(Duration::from_secs(2), vm.client().sync_and_drop_caches()).await;
+
+        let idle_mb = self.idle_memory_mb();
+        let mem_mb = self.mem_mb();
+
+        let mut st = rvm.st.lock().await;
+        if st.active_turns != 0 || st.vm_gen != generation {
+            return;
+        }
+        let Some(vm) = st.vm.clone() else { return };
+        st.cache_drop_timer = None;
+        if idle_mb < mem_mb {
+            let _ = vm
+                .set_memory_target(u64::try_from(idle_mb).unwrap_or(0) << 20)
+                .await;
+        }
+        let can_pause = vm.can_pause();
+        if can_pause && !self.cfg.pause_settle_delay.is_zero() {
+            stop_timer(&mut st.pause_timer);
+            let (b, rvm2, delay) = (self.clone(), rvm.clone(), self.cfg.pause_settle_delay);
+            st.pause_timer = Some(tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                b.pause_vm(&rvm2, generation).await;
+            }));
+            return;
+        }
+        drop(st);
+        if can_pause {
+            self.pause_vm(rvm, generation).await;
+        }
+    }
+
+    /// Pauses guest vCPUs once ballooning has settled so an idle warm VM
+    /// generates zero timer interrupts until the next turn resumes it.
+    async fn pause_vm(&self, rvm: &Arc<RunVm>, generation: u64) {
+        let mut st = rvm.st.lock().await;
+        if st.active_turns != 0 || st.vm_gen != generation {
+            return;
+        }
+        let Some(vm) = st.vm.clone() else { return };
+        st.pause_timer = None;
+        if !vm.can_pause() {
+            return;
+        }
+        match within(Duration::from_secs(2), vm.pause()).await {
+            Err(e) => {
+                tracing::warn!(run = %rvm.run_id, err = %e, "microvm: pause idle vm");
+            }
+            Ok(()) => st.paused_at = Some(PausedAt::now()),
+        }
+    }
+
+    fn clock_sync_after(&self) -> Duration {
+        if self.cfg.clock_sync_after.is_zero() {
+            DEFAULT_CLOCK_SYNC_AFTER
+        } else {
+            self.cfg.clock_sync_after
+        }
+    }
+
+    /// Best-effort updates guest wall-clock time after a long pause so TLS
+    /// certificate and OAuth expiry checks inside the guest do not see stale
+    /// time. It gives up (hanging up the exec) after a second or when `ctx`
+    /// ends.
+    async fn sync_guest_clock(&self, ctx: &CancellationToken, vm: &Arc<dyn Vm>) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let secs = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let client = vm.client();
+        let req = ExecReq {
+            argv: vec![
+                "/bin/date".into(),
+                "-u".into(),
+                "-s".into(),
+                format!("@{secs}"),
+            ],
+            ..ExecReq::default()
+        };
+        let started = or_cancelled(
+            ctx,
+            within(deadline - tokio::time::Instant::now(), async {
+                client.start_exec(&req).await.map_err(guest_err)
+            }),
+        )
+        .await;
+        let Ok(mut rp) = started else { return };
+        for r in [rp.take_stdout(), rp.take_stderr()].into_iter().flatten() {
+            let mut r = r;
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut r, &mut tokio::io::sink()).await;
+            });
+        }
+        tokio::select! {
+            _ = rp.wait() => {}
+            () = ctx.cancelled() => rp.close(),
+            () = tokio::time::sleep_until(deadline) => rp.close(),
+        }
+    }
+
+    /// Stops `rvm`'s VM (generation `generation`) once it has sat idle for the warm
+    /// TTL. Call it with `rvm`'s lock held (`st`).
+    fn arm_idle_timer(&self, rvm: &Arc<RunVm>, st: &mut RunVmState, generation: u64) {
+        if self.cfg.warm_ttl.is_zero() {
+            return;
+        }
+        stop_timer(&mut st.idle_timer);
+        let (rvm2, ttl) = (rvm.clone(), self.cfg.warm_ttl);
+        st.idle_timer = Some(tokio::spawn(async move {
+            tokio::time::sleep(ttl).await;
+            let mut st = rvm2.st.lock().await;
+            if st.active_turns != 0 || st.vm_gen != generation {
+                return;
+            }
+            let Some(vm) = st.vm.take() else { return };
+            stop_timer(&mut st.cache_drop_timer);
+            stop_timer(&mut st.pause_timer);
+            let _ = within(Duration::from_secs(5), vm.stop()).await;
+            st.egress = None;
+            st.paused_at = None;
+            st.idle_timer = None;
+        }));
+    }
+
+    /// How many microVMs currently have a booted hypervisor instance, spares
+    /// included.
+    pub async fn active_vm_count(&self) -> usize {
+        let list: Vec<Arc<RunVm>> = lock(&self.st.runs).vms.values().cloned().collect();
+        let mut n = 0;
+        for rvm in list {
+            if rvm.st.lock().await.vm.is_some() {
+                n += 1;
+            }
+        }
+        n + self.spare_count()
+    }
+
+    async fn stop_run_vm(&self, ctx: &CancellationToken, run_id: &str) {
+        let Some(rvm) = lock(&self.st.runs).vms.remove(run_id) else {
+            return;
+        };
+        let vm = {
+            let mut st = rvm.st.lock().await;
+            st.stop_timers();
+            st.egress = None;
+            st.paused_at = None;
+            st.vm.take()
+        };
+        if let Some(vm) = vm {
+            let _ = or_cancelled(ctx, vm.stop()).await;
+        }
+    }
+
+    /// Starts `spec` in the run's VM.
+    pub async fn start_process(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        spec: ExecSpec,
+    ) -> io::Result<Box<dyn Process>> {
+        let dir = resolve_workspace_dir(&spec.dir)?;
+
+        let mut writes = Vec::new();
+        for (rel, data) in &spec.files {
+            let path = resolve_workspace_file(&dir, rel)?;
+            writes.push(FileWrite {
+                path,
+                data: data.clone(),
+                mode: 0o644,
+                uid: 1000,
+                gid: 1000,
+            });
+        }
+
+        let rvm = self.acquire_vm(ctx, run_id).await?;
+        let mut guard = ReleaseOnDrop::new(self.clone(), rvm.clone());
+        // Read the VM once under the lock and keep it: a resume failure or
+        // stop_run_vm can clear these fields while this process starts or runs.
+        let (vm, eg) = {
+            let st = rvm.st.lock().await;
+            (st.vm.clone(), st.egress.clone())
+        };
+        let Some(vm) = vm else {
+            return Err(io::Error::other("microvm: VM stopped"));
+        };
+
+        // held_paths are the credentials this process writes; sweep_paths are
+        // removed after it exits unless a process still running holds them.
+        let mut held_paths = Vec::new();
+        let env_of = |k: &str| spec.env.get(k).cloned().unwrap_or_default();
+        let claude_auth = env_of(CLAUDE_AUTH_ENV);
+        let claude_scope = env_of(CLAUDE_AUTH_SCOPE_ENV);
+        let codex_auth = env_of(CODEX_AUTH_ENV);
+        let codex_scope = env_of(CODEX_AUTH_SCOPE_ENV);
+        let agy_auth_raw = env_of(ANTIGRAVITY_AUTH_ENV);
+        let secret_write = |path: &str, data: &[u8]| FileWrite {
+            path: path.to_string(),
+            data: data.to_vec(),
+            mode: 0o600,
+            uid: 1000,
+            gid: 1000,
+        };
+
+        if !claude_auth.is_empty() {
+            let p = path_join(HOME_PATH, CLAUDE_AUTH_PATH);
+            writes.push(secret_write(&p, claude_auth.as_bytes()));
+            held_paths.push(p);
+        }
+        if !codex_auth.is_empty() {
+            let p = path_join(HOME_PATH, CODEX_AUTH_PATH);
+            writes.push(secret_write(&p, codex_auth.as_bytes()));
+            held_paths.push(p);
+        }
+        if !agy_auth_raw.is_empty() {
+            let Some(auth) = parse_antigravity_auth(&agy_auth_raw) else {
+                return Err(io::Error::other(
+                    "microvm: invalid Antigravity login bundle",
+                ));
+            };
+            for (rel, content) in &auth.files {
+                let Some(clean_rel) = clean_antigravity_rel_path(rel) else {
+                    continue;
+                };
+                let p = path_join(HOME_PATH, &clean_rel);
+                writes.push(secret_write(&p, content.as_bytes()));
+                held_paths.push(p);
+            }
+        }
+        // Sweep the standard secret paths after every process too, except what
+        // a process still running in this VM holds (see release_credentials).
+        let mut sweep_paths = held_paths.clone();
+        sweep_paths.extend([
+            path_join(HOME_PATH, CLAUDE_AUTH_PATH),
+            path_join(HOME_PATH, CODEX_AUTH_PATH),
+            path_join(HOME_PATH, ".config/antigravity"),
+            AGY_HOME.to_string(), // all but its conversation state: agy_sweep_paths
+            path_join(HOME_PATH, ".ssh"),
+        ]);
+
+        writes.extend(self.nix_conf_file_write());
+        writes.extend(self.nix_registry_file_write());
+
+        let mut env: HashMap<String, String> = HashMap::new();
+        for (k, v) in [
+            ("HOME", HOME_PATH.to_string()),
+            ("USER", "node".to_string()),
+            ("LOGNAME", "node".to_string()),
+            ("TMPDIR", "/tmp".to_string()),
+            ("GOCACHE", format!("{HOME_PATH}/.cache/go-build")),
+            ("NIX_REMOTE", "daemon".to_string()),
+            (
+                "PATH",
+                format!(
+                    "{HOME_PATH}/.nix-profile/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/nix/var/nix/profiles/default/bin"
+                ),
+            ),
+        ] {
+            env.insert(k.to_string(), v);
+        }
+        self.apply_cache_env(&mut env);
+        apply_trust_env(&self.cfg.extra_ca_certs, &mut env);
+
+        let mut git_pat = String::new();
+        for k in ["GH_TOKEN", "GITHUB_TOKEN", "GIT_PAT"] {
+            if let Some(v) = spec.env.get(k)
+                && !v.is_empty()
+                && git_pat.is_empty()
+            {
+                git_pat = v.clone();
+            }
+        }
+        let mut git_proxy_set = false;
+        for (k, v) in &spec.env {
+            if host_only_env(k) {
+                continue;
+            }
+            env.insert(k.clone(), v.clone());
+        }
+        // An SSH-URL checkout fetches through the same host proxy as an HTTPS
+        // one (rewrite_instead_of_env), so the deploy key never enters the VM.
+        if let Some(gp) = &self.cfg.git_proxy
+            && (!git_pat.is_empty()
+                || !env_of(SSH_KEY_ENV).is_empty()
+                || !self.cfg.git_upstream_base.is_empty())
+        {
+            if let Some(eg) = &eg {
+                eg.set_git_handler(Some(gp.upload_proxy(&self.cfg.git_upstream_base, &git_pat)));
+                git_proxy_set = true;
+            }
+            gp.rewrite_instead_of_env(&mut env, &self.cfg.git_rewrite_from);
+        }
+
+        // Hold the logins before writing them: a process exiting meanwhile
+        // either finished its sweep before the hold (it sweeps under the
+        // credentials lock) or skips them.
+        if !held_paths.is_empty() {
+            let mut holds = rvm.creds.lock().await;
+            hold_credentials(&mut holds, &held_paths);
+        }
+        let client = vm.client();
+        let req = ExecReq {
+            argv: spec.argv.clone(),
+            env: env.into_iter().collect(),
+            dir,
+            uid: 1000,
+            gid: 1000,
+            files: writes,
+            memory_limit_bytes: self.cfg.memory_mb << 20,
+            pids_limit: self.cfg.pids_limit,
+            cgroup_name: spec.name.clone(),
+            ..ExecReq::default()
+        };
+        let started = or_cancelled(ctx, async {
+            client.start_exec(&req).await.map_err(guest_err)
+        })
+        .await;
+        let mut rp = match started {
+            Ok(rp) => rp,
+            Err(e) => {
+                // The files may have been written before the exec failed.
+                self.release_credentials(&rvm, &held_paths, &sweep_paths)
+                    .await;
+                if git_proxy_set && let Some(eg) = &eg {
+                    eg.set_git_handler(self.cfg.git_handler.clone());
+                }
+                return Err(e);
+            }
+        };
+        guard.disarm();
+        let stdout = rp.take_stdout();
+        let stderr = rp.take_stderr();
+        let stdin = rp.stdin();
+        Ok(Box::new(MicroVmProc {
+            b: self.clone(),
+            rvm,
+            vm,
+            eg,
+            rp: Arc::new(rp),
+            stdout: StdMutex::new(stdout),
+            stderr: StdMutex::new(stderr),
+            stdin: StdMutex::new(Some(stdin)),
+            claude_auth,
+            claude_scope,
+            codex_auth,
+            codex_scope,
+            held_paths,
+            sweep_paths,
+            nix_manifest: StdMutex::new(None),
+            git_proxy_set,
+        }))
+    }
+
+    /// Drops a finished process's holds on `held` and unlinks the `sweep`
+    /// paths no running process in `rvm` still holds.
+    pub(crate) async fn release_credentials(
+        &self,
+        rvm: &Arc<RunVm>,
+        held: &[String],
+        sweep: &[String],
+    ) {
+        let mut holds = rvm.creds.lock().await;
+        let mut unlink = release_holds(&mut holds, held, sweep);
+        let vm = rvm.st.lock().await.vm.clone();
+        let Some(vm) = vm else { return };
+        if unlink.is_empty() {
+            return;
+        }
+        // A fresh budget: the caller's may be spent on refresh saves or the lock.
+        let client = vm.client();
+        let budget = Duration::from_secs(5);
+        let work = async {
+            if let Some(i) = unlink.iter().position(|p| p == AGY_HOME) {
+                match client.walk_dir(AGY_HOME, 2).await {
+                    Err(e) => {
+                        tracing::warn!(run = %rvm.run_id, err = %e, "microvm: list agy home; removing all of it");
+                    }
+                    Ok(entries) => {
+                        let mut v: Vec<String> = unlink[..i].to_vec();
+                        v.extend(agy_sweep_paths(&entries));
+                        v.extend_from_slice(&unlink[i + 1..]);
+                        unlink = v;
+                    }
+                }
+            }
+            if let Err(e) = client.unlink_paths(unlink, true).await {
+                tracing::warn!(run = %rvm.run_id, err = %e, "microvm: remove credentials");
+            }
+        };
+        let _ = tokio::time::timeout(budget, work).await;
+    }
+
+    pub async fn read_outbox(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+    ) -> io::Result<(Vec<OutboxFile>, Vec<String>)> {
+        read_outbox_exec(ctx, self, run_id).await
+    }
+
+    pub async fn remove_outbox(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        names: &[String],
+    ) -> io::Result<()> {
+        remove_outbox_exec(ctx, self, run_id, names).await
+    }
+
+    /// Stops every VM this backend holds.
+    pub async fn cleanup(&self, ctx: &CancellationToken) -> io::Result<()> {
+        let ids: Vec<String> = lock(&self.st.runs).vms.keys().cloned().collect();
+        for id in ids {
+            self.stop_run_vm(ctx, &id).await;
+        }
+        self.stop_spares().await;
+        Ok(())
+    }
+
+    /// Stops warming spares for good, then cleans up.
+    pub async fn close(&self) -> io::Result<()> {
+        self.close_spares().await;
+        self.cleanup(&CancellationToken::new()).await
+    }
+
+    fn nix_conf_file_write(&self) -> Option<FileWrite> {
+        if self.cfg.cache_store.is_none() && self.cfg.extra_ca_certs.is_empty() {
+            return None;
+        }
+        let mut buf = String::from(
+            "build-users-group = nixbld\nexperimental-features = nix-command flakes\nsandbox = false\nauto-optimise-store = true\n",
+        );
+        if let Some(cs) = &self.cfg.cache_store {
+            buf.push_str(&format!(
+                "extra-substituters = http://{INTERNAL_CACHE_HOST}/nix\nextra-trusted-public-keys = {}\n",
+                cs.nix_public_key()
+            ));
+        }
+        if !self.cfg.extra_ca_certs.is_empty() {
+            buf.push_str(&format!("ssl-cert-file = {GUEST_CA_BUNDLE_PATH}\n"));
+        }
+        Some(FileWrite {
+            path: "/etc/nix/nix.conf".to_string(),
+            data: buf.into_bytes(),
+            mode: 0o644,
+            uid: 0,
+            gid: 0,
+        })
+    }
+
+    /// Updates the pinned nixpkgs commit written to `/etc/nix/registry.json`
+    /// for newly started turns and VMs.
+    pub fn set_nixpkgs_rev(&self, rev: &str) {
+        *self.st.nix_rev.write().unwrap_or_else(|e| e.into_inner()) = rev.trim().to_string();
+    }
+
+    fn nixpkgs_rev(&self) -> String {
+        self.st
+            .nix_rev
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .trim()
+            .to_string()
+    }
+
+    fn nix_registry_file_write(&self) -> Option<FileWrite> {
+        let rev = self.nixpkgs_rev();
+        if rev.is_empty() {
+            return None;
+        }
+        let data = nix_registry_json(&rev).ok()?;
+        Some(FileWrite {
+            path: "/etc/nix/registry.json".to_string(),
+            data,
+            mode: 0o644,
+            uid: 0,
+            gid: 0,
+        })
+    }
+
+    fn apply_cache_env(&self, env: &mut HashMap<String, String>) {
+        if self.cache_handler().is_some() {
+            env.insert(
+                "GOPROXY".to_string(),
+                format!("http://{INTERNAL_CACHE_HOST}/goproxy,direct"),
+            );
+            env.insert(
+                "npm_config_registry".to_string(),
+                format!("http://{INTERNAL_CACHE_HOST}/npm"),
+            );
+        }
+    }
+
+    /// The balloon target of a VM nothing is running in.
+    pub(crate) fn idle_memory_mb(&self) -> i64 {
+        idle_memory_mb(self.cfg.idle_memory_mb, self.cfg.memory_mb)
+    }
+
+    // ---- spare VMs (microvm_spare.go) ----
+
+    /// Starts booting spares up to `spare_vms` without waiting for them.
+    pub fn warm_spares(&self) {
+        let mut pool = lock(&self.st.spare);
+        if pool.closed || self.cfg.driver.is_none() || self.cfg.state_dir.as_os_str().is_empty() {
+            return;
+        }
+        let cancel = pool
+            .cancel
+            .get_or_insert_with(CancellationToken::new)
+            .clone();
+        let mut n = pool.spares.len() + pool.booting;
+        while n < self.cfg.spare_vms {
+            pool.booting += 1;
+            let b = self.clone();
+            let c = cancel.clone();
+            pool.tasks
+                .push(tokio::spawn(async move { b.boot_spare(c).await }));
+            n += 1;
+        }
+    }
+
+    async fn boot_spare(&self, cancel: CancellationToken) {
+        let ctx = cancel.child_token();
+        let res = tokio::time::timeout(SPARE_BOOT_TIMEOUT, self.new_spare(&ctx))
+            .await
+            .unwrap_or_else(|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "context deadline exceeded",
+                ))
+            });
+
+        let (closed, discard) = {
+            let mut pool = lock(&self.st.spare);
+            pool.booting -= 1;
+            let closed = pool.closed;
+            match res {
+                Ok(sp) if !closed => {
+                    pool.spares.push(sp);
+                    (closed, None)
+                }
+                Ok(sp) => (closed, Some(sp)),
+                Err(e) => {
+                    // Not retried here: the next new run tries again (ensure_workspace).
+                    if !closed {
+                        tracing::warn!(err = %e, "boot spare VM");
+                    }
+                    (closed, None)
+                }
+            }
+        };
+        let _ = closed;
+        if let Some(sp) = discard {
+            discard_spare(sp).await;
+        }
+    }
+
+    async fn new_spare(&self, ctx: &CancellationToken) -> io::Result<SpareVm> {
+        let dir = spares_dir(&self.cfg.state_dir).join(uuid::Uuid::new_v4().to_string());
+        if let Err(e) = self.create_disks(ctx, &dir).await {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+        let (vm, eg, cache) = match self.boot_vm(ctx, &dir, None).await {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        };
+        let _ =
+            tokio::time::timeout(Duration::from_secs(2), vm.client().sync_and_drop_caches()).await;
+        let _ = vm
+            .set_memory_target(u64::try_from(self.idle_memory_mb()).unwrap_or(0) << 20)
+            .await;
+        let mut paused_at = None;
+        if vm.can_pause() {
+            if !self.cfg.pause_settle_delay.is_zero() {
+                tokio::select! {
+                    () = ctx.cancelled() => {
+                        let _ = vm.stop().await;
+                        drop(eg);
+                        let _ = std::fs::remove_dir_all(&dir);
+                        return Err(cancelled());
+                    }
+                    () = tokio::time::sleep(self.cfg.pause_settle_delay) => {}
+                }
+            }
+            match or_cancelled(ctx, vm.pause()).await {
+                Err(e) => tracing::warn!(err = %e, "pause spare VM"),
+                Ok(()) => paused_at = Some(PausedAt::now()),
+            }
+        }
+        Ok(SpareVm {
+            dir,
+            vm,
+            egress: Some(eg),
+            cache,
+            paused_at,
+        })
+    }
+
+    /// Makes a ready spare `run_id`'s VM, its disks moved into `dir` (which
+    /// must not exist yet), and reports whether there was one. Without one the
+    /// run boots its own VM on first use.
+    async fn claim_spare(&self, run_id: &str, dir: &Path) -> bool {
+        let current = self
+            .cfg
+            .cache_store
+            .as_ref()
+            .map(|c| cache_drives(c))
+            .unwrap_or_default();
+        let (taken, stale) = take_spare(&mut lock(&self.st.spare).spares, &current);
+        for sp in stale {
+            tokio::spawn(discard_spare(sp));
+        }
+        let Some(mut sp) = taken else { return false };
+        if let Some(parent) = dir.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            tracing::warn!(run = run_id, err = %e, "claim spare VM");
+            discard_spare(sp).await;
+            return false;
+        }
+        // The VM keeps its open disk files across the rename.
+        if let Err(e) = std::fs::rename(&sp.dir, dir) {
+            tracing::warn!(run = run_id, err = %e, "claim spare VM");
+            discard_spare(sp).await;
+            return false;
+        }
+        sp.dir = dir.to_path_buf();
+
+        let rvm = self.run_vm(run_id);
+        let mut st = rvm.st.lock().await;
+        if st.vm.is_some() {
+            // A new run can't have a VM yet; keep the disks, not a second VM.
+            sp.dir = PathBuf::new();
+            drop(st);
+            discard_spare(sp).await;
+            return true;
+        }
+        st.vm = Some(sp.vm);
+        st.egress = sp.egress;
+        st.paused_at = sp.paused_at;
+        st.vm_gen += 1;
+        // Idle until the run's first process, like a VM after a turn.
+        let generation = st.vm_gen;
+        self.arm_idle_timer(&rvm, &mut st, generation);
+        true
+    }
+
+    /// Stops the ready spares and, with no boot in flight, removes spare disks
+    /// a previous runner left behind. Boots in flight still join the pool:
+    /// `cleanup` also runs when a runner starts.
+    async fn stop_spares(&self) {
+        let (list, booting) = {
+            let mut pool = lock(&self.st.spare);
+            (std::mem::take(&mut pool.spares), pool.booting)
+        };
+        for sp in list {
+            discard_spare(sp).await;
+        }
+        if booting == 0
+            && !self.cfg.state_dir.as_os_str().is_empty()
+            && let Err(e) = std::fs::remove_dir_all(spares_dir(&self.cfg.state_dir))
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(err = %e, "remove spare VM disks");
+        }
+    }
+
+    /// Stops warming spares for good, abandoning boots in flight.
+    async fn close_spares(&self) {
+        let (cancel, tasks) = {
+            let mut pool = lock(&self.st.spare);
+            pool.closed = true;
+            (pool.cancel.clone(), std::mem::take(&mut pool.tasks))
+        };
+        if let Some(c) = cancel {
+            c.cancel();
+        }
+        for t in tasks {
+            let _ = t.await;
+        }
+        self.stop_spares().await;
+    }
+
+    pub(crate) fn spare_count(&self) -> usize {
+        lock(&self.st.spare).spares.len()
+    }
+}
+
+/// Releases a run's VM turn when a start fails before a process owns it (Go's
+/// deferred `if !ok { releaseVM }`).
+struct ReleaseOnDrop {
+    b: MicroVm,
+    rvm: Arc<RunVm>,
+    armed: bool,
+}
+
+impl ReleaseOnDrop {
+    fn new(b: MicroVm, rvm: Arc<RunVm>) -> Self {
+        ReleaseOnDrop {
+            b,
+            rvm,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            let (b, rvm) = (self.b.clone(), self.rvm.clone());
+            tokio::spawn(async move { b.release_vm(&rvm).await });
+        }
+    }
+}
+
+/// The cache store's current read-only drives as VM drive specs.
+fn cache_drives(cs: &CacheStore) -> Vec<DriveSpec> {
+    cs.latest_erofs_drives()
+        .into_iter()
+        .map(|d| DriveSpec {
+            path: PathBuf::from(d.path),
+            read_only: d.read_only,
+        })
+        .collect()
+}
+
+fn has_ext4_magic(path: &Path) -> bool {
+    use std::os::unix::fs::FileExt;
+    let Ok(f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 2];
+    f.read_exact_at(&mut buf, 1024 + 0x38).is_ok() && buf == [0x53, 0xEF]
+}
+
+fn find_mke2fs() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for tool in ["mkfs.ext4", "mke2fs"] {
+        for d in std::env::split_paths(&path) {
+            let p = d.join(tool);
+            if is_executable(&p) {
+                return Some(p);
+            }
+        }
+    }
+    let home = std::env::var_os("HOME")?;
+    let p = PathBuf::from(home).join("Library/Android/sdk/platform-tools/mke2fs");
+    p.exists().then_some(p)
+}
+
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+/// A reverse proxy to `upstream` (Go's `httputil.NewSingleHostReverseProxy`).
+fn reverse_proxy(upstream: url::Url) -> Router {
+    use axum::body::Body;
+    use axum::extract::Request;
+    use axum::response::{IntoResponse, Response};
+    let client = reqwest::Client::new();
+    let upstream = Arc::new(upstream);
+    Router::new().fallback(move |req: Request| {
+        let (client, upstream) = (client.clone(), upstream.clone());
+        async move {
+            let (parts, body) = req.into_parts();
+            let mut target = (*upstream).clone();
+            let base = target.path().trim_end_matches('/').to_string();
+            target.set_path(&format!("{base}{}", parts.uri.path()));
+            target.set_query(parts.uri.query());
+            let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+                return http::StatusCode::BAD_GATEWAY.into_response();
+            };
+            let mut rb = client.request(parts.method, target).body(bytes);
+            for (k, v) in &parts.headers {
+                if k != http::header::HOST {
+                    rb = rb.header(k, v);
+                }
+            }
+            match rb.send().await {
+                Ok(resp) => {
+                    let mut out = Response::builder().status(resp.status());
+                    for (k, v) in resp.headers() {
+                        out = out.header(k, v);
+                    }
+                    out.body(Body::from_stream(resp.bytes_stream()))
+                        .unwrap_or_else(|_| http::StatusCode::BAD_GATEWAY.into_response())
+                }
+                Err(_) => http::StatusCode::BAD_GATEWAY.into_response(),
+            }
+        }
+    })
+}
+
+/// A process in a run's microVM.
+struct MicroVmProc {
+    b: MicroVm,
+    rvm: Arc<RunVm>,
+    vm: Arc<dyn Vm>,
+    eg: Option<Arc<Egress>>,
+    rp: Arc<vesper_guest_proto::RemoteProcess<Box<dyn ByteStream>>>,
+    stdout: StdMutex<Option<DuplexStream>>,
+    stderr: StdMutex<Option<DuplexStream>>,
+    stdin: StdMutex<Option<vesper_guest_proto::RemoteStdin<Box<dyn ByteStream>>>>,
+    claude_auth: String,
+    claude_scope: String,
+    codex_auth: String,
+    codex_scope: String,
+    held_paths: Vec<String>,
+    sweep_paths: Vec<String>,
+    nix_manifest: StdMutex<Option<Vec<u8>>>,
+    git_proxy_set: bool,
+}
+
+impl MicroVmProc {
+    /// Persists a login the process refreshed, when it's a valid successor of
+    /// the one it started with.
+    #[allow(clippy::too_many_arguments)]
+    async fn keep_refreshed(
+        &self,
+        client: &GuestClient,
+        guest_file: &str,
+        current: &str,
+        scope: &str,
+        save: Option<&SaveAuthFn>,
+        valid: fn(&str, &str) -> bool,
+        verify: Option<&VerifyAuthFn>,
+    ) {
+        let Some(save) = save else { return };
+        if current.is_empty() {
+            return;
+        }
+        let Ok(b) = client
+            .read_file(guest_file, MAX_AUTH_READ_BYTES as i64 + 1)
+            .await
+        else {
+            return;
+        };
+        if b.len() > MAX_AUTH_READ_BYTES {
+            return;
+        }
+        let next = String::from_utf8_lossy(&b).into_owned();
+        if !valid(current, &next) {
+            return;
+        }
+        if let Some(verify) = verify
+            && let Err(e) = verify(next.clone()).await
+        {
+            tracing::warn!(file = guest_file, err = %e, "refreshed oauth failed verification; refusing to persist");
+            return;
+        }
+        if let Err(e) = save(scope.to_string(), next).await {
+            tracing::warn!(file = guest_file, err = %e, "save refreshed oauth failed");
+        }
+    }
+}
+
+/// An `AsyncWrite` that forwards to a guest process's stdin, closing it when
+/// shut down or dropped.
+fn stdin_writer(mut stdin: vesper_guest_proto::RemoteStdin<Box<dyn ByteStream>>) -> ProcessWriter {
+    let (w, mut r) = tokio::io::duplex(64 << 10);
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 32 << 10];
+        loop {
+            match r.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if stdin.write_all(&buf[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        let _ = stdin.close().await;
+    });
+    Box::new(w)
+}
+
+impl Process for MicroVmProc {
+    fn take_stdin(&self) -> Option<ProcessWriter> {
+        lock(&self.stdin).take().map(stdin_writer)
+    }
+
+    fn take_stdout(&self) -> Option<ProcessReader> {
+        lock(&self.stdout)
+            .take()
+            .map(|s| Box::new(s) as ProcessReader)
+    }
+
+    fn take_stderr(&self) -> Option<ProcessReader> {
+        lock(&self.stderr)
+            .take()
+            .map(|s| Box::new(s) as ProcessReader)
+    }
+
+    fn interrupt(&self) -> io::Result<()> {
+        let rp = self.rp.clone();
+        tokio::spawn(async move {
+            if let Err(e) = rp.signal(2).await {
+                tracing::warn!(err = %e, "microvm: interrupt process");
+            }
+        });
+        Ok(())
+    }
+
+    fn kill(&self) -> io::Result<()> {
+        let rp = self.rp.clone();
+        tokio::spawn(async move {
+            if let Err(e) = rp.kill(vesper_guest_proto::KILL_GRACE).await {
+                tracing::warn!(err = %e, "microvm: kill process");
+            }
+        });
+        Ok(())
+    }
+
+    fn nix_manifest(&self) -> Option<Vec<u8>> {
+        lock(&self.nix_manifest).clone()
+    }
+
+    fn wait(&self) -> BoxFuture<'_, io::Result<i32>> {
+        Box::pin(async move {
+            let res = self.wait_inner().await;
+            // The process's side effects on the VM end with it.
+            if self.git_proxy_set
+                && let Some(eg) = &self.eg
+            {
+                eg.set_git_handler(self.b.cfg.git_handler.clone());
+            }
+            if let Some(host_dir) = self.b.host_workspace_path(&self.rvm.run_id) {
+                let _ = tokio::task::spawn_blocking(move || ensure_safe_host_git_config(&host_dir))
+                    .await;
+            }
+            self.b.release_vm(&self.rvm).await;
+            res
+        })
+    }
+}
+
+impl MicroVmProc {
+    async fn wait_inner(&self) -> io::Result<i32> {
+        let exit = self.rp.wait().await;
+        let client = self.vm.client();
+        let budget = Duration::from_secs(5);
+        let _ = tokio::time::timeout(budget, async {
+            if let Ok(b) = client
+                .read_file(
+                    &path_join(HOME_PATH, ".nix-profile/manifest.json"),
+                    MAX_NIX_MANIFEST_BYTES,
+                )
+                .await
+            {
+                *lock(&self.nix_manifest) = Some(b);
+            }
+            self.keep_refreshed(
+                &client,
+                &path_join(HOME_PATH, CLAUDE_AUTH_PATH),
+                &self.claude_auth,
+                &self.claude_scope,
+                self.b.cfg.save_claude_auth.as_ref(),
+                claude_auth_refreshed,
+                self.b.cfg.verify_claude_auth.as_ref(),
+            )
+            .await;
+            self.keep_refreshed(
+                &client,
+                &path_join(HOME_PATH, CODEX_AUTH_PATH),
+                &self.codex_auth,
+                &self.codex_scope,
+                self.b.cfg.save_codex_auth.as_ref(),
+                codex_auth_refreshed,
+                self.b.cfg.verify_codex_auth.as_ref(),
+            )
+            .await;
+        })
+        .await;
+
+        // Unlink credentials from /home/node even on error/kill, unless
+        // another running process in this VM still holds them.
+        self.b
+            .release_credentials(&self.rvm, &self.held_paths, &self.sweep_paths)
+            .await;
+
+        let ex = exit.map_err(guest_err)?;
+        let code = i32::try_from(ex.code).unwrap_or(-1);
+        if ex.oom_killed {
+            let code = if ex.code <= 0 { 137 } else { code };
+            let limit = self.b.mem_mb();
+            return Err(io::Error::other(format!(
+                "out of memory: killed at the {} memory limit (exit {code})",
+                format_mem_limit(limit)
+            )));
+        }
+        if !ex.error.is_empty() && ex.code == 0 {
+            return Err(io::Error::other(ex.error));
+        }
+        Ok(code)
+    }
+}
+
+impl Backend for MicroVm {
+    fn name(&self) -> &'static str {
+        "microvm"
+    }
+
+    fn isolates(&self) -> bool {
+        true
+    }
+
+    fn workspace_dir(&self, _run_id: &str) -> String {
+        WORKSPACE_PATH.to_string()
+    }
+
+    fn ensure_workspace<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(MicroVm::ensure_workspace(self, ctx, run_id))
+    }
+
+    fn has_workspace<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, io::Result<bool>> {
+        Box::pin(MicroVm::has_workspace(self, run_id))
+    }
+
+    fn remove_workspace<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(MicroVm::remove_workspace(self, ctx, run_id))
+    }
+
+    fn start<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        spec: ExecSpec,
+    ) -> BoxFuture<'a, io::Result<Box<dyn Process>>> {
+        Box::pin(self.start_process(ctx, run_id, spec))
+    }
+
+    fn read_outbox<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, io::Result<(Vec<OutboxFile>, Vec<String>)>> {
+        Box::pin(MicroVm::read_outbox(self, ctx, run_id))
+    }
+
+    fn remove_outbox<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        names: &'a [String],
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(MicroVm::remove_outbox(self, ctx, run_id, names))
+    }
+
+    fn cleanup<'a>(&'a self, ctx: &'a CancellationToken) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(MicroVm::cleanup(self, ctx))
+    }
+}
+
+impl HostFolders for MicroVm {
+    fn host_workspaces_dir(&self) -> String {
+        self.cfg.host_workspaces.clone()
+    }
+
+    fn ensure_host_workspace<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, io::Result<String>> {
+        Box::pin(async move {
+            ensure_host_workspace(&self.cfg.host_workspaces, &self.cfg.state_dir, run_id)
+        })
+    }
+}
+
+impl SpareWarmer for MicroVm {
+    fn warm_spares(&self) {
+        MicroVm::warm_spares(self);
+    }
+}
+
+#[cfg(test)]
+#[path = "microvm_backend_tests.rs"]
+mod tests;

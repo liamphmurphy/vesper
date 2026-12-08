@@ -586,6 +586,10 @@ impl VzVm {
 
 #[cfg(unix)]
 impl Vm for VzVm {
+    fn can_pause(&self) -> bool {
+        true
+    }
+
     fn client(&self) -> GuestClient {
         let inner = Arc::clone(&self.inner);
         Client::new(VmDialer::new(move || {
