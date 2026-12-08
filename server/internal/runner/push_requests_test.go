@@ -1090,3 +1090,57 @@ func TestPushBundleScriptKeepsWorkflowChangesOffBranches(t *testing.T) {
 		t.Fatalf("workflow change leaked to a branch despite the refusal: %q", refs)
 	}
 }
+
+func TestBundleAndCheckpointScriptsRecoverFromStaleLocks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	remote := filepath.Join(dir, "remote.git")
+	gitIn(t, dir, "init", "-q", "--bare", remote)
+
+	work := filepath.Join(dir, "work")
+	gitIn(t, dir, "clone", "-q", remote, work)
+	gitIn(t, work, "config", "user.email", "test@example.com")
+	gitIn(t, work, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("initial\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", "README.md")
+	gitIn(t, work, "commit", "-qm", "initial")
+	gitIn(t, work, "branch", "-M", "main")
+	gitIn(t, work, "push", "-q", "origin", "main")
+
+	// Uncommitted change so ChatCheckpointCommitScript creates a checkpoint commit.
+	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("uncommitted work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an interrupted earlier checkpoint leaving both lockfiles behind.
+	if err := os.WriteFile(filepath.Join(work, ".git", "vesper-checkpoint-index.lock"), []byte("stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bundleRel := ".vesper-run/push/checkpoint-test.bundle"
+	bundleLock := filepath.Join(dir, bundleRel+".lock")
+	if err := os.MkdirAll(filepath.Dir(bundleLock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundleLock, []byte("stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runSh := func(cwd, script string) (string, error) {
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Dir = cwd
+		b, err := cmd.CombinedOutput()
+		return string(b), err
+	}
+
+	if out, err := runSh(work, runner.ChatCheckpointCommitScript()); err != nil {
+		t.Fatalf("ChatCheckpointCommitScript failed with stale index lock: %v\n%s", err, out)
+	}
+	if out, err := runSh(dir, runner.BundleScript(work, "refs/vesper/checkpoint", bundleRel)); err != nil {
+		t.Fatalf("BundleScript failed with stale bundle lock: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, bundleRel)); err != nil {
+		t.Fatalf("expected bundle to be created after clearing stale lock: %v", err)
+	}
+}

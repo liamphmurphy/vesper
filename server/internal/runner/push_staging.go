@@ -51,7 +51,7 @@ func BundleScript(dir, rev, bundle string) string {
 	b.WriteString("cd " + shellQuote(dir) + "\n")
 	b.WriteString(`commit=$(git rev-parse --verify -q ` + shellQuote(rev+"^{commit}") + `) || { echo "vesper: no ` + strings.ReplaceAll(rev, "'", "") + ` in the checkout" >&2; exit 3; }` + "\n")
 	b.WriteString("git update-ref " + bundleRefName + ` "$commit"` + "\n")
-	b.WriteString(`mkdir -p "$root/` + pushRoot + `" && rm -f "$root/"` + shellQuote(bundle) + "\n")
+	b.WriteString(`mkdir -p "$root/` + pushRoot + `" && rm -f "$root/"` + shellQuote(bundle) + ` "$root/"` + shellQuote(bundle+".lock") + "\n")
 	b.WriteString(`if [ -n "$(git rev-list -1 ` + bundleRefName + ` --not --exclude='origin/` + pushreq.LegacyCheckpointPrefix + `*' --remotes=origin)" ]; then` + "\n")
 	b.WriteString(`  git bundle create -q "$root/"` + shellQuote(bundle) + " " + bundleRefName + ` --not --exclude='origin/` + pushreq.LegacyCheckpointPrefix + `*' --remotes=origin` + "\n")
 	b.WriteString("  echo " + bundleMarker + "\nfi\n")

@@ -329,7 +329,7 @@ func (r *Runner) pushCheckpointOnHost(ctx context.Context, runUUID uuid.UUID, di
 	}
 	guestBundle := pushRoot + "/checkpoint-" + runID + ".bundle"
 	defer func() {
-		_, _ = r.runScript(context.WithoutCancel(ctx), runUUID, "vesper-checkpoint-cleanup", "rm -f "+shellQuote(guestBundle), nil)
+		_, _ = r.runScript(context.WithoutCancel(ctx), runUUID, "vesper-checkpoint-cleanup", "rm -f "+shellQuote(guestBundle)+" "+shellQuote(guestBundle+".lock"), nil)
 	}()
 	out, err := r.runScript(ctx, runUUID, "vesper-checkpoint-bundle", BundleScript(pathOrDot(dir, ""), chatCheckpointRef, guestBundle), nil)
 	if err != nil {
