@@ -1,0 +1,28 @@
+[package]
+name = "vesper-harness"
+description = "Portable execution: one contract over the claude/codex/agy/local CLIs (invocations, stream parsing, sessions) plus the native policy-check hook, ported from server/internal/harness and agentdef."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
