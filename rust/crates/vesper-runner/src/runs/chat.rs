@@ -12,8 +12,7 @@
 //! Domains outside `runs` that chat.go reaches (context refs, handoff
 //! canvases and git briefs, research and workflow runs, YouTube
 //! transcripts) join [`Service`] as narrow stand-in traits:
-//! [`ChatRefResolver`], [`HandoffArtifacts`], [`ChatWorkStopper`] and
-//! [`TranscriptPrefetcher`].
+//! [`HandoffArtifacts`], [`ChatWorkStopper`] and [`TranscriptPrefetcher`].
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -671,20 +670,6 @@ pub struct ChatRefDoc {
     pub artifact_id: Option<Uuid>,
 }
 
-/// Resolves the references a person attached to a message inside the
-/// workspace (Go `ResolveChatRefs`, `chatrefs.go`), in the caller's
-/// transaction. A stand-in until chatrefs and the canvas, Knowledge,
-/// recording, mail and calendar domains it reads are ported.
-pub trait ChatRefResolver: Send + Sync {
-    fn resolve_chat_refs<'a>(
-        &'a self,
-        conn: &'a mut PgConnection,
-        ws: Uuid,
-        chat: Uuid,
-        refs: &'a [ChatContextRef],
-    ) -> BoxFuture<'a, Result<Vec<ChatRefDoc>, AppError>>;
-}
-
 /// What a handoff carries beyond the messages and git brief: the chat's
 /// canvases and image prompts (Go `loadHandoffContext`,
 /// `handoff_artifacts.go`). A stand-in until that domain is ported.
@@ -989,9 +974,7 @@ impl Service {
         Ok(out)
     }
 
-    /// Resolves a message's context refs (Go `ResolveChatRefs`) through
-    /// [`Service::chat_refs`]. Without one, only a message with no refs can
-    /// be posted.
+    /// Resolves a message's context refs (Go `ResolveChatRefs`).
     async fn resolve_chat_refs(
         &self,
         conn: &mut PgConnection,
@@ -999,21 +982,7 @@ impl Service {
         chat: Uuid,
         refs: &[ChatContextRef],
     ) -> Result<Vec<ChatRefDoc>, AppError> {
-        if let Some(r) = &self.chat_refs {
-            return r.resolve_chat_refs(conn, ws, chat, refs).await;
-        }
-        if refs.len() > MAX_CHAT_CONTEXT_REFS {
-            return Err(AppError::invalid(
-                "context_refs",
-                format!("attach at most {MAX_CHAT_CONTEXT_REFS} references"),
-            ));
-        }
-        if refs.is_empty() {
-            return Ok(Vec::new());
-        }
-        Err(AppError::internal(
-            "context refs need ResolveChatRefs (chatrefs.go), which isn't ported yet",
-        ))
+        super::chatrefs::resolve_chat_refs(&self.chat_refs, conn, ws, chat, refs).await
     }
 
     /// The chat's handoff context; empty without [`Service::handoff_artifacts`].

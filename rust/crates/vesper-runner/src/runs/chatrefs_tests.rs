@@ -47,9 +47,7 @@ impl Env {
         refs: &[ChatContextRef],
     ) -> Result<Vec<ChatRefDoc>, AppError> {
         let mut conn = self.pool.acquire().await.unwrap();
-        ChatRefs::default()
-            .resolve_chat_refs(&mut conn, self.ws, chat, refs)
-            .await
+        resolve_chat_refs(&ChatRefs::default(), &mut conn, self.ws, chat, refs).await
     }
 }
 
@@ -353,62 +351,67 @@ async fn resolve_chat_refs_canvas_goes_through_the_stand_in() {
         canvas: Some(Arc::new(FakeCanvas(canvas))),
     };
     let mut conn = e.pool.acquire().await.unwrap();
-    let whole = refs
-        .resolve_chat_refs(&mut conn, e.ws, Uuid::nil(), &[r#ref("canvas", canvas)])
-        .await
-        .unwrap();
+    let whole = resolve_chat_refs(
+        &refs,
+        &mut conn,
+        e.ws,
+        Uuid::nil(),
+        &[r#ref("canvas", canvas)],
+    )
+    .await
+    .unwrap();
     assert_eq!(
         (whole[0].title.as_str(), whole[0].body.as_str()),
         ("Design", "whole")
     );
-    let picked = refs
-        .resolve_chat_refs(
-            &mut conn,
-            e.ws,
-            Uuid::nil(),
-            &[ChatContextRef {
-                selection: Some(json!({"node": 1})),
-                ..r#ref("canvas", canvas)
-            }],
-        )
-        .await
-        .unwrap();
+    let picked = resolve_chat_refs(
+        &refs,
+        &mut conn,
+        e.ws,
+        Uuid::nil(),
+        &[ChatContextRef {
+            selection: Some(json!({"node": 1})),
+            ..r#ref("canvas", canvas)
+        }],
+    )
+    .await
+    .unwrap();
     assert_eq!(picked[0].body, "picked");
-    let err = refs
-        .resolve_chat_refs(
-            &mut conn,
-            e.ws,
-            Uuid::nil(),
-            &[ChatContextRef {
-                selection: Some(json!({"bad": 1})),
-                ..r#ref("canvas", canvas)
-            }],
-        )
-        .await
-        .unwrap_err();
+    let err = resolve_chat_refs(
+        &refs,
+        &mut conn,
+        e.ws,
+        Uuid::nil(),
+        &[ChatContextRef {
+            selection: Some(json!({"bad": 1})),
+            ..r#ref("canvas", canvas)
+        }],
+    )
+    .await
+    .unwrap_err();
     assert!(err.to_string().contains("bad selection"));
-    let err = refs
-        .resolve_chat_refs(
-            &mut conn,
-            e.ws,
-            Uuid::nil(),
-            &[r#ref("canvas", Uuid::new_v4())],
-        )
-        .await
-        .unwrap_err();
+    let err = resolve_chat_refs(
+        &refs,
+        &mut conn,
+        e.ws,
+        Uuid::nil(),
+        &[r#ref("canvas", Uuid::new_v4())],
+    )
+    .await
+    .unwrap_err();
     assert!(err.to_string().contains("was not found"));
-    let err = refs
-        .resolve_chat_refs(
-            &mut conn,
-            e.ws,
-            Uuid::nil(),
-            &[ChatContextRef {
-                key: "k".into(),
-                ..r#ref("canvas", canvas)
-            }],
-        )
-        .await
-        .unwrap_err();
+    let err = resolve_chat_refs(
+        &refs,
+        &mut conn,
+        e.ws,
+        Uuid::nil(),
+        &[ChatContextRef {
+            key: "k".into(),
+            ..r#ref("canvas", canvas)
+        }],
+    )
+    .await
+    .unwrap_err();
     assert!(
         err.to_string()
             .contains("a canvas ref needs an id and nothing else")
@@ -433,5 +436,34 @@ fn ref_string_names_the_ref() {
             ..ChatContextRef::default()
         }),
         "page A/B"
+    );
+}
+
+/// A posted message's refs go through `chatrefs` itself, not a stand-in: a
+/// missing document is the person's 422, not an "isn't ported" failure.
+#[tokio::test]
+async fn posting_a_message_resolves_its_refs() {
+    let Some(e) = env().await else { return };
+    let svc = crate::runs::Service::new(e.pool.clone());
+    let chat = svc
+        .start_chat(e.ws, e.me, crate::runs::chat::ChatInput::default())
+        .await
+        .unwrap();
+    let err = svc
+        .post_chat_message(
+            e.ws,
+            e.me,
+            chat.id,
+            crate::runs::chat::ChatMessageInput {
+                body: "Read this".into(),
+                context_refs: vec![r#ref("artifact", Uuid::new_v4())],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::Invalid { field, .. } if field == "context_refs"),
+        "{err:?}"
     );
 }

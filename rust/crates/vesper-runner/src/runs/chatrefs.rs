@@ -16,7 +16,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 
-use super::chat::{ChatContextRef, ChatRefDoc, ChatRefResolver, MAX_CHAT_CONTEXT_REFS, one};
+use super::chat::{ChatContextRef, ChatRefDoc, MAX_CHAT_CONTEXT_REFS, one};
 use crate::pageview;
 use crate::store::artifacts::{get_artifact, get_artifact_version, get_section_by_anchor};
 use crate::store::chat::get_chat_session;
@@ -58,8 +58,8 @@ pub trait CanvasRefs: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<(String, String)>, AppError>>;
 }
 
-/// Resolves chat context refs (Go `ResolveChatRefs`); the
-/// [`ChatRefResolver`] a [`super::Service`] holds in `chat_refs`.
+/// What resolving chat context refs (Go `ResolveChatRefs`) reads beyond
+/// the store; a [`super::Service`] holds one in `chat_refs`.
 #[derive(Clone, Default)]
 pub struct ChatRefs {
     /// Without one, a canvas ref fails.
@@ -69,18 +69,6 @@ pub struct ChatRefs {
 impl std::fmt::Debug for ChatRefs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChatRefs").finish_non_exhaustive()
-    }
-}
-
-impl ChatRefResolver for ChatRefs {
-    fn resolve_chat_refs<'a>(
-        &'a self,
-        conn: &'a mut PgConnection,
-        ws: Uuid,
-        chat: Uuid,
-        refs: &'a [ChatContextRef],
-    ) -> BoxFuture<'a, Result<Vec<ChatRefDoc>, AppError>> {
-        Box::pin(resolve_chat_refs(self, conn, ws, chat, refs))
     }
 }
 

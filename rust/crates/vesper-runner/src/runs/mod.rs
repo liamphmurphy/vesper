@@ -133,9 +133,8 @@ pub struct Service {
     /// large continues in a fresh session. 0 is off.
     pub rollover_context_tokens: i64,
     /// Resolves a chat message's context refs (Go `ResolveChatRefs`,
-    /// `chatrefs.go`). A stand-in until that domain is ported: without one
-    /// only messages with no refs can be posted.
-    pub chat_refs: Option<Arc<dyn chat::ChatRefResolver>>,
+    /// `chatrefs.go`), with the canvas stand-in it reads.
+    pub chat_refs: chatrefs::ChatRefs,
     /// Loads a handoff's canvases, image prompts and git brief (Go
     /// `loadHandoffContext` and `buildChatGitBrief`). A stand-in until those
     /// domains are ported: without one a handoff carries only messages.
@@ -200,7 +199,7 @@ impl Service {
             poll: None,
             handoff_chars: None,
             rollover_context_tokens: 0,
-            chat_refs: None,
+            chat_refs: chatrefs::ChatRefs::default(),
             handoff_artifacts: None,
             chat_work: None,
             transcripts: None,
