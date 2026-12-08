@@ -11,13 +11,9 @@
 //!   `expire_idle_chats`, `finish_stopped_chat_setup` (false),
 //!   `chat_setup_script` (Err). `lock_run_chat` and `idle_chat` are ported:
 //!   reconcile and start can't do without them.
-//! - `prepare.rs`: `plan_secrets`, `chat_secret_plan`, `secret_env`,
-//!   `scrub_chat_git_env`, `branch_name`, `run_commit_env`,
-//!   `setup_script_with_checkpoint`, `sensitive_env`, `turn_wrapper`,
-//!   `chat_turn_context`, `chat_turn_attachments`,
-//!   `agents_section_with_pool`, `space_source_files` (all Err),
-//!   `harness_key_secret` (None). `SSH_KEY_ENV` and `codex_auth_scope` are
-//!   ported.
+//! - `prepare.rs`: `chat_turn_context`, `chat_turn_attachments`,
+//!   `agents_section_with_pool`, `space_source_files` (all Err). The secret
+//!   plan, setup scripts, turn wrapper and commit author are ported.
 //! - `fallback.rs`: `select_harness` (Err), `fallback` (Ok(false), so a
 //!   usage-limited run holds), `mark_provider_limited`, `record_usage`.
 //! - `services.rs`: `start_turn_environment` (no-op stop), `gate_turn`
