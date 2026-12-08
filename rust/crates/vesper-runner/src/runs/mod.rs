@@ -7,7 +7,12 @@
 //! them is ported, rather than as placeholders now.
 
 pub mod approvals;
+pub mod attachments;
 pub mod brief;
+pub mod chat;
+pub mod chat_tools;
+pub mod coordinator_spec;
+pub mod files;
 pub mod handoff;
 pub mod inbox;
 pub mod schedule;
