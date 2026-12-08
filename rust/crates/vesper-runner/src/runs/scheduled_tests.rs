@@ -1059,14 +1059,17 @@ async fn workflow_tasks_hand_the_run_to_the_engine() {
     assert!(r.error.contains("engine said boom"));
     assert_eq!(r.chat_id, None);
 
-    // Without an engine, the same.
-    let mut off = e.svc.clone();
-    off.workflow_launcher = None;
-    off.run_scheduled_task_now(e.ws, e.user, t.id)
+    // With no override the ported engine is used, and fails exactly as Go's
+    // does: the workflow starts on its own transaction, which can't see the
+    // hidden chat this one created and hasn't committed (a Go bug, carried
+    // over; reproduced against Go's launchScheduled).
+    let mut real = e.svc.clone();
+    real.workflow_launcher = None;
+    real.run_scheduled_task_now(e.ws, e.user, t.id)
         .await
         .unwrap();
     let r = e.runs(t.id).await.pop().unwrap();
-    assert_eq!(r.error, "It couldn't start: workflows are not configured");
+    assert_eq!(r.error, "It couldn't start: not found", "{r:?}");
 
     // Settling a workflow run follows the workflow run's state.
     let chat = e

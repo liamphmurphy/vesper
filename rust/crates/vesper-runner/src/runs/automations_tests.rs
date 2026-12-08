@@ -1044,7 +1044,7 @@ async fn cooldown_and_hourly_limit_rate_limit_live_events() {
 }
 
 #[tokio::test]
-async fn unpublished_or_unconfigured_workflows_do_not_fire() {
+async fn unpublished_workflows_do_not_fire_and_published_ones_run() {
     let Some(mut e) = env().await else { return };
     let wf = e.published_workflow("W").await;
     let (view, _) = e
@@ -1075,24 +1075,19 @@ async fn unpublished_or_unconfigured_workflows_do_not_fire() {
         .await
         .unwrap();
 
-    // Without a workflow engine a live event errors and the error is kept on
-    // the trigger; dry runs still work.
+    // With no override the ported workflow engine starts the run, and a
+    // template installs end to end (create, save graph, publish).
     e.svc.workflow_launcher = None;
-    assert_eq!(e.svc.emit_event(ev).await.unwrap(), 0);
+    assert_eq!(e.svc.emit_event(ev).await.unwrap(), 1);
     let t = e.svc.get_trigger(e.ws, e.user, view.id).await.unwrap();
-    assert_eq!(t.last_error, "workflows are not configured");
-    let dry = e
+    assert_eq!(t.last_error, "");
+    let (installed, trig) = e
         .svc
-        .test_trigger(e.ws, e.user, view.id, payload(json!({})), true)
+        .install_automation_template(e.ws, e.user, "pre-meeting-brief", None)
         .await
         .unwrap();
-    assert_eq!(dry.status, "dry_run");
-    assert!(matches!(
-        e.svc
-            .install_automation_template(e.ws, e.user, "pre-meeting-brief", None)
-            .await,
-        Err(AppError::Conflict { .. })
-    ));
+    assert!(installed.published.is_some());
+    assert_eq!(trig.workflow_id, installed.id);
 }
 
 #[tokio::test]

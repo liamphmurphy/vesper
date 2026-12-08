@@ -543,10 +543,7 @@ impl Service {
             // Go starts the workflow on its own pool connection while this
             // transaction still holds the uncommitted chat (flagged in the
             // port report).
-            let launcher = self
-                .workflow_launcher
-                .clone()
-                .ok_or_else(|| AppError::conflict("workflows are not configured"))?;
+            let launcher = self.launcher();
             let workflow_id = t
                 .workflow_id
                 .ok_or_else(|| AppError::invalid("workflow_id", "choose a workflow"))?;

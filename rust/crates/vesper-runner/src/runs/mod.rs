@@ -149,9 +149,9 @@ pub struct Service {
     pub workflow_seams: Option<workflow::WorkflowSeams>,
 
     // @port:automations
-    /// Starts and publishes workflows (Go `WorkflowEngine` and the workflow
-    /// service). A stand-in until `workflow.go` is ported: without one live
-    /// triggers, template installs and scheduled workflows can't start.
+    /// Overrides the workflow engine automations and scheduled tasks use
+    /// (Go `WorkflowEngine` and the workflow service); `None` is the ported
+    /// one, [`automations::PortedWorkflows`].
     pub workflow_launcher: Option<Arc<dyn automations::WorkflowLauncher>>,
     /// Reads and calls Custom App MCP servers (Go `customapps.Service`). A
     /// stand-in until that domain is ported: without one scheduled Custom App

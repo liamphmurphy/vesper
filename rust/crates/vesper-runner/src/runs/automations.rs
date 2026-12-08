@@ -3,18 +3,18 @@
 //! calendar event nears, a webhook arrives), with filters, deduplication,
 //! cooldowns, hourly limits and a causation-depth loop guard.
 //!
-//! Workflows (`workflow.go`, being ported separately) join as the stand-in
-//! [`WorkflowLauncher`] on [`Service::workflow_launcher`](super::Service):
-//! without one a live trigger can't start its run (dry runs, filtering and
-//! the event log still work), and a template can't be installed. The
-//! templates' graphs are kept as JSON in the shape `WorkflowGraph` stores,
-//! because the typed graph isn't ported yet.
+//! Workflows are reached through [`WorkflowLauncher`]: the ported workflow
+//! engine ([`PortedWorkflows`]) unless
+//! [`Service::workflow_launcher`](super::Service) overrides it (tests do).
+//! The templates' graphs are kept as JSON in the shape `WorkflowGraph`
+//! stores.
 //!
 //! Go carries causation through `context.Context`; here it is a task-local
 //! scoped by [`with_automation_causation`].
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -69,10 +69,8 @@ fn db(e: sqlx::Error) -> AppError {
 }
 
 /// The operations of Go's `WorkflowEngine` and workflow service that
-/// automations call (`advance`, `CreateWorkflow`, `SaveWorkflow` with a graph,
-/// `PublishWorkflow`, `StartWorkflow`). A stand-in until `workflow.go` is
-/// ported; without one a live trigger, a template install and a scheduled
-/// workflow can't start.
+/// automations and scheduled tasks call (`advance`, `CreateWorkflow`,
+/// `SaveWorkflow` with a graph, `PublishWorkflow`, `StartWorkflow`).
 pub trait WorkflowLauncher: Send + Sync {
     /// Takes a run's next steps (Go `WorkflowEngine.advance`).
     fn advance(&self, chat_id: Uuid, run_id: Uuid) -> BoxFuture<'_, Result<(), AppError>>;
@@ -113,6 +111,88 @@ pub trait WorkflowLauncher: Send + Sync {
         workflow_id: Uuid,
         input: &'a str,
     ) -> BoxFuture<'a, Result<WorkflowRun, AppError>>;
+}
+
+/// The ported workflow engine and service behind [`WorkflowLauncher`].
+#[derive(Clone, Debug)]
+pub struct PortedWorkflows(pub Service);
+
+impl WorkflowLauncher for PortedWorkflows {
+    fn advance(&self, chat_id: Uuid, run_id: Uuid) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move { self.0.workflows().advance(chat_id, run_id).await })
+    }
+
+    fn create_workflow<'a>(
+        &'a self,
+        ws: Uuid,
+        user: Uuid,
+        name: &'a str,
+        description: &'a str,
+    ) -> BoxFuture<'a, Result<Workflow, AppError>> {
+        Box::pin(self.0.create_workflow(ws, user, name, description))
+    }
+
+    fn save_workflow_graph<'a>(
+        &'a self,
+        ws: Uuid,
+        user: Uuid,
+        id: Uuid,
+        graph: &'a Value,
+    ) -> BoxFuture<'a, Result<Workflow, AppError>> {
+        Box::pin(async move {
+            let graph = super::workflow_graph::parse_workflow_graph(graph)?;
+            self.0
+                .save_workflow(
+                    ws,
+                    user,
+                    id,
+                    super::workflow::WorkflowEdit {
+                        graph: Some(graph),
+                        ..Default::default()
+                    },
+                )
+                .await
+        })
+    }
+
+    fn publish_workflow(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        id: Uuid,
+    ) -> BoxFuture<'_, Result<Workflow, AppError>> {
+        Box::pin(self.0.publish_workflow(ws, user, id))
+    }
+
+    fn start_workflow<'a>(
+        &'a self,
+        ws: Uuid,
+        user: Uuid,
+        chat_id: Uuid,
+        workflow_id: Uuid,
+        input: &'a str,
+    ) -> BoxFuture<'a, Result<WorkflowRun, AppError>> {
+        Box::pin(self.0.start_workflow(
+            ws,
+            user,
+            chat_id,
+            super::workflow::WorkflowStart {
+                workflow_id,
+                input: input.to_owned(),
+                message_id: None,
+            },
+        ))
+    }
+}
+
+impl Service {
+    /// The workflow engine automations and scheduled tasks use: the
+    /// override in [`Service::workflow_launcher`], else [`PortedWorkflows`].
+    pub(super) fn launcher(&self) -> Arc<dyn WorkflowLauncher> {
+        self.workflow_launcher
+            .clone()
+            .unwrap_or_else(|| Arc::new(PortedWorkflows(self.clone())))
+    }
 }
 
 /// The API representation of one event-driven trigger.
@@ -863,10 +943,7 @@ impl Service {
                 go_quote(&wf.name)
             )));
         };
-        let launcher = self
-            .workflow_launcher
-            .clone()
-            .ok_or_else(|| AppError::conflict("workflows are not configured"))?;
+        let launcher = self.launcher();
         let chat = self
             .start_chat(
                 t.workspace_id,
@@ -1087,10 +1164,7 @@ impl Service {
             .into_iter()
             .find(|t| t.slug == slug)
             .ok_or_else(AppError::not_found)?;
-        let launcher = self
-            .workflow_launcher
-            .clone()
-            .ok_or_else(|| AppError::conflict("workflows are not configured"))?;
+        let launcher = self.launcher();
         let wf = launcher
             .create_workflow(ws, user, &tpl.name, &tpl.description)
             .await?;
