@@ -85,24 +85,6 @@ pub async fn save_provider_usage<'e>(
     .map(|_| ())
 }
 
-/// SecretVersion: an opaque version of the workspace-level secret's stored
-/// value. The AES-GCM nonce is fresh on every write and untouched by reads,
-/// unlike `updated_at`, which `last_used_at` bumps on every reveal. Not
-/// secret.
-pub async fn secret_version<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-    name: &str,
-) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar(
-        "SELECT encode(nonce, 'hex') FROM secrets WHERE workspace_id = $1 AND name = $2",
-    )
-    .bind(workspace_id)
-    .bind(name)
-    .fetch_optional(db)
-    .await
-}
-
 /// RequestUsageCheck: queues a check unless one is in flight or backing off.
 /// A changed login always queues: the person just signed in and expects to
 /// see it.

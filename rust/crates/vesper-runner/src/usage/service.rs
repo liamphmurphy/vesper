@@ -16,6 +16,7 @@ use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS
 use super::parse::{Snapshot, Window, current, merge};
 use super::probe::{PROBE_TIMEOUT, ProbeError, probe};
 use super::store;
+use crate::chatmodels;
 
 /// The harnesses with plan allowances, in display order.
 pub const HARNESSES: [&str; 3] = [HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_ANTIGRAVITY];
@@ -37,19 +38,6 @@ pub type ProbeFn =
 
 /// The service's clock; tests replace it.
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
-
-/// The secret each harness authenticates with.
-// Mirrors chatmodels.KeySecret (server/internal/chatmodels)
-fn key_secret(harness: &str) -> &'static str {
-    match harness {
-        HARNESS_CLAUDE_CODE => "harness:anthropic",
-        HARNESS_CODEX => "harness:openai",
-        // Antigravity authenticates through `agy acp --login` inside a runner
-        // container, stored as a native login bundle in harness:google.
-        HARNESS_ANTIGRAVITY => "harness:google",
-        _ => "",
-    }
-}
 
 fn delta(d: Duration) -> TimeDelta {
     TimeDelta::from_std(d).unwrap_or(TimeDelta::MAX)
@@ -217,17 +205,22 @@ impl Service {
             {
                 continue;
             }
-            let result = match store::secret_version(&self.pool, ws, key_secret(h)).await {
-                Ok(None) => {
-                    // No login, so no limits: say so rather than "not read yet".
-                    if let Err(err) = self.save(ws, &Snapshot::empty(h, now)).await {
-                        tracing::warn!(harness = h, %err, "save harness usage");
+            let result =
+                match chatmodels::store::secret_version(&self.pool, ws, chatmodels::key_secret(h))
+                    .await
+                {
+                    Ok(None) => {
+                        // No login, so no limits: say so rather than "not read yet".
+                        if let Err(err) = self.save(ws, &Snapshot::empty(h, now)).await {
+                            tracing::warn!(harness = h, %err, "save harness usage");
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                Ok(Some(version)) => store::request_usage_check(&self.pool, ws, h, &version).await,
-                Err(err) => Err(err),
-            };
+                    Ok(Some(version)) => {
+                        store::request_usage_check(&self.pool, ws, h, &version).await
+                    }
+                    Err(err) => Err(err),
+                };
             if let Err(err) = result {
                 tracing::warn!(harness = h, %err, "queue harness usage check");
             }
