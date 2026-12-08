@@ -30,14 +30,27 @@ pub const CLAUDE_AUTH_PATH: &str = ".claude/.credentials.json";
 /// The Codex login file, relative to the home.
 pub const CODEX_AUTH_PATH: &str = ".codex/auth.json";
 
+/// What a script run in a sandbox produced: its output and exit code are
+/// meaningful even when `error` is set (Go returns all three).
+#[derive(Debug)]
+pub struct ScriptOutcome {
+    pub output: String,
+    /// The exit code; -1 when the script couldn't run.
+    pub code: i32,
+    pub error: Option<io::Error>,
+}
+
 /// An interactive terminal session inside a dev workspace.
 pub trait DevPty: AsyncRead + AsyncWrite + Unpin + Send {
+    /// Resizes the terminal; a non-positive size is ignored.
     fn resize<'a>(
         &'a self,
         ctx: &'a CancellationToken,
-        cols: u16,
-        rows: u16,
+        cols: i32,
+        rows: i32,
     ) -> BoxFuture<'a, io::Result<()>>;
+    /// Hangs up the session; safe to call more than once.
+    fn close(&self) -> BoxFuture<'_, io::Result<()>>;
 }
 
 /// Manages the persistent standalone dev-workspace container and interactive
@@ -55,7 +68,7 @@ pub trait DevWorkspaceBackend: Send + Sync {
         container_id: &'a str,
         script: &'a str,
         env: &'a [String],
-    ) -> BoxFuture<'a, io::Result<(String, i32)>>;
+    ) -> BoxFuture<'a, ScriptOutcome>;
     fn stop_dev_workspace_container<'a>(
         &'a self,
         ctx: &'a CancellationToken,
@@ -65,8 +78,8 @@ pub trait DevWorkspaceBackend: Send + Sync {
         &'a self,
         ctx: &'a CancellationToken,
         workspace_id: Uuid,
-        cols: u16,
-        rows: u16,
+        cols: i32,
+        rows: i32,
     ) -> BoxFuture<'a, io::Result<Box<dyn DevPty>>>;
 }
 
@@ -78,8 +91,8 @@ pub trait RunPtyBackend: Send + Sync {
         ctx: &'a CancellationToken,
         run_id: &'a str,
         work_dir: &'a str,
-        cols: u16,
-        rows: u16,
+        cols: i32,
+        rows: i32,
     ) -> BoxFuture<'a, io::Result<Box<dyn DevPty>>>;
     fn exec_run_git<'a>(
         &'a self,
@@ -87,7 +100,7 @@ pub trait RunPtyBackend: Send + Sync {
         run_id: &'a str,
         work_dir: &'a str,
         script: &'a str,
-    ) -> BoxFuture<'a, io::Result<(String, i32)>>;
+    ) -> BoxFuture<'a, ScriptOutcome>;
 }
 
 /// Ends a turn's Docker API or services; safe to call more than once.

@@ -241,6 +241,8 @@ pub(crate) struct State {
     pub(crate) list_sem: tokio::sync::Semaphore,
     /// Caps the throwaway utility VMs checking usage at once.
     pub(crate) usage_sem: tokio::sync::Semaphore,
+    pub(crate) dev_vms:
+        StdMutex<HashMap<uuid::Uuid, crate::engine::microvm_dev_workspace::DevWorkspaceVm>>,
 }
 
 /// Runs each Vesper run in an isolated NIC-less Linux microVM.
@@ -483,6 +485,7 @@ impl MicroVm {
                 list_sem: tokio::sync::Semaphore::new(
                     crate::engine::microvm_utility::MAX_CONCURRENT_LISTINGS,
                 ),
+                dev_vms: StdMutex::new(HashMap::new()),
                 usage_sem: tokio::sync::Semaphore::new(
                     crate::engine::microvm_utility::MAX_CONCURRENT_USAGE_CHECKS,
                 ),
@@ -757,7 +760,7 @@ impl MicroVm {
         Ok(())
     }
 
-    fn api_handler(&self) -> Option<Router> {
+    pub(crate) fn api_handler(&self) -> Option<Router> {
         if let Some(h) = &self.cfg.api_handler {
             return Some(h.clone());
         }
@@ -778,6 +781,11 @@ impl MicroVm {
             .cache_store
             .as_ref()
             .map(|c| Arc::clone(c).router())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn st_run_vm(&self, run_id: &str) -> Arc<RunVm> {
+        self.run_vm(run_id)
     }
 
     fn run_vm(&self, run_id: &str) -> Arc<RunVm> {
@@ -1409,6 +1417,7 @@ impl MicroVm {
         for id in ids {
             self.stop_run_vm(ctx, &id).await;
         }
+        self.cleanup_dev_workspaces(ctx).await;
         self.stop_spares().await;
         Ok(())
     }
@@ -1419,7 +1428,7 @@ impl MicroVm {
         self.cleanup(&CancellationToken::new()).await
     }
 
-    fn nix_conf_file_write(&self) -> Option<FileWrite> {
+    pub(crate) fn nix_conf_file_write(&self) -> Option<FileWrite> {
         if self.cfg.cache_store.is_none() && self.cfg.extra_ca_certs.is_empty() {
             return None;
         }
@@ -1459,7 +1468,7 @@ impl MicroVm {
             .to_string()
     }
 
-    fn nix_registry_file_write(&self) -> Option<FileWrite> {
+    pub(crate) fn nix_registry_file_write(&self) -> Option<FileWrite> {
         let rev = self.nixpkgs_rev();
         if rev.is_empty() {
             return None;
@@ -1474,7 +1483,7 @@ impl MicroVm {
         })
     }
 
-    fn apply_cache_env(&self, env: &mut HashMap<String, String>) {
+    pub(crate) fn apply_cache_env(&self, env: &mut HashMap<String, String>) {
         if self.cache_handler().is_some() {
             env.insert(
                 "GOPROXY".to_string(),
@@ -1718,7 +1727,7 @@ impl Drop for ReleaseOnDrop {
 }
 
 /// The cache store's current read-only drives as VM drive specs.
-fn cache_drives(cs: &CacheStore) -> Vec<DriveSpec> {
+pub(crate) fn cache_drives(cs: &CacheStore) -> Vec<DriveSpec> {
     cs.latest_erofs_drives()
         .into_iter()
         .map(|d| DriveSpec {
@@ -1861,13 +1870,33 @@ pub(crate) async fn keep_refreshed(
 /// An `AsyncWrite` that forwards to a guest process's stdin, closing it when
 /// shut down or dropped.
 pub(crate) fn stdin_writer(
-    mut stdin: vesper_guest_proto::RemoteStdin<Box<dyn ByteStream>>,
+    stdin: vesper_guest_proto::RemoteStdin<Box<dyn ByteStream>>,
 ) -> ProcessWriter {
+    stdin_writer_closable(stdin, CancellationToken::new())
+}
+
+/// As [`stdin_writer`], and cancelling `close` also closes the guest's stdin.
+pub(crate) fn stdin_writer_closable(
+    stdin: vesper_guest_proto::RemoteStdin<Box<dyn ByteStream>>,
+    close: CancellationToken,
+) -> ProcessWriter {
+    Box::new(stdin_pipe_closable(stdin, close))
+}
+
+/// The pipe behind [`stdin_writer_closable`], unboxed.
+pub(crate) fn stdin_pipe_closable(
+    mut stdin: vesper_guest_proto::RemoteStdin<Box<dyn ByteStream>>,
+    close: CancellationToken,
+) -> DuplexStream {
     let (w, mut r) = tokio::io::duplex(64 << 10);
     tokio::spawn(async move {
         let mut buf = vec![0u8; 32 << 10];
         loop {
-            match r.read(&mut buf).await {
+            let n = tokio::select! {
+                () = close.cancelled() => break,
+                n = r.read(&mut buf) => n,
+            };
+            match n {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     if stdin.write_all(&buf[..n]).await.is_err() {
@@ -1878,7 +1907,7 @@ pub(crate) fn stdin_writer(
         }
         let _ = stdin.close().await;
     });
-    Box::new(w)
+    w
 }
 
 impl Process for MicroVmProc {
