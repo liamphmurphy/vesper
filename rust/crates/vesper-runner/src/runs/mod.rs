@@ -1,0 +1,166 @@
+//! The run lifecycle shared by the Agent API (MCP and REST) and the people
+//! supervising it: chats, scheduled tasks, approvals, waiting and resuming.
+//! Port of `server/internal/runs` (`service.go` here; one module per Go file).
+//!
+//! [`Service`] carries the dependencies the Go `runs.Service` holds. Domains
+//! that aren't ported yet join as narrow traits when the code that calls
+//! them is ported, rather than as placeholders now.
+
+pub mod approvals;
+pub mod brief;
+pub mod handoff;
+pub mod inbox;
+pub mod schedule;
+pub mod shellpolicy;
+pub mod subagents;
+pub mod toolpolicy;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+use vesper_harness::agentdef::Resolved;
+
+use crate::chatmodels::{DiscoverFn, PlanModelsFn, SecretReader};
+use crate::store::models::Run;
+use crate::store::runs as q;
+
+/// Lifecycle verbs recorded on runs.
+pub const VERB_RUN_STARTED: &str = "run_started"; // {run_id, mode}
+pub const VERB_APPROVAL_REQUESTED: &str = "approval_requested"; // {approval_id, scope, summary}
+pub const VERB_APPROVAL_APPROVED: &str = "approval_approved"; // {approval_id, scope, note}
+pub const VERB_APPROVAL_DENIED: &str = "approval_denied"; // {approval_id, scope, note}
+pub const VERB_WAITING_FOR_HUMAN: &str = "waiting_for_human"; // {run_id, reason}
+pub const VERB_RUN_PAUSED: &str = "run_paused";
+pub const VERB_RUN_RESUMED: &str = "run_resumed";
+pub const VERB_RUN_CANCELLED: &str = "run_cancelled";
+pub const VERB_RUN_COMPLETED: &str = "run_completed"; // {run_id, outcome}
+pub const VERB_RUN_FAILED: &str = "run_failed"; // {run_id, reason}
+
+/// Run states a run never leaves.
+pub const TERMINAL: [&str; 3] = ["completed", "failed", "cancelled"];
+
+/// An ordinary Personal Assistant conversation (Go `PurposeChat`,
+/// `coordinator_spec.go`).
+pub const PURPOSE_CHAT: &str = "chat";
+/// A Space's orchestration-only Coordinator chat.
+pub const PURPOSE_SPACE_COORDINATOR: &str = "space_coordinator";
+
+/// Whether a run purpose belongs to an interactive chat session (ordinary
+/// chat or Space Coordinator) for shared turn lifecycle, messaging, SSE,
+/// cost attribution and Live Activity plumbing.
+pub fn is_chat_purpose(purpose: &str) -> bool {
+    purpose == PURPOSE_CHAT || purpose == PURPOSE_SPACE_COORDINATOR
+}
+
+/// The caller an Agent API request acts as.
+pub type Caller = crate::agents::tokens::Caller;
+
+/// The run lifecycle service (Go `runs.Service`).
+#[derive(Clone)]
+pub struct Service {
+    pub pool: PgPool,
+    /// Decrypts workspace secrets for the model catalog (Go `Secrets`).
+    pub secrets: Option<Arc<dyn SecretReader>>,
+    /// Mirrors the runner's setting: chats can't select a harness whose
+    /// API-key secret is missing.
+    pub require_harness_key: bool,
+    /// Overrides live provider discovery for embedded backends and tests.
+    pub model_discovery: Option<DiscoverFn>,
+    /// Lists plan-login models through a runner.
+    pub plan_models: Option<PlanModelsFn>,
+    /// How often waits re-check state; `None` is [`DEFAULT_POLL`] (tests
+    /// shorten it).
+    pub poll: Option<Duration>,
+    /// Bounds the prior transcript handed to a chat segment started by a
+    /// harness switch; `None` is `handoff::DEFAULT_HANDOFF_CHARS`.
+    pub handoff_chars: Option<usize>,
+    /// Mirrors the runner's `ROLLOVER_CONTEXT_TOKENS`: a run at least this
+    /// large continues in a fresh session. 0 is off.
+    pub rollover_context_tokens: i64,
+}
+
+impl std::fmt::Debug for Service {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Service")
+            .field("require_harness_key", &self.require_harness_key)
+            .field("poll", &self.poll)
+            .field("handoff_chars", &self.handoff_chars)
+            .field("rollover_context_tokens", &self.rollover_context_tokens)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Service {
+    /// A service over `pool` with Go's zero-value settings.
+    pub fn new(pool: PgPool) -> Self {
+        Service {
+            pool,
+            secrets: None,
+            require_harness_key: false,
+            model_discovery: None,
+            plan_models: None,
+            poll: None,
+            handoff_chars: None,
+            rollover_context_tokens: 0,
+        }
+    }
+}
+
+/// Records a run event (Go `event`). Go ignores the payload's marshal error;
+/// a `serde_json::Value` can't fail to encode.
+pub async fn event(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    typ: &str,
+    payload: Value,
+) -> sqlx::Result<()> {
+    q::add_run_event(conn, run_id, typ, &payload).await
+}
+
+/// Derives an agent's running/waiting/blocked/idle status from its live runs.
+pub async fn recompute_agent_status(conn: &mut PgConnection, agent_id: Uuid) -> sqlx::Result<()> {
+    let live = q::active_runs_for_agent(&mut *conn, agent_id).await?;
+    let rank = |s: &str| match s {
+        "waiting" => 1,
+        "blocked" => 2,
+        "running" => 3,
+        _ => 0,
+    };
+    let mut status = "idle";
+    for r in &live {
+        if is_chat_purpose(&r.purpose) && r.state == "waiting" {
+            continue; // idle chats do not make the agent busy
+        }
+        let st = match r.state.as_str() {
+            "queued" => continue, // dispatched, not started: the agent isn't busy yet
+            "waiting" | "waiting_for_quota" | "paused" => "waiting",
+            "blocked" => "blocked",
+            _ => "running",
+        };
+        if rank(st) > rank(status) {
+            status = st;
+        }
+    }
+    q::set_agent_status(conn, agent_id, status).await
+}
+
+/// Decodes a run's frozen resolved definition.
+pub fn spec(run: &Run) -> serde_json::Result<Resolved> {
+    serde_json::from_value(run.resolved_spec.clone())
+}
+
+/// Shortens `s` to `n` characters, ending in an ellipsis when cut.
+pub fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(n.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
