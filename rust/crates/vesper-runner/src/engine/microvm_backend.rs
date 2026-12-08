@@ -36,6 +36,7 @@ use super::backend::{
 use super::microvm_hostfolders::{
     ensure_host_workspace, ensure_safe_host_git_config, host_workspace_path, run_dir,
 };
+use super::microvm_macos::MACOS_ENV;
 use super::microvm_spare::{
     PausedAt, SPARE_BOOT_TIMEOUT, SpareVm, SpareWarmer, discard_spare, idle_memory_mb, spares_dir,
     take_spare,
@@ -182,6 +183,8 @@ pub struct MicroVmConfig {
     pub custom_app_max_vms: usize,
     pub custom_app_idle_pause_delay: Duration,
     pub custom_app_idle_stop_ttl: Duration,
+    /// Gives `mac` a macOS guest in each run's processes; nil leaves it off.
+    pub macos: Option<Arc<super::microvm_macos::MacOsGuests>>,
 }
 
 /// A run's VM and the timers that wind it down.
@@ -618,6 +621,9 @@ impl MicroVm {
         let _g = mu.lock().await;
 
         self.stop_run_vm(ctx, run_id).await;
+        if let Some(m) = &self.cfg.macos {
+            m.stop(run_id).await;
+        }
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -1306,6 +1312,17 @@ impl MicroVm {
             gp.rewrite_instead_of_env(&mut env, &self.cfg.git_rewrite_from);
         }
         let pg_proxy_set = self.attach_playground_proxy(&spec, &mut env, eg.as_ref());
+        if spec.env.get(MACOS_ENV).is_some_and(|v| v == "0") {
+            // A caller that opts out (a persona without `mac`) gets neither
+            // the variable nor the handler.
+            env.remove(MACOS_ENV);
+            if let Some(eg) = &eg {
+                eg.set_mac_handler(None);
+            }
+        } else if let (Some(m), Some(eg)) = (&self.cfg.macos, &eg) {
+            eg.set_mac_handler(Some(m.handler(run_id)));
+            env.insert(MACOS_ENV.to_string(), "1".to_string());
+        }
 
         // Hold the logins before writing them: a process exiting meanwhile
         // either finished its sweep before the hold (it sweeps under the
@@ -1437,12 +1454,18 @@ impl MicroVm {
         self.cleanup_dev_workspaces(ctx).await;
         self.cleanup_custom_apps(ctx).await;
         self.stop_spares().await;
+        if let Some(m) = &self.cfg.macos {
+            m.stop_all().await;
+        }
         Ok(())
     }
 
     /// Stops warming spares for good, then cleans up.
     pub async fn close(&self) -> io::Result<()> {
         self.close_spares().await;
+        if let Some(m) = &self.cfg.macos {
+            m.close().await;
+        }
         self.cleanup(&CancellationToken::new()).await
     }
 
