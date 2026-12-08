@@ -1,8 +1,9 @@
 //! Throwaway databases for integration tests (feature `testdb`), ported from
 //! `server/internal/testdb`.
 //!
-//! [`new`] clones a template database migrated once per test process, which
-//! is far faster than migrating each test's database; [`new_unmigrated`]
+//! [`new`] clones a template database migrated once per migration set and
+//! shared by every test process on the server, which is far faster than
+//! migrating each test's database; [`new_unmigrated`]
 //! gives an empty one. Both read `TEST_DATABASE_URL` (a Postgres server the
 //! tests may create databases on).
 //!
@@ -16,10 +17,12 @@
 //! - The template is built on a dedicated thread with its own runtime, so it
 //!   works across `#[tokio::test]` runtimes. That thread keeps a "keeper"
 //!   connection open whose `application_name` is the template's name for the
-//!   life of the process: other processes' sweeps leave the template alone
-//!   while it lives and drop it once the process exits (even if killed), as
-//!   in Go. Templates are per process, not keyed by a migration hash, so
-//!   binaries built from different code can share one server.
+//!   life of the process: sweeps leave the template alone while any process
+//!   using it lives and drop it once they have all exited (even if killed).
+//!   Unlike Go's per-binary template, it is named by a hash of the embedded
+//!   migrations and built once under an advisory lock, because cargo-nextest
+//!   runs every test in its own process; binaries built from different
+//!   migrations still get different templates on one server.
 //! - Each clone is dropped by [`TestDb::close`]. Prefer awaiting it; if a
 //!   `TestDb` is dropped without it (a failed assertion), `Drop` drops the
 //!   database `WITH (FORCE)` on a short-lived helper thread.
@@ -261,23 +264,86 @@ async fn build_template_on_keeper_thread(base: String) -> Result<String, String>
     rx.await.map_err(|_| "keeper thread exited".to_owned())?
 }
 
+/// Serializes template builds across processes on one server.
+const TEMPLATE_LOCK_ID: i64 = 0x7465_7374_6462; // "testdb"
+
+/// Marks a template whose migrations all applied; a database with the
+/// template's name but without it is a build a killed process left behind.
+const TEMPLATE_COMPLETE: &str = "testdb: migrated";
+
+/// The template's name: one per migration set, so every test process on a
+/// server shares it. cargo-nextest runs each test in its own process, and
+/// migrating a template per process would cost every test a full migration.
+fn template_name() -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut h = Sha256::new();
+    for m in crate::migrate::MIGRATIONS {
+        h.update(m.name.as_bytes());
+        h.update([0]);
+        h.update(m.sql.as_bytes());
+        h.update([0]);
+    }
+    format!("{TEMPLATE_PREFIX}{}", &hex::encode(h.finalize())[..16])
+}
+
 async fn build_template(base: &str) -> Result<(String, PgConnection), String> {
-    let name = random_name(TEMPLATE_PREFIX);
+    let name = template_name();
     let options: PgConnectOptions = base.parse().map_err(|e: sqlx::Error| e.to_string())?;
-    // The keeper connects before the template exists, so no sweep can see
-    // the template without its keeper.
+    // The keeper connects before the template is used, so no sweep can see
+    // the template without a keeper while this process relies on it.
     let mut keeper = options
         .application_name(&name)
         .connect()
         .await
         .map_err(|e| e.to_string())?;
-    sweep_templates(&mut keeper).await;
-    sqlx::raw_sql(&format!("CREATE DATABASE {}", ident(&name)))
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(TEMPLATE_LOCK_ID)
         .execute(&mut keeper)
         .await
         .map_err(|e| e.to_string())?;
+    let built = ensure_template(base, &name, &mut keeper).await;
+    let unlocked = sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(TEMPLATE_LOCK_ID)
+        .execute(&mut keeper)
+        .await
+        .map_err(|e| e.to_string());
+    built?;
+    unlocked?;
+    Ok((name, keeper))
+}
+
+/// Reuses the template another process completed, or builds it. Runs under
+/// [`TEMPLATE_LOCK_ID`], so no other process builds or sweeps meanwhile.
+async fn ensure_template(base: &str, name: &str, keeper: &mut PgConnection) -> Result<(), String> {
+    sweep_templates(keeper).await;
+    let state: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = $1",
+    )
+    .bind(name)
+    .fetch_optional(&mut *keeper)
+    .await
+    .map_err(|e| e.to_string())?;
+    match state {
+        Some(Some(comment)) if comment == TEMPLATE_COMPLETE => return Ok(()),
+        // Left half-built by a killed process. Nothing clones an incomplete
+        // template, so dropping it can't pull one out from under a test.
+        Some(_) => {
+            sqlx::raw_sql(&format!(
+                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                ident(name)
+            ))
+            .execute(&mut *keeper)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        None => {}
+    }
+    sqlx::raw_sql(&format!("CREATE DATABASE {}", ident(name)))
+        .execute(&mut *keeper)
+        .await
+        .map_err(|e| e.to_string())?;
     let migrated = async {
-        let url = db_url(base, &name).map_err(|e| e.to_string())?;
+        let url = db_url(base, name).map_err(|e| e.to_string())?;
         let pool = crate::open(&url, Duration::from_secs(30))
             .await
             .map_err(|e| e.to_string())?;
@@ -290,13 +356,20 @@ async fn build_template(base: &str) -> Result<(String, PgConnection), String> {
     if let Err(e) = migrated {
         let _ = sqlx::raw_sql(&format!(
             "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-            ident(&name)
+            ident(name)
         ))
-        .execute(&mut keeper)
+        .execute(&mut *keeper)
         .await;
         return Err(e);
     }
-    Ok((name, keeper))
+    sqlx::raw_sql(&format!(
+        "COMMENT ON DATABASE {} IS '{TEMPLATE_COMPLETE}'",
+        ident(name)
+    ))
+    .execute(&mut *keeper)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Drops templates whose process has exited (no keeper connection),
