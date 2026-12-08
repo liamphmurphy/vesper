@@ -152,6 +152,14 @@ pub struct Service {
     // @port:workflows
 
     // @port:automations
+    /// Starts and publishes workflows (Go `WorkflowEngine` and the workflow
+    /// service). A stand-in until `workflow.go` is ported: without one live
+    /// triggers, template installs and scheduled workflows can't start.
+    pub workflow_launcher: Option<Arc<dyn automations::WorkflowLauncher>>,
+    /// Reads and calls Custom App MCP servers (Go `customapps.Service`). A
+    /// stand-in until that domain is ported: without one scheduled Custom App
+    /// tasks can't be created or run.
+    pub custom_app_mcp: Option<Arc<dyn scheduled::CustomAppMcp>>,
 
     // @port:learning
     /// Checks a lesson's diagrams and charts (Go `CheckLessonDiagram` and
@@ -207,6 +215,8 @@ impl Service {
             // @port:workflows
 
             // @port:automations
+            workflow_launcher: None,
+            custom_app_mcp: None,
 
             // @port:learning
             learning_visuals: None,
