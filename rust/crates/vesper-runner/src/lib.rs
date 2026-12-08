@@ -17,5 +17,6 @@ pub mod microvm;
 pub mod personas;
 pub mod policy;
 pub mod schedule;
+pub mod store;
 pub mod usage;
 pub mod vmdeps;
