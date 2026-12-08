@@ -236,3 +236,13 @@ WHERE id = $7"#,
 #[cfg(test)]
 #[path = "subagent_jobs_tests.rs"]
 mod tests;
+
+// @port:workflows
+
+// @port:automations
+
+// @port:learning
+
+// @port:media
+
+// @port:chatmisc

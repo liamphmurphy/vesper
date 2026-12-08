@@ -18,16 +18,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "rust/crates/vesper-runner/src/store/models.rs"
 GO_MODELS = ROOT / "server/internal/store/models.go"
-TABLES = """approval_requests chat_attachments chat_messages chat_participants chat_sessions
-chat_space_knowledge_links chat_space_repositories chat_space_sources chat_space_tasks chat_spaces
-chat_steers connector_approvals persona_character_proposals persona_proposals pr_gate_proposals
-push_requests run_events run_turns runners runs scheduled_task_runs scheduled_tasks
-space_memory_proposals subagent_jobs user_secret_approvals vm_dependency_requests""".split()
+TABLES = """approval_requests artifact_sections artifact_versions artifacts automation_events calendar_events
+chat_attachments chat_audio_jobs chat_canvas_versions chat_code_reviews chat_dev_sessions
+chat_image_jobs chat_messages chat_participants chat_repositories chat_sessions
+chat_space_knowledge_links chat_space_repositories chat_space_sources chat_space_tasks
+chat_spaces chat_steers chat_video_jobs connector_approvals connectors learning_attempts
+learning_checks learning_courses learning_lessons learning_runs learning_sources library_items
+persona_character_proposals persona_proposals playground_specs playgrounds pr_feedback
+pr_gate_proposals push_requests repository_push_policies research_jobs research_tasks run_events
+run_turns runners runs scheduled_task_runs scheduled_tasks space_memory_proposals subagent_jobs
+test_environments user_secret_approvals vm_dependency_requests workflow_proposals workflow_runs
+workflow_steps workflow_triggers workflows""".split()
 TYPES = {"uuid": "Uuid", "text": "String", "varchar": "String", "bpchar": "String", "citext": "String",
          "timestamptz": "DateTime<Utc>", "int4": "i32", "int8": "i64", "int2": "i16", "bool": "bool",
          "float8": "f64", "float4": "f32", "jsonb": "serde_json::Value", "json": "serde_json::Value",
          "bytea": "Vec<u8>", "_text": "Vec<String>", "_uuid": "Vec<Uuid>", "_int4": "Vec<i32>",
-         "_int8": "Vec<i64>", "date": "chrono::NaiveDate"}
+         "_int8": "Vec<i64>", "tsvector": "super::TsVector", "date": "chrono::NaiveDate"}
 KEYWORDS = {"type", "ref", "match", "use", "move", "box", "self", "where", "loop"}
 
 

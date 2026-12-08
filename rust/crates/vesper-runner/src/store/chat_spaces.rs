@@ -1158,3 +1158,13 @@ RETURNING id, space_id, title, notes, done, chat_id, position, created_at, updat
 #[cfg(test)]
 #[path = "chat_spaces_tests.rs"]
 mod tests;
+
+// @port:workflows
+
+// @port:automations
+
+// @port:learning
+
+// @port:media
+
+// @port:chatmisc

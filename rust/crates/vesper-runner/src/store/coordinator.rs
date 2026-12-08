@@ -643,3 +643,13 @@ RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current
 #[cfg(test)]
 #[path = "coordinator_tests.rs"]
 mod tests;
+
+// @port:workflows
+
+// @port:automations
+
+// @port:learning
+
+// @port:media
+
+// @port:chatmisc

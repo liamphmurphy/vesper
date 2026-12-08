@@ -8,30 +8,61 @@
 
 pub mod approvals;
 pub mod attachments;
+pub mod audio;
+pub mod automations;
 pub mod brief;
 pub mod chat;
 pub mod chat_asides;
+pub mod chat_audio;
 pub mod chat_checklists;
 pub mod chat_classifiers;
 pub mod chat_compact;
+pub mod chat_dev_session;
 pub mod chat_edit;
 pub mod chat_followups;
 pub mod chat_fork;
+pub mod chat_images;
 pub mod chat_interrupt;
 pub mod chat_personas;
 pub mod chat_steer;
+pub mod chat_suggested_prompts;
+pub mod chat_svg;
 pub mod chat_tools;
+pub mod chat_videos;
+pub mod chatrefs;
 pub mod coordinator;
 pub mod coordinator_spec;
 pub mod files;
 pub mod handoff;
+pub mod handoff_artifacts;
+pub mod image_engine;
 pub mod inbox;
+pub mod learning;
+pub mod learning_advance;
+pub mod learning_content;
+pub mod learning_parts;
+pub mod learning_prompts;
+pub mod library;
+pub mod mockups;
+pub mod mp4;
+pub mod playgrounds;
+pub mod pr_feedback;
+pub mod pr_gates;
 pub mod repositories;
+pub mod research;
 pub mod schedule;
+pub mod scheduled;
 pub mod shellpolicy;
 pub mod spaces;
 pub mod subagents;
 pub mod toolpolicy;
+pub mod visuals;
+pub mod webfetch;
+pub mod workflow;
+pub mod workflow_actions;
+pub mod workflow_graph;
+pub mod workflow_images;
+pub mod zip_attachment;
 
 #[cfg(test)]
 mod tests;
@@ -119,6 +150,16 @@ pub struct Service {
     /// The repository catalog (Go `Repositories`); `None` builds one over
     /// `pool` and `secrets`.
     pub repository_catalog: Option<Arc<crate::repositories::Service>>,
+
+    // @port:workflows
+
+    // @port:automations
+
+    // @port:learning
+
+    // @port:media
+
+    // @port:chatmisc
 }
 
 impl std::fmt::Debug for Service {
@@ -149,6 +190,16 @@ impl Service {
             chat_work: None,
             transcripts: None,
             repository_catalog: None,
+
+            // @port:workflows
+
+            // @port:automations
+
+            // @port:learning
+
+            // @port:media
+
+            // @port:chatmisc
         }
     }
 }
