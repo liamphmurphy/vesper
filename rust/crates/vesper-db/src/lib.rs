@@ -8,12 +8,14 @@
 //!   `server/migrations/*.sql` files the Go binary embeds, so either server
 //!   can open a database the other migrated.
 //! - [`identity`]: users, browser sign-in codes and sessions.
+//! - [`seed`]: the first workspace on a fresh install.
 //! - `testdb` (feature `testdb`): template-cloned throwaway databases.
 
 pub mod identity;
 pub mod migrate;
 pub mod pool;
 mod readonly;
+pub mod seed;
 #[cfg(feature = "testdb")]
 pub mod testdb;
 
@@ -32,6 +34,8 @@ pub enum Error {
     Sqlx(#[from] sqlx::Error),
     #[error("{0}")]
     Migrate(String),
+    #[error("{0}")]
+    Seed(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
