@@ -18,6 +18,7 @@ pub mod microvm;
 pub mod pageview;
 pub mod personas;
 pub mod policy;
+pub mod prgates;
 pub mod repositories;
 pub mod runs;
 pub mod schedule;
