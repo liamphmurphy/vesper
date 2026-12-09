@@ -5384,6 +5384,7 @@ dependencies = [
  "percent-encoding",
  "quick-xml",
  "rand 0.8.8",
+ "rcgen",
  "regex",
  "reqwest",
  "rustls",

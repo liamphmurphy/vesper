@@ -44,6 +44,7 @@ vesper-realtime.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 vesper-db = { path = "../vesper-db", features = ["testdb"] }
