@@ -1,6 +1,22 @@
-//! Built-in vim modal multiline composer with `$EDITOR` (`Ctrl-G`) escape hatch.
+//! Multiline composer supporting Standard editing by default and opt-in Vim modal editing,
+//! with `$EDITOR` (`Ctrl-G`) escape hatch and `/` command palette trigger.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputStyle {
+    Standard,
+    Vim,
+}
+
+impl InputStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            InputStyle::Standard => "Standard",
+            InputStyle::Vim => "Vim",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposerMode {
@@ -22,6 +38,7 @@ pub enum ComposerAction {
     None,
     Submit(String),
     OpenExternalEditor,
+    OpenCommandPalette,
     FocusTranscript,
 }
 
@@ -30,6 +47,7 @@ pub struct Composer {
     lines: Vec<String>,
     row: usize,
     col: usize,
+    style: InputStyle,
     mode: ComposerMode,
     pending_d: bool,
     undo_stack: Vec<(Vec<String>, usize, usize)>,
@@ -43,13 +61,46 @@ impl Default for Composer {
 
 impl Composer {
     pub fn new() -> Self {
+        Self::with_style(InputStyle::Standard)
+    }
+
+    pub fn with_style(style: InputStyle) -> Self {
         Self {
             lines: vec![String::new()],
             row: 0,
             col: 0,
+            style,
             mode: ComposerMode::Insert,
             pending_d: false,
             undo_stack: Vec::new(),
+        }
+    }
+
+    pub fn input_style(&self) -> InputStyle {
+        self.style
+    }
+
+    pub fn set_input_style(&mut self, style: InputStyle) {
+        self.style = style;
+        self.mode = ComposerMode::Insert;
+        self.pending_d = false;
+        self.clamp_cursor();
+    }
+
+    pub fn toggle_input_style(&mut self) -> InputStyle {
+        let next = match self.style {
+            InputStyle::Standard => InputStyle::Vim,
+            InputStyle::Vim => InputStyle::Standard,
+        };
+        self.set_input_style(next);
+        next
+    }
+
+    pub fn footer_mode_label(&self) -> &'static str {
+        match (self.style, self.mode) {
+            (InputStyle::Standard, _) => "Standard",
+            (InputStyle::Vim, ComposerMode::Insert) => "Vim·INS",
+            (InputStyle::Vim, ComposerMode::Normal) => "Vim·NRM",
         }
     }
 
@@ -58,7 +109,10 @@ impl Composer {
     }
 
     pub fn set_mode(&mut self, mode: ComposerMode) {
-        self.mode = mode;
+        self.mode = match self.style {
+            InputStyle::Standard => ComposerMode::Insert,
+            InputStyle::Vim => mode,
+        };
         self.pending_d = false;
         self.clamp_cursor();
     }
@@ -69,6 +123,29 @@ impl Composer {
 
     pub fn cursor(&self) -> (usize, usize) {
         (self.row, self.col)
+    }
+
+    pub fn set_cursor_approx(&mut self, row: usize, col: usize) {
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        self.row = row.min(self.lines.len().saturating_sub(1));
+        self.col = col;
+        self.clamp_cursor();
+    }
+
+    pub fn insert_str(&mut self, s: &str) {
+        for ch in s.chars() {
+            if ch == '\n' {
+                self.insert_newline();
+            } else {
+                self.insert_char(ch);
+            }
+        }
+    }
+
+    pub fn submit_now(&mut self) -> ComposerAction {
+        self.submit_if_non_empty()
     }
 
     pub fn text(&self) -> String {
@@ -132,22 +209,39 @@ impl Composer {
             }
         }
 
-        match self.mode {
-            ComposerMode::Insert => self.handle_insert(key),
-            ComposerMode::Normal => self.handle_normal(key),
+        match (self.style, self.mode) {
+            (InputStyle::Standard, _) => self.handle_standard(key),
+            (InputStyle::Vim, ComposerMode::Insert) => self.handle_insert(key),
+            (InputStyle::Vim, ComposerMode::Normal) => self.handle_normal(key),
+        }
+    }
+
+    fn handle_standard(&mut self, key: KeyEvent) -> ComposerAction {
+        match key.code {
+            KeyCode::Esc => ComposerAction::FocusTranscript,
+            KeyCode::Char('/')
+                if !key.modifiers.contains(KeyModifiers::CONTROL) && self.is_empty() =>
+            {
+                ComposerAction::OpenCommandPalette
+            }
+            _ => self.handle_insert_common(key),
         }
     }
 
     fn handle_insert(&mut self, key: KeyEvent) -> ComposerAction {
-        match key.code {
-            KeyCode::Esc => {
-                self.mode = ComposerMode::Normal;
-                if self.col > 0 {
-                    self.col = self.col.saturating_sub(1);
-                }
-                self.clamp_cursor();
-                ComposerAction::None
+        if key.code == KeyCode::Esc {
+            self.mode = ComposerMode::Normal;
+            if self.col > 0 {
+                self.col = self.col.saturating_sub(1);
             }
+            self.clamp_cursor();
+            return ComposerAction::None;
+        }
+        self.handle_insert_common(key)
+    }
+
+    fn handle_insert_common(&mut self, key: KeyEvent) -> ComposerAction {
+        match key.code {
             KeyCode::Enter => {
                 if key.modifiers.contains(KeyModifiers::SHIFT)
                     || key.modifiers.contains(KeyModifiers::ALT)
