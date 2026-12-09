@@ -1,7 +1,7 @@
 //! Port of the sqlc queries in `server/internal/store/queries/code_review.sql` the
 //! runs and runner packages call.
 
-use super::models::ChatCodeReview;
+use super::models::{ChatCodeReview, PushRequest};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
@@ -132,4 +132,21 @@ RETURNING workspace_id, user_id, repo_url, auto_push, updated_at, gate_config, g
         .bind(&p.gate_storage)
         .fetch_optional(db)
         .await
+}
+
+/// `ChatPushRequests` (`code_review.sql`): the cards a chat shows: every
+/// request still open, and the latest decided ones.
+pub async fn chat_push_requests<'e>(
+    db: impl PgExecutor<'e>,
+    chat_id: Uuid,
+) -> sqlx::Result<Vec<PushRequest>> {
+    sqlx::query_as(
+        "SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report FROM (
+  SELECT * FROM push_requests WHERE chat_id = $1
+  ORDER BY (state IN ('staging', 'pending', 'pushing')) DESC, created_at DESC LIMIT 20
+) r ORDER BY created_at, id",
+    )
+    .bind(chat_id)
+    .fetch_all(db)
+    .await
 }
