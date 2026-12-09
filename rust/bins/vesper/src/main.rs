@@ -17,9 +17,13 @@
 //! ```
 
 mod commands;
+mod companion_tls;
+mod design_worker;
 mod logging;
 mod serve;
 mod subcommands;
+mod vz;
+mod workers;
 
 use std::process::ExitCode;
 
@@ -75,35 +79,108 @@ enum Command {
     Pack(PackArgs),
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    logging::init();
-    let cli = Cli::parse();
-    let shutdown = Shutdown::install();
-    let result = match cli.command.unwrap_or(Command::Serve) {
-        Command::Serve => serve::serve(shutdown).await,
-        Command::App(args) => subcommands::run_app(args, shutdown).await,
-        Command::AppImport(args) => subcommands::run_app_import(args, shutdown).await,
-        Command::Migrate => commands::migrate_only(shutdown).await,
-        Command::Runner => subcommands::run_runner(shutdown).await,
-        Command::Healthcheck => commands::healthcheck().await,
-        Command::Export(args) => subcommands::run_export(args, shutdown).await,
-        Command::Import(args) => subcommands::run_import(args, shutdown).await,
-        Command::SignInLink { args } => {
-            let code_only = args.first().is_some_and(|a| a == "-code");
-            commands::print_sign_in_link(code_only, shutdown).await
-        }
-        Command::LocalHarness { args } => subcommands::run_local_harness(args, shutdown).await,
-        Command::Doctor(args) => subcommands::run_doctor(args, shutdown).await,
-        Command::Pack(args) => subcommands::run_pack(args),
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(err = %format!("{err:#}"), "exit");
-            ExitCode::FAILURE
-        }
+/// Go's `flag` package accepts single-dash long flags (e.g. `vesper app
+/// -data-dir /x -addr 127.0.0.1:8080`, as `StackLaunch` in macOS passes).
+/// Normalize those known Go flags to `--<flag>` before `clap` parses them so
+/// both spellings work seamlessly while leaving `sign-in-link -code` and
+/// `local-harness` passthrough args untouched.
+fn normalize_go_flags(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    const GO_LONG_FLAGS: &[&str] = &[
+        "data-dir",
+        "addr",
+        "companion-addr",
+        "inspect",
+        "drop-secrets",
+        "password-file",
+        "replace",
+        "plaintext",
+        "output",
+        "json",
+        "repair",
+    ];
+    let mut out = Vec::new();
+    let mut iter = args.into_iter();
+    if let Some(bin) = iter.next() {
+        out.push(bin);
     }
+    let Some(subcmd) = iter.next() else {
+        return out;
+    };
+    let passthrough = matches!(subcmd.as_str(), "sign-in-link" | "local-harness");
+    out.push(subcmd);
+    if passthrough {
+        out.extend(iter);
+        return out;
+    }
+    let mut after_sep = false;
+    for arg in iter {
+        if after_sep {
+            out.push(arg);
+            continue;
+        }
+        if arg == "--" {
+            after_sep = true;
+            out.push(arg);
+            continue;
+        }
+        if let Some(rest) = arg.strip_prefix('-').filter(|r| !r.starts_with('-')) {
+            let name = rest.split_once('=').map_or(rest, |(k, _)| k);
+            if GO_LONG_FLAGS.contains(&name) {
+                out.push(format!("--{rest}"));
+                continue;
+            }
+        }
+        out.push(arg);
+    }
+    out
+}
+
+/// Worker thread stack size for the Tokio runtime (8 MiB, matching standard OS
+/// main-thread stacks so deep unoptimized debug futures in `vesper-runner` do
+/// not overflow Tokio's 2 MiB default worker stack).
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+fn main() -> ExitCode {
+    logging::init();
+    let cli = Cli::parse_from(normalize_go_flags(std::env::args()));
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(WORKER_STACK_BYTES)
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            tracing::error!(err = %err, "build tokio runtime");
+            return ExitCode::FAILURE;
+        }
+    };
+    runtime.block_on(async move {
+        let shutdown = Shutdown::install();
+        let result = match cli.command.unwrap_or(Command::Serve) {
+            Command::Serve => serve::serve(shutdown).await,
+            Command::App(args) => subcommands::run_app(args, shutdown).await,
+            Command::AppImport(args) => subcommands::run_app_import(args, shutdown).await,
+            Command::Migrate => commands::migrate_only(shutdown).await,
+            Command::Runner => subcommands::run_runner(shutdown).await,
+            Command::Healthcheck => commands::healthcheck().await,
+            Command::Export(args) => subcommands::run_export(args, shutdown).await,
+            Command::Import(args) => subcommands::run_import(args, shutdown).await,
+            Command::SignInLink { args } => {
+                let code_only = args.first().is_some_and(|a| a == "-code");
+                commands::print_sign_in_link(code_only, shutdown).await
+            }
+            Command::LocalHarness { args } => subcommands::run_local_harness(args, shutdown).await,
+            Command::Doctor(args) => subcommands::run_doctor(args, shutdown).await,
+            Command::Pack(args) => subcommands::run_pack(args),
+        };
+        match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                tracing::error!(err = %format!("{err:#}"), "exit");
+                ExitCode::FAILURE
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -285,6 +362,39 @@ mod tests {
                 archive: PathBuf::from("/tmp/backup.vesper.enc"),
             }))
         );
+    }
+
+    #[test]
+    fn parses_go_style_single_dash_flags() {
+        let norm = normalize_go_flags(
+            [
+                "vesper",
+                "app",
+                "-data-dir",
+                "/tmp/vesper-app",
+                "-addr",
+                "127.0.0.1:8080",
+                "-companion-addr=:8443",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        let cli = Cli::try_parse_from(norm).expect("go single-dash app");
+        assert_eq!(
+            cli.command,
+            Some(Command::App(AppArgs {
+                data_dir: Some(PathBuf::from("/tmp/vesper-app")),
+                addr: "127.0.0.1:8080".to_string(),
+                companion_addr: Some(":8443".to_string()),
+            }))
+        );
+
+        let sign = normalize_go_flags(
+            ["vesper", "sign-in-link", "-code"]
+                .into_iter()
+                .map(String::from),
+        );
+        assert_eq!(sign, vec!["vesper", "sign-in-link", "-code"]);
     }
 
     #[test]

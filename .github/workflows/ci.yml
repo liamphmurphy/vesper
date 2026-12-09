@@ -188,7 +188,7 @@ jobs:
           cache-dependency-path: server/go.sum
       - name: Build Rust sidecars for live stack E2E
         run: cargo build --manifest-path rust/Cargo.toml --bins
-      - name: Swift VesperCore ↔ live Go stack + fake-harness E2E
+      - name: Swift VesperCore ↔ live Rust stack + fake-harness E2E
         run: |
           brew install postgresql@17
           pgbin="$(brew --prefix postgresql@17)/bin"

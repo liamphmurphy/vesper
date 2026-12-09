@@ -3,29 +3,49 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::future::Future;
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow, bail};
+use axum::response::IntoResponse as _;
 use clap::{Args, Subcommand};
 use serde::Serialize;
+use tokio::io::AsyncReadExt as _;
 use tokio_util::sync::CancellationToken;
-use vesper_core::blob;
-use vesper_core::config::Config;
+use vesper_core::auth::hash_password;
+use vesper_core::blob::{self, BlobError};
+use vesper_core::config::{BlobConfig, Config};
+use vesper_core::error::AppError;
+use vesper_core::pgembed;
 use vesper_core::secrets::SecretBox;
 use vesper_dev::packs::{ExistingInventory, Pack, SCHEMA_VERSION_V1};
 use vesper_dev::transfer::{
     Exporter, Importer, Manifest, decrypt_archive_to_temp, inspect_archive_path, is_encrypted_file,
     key_fingerprint,
 };
-use vesper_runner::engine::backend::Fake;
-use vesper_runner::engine::runner_lifecycle::{Config as RunnerConfig, Runner};
+use vesper_http::{AppState, router as http_router, session};
+use vesper_realtime::hub::Hub;
+use vesper_runner::engine::backend::{Backend, Fake};
+use vesper_runner::engine::microvm_backend::{
+    DEFAULT_CACHE_DROP_DELAY, DEFAULT_PAUSE_SETTLE_DELAY, MicroVm, MicroVmConfig,
+};
+use vesper_runner::engine::runner_lifecycle::{
+    AttachmentStore, BackendCaps, Blobs, Config as RunnerConfig, Runner,
+};
+use vesper_runner::microvm::{CacheStore, CacheStoreConfig, INTERNAL_API_HOST, VzDriver};
+use vesper_runner::vmdeps::DEFAULT_NIXPKGS_REV;
 
 use crate::commands::{Shutdown, connect};
+use crate::companion_tls::CompanionTlsServer;
+use crate::design_worker::{self, DesignWorkerProcess};
 use crate::serve;
+use crate::vz::{self, RootfsStatus, VzProcess};
+use crate::workers::{AppWorkers, WorkerDeps};
 
 // ---------------------------------------------------------------------------
 // Argument structs
@@ -204,10 +224,199 @@ pub fn is_loopback_host_port(addr: &str) -> bool {
 // `vesper runner`
 // ---------------------------------------------------------------------------
 
+struct BlobAdapter(Arc<blob::Store>);
+
+fn map_blob_err(err: BlobError) -> AppError {
+    match err {
+        BlobError::NotFound => AppError::NotFound,
+        other => AppError::Internal(Box::new(other)),
+    }
+}
+
+impl Blobs for BlobAdapter {
+    fn put<'a>(
+        &'a self,
+        bucket: &'a str,
+        key: &'a str,
+        body: Vec<u8>,
+        content_type: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + 'a>> {
+        Box::pin(async move {
+            let size = u64::try_from(body.len()).unwrap_or(u64::MAX);
+            self.0
+                .put(bucket, key, body.as_slice(), size, content_type)
+                .await
+                .map_err(map_blob_err)
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        bucket: &'a str,
+        key: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + 'a>> {
+        Box::pin(async move { self.0.delete(bucket, key).await.map_err(map_blob_err) })
+    }
+}
+
+impl AttachmentStore for BlobAdapter {
+    fn delete<'a>(
+        &'a self,
+        bucket: &'a str,
+        key: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + 'a>> {
+        Box::pin(async move { self.0.delete(bucket, key).await.map_err(map_blob_err) })
+    }
+
+    fn get<'a>(
+        &'a self,
+        bucket: &'a str,
+        key: &'a str,
+        limit: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, AppError>> + Send + 'a>> {
+        Box::pin(async move {
+            let obj = self.0.get(bucket, key).await.map_err(map_blob_err)?;
+            let mut buf = Vec::new();
+            let read_res = if limit > 0 {
+                obj.body.take(limit).read_to_end(&mut buf).await
+            } else {
+                let mut reader = obj.body;
+                reader.read_to_end(&mut buf).await
+            };
+            read_res.map_err(|e| AppError::Internal(Box::new(e)))?;
+            Ok(buf)
+        })
+    }
+}
+
+fn build_fake_backend(data_dir: PathBuf) -> Arc<Fake> {
+    let mut bins = HashMap::new();
+    if let Ok(b) = std::env::var("RUNNER_CLAUDE_BIN")
+        && !b.trim().is_empty()
+    {
+        bins.insert("claude".to_string(), b);
+    }
+    if let Ok(b) = std::env::var("RUNNER_CODEX_BIN")
+        && !b.trim().is_empty()
+    {
+        bins.insert("codex".to_string(), b);
+    }
+    if let Ok(b) = std::env::var("RUNNER_ANTIGRAVITY_BIN")
+        && !b.trim().is_empty()
+    {
+        bins.insert("agy".to_string(), b);
+    }
+    Arc::new(Fake {
+        dir: data_dir,
+        bins,
+        env: None,
+    })
+}
+
+fn microvm_caps(mv: &Arc<MicroVm>) -> BackendCaps {
+    BackendCaps {
+        host_folders: Some(Arc::clone(mv) as _),
+        spares: Some(Arc::clone(mv) as _),
+        login_starter: Some(Arc::clone(mv) as _),
+        dependency_cache_dir: mv.dependency_cache_dir().to_string(),
+        services: Some(Arc::clone(mv) as _),
+        docker_proxy: Some(Arc::clone(mv) as _),
+        run_deps: Some(Arc::clone(mv) as _),
+        batch_prewarm: Some(Arc::clone(mv) as _),
+        cache_lru: Some(Arc::clone(mv) as _),
+        playground: Some(Arc::clone(mv) as _),
+        dev_workspace: Some(Arc::clone(mv) as _),
+        run_pty: Some(Arc::clone(mv) as _),
+        ..BackendCaps::default()
+    }
+}
+
+async fn build_microvm_backend(
+    cfg: &Config,
+    vm_dir: &Path,
+    data_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    mcp_url: String,
+    api_handler: Option<axum::Router>,
+    api_upstream: String,
+) -> anyhow::Result<(Arc<MicroVm>, Option<VzProcess>, PathBuf)> {
+    let rootfs_path = vz::resolve_rootfs_path(&cfg.runner.rootfs_path, data_dir, exe_dir)
+        .ok_or_else(|| anyhow!("microvm rootfs (agent-base.erofs) not found"))?;
+    build_microvm_backend_with_rootfs(
+        cfg,
+        vm_dir,
+        data_dir,
+        exe_dir,
+        rootfs_path,
+        mcp_url,
+        api_handler,
+        api_upstream,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_microvm_backend_with_rootfs(
+    cfg: &Config,
+    vm_dir: &Path,
+    data_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    rootfs_path: PathBuf,
+    mcp_url: String,
+    api_handler: Option<axum::Router>,
+    api_upstream: String,
+) -> anyhow::Result<(Arc<MicroVm>, Option<VzProcess>, PathBuf)> {
+    let kernel_path = vz::resolve_kernel_path(&cfg.runner.kernel_path, data_dir, exe_dir)
+        .ok_or_else(|| anyhow!("microvm kernel (vmlinux) not found"))?;
+
+    let (socket_path, vz_proc) = if let Ok(sock) = std::env::var("VESPER_VZ_SOCKET")
+        && !sock.trim().is_empty()
+    {
+        (PathBuf::from(sock.trim()), None)
+    } else {
+        let env_bin = std::env::var("VESPER_VZ_BIN").ok();
+        let vz_bin = vz::resolve_vz_bin(env_bin.as_deref(), exe_dir)
+            .ok_or_else(|| anyhow!("vesper-vz helper binary not found (set VESPER_VZ_BIN or stage macos/staged/bin/vesper-vz)"))?;
+        let sock = vm_dir.join("vesper-vz.sock");
+        let proc = VzProcess::spawn(&vz_bin, sock.clone()).await?;
+        (sock, Some(proc))
+    };
+
+    let driver = Arc::new(VzDriver::new(socket_path));
+    let cache_store = CacheStore::new(CacheStoreConfig {
+        dir: vm_dir.join("caches"),
+        ..CacheStoreConfig::default()
+    })
+    .ok()
+    .map(Arc::new);
+
+    let mv = Arc::new(MicroVm::new(MicroVmConfig {
+        driver: Some(driver),
+        state_dir: vm_dir.to_path_buf(),
+        kernel_path,
+        rootfs_path: rootfs_path.clone(),
+        host_workspaces: cfg.runner.host_workspaces.clone(),
+        cpus: cfg.runner.cpus,
+        memory_mb: cfg.runner.memory_mb,
+        pids_limit: cfg.runner.pids_limit,
+        warm_ttl: cfg.runner.warm_ttl,
+        cache_drop_delay: DEFAULT_CACHE_DROP_DELAY,
+        pause_settle_delay: DEFAULT_PAUSE_SETTLE_DELAY,
+        spare_vms: usize::try_from(cfg.runner.spare_vms.max(0)).unwrap_or(0),
+        mcp_url,
+        api_handler,
+        api_upstream,
+        cache_store,
+        nixpkgs_rev: DEFAULT_NIXPKGS_REV.to_string(),
+        ..MicroVmConfig::default()
+    }));
+    Ok((mv, vz_proc, rootfs_path))
+}
+
 pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     let cfg = Config::from_env()?;
     let pool = connect(&cfg, shutdown.clone()).await?;
-    let blobs = blob::Store::new(&cfg.blob);
+    let blobs = Arc::new(blob::Store::new(&cfg.blob));
     tokio::time::timeout(Duration::from_secs(60), blobs.ensure_buckets())
         .await
         .map_err(|_| anyhow!("context deadline exceeded"))??;
@@ -216,39 +425,51 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     let data_dir = std::env::var("RUNNER_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir().join("vesper-runs"));
+    let host_mcp_url = std::env::var("RUNNER_MCP_URL")
+        .unwrap_or_else(|_| format!("{}/mcp", cfg.public_url.trim_end_matches('/')));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
 
-    let backend: Arc<dyn vesper_runner::engine::backend::Backend> = match backend_name
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
+    let mut vz_proc: Option<VzProcess> = None;
+    let mut microvm_handle: Option<Arc<MicroVm>> = None;
+    let mut caps = BackendCaps::default();
+    let mcp_url: String;
+
+    let backend: Arc<dyn Backend> = match backend_name.trim().to_ascii_lowercase().as_str() {
         "" | "fake" => {
-            let mut bins = HashMap::new();
-            if let Ok(b) = std::env::var("RUNNER_CLAUDE_BIN")
-                && !b.trim().is_empty()
-            {
-                bins.insert("claude".to_string(), b);
-            }
-            if let Ok(b) = std::env::var("RUNNER_CODEX_BIN")
-                && !b.trim().is_empty()
-            {
-                bins.insert("codex".to_string(), b);
-            }
-            if let Ok(b) = std::env::var("RUNNER_ANTIGRAVITY_BIN")
-                && !b.trim().is_empty()
-            {
-                bins.insert("agy".to_string(), b);
-            }
-            Arc::new(Fake {
-                dir: data_dir,
-                bins,
-                env: None,
-            })
+            mcp_url = host_mcp_url.clone();
+            let fake = build_fake_backend(data_dir);
+            caps.turn_gate = Some(Arc::clone(&fake) as _);
+            fake
+        }
+        "microvm" => {
+            mcp_url = std::env::var("RUNNER_MCP_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("http://{INTERNAL_API_HOST}/mcp"));
+            let vm_dir = if cfg.runner.vm_dir.trim().is_empty() {
+                data_dir.join("vm")
+            } else {
+                PathBuf::from(cfg.runner.vm_dir.trim())
+            };
+            let (mv, proc, _rootfs) = build_microvm_backend(
+                &cfg,
+                &vm_dir,
+                None,
+                exe_dir.as_deref(),
+                mcp_url.clone(),
+                None,
+                cfg.public_url.clone(),
+            )
+            .await?;
+            caps = microvm_caps(&mv);
+            vz_proc = proc;
+            microvm_handle = Some(Arc::clone(&mv));
+            mv
         }
         other => {
-            bail!(
-                "runner backend {other:?} is not supported in standalone Rust runner yet (set RUNNER_BACKEND=fake)"
-            );
+            bail!("runner backend {other:?} is not supported (want \"fake\" or \"microvm\")");
         }
     };
 
@@ -260,8 +481,6 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(2);
-    let mcp_url = std::env::var("RUNNER_MCP_URL")
-        .unwrap_or_else(|_| format!("{}/mcp", cfg.public_url.trim_end_matches('/')));
     let repo_map = std::env::var("RUNNER_REPO_MAP")
         .ok()
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
@@ -270,17 +489,41 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
         id: runner_id.clone(),
         max_concurrent,
         mcp_url,
+        host_mcp_url,
+        grace: Duration::from_secs(30),
         log_bucket: "run-logs".to_string(),
         attachment_bucket: cfg.blob.artifact_bucket.clone(),
         version: cfg.version.clone(),
+        chat_idle_ttl: cfg.runner.chat_idle_ttl,
+        max_hold: cfg.runner.max_hold,
+        max_hold_attempts: i32::try_from(cfg.runner.max_hold_attempts).unwrap_or(i32::MAX),
         repo_map,
         ..RunnerConfig::default()
     };
 
-    let runner = Arc::new(Runner::new(rcfg, pool.clone(), backend));
+    let mut runner = Runner::new(rcfg, pool.clone(), backend);
+    runner.caps = caps;
+    if let Some(mv) = &microvm_handle {
+        runner.host_git = Some(Arc::clone(mv) as _);
+    }
+    let blob_adapter = Arc::new(BlobAdapter(blobs));
+    runner.blobs = Some(Arc::clone(&blob_adapter) as _);
+    runner.attachments = Some(blob_adapter as _);
+    runner.secret_box = SecretBox::new(cfg.secrets_key.trim())
+        .ok()
+        .flatten()
+        .map(Arc::new);
+
+    let runner = Arc::new(runner);
     tracing::info!(runner_id = %runner_id, backend = %backend_name, "runner starting");
     let cancel = shutdown_token(shutdown);
     let res = runner.run(cancel).await;
+    if let Some(mv) = microvm_handle {
+        let _ = mv.close().await;
+    }
+    if let Some(proc) = vz_proc {
+        proc.stop().await;
+    }
     pool.close().await;
     res.map_err(|e| anyhow!("{e}"))
 }
@@ -637,6 +880,21 @@ struct AppRuntimeMetadata {
     pid: u32,
 }
 
+fn resolve_postgres_bin_dir(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("VESPER_POSTGRES_BIN_DIR")
+        && !raw.trim().is_empty()
+    {
+        return Some(PathBuf::from(raw.trim()));
+    }
+    if let Some(parent) = exe_dir.and_then(Path::parent) {
+        let cand = parent.join("postgres").join("bin");
+        if cand.join("postgres").is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 pub async fn run_app(args: AppArgs, shutdown: Shutdown) -> anyhow::Result<()> {
     // Security invariant: desktop mode never disables session cookies.
     if let Ok(v) = std::env::var("VESPER_NO_SIGNIN") {
@@ -654,7 +912,7 @@ pub async fn run_app(args: AppArgs, shutdown: Shutdown) -> anyhow::Result<()> {
         bail!("vesper app requires a 32-byte base64 SECRETS_KEY");
     }
 
-    let data_dir = args.data_dir.unwrap_or_else(default_app_data_dir);
+    let data_dir = args.data_dir.clone().unwrap_or_else(default_app_data_dir);
     if data_dir.as_os_str().is_empty() {
         bail!("vesper app: data-dir is required");
     }
@@ -667,30 +925,404 @@ pub async fn run_app(args: AppArgs, shutdown: Shutdown) -> anyhow::Result<()> {
             .with_context(|| format!("create app dir {}", data_dir.join(sub).display()))?;
     }
 
-    let db_url = std::env::var("DATABASE_URL").unwrap_or_default();
-    if db_url.trim().is_empty() {
-        bail!(
-            "vesper app: DATABASE_URL is not set (embedded Postgres supervisor is not yet bundled in the Rust binary; start Postgres and set DATABASE_URL)"
-        );
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+
+    // Use explicit DATABASE_URL when provided (tests/external DB); otherwise
+    // supervise the bundled PostgreSQL 17 cluster over a Unix socket.
+    let mut pg_cluster: Option<pgembed::Cluster> = None;
+    let db_url = if let Ok(url) = std::env::var("DATABASE_URL")
+        && !url.trim().is_empty()
+    {
+        url.trim().to_string()
+    } else {
+        let pg_cfg = pgembed::Config {
+            bin_dir: resolve_postgres_bin_dir(exe_dir.as_deref()),
+            data_dir: data_dir.join("postgres"),
+            database: "vesper".to_string(),
+            user: "vesper".to_string(),
+            log_path: Some(data_dir.join("logs").join("postgres.log")),
+            ..pgembed::Config::default()
+        };
+        let cluster = pgembed::Cluster::start(pg_cfg)
+            .await
+            .context("embedded postgres")?;
+        let dsn = cluster.dsn().to_string();
+        pg_cluster = Some(cluster);
+        dsn
+    };
+
+    let run_result = run_app_with_db(&args, &data_dir, exe_dir.as_deref(), &db_url, shutdown).await;
+
+    if let Some(cluster) = pg_cluster
+        && let Err(err) = cluster.stop(pgembed::STOP_GRACE).await
+    {
+        tracing::warn!(err = %err, "embedded postgres shutdown warning");
     }
 
+    run_result
+}
+
+fn is_allowed_loopback_host(host: &str, port: u16) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    lower == format!("127.0.0.1:{port}")
+        || lower == format!("localhost:{port}")
+        || lower == format!("[::1]:{port}")
+}
+
+/// Refuses requests whose `Host` header is not a loopback name for `port`,
+/// mirroring `loopbackHostOnly` in `server/cmd/vesper/app.go`.
+///
+/// Applied ONLY to the outer `127.0.0.1` listener — NOT to the in-process
+/// `MicroVm` router (`api.vesper.internal`) or the companion TLS listener.
+fn wrap_loopback_host_only(router: axum::Router, port: u16) -> axum::Router {
+    router.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| async move {
+            let host = req
+                .headers()
+                .get(axum::http::header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .or_else(|| req.uri().authority().map(|a| a.as_str()))
+                .unwrap_or("");
+            if !is_allowed_loopback_host(host, port) {
+                return (axum::http::StatusCode::MISDIRECTED_REQUEST, "unknown host")
+                    .into_response();
+            }
+            next.run(req).await
+        },
+    ))
+}
+
+async fn run_app_with_db(
+    args: &AppArgs,
+    data_dir: &Path,
+    exe_dir: Option<&Path>,
+    db_url: &str,
+    shutdown: Shutdown,
+) -> anyhow::Result<()> {
+    let mut cfg = Config::from_env()?;
+    cfg.database_url = db_url.to_string();
+    cfg.blob = BlobConfig {
+        dir: data_dir.join("blobs"),
+        artifact_bucket: cfg.blob.artifact_bucket.clone(),
+        buckets: cfg.blob.buckets.clone(),
+    };
+    cfg.no_sign_in = false;
+
+    let pool = connect(&cfg, shutdown.clone()).await?;
+    let blobs = Arc::new(blob::Store::new(&cfg.blob));
+    tokio::time::timeout(Duration::from_secs(60), blobs.ensure_buckets())
+        .await
+        .map_err(|_| anyhow!("context deadline exceeded"))??;
+
+    let seed_opts = vesper_db::seed::Options {
+        demo: false,
+        user_name: cfg.local_user_name.clone(),
+        user_email: cfg.local_user_email.clone(),
+    };
+    vesper_db::seed::run(&pool, &seed_opts, hash_password)
+        .await
+        .context("seed")?;
+
+    // Seal onboarding claim immediately BEFORE opening the HTTP listener so
+    // unauthenticated requests cannot claim the workspace.
+    sqlx::query("UPDATE users SET claimed_at = COALESCE(claimed_at, now())")
+        .execute(&pool)
+        .await
+        .context("seal local user claim")?;
+
+    let listener = serve::bind(&args.addr).await?;
+    let bound_addr = listener.local_addr()?;
+    let base_url = format!("http://{bound_addr}");
+    cfg.public_url = base_url.clone();
+    cfg.web_url = base_url.clone();
+
     let meta = AppRuntimeMetadata {
-        url: format!("http://{}", args.addr),
-        database_url: db_url,
+        url: base_url.clone(),
+        database_url: db_url.to_string(),
         pid: std::process::id(),
     };
     let meta_path = data_dir.join("runtime.json");
-    fs::write(&meta_path, serde_json::to_vec_pretty(&meta)?)
-        .with_context(|| format!("write {}", meta_path.display()))?;
+    let mut meta_bytes = serde_json::to_vec_pretty(&meta)?;
+    meta_bytes.push(b'\n');
+    fs::write(&meta_path, &meta_bytes).with_context(|| format!("write {}", meta_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&meta_path, fs::Permissions::from_mode(0o600));
+    }
+
+    let hub = Hub::new();
+    let hub_task = tokio::spawn({
+        let (hub, pool, stop) = (hub.clone(), pool.clone(), shutdown.clone());
+        async move { hub.run(pool, stop.wait()).await }
+    });
+
+    let bg_cancel = shutdown_token(shutdown.clone());
+
+    let design_worker_dir = design_worker::resolve_design_worker_dir(exe_dir);
+    let mut design_worker: Option<DesignWorkerProcess> = None;
+    if let Some(worker_dir) = &design_worker_dir {
+        let token = design_worker::random_hex_16();
+        let log_path = data_dir.join("logs").join("design-worker.log");
+        match DesignWorkerProcess::start(worker_dir, exe_dir, token, Some(&log_path)).await {
+            Ok(proc) => {
+                tracing::info!(
+                    url = %proc.url(),
+                    port = proc.port(),
+                    dir = %worker_dir.display(),
+                    "design worker ready"
+                );
+                design_worker = Some(proc);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    err = %err,
+                    dir = %worker_dir.display(),
+                    "design worker failed to start; continuing without design worker"
+                );
+            }
+        }
+    }
+
+    let secret_box = SecretBox::new(cfg.secrets_key.trim())
+        .ok()
+        .flatten()
+        .map(Arc::new);
+
+    let mut state = AppState::new(
+        pool.clone(),
+        hub.clone(),
+        Arc::clone(&blobs),
+        cfg.version.as_str(),
+    )
+    .with_urls(base_url.as_str(), base_url.as_str());
+    state.anonymous_api = false;
+    state.companion_enabled = args
+        .companion_addr
+        .as_deref()
+        .is_some_and(|a| !a.trim().is_empty());
+
+    let workers = AppWorkers::start(WorkerDeps {
+        pool: pool.clone(),
+        blobs: Arc::clone(&blobs),
+        artifact_bucket: cfg.blob.artifact_bucket.clone(),
+        data_dir: data_dir.to_path_buf(),
+        secret_box: secret_box.clone(),
+        runs: Arc::clone(&state.runs),
+        pr_sync_interval_secs: cfg.pr_sync_interval_secs,
+        memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
+        cancel: bg_cancel.clone(),
+    })
+    .await;
+
+    let local_leases = Arc::clone(&state.local_leases);
+    let rootfs_status = Arc::new(RwLock::new(RootfsStatus::checking()));
+    // Mount `/api/v1/system/vm-image` outside auth middleware so the native shell
+    // can poll VM image readiness during startup (matching Go's `buildAppMux`).
+    let api_router = vz::vm_image_router(Arc::clone(&rootfs_status)).merge(http_router(state));
+
+    // Companion TLS listener intentionally omits `loopback_host_only` because
+    // LAN/Tailscale clients connect by IP or MagicDNS and authenticate via TLS
+    // + paired bearer token / session cookie.
+    let mut companion_server: Option<CompanionTlsServer> = None;
+    if let Some(caddr) = args
+        .companion_addr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let srv = CompanionTlsServer::start(
+            caddr,
+            &data_dir.join("companion"),
+            api_router.clone(),
+            hub.clone(),
+            bg_cancel.clone(),
+        )
+        .await?;
+        companion_server = Some(srv);
+    }
+
+    let disable_runner = std::env::var("VESPER_APP_DISABLE_RUNNER")
+        .ok()
+        .is_some_and(|v| v.trim() == "1");
+
+    let runner_cancel = CancellationToken::new();
+    let mut runner_task: Option<tokio::task::JoinHandle<()>> = None;
+
+    if !disable_runner {
+        let backend_env = std::env::var("RUNNER_BACKEND").unwrap_or_default();
+        let is_fake = backend_env.trim().eq_ignore_ascii_case("fake");
+        let host_mcp_url = format!("{base_url}/mcp");
+        let mcp_url = if is_fake {
+            host_mcp_url.clone()
+        } else {
+            format!("http://{INTERNAL_API_HOST}/mcp")
+        };
+        let max_concurrent = std::env::var("RUNNER_MAX_CONCURRENT")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or_else(|| usize::try_from(cfg.runner.max_concurrent.max(1)).unwrap_or(2));
+        let rcfg = RunnerConfig {
+            id: format!("app-runner-{}", uuid::Uuid::new_v4()),
+            max_concurrent,
+            mcp_url: mcp_url.clone(),
+            host_mcp_url,
+            grace: Duration::from_secs(30),
+            log_bucket: "run-logs".to_string(),
+            attachment_bucket: cfg.blob.artifact_bucket.clone(),
+            version: cfg.version.clone(),
+            require_harness_key: !is_fake,
+            chat_idle_ttl: cfg.runner.chat_idle_ttl,
+            max_hold: cfg.runner.max_hold,
+            max_hold_attempts: i32::try_from(cfg.runner.max_hold_attempts).unwrap_or(i32::MAX),
+            repo_map: cfg.runner.repo_map,
+            ..RunnerConfig::default()
+        };
+
+        if is_fake {
+            if let Ok(mut g) = rootfs_status.write() {
+                *g = RootfsStatus::ready(&data_dir.join("images"));
+            }
+            let fake = build_fake_backend(data_dir.join("runs"));
+            let caps = BackendCaps {
+                turn_gate: Some(Arc::clone(&fake) as _),
+                ..BackendCaps::default()
+            };
+            let mut runner = Runner::new(rcfg, pool.clone(), fake).with_local_leases(local_leases);
+            runner.caps = caps;
+            let blob_adapter = Arc::new(BlobAdapter(Arc::clone(&blobs)));
+            runner.blobs = Some(Arc::clone(&blob_adapter) as _);
+            runner.attachments = Some(blob_adapter as _);
+            runner.events = Some(Arc::new(hub.clone()));
+            runner.secret_box = secret_box;
+            let runner = Arc::new(runner);
+            let cancel = runner_cancel.clone();
+            runner_task = Some(tokio::spawn(async move {
+                if let Err(err) = runner.run(cancel).await {
+                    tracing::warn!(err = %err, "embedded runner stopped with error");
+                }
+            }));
+        } else {
+            // Ensure rootfs (potentially downloading with live `/api/v1/system/vm-image`
+            // progress) and boot the microVM backend asynchronously so `vesper app`
+            // prints `VESPER_READY_URL=` and serves HTTP immediately.
+            let cfg_clone = cfg.clone();
+            let data_dir_buf = data_dir.to_path_buf();
+            let exe_dir_buf = exe_dir.map(Path::to_path_buf);
+            let api_router_clone = api_router.clone();
+            let base_url_clone = base_url.clone();
+            let pool_clone = pool.clone();
+            let blobs_clone = Arc::clone(&blobs);
+            let hub_clone = hub.clone();
+            let rootfs_status_clone = Arc::clone(&rootfs_status);
+            let cancel = runner_cancel.clone();
+            runner_task = Some(tokio::spawn(async move {
+                let rootfs_res = tokio::select! {
+                    r = vz::ensure_rootfs(
+                        &cfg_clone.runner.rootfs_path,
+                        &data_dir_buf,
+                        exe_dir_buf.as_deref(),
+                        Arc::clone(&rootfs_status_clone),
+                    ) => r,
+                    () = cancel.cancelled() => return,
+                };
+                let rootfs_path = match rootfs_res {
+                    Ok(p) => p,
+                    Err(err) => {
+                        tracing::warn!(err = %err, "vesper app rootfs unavailable; microvm runner inactive");
+                        return;
+                    }
+                };
+                let vm_dir = data_dir_buf.join("vm");
+                let (mv, vz_proc, _rootfs) = match build_microvm_backend_with_rootfs(
+                    &cfg_clone,
+                    &vm_dir,
+                    Some(&data_dir_buf),
+                    exe_dir_buf.as_deref(),
+                    rootfs_path,
+                    mcp_url,
+                    Some(api_router_clone),
+                    base_url_clone,
+                )
+                .await
+                {
+                    Ok(tuple) => tuple,
+                    Err(err) => {
+                        tracing::warn!(err = %err, "vesper app microvm runner inactive");
+                        if let Ok(mut g) = rootfs_status_clone.write() {
+                            *g = RootfsStatus::error(err.to_string());
+                        }
+                        return;
+                    }
+                };
+                let caps = microvm_caps(&mv);
+                let mut runner = Runner::new(rcfg, pool_clone, Arc::clone(&mv) as Arc<dyn Backend>)
+                    .with_local_leases(local_leases);
+                runner.caps = caps;
+                runner.host_git = Some(Arc::clone(&mv) as _);
+                let blob_adapter = Arc::new(BlobAdapter(blobs_clone));
+                runner.blobs = Some(Arc::clone(&blob_adapter) as _);
+                runner.attachments = Some(blob_adapter as _);
+                runner.events = Some(Arc::new(hub_clone));
+                runner.secret_box = secret_box;
+                let runner = Arc::new(runner);
+                if let Err(err) = runner.run(cancel).await {
+                    tracing::warn!(err = %err, "embedded microvm runner stopped with error");
+                }
+                let _ = mv.close().await;
+                if let Some(proc) = vz_proc {
+                    proc.stop().await;
+                }
+            }));
+        }
+    }
+
+    // The native macOS shell (`StackController.swift`) reads VESPER_SIGN_IN_CODE
+    // and VESPER_READY_URL from stdout before redeeming a session cookie.
+    if std::env::var("VESPER_APP_SIGN_IN_CODE")
+        .ok()
+        .is_some_and(|v| v.trim() == "stdout")
+    {
+        let code = session::new_sign_in_code(&pool)
+            .await
+            .context("sign-in code")?;
+        println!("VESPER_SIGN_IN_CODE={code}");
+    }
+    println!("VESPER_READY_URL={base_url}");
+    let _ = io::stdout().flush();
 
     tracing::info!(
+        url = %base_url,
         data_dir = %data_dir.display(),
-        addr = %args.addr,
-        companion_addr = ?args.companion_addr,
-        "starting vesper app supervisor"
+        design_worker_url = design_worker.as_ref().map(DesignWorkerProcess::url),
+        companion_addr = companion_server.as_ref().map(|s| s.local_addr().to_string()),
+        companion_fingerprint = companion_server.as_ref().map(CompanionTlsServer::fingerprint_sha256),
+        "vesper app ready"
     );
 
-    let res = serve::serve(shutdown).await;
+    // Only the outer loopback listener checks `Host`: microVMs reach
+    // `api_router` in-process as `api.vesper.internal`, and companion clients
+    // reach it over TLS by LAN/Tailscale IP or MagicDNS.
+    let outer_router = wrap_loopback_host_only(api_router, bound_addr.port());
+    let res = serve::serve_router(listener, outer_router, hub.clone(), shutdown).await;
+
+    bg_cancel.cancel();
+    runner_cancel.cancel();
+    workers.stop().await;
+    if let Some(srv) = companion_server {
+        srv.stop().await;
+    }
+    if let Some(handle) = runner_task {
+        let _ = tokio::time::timeout(Duration::from_secs(35), handle).await;
+    }
+    if let Some(dw) = design_worker {
+        dw.stop().await;
+    }
+    hub.close();
+    hub_task.abort();
+    pool.close().await;
     let _ = fs::remove_file(&meta_path);
     res
 }
@@ -805,7 +1437,7 @@ pub async fn run_app_import(args: AppImportArgs, shutdown: Shutdown) -> anyhow::
         return Ok(());
     }
 
-    let data_dir = args.data_dir.unwrap_or_else(default_app_data_dir);
+    let data_dir = args.data_dir.clone().unwrap_or_else(default_app_data_dir);
     if data_dir.as_os_str().is_empty() {
         bail!("vesper app-import: data-dir is required");
     }
@@ -823,10 +1455,46 @@ pub async fn run_app_import(args: AppImportArgs, shutdown: Shutdown) -> anyhow::
         }
     }
 
+    for sub in ["postgres", "blobs", "logs"] {
+        fs::create_dir_all(data_dir.join(sub))
+            .with_context(|| format!("create app-import dir {}", data_dir.join(sub).display()))?;
+    }
+
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+
+    let mut pg_cluster: Option<pgembed::Cluster> = None;
+    let db_url = if let Ok(url) = std::env::var("DATABASE_URL")
+        && !url.trim().is_empty()
+    {
+        url.trim().to_string()
+    } else {
+        let pg_cfg = pgembed::Config {
+            bin_dir: resolve_postgres_bin_dir(exe_dir.as_deref()),
+            data_dir: data_dir.join("postgres"),
+            database: "vesper".to_string(),
+            user: "vesper".to_string(),
+            log_path: Some(data_dir.join("logs").join("postgres.log")),
+            ..pgembed::Config::default()
+        };
+        let cluster = pgembed::Cluster::start(pg_cfg)
+            .await
+            .context("embedded postgres")?;
+        let dsn = cluster.dsn().to_string();
+        pg_cluster = Some(cluster);
+        dsn
+    };
+
     let cfg = Config::from_env()?;
     let pool = tokio::select! {
-        r = vesper_db::open(&cfg.database_url, Duration::from_secs(60)) => r?,
-        () = shutdown.wait() => bail!("context canceled"),
+        r = vesper_db::open(&db_url, Duration::from_secs(60)) => r?,
+        () = shutdown.wait() => {
+            if let Some(cluster) = pg_cluster {
+                let _ = cluster.stop(pgembed::STOP_GRACE).await;
+            }
+            bail!("context canceled");
+        }
     };
 
     let mut blob_cfg = cfg.blob.clone();
@@ -853,5 +1521,59 @@ pub async fn run_app_import(args: AppImportArgs, shutdown: Shutdown) -> anyhow::
     };
 
     pool.close().await;
+    if let Some(cluster) = pg_cluster
+        && let Err(err) = cluster.stop(pgembed::STOP_GRACE).await
+    {
+        tracing::warn!(err = %err, "embedded postgres shutdown warning");
+    }
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use axum::routing::get;
+    use tower::ServiceExt as _;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn loopback_host_only_allows_loopback_and_rejects_rebind_hosts() {
+        let base = axum::Router::new().route("/ok", get(|| async { "ok" }));
+        let app = wrap_loopback_host_only(base, 8080);
+
+        for good in [
+            "127.0.0.1:8080",
+            "localhost:8080",
+            "LOCALHOST:8080",
+            "[::1]:8080",
+        ] {
+            let req = Request::builder()
+                .uri("/ok")
+                .header(header::HOST, good)
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "host={good}");
+        }
+
+        for bad in [
+            "evil.example:8080",
+            "127.0.0.1:9999",
+            "localhost",
+            "api.vesper.internal",
+            "",
+        ] {
+            let mut builder = Request::builder().uri("/ok");
+            if !bad.is_empty() {
+                builder = builder.header(header::HOST, bad);
+            }
+            let req = builder.body(Body::empty()).unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::MISDIRECTED_REQUEST, "host={bad}");
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+            assert_eq!(bytes.as_ref(), b"unknown host", "host={bad}");
+        }
+    }
 }

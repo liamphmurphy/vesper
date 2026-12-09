@@ -12,7 +12,10 @@ pub mod dev_phase2;
 pub mod knowledge;
 pub mod library_spaces;
 pub mod local_runner;
+pub mod media_voice;
 pub mod personas_workflows;
+pub mod secrets_backup;
+pub mod sessions_research;
 
 use axum::Router;
 
@@ -31,6 +34,9 @@ pub fn router() -> Router<AppState> {
         .merge(customapps::router())
         .merge(dev_phase2::router())
         .merge(local_runner::router())
+        .merge(secrets_backup::router())
+        .merge(media_voice::router())
+        .merge(sessions_research::router())
 }
 
 /// OpenAPI-relative `(method, path)` entries registered across all Phase 3a
@@ -46,5 +52,8 @@ pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
     out.extend_from_slice(comms::OPENAPI_ROUTES);
     out.extend_from_slice(customapps::OPENAPI_ROUTES);
     out.extend_from_slice(dev_phase2::OPENAPI_ROUTES);
+    out.extend_from_slice(secrets_backup::OPENAPI_ROUTES);
+    out.extend_from_slice(media_voice::OPENAPI_ROUTES);
+    out.extend_from_slice(sessions_research::OPENAPI_ROUTES);
     out
 }

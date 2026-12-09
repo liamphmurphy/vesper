@@ -5407,13 +5407,20 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
+ "futures-util",
+ "hex",
+ "rand 0.8.8",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -5763,6 +5770,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vesper-mac"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "tokio",
+ "vesper-guest-proto",
+]
+
+[[package]]
 name = "vesper-mcp"
 version = "0.1.0"
 dependencies = [
@@ -5883,6 +5907,16 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "vesper-screenshot"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]

@@ -28,7 +28,11 @@ if [[ "$(uname -s)/$(uname -m)" != "Darwin/arm64" ]]; then
   echo "macOS guests need an Apple silicon Mac." >&2
   exit 1
 fi
-for tool in tart go; do
+build_tool="go"
+if [[ "${VESPER_GUEST_AGENT_RUST:-1}" = "1" ]]; then
+  build_tool="cargo"
+fi
+for tool in tart "${build_tool}"; do
   if ! command -v "${tool}" >/dev/null 2>&1; then
     echo "Missing ${tool} (see the header of $0)." >&2
     exit 1
@@ -46,10 +50,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "Building vesper-guest-agent (darwin/arm64)..."
-GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 \
-  go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
-  -o "${tmpdir}/vesper-guest-agent" ./cmd/vesper-guest-agent
+if [[ "${VESPER_GUEST_AGENT_RUST:-1}" = "1" ]]; then
+  echo "Building Rust vesper-guest-agent (darwin/arm64)..."
+  cargo build --manifest-path "${repo_root}/rust/Cargo.toml" --release \
+    -p vesper-guest-agent --bin vesper-guest-agent
+  cp -f "${repo_root}/rust/target/release/vesper-guest-agent" "${tmpdir}/vesper-guest-agent"
+  chmod 0755 "${tmpdir}/vesper-guest-agent"
+else
+  echo "Building vesper-guest-agent (darwin/arm64)..."
+  GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 \
+    go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
+    -o "${tmpdir}/vesper-guest-agent" ./cmd/vesper-guest-agent
+fi
 
 # launchd starts the agent at boot, as root, before anyone logs in. It
 # serves the host only (vsock CID 2) and runs commands as the image's user.

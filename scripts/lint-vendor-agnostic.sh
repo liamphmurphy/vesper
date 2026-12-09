@@ -26,6 +26,14 @@ ADAPTER_PLUMBING_GO = [
     "server/internal/runner/microvm_utility.go", "server/internal/httpapi/onboarding.go",
 ]
 
+ADAPTER_PLUMBING_RUST = [
+    "**/*_test.rs", "**/*_tests.rs", "**/tests.rs", "**/tests/**",
+    "rust/crates/vesper-harness/**", "rust/crates/vesper-runner/src/chatmodels/**",
+    "rust/crates/vesper-runner/src/usage/**", "rust/crates/vesper-runner/src/engine/prepare.rs",
+    "rust/crates/vesper-runner/src/engine/signin.rs", "rust/crates/vesper-runner/src/engine/sandbox_shared.rs",
+    "rust/crates/vesper-runner/src/engine/microvm_utility.rs", "rust/crates/vesper-runner/src/engine/auth_sync.rs",
+]
+
 LINE_RULES = [
     (
         "no-vendor-harness-branch-in-vesper-tooling",
@@ -70,6 +78,42 @@ LINE_RULES = [
         re.compile(r'((?:==|!=|case\s+)\s*(?:\.(?:claudeCode|codex|antigravity)\b|"(?:claude-code|codex|antigravity)")|API\.Harness\.(?:claudeCode|codex|antigravity)\b)'),
         True,
         "Do not gate Vesper UI features on a specific vendor harness (.claudeCode, .codex, .antigravity)",
+    ),
+    (
+        "no-vendor-harness-branch-in-vesper-tooling-rust",
+        ["rust/crates/**/*.rs", "rust/bins/**/*.rs"],
+        ADAPTER_PLUMBING_RUST + [
+            "rust/crates/vesper-db/src/seed.rs",
+            "rust/crates/vesper-runner/src/engine/model_listings.rs",
+            "rust/crates/vesper-runner/src/engine/usage_checks.rs",
+            "rust/bins/fake-harness/**",
+        ],
+        re.compile(r'(\bHARNESS_(?:CLAUDE_CODE|CODEX|ANTIGRAVITY)\b|(?:==|!=|=>|\|)\s*"(?:claude-code|codex|antigravity)")'),
+        True,
+        "Do not branch on or hardcode a vendor harness (claude-code, codex, antigravity) in Rust Vesper tooling/feature code",
+    ),
+    (
+        "no-vendor-native-tool-reliance-rust",
+        ["rust/crates/**/*.rs", "rust/crates/**/*.md", "rust/bins/**/*.rs"],
+        ADAPTER_PLUMBING_RUST + [
+            "rust/crates/vesper-runner/src/runs/toolpolicy.rs",
+            "rust/crates/vesper-mcp/src/transport.rs",
+            "rust/bins/fake-harness/**",
+        ],
+        re.compile(r'(\b(?:TodoWrite|ToolSearch|TaskCreate|TaskUpdate|TaskList|TaskGet|update_plan|invoke_subagent|define_subagent|manage_subagents|update_steps|ask_question)\b|mcp_(?:lazyagents|vesper)_|anthropic/alwaysLoad|\.claude/(?:skills|settings)|\.codex/|\.gemini/(?:antigravity|config)|\b(?:CLAUDE_CODE_[A-Z0-9_]+|CODEX_HOME|ANTIGRAVITY_[A-Z0-9_]+)\b)'),
+        True,
+        "Do not rely on vendor-specific built-in harness tools, private config dirs, or vendor env vars in Rust Vesper tooling/instructions",
+    ),
+    (
+        "no-single-harness-capability-coupling-rust",
+        ["rust/crates/**/*.rs", "rust/bins/**/*.rs"],
+        [
+            "**/*_test.rs", "**/*_tests.rs", "**/tests.rs", "**/tests/**",
+            "rust/crates/vesper-harness/src/agentdef/**",
+        ],
+        re.compile(r'\b(?:chat_inline_image_gen|collects_generated_images|native_plan_harnesses)\b'),
+        True,
+        "Do not gate new Rust Vesper tooling or features on legacy single/partial-harness capabilities",
     ),
 ]
 
@@ -288,7 +332,7 @@ def check_diff(root, added):
     for rel, lines in sorted(added.items()):
         if not lines:
             continue
-        is_code = rel.endswith((".go", ".swift"))
+        is_code = rel.endswith((".go", ".swift", ".rs"))
         for rule_id, inc, exc, pat, strip_c, msg in LINE_RULES:
             if not match_any(inc, rel) or match_any(exc, rel):
                 continue

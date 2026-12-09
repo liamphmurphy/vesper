@@ -131,7 +131,7 @@ func TestBuildImagesAutoDetect(t *testing.T) {
 
 	script := filepath.Join(tmpRepo, "deploy", "microvm", "build-images.sh")
 	imgDir := filepath.Join(t.TempDir(), "images")
-	baseEnv := []string{"VESPER_IMAGES_DIR=" + imgDir}
+	baseEnv := []string{"VESPER_IMAGES_DIR=" + imgDir, "VESPER_GUEST_AGENT_RUST=0"}
 
 	// 1. Empty image dir requires rebuilding both.
 	out := runBuildImages(t, script, baseEnv, "--auto", "--check")
@@ -246,5 +246,64 @@ func TestBuildImagesAutoDetect(t *testing.T) {
 	ks, _, rs, _, _ = parseCheckOutput(t, out)
 	if ks != "rebuild (kernel inputs changed)" || rs != "up-to-date" {
 		t.Fatalf("expected kernel-only rebuild after kernel.fragment.config edit, got kernel=%q rootfs=%q", ks, rs)
+	}
+}
+
+func TestBuildImagesRustDefaultAutoDetect(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpRepo := t.TempDir()
+	for _, relDir := range []string{
+		"deploy/microvm",
+		"deploy/agent-base",
+		"rust/bins/vesper-guest-agent",
+		"rust/bins/vesper-mac",
+		"rust/bins/vesper-screenshot",
+		"rust/crates/vesper-guest-proto",
+	} {
+		copyTree(t, filepath.Join(repoRoot, relDir), filepath.Join(tmpRepo, relDir))
+	}
+	for _, relFile := range []string{"rust/Cargo.toml", "rust/Cargo.lock"} {
+		data, err := os.ReadFile(filepath.Join(repoRoot, relFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tmpRepo, relFile), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	script := filepath.Join(tmpRepo, "deploy", "microvm", "build-images.sh")
+	imgDir := filepath.Join(t.TempDir(), "images")
+	baseEnv := []string{"VESPER_IMAGES_DIR=" + imgDir}
+
+	// Default mode uses Rust guest binaries without requiring server/ or Go.
+	out := runBuildImages(t, script, baseEnv, "--auto", "--check")
+	_, kHash, rs, rHash, _ := parseCheckOutput(t, out)
+	if !strings.HasPrefix(rs, "rebuild (agent-base.erofs missing)") {
+		t.Fatalf("expected missing rootfs rebuild, got %q", rs)
+	}
+	seedFakeImages(t, imgDir, kHash, rHash)
+	out = runBuildImages(t, script, baseEnv, "--auto", "--check")
+	ks, _, rs, _, _ := parseCheckOutput(t, out)
+	if ks != "up-to-date" || rs != "up-to-date" {
+		t.Fatalf("expected both up-to-date, got kernel=%q rootfs=%q", ks, rs)
+	}
+
+	// Editing a Rust guest CLI invalidates rootfs only.
+	macMain := filepath.Join(tmpRepo, "rust", "bins", "vesper-mac", "src", "main.rs")
+	orig, err := os.ReadFile(macMain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(macMain, append(orig, []byte("\n// rust guest edit\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out = runBuildImages(t, script, baseEnv, "--auto", "--check")
+	ks, _, rs, rHash2, _ := parseCheckOutput(t, out)
+	if ks != "up-to-date" || rs != "rebuild (rootfs inputs changed)" || rHash2 == rHash {
+		t.Fatalf("expected rootfs-only rebuild after vesper-mac edit, got kernel=%q rootfs=%q", ks, rs)
 	}
 }

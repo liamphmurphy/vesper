@@ -17,8 +17,16 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$tmp/bin" "$tmp/blobs" "$tmp/runs"
-go -C "$repo_root/server" build -o "$tmp/bin/vesper" ./cmd/vesper
-go -C "$repo_root/server" build -o "$tmp/bin/fake-harness" ./cmd/fake-harness
+if [[ "${VESPER_SERVER_RUST:-1}" = "1" ]]; then
+  cargo build --manifest-path "$repo_root/rust/Cargo.toml" \
+    -p vesper --bin vesper \
+    -p fake-harness --bin fake-harness
+  cp "$repo_root/rust/target/debug/vesper" "$tmp/bin/vesper"
+  cp "$repo_root/rust/target/debug/fake-harness" "$tmp/bin/fake-harness"
+else
+  go -C "$repo_root/server" build -o "$tmp/bin/vesper" ./cmd/vesper
+  go -C "$repo_root/server" build -o "$tmp/bin/fake-harness" ./cmd/fake-harness
+fi
 ln -sf fake-harness "$tmp/bin/claude"
 ln -sf fake-harness "$tmp/bin/codex"
 ln -sf fake-harness "$tmp/bin/agy"

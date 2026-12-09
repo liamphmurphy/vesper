@@ -1,0 +1,31 @@
+[package]
+name = "vesper-mac"
+description = "Guest CLI `mac` inside Linux microVMs: mirrors a git checkout into the run's macOS guest VM, runs commands there, and pulls artifacts back (ported from server/cmd/vesper-mac + server/internal/macclient)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "vesper-mac"
+path = "src/main.rs"
+
+[dependencies]
+bytes.workspace = true
+http.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }
+serde.workspace = true
+serde_json.workspace = true
+tar.workspace = true
+tokio.workspace = true
+vesper-guest-proto.workspace = true
+
+[dev-dependencies]
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "client-legacy", "http1"] }
+tempfile.workspace = true

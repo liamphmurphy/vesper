@@ -33,10 +33,20 @@ rm -rf "${res_dir}/design-worker" "${res_dir}/web"
 mkdir -p "${res_dir}/design-worker"
 cp -R "${repo_root}/design-worker/dist/." "${res_dir}/design-worker/"
 
-echo "Building vesper (darwin/arm64) binary..."
-CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
-  go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
-  -o "${res_dir}/bin/vesper" ./cmd/vesper
+if [[ "${VESPER_SERVER_RUST:-1}" = "1" ]]; then
+  echo "Building Rust vesper binary (VESPER_SERVER_RUST=1)..."
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo "Missing cargo (install cargo/rustc to build Rust vesper)" >&2
+    exit 1
+  fi
+  cargo build --manifest-path "${repo_root}/rust/Cargo.toml" --release -p vesper --bin vesper
+  cp -f "${repo_root}/rust/target/release/vesper" "${res_dir}/bin/vesper"
+else
+  echo "Building Go vesper (darwin/arm64) binary (VESPER_SERVER_RUST=0)..."
+  CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
+    go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
+    -o "${res_dir}/bin/vesper" ./cmd/vesper
+fi
 chmod 0755 "${res_dir}/bin/vesper"
 
 # The Swift package links the Rust client core (macos/Package.swift), so SwiftPM can't load it
@@ -86,6 +96,21 @@ if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then
 elif [[ -x "${repo_root}/macos/.build/release/vesper-pdf" ]]; then
   cp -f "${repo_root}/macos/.build/release/vesper-pdf" "${res_dir}/bin/vesper-pdf"
   chmod 0755 "${res_dir}/bin/vesper-pdf"
+fi
+
+# Stage the native Apple Virtualization.framework helper spoken to by the Rust runner
+# over Unix socket + SCM_RIGHTS (macos/Sources/VesperVZ).
+if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then
+  echo "Building vesper-vz (darwin/arm64) Virtualization.framework helper..."
+  swift build --package-path "${repo_root}/macos" -c release --product vesper-vz
+  vz_bin="$(swift build --package-path "${repo_root}/macos" -c release --show-bin-path)/vesper-vz"
+  if [[ -x "${vz_bin}" ]]; then
+    cp -f "${vz_bin}" "${res_dir}/bin/vesper-vz"
+    chmod 0755 "${res_dir}/bin/vesper-vz"
+  fi
+elif [[ -x "${repo_root}/macos/.build/release/vesper-vz" ]]; then
+  cp -f "${repo_root}/macos/.build/release/vesper-vz" "${res_dir}/bin/vesper-vz"
+  chmod 0755 "${res_dir}/bin/vesper-vz"
 fi
 
 # Stage the Rust sidecar helpers: vesper-sandbox (Code Mode JS sandbox) and

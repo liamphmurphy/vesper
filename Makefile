@@ -3,7 +3,7 @@
 # headless design worker on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-server-shard test-server-changed test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-server lint-rust lint-macos lint-worker lint-vendor-agnostic build build-server build-rust reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api api-rust worker worker-deps runner runner-rust gen gen-check test test-server test-server-shard test-server-changed test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-server lint-rust lint-macos lint-worker lint-vendor-agnostic build build-server build-rust build-rust-server reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -47,8 +47,17 @@ api: ## Run the API (hot reload if air is installed: go install github.com/air-v
 	  DESIGN_WORKER_TOKEN=$${DESIGN_WORKER_TOKEN:-vesper-local-design-worker} DESIGN_WORKER_URL=$${DESIGN_WORKER_URL:-http://localhost:$(WORKER_PORT)/internal/designs}; \
 	  if command -v air >/dev/null; then air; else go run ./cmd/vesper serve; fi
 
+api-rust: ## Run the Rust server API (Phase 4 side-by-side dogfooding)
+	export PUBLIC_URL=$${PUBLIC_URL:-http://localhost:8000} WEB_URL=$${WEB_URL:-http://localhost:$(API_PORT)} \
+	  DESIGN_WORKER_TOKEN=$${DESIGN_WORKER_TOKEN:-vesper-local-design-worker} DESIGN_WORKER_URL=$${DESIGN_WORKER_URL:-http://localhost:$(WORKER_PORT)/internal/designs}; \
+	  cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- serve
+
 runner: ## Run a runner on the host (RUNNER_BACKEND=microvm needs the app's kernel and rootfs; =fake needs RUNNER_CLAUDE_BIN/RUNNER_CODEX_BIN)
 	cd server && RUNNER_MCP_URL=$${RUNNER_MCP_URL:-http://localhost:$(API_PORT)/mcp} go run ./cmd/vesper runner
+
+runner-rust: ## Run the Rust runner on the host (Phase 4 side-by-side dogfooding)
+	RUNNER_MCP_URL=$${RUNNER_MCP_URL:-http://localhost:$(API_PORT)/mcp} \
+	  cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- runner
 
 WORKER_DEPS := design-worker/node_modules/.package-lock.json
 
@@ -176,6 +185,9 @@ build-server: ## Build all Go server packages
 
 build-rust: ## Build release Rust sidecar binaries (vesper-sandbox, vesper-codegraph)
 	cargo build --manifest-path rust/Cargo.toml --release --bins
+
+build-rust-server: ## Build release Rust server binaries (vesper, fake-harness)
+	cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper -p fake-harness --bin fake-harness
 
 build: build-server build-rust worker-deps ## Build server, Rust sidecars, and design-worker
 	cd design-worker && npm run build

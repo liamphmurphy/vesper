@@ -74,7 +74,21 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
     tracing::info!(addr = %cfg.addr, version = %cfg.version, "listening");
     log_first_sign_in_link(cfg, &pool).await?;
 
-    let server = axum::serve(listener, router(state)).with_graceful_shutdown({
+    let result = serve_router(listener, router(state), hub.clone(), shutdown).await;
+    hub.close();
+    hub_task.abort();
+    result
+}
+
+/// Serves an axum router on `listener` until `shutdown` fires, closing the
+/// realtime `hub` so open `/events` streams do not stall graceful shutdown.
+pub(crate) async fn serve_router(
+    listener: TcpListener,
+    app: axum::Router,
+    hub: Hub,
+    shutdown: Shutdown,
+) -> anyhow::Result<()> {
+    let server = axum::serve(listener, app).with_graceful_shutdown({
         let (hub, stop) = (hub.clone(), shutdown.clone());
         async move {
             stop.wait().await;
@@ -83,21 +97,18 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
         }
     });
     let mut server = std::pin::pin!(server.into_future());
-    let result = tokio::select! {
+    tokio::select! {
         r = &mut server => r.map_err(anyhow::Error::from),
         () = shutdown.wait() => match tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut server).await {
             Ok(r) => r.map_err(anyhow::Error::from),
             Err(_) => Err(anyhow!("context deadline exceeded")),
         },
-    };
-    hub.close();
-    hub_task.abort();
-    result
+    }
 }
 
 /// Binds Go's address forms: ":8000" listens on every interface (IPv6
 /// dual-stack where available, else IPv4), "host:port" on that host.
-async fn bind(addr: &str) -> anyhow::Result<TcpListener> {
+pub(crate) async fn bind(addr: &str) -> anyhow::Result<TcpListener> {
     let Some(port) = addr.strip_prefix(':') else {
         return TcpListener::bind(addr)
             .await

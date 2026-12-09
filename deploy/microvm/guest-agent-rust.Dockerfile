@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1
-# Builds a 100% static linux/arm64 musl binary of rust/bins/vesper-guest-agent
-# (/sbin/init inside Vesper microVMs). Build context is `rust/`.
+# Builds 100% static linux/arm64 musl binaries for the microVM rootfs:
+#   - vesper-guest-agent (/sbin/init)
+#   - vesper-mac         (/usr/local/bin/mac)
+#   - vesper-screenshot  (/usr/local/bin/screenshot)
+# Build context is `rust/`.
 ARG RUST_ALPINE_IMAGE=rust:1.95-alpine
 FROM --platform=linux/arm64 ${RUST_ALPINE_IMAGE} AS builder
 
@@ -21,17 +24,22 @@ RUN RUSTFLAGS="-C target-feature=+crt-static" \
       --locked \
       --release \
       --target aarch64-unknown-linux-musl \
-      -p vesper-guest-agent \
-      --bin vesper-guest-agent \
- && cp target/aarch64-unknown-linux-musl/release/vesper-guest-agent /vesper-guest-agent \
- && strip /vesper-guest-agent \
- && chmod 0755 /vesper-guest-agent \
- && file /vesper-guest-agent \
- && if readelf -d /vesper-guest-agent 2>/dev/null | grep -q 'NEEDED'; then \
-      echo "ERROR: vesper-guest-agent has dynamic library dependencies:" >&2; \
-      readelf -d /vesper-guest-agent >&2; \
-      exit 1; \
-    fi
+      -p vesper-guest-agent --bin vesper-guest-agent \
+      -p vesper-mac --bin vesper-mac \
+      -p vesper-screenshot --bin vesper-screenshot \
+ && for bin in vesper-guest-agent vesper-mac vesper-screenshot; do \
+      cp "target/aarch64-unknown-linux-musl/release/${bin}" "/${bin}"; \
+      strip "/${bin}"; \
+      chmod 0755 "/${bin}"; \
+      file "/${bin}"; \
+      if readelf -d "/${bin}" 2>/dev/null | grep -q 'NEEDED'; then \
+        echo "ERROR: ${bin} has dynamic library dependencies:" >&2; \
+        readelf -d "/${bin}" >&2; \
+        exit 1; \
+      fi; \
+    done
 
 FROM scratch
 COPY --from=builder /vesper-guest-agent /vesper-guest-agent
+COPY --from=builder /vesper-mac /vesper-mac
+COPY --from=builder /vesper-screenshot /vesper-screenshot

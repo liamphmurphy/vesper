@@ -3,10 +3,11 @@
 //! limits, guest file I/O, networking (transparent egress proxy, DNS stub,
 //! playground bridge), the Nix daemon, and dockerd behind a per-turn guard.
 //!
-//! Linux only for now. The macOS golden image keeps the Go agent until its
-//! port can be built and run against a macOS VM (with `vesper-vz`); on other
-//! platforms the init/network/docker hooks fail or no-op as `init_other.go`
-//! does, so the agent still runs on a host with `--listen-unix` for tests.
+//! Supports Linux microVMs (PID 1 init, cgroups, egress, Nix, Docker) and
+//! macOS guest VMs (LaunchDaemon over AF_VSOCK, process-group cleanup). On
+//! other platforms the init/network/docker hooks fail or no-op as
+//! `init_other.go` does, so the agent still runs on a host with
+//! `--listen-unix` for tests.
 
 pub mod agent; // agent.go: RPC dispatch, file ops, exec
 pub mod docker; // docker_guard.go, docker_linux.go, docker_bind_*.go

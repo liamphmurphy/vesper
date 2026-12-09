@@ -375,9 +375,42 @@ fn configure_child(
     Ok(cgroup_procs)
 }
 
+/// Go's `setupChildSysProcAttr` on macOS (`init_darwin.go`): a new process
+/// group (or session when `tty` is set) and optional uid/gid, without cgroups.
+#[cfg(target_os = "macos")]
+fn configure_child(
+    cmd: &mut Command,
+    input: &ExecReq,
+    _cg_path: &str,
+) -> Result<Option<OwnedFd>, OsError> {
+    if !input.dir.is_empty()
+        && let Err(e) = std::fs::metadata(&input.dir)
+    {
+        return Err(OsError::path("chdir", input.dir.clone(), e.into()));
+    }
+    if input.uid > 0 || input.gid > 0 {
+        cmd.uid(input.uid as u32).gid(input.gid as u32);
+    }
+    let tty = input.tty;
+    if !tty {
+        cmd.process_group(0);
+    } else {
+        // SAFETY: setsid(2) is async-signal-safe in the forked child.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    Ok(None)
+}
+
 /// init_other.go sets no process attributes; like `os.StartProcess` without
 /// `SysProcAttr`, a missing working directory fails before forking.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn configure_child(
     _cmd: &mut Command,
     input: &ExecReq,

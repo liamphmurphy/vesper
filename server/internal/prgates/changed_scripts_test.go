@@ -128,9 +128,9 @@ func TestMacChangedScriptScopesSwiftTests(t *testing.T) {
 	// Focused VesperCore edit with CodeGraph affected test scopes --filter.
 	plan := runChangedScriptPlan(t, "scripts/test-mac-changed.sh",
 		[]string{"macos/Sources/Vesper/Native/Chat/ChatPRGatesViews.swift"},
-		[]string{"macos/Tests/VesperCoreTests/PRGatesLiveActivityTests.swift"},
+		[]string{"macos/Tests/VesperCoreTests/ChatStreamingTests.swift"},
 	)
-	want := "swift test --package-path macos --filter 'PRGatesLiveActivityTests'"
+	want := "swift test --package-path macos --filter 'ChatStreamingTests'"
 	if plan != want {
 		t.Fatalf("focused mac plan = %q, want %q", plan, want)
 	}
