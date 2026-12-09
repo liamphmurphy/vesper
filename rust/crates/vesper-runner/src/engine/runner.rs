@@ -688,8 +688,19 @@ impl Runner {
             turn_spec.skills = merge_skills(&[&c.spec.skills, &skills]);
         }
         if c.spec.harness == HARNESS_LOCAL {
-            self.finish_local_turn(ctx, &c, turn, &section, &prompt, &token, &env, remaining)
-                .await;
+            self.finish_local_turn(
+                ctx,
+                &c,
+                turn,
+                &section,
+                &prompt,
+                &token,
+                &env,
+                remaining,
+                claimed,
+                queue_wait_ms,
+            )
+            .await;
             return false;
         }
         let warm_eligible = warm_session_eligible(self, &c, h.as_ref(), &turn_spec, &handoff, turn);

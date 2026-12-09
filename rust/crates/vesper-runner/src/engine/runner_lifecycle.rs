@@ -141,6 +141,10 @@ pub struct Config {
     /// `WarmSessionTTL`; Vesper's commands set
     /// [`DEFAULT_WARM_SESSION_TTL`](super::warm_session::DEFAULT_WARM_SESSION_TTL)).
     pub warm_session_ttl: Duration,
+    /// Vesper's /mcp as the runner host reaches it, for in-process local
+    /// model turns (Go `HostMCPURL`); empty falls back to `mcp_url` unless
+    /// that only resolves inside a microVM.
+    pub host_mcp_url: String,
 }
 
 impl Config {
@@ -295,6 +299,10 @@ pub struct Runner {
     /// get; a stand-in for `vm_deps.go` (see `services.rs`). `None` grants
     /// none.
     pub vm_capabilities: Option<Arc<dyn VmCapabilities>>,
+    /// Opens local model providers' stored API keys for in-process local
+    /// turns (Go reads it off `Secrets.(*secrets.Service).Box`); `None`
+    /// can't resolve a provider that stores one.
+    pub secret_box: Option<Arc<vesper_core::secrets::SecretBox>>,
     /// Runs after a heartbeat succeeds.
     pub on_heartbeat: Option<Arc<dyn Fn() + Send + Sync>>,
 
@@ -452,6 +460,7 @@ impl Runner {
             push_gates: None,
             host_git: None,
             vm_capabilities: None,
+            secret_box: None,
             on_heartbeat: None,
             slots: Mutex::new(Slots::default()),
             listings: AtomicI32::new(0),
