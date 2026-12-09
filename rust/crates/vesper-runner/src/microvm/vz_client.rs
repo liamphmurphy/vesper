@@ -944,7 +944,8 @@ impl Vm for VzVm {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::super::driver::DriveSpec;
     use super::super::egress::{Egress, EgressConfig};
