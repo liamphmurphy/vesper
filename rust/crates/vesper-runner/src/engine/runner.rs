@@ -868,7 +868,7 @@ impl Runner {
         } else {
             StopFn::noop()
         };
-        let stop_review = self.watch_code_review(ctx, &c, &sensitive).await;
+        let (review_cache, stop_review) = self.watch_code_review(ctx, &c, &sensitive).await;
         let stop_subagents = if subagents_on(&turn_spec) {
             self.start_subagent_worker(ctx, &c, &ws, &turn_env, &sensitive, &networks, &dir)
                 .await
@@ -1063,7 +1063,8 @@ impl Runner {
                     {
                         tracing::warn!(run = %c.run.id, %err, "count pr gate remediations");
                     }
-                    self.save_code_reviews(ctx, &c, &sensitive, false).await;
+                    self.save_code_reviews(ctx, &c, &sensitive, false, review_cache.as_deref())
+                        .await;
                     staged_pushes = self.stage_push_requests(ctx, &c).await;
                 }
                 let work = ChatTurnCode {
