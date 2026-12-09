@@ -489,7 +489,7 @@ impl Runner {
     /// Removes stored images that never got a row, through the store they
     /// were written to. A runner crash between the put and the turn's commit
     /// can still orphan blobs; a sweep for those is a follow-up.
-    async fn drop_image_blobs(&self, imgs: &[GeneratedImage]) {
+    pub(super) async fn drop_image_blobs(&self, imgs: &[GeneratedImage]) {
         let Some(blobs) = &self.blobs else {
             return;
         };
@@ -616,13 +616,13 @@ pub struct ChatTurnCode {
 /// A generated image stored for the turn, which its transaction binds to
 /// the turn's assistant message.
 #[derive(Debug, Clone)]
-struct GeneratedImage {
+pub(super) struct GeneratedImage {
     /// The file's name in the outbox.
-    outbox: String,
-    name: String,
-    content_type: String,
-    key: String,
-    size: i64,
+    pub(super) outbox: String,
+    pub(super) name: String,
+    pub(super) content_type: String,
+    pub(super) key: String,
+    pub(super) size: i64,
 }
 
 /// Publishes the design drafts a turn settled (Go
