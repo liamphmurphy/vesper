@@ -29,7 +29,7 @@ func TestReplyScannerRecognizesRicherVisualizationBlocks(t *testing.T) {
 		"code-group", "kv", "json-tree", "http", "tabs", "details", "map",
 		"run", "stacktrace", "changeset", "flame", "logs", "cron", "code-tour",
 		"estimate", "decision", "positions", "palette", "gauge", "annotate",
-		"ask", "quiz", "week", "workout", "recipe", "itinerary",
+		"ask", "quiz", "week", "workout", "recipe", "itinerary", "briefing", "hero",
 		"statblock", "initiative", "handout", "scene",
 	}
 	for _, tag := range tags {

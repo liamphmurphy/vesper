@@ -54,6 +54,8 @@ var richReplyBlocks = map[string]bool{
 	"workout":    true,
 	"recipe":     true,
 	"itinerary":  true,
+	"briefing":   true,
+	"hero":       true,
 	"statblock":  true,
 	"initiative": true,
 	"handout":    true,
