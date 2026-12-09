@@ -401,6 +401,12 @@ async fn gated_repo(e: &Env) -> (RunCtx, PathBuf, String, String) {
 }
 
 async fn gated_repo_with(e: &Env, gates_yaml: &str) -> (RunCtx, PathBuf, String, String) {
+    repo_with_files(e, &[(".vesper/gates.yaml", gates_yaml)]).await
+}
+
+/// A chat workspace whose base commit has `files` (plus `app.go`) and whose
+/// branch changes `app.go`.
+async fn repo_with_files(e: &Env, files: &[(&str, &str)]) -> (RunCtx, PathBuf, String, String) {
     let input = ChatInput {
         title: "Code".into(),
         message: Some(ChatMessageInput {
@@ -419,8 +425,11 @@ async fn gated_repo_with(e: &Env, gates_yaml: &str) -> (RunCtx, PathBuf, String,
         .unwrap();
     let ws = PathBuf::from(e.runner.backend.workspace_dir(&id));
     git(&ws, &["init", "-q", "-b", "main"]);
-    std::fs::create_dir_all(ws.join(".vesper")).unwrap();
-    std::fs::write(ws.join(".vesper/gates.yaml"), gates_yaml).unwrap();
+    for (path, body) in files {
+        let path = ws.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
     std::fs::write(ws.join("app.go"), "package main\n").unwrap();
     git(&ws, &["add", "."]);
     git(&ws, &["commit", "-qm", "base"]);
@@ -1023,4 +1032,35 @@ fn decode_job_params_treats_null_as_default() {
     let p: PrGateInferJobParams = decode_job_params(&json!({"directory": "d"})).unwrap();
     assert_eq!(p.directory, "d");
     assert!(decode_job_params::<PrGateInferJobParams>(&json!("x")).is_err());
+}
+
+// With no repository settings and no gates.yaml, the tests gate runs the
+// command inferred from the repository (here `make test`) instead of
+// passing as skipped.
+#[tokio::test]
+async fn tests_gate_runs_the_inferred_command() {
+    let Some(e) = setup().await else { return };
+    let (c, _ws, _base, head) =
+        repo_with_files(&e, &[("Makefile", "test:\n\t@echo made-test-ok\n")]).await;
+    let policy = json!({"preset": "custom", "tests": true});
+    let job = queue_job(
+        &e,
+        c.run.id,
+        "run",
+        json!({"repository": REPO, "directory": ".", "branch": BRANCH, "policy": policy, "user_id": e.me.to_string()}),
+    )
+    .await;
+    let stop = e.runner.start_pr_gates_worker(&e.ctx, &c, ".").await;
+    let (status, result, err) = settled_job(&e, job).await;
+    stop.stop().await;
+    assert_eq!(status, "completed", "{err}");
+    let rep: Report = serde_json::from_value(result.unwrap()).unwrap();
+    assert_eq!(rep.head_sha, head);
+    let tests = rep.checks.iter().find(|c| c.id == GATE_TESTS).unwrap();
+    assert_eq!(tests.status, STATUS_PASSED, "{tests:?}");
+    assert!(
+        tests.summary.contains("Make test") || tests.detail.contains("made-test-ok"),
+        "{tests:?}"
+    );
+    e.finish().await;
 }
