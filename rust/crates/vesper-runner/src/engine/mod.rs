@@ -45,6 +45,7 @@ pub mod model_listings;
 pub mod playgrounds;
 pub mod pr_gates;
 pub mod prepare;
+pub mod presynth;
 pub mod process;
 pub mod push_staging;
 pub mod repomap;
