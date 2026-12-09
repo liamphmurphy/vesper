@@ -775,6 +775,20 @@ pub struct PrFeedback {
     pub updated_at: DateTime<Utc>,
 }
 
+/// A `pr_gate_jobs` row (Go `store.PrGateJob`).
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct PrGateJob {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub op: String,
+    pub params: serde_json::Value,
+    pub status: String,
+    pub result: Option<serde_json::Value>,
+    pub error: String,
+    pub created_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
 /// A `pr_gate_proposals` row (Go `store.PrGateProposal`).
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct PrGateProposal {
@@ -1273,6 +1287,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("playground_specs", &[("workspace_id", "uuid", false), ("repo", "text", false), ("spec", "jsonb", false), ("saved_from_chat_id", "uuid", true), ("updated_at", "timestamptz", false)]),
     ("playgrounds", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("run_id", "uuid", true), ("spec", "jsonb", false), ("state", "text", false), ("action", "text", true), ("stack", "text", true), ("runner_id", "text", true), ("port", "int4", true), ("idle_ttl_s", "int4", true), ("branch", "text", false), ("step", "text", false), ("error", "text", true), ("error_log", "text", false), ("stop_reason", "text", false), ("started_at", "timestamptz", true), ("data_reset_at", "timestamptz", true), ("last_used_at", "timestamptz", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("pr_feedback", &[("workspace_id", "uuid", false), ("pr_url", "text", false), ("head_sha", "text", false), ("pr_etag", "text", false), ("checks_etag", "text", false), ("reviews_etag", "text", false), ("ci_state", "text", false), ("failed_checks_count", "int4", false), ("failed_checks", "jsonb", false), ("unresolved_threads", "int4", false), ("review_threads", "jsonb", false), ("ci_failed_at", "timestamptz", true), ("review_updated_at", "timestamptz", true), ("updated_at", "timestamptz", false)]),
+    ("pr_gate_jobs", &[("id", "uuid", false), ("run_id", "uuid", false), ("op", "text", false), ("params", "jsonb", false), ("status", "text", false), ("result", "jsonb", true), ("error", "text", false), ("created_at", "timestamptz", false), ("completed_at", "timestamptz", true)]),
     ("pr_gate_proposals", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("run_id", "uuid", true), ("proposed_by", "uuid", true), ("target_persona_id", "uuid", true), ("proposed_pr_gates", "jsonb", true), ("repository", "text", true), ("proposed_repo_cfg", "jsonb", true), ("summary", "text", false), ("state", "text", false), ("created_at", "timestamptz", false), ("decided_at", "timestamptz", true), ("proposed_gate_storage", "text", true)]),
     ("push_requests", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("run_id", "uuid", true), ("persona_id", "uuid", true), ("agent_id", "uuid", false), ("repo_url", "text", false), ("branch", "text", false), ("base_branch", "text", true), ("base_sha", "text", true), ("head_sha", "text", true), ("staging_ref", "text", true), ("commits", "jsonb", false), ("files", "jsonb", false), ("title", "text", false), ("body", "text", false), ("draft", "bool", false), ("state", "text", false), ("auto", "bool", false), ("pr_url", "text", true), ("pr_number", "int4", true), ("error", "text", true), ("created_at", "timestamptz", false), ("decided_at", "timestamptz", true), ("turn_id", "uuid", true), ("message_id", "uuid", true), ("pr_state", "text", true), ("pr_synced_at", "timestamptz", true), ("gate_report", "jsonb", true)]),
     ("repository_push_policies", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("repo_url", "text", false), ("auto_push", "bool", false), ("updated_at", "timestamptz", false), ("gate_config", "jsonb", false), ("gate_storage", "text", false)]),

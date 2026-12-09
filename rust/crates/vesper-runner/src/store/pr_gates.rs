@@ -132,3 +132,88 @@ RETURNING id, workspace_id, user_id, chat_id, run_id, proposed_by, target_person
         .fetch_optional(db)
         .await
 }
+
+/// `ClaimNextPRGateJob` (`pr_gates.sql`): the run's oldest queued job,
+/// marked running; `None` when there is none.
+pub async fn claim_next_pr_gate_job<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+) -> sqlx::Result<Option<super::models::PrGateJob>> {
+    sqlx::query_as(
+        r#"WITH next_j AS (
+  SELECT j.id FROM pr_gate_jobs j
+  WHERE j.run_id = $1 AND j.status = 'queued'
+  ORDER BY j.created_at, j.id
+  FOR UPDATE OF j SKIP LOCKED
+  LIMIT 1
+)
+UPDATE pr_gate_jobs j
+SET status = 'running'
+FROM next_j
+WHERE j.id = next_j.id
+RETURNING j.id, j.run_id, j.op, j.params, j.status, j.result, j.error, j.created_at, j.completed_at"#,
+    )
+    .bind(run_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// `CancelPendingPRGateJobsForRun` (`pr_gates.sql`).
+pub async fn cancel_pending_pr_gate_jobs_for_run<'e>(
+    db: impl PgExecutor<'e>,
+    error: &str,
+    run_id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE pr_gate_jobs
+SET status = 'canceled',
+    error = $1,
+    completed_at = now()
+WHERE run_id = $2 AND status IN ('queued', 'running')"#,
+    )
+    .bind(error)
+    .bind(run_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// `FailPRGateJob` (`pr_gates.sql`).
+pub async fn fail_pr_gate_job<'e>(
+    db: impl PgExecutor<'e>,
+    error: &str,
+    id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE pr_gate_jobs
+SET status = 'failed',
+    error = $1,
+    completed_at = now()
+WHERE id = $2"#,
+    )
+    .bind(error)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// `CompletePRGateJob` (`pr_gates.sql`).
+pub async fn complete_pr_gate_job<'e>(
+    db: impl PgExecutor<'e>,
+    result: &serde_json::Value,
+    id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE pr_gate_jobs
+SET status = 'completed',
+    result = $1,
+    completed_at = now()
+WHERE id = $2"#,
+    )
+    .bind(result)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}

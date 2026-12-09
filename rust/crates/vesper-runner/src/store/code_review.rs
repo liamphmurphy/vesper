@@ -311,3 +311,42 @@ LIMIT 10"
     .fetch_all(db)
     .await
 }
+
+/// `UpdatePushRequestGateReport` (`code_review.sql`).
+pub async fn update_push_request_gate_report<'e>(
+    db: impl PgExecutor<'e>,
+    gate_report: &serde_json::Value,
+    id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE push_requests SET gate_report = $1::jsonb
+WHERE id = $2 AND state = 'staging'"#,
+    )
+    .bind(gate_report)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// `SetPushRequestDraftPR` (`code_review.sql`): records a protective draft
+/// PR opened before slow Tier 2 PR gates run.
+pub async fn set_push_request_draft_pr<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    pr_url: Option<&str>,
+    pr_number: Option<i32>,
+    pr_state: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE push_requests SET pr_url = $2, pr_number = $3, pr_state = $4
+WHERE id = $1 AND state = 'staging'"#,
+    )
+    .bind(id)
+    .bind(pr_url)
+    .bind(pr_number)
+    .bind(pr_state)
+    .execute(db)
+    .await?;
+    Ok(())
+}
