@@ -8,6 +8,7 @@ pub mod blob; // server/internal/blob
 pub mod config; // server/internal/config
 pub mod error; // server/internal/apperr
 pub mod httpclient; // SSRF-safe client from server/internal/usersecrets/send.go
+pub mod pageview; // server/internal/pageview
 pub mod pgembed; // server/internal/pgembed
 pub mod secrets; // server/internal/secrets (Box only)
 pub mod secretscan; // memory.DetectSecret + msgbridge.ScrubSecrets
