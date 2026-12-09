@@ -2,16 +2,20 @@
 //! Virtualization.framework helper and microVM kernel/rootfs images.
 
 use std::fs;
+use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow, bail};
 use axum::routing::get;
 use axum::{Json, Router};
+use futures_util::StreamExt as _;
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
+use tokio::io::AsyncWriteExt as _;
 use tokio::process::{Child, Command};
 
 /// JSON response for `GET /api/v1/system/vm-image`, matching `StackController.swift`
@@ -219,6 +223,322 @@ pub fn resolve_rootfs_path(
     candidates.into_iter().find(|p| is_nonempty_file(p))
 }
 
+fn update_status(status: &RwLock<RootfsStatus>, f: impl FnOnce(&mut RootfsStatus)) {
+    if let Ok(mut guard) = status.write() {
+        f(&mut guard);
+    }
+}
+
+/// Checks `VESPER_ROOTFS_SHA256` or a bundled/cached `agent-base.erofs.sha256`
+/// sidecar, mirroring `ExpectedRootfsSHA256` in `server/cmd/vesper/images.go`.
+pub fn expected_rootfs_sha256(exe_dir: Option<&Path>, data_dir: Option<&Path>) -> Option<String> {
+    if let Ok(raw) = std::env::var("VESPER_ROOTFS_SHA256") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_ascii_lowercase());
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Some(dir) = exe_dir {
+        if let Some(parent) = dir.parent() {
+            candidates.push(parent.join("images").join("agent-base.erofs.sha256"));
+        }
+        candidates.push(dir.join("images").join("agent-base.erofs.sha256"));
+    }
+    if let Some(dir) = data_dir {
+        candidates.push(dir.join("images").join("agent-base.erofs.sha256"));
+    }
+    for path in candidates {
+        if let Ok(raw) = fs::read_to_string(&path)
+            && let Some(first) = raw.split_whitespace().next()
+            && first.len() == 64
+            && first.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Some(first.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn verify_file_sha256_sync(path: &Path, expected_hex: Option<&str>) -> anyhow::Result<bool> {
+    let meta = fs::metadata(path).with_context(|| format!("stat {}", path.display()))?;
+    if !meta.is_file() || meta.len() == 0 {
+        bail!("empty or non-regular file {}", path.display());
+    }
+    let Some(want) = expected_hex.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(true);
+    };
+    let mut file = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let got = hex::encode(hasher.finalize());
+    Ok(got.eq_ignore_ascii_case(want))
+}
+
+async fn verify_file_sha256(path: PathBuf, expected_hex: Option<String>) -> anyhow::Result<bool> {
+    tokio::task::spawn_blocking(move || verify_file_sha256_sync(&path, expected_hex.as_deref()))
+        .await
+        .context("join sha256 verification task")?
+}
+
+fn mark_ready(status: &RwLock<RootfsStatus>, path: &Path, expected_sha: Option<&str>) {
+    let mut ready = RootfsStatus::ready(path);
+    if let Some(sha) = expected_sha {
+        ready.expected_sha256 = sha.to_owned();
+    }
+    update_status(status, |s| *s = ready);
+}
+
+fn mark_error(status: &RwLock<RootfsStatus>, msg: &str) {
+    update_status(status, |s| {
+        s.state = "error".to_owned();
+        s.bytes_per_second = 0;
+        s.error = msg.to_owned();
+    });
+}
+
+/// Ensures `agent-base.erofs` is present locally, downloading it from
+/// `VESPER_ROOTFS_URL` with live [`RootfsStatus`] progress updates and optional
+/// SHA-256 verification when not found locally.
+pub async fn ensure_rootfs(
+    explicit: &str,
+    data_dir: &Path,
+    exe_dir: Option<&Path>,
+    status: Arc<RwLock<RootfsStatus>>,
+) -> anyhow::Result<PathBuf> {
+    let download_url = std::env::var("VESPER_ROOTFS_URL").ok();
+    let expected_sha = expected_rootfs_sha256(exe_dir, Some(data_dir));
+    ensure_rootfs_with_url(
+        explicit,
+        data_dir,
+        exe_dir,
+        download_url.as_deref(),
+        expected_sha.as_deref(),
+        status,
+    )
+    .await
+}
+
+async fn ensure_rootfs_with_url(
+    explicit: &str,
+    data_dir: &Path,
+    exe_dir: Option<&Path>,
+    download_url: Option<&str>,
+    expected_sha: Option<&str>,
+    status: Arc<RwLock<RootfsStatus>>,
+) -> anyhow::Result<PathBuf> {
+    let expected = expected_sha
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    update_status(&status, |s| {
+        s.state = "checking".to_owned();
+        s.expected_sha256 = expected.clone().unwrap_or_default();
+        s.error.clear();
+    });
+
+    if let Some(found) = resolve_rootfs_path(explicit, Some(data_dir), exe_dir) {
+        match verify_file_sha256(found.clone(), expected.clone()).await {
+            Ok(true) => {
+                mark_ready(&status, &found, expected.as_deref());
+                return Ok(found);
+            }
+            Ok(false) => {
+                tracing::warn!(
+                    path = %found.display(),
+                    "local rootfs sha256 mismatch; attempting re-download"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    path = %found.display(),
+                    err = %err,
+                    "local rootfs verification failed; attempting re-download"
+                );
+            }
+        }
+    }
+
+    let Some(raw_url) = download_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        let msg = "agent-base.erofs not found locally and VESPER_ROOTFS_URL is not set";
+        mark_error(&status, msg);
+        bail!("{msg}");
+    };
+
+    let images_dir = data_dir.join("images");
+    if let Err(err) = tokio::fs::create_dir_all(&images_dir).await {
+        let msg = format!("create images dir {}: {err}", images_dir.display());
+        mark_error(&status, &msg);
+        return Err(anyhow!(msg));
+    }
+
+    let dest = images_dir.join("agent-base.erofs");
+    match download_with_resume(raw_url, &dest, expected.as_deref(), &status).await {
+        Ok(()) => {
+            mark_ready(&status, &dest, expected.as_deref());
+            Ok(dest)
+        }
+        Err(err) => {
+            mark_error(&status, &err.to_string());
+            Err(err)
+        }
+    }
+}
+
+async fn download_with_resume(
+    raw_url: &str,
+    dest: &Path,
+    expected_sha: Option<&str>,
+    status: &RwLock<RootfsStatus>,
+) -> anyhow::Result<()> {
+    let part = PathBuf::from(format!("{}.part", dest.display()));
+    let client = reqwest::Client::new();
+
+    // At most two attempts: if a stale `.part` triggers 416 Range Not Satisfiable,
+    // remove it and retry cleanly from byte 0.
+    let (resp, mut offset) = {
+        let mut attempt = 0_u8;
+        loop {
+            attempt += 1;
+            let existing = tokio::fs::metadata(&part)
+                .await
+                .ok()
+                .filter(|m| m.is_file())
+                .map_or(0, |m| m.len());
+
+            update_status(status, |s| {
+                s.state = "downloading".to_owned();
+                s.downloaded_bytes = i64::try_from(existing).unwrap_or(i64::MAX);
+            });
+
+            let mut req = client.get(raw_url);
+            if existing > 0 {
+                req = req.header(reqwest::header::RANGE, format!("bytes={existing}-"));
+            }
+            let resp = req
+                .send()
+                .await
+                .with_context(|| format!("download rootfs {raw_url}"))?;
+
+            if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && attempt == 1 {
+                let _ = tokio::fs::remove_file(&part).await;
+                continue;
+            }
+            if resp.status() != reqwest::StatusCode::OK
+                && resp.status() != reqwest::StatusCode::PARTIAL_CONTENT
+            {
+                bail!("download rootfs {raw_url}: HTTP {}", resp.status().as_u16());
+            }
+            break (resp, existing);
+        }
+    };
+
+    let append_mode = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT && offset > 0;
+    if !append_mode {
+        offset = 0;
+    }
+    let total_bytes = resp.content_length().map_or(0, |cl| {
+        i64::try_from(cl.saturating_add(offset)).unwrap_or(i64::MAX)
+    });
+    update_status(status, |s| {
+        s.downloaded_bytes = i64::try_from(offset).unwrap_or(i64::MAX);
+        s.total_bytes = total_bytes;
+    });
+
+    let mut open_opts = tokio::fs::OpenOptions::new();
+    open_opts.create(true).write(true);
+    if append_mode {
+        open_opts.append(true);
+    } else {
+        open_opts.truncate(true);
+    }
+    let mut file = open_opts
+        .open(&part)
+        .await
+        .with_context(|| format!("open {}", part.display()))?;
+
+    let mut stream = resp.bytes_stream();
+    let mut cur = offset;
+    let mut window_start = Instant::now();
+    let mut window_bytes: u64 = 0;
+    let mut smoothed_rate: i64 = 0;
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.with_context(|| format!("read rootfs stream {raw_url}"))?;
+        if chunk.is_empty() {
+            continue;
+        }
+        file.write_all(&chunk)
+            .await
+            .with_context(|| format!("write {}", part.display()))?;
+        let n = u64::try_from(chunk.len()).unwrap_or(0);
+        cur = cur.saturating_add(n);
+        window_bytes = window_bytes.saturating_add(n);
+
+        let dt = window_start.elapsed();
+        if dt >= Duration::from_millis(300) {
+            let secs = dt.as_secs_f64();
+            if secs > 0.0 {
+                let sample = (window_bytes as f64 / secs) as i64;
+                smoothed_rate = if smoothed_rate == 0 {
+                    sample
+                } else {
+                    (smoothed_rate.saturating_mul(3).saturating_add(sample)) / 4
+                };
+            }
+            window_start = Instant::now();
+            window_bytes = 0;
+        }
+        let downloaded = i64::try_from(cur).unwrap_or(i64::MAX);
+        update_status(status, |s| {
+            s.downloaded_bytes = downloaded;
+            s.bytes_per_second = smoothed_rate;
+        });
+    }
+
+    file.flush().await?;
+    file.shutdown().await?;
+    drop(file);
+
+    let final_bytes = i64::try_from(cur).unwrap_or(i64::MAX);
+    update_status(status, |s| {
+        s.state = "verifying".to_owned();
+        s.downloaded_bytes = final_bytes;
+        if s.total_bytes <= 0 {
+            s.total_bytes = final_bytes;
+        }
+        s.bytes_per_second = 0;
+    });
+
+    match verify_file_sha256(part.clone(), expected_sha.map(str::to_owned)).await {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = tokio::fs::remove_file(&part).await;
+            bail!(
+                "downloaded rootfs sha256 mismatch (want {})",
+                expected_sha.unwrap_or_default()
+            );
+        }
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(err).context("verify downloaded rootfs");
+        }
+    }
+
+    tokio::fs::rename(&part, dest)
+        .await
+        .with_context(|| format!("rename {} to {}", part.display(), dest.display()))?;
+    Ok(())
+}
+
 /// Supervised `vesper-vz` helper process listening on a Unix domain socket.
 pub struct VzProcess {
     child: Child,
@@ -339,5 +659,84 @@ mod tests {
         let err_val = serde_json::to_value(RootfsStatus::error("missing image")).unwrap();
         assert_eq!(err_val["state"], "error");
         assert_eq!(err_val["error"], "missing image");
+    }
+
+    #[tokio::test]
+    async fn ensure_rootfs_downloads_verifies_sha256_and_marks_ready() {
+        let payload = b"synthetic-erofs-image-bytes-for-testing".to_vec();
+        let expected_sha = hex::encode(Sha256::digest(&payload));
+
+        let body = payload.clone();
+        let app = Router::new().route(
+            "/agent-base.erofs",
+            get(move || {
+                let body = body.clone();
+                async move { body }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let status = Arc::new(RwLock::new(RootfsStatus::checking()));
+        let url = format!("http://{addr}/agent-base.erofs");
+
+        let path = ensure_rootfs_with_url(
+            "",
+            &data_dir,
+            None,
+            Some(&url),
+            Some(&expected_sha),
+            Arc::clone(&status),
+        )
+        .await
+        .expect("ensure_rootfs download");
+
+        assert_eq!(path, data_dir.join("images/agent-base.erofs"));
+        assert_eq!(fs::read(&path).unwrap(), payload);
+        let snap = status.read().unwrap().clone();
+        assert_eq!(snap.state, "ready");
+        assert_eq!(snap.expected_sha256, expected_sha);
+        assert_eq!(snap.downloaded_bytes, payload.len() as i64);
+        assert_eq!(snap.total_bytes, payload.len() as i64);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ensure_rootfs_rejects_bad_sha256_and_removes_part() {
+        let app = Router::new().route("/agent-base.erofs", get(|| async { b"bad-bytes".to_vec() }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let status = Arc::new(RwLock::new(RootfsStatus::checking()));
+        let url = format!("http://{addr}/agent-base.erofs");
+        let wrong_sha = "0".repeat(64);
+
+        let err = ensure_rootfs_with_url(
+            "",
+            &data_dir,
+            None,
+            Some(&url),
+            Some(&wrong_sha),
+            Arc::clone(&status),
+        )
+        .await
+        .expect_err("sha256 mismatch should fail");
+        assert!(err.to_string().contains("sha256 mismatch"), "err={err}");
+        assert!(!data_dir.join("images/agent-base.erofs").exists());
+        assert!(!data_dir.join("images/agent-base.erofs.part").exists());
+        assert_eq!(status.read().unwrap().state, "error");
+
+        server.abort();
     }
 }

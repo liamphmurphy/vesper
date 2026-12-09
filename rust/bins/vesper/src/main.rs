@@ -17,6 +17,8 @@
 //! ```
 
 mod commands;
+mod companion_tls;
+mod design_worker;
 mod logging;
 mod serve;
 mod subcommands;

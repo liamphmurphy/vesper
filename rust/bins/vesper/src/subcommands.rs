@@ -12,6 +12,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow, bail};
+use axum::response::IntoResponse as _;
 use clap::{Args, Subcommand};
 use serde::Serialize;
 use tokio::io::AsyncReadExt as _;
@@ -40,6 +41,8 @@ use vesper_runner::microvm::{CacheStore, CacheStoreConfig, INTERNAL_API_HOST, Vz
 use vesper_runner::vmdeps::DEFAULT_NIXPKGS_REV;
 
 use crate::commands::{Shutdown, connect};
+use crate::companion_tls::CompanionTlsServer;
+use crate::design_worker::{self, DesignWorkerProcess};
 use crate::serve;
 use crate::vz::{self, RootfsStatus, VzProcess};
 
@@ -336,10 +339,34 @@ async fn build_microvm_backend(
     api_handler: Option<axum::Router>,
     api_upstream: String,
 ) -> anyhow::Result<(Arc<MicroVm>, Option<VzProcess>, PathBuf)> {
-    let kernel_path = vz::resolve_kernel_path(&cfg.runner.kernel_path, data_dir, exe_dir)
-        .ok_or_else(|| anyhow!("microvm kernel (vmlinux) not found"))?;
     let rootfs_path = vz::resolve_rootfs_path(&cfg.runner.rootfs_path, data_dir, exe_dir)
         .ok_or_else(|| anyhow!("microvm rootfs (agent-base.erofs) not found"))?;
+    build_microvm_backend_with_rootfs(
+        cfg,
+        vm_dir,
+        data_dir,
+        exe_dir,
+        rootfs_path,
+        mcp_url,
+        api_handler,
+        api_upstream,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_microvm_backend_with_rootfs(
+    cfg: &Config,
+    vm_dir: &Path,
+    data_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    rootfs_path: PathBuf,
+    mcp_url: String,
+    api_handler: Option<axum::Router>,
+    api_upstream: String,
+) -> anyhow::Result<(Arc<MicroVm>, Option<VzProcess>, PathBuf)> {
+    let kernel_path = vz::resolve_kernel_path(&cfg.runner.kernel_path, data_dir, exe_dir)
+        .ok_or_else(|| anyhow!("microvm kernel (vmlinux) not found"))?;
 
     let (socket_path, vz_proc) = if let Ok(sock) = std::env::var("VESPER_VZ_SOCKET")
         && !sock.trim().is_empty()
@@ -936,6 +963,36 @@ pub async fn run_app(args: AppArgs, shutdown: Shutdown) -> anyhow::Result<()> {
     run_result
 }
 
+fn is_allowed_loopback_host(host: &str, port: u16) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    lower == format!("127.0.0.1:{port}")
+        || lower == format!("localhost:{port}")
+        || lower == format!("[::1]:{port}")
+}
+
+/// Refuses requests whose `Host` header is not a loopback name for `port`,
+/// mirroring `loopbackHostOnly` in `server/cmd/vesper/app.go`.
+///
+/// Applied ONLY to the outer `127.0.0.1` listener — NOT to the in-process
+/// `MicroVm` router (`api.vesper.internal`) or the companion TLS listener.
+fn wrap_loopback_host_only(router: axum::Router, port: u16) -> axum::Router {
+    router.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| async move {
+            let host = req
+                .headers()
+                .get(axum::http::header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .or_else(|| req.uri().authority().map(|a| a.as_str()))
+                .unwrap_or("");
+            if !is_allowed_loopback_host(host, port) {
+                return (axum::http::StatusCode::MISDIRECTED_REQUEST, "unknown host")
+                    .into_response();
+            }
+            next.run(req).await
+        },
+    ))
+}
+
 async fn run_app_with_db(
     args: &AppArgs,
     data_dir: &Path,
@@ -1001,6 +1058,61 @@ async fn run_app_with_db(
         async move { hub.run(pool, stop.wait()).await }
     });
 
+    let bg_cancel = shutdown_token(shutdown.clone());
+
+    let design_worker_dir = design_worker::resolve_design_worker_dir(exe_dir);
+    let mut design_worker: Option<DesignWorkerProcess> = None;
+    if let Some(worker_dir) = &design_worker_dir {
+        let token = design_worker::random_hex_16();
+        let log_path = data_dir.join("logs").join("design-worker.log");
+        match DesignWorkerProcess::start(worker_dir, exe_dir, token, Some(&log_path)).await {
+            Ok(proc) => {
+                tracing::info!(
+                    url = %proc.url(),
+                    port = proc.port(),
+                    dir = %worker_dir.display(),
+                    "design worker ready"
+                );
+                design_worker = Some(proc);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    err = %err,
+                    dir = %worker_dir.display(),
+                    "design worker failed to start; continuing without design worker"
+                );
+            }
+        }
+    }
+
+    // `wiki::Service::run_vault_worker` holds a `!Sync` `Box<dyn AsyncRead>`
+    // across an `.await` inside `vesper-knowledge`, so its future is `!Send`.
+    // Run it on a dedicated lightweight current-thread Tokio runtime so it
+    // still executes cleanly alongside the multi-threaded server runtime.
+    let vault_worker_thread = {
+        let artifacts_svc = vesper_knowledge::artifacts::Service {
+            pool: pool.clone(),
+            blobs: Some(Arc::clone(&blobs)),
+            bucket: cfg.blob.artifact_bucket.clone(),
+        };
+        let wiki_svc = vesper_knowledge::wiki::Service::new(pool.clone(), artifacts_svc);
+        let cancel = bg_cancel.clone();
+        std::thread::Builder::new()
+            .name("vesper-vault-worker".to_owned())
+            .spawn(move || {
+                match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt.block_on(wiki_svc.run_vault_worker(cancel)),
+                    Err(err) => {
+                        tracing::warn!(err = %err, "failed to build vault worker runtime");
+                    }
+                }
+            })
+            .ok()
+    };
+
     let mut state = AppState::new(
         pool.clone(),
         hub.clone(),
@@ -1020,14 +1132,33 @@ async fn run_app_with_db(
     // can poll VM image readiness during startup (matching Go's `buildAppMux`).
     let api_router = vz::vm_image_router(Arc::clone(&rootfs_status)).merge(http_router(state));
 
+    // Companion TLS listener intentionally omits `loopback_host_only` because
+    // LAN/Tailscale clients connect by IP or MagicDNS and authenticate via TLS
+    // + paired bearer token / session cookie.
+    let mut companion_server: Option<CompanionTlsServer> = None;
+    if let Some(caddr) = args
+        .companion_addr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let srv = CompanionTlsServer::start(
+            caddr,
+            &data_dir.join("companion"),
+            api_router.clone(),
+            hub.clone(),
+            bg_cancel.clone(),
+        )
+        .await?;
+        companion_server = Some(srv);
+    }
+
     let disable_runner = std::env::var("VESPER_APP_DISABLE_RUNNER")
         .ok()
         .is_some_and(|v| v.trim() == "1");
 
     let runner_cancel = CancellationToken::new();
     let mut runner_task: Option<tokio::task::JoinHandle<()>> = None;
-    let mut vz_proc: Option<VzProcess> = None;
-    let mut microvm_handle: Option<Arc<MicroVm>> = None;
 
     if !disable_runner {
         let backend_env = std::env::var("RUNNER_BACKEND").unwrap_or_default();
@@ -1059,66 +1190,104 @@ async fn run_app_with_db(
             ..RunnerConfig::default()
         };
 
-        let mut caps = BackendCaps::default();
-        let maybe_backend: Option<Arc<dyn Backend>> = if is_fake {
+        let secret_box = SecretBox::new(cfg.secrets_key.trim())
+            .ok()
+            .flatten()
+            .map(Arc::new);
+
+        if is_fake {
             if let Ok(mut g) = rootfs_status.write() {
                 *g = RootfsStatus::ready(&data_dir.join("images"));
             }
             let fake = build_fake_backend(data_dir.join("runs"));
-            caps.turn_gate = Some(Arc::clone(&fake) as _);
-            Some(fake)
-        } else {
-            let vm_dir = data_dir.join("vm");
-            match build_microvm_backend(
-                &cfg,
-                &vm_dir,
-                Some(data_dir),
-                exe_dir,
-                mcp_url,
-                Some(api_router.clone()),
-                base_url.clone(),
-            )
-            .await
-            {
-                Ok((mv, proc, rootfs_path)) => {
-                    if let Ok(mut g) = rootfs_status.write() {
-                        *g = RootfsStatus::ready(&rootfs_path);
-                    }
-                    caps = microvm_caps(&mv);
-                    vz_proc = proc;
-                    microvm_handle = Some(Arc::clone(&mv));
-                    Some(mv)
-                }
-                Err(err) => {
-                    tracing::warn!(err = %err, "vesper app microvm runner inactive");
-                    if let Ok(mut g) = rootfs_status.write() {
-                        *g = RootfsStatus::error(err.to_string());
-                    }
-                    None
-                }
-            }
-        };
-
-        if let Some(backend) = maybe_backend {
-            let mut runner =
-                Runner::new(rcfg, pool.clone(), backend).with_local_leases(local_leases);
+            let caps = BackendCaps {
+                turn_gate: Some(Arc::clone(&fake) as _),
+                ..BackendCaps::default()
+            };
+            let mut runner = Runner::new(rcfg, pool.clone(), fake).with_local_leases(local_leases);
             runner.caps = caps;
-            if let Some(mv) = &microvm_handle {
-                runner.host_git = Some(Arc::clone(mv) as _);
-            }
             let blob_adapter = Arc::new(BlobAdapter(Arc::clone(&blobs)));
             runner.blobs = Some(Arc::clone(&blob_adapter) as _);
             runner.attachments = Some(blob_adapter as _);
             runner.events = Some(Arc::new(hub.clone()));
-            runner.secret_box = SecretBox::new(cfg.secrets_key.trim())
-                .ok()
-                .flatten()
-                .map(Arc::new);
+            runner.secret_box = secret_box;
             let runner = Arc::new(runner);
             let cancel = runner_cancel.clone();
             runner_task = Some(tokio::spawn(async move {
                 if let Err(err) = runner.run(cancel).await {
                     tracing::warn!(err = %err, "embedded runner stopped with error");
+                }
+            }));
+        } else {
+            // Ensure rootfs (potentially downloading with live `/api/v1/system/vm-image`
+            // progress) and boot the microVM backend asynchronously so `vesper app`
+            // prints `VESPER_READY_URL=` and serves HTTP immediately.
+            let cfg_clone = cfg.clone();
+            let data_dir_buf = data_dir.to_path_buf();
+            let exe_dir_buf = exe_dir.map(Path::to_path_buf);
+            let api_router_clone = api_router.clone();
+            let base_url_clone = base_url.clone();
+            let pool_clone = pool.clone();
+            let blobs_clone = Arc::clone(&blobs);
+            let hub_clone = hub.clone();
+            let rootfs_status_clone = Arc::clone(&rootfs_status);
+            let cancel = runner_cancel.clone();
+            runner_task = Some(tokio::spawn(async move {
+                let rootfs_res = tokio::select! {
+                    r = vz::ensure_rootfs(
+                        &cfg_clone.runner.rootfs_path,
+                        &data_dir_buf,
+                        exe_dir_buf.as_deref(),
+                        Arc::clone(&rootfs_status_clone),
+                    ) => r,
+                    () = cancel.cancelled() => return,
+                };
+                let rootfs_path = match rootfs_res {
+                    Ok(p) => p,
+                    Err(err) => {
+                        tracing::warn!(err = %err, "vesper app rootfs unavailable; microvm runner inactive");
+                        return;
+                    }
+                };
+                let vm_dir = data_dir_buf.join("vm");
+                let (mv, vz_proc, _rootfs) = match build_microvm_backend_with_rootfs(
+                    &cfg_clone,
+                    &vm_dir,
+                    Some(&data_dir_buf),
+                    exe_dir_buf.as_deref(),
+                    rootfs_path,
+                    mcp_url,
+                    Some(api_router_clone),
+                    base_url_clone,
+                )
+                .await
+                {
+                    Ok(tuple) => tuple,
+                    Err(err) => {
+                        tracing::warn!(err = %err, "vesper app microvm runner inactive");
+                        if let Ok(mut g) = rootfs_status_clone.write() {
+                            *g = RootfsStatus::error(err.to_string());
+                        }
+                        return;
+                    }
+                };
+                let caps = microvm_caps(&mv);
+                let mut runner = Runner::new(rcfg, pool_clone, Arc::clone(&mv) as Arc<dyn Backend>)
+                    .with_local_leases(local_leases);
+                runner.caps = caps;
+                runner.host_git = Some(Arc::clone(&mv) as _);
+                let blob_adapter = Arc::new(BlobAdapter(blobs_clone));
+                runner.blobs = Some(Arc::clone(&blob_adapter) as _);
+                runner.attachments = Some(blob_adapter as _);
+                runner.events = Some(Arc::new(hub_clone));
+                runner.secret_box = secret_box;
+                let runner = Arc::new(runner);
+                if let Err(err) = runner.run(cancel).await {
+                    tracing::warn!(err = %err, "embedded microvm runner stopped with error");
+                }
+                let _ = mv.close().await;
+                if let Some(proc) = vz_proc {
+                    proc.stop().await;
                 }
             }));
         }
@@ -1141,21 +1310,37 @@ async fn run_app_with_db(
     tracing::info!(
         url = %base_url,
         data_dir = %data_dir.display(),
-        companion_addr = ?args.companion_addr,
+        design_worker_url = design_worker.as_ref().map(DesignWorkerProcess::url),
+        companion_addr = companion_server.as_ref().map(|s| s.local_addr().to_string()),
+        companion_fingerprint = companion_server.as_ref().map(CompanionTlsServer::fingerprint_sha256),
         "vesper app ready"
     );
 
-    let res = serve::serve_router(listener, api_router, hub.clone(), shutdown).await;
+    // Only the outer loopback listener checks `Host`: microVMs reach
+    // `api_router` in-process as `api.vesper.internal`, and companion clients
+    // reach it over TLS by LAN/Tailscale IP or MagicDNS.
+    let outer_router = wrap_loopback_host_only(api_router, bound_addr.port());
+    let res = serve::serve_router(listener, outer_router, hub.clone(), shutdown).await;
 
+    bg_cancel.cancel();
     runner_cancel.cancel();
+    if let Some(srv) = companion_server {
+        srv.stop().await;
+    }
     if let Some(handle) = runner_task {
         let _ = tokio::time::timeout(Duration::from_secs(35), handle).await;
     }
-    if let Some(mv) = microvm_handle {
-        let _ = mv.close().await;
+    if let Some(handle) = vault_worker_thread {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || {
+                let _ = handle.join();
+            }),
+        )
+        .await;
     }
-    if let Some(proc) = vz_proc {
-        proc.stop().await;
+    if let Some(dw) = design_worker {
+        dw.stop().await;
     }
     hub.close();
     hub_task.abort();
@@ -1364,4 +1549,53 @@ pub async fn run_app_import(args: AppImportArgs, shutdown: Shutdown) -> anyhow::
         tracing::warn!(err = %err, "embedded postgres shutdown warning");
     }
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use axum::routing::get;
+    use tower::ServiceExt as _;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn loopback_host_only_allows_loopback_and_rejects_rebind_hosts() {
+        let base = axum::Router::new().route("/ok", get(|| async { "ok" }));
+        let app = wrap_loopback_host_only(base, 8080);
+
+        for good in [
+            "127.0.0.1:8080",
+            "localhost:8080",
+            "LOCALHOST:8080",
+            "[::1]:8080",
+        ] {
+            let req = Request::builder()
+                .uri("/ok")
+                .header(header::HOST, good)
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "host={good}");
+        }
+
+        for bad in [
+            "evil.example:8080",
+            "127.0.0.1:9999",
+            "localhost",
+            "api.vesper.internal",
+            "",
+        ] {
+            let mut builder = Request::builder().uri("/ok");
+            if !bad.is_empty() {
+                builder = builder.header(header::HOST, bad);
+            }
+            let req = builder.body(Body::empty()).unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::MISDIRECTED_REQUEST, "host={bad}");
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+            assert_eq!(bytes.as_ref(), b"unknown host", "host={bad}");
+        }
+    }
 }
