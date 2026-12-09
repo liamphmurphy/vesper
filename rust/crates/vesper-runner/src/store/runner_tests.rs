@@ -558,6 +558,51 @@ async fn runner_core_reads() {
     .execute(db)
     .await
     .unwrap();
+    // Only unexpired limits are active; marking again moves the deadline.
+    mark_provider_limited(
+        db,
+        e.ws,
+        "antigravity",
+        Utc::now() - Duration::hours(1),
+        "old",
+    )
+    .await
+    .unwrap();
+    let mut active: Vec<String> = active_provider_limits(db, e.ws)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| l.harness)
+        .collect();
+    active.sort();
+    assert_eq!(active, ["claude-code", "codex"]);
+    mark_provider_limited(
+        db,
+        e.ws,
+        "antigravity",
+        Utc::now() + Duration::hours(2),
+        "new",
+    )
+    .await
+    .unwrap();
+    mark_provider_limited(
+        db,
+        e.ws,
+        "antigravity",
+        Utc::now() + Duration::hours(3),
+        "newer",
+    )
+    .await
+    .unwrap();
+    let reason: String = sqlx::query_scalar(
+        "SELECT reason FROM provider_limits WHERE workspace_id = $1 AND harness = 'antigravity'",
+    )
+    .bind(e.ws)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(reason, "newer");
+    clear_provider_limit(db, e.ws, "antigravity").await.unwrap();
     clear_provider_limit(db, e.ws, "codex").await.unwrap();
     let left: Vec<String> =
         sqlx::query_scalar("SELECT harness FROM provider_limits WHERE workspace_id = $1")
@@ -777,4 +822,75 @@ async fn runner_core_reads() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn sign_in_queries_follow_one_sign_in_to_its_end() {
+    let Some(e) = env().await else { return };
+    let db = &e.pool;
+    // Nothing is pending yet.
+    assert!(claim_sign_in(db, "r1").await.unwrap().is_none());
+    sqlx::query(
+        "INSERT INTO sign_ins (workspace_id, provider, requested_by, expires_at)
+         VALUES ($1, 'claude', $2, now() + interval '5 minutes')",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .execute(db)
+    .await
+    .unwrap();
+    let s = claim_sign_in(db, "r1").await.unwrap().unwrap();
+    assert_eq!(
+        (s.status.as_str(), s.runner_id.as_deref()),
+        ("running", Some("r1"))
+    );
+    // Claimed once.
+    assert!(claim_sign_in(db, "r2").await.unwrap().is_none());
+
+    // No code to take until the person pastes one.
+    assert!(take_sign_in_code(db, s.id).await.unwrap().is_none());
+    set_sign_in_prompt(db, s.id, "https://claude.ai/x", "")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sign_ins SET pasted_code = 'abc#def' WHERE id = $1")
+        .bind(s.id)
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(
+        take_sign_in_code(db, s.id).await.unwrap().as_deref(),
+        Some("abc#def")
+    );
+    // Handed over once, then forgotten; the sign-in is now verifying.
+    assert!(take_sign_in_code(db, s.id).await.unwrap().is_none());
+    assert_eq!(
+        sign_in_status(db, s.id).await.unwrap().as_deref(),
+        Some("verifying")
+    );
+
+    finish_sign_in(db, s.id, "done", "").await.unwrap();
+    assert_eq!(
+        sign_in_status(db, s.id).await.unwrap().as_deref(),
+        Some("done")
+    );
+    // A finished sign-in can't be finished again.
+    finish_sign_in(db, s.id, "failed", "late").await.unwrap();
+    let (status, error): (String, String) =
+        sqlx::query_as("SELECT status, error FROM sign_ins WHERE id = $1")
+            .bind(s.id)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert_eq!((status.as_str(), error.as_str()), ("done", ""));
+    // An expired pending sign-in isn't claimed.
+    sqlx::query(
+        "INSERT INTO sign_ins (workspace_id, provider, requested_by, expires_at)
+         VALUES ($1, 'codex', $2, now() - interval '1 minute')",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .execute(db)
+    .await
+    .unwrap();
+    assert!(claim_sign_in(db, "r1").await.unwrap().is_none());
 }

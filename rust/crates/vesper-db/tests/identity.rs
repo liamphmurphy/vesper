@@ -230,3 +230,23 @@ async fn claimed_passwordless_owner_needs_a_signed_in_browser() {
     assert!(u.claimed_at.unwrap() < u.password_set_at.unwrap());
     db.close().await;
 }
+
+#[tokio::test]
+async fn get_user_is_scoped_to_its_workspace() {
+    let Some(db) = migrated().await else { return };
+    let p = &db.pool;
+    let id = seed_user(p, "owner@example.com").await;
+    let u = identity::get_local_user(p).await.unwrap().unwrap();
+    assert_eq!(u.id, id);
+
+    let found = identity::get_user(p, id, u.workspace_id).await.unwrap();
+    assert_eq!(found.unwrap().email, "owner@example.com");
+    // The same id under another workspace is not found.
+    assert!(
+        identity::get_user(p, id, Uuid::new_v4())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    db.close().await;
+}

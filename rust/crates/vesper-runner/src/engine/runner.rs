@@ -11,15 +11,9 @@
 //!   `expire_idle_chats`, `finish_stopped_chat_setup` (false),
 //!   `chat_setup_script` (Err). `lock_run_chat` and `idle_chat` are ported:
 //!   reconcile and start can't do without them.
-//! - `prepare.rs`: `plan_secrets`, `chat_secret_plan`, `secret_env`,
-//!   `scrub_chat_git_env`, `branch_name`, `run_commit_env`,
-//!   `setup_script_with_checkpoint`, `sensitive_env`, `turn_wrapper`,
-//!   `chat_turn_context`, `chat_turn_attachments`,
-//!   `agents_section_with_pool`, `space_source_files` (all Err),
-//!   `harness_key_secret` (None). `SSH_KEY_ENV` and `codex_auth_scope` are
-//!   ported.
-//! - `fallback.rs`: `select_harness` (Err), `fallback` (Ok(false), so a
-//!   usage-limited run holds), `mark_provider_limited`, `record_usage`.
+//! - `prepare.rs`: `chat_turn_context`, `chat_turn_attachments`,
+//!   `agents_section_with_pool`, `space_source_files` (all Err). The secret
+//!   plan, setup scripts, turn wrapper and commit author are ported.
 //! - `services.rs`: `start_turn_environment` (no-op stop), `gate_turn`
 //!   (None), `wait_turn_environment` (no networks, no failure).
 //! - `checkpoint.rs`: `checkpoint` (Err: a workspace is never discarded
@@ -46,7 +40,7 @@
 //!   finishes it with `finishVideoSync`).
 //! - `playgrounds.rs`: `turn_playground` (no networks), `serve_playgrounds`,
 //!   `tick_playgrounds`, `sweep_playgrounds`, `stop_run_playgrounds`.
-//! - `signin.rs`: `tick_sign_ins`. `dev_workspace.rs`:
+//! - `dev_workspace.rs`:
 //!   `init_dev_workspaces`, `tick_dev_workspace`. `step_into_run.rs`:
 //!   `init_chat_dev_sessions`, `tick_chat_dev_session`. `vm_deps.rs`:
 //!   `sync_nixpkgs_rev_from_db`, `refresh_nixpkgs_async`,

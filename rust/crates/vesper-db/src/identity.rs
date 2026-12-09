@@ -57,6 +57,21 @@ pub async fn get_local_user<'e>(db: impl PgExecutor<'e>) -> sqlx::Result<Option<
     .await
 }
 
+/// GetUser: one user of a workspace.
+pub async fn get_user<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    workspace_id: Uuid,
+) -> sqlx::Result<Option<User>> {
+    sqlx::query_as(&format!(
+        "SELECT {USER_COLUMNS} FROM users WHERE id = $1 AND workspace_id = $2"
+    ))
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_optional(db)
+    .await
+}
+
 /// CountWorkspaces (the seed's "is this a fresh install" check).
 pub async fn count_workspaces<'e>(db: impl PgExecutor<'e>) -> sqlx::Result<i64> {
     sqlx::query_scalar("SELECT count(*) FROM workspaces")

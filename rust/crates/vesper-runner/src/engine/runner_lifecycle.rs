@@ -41,6 +41,7 @@ use super::execution::{Ctx, EXECUTION_TTL, cancellable, control, db, one};
 use super::microvm_spare::SpareWarmer;
 use super::model_listings::ModelLister;
 use super::process::CONTROL_TIMEOUT;
+use super::signin::{LoginStarter, SecretStorer};
 use super::skill_telemetry::{SkillReadTracker, SkillUsageRecorder};
 use super::stream::{ChatDeltaStreamer, EventPublisher};
 use super::turn_checkpoint::PreTurnCheckpoints;
@@ -155,6 +156,9 @@ pub struct BackendCaps {
     pub spares: Option<Arc<dyn SpareWarmer>>,
     pub model_lister: Option<Arc<dyn ModelLister>>,
     pub usage_prober: Option<Arc<dyn UsageProber>>,
+    /// Starts the throwaway containers sign-ins run in; only the microVM
+    /// backend can.
+    pub login_starter: Option<Arc<dyn LoginStarter>>,
     /// The backend's shared dependency cache as turns see it (Go
     /// `CacheBackend.DependencyCacheDir`); "" when it has none.
     pub dependency_cache_dir: String,
@@ -207,6 +211,9 @@ pub struct Runner {
     pub backend: Arc<dyn Backend>,
     pub caps: BackendCaps,
     pub secrets: Option<Arc<dyn SecretReader>>,
+    /// Saves a sign-in's login as the provider's secret (Go `StoreSecret`);
+    /// `None` leaves sign-ins unanswered.
+    pub store_secret: Option<Arc<dyn SecretStorer>>,
     /// `None`: raw logs aren't kept.
     pub blobs: Option<Arc<dyn Blobs>>,
     /// `None`: stale uploads aren't swept.
@@ -354,6 +361,7 @@ impl Runner {
             backend,
             caps: BackendCaps::default(),
             secrets: None,
+            store_secret: None,
             blobs: None,
             attachments: None,
             workflows: None,
