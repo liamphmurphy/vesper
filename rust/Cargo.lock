@@ -5585,6 +5585,7 @@ dependencies = [
  "hex",
  "rand 0.8.8",
  "regex",
+ "serde",
  "serde_json",
  "sha2",
  "sqlx",
@@ -5796,6 +5797,7 @@ dependencies = [
  "futures-util",
  "http",
  "reqwest",
+ "scraper",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -5850,6 +5852,8 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "uuid",
+ "vesper-core",
+ "vesper-db",
  "vesper-proto",
 ]
 
@@ -5890,6 +5894,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "vesper-codegraph",
  "vesper-core",
  "vesper-db",
  "vesper-guest-proto",

@@ -623,7 +623,7 @@ fn artifact_service(state: &AppState) -> ArtifactService {
     ArtifactService {
         pool: state.pool.clone(),
         blobs: Some(Arc::clone(&state.blobs)),
-        bucket: ARTIFACT_BUCKET.to_owned(),
+        bucket: state.artifact_bucket.to_string(),
     }
 }
 
@@ -640,7 +640,11 @@ fn docs_service(state: &AppState) -> DocsService {
 }
 
 fn designs_service(state: &AppState) -> DesignsService {
-    DesignsService::new(state.pool.clone(), None)
+    let mut svc = DesignsService::new(state.pool.clone(), None);
+    svc.worker = state.design_worker.clone();
+    svc.blobs = Some(Arc::clone(&state.blobs));
+    svc.bucket = state.artifact_bucket.to_string();
+    svc
 }
 
 fn slides_service(state: &AppState) -> SlidesService {
@@ -655,8 +659,23 @@ fn memory_service(state: &AppState) -> MemoryService {
     MemoryService::new(state.pool.clone())
 }
 
-fn semantic_service(state: &AppState) -> SemanticService {
-    SemanticService::new(state.pool.clone(), None)
+fn semantic_service(state: &AppState) -> Arc<SemanticService> {
+    if let Some(sem) = &state.semantic {
+        return Arc::clone(sem);
+    }
+    Arc::new(SemanticService::new(state.pool.clone(), None))
+}
+
+#[allow(dead_code)]
+pub(crate) fn folder_sync_service(
+    state: &AppState,
+) -> Arc<vesper_knowledge::wiki::FolderSyncService> {
+    if let Some(fs) = &state.folder_sync {
+        return Arc::clone(fs);
+    }
+    Arc::new(vesper_knowledge::wiki::FolderSyncService::new(
+        wiki_service(state),
+    ))
 }
 
 fn home_service(state: &AppState) -> HomeService {

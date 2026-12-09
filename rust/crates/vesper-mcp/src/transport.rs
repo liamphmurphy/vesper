@@ -30,6 +30,7 @@ use vesper_runner::store::models::Run;
 use vesper_runner::store::{chat as chat_store, runs as run_store, subagent_jobs};
 
 use crate::error::McpError;
+use crate::proxy;
 use crate::tools::codemode::is_allowed_script_tool;
 use crate::tools::{
     ASIDE_TOOLS, CHAT_TOOLS, COORDINATOR_TOOLS, LEARNING_TOOLS, PROFILE_FULL, RESEARCH_TOOLS,
@@ -44,11 +45,24 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const SUBAGENT_JOB_HEADER: &str = "X-Vesper-Subagent-Job";
 const MAX_REST_BODY_BYTES: usize = 1 << 20;
 
-/// Mounts `/mcp` (Streamable HTTP JSON-RPC 2.0) and `/api/v1/agent/*` (REST
-/// Agent API) onto an axum [`Router`].
+/// Mounts `/mcp` (Streamable HTTP JSON-RPC 2.0), `/mcp/connectors/vesper_secrets`,
+/// `/mcp/connectors/{slug}` (custom app `app_<slug>` and upstream connectors),
+/// and `/api/v1/agent/*` (REST Agent API) onto an axum [`Router`].
 pub fn router(deps: Deps) -> Router {
     Router::new()
         .route("/mcp", post(mcp_post).get(mcp_get).delete(mcp_delete))
+        .route(
+            "/mcp/connectors/vesper_secrets",
+            post(proxy::secrets_mcp_post)
+                .get(mcp_get)
+                .delete(mcp_delete),
+        )
+        .route(
+            "/mcp/connectors/{slug}",
+            post(proxy::connector_or_app_mcp_post)
+                .get(mcp_get)
+                .delete(mcp_delete),
+        )
         .route("/api/v1/agent/tool-policy", post(rest_tool_policy))
         .route("/api/v1/agent/steers/claim", post(rest_steers_claim))
         .route("/api/v1/agent/tools", get(rest_list_tools))
@@ -236,7 +250,7 @@ pub(crate) async fn dispatch_script_tool(
 // Bearer authentication
 // ---------------------------------------------------------------------------
 
-fn json_response(status: StatusCode, body: Value) -> Response {
+pub(crate) fn json_response(status: StatusCode, body: Value) -> Response {
     let payload = serde_json::to_string(&body)
         .unwrap_or_else(|_| r#"{"code":"internal","message":"internal error"}"#.to_owned());
     (
@@ -278,7 +292,7 @@ fn extract_bearer(headers: &HeaderMap) -> Result<&str, Response> {
     Ok(trimmed)
 }
 
-async fn authenticate(
+pub(crate) async fn authenticate(
     deps: &Deps,
     headers: &HeaderMap,
     allow_policy: bool,
@@ -355,7 +369,7 @@ struct JsonRpcRequest {
     params: Value,
 }
 
-fn jsonrpc_ok(id: Value, result: Value) -> Value {
+pub(crate) fn jsonrpc_ok(id: Value, result: Value) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -363,7 +377,7 @@ fn jsonrpc_ok(id: Value, result: Value) -> Value {
     })
 }
 
-fn jsonrpc_err(id: Value, code: i64, message: impl Into<String>) -> Value {
+pub(crate) fn jsonrpc_err(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,

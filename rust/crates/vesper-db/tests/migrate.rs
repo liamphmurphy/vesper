@@ -174,3 +174,243 @@ async fn read_only_role_can_read_allowlisted_columns_only() {
     assert!(!granted("browser_sessions", "token_hash").await);
     db.close().await;
 }
+
+#[tokio::test]
+async fn backfill_rule_summaries_rewrites_rule_previews_and_is_idempotent() {
+    let Some(db) = migrated().await else { return };
+    vesper_db::seed::run(&db.pool, &vesper_db::seed::Options::default(), |_| {
+        Ok::<_, std::convert::Infallible>("test-hash".to_owned())
+    })
+    .await
+    .unwrap();
+    let me = vesper_db::identity::get_local_user(&db.pool)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let old_ts = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+    let art_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO artifacts (workspace_id, type, title, path, summary, audience, author_type, author_id, created_at)
+         VALUES ($1, 'note', 'Rule Page', 'Rule Page', '---', 'shared', 'user', $2, $3)
+         RETURNING id",
+    )
+    .bind(me.workspace_id)
+    .bind(me.id)
+    .bind(old_ts)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    let ver_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO artifact_versions (artifact_id, seq, label, body_md, created_by_type, created_by_id)
+         VALUES ($1, 1, 'v1', $2, 'user', $3)
+         RETURNING id",
+    )
+    .bind(art_id)
+    .bind("---\ntags: [ops]\n---\n\n# Heading\n\n---\n\nReal summary sentence.")
+    .bind(me.id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE artifacts SET current_version_id = $2, summary = '---', updated_at = $3 WHERE id = $1")
+        .bind(art_id)
+        .bind(ver_id)
+        .bind(old_ts)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    vesper_db::migrate::run(&db.pool, &db.url).await.unwrap();
+
+    let (summary, updated_at): (String, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as("SELECT summary, updated_at FROM artifacts WHERE id = $1")
+            .bind(art_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(summary, "Real summary sentence.");
+    assert_eq!(updated_at, old_ts + chrono::Duration::microseconds(1));
+
+    // Re-running is a no-op (updated_at does not advance again).
+    vesper_db::migrate::run(&db.pool, &db.url).await.unwrap();
+    let updated_after: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT updated_at FROM artifacts WHERE id = $1")
+            .bind(art_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(updated_after, updated_at);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn backfill_knowledge_indexes_unindexed_doc_pages_and_is_idempotent() {
+    let Some(db) = migrated().await else { return };
+    vesper_db::seed::run(&db.pool, &vesper_db::seed::Options::default(), |_| {
+        Ok::<_, std::convert::Infallible>("test-hash".to_owned())
+    })
+    .await
+    .unwrap();
+    let me = vesper_db::identity::get_local_user(&db.pool)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let agent_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO agents (workspace_id, name, handle)
+         VALUES ($1, 'Atlas', 'atlas') RETURNING id",
+    )
+    .bind(me.workspace_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    let chat_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model)
+         VALUES ($1, 'Canvas Chat', $2, $3, 'codex', 'test') RETURNING id",
+    )
+    .bind(me.workspace_id)
+    .bind(me.id)
+    .bind(agent_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    let orig_ts = chrono::DateTime::from_timestamp(1_710_000_000, 0).unwrap();
+    let canvas_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_canvases (session_id, title, kind, created_at, updated_at)
+         VALUES ($1, 'Migrated Note', 'text', $2, $2) RETURNING id",
+    )
+    .bind(chat_id)
+    .bind(orig_ts)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    let canvas_ver_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_canvas_versions (canvas_id, seq, body, author_type, author_id)
+         VALUES ($1, 1, '# Intro\n\nSee [[@atlas]] #ops', 'user', $2) RETURNING id",
+    )
+    .bind(canvas_id)
+    .bind(me.id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    let art_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO artifacts (workspace_id, type, title, path, summary, audience, owner_user_id, author_type, author_id, chat_session_id)
+         VALUES ($1, 'note', 'Migrated Note', 'Migrated Note', '', 'private', $2, 'user', $2, $3)
+         RETURNING id",
+    )
+    .bind(me.workspace_id)
+    .bind(me.id)
+    .bind(chat_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    let v1_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO artifact_versions (artifact_id, seq, label, body_md, created_by_type, created_by_id, state, source_canvas_version_id)
+         VALUES ($1, 1, 'v1', '# Intro\n\nSee [[@atlas]] #ops', 'user', $2, 'published', $3)
+         RETURNING id",
+    )
+    .bind(art_id)
+    .bind(me.id)
+    .bind(canvas_ver_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    let v2_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO artifact_versions (artifact_id, seq, label, body_md, note, created_by_type, created_by_id, state, changes)
+         VALUES ($1, 2, 'suggestion', '# Intro\n\nSee [[@atlas]] #ops\nExtra line', 'add detail', 'agent', $2, 'suggested', '[]'::jsonb)
+         RETURNING id",
+    )
+    .bind(art_id)
+    .bind(agent_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE artifacts SET current_version_id = $2 WHERE id = $1")
+        .bind(art_id)
+        .bind(v1_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        "INSERT INTO doc_page_redirects (canvas_id, artifact_id, indexed, merged, migration_seq)
+         VALUES ($1, $2, false, false, 1)",
+    )
+    .bind(canvas_id)
+    .bind(art_id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    vesper_db::migrate::run(&db.pool, &db.url).await.unwrap();
+
+    let indexed: bool =
+        sqlx::query_scalar("SELECT indexed FROM doc_page_redirects WHERE artifact_id = $1")
+            .bind(art_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(indexed);
+
+    let sections: Vec<(String, String)> = sqlx::query_as(
+        "SELECT anchor, heading FROM artifact_sections WHERE version_id = $1 ORDER BY position",
+    )
+    .bind(v1_id)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(sections, vec![("intro".to_owned(), "Intro".to_owned())]);
+
+    let tags: Vec<String> =
+        sqlx::query_scalar("SELECT tag FROM page_tags WHERE artifact_id = $1 ORDER BY tag")
+            .bind(art_id)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(tags, vec!["ops".to_owned()]);
+
+    let links: Vec<(String, Option<uuid::Uuid>)> =
+        sqlx::query_as("SELECT target_kind, target_id FROM knowledge_links WHERE source_id = $1")
+            .bind(art_id)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(links, vec![("agent".to_owned(), Some(agent_id))]);
+
+    let (changes, review_state): (serde_json::Value, Option<String>) =
+        sqlx::query_as("SELECT changes, review_state FROM artifact_versions WHERE id = $1")
+            .bind(v2_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(review_state.as_deref(), Some("pending"));
+    assert!(!changes.as_array().unwrap().is_empty());
+
+    let (created_at, updated_at): (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as("SELECT created_at, updated_at FROM artifacts WHERE id = $1")
+            .bind(art_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(created_at, orig_ts);
+    assert_eq!(updated_at, orig_ts);
+
+    // Re-running is idempotent (no duplicate sections or errors).
+    vesper_db::migrate::run(&db.pool, &db.url).await.unwrap();
+    let sec_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM artifact_sections WHERE version_id = $1")
+            .bind(v1_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(sec_count, 1);
+    db.close().await;
+}

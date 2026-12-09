@@ -1,5 +1,5 @@
-//! Background pollers supervised by `vesper app`, mirroring Go's
-//! `server/cmd/vesper/app.go:298-326`.
+//! Background pollers supervised by `vesper app` and `vesper serve`, mirroring
+//! Go's `server/cmd/vesper/app.go:298-326` and `server/cmd/vesper/main.go:209-242`.
 //!
 //! Each worker runs until [`AppWorkers::stop`] cancels the shared
 //! [`CancellationToken`] and flips the shared [`watch::Sender<bool>`] shutdown
@@ -48,18 +48,24 @@ impl Revealer for SecretsRevealer {
     }
 }
 
-/// Owns all background worker tasks started by `vesper app` and ensures they
-/// shut down promptly when `SIGTERM` arrives.
+/// Owns all background worker tasks started by `vesper app` / `vesper serve`
+/// and exposes the shared live service instances so `AppState` and the
+/// background workers share the exact same instances.
 pub struct AppWorkers {
     cancel: CancellationToken,
     shutdown_tx: watch::Sender<bool>,
     tasks: Vec<(&'static str, JoinHandle<()>)>,
     wiki_thread: Option<std::thread::JoinHandle<()>>,
     semantic: Option<Arc<vesper_knowledge::semantic::Service>>,
+    folder_sync: Option<Arc<vesper_knowledge::wiki::FolderSyncService>>,
+    msg_bridge: Option<Arc<vesper_comms::msgbridge::Service>>,
+    mail: Option<Arc<vesper_comms::mail::service::Service>>,
+    push: Option<Arc<vesper_realtime::push::Service>>,
 }
 
 impl AppWorkers {
-    /// Spawns all background pollers matching Go's `vesper app` supervisor.
+    /// Spawns all background pollers matching Go's `vesper app` / `vesper serve`
+    /// supervisors.
     pub async fn start(deps: WorkerDeps) -> Self {
         let cancel = deps.cancel.child_token();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -71,6 +77,14 @@ impl AppWorkers {
         // `Box<dyn AsyncRead>` across an `.await`, so their futures are `!Send`.
         // Run both concurrently on a dedicated lightweight current-thread Tokio
         // runtime so they execute cleanly alongside the multi-threaded runtime.
+        let sync_artifacts = vesper_knowledge::artifacts::Service {
+            pool: deps.pool.clone(),
+            blobs: Some(Arc::clone(&deps.blobs)),
+            bucket: deps.artifact_bucket.clone(),
+        };
+        let sync_wiki = vesper_knowledge::wiki::Service::new(deps.pool.clone(), sync_artifacts);
+        let folder_sync = Arc::new(vesper_knowledge::wiki::FolderSyncService::new(sync_wiki));
+
         let wiki_thread = {
             let vault_artifacts = vesper_knowledge::artifacts::Service {
                 pool: deps.pool.clone(),
@@ -79,14 +93,7 @@ impl AppWorkers {
             };
             let vault_wiki =
                 vesper_knowledge::wiki::Service::new(deps.pool.clone(), vault_artifacts);
-
-            let sync_artifacts = vesper_knowledge::artifacts::Service {
-                pool: deps.pool.clone(),
-                blobs: Some(Arc::clone(&deps.blobs)),
-                bucket: deps.artifact_bucket.clone(),
-            };
-            let sync_wiki = vesper_knowledge::wiki::Service::new(deps.pool.clone(), sync_artifacts);
-            let folder_sync = vesper_knowledge::wiki::FolderSyncService::new(sync_wiki);
+            let folder_sync_worker = Arc::clone(&folder_sync);
 
             let vault_cancel = cancel.clone();
             let sync_cancel = cancel.clone();
@@ -100,7 +107,7 @@ impl AppWorkers {
                         Ok(rt) => rt.block_on(async move {
                             tokio::join!(
                                 vault_wiki.run_vault_worker(vault_cancel),
-                                folder_sync.run_loop(sync_cancel),
+                                folder_sync_worker.run_loop(sync_cancel),
                             );
                         }),
                         Err(err) => {
@@ -117,36 +124,55 @@ impl AppWorkers {
         };
 
         // 3. Mail Butler background poller.
+        let mail_svc = Arc::new(vesper_comms::mail::service::Service::new(
+            deps.pool.clone(),
+            deps.secret_box.clone(),
+        ));
         {
-            let mail_svc = vesper_comms::mail::service::Service::new(
-                deps.pool.clone(),
-                deps.secret_box.clone(),
-            );
+            let mail = Arc::clone(&mail_svc);
             let rx = shutdown_rx.clone();
             tasks.push((
                 "mail-poller",
                 tokio::spawn(async move {
-                    mail_svc.run(MAIL_POLL_INTERVAL, rx).await;
+                    mail.run(MAIL_POLL_INTERVAL, rx).await;
                 }),
             ));
         }
 
         // 4. Messaging bridge sync loop.
+        let msg_bridge = Arc::new(vesper_comms::msgbridge::Service::new(
+            Some(deps.pool.clone()),
+            Vec::new(),
+        ));
         {
-            let msg_bridge = Arc::new(vesper_comms::msgbridge::Service::new(
-                Some(deps.pool.clone()),
-                Vec::new(),
-            ));
+            let bridge = Arc::clone(&msg_bridge);
             let rx = shutdown_rx.clone();
             tasks.push((
                 "msgbridge",
                 tokio::spawn(async move {
-                    msg_bridge.start(rx).await;
+                    bridge.start(rx).await;
                 }),
             ));
         }
 
-        // 5. Time-based automation trigger poller.
+        // 5. APNs direct push notification dispatcher.
+        let push_svc = Arc::new(vesper_realtime::push::Service::new(
+            deps.pool.clone(),
+            deps.secret_box.clone(),
+        ));
+        {
+            let dispatcher =
+                vesper_realtime::push::Dispatcher::new(deps.pool.clone(), Arc::clone(&push_svc));
+            let cancel = cancel.clone();
+            tasks.push((
+                "push-dispatcher",
+                tokio::spawn(async move {
+                    dispatcher.run(cancel.cancelled_owned()).await;
+                }),
+            ));
+        }
+
+        // 6. Time-based automation trigger poller.
         {
             let runs = Arc::clone(&deps.runs);
             let cancel = cancel.clone();
@@ -158,7 +184,7 @@ impl AppWorkers {
             ));
         }
 
-        // 6. Personal memory consolidation ticker.
+        // 7. Personal memory consolidation ticker.
         if let Ok(secs) = u64::try_from(deps.memory_consolidate_interval_secs)
             && secs > 0
         {
@@ -178,7 +204,7 @@ impl AppWorkers {
             ));
         }
 
-        // 7. GitHub PR approval syncer.
+        // 8. GitHub PR approval syncer.
         if let Ok(secs) = u64::try_from(deps.pr_sync_interval_secs)
             && secs > 0
         {
@@ -199,7 +225,7 @@ impl AppWorkers {
             ));
         }
 
-        // 8. Semantic indexer, sleep consolidator, and macOS neural model upgrade.
+        // 9. Semantic indexer, sleep consolidator, and macOS neural model upgrade.
         // These loops run until dropped, so each is wrapped in `tokio::select!`
         // against `cancel` and `semantic.close()` is called during `stop()`.
         let embedder =
@@ -256,7 +282,31 @@ impl AppWorkers {
             tasks,
             wiki_thread,
             semantic: Some(semantic),
+            folder_sync: Some(folder_sync),
+            msg_bridge: Some(msg_bridge),
+            mail: Some(mail_svc),
+            push: Some(push_svc),
         }
+    }
+
+    pub fn semantic(&self) -> Option<Arc<vesper_knowledge::semantic::Service>> {
+        self.semantic.clone()
+    }
+
+    pub fn folder_sync(&self) -> Option<Arc<vesper_knowledge::wiki::FolderSyncService>> {
+        self.folder_sync.clone()
+    }
+
+    pub fn msg_bridge(&self) -> Option<Arc<vesper_comms::msgbridge::Service>> {
+        self.msg_bridge.clone()
+    }
+
+    pub fn mail(&self) -> Option<Arc<vesper_comms::mail::service::Service>> {
+        self.mail.clone()
+    }
+
+    pub fn push(&self) -> Option<Arc<vesper_realtime::push::Service>> {
+        self.push.clone()
     }
 
     /// Signals all workers to stop, waits up to 2 seconds for them to join
@@ -385,6 +435,10 @@ mod tests {
             tasks: vec![("token-worker", t1), ("watch-worker", t2)],
             wiki_thread: Some(vault_thread),
             semantic: None,
+            folder_sync: None,
+            msg_bridge: None,
+            mail: None,
+            push: None,
         };
 
         let started = Instant::now();
@@ -414,6 +468,10 @@ mod tests {
             tasks: vec![("stalled-worker", stalled)],
             wiki_thread: None,
             semantic: None,
+            folder_sync: None,
+            msg_bridge: None,
+            mail: None,
+            push: None,
         };
 
         let started = Instant::now();
@@ -422,5 +480,46 @@ mod tests {
             started.elapsed() < Duration::from_secs(1),
             "stop_with_timeout should bound shutdown time"
         );
+    }
+
+    #[tokio::test]
+    async fn stop_shuts_down_push_dispatcher_task_promptly() {
+        let cancel = CancellationToken::new();
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
+            .expect("lazy pool");
+        let push_svc = Arc::new(vesper_realtime::push::Service::new(pool.clone(), None));
+        let dispatcher = vesper_realtime::push::Dispatcher::new(pool, Arc::clone(&push_svc));
+        let push_stopped = Arc::new(AtomicBool::new(false));
+
+        let flag = Arc::clone(&push_stopped);
+        let c = cancel.clone();
+        let handle = tokio::spawn(async move {
+            dispatcher.run(c.cancelled_owned()).await;
+            flag.store(true, Ordering::SeqCst);
+        });
+
+        let workers = AppWorkers {
+            cancel,
+            shutdown_tx,
+            tasks: vec![("push-dispatcher", handle)],
+            wiki_thread: None,
+            semantic: None,
+            folder_sync: None,
+            msg_bridge: None,
+            mail: None,
+            push: Some(push_svc),
+        };
+        assert!(workers.push().is_some());
+
+        let started = Instant::now();
+        workers.stop().await;
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "push dispatcher stop took too long: {:?}",
+            started.elapsed()
+        );
+        assert!(push_stopped.load(Ordering::SeqCst));
     }
 }

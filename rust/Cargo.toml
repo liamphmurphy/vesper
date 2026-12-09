@@ -6,7 +6,7 @@ members = [
     "vesper-client",
     "vesper-transport",
     "vesper-tui",
-    # Go -> Rust server port (Knowledge: Architecture/Go server to Rust migration plan).
+    # Backend server crates and binaries.
     "crates/vesper-proto",
     "crates/vesper-core",
     "crates/vesper-db",
@@ -26,10 +26,9 @@ members = [
     "bins/vesper-screenshot",
     "bins/fake-harness",
 ]
-# Plain `cargo build --bins` (stage-mac-resources.sh, CI's live-stack E2E,
-# test-server-changed.sh) builds only the shipping sidecars and client crates.
-# The Rust server stays out of Vesper.app until the Phase 4 cutover; the
-# workspace-wide targets (make test-rust / lint-rust) still cover it.
+# Plain `cargo build --bins` (e.g., stage-mac-resources.sh) builds only the
+# default-members sidecars and client crates. Workspace-wide targets
+# (`make test-rust` / `make lint-rust`) cover all members including the server.
 default-members = [
     "vesper-sandbox",
     "vesper-codegraph",
@@ -55,6 +54,7 @@ await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
 
 [workspace.dependencies]
+vesper-codegraph = { path = "vesper-codegraph" }
 vesper-proto = { path = "crates/vesper-proto" }
 vesper-core = { path = "crates/vesper-core" }
 vesper-db = { path = "crates/vesper-db" }

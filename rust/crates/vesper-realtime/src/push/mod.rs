@@ -1,20 +1,26 @@
 //! Direct Apple Push Notification service (APNs) delivery to paired companion
 //! devices using a workspace's .p8 Auth Key, no relay server (port of
-//! `server/internal/push/{notifier.go,apns.go}`).
-//!
-//! Out of scope for Phase 0 (DB-backed domain orchestration, Phase 2):
-//! `dispatcher.go`, `service.go` and `live_activity.go` (APNs config storage,
-//! alert fan-out, Live Activity token bookkeeping and run-status formatting).
+//! `server/internal/push/{notifier.go,apns.go,service.go,dispatcher.go,live_activity.go}`).
 
 mod apns;
+mod dispatcher;
+mod live_activity;
+mod service;
 
 use std::future::Future;
+use std::pin::Pin;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub use apns::{ApnsClient, PRODUCTION_BASE_URL, SANDBOX_BASE_URL, parse_p8_private_key};
+pub use dispatcher::{
+    DISPATCHER_DEBOUNCE, Dispatcher, InboxAlertRow, PendingPushRequestRow, collect_alerts,
+    is_needs_you_kind, should_trigger_push_sync,
+};
+pub use live_activity::{CompanionLiveActivityToken, format_run_status_label, run_needs_attention};
+pub use service::{ConfigInput, ConfigView, DeliveryResult, DynNotifier, Service};
 
 /// The iOS companion app's bundle identifier (the APNs `apns-topic`).
 pub const DEFAULT_BUNDLE_ID: &str = "com.liamphmurphy.vesper.companion";
@@ -66,6 +72,18 @@ pub enum PushError {
     Request(reqwest::Error),
     #[error("push: APNs HTTP {status}: {reason}")]
     Http { status: u16, reason: String },
+    #[error("push: not found")]
+    NotFound,
+    #[error("push: invalid {field}: {message}")]
+    Invalid { field: String, message: String },
+    #[error("push: {0}")]
+    Conflict(String),
+    #[error("push: {0}")]
+    Secret(String),
+    #[error("push: database error: {0}")]
+    Db(#[from] sqlx::Error),
+    #[error("{0}")]
+    DeliveryFailed(String),
 }
 
 impl PushError {
@@ -73,7 +91,27 @@ impl PushError {
     pub fn is_unregistered(&self) -> bool {
         matches!(self, Self::Unregistered(_))
     }
+
+    /// Go: `errors.Is(err, ErrNotConfigured)`.
+    pub fn is_not_configured(&self) -> bool {
+        matches!(self, Self::NotConfigured)
+    }
+
+    /// Go: `errors.Is(err, ErrDisabled)`.
+    pub fn is_disabled(&self) -> bool {
+        matches!(self, Self::Disabled)
+    }
+
+    pub(crate) fn invalid(field: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Invalid {
+            field: field.into(),
+            message: message.into(),
+        }
+    }
 }
+
+/// Boxed future alias for dyn-compatible notifier implementations.
+pub type BoxPushFuture<'a> = Pin<Box<dyn Future<Output = Result<(), PushError>> + Send + 'a>>;
 
 /// Structured metadata iOS needs to run inline Approve / Decline / Reply
 /// actions or deep-link straight to the relevant screen.
@@ -211,6 +249,34 @@ pub fn validate_environment(raw: &str) -> Result<&'static str, PushError> {
         "" | ENV_PRODUCTION => Ok(ENV_PRODUCTION),
         ENV_SANDBOX => Ok(ENV_SANDBOX),
         _ => Err(PushError::Environment),
+    }
+}
+
+/// Trims whitespace and clips to `max_chars` Unicode scalar values, appending
+/// `…` when truncated (Go: `clipText`).
+pub(crate) fn clip_text(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut chars = trimmed.chars();
+    let mut out = String::new();
+    for _ in 0..max_chars.saturating_sub(1) {
+        let Some(c) = chars.next() else {
+            return out;
+        };
+        out.push(c);
+    }
+    match (chars.next(), chars.next()) {
+        (None, _) => out,
+        (Some(last), None) => {
+            out.push(last);
+            out
+        }
+        (Some(_), Some(_)) => {
+            out.push('…');
+            out
+        }
     }
 }
 

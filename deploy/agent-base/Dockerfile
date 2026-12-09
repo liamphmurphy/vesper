@@ -1,20 +1,11 @@
 # syntax=docker/dockerfile:1
 # The image every managed run's turns execute in (docs/dev/plan.md §6.5): git, gh,
 # common toolchains and both harness CLIs. Projects can extend it.
-FROM golang:1.26.11-bookworm AS go-tools
-# Build the pinned source as the main module: sqlc uses replace directives,
-# which prevent `go install module@version`.
-RUN git clone --depth 1 --branch v1.31.1 https://github.com/sqlc-dev/sqlc.git /tmp/sqlc \
- && cd /tmp/sqlc && go build -o /go/bin/sqlc ./cmd/sqlc
-
 # Nix lets a turn install any tool it needs without root (nix profile
 # install nixpkgs#protobuf).
 FROM nixos/nix:2.35.6 AS nix
 
 FROM node:24-bookworm-slim
-COPY --from=go-tools /usr/local/go /usr/local/go
-COPY --from=go-tools /go/bin/sqlc /usr/local/bin/sqlc
-ENV PATH="/usr/local/go/bin:${PATH}"
 
 # ffmpeg, numpy and Pillow let a coding chat render videos with code (chat
 # videos encode H.264 MP4s); python3-venv lets it install anything else it
@@ -55,7 +46,7 @@ RUN groupadd --system nixbld \
 ENV NIX_REMOTE=daemon
 ENV PATH="/home/node/.nix-profile/bin:${PATH}:/nix/var/nix/profiles/default/bin"
 
-# Harness CLI versions (adapters in server/internal/harness).
+# Harness CLI versions (adapters in rust/crates/vesper-harness).
 ARG CLAUDE_CODE_VERSION=2.1.337
 ARG CODEX_VERSION=0.174.0
 RUN npm install -g --no-fund --no-audit \
@@ -93,7 +84,7 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=1
 ARG PLAYWRIGHT_VERSION=1.65.2
 RUN npx --yes playwright@${PLAYWRIGHT_VERSION} install-deps chromium
 
-# `screenshot` (cmd/vesper-screenshot) needs a browser in every run, whatever
+# `screenshot` (rust/bins/vesper-screenshot) needs a browser in every run, whatever
 # the project uses, so the small headless build ships in the image, apart from
 # the projects' PLAYWRIGHT_BROWSERS_PATH.
 RUN PLAYWRIGHT_BROWSERS_PATH=/opt/vesper/browsers \

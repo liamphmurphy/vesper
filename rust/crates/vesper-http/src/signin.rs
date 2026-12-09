@@ -15,9 +15,8 @@ pub const SIGN_IN_PAGE: &str = "/sign-in";
 
 pub(crate) const SIGN_IN_MESSAGE: &str = "Sign in with the link from `make signin`.";
 
-/// The same page the Go server embeds, so both serve identical bytes.
-static SIGN_IN_PAGE_HTML: &[u8] =
-    include_bytes!("../../../../server/internal/httpapi/signin_page.html");
+/// Embedded sign-in page HTML.
+static SIGN_IN_PAGE_HTML: &[u8] = include_bytes!("../assets/signin_page.html");
 
 /// Spends a sign-in link's code on a session cookie and sends the browser
 /// into the app. A bad link lands on the sign-in page instead.

@@ -334,11 +334,13 @@ impl Service {
         if !st.client_secret.is_empty() {
             form.push(("client_secret".to_string(), st.client_secret.clone()));
         }
-        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        for (k, v) in form {
-            serializer.append_pair(&k, &v);
-        }
-        let body = serializer.finish().into_bytes();
+        let body = {
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            for (k, v) in form {
+                serializer.append_pair(&k, &v);
+            }
+            serializer.finish().into_bytes()
+        };
         let req = HttpRequest {
             method: "POST".to_string(),
             url: st.token_endpoint.clone(),

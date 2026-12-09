@@ -10,6 +10,7 @@
 //! modifying this crate's core.
 
 pub mod error;
+pub mod proxy;
 pub mod tools;
 pub mod transport;
 
@@ -29,6 +30,11 @@ use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
 
 use crate::error::McpError;
+pub use crate::proxy::{ConnectorCallExtension, ConnectorCallProvider};
+pub use crate::tools::parity::{
+    CodeGraphBlastRadiusRequest, CodeGraphMcpExtension, CodeGraphMcpProvider,
+    CodeGraphPackageDepsRequest,
+};
 
 /// Async tool handler signature invoked by both MCP `tools/call` and REST
 /// `POST /api/v1/agent/tools/{name}`.
@@ -148,6 +154,7 @@ pub struct Deps {
     pub blobs: Option<Arc<blob::Store>>,
     pub local_models: Option<Arc<LocalModelService>>,
     pub sandbox_bin: Option<String>,
+    pub web_search_endpoint: Option<String>,
     pub version: Arc<str>,
     pub registry: Arc<ToolRegistry>,
     extensions: Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
@@ -162,6 +169,7 @@ impl Deps {
             blobs: None,
             local_models: None,
             sandbox_bin: None,
+            web_search_endpoint: None,
             version: Arc::from("0.1.0"),
             registry: Arc::new(ToolRegistry::default_phase3a()),
             extensions: Arc::new(HashMap::new()),
@@ -184,6 +192,26 @@ impl Deps {
     pub fn with_sandbox_bin(mut self, bin: impl Into<String>) -> Self {
         self.sandbox_bin = Some(bin.into());
         self
+    }
+
+    #[must_use]
+    pub fn with_web_search_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.web_search_endpoint = Some(endpoint.into());
+        self
+    }
+
+    /// Attaches a live CodeGraph Explorer provider for `codegraph_blast_radius`
+    /// and `codegraph_package_deps`.
+    #[must_use]
+    pub fn with_codegraph_provider(self, provider: Arc<dyn CodeGraphMcpProvider>) -> Self {
+        self.with_extension(Arc::new(CodeGraphMcpExtension(provider)))
+    }
+
+    /// Attaches a custom upstream MCP connector caller (e.g. with OAuth token
+    /// refresh) for `/mcp/connectors/{slug}`.
+    #[must_use]
+    pub fn with_connector_caller(self, provider: Arc<dyn ConnectorCallProvider>) -> Self {
+        self.with_extension(Arc::new(ConnectorCallExtension(provider)))
     }
 
     #[must_use]

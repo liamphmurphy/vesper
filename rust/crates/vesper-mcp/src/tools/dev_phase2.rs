@@ -16,7 +16,7 @@
 //!   `stop_playground`, `set_playground_openapi`
 //! - Checkpoints, Folder Syncs, Secrets/Connectors & Files (`checkpoints.go`,
 //!   `automations_fabric.go`, `secrets.go`, `connectors.go`, `files.go`):
-//!   `list_turn_checkpoints`, `list_folder_syncs`, `sync_folder_now`,
+//!   `list_turn_checkpoints`,
 //!   `propose_secret`, `propose_connector`, `save_file`
 //!
 //! Note: `list_secret_names`, `list_connectors`, and `sync_workspace_edits` are
@@ -35,7 +35,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::FromRow;
 use uuid::Uuid;
-use vesper_comms::connectors::{AUTH_NONE, AUTH_OAUTH, AUTH_TOKEN, validate_url};
 use vesper_dev::browserext::{
     CMD_CANCELED, CMD_COMPLETED, CMD_DENIED, CMD_FAILED, CoPilotCommand, CoPilotElement,
     CoPilotStoredResult, GATE_FORM_SUBMIT, Service as BrowserExtService,
@@ -60,7 +59,6 @@ use vesper_dev::warroom::{
     RecordOutcomeInput, Service as WarRoomService, SuggestPanelInput,
 };
 use vesper_harness::agentdef::Service as ProjectService;
-use vesper_knowledge::wiki::folder_sync::FolderSyncService;
 use vesper_runner::agents::tokens::Caller;
 use vesper_runner::personas::store::get_persona;
 use vesper_runner::runs::attachments::{
@@ -913,36 +911,6 @@ pub fn register(reg: &mut ToolRegistry) {
         list_turn_checkpoints_tool,
     ));
 
-    // ---- Live Two-Way Local Folder Sync (`automations_fabric.go`) ----
-    reg.register(ToolDef::new(
-        "list_folder_syncs",
-        "List the person's mounted live two-way local Markdown/Obsidian folder sync bindings, synced file counts, and open conflict counts.",
-        json!({
-            "type": "object",
-            "properties": {},
-            "additionalProperties": false
-        }),
-        true,
-        list_folder_syncs_tool,
-    ));
-
-    reg.register(ToolDef::new(
-        "sync_folder_now",
-        "Run an immediate two-way sync pass on one mounted local folder sync binding and return its pulled/pushed/conflict report.",
-        json!({
-            "type": "object",
-            "properties": {
-                "sync_id": {
-                    "type": "string",
-                    "description": "Folder sync binding UUID from list_folder_syncs"
-                }
-            },
-            "required": ["sync_id"]
-        }),
-        false,
-        sync_folder_now_tool,
-    ));
-
     // ---- Secret & Connector Bridges (`secrets.go`, `connectors.go`) ----
     reg.register(ToolDef::new(
         "propose_secret",
@@ -975,35 +943,6 @@ pub fn register(reg: &mut ToolRegistry) {
         }),
         false,
         propose_secret_tool,
-    ));
-
-    reg.register(ToolDef::new(
-        "propose_connector",
-        "Ask the person to add an MCP connector. Nothing connects until they review it, sign in and approve; you then get access with write tools on Ask.",
-        json!({
-            "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "description": "A short display name, 1–60 characters"
-                },
-                "url": {
-                    "type": "string",
-                    "description": "The MCP server's URL. Must be https, or http on localhost"
-                },
-                "auth": {
-                    "type": "string",
-                    "description": "How the person signs in: oauth (default), token or none. Never ask them for a token in chat"
-                },
-                "reason": {
-                    "type": "string",
-                    "description": "One sentence for the person on why it helps, at most 500 characters"
-                }
-            },
-            "required": ["name", "url"]
-        }),
-        false,
-        propose_connector_tool,
     ));
 
     // ---- Library Files (`files.go`) ----
@@ -1066,16 +1005,6 @@ async fn person_chat_scope(
         )));
     }
     Ok(scope)
-}
-
-async fn workflow_chat_scope(
-    deps: &Deps,
-    caller: &Caller,
-    tool: &str,
-) -> Result<ChatScope, McpError> {
-    chat_scope_for(deps, caller)
-        .await?
-        .ok_or_else(|| McpError::conflict(format!("{tool} only works in a chat or workflow")))
 }
 
 async fn playground_chat_run(deps: &Deps, caller: &Caller) -> Result<Uuid, McpError> {
@@ -3067,44 +2996,6 @@ async fn list_turn_checkpoints_tool(ctx: ToolContext, args: Value) -> Result<Val
 }
 
 // ---------------------------------------------------------------------------
-// 7b. Live Two-Way Local Folder Sync (`automations_fabric.go`)
-// ---------------------------------------------------------------------------
-
-async fn list_folder_syncs_tool(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
-    let scope = workflow_chat_scope(&ctx.deps, &ctx.caller, "list_folder_syncs").await?;
-    let Some(svc) = ctx.deps.extension::<FolderSyncService>() else {
-        return Ok(json!({ "syncs": [] }));
-    };
-    let items = svc
-        .list_syncs(ctx.caller.agent.workspace_id, scope.user_id)
-        .await?;
-    Ok(json!({ "syncs": items }))
-}
-
-#[derive(Deserialize)]
-struct SyncFolderNowIn {
-    sync_id: String,
-}
-
-async fn sync_folder_now_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let scope = workflow_chat_scope(&ctx.deps, &ctx.caller, "sync_folder_now").await?;
-    let input: SyncFolderNowIn = parse_args(args)?;
-    let sync_id = Uuid::parse_str(input.sync_id.trim())
-        .map_err(|_| McpError::invalid("sync_id: must be a UUID"))?;
-    let Some(svc) = ctx.deps.extension::<FolderSyncService>() else {
-        return Err(McpError::conflict("folder sync isn't available"));
-    };
-    let ws = ctx.caller.agent.workspace_id;
-    let uid = scope.user_id;
-    let handle = tokio::runtime::Handle::current();
-    let (view, report) =
-        tokio::task::spawn_blocking(move || handle.block_on(svc.sync_now(ws, uid, sync_id)))
-            .await
-            .map_err(|e| McpError::internal(format!("sync_folder_now task failed: {e}")))??;
-    Ok(json!({ "sync": view, "report": report }))
-}
-
-// ---------------------------------------------------------------------------
 // 7c. Secret & Connector Bridges (`secrets.go`, `connectors.go`)
 // ---------------------------------------------------------------------------
 
@@ -3304,96 +3195,6 @@ async fn propose_secret_tool(ctx: ToolContext, args: Value) -> Result<Value, Mcp
     }))
 }
 
-#[derive(Deserialize)]
-struct ProposeConnectorIn {
-    name: String,
-    url: String,
-    #[serde(default)]
-    auth: String,
-    #[serde(default)]
-    reason: String,
-}
-
-async fn propose_connector_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let input: ProposeConnectorIn = parse_args(args)?;
-    let scope = chat_scope_for(&ctx.deps, &ctx.caller).await?;
-    let (Some(scope), Some(run_id)) = (scope, ctx.caller.run_id) else {
-        return Err(McpError::conflict(
-            "propose_connector only works in a chat with a persona",
-        ));
-    };
-    let Some(persona_id) = scope.persona_id else {
-        return Err(McpError::conflict(
-            "propose_connector only works in a chat with a persona",
-        ));
-    };
-
-    let persona = get_persona(
-        &ctx.deps.pool,
-        persona_id,
-        ctx.caller.agent.workspace_id,
-        scope.user_id,
-    )
-    .await?;
-    if !persona.is_some_and(|p| p.can_create_connectors) {
-        return Err(McpError::conflict(
-            "This persona can't propose connectors; tell the person it isn't enabled in Manage personas.",
-        ));
-    }
-
-    let name = input.name.trim();
-    if name.is_empty() || name.chars().count() > 60 {
-        return Err(McpError::invalid("name: must be 1–60 characters"));
-    }
-    let server_url = validate_url(&input.url)?;
-    let auth_kind = if input.auth.trim().is_empty() {
-        AUTH_OAUTH
-    } else {
-        input.auth.trim()
-    };
-    if !matches!(auth_kind, AUTH_OAUTH | AUTH_TOKEN | AUTH_NONE) {
-        return Err(McpError::invalid("auth: must be oauth, token or none"));
-    }
-    let reason = input.reason.trim();
-    if reason.chars().count() > 500 {
-        return Err(McpError::invalid("reason: must be at most 500 characters"));
-    }
-
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM connector_proposals WHERE chat_id = $1 AND state = 'pending'",
-    )
-    .bind(scope.chat_id)
-    .fetch_one(&ctx.deps.pool)
-    .await?;
-    if pending >= 3 {
-        return Err(McpError::conflict(
-            "the person already has connector proposals waiting in this chat",
-        ));
-    }
-
-    let created: ProposalCreatedRow = sqlx::query_as(
-        r#"INSERT INTO connector_proposals
-           (chat_id, run_id, proposed_by, name, url, auth_kind, reason)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id, state"#,
-    )
-    .bind(scope.chat_id)
-    .bind(run_id)
-    .bind(persona_id)
-    .bind(name)
-    .bind(&server_url)
-    .bind(auth_kind)
-    .bind(reason)
-    .fetch_one(&ctx.deps.pool)
-    .await?;
-
-    Ok(json!({
-        "proposal_id": created.id,
-        "state": created.state,
-        "tell_the_person": "Proposed. The person sees a card in the chat to review it and sign in. Don't describe it as connected yet.",
-    }))
-}
-
 // ---------------------------------------------------------------------------
 // 7d. Library Files (`files.go`)
 // ---------------------------------------------------------------------------
@@ -3545,7 +3346,9 @@ async fn save_file_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::{ASIDE_TOOLS, chat, codemode, dev_tools, runs_coord};
+    use crate::tools::{
+        ASIDE_TOOLS, chat, codemode, comms, customapps, dev_tools, knowledge, parity, runs_coord,
+    };
 
     const EXPECTED_TOOLS: &[&str] = &[
         // GitHub PR Workbench
@@ -3578,12 +3381,9 @@ mod tests {
         "playground_status",
         "stop_playground",
         "set_playground_openapi",
-        // Checkpoints, Folder Syncs, Secrets/Connectors, Files
+        // Checkpoints, Secrets/Connectors, Files
         "list_turn_checkpoints",
-        "list_folder_syncs",
-        "sync_folder_now",
         "propose_secret",
-        "propose_connector",
         "save_file",
     ];
 
@@ -3635,6 +3435,10 @@ mod tests {
         chat::register(&mut base);
         runs_coord::register(&mut base);
         dev_tools::register(&mut base);
+        knowledge::register(&mut base);
+        comms::register(&mut base);
+        customapps::register(&mut base);
+        parity::register(&mut base);
         let base_names: HashSet<String> = base.all().iter().map(|t| t.name.clone()).collect();
 
         let mut phase2 = ToolRegistry::new();
@@ -3683,9 +3487,7 @@ mod tests {
             "start_playground",
             "stop_playground",
             "set_playground_openapi",
-            "sync_folder_now",
             "propose_secret",
-            "propose_connector",
             "save_file",
         ] {
             assert!(

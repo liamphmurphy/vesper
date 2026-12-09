@@ -8,8 +8,7 @@ use serde_json::{Map, Value};
 
 use super::schema::{Doc, RE_TOKEN_NAME, pages, re_match, str_field, walk};
 
-const TOKENS_GENERATED: &str =
-    include_str!("../../../../../server/internal/design/tokens.generated.json");
+const TOKENS_GENERATED: &str = include_str!("../../assets/tokens.generated.json");
 
 /// `tokens_ref.source` of a set synced from `tokens.css`.
 pub const TOKENS_SOURCE: &str = "web/styles/tokens.css";

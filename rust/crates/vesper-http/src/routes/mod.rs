@@ -3,6 +3,7 @@
 //! Each module owns a disjoint group of Go `server/internal/httpapi/*.go`
 //! files so parallel helpers can implement them without merge conflicts.
 
+pub mod automations;
 pub mod chats_runs;
 pub mod comms;
 pub mod companion_auth;
@@ -11,9 +12,12 @@ pub mod dev_infra;
 pub mod dev_phase2;
 pub mod knowledge;
 pub mod library_spaces;
+pub mod local_models;
 pub mod local_runner;
 pub mod media_voice;
+pub mod mission_dock_doctor;
 pub mod personas_workflows;
+pub mod pr_workbench;
 pub mod secrets_backup;
 pub mod sessions_research;
 
@@ -37,6 +41,10 @@ pub fn router() -> Router<AppState> {
         .merge(secrets_backup::router())
         .merge(media_voice::router())
         .merge(sessions_research::router())
+        .merge(pr_workbench::router())
+        .merge(local_models::router())
+        .merge(automations::router())
+        .merge(mission_dock_doctor::router())
 }
 
 /// OpenAPI-relative `(method, path)` entries registered across all Phase 3a

@@ -90,7 +90,7 @@ fn check_parse(stream: &str, golden_name: &str) {
 #[test]
 fn parses_the_recorded_turn_like_go() {
     check_parse(
-        &read("../../../server/internal/harness/testdata/claude-turn.jsonl"),
+        &read("testdata/claude-turn.jsonl"),
         "claude_parse_turn.json",
     );
 }
@@ -98,7 +98,7 @@ fn parses_the_recorded_turn_like_go() {
 #[test]
 fn parses_the_auth_error_like_go() {
     check_parse(
-        &read("../../../server/internal/harness/testdata/claude-auth-error.jsonl"),
+        &read("testdata/claude-auth-error.jsonl"),
         "claude_parse_auth_error.json",
     );
 }

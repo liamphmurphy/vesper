@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -17,9 +18,10 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 use tokio::io::AsyncReadExt as _;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 use vesper_core::auth::hash_password;
 use vesper_core::blob::{self, BlobError};
-use vesper_core::config::{BlobConfig, Config};
+use vesper_core::config::{BlobConfig, Config, isolates_backend};
 use vesper_core::error::AppError;
 use vesper_core::pgembed;
 use vesper_core::secrets::SecretBox;
@@ -28,23 +30,28 @@ use vesper_dev::transfer::{
     Exporter, Importer, Manifest, decrypt_archive_to_temp, inspect_archive_path, is_encrypted_file,
     key_fingerprint,
 };
-use vesper_http::{AppState, router as http_router, session};
+use vesper_http::{AppState, CompanionRuntimeInfo, router as http_router, session};
 use vesper_realtime::hub::Hub;
+use vesper_runner::codegraph::NativeCodeGraphEngine;
+use vesper_runner::doctor;
 use vesper_runner::engine::backend::{Backend, Fake};
 use vesper_runner::engine::microvm_backend::{
     DEFAULT_CACHE_DROP_DELAY, DEFAULT_PAUSE_SETTLE_DELAY, MicroVm, MicroVmConfig,
 };
+use vesper_runner::engine::playgrounds::PlaygroundConfig;
 use vesper_runner::engine::runner_lifecycle::{
     AttachmentStore, BackendCaps, Blobs, Config as RunnerConfig, Runner,
 };
-use vesper_runner::microvm::{CacheStore, CacheStoreConfig, INTERNAL_API_HOST, VzDriver};
-use vesper_runner::vmdeps::DEFAULT_NIXPKGS_REV;
+use vesper_runner::engine::warm_session::DEFAULT_WARM_SESSION_TTL;
+use vesper_runner::microvm::{CacheStore, CacheStoreConfig, Driver, INTERNAL_API_HOST, VzDriver};
+use vesper_runner::vmdeps::{ChannelResolver, DEFAULT_NIXPKGS_REV, HydraChannelResolver};
 
 use crate::commands::{Shutdown, connect};
 use crate::companion_tls::CompanionTlsServer;
 use crate::design_worker::{self, DesignWorkerProcess};
 use crate::serve;
 use crate::vz::{self, RootfsStatus, VzProcess};
+use crate::wiring;
 use crate::workers::{AppWorkers, WorkerDeps};
 
 // ---------------------------------------------------------------------------
@@ -317,6 +324,8 @@ fn microvm_caps(mv: &Arc<MicroVm>) -> BackendCaps {
     BackendCaps {
         host_folders: Some(Arc::clone(mv) as _),
         spares: Some(Arc::clone(mv) as _),
+        model_lister: Some(Arc::clone(mv) as _),
+        usage_prober: Some(Arc::clone(mv) as _),
         login_starter: Some(Arc::clone(mv) as _),
         dependency_cache_dir: mv.dependency_cache_dir().to_string(),
         services: Some(Arc::clone(mv) as _),
@@ -331,6 +340,7 @@ fn microvm_caps(mv: &Arc<MicroVm>) -> BackendCaps {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn build_microvm_backend(
     cfg: &Config,
     vm_dir: &Path,
@@ -339,6 +349,8 @@ async fn build_microvm_backend(
     mcp_url: String,
     api_handler: Option<axum::Router>,
     api_upstream: String,
+    secrets_svc: vesper_db::secrets::Service,
+    ignore_extra_ca_errors: bool,
 ) -> anyhow::Result<(Arc<MicroVm>, Option<VzProcess>, PathBuf)> {
     let rootfs_path = vz::resolve_rootfs_path(&cfg.runner.rootfs_path, data_dir, exe_dir)
         .ok_or_else(|| anyhow!("microvm rootfs (agent-base.erofs) not found"))?;
@@ -351,6 +363,8 @@ async fn build_microvm_backend(
         mcp_url,
         api_handler,
         api_upstream,
+        secrets_svc,
+        ignore_extra_ca_errors,
     )
     .await
 }
@@ -365,6 +379,8 @@ async fn build_microvm_backend_with_rootfs(
     mcp_url: String,
     api_handler: Option<axum::Router>,
     api_upstream: String,
+    secrets_svc: vesper_db::secrets::Service,
+    ignore_extra_ca_errors: bool,
 ) -> anyhow::Result<(Arc<MicroVm>, Option<VzProcess>, PathBuf)> {
     let kernel_path = vz::resolve_kernel_path(&cfg.runner.kernel_path, data_dir, exe_dir)
         .ok_or_else(|| anyhow!("microvm kernel (vmlinux) not found"))?;
@@ -382,16 +398,21 @@ async fn build_microvm_backend_with_rootfs(
         (sock, Some(proc))
     };
 
-    let driver = Arc::new(VzDriver::new(socket_path));
+    let driver: Arc<dyn Driver> = Arc::new(VzDriver::new(socket_path));
     let cache_store = CacheStore::new(CacheStoreConfig {
         dir: vm_dir.join("caches"),
         ..CacheStoreConfig::default()
     })
     .ok()
     .map(Arc::new);
+    let extra_ca_certs =
+        wiring::load_extra_ca_certs_list(&cfg.runner.extra_ca_files, ignore_extra_ca_errors)?;
+    let (save_claude_auth, save_codex_auth) = wiring::build_auth_savers(secrets_svc);
+    let macos = wiring::build_macos_guests(&cfg.runner.macos, vm_dir, Arc::clone(&driver));
 
     let mv = Arc::new(MicroVm::new(MicroVmConfig {
         driver: Some(driver),
+        macos,
         state_dir: vm_dir.to_path_buf(),
         kernel_path,
         rootfs_path: rootfs_path.clone(),
@@ -407,7 +428,10 @@ async fn build_microvm_backend_with_rootfs(
         api_handler,
         api_upstream,
         cache_store,
+        extra_ca_certs,
         nixpkgs_rev: DEFAULT_NIXPKGS_REV.to_string(),
+        save_claude_auth: Some(save_claude_auth),
+        save_codex_auth: Some(save_codex_auth),
         ..MicroVmConfig::default()
     }));
     Ok((mv, vz_proc, rootfs_path))
@@ -421,7 +445,15 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
         .await
         .map_err(|_| anyhow!("context deadline exceeded"))??;
 
-    let backend_name = std::env::var("RUNNER_BACKEND").unwrap_or_else(|_| "fake".to_string());
+    let secret_box = SecretBox::new(cfg.secrets_key.trim())?.map(Arc::new);
+    if secret_box.is_none() {
+        tracing::warn!("SECRETS_KEY is not set: runs get no secrets (harness keys, git:pat)");
+    }
+    let secrets_svc = vesper_db::secrets::Service::new(pool.clone(), secret_box.clone());
+    let secrets_adapter = Arc::new(wiring::SecretsAdapter(secrets_svc.clone()));
+
+    let backend_name =
+        std::env::var("RUNNER_BACKEND").unwrap_or_else(|_| cfg.runner.backend.clone());
     let data_dir = std::env::var("RUNNER_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir().join("vesper-runs"));
@@ -436,7 +468,8 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     let mut caps = BackendCaps::default();
     let mcp_url: String;
 
-    let backend: Arc<dyn Backend> = match backend_name.trim().to_ascii_lowercase().as_str() {
+    let backend_key = backend_name.trim().to_ascii_lowercase();
+    let backend: Arc<dyn Backend> = match backend_key.as_str() {
         "" | "fake" => {
             mcp_url = host_mcp_url.clone();
             let fake = build_fake_backend(data_dir);
@@ -461,6 +494,8 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
                 mcp_url.clone(),
                 None,
                 cfg.public_url.clone(),
+                secrets_svc.clone(),
+                false,
             )
             .await?;
             caps = microvm_caps(&mv);
@@ -476,14 +511,17 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     let runner_id = std::env::var("RUNNER_ID")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("runner-{}", uuid::Uuid::new_v4()));
+        .unwrap_or_else(|| format!("runner-{}", Uuid::new_v4()));
     let max_concurrent = std::env::var("RUNNER_MAX_CONCURRENT")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(2);
+        .unwrap_or_else(|| usize::try_from(cfg.runner.max_concurrent.max(1)).unwrap_or(2));
     let repo_map = std::env::var("RUNNER_REPO_MAP")
         .ok()
-        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        .map_or(cfg.runner.repo_map, |v| {
+            v == "1" || v.eq_ignore_ascii_case("true")
+        });
+    let isolated = isolates_backend(&backend_key);
 
     let rcfg = RunnerConfig {
         id: runner_id.clone(),
@@ -494,30 +532,98 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
         log_bucket: "run-logs".to_string(),
         attachment_bucket: cfg.blob.artifact_bucket.clone(),
         version: cfg.version.clone(),
+        require_harness_key: isolated,
+        model_prices: wiring::to_price_table(&cfg.runner.model_prices),
         chat_idle_ttl: cfg.runner.chat_idle_ttl,
+        warm_session_ttl: DEFAULT_WARM_SESSION_TTL,
         max_hold: cfg.runner.max_hold,
         max_hold_attempts: i32::try_from(cfg.runner.max_hold_attempts).unwrap_or(i32::MAX),
         repo_map,
+        playgrounds: PlaygroundConfig {
+            ports: cfg.runner.playground_ports.clone(),
+            host: String::new(),
+            idle_ttl: cfg.runner.playground_idle_ttl,
+            origins: wiring::origins(&[&cfg.web_url, &cfg.public_url]),
+        },
         ..RunnerConfig::default()
     };
+
+    let media_svc = wiring::build_media_service(pool.clone(), secrets_svc.clone());
+    let workflows = wiring::build_workflow_engine(
+        pool.clone(),
+        secrets_svc.clone(),
+        isolated,
+        Some(Arc::clone(&media_svc)),
+    );
+    let scheduled = wiring::build_runs_service(
+        pool.clone(),
+        secrets_svc,
+        isolated,
+        cfg.rollover_context_tokens,
+        Some(Arc::clone(&media_svc)),
+    );
+    let mut designs_svc = vesper_knowledge::designs::Service::new(pool.clone(), None);
+    if !cfg.design_worker_url.trim().is_empty() && !cfg.design_worker_token.trim().is_empty() {
+        designs_svc.worker = Some(Arc::new(vesper_knowledge::designs::Worker::new(
+            cfg.design_worker_url.clone(),
+            cfg.design_worker_token.clone(),
+        )));
+    }
+    designs_svc.blobs = Some(Arc::clone(&blobs));
+    designs_svc.bucket = cfg.blob.artifact_bucket.clone();
+
+    let cancel = shutdown_token(shutdown);
+    let embedder = vesper_knowledge::semantic::default_embedder_for_data_dir(Path::new("")).await;
+    let runner_semantic = Arc::new(
+        vesper_knowledge::semantic::Service::new(pool.clone(), Some(embedder)).with_blobs(
+            Arc::clone(&blobs) as Arc<dyn vesper_knowledge::semantic::BlobReader>,
+            cfg.blob.artifact_bucket.clone(),
+        ),
+    );
+    let upgrade_task = tokio::spawn({
+        let sem = Arc::clone(&runner_semantic);
+        let cancel = cancel.clone();
+        async move {
+            tokio::select! {
+                () = cancel.cancelled() => {}
+                () = sem.start_neural_model_upgrade(Path::new("")) => {}
+            }
+        }
+    });
+
+    let session_auth = Arc::new(wiring::SessionAuthAdapter(pool.clone()));
 
     let mut runner = Runner::new(rcfg, pool.clone(), backend);
     runner.caps = caps;
     if let Some(mv) = &microvm_handle {
         runner.host_git = Some(Arc::clone(mv) as _);
     }
+    runner.secrets = Some(Arc::clone(&secrets_adapter) as _);
+    runner.store_secret = Some(secrets_adapter as _);
     let blob_adapter = Arc::new(BlobAdapter(blobs));
     runner.blobs = Some(Arc::clone(&blob_adapter) as _);
     runner.attachments = Some(blob_adapter as _);
-    runner.secret_box = SecretBox::new(cfg.secrets_key.trim())
-        .ok()
-        .flatten()
-        .map(Arc::new);
+    runner.secret_box = secret_box;
+    runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
+    if isolated {
+        runner.nixpkgs_resolver = Some(Arc::new(HydraChannelResolver::new()));
+    }
+    runner.workflows = Some(workflows);
+    runner.scheduled = Some(scheduled);
+    runner.media = Some(Arc::new(wiring::MediaAdapter(media_svc)));
+    runner.recall = Some(Arc::new(wiring::RecallAdapter {
+        pool: pool.clone(),
+        semantic: Arc::clone(&runner_semantic),
+    }));
+    runner.design_drafts = Some(Arc::new(wiring::DesignDraftsAdapter(Arc::new(designs_svc))));
+    runner.playground_auth = Some(Arc::clone(&session_auth) as _);
+    runner.terminal_auth = Some(session_auth as _);
 
     let runner = Arc::new(runner);
     tracing::info!(runner_id = %runner_id, backend = %backend_name, "runner starting");
-    let cancel = shutdown_token(shutdown);
     let res = runner.run(cancel).await;
+    upgrade_task.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), runner_semantic.close()).await;
     if let Some(mv) = microvm_handle {
         let _ = mv.close().await;
     }
@@ -697,160 +803,79 @@ pub fn run_pack(args: PackArgs) -> anyhow::Result<()> {
 // `vesper doctor`
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Serialize)]
-struct DoctorCheck {
-    name: String,
-    status: String,
-    detail: String,
-}
-
-#[derive(Debug, Serialize)]
-struct DoctorReport {
-    ok: bool,
-    checks: Vec<DoctorCheck>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    repair: Option<String>,
-}
-
 pub async fn run_doctor(args: DoctorArgs, shutdown: Shutdown) -> anyhow::Result<()> {
-    let mut checks = Vec::new();
-    let mut all_ok = true;
+    let mut pool = None;
+    let mut ws_id = Uuid::nil();
 
-    // 1. Environment / Config check
-    let cfg_res = Config::from_env();
-    match &cfg_res {
-        Ok(cfg) => {
-            checks.push(DoctorCheck {
-                name: "config".to_string(),
-                status: "ok".to_string(),
-                detail: format!("addr={}, public_url={}", cfg.addr, cfg.public_url),
-            });
-            // Secrets key check
-            match SecretBox::new(&cfg.secrets_key) {
-                Ok(Some(_)) => checks.push(DoctorCheck {
-                    name: "secrets_key".to_string(),
-                    status: "ok".to_string(),
-                    detail: "configured".to_string(),
-                }),
-                Ok(None) => checks.push(DoctorCheck {
-                    name: "secrets_key".to_string(),
-                    status: "warn".to_string(),
-                    detail: "SECRETS_KEY is not set; storing secrets is disabled".to_string(),
-                }),
-                Err(err) => {
-                    all_ok = false;
-                    checks.push(DoctorCheck {
-                        name: "secrets_key".to_string(),
-                        status: "error".to_string(),
-                        detail: format!("invalid SECRETS_KEY: {err}"),
-                    });
+    if let Ok(db_url) = std::env::var("DATABASE_URL") {
+        let trimmed = db_url.trim();
+        if !trimmed.is_empty() {
+            let db_res = tokio::select! {
+                r = vesper_db::open(trimmed, Duration::from_secs(5)) => r,
+                () = shutdown.wait() => bail!("context canceled"),
+            };
+            if let Ok(p) = db_res {
+                if let Ok(Some(id)) = sqlx::query_scalar::<_, Uuid>(
+                    "SELECT id FROM workspaces ORDER BY created_at ASC LIMIT 1",
+                )
+                .fetch_optional(&p)
+                .await
+                {
+                    ws_id = id;
                 }
+                pool = Some(p);
             }
-        }
-        Err(err) => {
-            all_ok = false;
-            checks.push(DoctorCheck {
-                name: "config".to_string(),
-                status: "error".to_string(),
-                detail: err.to_string(),
-            });
         }
     }
 
-    // 2. Database connectivity check
-    if let Ok(db_url) = std::env::var("DATABASE_URL")
-        && !db_url.trim().is_empty()
-    {
-        let db_check = tokio::select! {
-            r = vesper_db::open(&db_url, Duration::from_secs(5)) => r,
-            () = shutdown.wait() => bail!("context canceled"),
-        };
-        match db_check {
-            Ok(pool) => {
-                let ping: Result<(i32,), _> = sqlx::query_as("SELECT 1").fetch_one(&pool).await;
-                pool.close().await;
-                match ping {
-                    Ok(_) => checks.push(DoctorCheck {
-                        name: "database".to_string(),
-                        status: "ok".to_string(),
-                        detail: "connected".to_string(),
-                    }),
-                    Err(err) => {
-                        all_ok = false;
-                        checks.push(DoctorCheck {
-                            name: "database".to_string(),
-                            status: "error".to_string(),
-                            detail: format!("query failed: {err}"),
-                        });
-                    }
-                }
-            }
-            Err(err) => {
-                all_ok = false;
-                checks.push(DoctorCheck {
-                    name: "database".to_string(),
-                    status: "error".to_string(),
-                    detail: format!("connection failed: {err}"),
-                });
-            }
-        }
+    let (bridge_inspector, heartbeat_svc) = if let Some(p) = &pool {
+        let bridge = Arc::new(vesper_comms::msgbridge::Service::new(
+            Some(p.clone()),
+            Vec::new(),
+        ));
+        let adapter = Arc::new(wiring::BridgeDoctorAdapter(bridge));
+        let hb = Arc::new(vesper_runner::heartbeat::Service::new(
+            Some(p.clone()),
+            Some(Arc::clone(&adapter) as _),
+        ));
+        (Some(adapter as Arc<dyn doctor::BridgeInspector>), Some(hb))
     } else {
-        checks.push(DoctorCheck {
-            name: "database".to_string(),
-            status: "warn".to_string(),
-            detail: "DATABASE_URL is not set".to_string(),
-        });
-    }
-
-    // 3. Blob storage check
-    if let Ok(cfg) = &cfg_res {
-        let blob_dir = &cfg.blob.dir;
-        if blob_dir.is_dir() {
-            checks.push(DoctorCheck {
-                name: "blobs".to_string(),
-                status: "ok".to_string(),
-                detail: format!("dir {}", blob_dir.display()),
-            });
-        } else {
-            checks.push(DoctorCheck {
-                name: "blobs".to_string(),
-                status: "warn".to_string(),
-                detail: format!("dir {} does not exist yet", blob_dir.display()),
-            });
-        }
-    }
-
-    // 4. Harness registry / local harness check
-    let local_base = std::env::var("VESPER_LOCAL_BASE_URL").unwrap_or_default();
-    checks.push(DoctorCheck {
-        name: "harness".to_string(),
-        status: "ok".to_string(),
-        detail: if local_base.is_empty() {
-            "built-in harnesses ready (claude, codex, antigravity, local)".to_string()
-        } else {
-            format!("local harness base_url={local_base}")
-        },
-    });
-
-    let repair_msg = args.repair.as_deref().map(|action| {
-        format!("repair action {action:?} acknowledged (no offline mutations needed)")
-    });
-
-    let report = DoctorReport {
-        ok: all_ok,
-        checks,
-        repair: repair_msg,
+        (None, None)
     };
 
-    if args.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
-        if let Some(msg) = &report.repair {
+    let svc = doctor::Service::new(pool.clone(), bridge_inspector, heartbeat_svc);
+
+    let rep = if let Some(action) = args
+        .repair
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (rep, msg) = svc
+            .repair(ws_id, action)
+            .await
+            .map_err(|e| anyhow!("{e}"))?;
+        if !args.json && !msg.is_empty() {
             println!("Repair: {msg}");
         }
-        for c in &report.checks {
-            println!("[{:5}] {}: {}", c.status, c.name, c.detail);
-        }
+        rep
+    } else {
+        svc.run(ws_id).await
+    };
+
+    if let Some(p) = pool {
+        p.close().await;
+    }
+
+    if args.json {
+        let out = doctor::format_json(&rep)?;
+        println!("{out}");
+    } else {
+        print!("{}", doctor::format_text(&rep));
+    }
+
+    if rep.overall == doctor::STATUS_ERROR {
+        bail!("doctor reported errors");
     }
     Ok(())
 }
@@ -1090,19 +1115,24 @@ async fn run_app_with_db(
         .ok()
         .flatten()
         .map(Arc::new);
+    let secrets_svc = vesper_db::secrets::Service::new(pool.clone(), secret_box.clone());
 
-    let mut state = AppState::new(
+    let disable_runner = std::env::var("VESPER_APP_DISABLE_RUNNER")
+        .ok()
+        .is_some_and(|v| v.trim() == "1");
+    let backend_env = std::env::var("RUNNER_BACKEND").unwrap_or_default();
+    let is_fake = backend_env.trim().eq_ignore_ascii_case("fake");
+    let require_harness_key = !is_fake;
+
+    let media_svc = wiring::build_media_service(pool.clone(), secrets_svc.clone());
+    let speech_broker = Arc::new(vesper_comms::speech::Broker::new(Duration::from_secs(120)));
+    let runs = Arc::new(wiring::build_runs_service(
         pool.clone(),
-        hub.clone(),
-        Arc::clone(&blobs),
-        cfg.version.as_str(),
-    )
-    .with_urls(base_url.as_str(), base_url.as_str());
-    state.anonymous_api = false;
-    state.companion_enabled = args
-        .companion_addr
-        .as_deref()
-        .is_some_and(|a| !a.trim().is_empty());
+        secrets_svc.clone(),
+        require_harness_key,
+        cfg.rollover_context_tokens,
+        Some(Arc::clone(&media_svc)),
+    ));
 
     let workers = AppWorkers::start(WorkerDeps {
         pool: pool.clone(),
@@ -1110,14 +1140,80 @@ async fn run_app_with_db(
         artifact_bucket: cfg.blob.artifact_bucket.clone(),
         data_dir: data_dir.to_path_buf(),
         secret_box: secret_box.clone(),
-        runs: Arc::clone(&state.runs),
+        runs: Arc::clone(&runs),
         pr_sync_interval_secs: cfg.pr_sync_interval_secs,
         memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
         cancel: bg_cancel.clone(),
     })
     .await;
 
+    let usage = wiring::build_usage_service(pool.clone(), !is_fake);
+    let codegraph = Arc::new(vesper_runner::codegraph::Explorer::new(
+        Some(pool.clone()),
+        None,
+    ));
+    let nixpkgs_resolver: Arc<dyn ChannelResolver> = Arc::new(HydraChannelResolver::new());
+    let design_worker_client = design_worker.as_ref().map(|dw| {
+        Arc::new(vesper_knowledge::designs::Worker::new(
+            dw.url().to_string(),
+            dw.token().to_string(),
+        ))
+    });
+
+    let mut state = AppState::new(
+        pool.clone(),
+        hub.clone(),
+        Arc::clone(&blobs),
+        cfg.version.as_str(),
+    )
+    .with_urls(base_url.as_str(), base_url.as_str())
+    .with_runs(runs)
+    .with_usage(usage)
+    .with_codegraph(codegraph)
+    .with_speech_broker(Arc::clone(&speech_broker))
+    .with_nixpkgs_resolver(Arc::clone(&nixpkgs_resolver))
+    .with_custom_app_nix_scratch_dir(data_dir.join("custom-app-nix"))
+    .with_artifact_bucket(cfg.blob.artifact_bucket.as_str());
+    state.anonymous_api = false;
+    state.companion_enabled = args
+        .companion_addr
+        .as_deref()
+        .is_some_and(|a| !a.trim().is_empty());
+    state
+        .runner_starting
+        .store(!disable_runner, Ordering::SeqCst);
+
+    if let Some(sb) = &secret_box {
+        state = state.with_secret_box(Arc::clone(sb));
+    }
+    if let Some(dwc) = &design_worker_client {
+        state = state.with_design_worker(Arc::clone(dwc));
+    }
+    if let Some(fonts_dir) = wiring::pdf_fonts_dir(design_worker_dir.as_deref()) {
+        state = state.with_pdf_fonts_dir(fonts_dir);
+    }
+    if let Some(sem) = workers.semantic() {
+        state = state.with_semantic(sem);
+    }
+    if let Some(fs_svc) = workers.folder_sync() {
+        state = state.with_folder_sync(fs_svc);
+    }
+    if let Some(bridge) = workers.msg_bridge() {
+        state = state.with_msg_bridge(bridge);
+    }
+    if let Some(mail) = workers.mail() {
+        state = state.with_mail(mail);
+    }
+    if let Some(push) = workers.push() {
+        state = state.with_push(push);
+    }
+    state.sync_mcp_deps();
+
     let local_leases = Arc::clone(&state.local_leases);
+    let runner_starting = Arc::clone(&state.runner_starting);
+    let custom_app_vm = Arc::clone(&state.custom_app_vm);
+    let nixpkgs_rev_hook = Arc::clone(&state.nixpkgs_rev_hook);
+    let companion_info = Arc::clone(&state.companion_info);
     let rootfs_status = Arc::new(RwLock::new(RootfsStatus::checking()));
     // Mount `/api/v1/system/vm-image` outside auth middleware so the native shell
     // can poll VM image readiness during startup (matching Go's `buildAppMux`).
@@ -1141,19 +1237,20 @@ async fn run_app_with_db(
             bg_cancel.clone(),
         )
         .await?;
+        if let Ok(mut guard) = companion_info.write() {
+            *guard = Some(CompanionRuntimeInfo {
+                enabled: true,
+                port: srv.local_addr().port(),
+                cert_fingerprint: srv.fingerprint_sha256().to_string(),
+            });
+        }
         companion_server = Some(srv);
     }
-
-    let disable_runner = std::env::var("VESPER_APP_DISABLE_RUNNER")
-        .ok()
-        .is_some_and(|v| v.trim() == "1");
 
     let runner_cancel = CancellationToken::new();
     let mut runner_task: Option<tokio::task::JoinHandle<()>> = None;
 
     if !disable_runner {
-        let backend_env = std::env::var("RUNNER_BACKEND").unwrap_or_default();
-        let is_fake = backend_env.trim().eq_ignore_ascii_case("fake");
         let host_mcp_url = format!("{base_url}/mcp");
         let mcp_url = if is_fake {
             host_mcp_url.clone()
@@ -1164,8 +1261,9 @@ async fn run_app_with_db(
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or_else(|| usize::try_from(cfg.runner.max_concurrent.max(1)).unwrap_or(2));
+        let local_origin = wiring::localhost_url(&base_url);
         let rcfg = RunnerConfig {
-            id: format!("app-runner-{}", uuid::Uuid::new_v4()),
+            id: format!("app-runner-{}", Uuid::new_v4()),
             max_concurrent,
             mcp_url: mcp_url.clone(),
             host_mcp_url,
@@ -1173,12 +1271,52 @@ async fn run_app_with_db(
             log_bucket: "run-logs".to_string(),
             attachment_bucket: cfg.blob.artifact_bucket.clone(),
             version: cfg.version.clone(),
-            require_harness_key: !is_fake,
+            require_harness_key,
+            model_prices: wiring::to_price_table(&cfg.runner.model_prices),
             chat_idle_ttl: cfg.runner.chat_idle_ttl,
+            warm_session_ttl: DEFAULT_WARM_SESSION_TTL,
             max_hold: cfg.runner.max_hold,
             max_hold_attempts: i32::try_from(cfg.runner.max_hold_attempts).unwrap_or(i32::MAX),
             repo_map: cfg.runner.repo_map,
+            playgrounds: PlaygroundConfig {
+                ports: wiring::app_playground_ports(&cfg.runner.playground_ports),
+                host: "127.0.0.1".to_string(),
+                idle_ttl: cfg.runner.playground_idle_ttl,
+                origins: wiring::origins(&[&base_url, &local_origin]),
+            },
             ..RunnerConfig::default()
+        };
+
+        let secrets_adapter = Arc::new(wiring::SecretsAdapter(secrets_svc.clone()));
+        let workflows = wiring::build_workflow_engine(
+            pool.clone(),
+            secrets_svc.clone(),
+            require_harness_key,
+            Some(Arc::clone(&media_svc)),
+        );
+        let scheduled = wiring::build_runs_service(
+            pool.clone(),
+            secrets_svc.clone(),
+            require_harness_key,
+            cfg.rollover_context_tokens,
+            Some(Arc::clone(&media_svc)),
+        );
+        let mut designs_svc = vesper_knowledge::designs::Service::new(pool.clone(), None);
+        designs_svc.worker = design_worker_client;
+        designs_svc.blobs = Some(Arc::clone(&blobs));
+        designs_svc.bucket = cfg.blob.artifact_bucket.clone();
+        let designs_adapter = Arc::new(wiring::DesignDraftsAdapter(Arc::new(designs_svc)));
+        let media_adapter = Arc::new(wiring::MediaAdapter(media_svc));
+        let recall_adapter = workers.semantic().map(|sem| {
+            Arc::new(wiring::RecallAdapter {
+                pool: pool.clone(),
+                semantic: sem,
+            })
+        });
+        let session_auth = Arc::new(wiring::SessionAuthAdapter(pool.clone()));
+        let on_heartbeat: Arc<dyn Fn() + Send + Sync> = {
+            let starting = Arc::clone(&runner_starting);
+            Arc::new(move || starting.store(false, Ordering::SeqCst))
         };
 
         if is_fake {
@@ -1192,17 +1330,32 @@ async fn run_app_with_db(
             };
             let mut runner = Runner::new(rcfg, pool.clone(), fake).with_local_leases(local_leases);
             runner.caps = caps;
+            runner.secrets = Some(Arc::clone(&secrets_adapter) as _);
+            runner.store_secret = Some(secrets_adapter as _);
             let blob_adapter = Arc::new(BlobAdapter(Arc::clone(&blobs)));
             runner.blobs = Some(Arc::clone(&blob_adapter) as _);
             runner.attachments = Some(blob_adapter as _);
             runner.events = Some(Arc::new(hub.clone()));
             runner.secret_box = secret_box;
+            runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
+            runner.workflows = Some(workflows);
+            runner.scheduled = Some(scheduled);
+            runner.media = Some(media_adapter as _);
+            if let Some(recall) = recall_adapter {
+                runner.recall = Some(recall as _);
+            }
+            runner.design_drafts = Some(designs_adapter as _);
+            runner.playground_auth = Some(Arc::clone(&session_auth) as _);
+            runner.terminal_auth = Some(session_auth as _);
+            runner.on_heartbeat = Some(on_heartbeat);
             let runner = Arc::new(runner);
             let cancel = runner_cancel.clone();
+            let starting_done = Arc::clone(&runner_starting);
             runner_task = Some(tokio::spawn(async move {
                 if let Err(err) = runner.run(cancel).await {
                     tracing::warn!(err = %err, "embedded runner stopped with error");
                 }
+                starting_done.store(false, Ordering::SeqCst);
             }));
         } else {
             // Ensure rootfs (potentially downloading with live `/api/v1/system/vm-image`
@@ -1218,6 +1371,7 @@ async fn run_app_with_db(
             let hub_clone = hub.clone();
             let rootfs_status_clone = Arc::clone(&rootfs_status);
             let cancel = runner_cancel.clone();
+            let starting_done = Arc::clone(&runner_starting);
             runner_task = Some(tokio::spawn(async move {
                 let rootfs_res = tokio::select! {
                     r = vz::ensure_rootfs(
@@ -1226,12 +1380,16 @@ async fn run_app_with_db(
                         exe_dir_buf.as_deref(),
                         Arc::clone(&rootfs_status_clone),
                     ) => r,
-                    () = cancel.cancelled() => return,
+                    () = cancel.cancelled() => {
+                        starting_done.store(false, Ordering::SeqCst);
+                        return;
+                    }
                 };
                 let rootfs_path = match rootfs_res {
                     Ok(p) => p,
                     Err(err) => {
                         tracing::warn!(err = %err, "vesper app rootfs unavailable; microvm runner inactive");
+                        starting_done.store(false, Ordering::SeqCst);
                         return;
                     }
                 };
@@ -1245,6 +1403,8 @@ async fn run_app_with_db(
                     mcp_url,
                     Some(api_router_clone),
                     base_url_clone,
+                    secrets_svc,
+                    true,
                 )
                 .await
                 {
@@ -1254,23 +1414,63 @@ async fn run_app_with_db(
                         if let Ok(mut g) = rootfs_status_clone.write() {
                             *g = RootfsStatus::error(err.to_string());
                         }
+                        starting_done.store(false, Ordering::SeqCst);
                         return;
                     }
                 };
+
+                {
+                    let mut vm_guard = custom_app_vm.write().await;
+                    *vm_guard = Some(Arc::new(wiring::MicroVmCustomAppAdapter(Arc::clone(&mv))));
+                }
+                {
+                    let mv_for_hook = Arc::clone(&mv);
+                    if let Ok(mut hook_guard) = nixpkgs_rev_hook.write() {
+                        *hook_guard = Some(Arc::new(move |rev: String| {
+                            mv_for_hook.set_nixpkgs_rev(&rev);
+                        }));
+                    }
+                }
+
                 let caps = microvm_caps(&mv);
                 let mut runner = Runner::new(rcfg, pool_clone, Arc::clone(&mv) as Arc<dyn Backend>)
                     .with_local_leases(local_leases);
                 runner.caps = caps;
                 runner.host_git = Some(Arc::clone(&mv) as _);
+                runner.secrets = Some(Arc::clone(&secrets_adapter) as _);
+                runner.store_secret = Some(secrets_adapter as _);
                 let blob_adapter = Arc::new(BlobAdapter(blobs_clone));
                 runner.blobs = Some(Arc::clone(&blob_adapter) as _);
                 runner.attachments = Some(blob_adapter as _);
                 runner.events = Some(Arc::new(hub_clone));
                 runner.secret_box = secret_box;
+                runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
+                runner.nixpkgs_resolver = Some(nixpkgs_resolver);
+                runner.workflows = Some(workflows);
+                runner.scheduled = Some(scheduled);
+                runner.media = Some(media_adapter as _);
+                if let Some(recall) = recall_adapter {
+                    runner.recall = Some(recall as _);
+                }
+                runner.design_drafts = Some(designs_adapter as _);
+                runner.playground_auth = Some(Arc::clone(&session_auth) as _);
+                runner.terminal_auth = Some(session_auth as _);
+                runner.on_heartbeat = Some(on_heartbeat);
                 let runner = Arc::new(runner);
                 if let Err(err) = runner.run(cancel).await {
                     tracing::warn!(err = %err, "embedded microvm runner stopped with error");
                 }
+
+                {
+                    if let Ok(mut hook_guard) = nixpkgs_rev_hook.write() {
+                        *hook_guard = None;
+                    }
+                }
+                {
+                    let mut vm_guard = custom_app_vm.write().await;
+                    *vm_guard = None;
+                }
+                starting_done.store(false, Ordering::SeqCst);
                 let _ = mv.close().await;
                 if let Some(proc) = vz_proc {
                     proc.stop().await;
@@ -1320,6 +1520,7 @@ async fn run_app_with_db(
     if let Some(dw) = design_worker {
         dw.stop().await;
     }
+    speech_broker.close();
     hub.close();
     hub_task.abort();
     pool.close().await;
@@ -1575,5 +1776,34 @@ mod tests {
             let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
             assert_eq!(bytes.as_ref(), b"unknown host", "host={bad}");
         }
+    }
+
+    #[test]
+    fn microvm_caps_wires_usage_prober_and_model_lister() {
+        let mv = Arc::new(MicroVm::new(MicroVmConfig::default()));
+        let caps = microvm_caps(&mv);
+        assert!(caps.usage_prober.is_some());
+        assert!(caps.model_lister.is_some());
+        assert!(caps.login_starter.is_some());
+        assert!(caps.host_folders.is_some());
+        assert!(caps.spares.is_some());
+        assert!(caps.playground.is_some());
+        assert!(caps.dev_workspace.is_some());
+        assert!(caps.run_pty.is_some());
+    }
+
+    #[tokio::test]
+    async fn doctor_report_formats_json_and_text() {
+        let svc = doctor::Service::new(None, None, None);
+        let rep = svc.run(Uuid::nil()).await;
+        assert_eq!(rep.checks.len(), 6);
+        let json_str = doctor::format_json(&rep).expect("format doctor json");
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("valid json");
+        assert!(parsed.get("overall").is_some());
+        assert!(parsed.get("go_version").is_some());
+
+        let text = doctor::format_text(&rep);
+        assert!(text.contains("vesper doctor"));
+        assert!(text.contains("Postgres & Schema"));
     }
 }

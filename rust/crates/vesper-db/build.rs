@@ -1,5 +1,5 @@
-//! Embeds server/migrations/*.sql (the goose migrations the Go server also
-//! embeds) as a sorted `&[EmbeddedMigration]` in `$OUT_DIR/migrations.rs`.
+//! Embeds migrations/*.sql as a sorted `&[EmbeddedMigration]` in
+//! `$OUT_DIR/migrations.rs`.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
-    let dir = manifest.join("../../../server/migrations").canonicalize()?;
+    let dir = manifest.join("../../../migrations").canonicalize()?;
     println!("cargo:rerun-if-changed={}", dir.display());
 
     // Version -> (file name, absolute path). goose's NumericComponent: the
