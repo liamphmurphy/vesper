@@ -21,13 +21,16 @@ use vesper_core::blob::BlobError;
 use vesper_core::secrets::SecretBox;
 use vesper_proto::error::ErrorCode;
 use vesper_runner::repositories;
+use vesper_runner::runs::TERMINAL;
 use vesper_runner::runs::attachments::{
     MAX_CHAT_ATTACHMENT_BYTES, MAX_GENERATED_IMAGE_STORAGE_BYTES, chat_attachment_key,
     chat_attachment_name, chat_attachment_type, generated_image_type,
 };
 use vesper_runner::runs::audio::{audio_name_type, read_audio_info};
 use vesper_runner::runs::files::{build_file_preview, file_detail, file_type};
-use vesper_runner::runs::learning::{CourseInput, CourseOutline, OutlineEdit, OutlineEditUnit, studyable_units};
+use vesper_runner::runs::learning::{
+    CourseInput, CourseOutline, OutlineEdit, OutlineEditUnit, studyable_units,
+};
 use vesper_runner::runs::learning_content::{
     CheckReveal, check_options, lesson_progress, reveal_check,
 };
@@ -39,7 +42,6 @@ use vesper_runner::runs::spaces::{
     MAX_SPACE_STORAGE_BYTES, MAX_SPACES, SPACE_COLORS, SPACE_INLINE_BUDGET, estimate_tokens,
     space_delivery, space_inline_tokens,
 };
-use vesper_runner::runs::TERMINAL;
 use vesper_runner::store::chat_spaces as q_spaces;
 use vesper_runner::store::learning as q_learning;
 use vesper_runner::store::models::{
@@ -148,7 +150,10 @@ pub fn router() -> Router<AppState> {
             patch(update_prompt_template).delete(delete_prompt_template),
         )
         // Learning
-        .route("/api/v1/learn/courses", get(list_courses).post(create_course))
+        .route(
+            "/api/v1/learn/courses",
+            get(list_courses).post(create_course),
+        )
         .route(
             "/api/v1/learn/courses/{id}",
             get(get_course).delete(delete_course),
@@ -180,7 +185,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/library",
             get(list_library_items).post(upload_library_item),
         )
-        .route("/api/v1/library/bulk-delete", post(bulk_delete_library_items))
+        .route(
+            "/api/v1/library/bulk-delete",
+            post(bulk_delete_library_items),
+        )
         .route("/api/v1/library/diagrams", post(save_library_diagram))
         .route("/api/v1/library/links", post(save_library_link))
         .route(
@@ -363,7 +371,8 @@ async fn read_multipart_file(headers: &HeaderMap, body: Body) -> Result<Uploaded
         };
         let hdr_str = String::from_utf8_lossy(&raw[pos..pos + hdr_len]);
         let data_start = pos + hdr_len + sep_len;
-        let next_delim = find_subslice(&raw[data_start..], &delim).unwrap_or(raw.len() - data_start);
+        let next_delim =
+            find_subslice(&raw[data_start..], &delim).unwrap_or(raw.len() - data_start);
         let mut data_end = data_start + next_delim;
         if data_end >= 2 && &raw[data_end - 2..data_end] == b"\r\n" {
             data_end -= 2;
@@ -637,8 +646,25 @@ async fn delete_secret(
 // ===========================================================================
 
 const RESERVED_PROMPT_TEMPLATE_SLUGS: &[&str] = &[
-    "model", "effort", "persona", "workflow", "new", "temp", "compact", "repo", "memory", "stop",
-    "steer", "aside", "queue", "design", "music", "compare", "roundtable", "outline", "thinking",
+    "model",
+    "effort",
+    "persona",
+    "workflow",
+    "new",
+    "temp",
+    "compact",
+    "repo",
+    "memory",
+    "stop",
+    "steer",
+    "aside",
+    "queue",
+    "design",
+    "music",
+    "compare",
+    "roundtable",
+    "outline",
+    "thinking",
 ];
 
 fn normalize_prompt_template_slug(raw: &str) -> Result<String, ApiError> {
@@ -755,7 +781,10 @@ async fn list_prompt_templates(
         })
         .collect();
 
-    Ok(json_response(StatusCode::OK, &json!({ "templates": templates })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "templates": templates }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -791,8 +820,14 @@ async fn create_prompt_template(
     if tmpl_body.is_empty() || tmpl_body.chars().count() > 16000 {
         return Err(invalid("body", "must be 1 to 16000 characters"));
     }
-    validate_template_scope(&state, user.workspace_id, user.id, req.persona_id, req.space_id)
-        .await?;
+    validate_template_scope(
+        &state,
+        user.workspace_id,
+        user.id,
+        req.persona_id,
+        req.space_id,
+    )
+    .await?;
 
     let res: Result<PromptTemplateRow, sqlx::Error> = sqlx::query_as(
         "INSERT INTO prompt_templates (workspace_id, user_id, slug, title, description, body, persona_id, space_id) \
@@ -1007,7 +1042,10 @@ async fn load_course_view(state: &AppState, c: &LearningCourse) -> Result<Course
     for l in &lessons {
         let empty = Vec::new();
         let l_checks = checks.get(&l.id).unwrap_or(&empty);
-        progress.insert(l.key.clone(), lesson_progress(l_checks, &attempts).to_owned());
+        progress.insert(
+            l.key.clone(),
+            lesson_progress(l_checks, &attempts).to_owned(),
+        );
     }
     Ok(CourseView {
         lessons,
@@ -1969,7 +2007,10 @@ async fn get_library_item_content(
 
     let download = q.download.unwrap_or(false) || item.kind == "file";
     let disp = if download {
-        format!("attachment; filename=\"{}\"", item.filename.replace('"', ""))
+        format!(
+            "attachment; filename=\"{}\"",
+            item.filename.replace('"', "")
+        )
     } else {
         format!("inline; filename=\"{}\"", item.filename.replace('"', ""))
     };
@@ -2048,11 +2089,7 @@ async fn bulk_delete_library_items(
         ));
     }
     let mut seen = HashSet::with_capacity(req.ids.len());
-    let ids: Vec<Uuid> = req
-        .ids
-        .into_iter()
-        .filter(|id| seen.insert(*id))
-        .collect();
+    let ids: Vec<Uuid> = req.ids.into_iter().filter(|id| seen.insert(*id)).collect();
 
     #[derive(sqlx::FromRow)]
     struct DeletedRow {
@@ -2224,7 +2261,13 @@ async fn upload_library_item(
         let key = chat_attachment_key(user.workspace_id, user.id);
         state
             .blobs
-            .put(ARTIFACT_BUCKET, &key, Cursor::new(up.bytes), size as u64, &ct)
+            .put(
+                ARTIFACT_BUCKET,
+                &key,
+                Cursor::new(up.bytes),
+                size as u64,
+                &ct,
+            )
             .await
             .map_err(|e| ApiError::internal("put library file", e))?;
         let id: Uuid = sqlx::query_scalar(
@@ -2256,7 +2299,9 @@ async fn upload_library_item(
     if generated_image_type(head).is_none() {
         return Err(invalid(
             "file",
-            format!("{name} isn't supported: the Library takes PNG, JPEG, GIF or WebP images and MP3, WAV, OGG or M4A audio"),
+            format!(
+                "{name} isn't supported: the Library takes PNG, JPEG, GIF or WebP images and MP3, WAV, OGG or M4A audio"
+            ),
         ));
     }
     let stored = library_stored_bytes(&state, user.workspace_id, user.id).await?;
@@ -2274,7 +2319,13 @@ async fn upload_library_item(
     let key = chat_attachment_key(user.workspace_id, user.id);
     state
         .blobs
-        .put(ARTIFACT_BUCKET, &key, Cursor::new(up.bytes), size as u64, ct)
+        .put(
+            ARTIFACT_BUCKET,
+            &key,
+            Cursor::new(up.bytes),
+            size as u64,
+            ct,
+        )
         .await
         .map_err(|e| ApiError::internal("put library image", e))?;
     let id: Uuid = sqlx::query_scalar(
@@ -2363,13 +2414,12 @@ async fn save_library_diagram(
         role: String,
         persona_id: Option<Uuid>,
     }
-    let msg: Option<MsgRow> = sqlx::query_as(
-        "SELECT id, session_id, role, persona_id FROM chat_messages WHERE id = $1",
-    )
-    .bind(req.message_id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("get chat message", e))?;
+    let msg: Option<MsgRow> =
+        sqlx::query_as("SELECT id, session_id, role, persona_id FROM chat_messages WHERE id = $1")
+            .bind(req.message_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| ApiError::internal("get chat message", e))?;
     let msg = msg.ok_or_else(not_found)?;
     let chat_title: Option<String> = sqlx::query_scalar(
         "SELECT title FROM chat_sessions WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
@@ -2703,7 +2753,10 @@ async fn save_library_link(State(state): State<AppState>, ext: Extensions, body:
         let title = library_link_title("", &req.url);
         let site = url::Url::parse(&req.url)
             .ok()
-            .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_owned()))
+            .and_then(|u| {
+                u.host_str()
+                    .map(|h| h.trim_start_matches("www.").to_owned())
+            })
             .unwrap_or_default();
         sqlx::query_scalar(
             "INSERT INTO library_items (workspace_id, user_id, kind, title, filename, content_type, size_bytes, blob_key, chat_id, message_id, persona_id, url, note, site, video_id) \
@@ -2854,7 +2907,10 @@ async fn save_library_link_summary(
         let title = library_link_title("", &req.url);
         let site = url::Url::parse(&req.url)
             .ok()
-            .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_owned()))
+            .and_then(|u| {
+                u.host_str()
+                    .map(|h| h.trim_start_matches("www.").to_owned())
+            })
             .unwrap_or_default();
         sqlx::query_scalar(
             "INSERT INTO library_items (workspace_id, user_id, kind, title, filename, content_type, size_bytes, blob_key, chat_id, message_id, persona_id, url, note, site, video_id) \
@@ -3173,7 +3229,10 @@ async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body:
     }
     let description = req.description.unwrap_or_default().trim().to_owned();
     if description.chars().count() > 300 {
-        return Err(invalid("description", "keep the description to 300 characters"));
+        return Err(invalid(
+            "description",
+            "keep the description to 300 characters",
+        ));
     }
     let color = req.color.unwrap_or_else(|| "slate".to_owned());
     if !SPACE_COLORS.contains(&color.as_str()) {
@@ -3277,7 +3336,10 @@ async fn update_chat_space(
         Some(raw) => {
             let d = raw.trim().to_owned();
             if d.chars().count() > 300 {
-                return Err(invalid("description", "keep the description to 300 characters"));
+                return Err(invalid(
+                    "description",
+                    "keep the description to 300 characters",
+                ));
             }
             Some(d)
         }
@@ -3720,7 +3782,13 @@ async fn upload_chat_space_source(
         let key = space_source_key(user.workspace_id, user.id);
         state
             .blobs
-            .put(ARTIFACT_BUCKET, &key, Cursor::new(up.bytes), size as u64, ct)
+            .put(
+                ARTIFACT_BUCKET,
+                &key,
+                Cursor::new(up.bytes),
+                size as u64,
+                ct,
+            )
             .await
             .map_err(|e| ApiError::internal("put space source file", e))?;
         blob_key = Some(key);
@@ -3813,20 +3881,18 @@ async fn add_chat_space_repository(
     }
     let repo_url = match repositories::canonical(raw) {
         Ok(u) => u,
-        Err(_) => {
-            state
-                .runs
-                .repositories()
-                .resolve(
-                    repositories::Owner {
-                        workspace_id: user.workspace_id,
-                        user_id: user.id,
-                    },
-                    raw,
-                )
-                .await
-                .map_err(|_| invalid("repo_url", "must be a GitHub URL or owner/repo"))?
-        }
+        Err(_) => state
+            .runs
+            .repositories()
+            .resolve(
+                repositories::Owner {
+                    workspace_id: user.workspace_id,
+                    user_id: user.id,
+                },
+                raw,
+            )
+            .await
+            .map_err(|_| invalid("repo_url", "must be a GitHub URL or owner/repo"))?,
     };
     let existing = q_spaces::list_chat_space_repositories(&state.pool, sp.id)
         .await
@@ -3846,10 +3912,13 @@ async fn add_chat_space_repository(
     .await;
     match res {
         Ok(Some(row)) => Ok(json_response(StatusCode::CREATED, &to_space_repo(row))),
-        Ok(None) => Err(ApiError::internal("add space repository", "no row returned")),
-        Err(ref e) if is_unique_violation(e) => {
-            Err(conflict("that repository is already attached to this space"))
-        }
+        Ok(None) => Err(ApiError::internal(
+            "add space repository",
+            "no row returned",
+        )),
+        Err(ref e) if is_unique_violation(e) => Err(conflict(
+            "that repository is already attached to this space",
+        )),
         Err(e) => Err(ApiError::internal("add space repository", e)),
     }
 }
@@ -3986,9 +4055,16 @@ async fn add_chat_space_knowledge_link(
     .await;
     let row = match res {
         Ok(Some(r)) => r,
-        Ok(None) => return Err(ApiError::internal("add space knowledge link", "no row returned")),
+        Ok(None) => {
+            return Err(ApiError::internal(
+                "add space knowledge link",
+                "no row returned",
+            ));
+        }
         Err(ref e) if is_unique_violation(e) => {
-            return Err(conflict("that knowledge item is already linked to this space"));
+            return Err(conflict(
+                "that knowledge item is already linked to this space",
+            ));
         }
         Err(e) => return Err(ApiError::internal("add space knowledge link", e)),
     };
@@ -4495,14 +4571,12 @@ async fn list_space_branches_inner(
     space_id: Uuid,
     space_name: &str,
 ) -> Result<Vec<SpaceBranchDto>, ApiError> {
-    let reviews =
-        q_spaces::list_chat_space_code_reviews(&state.pool, Some(space_id), ws, user_id)
-            .await
-            .map_err(|e| ApiError::internal("list space code reviews", e))?;
-    let pushes =
-        q_spaces::list_chat_space_push_requests(&state.pool, Some(space_id), ws, user_id)
-            .await
-            .map_err(|e| ApiError::internal("list space push requests", e))?;
+    let reviews = q_spaces::list_chat_space_code_reviews(&state.pool, Some(space_id), ws, user_id)
+        .await
+        .map_err(|e| ApiError::internal("list space code reviews", e))?;
+    let pushes = q_spaces::list_chat_space_push_requests(&state.pool, Some(space_id), ws, user_id)
+        .await
+        .map_err(|e| ApiError::internal("list space push requests", e))?;
 
     let rev_in = reviews
         .into_iter()
@@ -4595,7 +4669,10 @@ async fn list_all_chat_space_branches(State(state): State<AppState>, ext: Extens
         .collect();
 
     let branches = build_space_branches(rev_in, push_in, true);
-    Ok(json_response(StatusCode::OK, &json!({ "branches": branches })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "branches": branches }),
+    ))
 }
 
 async fn list_chat_space_branches(
@@ -4607,7 +4684,10 @@ async fn list_chat_space_branches(
     let sp = own_space(&state, user.workspace_id, user.id, space_id).await?;
     let branches =
         list_space_branches_inner(&state, user.workspace_id, user.id, sp.id, &sp.name).await?;
-    Ok(json_response(StatusCode::OK, &json!({ "branches": branches })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "branches": branches }),
+    ))
 }
 
 async fn sync_chat_space_branches(
@@ -4619,7 +4699,10 @@ async fn sync_chat_space_branches(
     let sp = own_space(&state, user.workspace_id, user.id, space_id).await?;
     let branches =
         list_space_branches_inner(&state, user.workspace_id, user.id, sp.id, &sp.name).await?;
-    Ok(json_response(StatusCode::OK, &json!({ "branches": branches })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "branches": branches }),
+    ))
 }
 
 // --- Canvases ---
@@ -4650,7 +4733,10 @@ async fn list_my_canvases(State(state): State<AppState>, ext: Extensions) -> Han
             updated_at: r.updated_at,
         })
         .collect();
-    Ok(json_response(StatusCode::OK, &json!({ "canvases": canvases })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "canvases": canvases }),
+    ))
 }
 
 #[cfg(test)]
@@ -4659,8 +4745,14 @@ mod tests {
 
     #[test]
     fn slug_normalization_and_validation() {
-        assert_eq!(normalize_prompt_template_slug(" /My-Slug ").unwrap(), "my-slug");
-        assert_eq!(normalize_prompt_template_slug("#review2").unwrap(), "review2");
+        assert_eq!(
+            normalize_prompt_template_slug(" /My-Slug ").unwrap(),
+            "my-slug"
+        );
+        assert_eq!(
+            normalize_prompt_template_slug("#review2").unwrap(),
+            "review2"
+        );
         assert!(normalize_prompt_template_slug("model").is_err());
         assert!(normalize_prompt_template_slug("123bad").is_err());
         assert!(normalize_prompt_template_slug("bad_slug").is_err());
@@ -4678,7 +4770,10 @@ mod tests {
 
     #[test]
     fn knowledge_link_path_validation() {
-        assert_eq!(normalize_knowledge_link_path(" /docs/api/ ").unwrap(), "docs/api");
+        assert_eq!(
+            normalize_knowledge_link_path(" /docs/api/ ").unwrap(),
+            "docs/api"
+        );
         assert!(normalize_knowledge_link_path("").is_err());
         assert!(normalize_knowledge_link_path("a/../b").is_err());
     }

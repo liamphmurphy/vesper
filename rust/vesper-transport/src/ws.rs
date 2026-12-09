@@ -20,12 +20,14 @@ pub fn http_to_ws_url(base_url: &str) -> Result<Url> {
     let mut url = Url::parse(base_url.trim())?;
     match url.scheme() {
         "http" => {
-            url.set_scheme("ws")
-                .map_err(|()| TransportError::WebSocket(format!("cannot convert {base_url} to ws")))?;
+            url.set_scheme("ws").map_err(|()| {
+                TransportError::WebSocket(format!("cannot convert {base_url} to ws"))
+            })?;
         }
         "https" => {
-            url.set_scheme("wss")
-                .map_err(|()| TransportError::WebSocket(format!("cannot convert {base_url} to wss")))?;
+            url.set_scheme("wss").map_err(|()| {
+                TransportError::WebSocket(format!("cannot convert {base_url} to wss"))
+            })?;
         }
         "ws" | "wss" => {}
         other => {
@@ -48,10 +50,7 @@ pub fn build_local_runner_ws_url(base_url: &str, chat_id: &str) -> Result<Url> {
 }
 
 /// Builds a tungstenite HTTP upgrade request with optional Vesper auth header.
-pub fn build_ws_request(
-    ws_url: &Url,
-    auth: Option<&ApiAuthMethod>,
-) -> Result<http::Request<()>> {
+pub fn build_ws_request(ws_url: &Url, auth: Option<&ApiAuthMethod>) -> Result<http::Request<()>> {
     let mut req = ws_url
         .as_str()
         .into_client_request()
@@ -197,7 +196,11 @@ mod tests {
         };
         let req = build_ws_request(&ws_url, Some(&bearer)).unwrap();
         assert_eq!(
-            req.headers().get("authorization").unwrap().to_str().unwrap(),
+            req.headers()
+                .get("authorization")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "Bearer tok-123"
         );
 
@@ -338,9 +341,11 @@ mod tests {
                 chat_id: "chat-42".into(),
                 ttl_sec: 30,
             };
-            ws.send(Message::Text(serde_json::to_string(&granted).unwrap().into()))
-                .await
-                .unwrap();
+            ws.send(Message::Text(
+                serde_json::to_string(&granted).unwrap().into(),
+            ))
+            .await
+            .unwrap();
 
             // 2. Expect Heartbeat, send Ping + HeartbeatAck, then expect Pong.
             let msg = ws.next().await.unwrap().unwrap();

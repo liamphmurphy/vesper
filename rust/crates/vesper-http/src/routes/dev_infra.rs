@@ -22,9 +22,7 @@ use vesper_runner::chatmodels::{
     SubagentTierModels, SubagentTierRules, decode_subagent_tier_rules,
     normalize_subagent_tier_rules,
 };
-use vesper_runner::prgates::config::{
-    RepoConfig, normalize_gate_storage, parse_repo_config_json,
-};
+use vesper_runner::prgates::config::{RepoConfig, normalize_gate_storage, parse_repo_config_json};
 use vesper_runner::repositories::Owner as RepoOwner;
 use vesper_runner::runs::chat_compact::effective_workspace_auto_rollover;
 use vesper_runner::runs::subagents::clamp_concurrent_subagents;
@@ -192,8 +190,14 @@ async fn read_json<T: for<'de> Deserialize<'de>>(body: Body) -> Result<T, ApiErr
     let bytes = to_bytes(body, MAX_JSON_BODY)
         .await
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::Invalid, "invalid body"))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|e| ApiError::with_field(StatusCode::BAD_REQUEST, ErrorCode::Invalid, format!("invalid JSON: {e}"), "body"))
+    serde_json::from_slice(&bytes).map_err(|e| {
+        ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            format!("invalid JSON: {e}"),
+            "body",
+        )
+    })
 }
 
 fn parse_uuid(raw: &str, field: &str) -> Result<Uuid, ApiError> {
@@ -214,22 +218,36 @@ fn no_store_json<T: Serialize + ?Sized>(status: StatusCode, value: &T) -> Respon
     resp
 }
 
-async fn ensure_own_chat(state: &AppState, ws: Uuid, user_id: Uuid, chat_id: Uuid) -> Result<(), ApiError> {
-    let row = sqlx::query("SELECT created_by FROM chat_sessions WHERE id = $1 AND workspace_id = $2")
-        .bind(chat_id)
-        .bind(ws)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(|e| ApiError::internal("get chat session", e))?;
+async fn ensure_own_chat(
+    state: &AppState,
+    ws: Uuid,
+    user_id: Uuid,
+    chat_id: Uuid,
+) -> Result<(), ApiError> {
+    let row =
+        sqlx::query("SELECT created_by FROM chat_sessions WHERE id = $1 AND workspace_id = $2")
+            .bind(chat_id)
+            .bind(ws)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| ApiError::internal("get chat session", e))?;
     match row {
         Some(r) => {
             let created_by: Uuid = r.try_get("created_by").unwrap_or_default();
             if created_by != user_id {
-                return Err(ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "not found"));
+                return Err(ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    ErrorCode::NotFound,
+                    "not found",
+                ));
             }
             Ok(())
         }
-        None => Err(ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "not found")),
+        None => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "not found",
+        )),
     }
 }
 
@@ -324,7 +342,11 @@ async fn search_repositories(
     let rows = state
         .runs
         .repositories()
-        .search(owner, q.q.as_deref().unwrap_or(""), q.refresh.unwrap_or(false))
+        .search(
+            owner,
+            q.q.as_deref().unwrap_or(""),
+            q.refresh.unwrap_or(false),
+        )
         .await?;
     let out: Vec<Value> = rows
         .into_iter()
@@ -514,13 +536,21 @@ async fn build_runner_status(state: &AppState, ws: Uuid) -> Result<Value, ApiErr
     out.insert("live".into(), json!(live));
     out.insert("queued".into(), json!(queued));
     out.insert("runners".into(), Value::Array(runners));
-    out.insert("host_folder_workspaces".into(), json!(host_folder_workspaces));
+    out.insert(
+        "host_folder_workspaces".into(),
+        json!(host_folder_workspaces),
+    );
     out.insert(
         "max_concurrent_subagents".into(),
-        json!(clamp_concurrent_subagents(i64::from(max_concurrent_subagents))),
+        json!(clamp_concurrent_subagents(i64::from(
+            max_concurrent_subagents
+        ))),
     );
     out.insert("subagent_tier_routing".into(), json!(subagent_tier_routing));
-    out.insert("subagent_tier_models".into(), Value::Object(tier_models_map));
+    out.insert(
+        "subagent_tier_models".into(),
+        Value::Object(tier_models_map),
+    );
     if let Some(v) = default_auto_rollover_tokens {
         out.insert("default_auto_rollover_tokens".into(), json!(v));
     }
@@ -568,7 +598,9 @@ async fn update_runner_settings(
         return Err(ApiError::with_field(
             StatusCode::BAD_REQUEST,
             ErrorCode::Invalid,
-            format!("must be between {MIN_CONCURRENT_SUBAGENTS} and {MAX_CONCURRENT_SUBAGENTS_CAP}"),
+            format!(
+                "must be between {MIN_CONCURRENT_SUBAGENTS} and {MAX_CONCURRENT_SUBAGENTS_CAP}"
+            ),
             "max_concurrent_subagents",
         ));
     }
@@ -747,7 +779,14 @@ async fn get_runner_environment(
             continue;
         }
         if let Some(obj) = report.as_object_mut() {
-            for key in ["tools", "caches", "packages", "go_modules", "npm_projects", "playwright"] {
+            for key in [
+                "tools",
+                "caches",
+                "packages",
+                "go_modules",
+                "npm_projects",
+                "playwright",
+            ] {
                 if obj.get(key).is_none_or(Value::is_null) {
                     obj.insert(key.into(), Value::Array(Vec::new()));
                 }
@@ -1469,14 +1508,20 @@ async fn set_repository_push_policy(
     .await
     .map_err(|e| ApiError::internal("set repository push policy", e))?;
 
-    Ok(json_response(StatusCode::OK, &push_policy_row_to_json(&row)))
+    Ok(json_response(
+        StatusCode::OK,
+        &push_policy_row_to_json(&row),
+    ))
 }
 
 // ---------------------------------------------------------------------------
 // 6. VM Dependencies (`server/internal/httpapi/vm_deps.go`)
 // ---------------------------------------------------------------------------
 
-async fn load_workspace_vm_deps_config(state: &AppState, ws: Uuid) -> Result<WorkspaceConfig, ApiError> {
+async fn load_workspace_vm_deps_config(
+    state: &AppState,
+    ws: Uuid,
+) -> Result<WorkspaceConfig, ApiError> {
     let raw: Value = sqlx::query_scalar("SELECT vm_deps_config FROM workspaces WHERE id = $1")
         .bind(ws)
         .fetch_one(&state.pool)
@@ -1491,8 +1536,8 @@ async fn save_workspace_vm_deps_config(
     ws: Uuid,
     cfg: &WorkspaceConfig,
 ) -> Result<(), ApiError> {
-    let val = serde_json::to_value(cfg)
-        .map_err(|e| ApiError::internal("serialize vm_deps_config", e))?;
+    let val =
+        serde_json::to_value(cfg).map_err(|e| ApiError::internal("serialize vm_deps_config", e))?;
     sqlx::query(
         "UPDATE workspaces SET vm_deps_config = $2::jsonb, updated_at = now() WHERE id = $1",
     )
@@ -1718,7 +1763,10 @@ async fn build_vm_deps_workspace_config(state: &AppState, ws: Uuid) -> Result<Va
     obj.insert("short_rev".into(), json!(cfg.short_rev()));
     obj.insert("flake_ref".into(), json!(cfg.flake_ref()));
     obj.insert("auto_update".into(), json!(cfg.auto_update));
-    obj.insert("refresh_interval_days".into(), json!(cfg.refresh_interval_days));
+    obj.insert(
+        "refresh_interval_days".into(),
+        json!(cfg.refresh_interval_days),
+    );
     obj.insert("approved_toolbox".into(), json!(cfg.approved_toolbox));
     if !cfg.previous_nixpkgs_rev.is_empty() {
         obj.insert(
@@ -1951,9 +1999,12 @@ async fn codegraph_list_repos(State(state): State<AppState>, ext: Extensions) ->
             let id: Uuid = r.try_get("id").unwrap_or_default();
             let name: String = r.try_get("name").unwrap_or_default();
             let local_path: String = r.try_get("local_path").unwrap_or_default();
-            let default_branch: String = r.try_get("default_branch").unwrap_or_else(|_| "main".into());
+            let default_branch: String = r
+                .try_get("default_branch")
+                .unwrap_or_else(|_| "main".into());
             let commit: String = r.try_get("last_commit").unwrap_or_default();
-            let last_indexed_at: Option<DateTime<Utc>> = r.try_get("last_indexed_at").ok().flatten();
+            let last_indexed_at: Option<DateTime<Utc>> =
+                r.try_get("last_indexed_at").ok().flatten();
             let mut obj = serde_json::Map::new();
             obj.insert("id".into(), json!(id.to_string()));
             obj.insert("source".into(), json!("watched"));
@@ -1972,11 +2023,7 @@ async fn codegraph_list_repos(State(state): State<AppState>, ext: Extensions) ->
     Ok(no_store_json(StatusCode::OK, &json!({ "repos": repos })))
 }
 
-async fn codegraph_add_repo(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn codegraph_add_repo(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let u = acting_user(&ext)?;
     let req: CodeGraphAddRepoBody = read_json(body).await?;
     let local_path = req.local_path.trim();

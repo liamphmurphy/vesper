@@ -156,9 +156,8 @@ async fn register_session(
                 let frame: ClientFrame = match serde_json::from_str(text.as_str()) {
                     Ok(f) => f,
                     Err(e) => {
-                        let _ =
-                            send_error(ws_tx, "invalid_frame", &format!("invalid frame: {e}"))
-                                .await;
+                        let _ = send_error(ws_tx, "invalid_frame", &format!("invalid frame: {e}"))
+                            .await;
                         let _ = close_ws(ws_tx, 1008, "invalid frame").await;
                         return None;
                     }
@@ -192,21 +191,17 @@ async fn register_session(
                                 return Some(handle);
                             }
                             Err(err) => {
-                                let _ =
-                                    send_error(ws_tx, lease_error_code(&err), &err.to_string())
-                                        .await;
+                                let _ = send_error(ws_tx, lease_error_code(&err), &err.to_string())
+                                    .await;
                                 let _ = close_ws(ws_tx, 1008, "lease rejected").await;
                                 return None;
                             }
                         }
                     }
                     _ => {
-                        let _ = send_error(
-                            ws_tx,
-                            "not_registered",
-                            "expected register frame first",
-                        )
-                        .await;
+                        let _ =
+                            send_error(ws_tx, "not_registered", "expected register frame first")
+                                .await;
                         let _ = close_ws(ws_tx, 1008, "not registered").await;
                         return None;
                     }
@@ -236,7 +231,9 @@ async fn handle_client_text(
             send_error(ws_tx, "already_registered", "session is already registered").await
         }
         ClientFrame::Heartbeat { lease_id } => match leases.heartbeat(chat_id, &lease_id) {
-            Ok(ttl_sec) => send_frame(ws_tx, &ServerFrame::HeartbeatAck { lease_id, ttl_sec }).await,
+            Ok(ttl_sec) => {
+                send_frame(ws_tx, &ServerFrame::HeartbeatAck { lease_id, ttl_sec }).await
+            }
             Err(err) => send_error(ws_tx, lease_error_code(&err), &err.to_string()).await,
         },
         ClientFrame::TurnAccept { turn_id, lease_id } => {
@@ -261,14 +258,8 @@ async fn handle_client_text(
             lease_id,
             seq,
             events,
-        } => match leases.record_turn_events(
-            chat_id,
-            &lease_id,
-            &turn_id,
-            seq,
-            &events,
-            Some(hub),
-        ) {
+        } => match leases.record_turn_events(chat_id, &lease_id, &turn_id, seq, &events, Some(hub))
+        {
             Ok(outcome) => {
                 send_frame(
                     ws_tx,
@@ -386,16 +377,17 @@ mod tests {
         leases: Arc<LocalLeaseCoordinator>,
         hub: Hub,
     ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
-        let app = Router::new().route(
-            LOCAL_RUNNER_WS_PATH,
-            get(move |Path(chat_id): Path<Uuid>, ws: WebSocketUpgrade| {
-                let leases = Arc::clone(&leases);
-                let hub = hub.clone();
-                async move {
-                    ws.on_upgrade(move |socket| handle_socket(socket, chat_id, leases, hub))
-                }
-            }),
-        );
+        let app =
+            Router::new().route(
+                LOCAL_RUNNER_WS_PATH,
+                get(move |Path(chat_id): Path<Uuid>, ws: WebSocketUpgrade| {
+                    let leases = Arc::clone(&leases);
+                    let hub = hub.clone();
+                    async move {
+                        ws.on_upgrade(move |socket| handle_socket(socket, chat_id, leases, hub))
+                    }
+                }),
+            );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
@@ -499,7 +491,10 @@ mod tests {
             policy_mode: LocalPolicyMode::InteractivePrompt,
         };
         leases.offer_turn(chat_id, offer.clone()).await.unwrap();
-        assert_eq!(read_server_frame(&mut ws1).await, ServerFrame::TurnOffer(offer));
+        assert_eq!(
+            read_server_frame(&mut ws1).await,
+            ServerFrame::TurnOffer(offer)
+        );
 
         leases
             .steer_turn(chat_id, "turn-1".into(), "focus on tests".into())
