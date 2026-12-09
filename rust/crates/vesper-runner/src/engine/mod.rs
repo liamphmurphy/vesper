@@ -24,6 +24,7 @@ pub mod turngate;
 
 // Runner core (Phase 1c).
 pub mod audio;
+pub mod auth_sync;
 pub mod autorag;
 pub mod chat;
 pub mod chat_images;
@@ -78,6 +79,7 @@ pub mod microvm_backend;
 pub mod microvm_customapp;
 pub mod microvm_dev_workspace;
 pub mod microvm_docker;
+pub mod microvm_git;
 pub mod microvm_macos;
 pub mod microvm_playground;
 pub mod microvm_step_into_run;

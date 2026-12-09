@@ -6,19 +6,12 @@
 //! `services`, `docker_proxy` and `turn_gate`. Go's context-carried
 //! service-notice hook is the `notify` argument of
 //! [`ServiceBackend::start_services`].
-//!
-//! One stand-in: the Docker proxy's capability check (Go
-//! `resolveChatVMDeps(...).hasCapability`, in the unported `vm_deps.go`)
-//! goes through [`VmCapabilities`] on `Runner::vm_capabilities`. Without it
-//! no capability is granted: turns get no Docker API, no unfree Nix
-//! packages, and `VESPER_MACOS=0`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -33,20 +26,6 @@ use super::sandbox_shared::ERR_PROXY_OFF;
 use crate::runs::PURPOSE_CHAT;
 use crate::store::models::RunTurn;
 use crate::vmdeps::{CAP_DOCKER, CAP_MAC, CAP_UNFREE};
-
-/// Which VM capabilities a run's turns get (a stand-in for Go's
-/// `resolveChatVMDeps(ctx, c).hasCapability`, `vm_deps.go`, until that file
-/// is ported).
-pub trait VmCapabilities: Send + Sync {
-    /// Whether the run may use `capability` (`vm:docker`, `vm:unfree`,
-    /// `vm:mac`).
-    fn has_capability<'a>(
-        &'a self,
-        ctx: &'a Ctx,
-        c: &'a RunCtx,
-        capability: &'a str,
-    ) -> BoxFuture<'a, bool>;
-}
 
 /// What a turn's environment produced once it was up.
 #[derive(Default)]
@@ -227,14 +206,6 @@ impl Runner {
         (vec![network], StopFn::new(move || stop()), String::new())
     }
 
-    /// Whether the run may use a VM capability (see [`VmCapabilities`]).
-    async fn has_vm_capability(&self, ctx: &Ctx, c: &RunCtx, capability: &str) -> bool {
-        match &self.vm_capabilities {
-            Some(v) => v.has_capability(ctx, c, capability).await,
-            None => false,
-        }
-    }
-
     /// Gives the turn its own sandboxed Docker API (see `microvm_docker.rs`)
     /// and puts how to reach it into `env`. A runner without one, or one that
     /// fails to start, leaves the turn without Docker rather than failing it:
@@ -246,13 +217,14 @@ impl Runner {
         turn: &RunTurn,
         env: &mut HashMap<String, String>,
     ) -> (Vec<String>, StopFn) {
-        if self.has_vm_capability(ctx, c, CAP_UNFREE).await {
+        let vm_deps = self.resolve_chat_vm_deps(ctx, &c.run).await;
+        if vm_deps.has_capability(CAP_UNFREE) {
             env.insert("NIXPKGS_ALLOW_UNFREE".into(), "1".into());
         }
-        if !self.has_vm_capability(ctx, c, CAP_MAC).await {
+        if !vm_deps.has_capability(CAP_MAC) {
             env.insert(MACOS_ENV.into(), "0".into());
         }
-        if !self.has_vm_capability(ctx, c, CAP_DOCKER).await {
+        if !vm_deps.has_capability(CAP_DOCKER) {
             return (Vec::new(), StopFn::noop());
         }
         let Some(pb) = &self.caps.docker_proxy else {

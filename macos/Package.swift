@@ -11,6 +11,7 @@ let package = Package(
         .executable(name: "vesper-matte", targets: ["VesperMatte"]),
         .executable(name: "vesper-embed", targets: ["VesperEmbed"]),
         .executable(name: "vesper-pdf", targets: ["VesperPDF"]),
+        .executable(name: "vesper-vz", targets: ["VesperVZ"]),
     ],
     targets: [
         // Logic with no AppKit UI, unit-tested.
@@ -107,6 +108,16 @@ let package = Package(
             name: "VesperPDFTests",
             dependencies: ["VesperPDF"],
             path: "Tests/VesperPDFTests"
+        ),
+        // Apple Virtualization.framework microVM helper spoken to by the Rust runner over Unix socket + SCM_RIGHTS.
+        .executableTarget(
+            name: "VesperVZ",
+            path: "Sources/VesperVZ"
+        ),
+        .testTarget(
+            name: "VesperVZTests",
+            dependencies: ["VesperVZ"],
+            path: "Tests/VesperVZTests"
         ),
     ]
 )

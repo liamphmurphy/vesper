@@ -2,26 +2,22 @@
 //! loading, run events and endings. Port of
 //! `server/internal/runner/runner_lifecycle.go`.
 //!
-//! Partial port:
+//! Notes on differences from Go:
 //! - Go's interface assertions on `Runner.Backend` (`HostFolders`,
-//!   `SpareWarmer`, `ModelLister`, `UsageProber`, `CacheBackend`) are the
-//!   explicit [`BackendCaps`] the runner is built with;
-//!   `RunDependencyBackend.CacheStats` (`microvm_vmdeps.go`) isn't carried, so
-//!   heartbeats keep the stored cache stats.
-//! - Collaborators of unported packages are left out until those packages
-//!   are ported: `Checkpoints` (the `checkpoints` package) joins as the narrow
-//!   [`PreTurnCheckpoints`](super::turn_checkpoint::PreTurnCheckpoints), and
-//!   `Designs`, `StoreSecret`, `SpeechBroker`, `Media`, `Semantic`,
-//!   `NixpkgsResolver` and the nix cache settings come with the files that
-//!   use them. Go's nil `Pool` (unit tests only) has no Rust equivalent.
-//! - Playgrounds, code-graph and PR-gate caches arrive with their files.
+//!   `SpareWarmer`, `ModelLister`, `UsageProber`, `CacheBackend`,
+//!   `RunDependencyBackend`, `BatchPrewarmBackend`, `CacheLRUBackend`,
+//!   `PlaygroundBackend`, `DevWorkspaceBackend`, `RunPTYBackend`) are the
+//!   explicit [`BackendCaps`] the runner is built with.
+//! - Collaborators of unported external packages sit behind narrow stand-in
+//!   traits on [`Runner`] (documented on each field). Go's nil `Pool` (unit
+//!   tests only) has no Rust equivalent.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -38,17 +34,22 @@ use super::autorag::TurnRecall;
 use super::backend::{Backend, HostFolders};
 use super::chat::{DesignDraftPublisher, ReplyVoicer};
 use super::chat_images::ImageMedia;
+use super::codegraph_worker::{CodeGraphCache, CodeGraphEngine};
+use super::dev_workspace::{DevWorkspaceScripts, TerminalAuth, TerminalPorts};
 use super::execution::{Ctx, EXECUTION_TTL, cancellable, control, db, one};
+use super::mail_triage::MailMover;
 use super::microvm_docker::ServiceBackend;
 use super::microvm_spare::SpareWarmer;
+use super::microvm_vmdeps::{BatchPrewarmBackend, CacheLruBackend, RunDependencyBackend};
 use super::model_listings::ModelLister;
+use super::playgrounds::{PlaygroundAuth, PlaygroundConfig, PlaygroundHost};
 use super::pr_gates::{DraftPrBackup, PrGateCodeGraph, PrGateCommandCache, PrGateTier2Cache};
 use super::prepare::ChatContextSources;
 use super::process::CONTROL_TIMEOUT;
 use super::push_staging::{HostGitPusher, PushGitHub};
 use super::repomap::RepoMapCache;
-use super::sandbox_shared::ProxyBackend;
-use super::services::{TurnEnvironment, VmCapabilities};
+use super::sandbox_shared::{DevWorkspaceBackend, PlaygroundBackend, ProxyBackend, RunPtyBackend};
+use super::services::TurnEnvironment;
 use super::signin::{LoginStarter, SecretStorer};
 use super::skill_telemetry::{SkillReadTracker, SkillUsageRecorder};
 use super::stream::{ChatDeltaStreamer, EventPublisher};
@@ -65,6 +66,7 @@ use crate::runs::workflow::WorkflowEngine;
 use crate::runs::{self, Caller, PURPOSE_CHAT, is_chat_purpose};
 use crate::store::models::Run;
 use crate::store::{chat as qc, research as qres, runner as qr, runs as qs, workflows as qw};
+use crate::vmdeps::ChannelResolver;
 
 /// The env var that carries a turn's agent token.
 pub const TOKEN_ENV: &str = "VESPER_TOKEN";
@@ -146,6 +148,8 @@ pub struct Config {
     /// model turns (Go `HostMCPURL`); empty falls back to `mcp_url` unless
     /// that only resolves inside a microVM.
     pub host_mcp_url: String,
+    /// Serves chats' playgrounds on gateway ports (`RUNNER_PLAYGROUND_PORTS`, `playgrounds.rs`).
+    pub playgrounds: PlaygroundConfig,
 }
 
 impl Config {
@@ -203,6 +207,21 @@ pub struct BackendCaps {
     /// Gates a chat turn's shell commands on its environment (Go
     /// `TurnGateBackend`).
     pub turn_gate: Option<Arc<dyn TurnGateBackend>>,
+    /// Installs approved Nix packages into a run's VM and keeps the host
+    /// pull-through caches (Go `RunDependencyBackend`); `None` records
+    /// approved packages without installing anything, as the fake backend
+    /// does.
+    pub run_deps: Option<Arc<dyn RunDependencyBackend>>,
+    /// Pre-warms several packages in one VM boot (Go `BatchPrewarmBackend`).
+    pub batch_prewarm: Option<Arc<dyn BatchPrewarmBackend>>,
+    /// Evicts stale host cache entries (Go `CacheLRUBackend`).
+    pub cache_lru: Option<Arc<dyn CacheLruBackend>>,
+    /// Starts and serves chat playgrounds (Go `PlaygroundBackend`).
+    pub playground: Option<Arc<dyn PlaygroundBackend>>,
+    /// Persistent standalone dev-workspace VM backend (Go `DevWorkspaceBackend`).
+    pub dev_workspace: Option<Arc<dyn DevWorkspaceBackend>>,
+    /// Interactive PTY and git inspection inside a chat run's microVM (Go `RunPTYBackend`).
+    pub run_pty: Option<Arc<dyn RunPtyBackend>>,
 }
 
 /// A counter that waits for in-flight work (Go's `sync.WaitGroup`).
@@ -290,13 +309,10 @@ pub struct Runner {
     /// pull requests aren't promoted and checkpoints aren't checked against
     /// pull requests.
     pub push_github: Option<Arc<dyn PushGitHub>>,
-    /// Pushes from the host on the microVM backend (a stand-in for
-    /// `microvm_git.go`); `None` fails staging and chat checkpoints there.
+    /// Optional override for host-side git staging and checkpoints on the
+    /// microVM backend (`microvm_git.rs`); `None` uses
+    /// `Runner::stage_on_host` and `Runner::push_checkpoint_on_host` directly.
     pub host_git: Option<Arc<dyn HostGitPusher>>,
-    /// Which VM capabilities (Docker, unfree packages, macOS) a run's turns
-    /// get; a stand-in for `vm_deps.go` (see `services.rs`). `None` grants
-    /// none.
-    pub vm_capabilities: Option<Arc<dyn VmCapabilities>>,
     /// Opens local model providers' stored API keys for in-process local
     /// turns (Go reads it off `Secrets.(*secrets.Service).Box`); `None`
     /// can't resolve a provider that stores one.
@@ -305,18 +321,52 @@ pub struct Runner {
     /// `resolveCodeGraphIndex` and `prgates.CheckUnwiredExports`); `None`
     /// skips `no_unwired_exports` and finds no affected tests.
     pub pr_gate_code_graph: Option<Arc<dyn PrGateCodeGraph>>,
+    /// The code-graph index and query engine the in-turn worker calls
+    /// (a stand-in for the unported `codegraph` package); `None` fails
+    /// symbol/index queries as unconfigured while grep still runs without
+    /// symbol enrichment.
+    pub code_graph: Option<Arc<dyn CodeGraphEngine>>,
     /// Backs committed work up as a draft PR before slow PR gates (a
     /// stand-in for Go's `pushreq` and the draft bundle push); `None` backs
     /// nothing up.
     pub draft_pr_backup: Option<Arc<dyn DraftPrBackup>>,
+    /// Checks browser session cookies for the playground gateway (Go `auth.ValidSession`).
+    pub playground_auth: Option<Arc<dyn PlaygroundAuth>>,
+    /// Optional override for the gateway port pool used by dev-workspace and
+    /// Step Into Run terminal handlers; `None` falls back to `playground_host()`.
+    pub terminal_ports: Option<Arc<dyn TerminalPorts>>,
+    /// Session cookie validator for terminal WebSocket upgrades.
+    pub terminal_auth: Option<Arc<dyn TerminalAuth>>,
+    /// Shell script generator for dev-workspace setup, sync, and branch checkout.
+    pub dev_workspace_scripts: Option<Arc<dyn DevWorkspaceScripts>>,
+    /// Executes IMAP folder moves for triaged mail (a stand-in for Go's
+    /// `mail.Service` / `mail.Client.MoveByUID`); `None` leaves moves to the
+    /// mail poller.
+    pub mail_mover: Option<Arc<dyn MailMover>>,
     /// Runs after a heartbeat succeeds.
     pub on_heartbeat: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Resolves a nixpkgs channel to its latest Hydra-built commit for
+    /// workspaces with auto-update on (Go `NixpkgsResolver`); `None` never
+    /// advances a pin.
+    pub nixpkgs_resolver: Option<Arc<dyn ChannelResolver>>,
+    /// The clock nixpkgs refreshes and cache sweeps read (Go `NixpkgsNow`);
+    /// `None` is the system clock.
+    pub nixpkgs_now: Option<Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>>,
+    /// How old a host Nix cache entry may get before the hourly sweep evicts
+    /// it: `None` is `DEFAULT_NIX_CACHE_MAX_AGE`, `Some(ZERO)` turns the age
+    /// limit off (Go's zero and negative `NixCacheMaxAge`).
+    pub nix_cache_max_age: Option<Duration>,
+    /// The host Nix cache's size budget: `None` is
+    /// `DEFAULT_NIX_CACHE_MAX_BYTES`, `Some(0)` turns it off.
+    pub nix_cache_max_bytes: Option<u64>,
 
     slots: Mutex<Slots>,
     /// Model listings in flight (capped by `tick_model_listings`).
     pub(crate) listings: AtomicI32,
     /// Usage checks in flight (capped by `tick_usage_checks`).
     pub(crate) usage_checks: AtomicI32,
+    /// War Room deliberations in flight (capped by `tick_war_rooms`).
+    pub(crate) war_rooms: AtomicI32,
     /// Ended runs whose workspace is on the other backend, so they don't
     /// crowd this runner's sweeps. Only a sweep touches it (one at a time).
     pub(crate) other_backend: Mutex<Vec<Uuid>>,
@@ -340,6 +390,23 @@ pub struct Runner {
     /// Passing per-command Tier 2 PR gate results across turns (Go
     /// `prGateHist`).
     pub(crate) pr_gate_hist: PrGateCommandCache,
+    /// Commit-keyed LRU cache of base code-graph indexes (`codegraph_worker.rs`).
+    pub(crate) code_graph_cache: CodeGraphCache,
+    /// Active playground gateway and port pool (`playgrounds.rs`).
+    pub(crate) playgrounds: Mutex<Option<Arc<PlaygroundHost>>>,
+    /// Keeps runner cache jobs to one drain at a time (`vm_deps.rs`).
+    pub(crate) cache_job_busy: AtomicBool,
+    /// Keeps nixpkgs pin refreshes to one at a time (`vm_deps.rs`).
+    pub(crate) nixpkgs_refreshing: AtomicBool,
+    /// When the last host Nix cache LRU sweep ran, in Unix nanoseconds (0:
+    /// never).
+    pub(crate) last_nix_lru_at: AtomicI64,
+    /// Keeps dev-workspace actions to one in flight (`dev_workspace.rs`).
+    pub(crate) dev_ws_busy: AtomicBool,
+    /// Keeps Step Into Run actions/polls to one in flight (`step_into_run.rs`).
+    pub(crate) chat_dev_busy: AtomicBool,
+    /// Last Unix second attached chat dev sessions were refreshed (`step_into_run.rs`).
+    pub(crate) chat_dev_poll_at: AtomicI64,
 }
 
 /// What a run's work needs to know about it (Go `runCtx`). The fields of
@@ -472,14 +539,24 @@ impl Runner {
             recall: None,
             push_github: None,
             host_git: None,
-            vm_capabilities: None,
             secret_box: None,
             pr_gate_code_graph: None,
+            code_graph: None,
             draft_pr_backup: None,
+            playground_auth: None,
+            terminal_ports: None,
+            terminal_auth: None,
+            dev_workspace_scripts: None,
+            mail_mover: None,
             on_heartbeat: None,
+            nixpkgs_resolver: None,
+            nixpkgs_now: None,
+            nix_cache_max_age: None,
+            nix_cache_max_bytes: None,
             slots: Mutex::new(Slots::default()),
             listings: AtomicI32::new(0),
             usage_checks: AtomicI32::new(0),
+            war_rooms: AtomicI32::new(0),
             other_backend: Mutex::new(Vec::new()),
             wg: WaitGroup::default(),
             sweeping: AtomicBool::new(false),
@@ -490,6 +567,14 @@ impl Runner {
             repo_maps: RepoMapCache::default(),
             warm_sessions: Arc::default(),
             pr_gate_hist: PrGateCommandCache::default(),
+            code_graph_cache: CodeGraphCache::default(),
+            playgrounds: Mutex::new(None),
+            cache_job_busy: AtomicBool::new(false),
+            nixpkgs_refreshing: AtomicBool::new(false),
+            last_nix_lru_at: AtomicI64::new(0),
+            dev_ws_busy: AtomicBool::new(false),
+            chat_dev_busy: AtomicBool::new(false),
+            chat_dev_poll_at: AtomicI64::new(0),
         }
     }
 
@@ -806,7 +891,11 @@ impl Runner {
             running: i32::try_from(n).unwrap_or(i32::MAX),
             version: self.cfg.version.clone(),
             host_workspaces_dir: host_dir,
-            cache_stats: None,
+            cache_stats: self
+                .caps
+                .run_deps
+                .as_ref()
+                .and_then(|d| serde_json::to_value(d.cache_stats()).ok()),
         };
         if let Err(err) = control(ctx, qr::heartbeat(&self.pool, &p)).await {
             if !ctx.is_cancelled() {
@@ -856,7 +945,7 @@ impl Runner {
         }
     }
 
-    fn slot(&self) -> bool {
+    pub(crate) fn slot(&self) -> bool {
         let mut s = self.slots();
         if s.active >= Self::capacity_of(&s, self.cfg.max_concurrent) {
             return false;
@@ -869,7 +958,7 @@ impl Runner {
         self.slots().active -= 1;
     }
 
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         self.unslot();
         self.wg.done();
     }
@@ -883,16 +972,16 @@ impl Runner {
             }
             return;
         }
-        self.tick_sign_ins(ctx).await;
-        self.tick_model_listings(ctx).await;
-        self.tick_usage_checks(ctx).await;
-        self.resume_held(ctx).await;
-        self.tick_playgrounds(ctx).await;
-        self.tick_dev_workspace(ctx).await;
-        self.tick_chat_dev_session(ctx).await;
-        self.tick_vm_dependencies(ctx).await;
-        self.tick_runner_cache_jobs(ctx).await;
-        self.tick_war_rooms(ctx).await;
+        Box::pin(self.tick_sign_ins(ctx)).await;
+        Box::pin(self.tick_model_listings(ctx)).await;
+        Box::pin(self.tick_usage_checks(ctx)).await;
+        Box::pin(self.resume_held(ctx)).await;
+        Box::pin(self.tick_playgrounds(ctx)).await;
+        Box::pin(self.tick_dev_workspace(ctx)).await;
+        Box::pin(self.tick_chat_dev_session(ctx)).await;
+        Box::pin(self.tick_vm_dependencies(ctx)).await;
+        Box::pin(self.tick_runner_cache_jobs(ctx)).await;
+        Box::pin(self.tick_war_rooms(ctx)).await;
         while self.slot() {
             let token = Uuid::new_v4();
             let expires = Utc::now() + chrono::Duration::seconds(EXECUTION_TTL.as_secs() as i64);
@@ -921,9 +1010,11 @@ impl Runner {
             tokio::spawn(async move {
                 let (id, token, expires) = (run.id, run.execution_token, run.execution_expires_at);
                 let w = Arc::clone(&r);
-                r.execute(&ctx, id, false, token, expires, |ctx| async move {
-                    w.start(&ctx, run).await;
-                })
+                Box::pin(r.execute(&ctx, id, false, token, expires, |ctx| {
+                    Box::pin(async move {
+                        w.start(&ctx, run).await;
+                    })
+                }))
                 .await;
                 r.release();
             });
@@ -957,16 +1048,18 @@ impl Runner {
                 let (id, token, expires) =
                     (turn.id, turn.execution_token, turn.execution_expires_at);
                 let w = Arc::clone(&r);
-                r.execute(&ctx, id, true, token, expires, |ctx| async move {
-                    w.turn(&ctx, turn).await;
-                })
+                Box::pin(r.execute(&ctx, id, true, token, expires, |ctx| {
+                    Box::pin(async move {
+                        w.turn(&ctx, turn).await;
+                    })
+                }))
                 .await;
                 r.release();
             });
         }
         // Run ready skill-mining jobs only after live runs and turns have
         // claimed slots.
-        self.process_skill_mining(ctx).await;
+        Box::pin(self.process_skill_mining(ctx)).await;
     }
 
     /// Waits until in-flight work finishes.

@@ -467,6 +467,26 @@ fn codex_auth_scope_names_the_project() {
     assert!(parse_codex_auth_scope("nope").is_err());
 }
 
+#[test]
+fn apply_harness_auth_secret_replaces_stale_snapshot_and_sets_agy_scope() {
+    let ws = Uuid::nil();
+    let old_claude = r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-old","refreshToken":"sk-ant-ort01-old","expiresAt":100}}"#;
+    let new_claude = r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-new","refreshToken":"sk-ant-ort01-new","expiresAt":200}}"#;
+    let mut env = HashMap::from([
+        (CLAUDE_AUTH_ENV.to_string(), old_claude.to_string()),
+        ("PATH".to_string(), "/usr/bin".to_string()),
+    ]);
+    apply_harness_auth_secret(ws, HARNESS_CLAUDE_CODE, new_claude.to_string(), &mut env);
+    assert_eq!(env[CLAUDE_AUTH_ENV], new_claude);
+    assert_eq!(env[CLAUDE_AUTH_SCOPE_ENV], ws.to_string());
+    assert_eq!(env["PATH"], "/usr/bin");
+
+    let agy = r#"{"v":1,"files_b64":{".gemini/antigravity-cli/oauth_creds.bin":"AQID"}}"#;
+    apply_harness_auth_secret(ws, HARNESS_ANTIGRAVITY, agy.to_string(), &mut env);
+    assert_eq!(env[ANTIGRAVITY_AUTH_ENV], agy);
+    assert_eq!(env[ANTIGRAVITY_AUTH_SCOPE_ENV], ws.to_string());
+}
+
 mod db {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
