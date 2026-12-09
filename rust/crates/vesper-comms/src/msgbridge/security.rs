@@ -22,11 +22,10 @@ pub fn normalize_sender(s: &str) -> String {
     let is_phone = trimmed.starts_with('+');
     let mut out = String::with_capacity(trimmed.len());
     for (i, ch) in trimmed.chars().enumerate() {
-        if ch == '+' && i == 0 {
-            out.push(ch);
-        } else if ch.is_ascii_digit() {
-            out.push(ch);
-        } else if !is_phone && (('a'..='f').contains(&ch) || ch == '-') {
+        let keep = (ch == '+' && i == 0)
+            || ch.is_ascii_digit()
+            || (!is_phone && (('a'..='f').contains(&ch) || ch == '-'));
+        if keep {
             out.push(ch);
         }
     }

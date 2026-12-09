@@ -132,17 +132,10 @@ impl Service {
     }
 
     fn current_time(&self) -> DateTime<Utc> {
-        self.now
-            .read()
-            .map(|f| f())
-            .unwrap_or_else(|_| Utc::now())
+        self.now.read().map(|f| f()).unwrap_or_else(|_| Utc::now())
     }
 
-    pub fn set_callbacks(
-        &self,
-        on_triage: Option<TriageActionFn>,
-        on_chat: Option<ChatRouteFn>,
-    ) {
+    pub fn set_callbacks(&self, on_triage: Option<TriageActionFn>, on_chat: Option<ChatRouteFn>) {
         if let Ok(mut guard) = self.callbacks.write() {
             guard.on_triage = on_triage;
             guard.on_chat = on_chat;
@@ -523,7 +516,8 @@ impl Service {
             CommandKind::Snooze => {
                 let dur = cmd.duration.unwrap_or(Duration::from_secs(3600));
                 let until = self.current_time()
-                    + chrono::Duration::from_std(dur).unwrap_or_else(|_| chrono::Duration::hours(1));
+                    + chrono::Duration::from_std(dur)
+                        .unwrap_or_else(|_| chrono::Duration::hours(1));
                 let _ = sqlx::query(
                     "UPDATE messaging_bridge_triage_codes SET snoozed_until = $2 WHERE id = $1",
                 )

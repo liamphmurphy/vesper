@@ -1352,7 +1352,10 @@ mod tests {
         save_unique("proj", "project", 55).await;
         let (idx, total) = svc.index(&person).await.unwrap();
         let (personal, project) = count_buckets(&idx);
-        assert_eq!((total, idx.len(), personal, project), (65, INDEX_SIZE, 10, INDEX_SIZE - 10));
+        assert_eq!(
+            (total, idx.len(), personal, project),
+            (65, INDEX_SIZE, 10, INDEX_SIZE - 10)
+        );
 
         // 2. 40 personal + 40 project
         svc.delete_all(&person).await.unwrap();
@@ -1362,7 +1365,12 @@ mod tests {
         let (personal, project) = count_buckets(&idx);
         assert_eq!(
             (total, idx.len(), personal, project),
-            (80, INDEX_SIZE, INDEX_SIZE - INDEX_PROJECT_CAP, INDEX_PROJECT_CAP)
+            (
+                80,
+                INDEX_SIZE,
+                INDEX_SIZE - INDEX_PROJECT_CAP,
+                INDEX_PROJECT_CAP
+            )
         );
 
         // 3. 60 personal + 5 project
@@ -1371,14 +1379,20 @@ mod tests {
         save_unique("pref", "preference", 60).await;
         let (idx, total) = svc.index(&person).await.unwrap();
         let (personal, project) = count_buckets(&idx);
-        assert_eq!((total, idx.len(), personal, project), (65, INDEX_SIZE, INDEX_SIZE - 5, 5));
+        assert_eq!(
+            (total, idx.len(), personal, project),
+            (65, INDEX_SIZE, INDEX_SIZE - 5, 5)
+        );
 
         // 4. 0 personal + 60 project
         svc.delete_all(&person).await.unwrap();
         save_unique("proj", "project", 60).await;
         let (idx, total) = svc.index(&person).await.unwrap();
         let (personal, project) = count_buckets(&idx);
-        assert_eq!((total, idx.len(), personal, project), (60, INDEX_SIZE, 0, INDEX_SIZE));
+        assert_eq!(
+            (total, idx.len(), personal, project),
+            (60, INDEX_SIZE, 0, INDEX_SIZE)
+        );
 
         db.close().await;
     }
@@ -1794,13 +1808,29 @@ mod tests {
             .unwrap();
 
         let outside = svc.find(&person, &Query::default()).await.unwrap();
-        assert!(outside.iter().any(|h| h.memory.title == "Prefers metric units"));
+        assert!(
+            outside
+                .iter()
+                .any(|h| h.memory.title == "Prefers metric units")
+        );
         assert!(!outside.iter().any(|h| h.memory.title == "Protein target"));
 
         let health_list = svc.find(&in_health, &Query::default()).await.unwrap();
-        assert!(health_list.iter().any(|h| h.memory.title == "Protein target"));
-        assert!(health_list.iter().any(|h| h.memory.title == "Prefers metric units"));
-        assert!(!health_list.iter().any(|h| h.memory.title == "Second act twist"));
+        assert!(
+            health_list
+                .iter()
+                .any(|h| h.memory.title == "Protein target")
+        );
+        assert!(
+            health_list
+                .iter()
+                .any(|h| h.memory.title == "Prefers metric units")
+        );
+        assert!(
+            !health_list
+                .iter()
+                .any(|h| h.memory.title == "Second act twist")
+        );
 
         assert!(svc.get(&person, protein.memory.id).await.is_err());
         assert!(svc.get(&in_health, general.memory.id).await.is_ok());

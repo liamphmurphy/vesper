@@ -7,8 +7,8 @@ use serde_json::{Map, Value};
 use vesper_core::error::AppError;
 
 use super::schema::{
-    Doc, check_design, children, finish, is_container, links, normalize_doc, pages, parse,
-    str_field, validate, walk,
+    Doc, check_design, children, finish, is_container, normalize_doc, pages, parse, str_field,
+    validate, walk,
 };
 
 /// One `design_patch` op (ADR-designs §3.9): `{op, ...fields, why}`.
@@ -209,10 +209,8 @@ pub fn mint_ids(ops: &mut [Op]) {
                     op.insert("id".into(), Value::String(new_id("n")));
                 }
             }
-            "add_link" => {
-                if !op.contains_key("id") {
-                    op.insert("id".into(), Value::String(new_id("k")));
-                }
+            "add_link" if !op.contains_key("id") => {
+                op.insert("id".into(), Value::String(new_id("k")));
             }
             _ => {}
         }
@@ -425,7 +423,11 @@ pub(crate) fn find_node_path(d: &Doc, id: &str) -> Option<NodePath> {
 }
 
 fn holder_ref<'a>(d: &'a Doc, path: &HolderPath) -> Option<&'a Map<String, Value>> {
-    let mut cur = d.get("pages")?.as_array()?.get(path.page_idx)?.as_object()?;
+    let mut cur = d
+        .get("pages")?
+        .as_array()?
+        .get(path.page_idx)?
+        .as_object()?;
     for &idx in &path.indices {
         cur = cur.get("children")?.as_array()?.get(idx)?.as_object()?;
     }
@@ -631,9 +633,7 @@ pub(crate) fn apply_op(d: &mut Doc, op: &Op) -> Result<(), String> {
             } else {
                 d.get("pages").and_then(Value::as_array).map_or(0, Vec::len)
             };
-            let list = d
-                .entry("pages")
-                .or_insert_with(|| Value::Array(Vec::new()));
+            let list = d.entry("pages").or_insert_with(|| Value::Array(Vec::new()));
             if let Some(arr) = list.as_array_mut() {
                 arr.insert(at, Value::Object(p));
             }
@@ -885,18 +885,14 @@ pub(crate) fn apply_op(d: &mut Doc, op: &Op) -> Result<(), String> {
                     l.insert(k.into(), v.clone());
                 }
             }
-            let ls = d
-                .entry("links")
-                .or_insert_with(|| Value::Array(Vec::new()));
+            let ls = d.entry("links").or_insert_with(|| Value::Array(Vec::new()));
             if let Some(arr) = ls.as_array_mut() {
                 arr.push(Value::Object(l));
             }
         }
         "set_link" | "remove_link" => {
             let id = str_field(op, "id");
-            let ls = d
-                .entry("links")
-                .or_insert_with(|| Value::Array(Vec::new()));
+            let ls = d.entry("links").or_insert_with(|| Value::Array(Vec::new()));
             let Some(arr) = ls.as_array_mut() else {
                 return Err(format!("link {id} doesn't exist"));
             };
@@ -911,7 +907,14 @@ pub(crate) fn apply_op(d: &mut Doc, op: &Op) -> Result<(), String> {
                 return Ok(());
             }
             if let Some(l) = arr.get_mut(i).and_then(Value::as_object_mut) {
-                for k in ["trigger", "delay_ms", "transition", "duration_ms", "from", "to"] {
+                for k in [
+                    "trigger",
+                    "delay_ms",
+                    "transition",
+                    "duration_ms",
+                    "from",
+                    "to",
+                ] {
                     if let Some(v) = op.get(k) {
                         if v.is_null() {
                             l.remove(k);
@@ -930,7 +933,9 @@ pub(crate) fn apply_op(d: &mut Doc, op: &Op) -> Result<(), String> {
             let n = node_mut(d, &np).ok_or_else(|| format!("{id} doesn't exist"))?;
             let t = str_field(n, "type");
             if t != "frame" {
-                return Err(format!("{id} is a {t}; only a frame can become a component"));
+                return Err(format!(
+                    "{id} is a {t}; only a frame can become a component"
+                ));
             }
             n.insert("type".into(), Value::String("component".into()));
             n.remove("preset");
@@ -944,7 +949,8 @@ pub(crate) fn apply_op(d: &mut Doc, op: &Op) -> Result<(), String> {
                 return Err(format!("{comp_id} isn't a component"));
             };
             let (w, h) = {
-                let main = node_ref(d, &mp).ok_or_else(|| format!("{comp_id} isn't a component"))?;
+                let main =
+                    node_ref(d, &mp).ok_or_else(|| format!("{comp_id} isn't a component"))?;
                 if str_field(main, "type") != "component" {
                     return Err(format!("{comp_id} isn't a component"));
                 }
@@ -1370,11 +1376,4 @@ pub fn summary(body: &str) -> (usize, usize) {
 pub fn decode_ops(raw: &[u8]) -> Result<Vec<Op>, AppError> {
     serde_json::from_slice(raw)
         .map_err(|_| AppError::invalid("ops", "must be a list of op objects"))
-}
-
-pub(crate) fn links_ids(d: &Doc) -> Vec<String> {
-    links(d)
-        .into_iter()
-        .map(|l| str_field(l, "id").to_owned())
-        .collect()
 }

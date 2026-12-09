@@ -205,7 +205,9 @@ fn lookup_token<'a>(d: &'a Doc, mode: &str, name: &str) -> Option<&'a Value> {
 fn resolve_tokens(v: &Value, mode: &str, d: &Doc) -> Value {
     match v {
         Value::String(s) if s.starts_with('$') && re_match(&RE_COLOR, s) => {
-            let val = lookup_token(d, mode, &s[1..]).cloned().unwrap_or(Value::Null);
+            let val = lookup_token(d, mode, &s[1..])
+                .cloned()
+                .unwrap_or(Value::Null);
             let mut m = Map::new();
             m.insert("token".into(), Value::String(s.clone()));
             m.insert("value".into(), val);

@@ -83,10 +83,7 @@ pub fn normalize_scopes<S: AsRef<str>>(input: &[S]) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for item in input {
-        for part in item
-            .as_ref()
-            .split(|c: char| c == ',' || c.is_whitespace())
-        {
+        for part in item.as_ref().split(|c: char| c == ',' || c.is_whitespace()) {
             if part.is_empty() {
                 continue;
             }

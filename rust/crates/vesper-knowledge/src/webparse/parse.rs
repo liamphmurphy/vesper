@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 use vesper_core::httpclient::{Blocked, SafeClientOptions, SafeHttpError, safe_client};
 
-use super::query::{QueryOptions, filter_and_project, eval_path, parse_time_str};
+use super::query::{QueryOptions, eval_path, filter_and_project, parse_time_str};
 use super::{WebParseError, invalid};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(25);
@@ -174,15 +174,15 @@ pub async fn fetch_and_parse(opts: &FetchOptions) -> Result<ParseResult, WebPars
 
     // When https_only_redirects stopped a downgrade redirect, surface it as Blocked
     // matching Go's CheckRedirect error.
-    if !opts.allow_insecure && resp.status().is_redirection() {
-        if let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok())
-            && let Ok(target) = resp.url().join(loc)
-            && target.scheme() != "https"
-        {
-            return Err(WebParseError::Blocked(Blocked {
-                reason: "redirect target must use https".to_string(),
-            }));
-        }
+    if !opts.allow_insecure
+        && resp.status().is_redirection()
+        && let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok())
+        && let Ok(target) = resp.url().join(loc)
+        && target.scheme() != "https"
+    {
+        return Err(WebParseError::Blocked(Blocked {
+            reason: "redirect target must use https".to_string(),
+        }));
     }
 
     let status = resp.status().as_u16();
@@ -979,8 +979,7 @@ fn walk_html_meta(
             return;
         }
         "link" => {
-            if attr_val(el, "rel").eq_ignore_ascii_case("canonical")
-                && out.canonical_url.is_empty()
+            if attr_val(el, "rel").eq_ignore_ascii_case("canonical") && out.canonical_url.is_empty()
             {
                 let href = resolve_href(base_url, attr_val(el, "href"));
                 if !href.is_empty() {
@@ -1028,15 +1027,13 @@ fn walk_html_meta(
                 }
             }
         }
-        "a" => {
-            if include_links && out.links.len() < MAX_HTML_LINKS {
-                let href = resolve_href(base_url, attr_val(el, "href"));
-                if !href.is_empty() && seen_links.insert(href.clone()) {
-                    out.links.push(Link {
-                        text: collapse_ws(&elem_text(node)),
-                        url: href,
-                    });
-                }
+        "a" if include_links && out.links.len() < MAX_HTML_LINKS => {
+            let href = resolve_href(base_url, attr_val(el, "href"));
+            if !href.is_empty() && seen_links.insert(href.clone()) {
+                out.links.push(Link {
+                    text: collapse_ws(&elem_text(node)),
+                    url: href,
+                });
             }
         }
         _ => {}
@@ -1052,10 +1049,10 @@ fn extract_readable_text(node: scraper::ElementRef<'_>, buf: &mut String, skip_c
         "script" | "style" | "noscript" | "svg" | "template" | "iframe" | "head" => return,
         "nav" | "footer" | "aside" if skip_chrome => return,
         "p" | "div" | "section" | "article" | "li" | "tr" | "br" | "h1" | "h2" | "h3" | "h4"
-        | "h5" | "h6" | "blockquote" | "pre" => {
-            if buf.bytes().last().is_some_and(|b| b != b'\n') {
-                buf.push('\n');
-            }
+        | "h5" | "h6" | "blockquote" | "pre"
+            if buf.bytes().last().is_some_and(|b| b != b'\n') =>
+        {
+            buf.push('\n');
         }
         _ => {}
     }

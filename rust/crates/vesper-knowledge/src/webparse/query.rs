@@ -326,9 +326,8 @@ pub fn filter_and_project(
                 } else {
                     format!("(?i){pat}")
                 };
-                let re = Regex::new(&full_pat).map_err(|e| {
-                    invalid("where", format!("filter {i} invalid regex: {e}"))
-                })?;
+                let re = Regex::new(&full_pat)
+                    .map_err(|e| invalid("where", format!("filter {i} invalid regex: {e}")))?;
                 cf.re = Some(re);
             }
             _ => {

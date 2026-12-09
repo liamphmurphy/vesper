@@ -178,8 +178,11 @@ mod tests {
         assert_eq!(comps.len(), 1);
         assert_eq!(comps[0].instances, vec!["n_inst1"]);
 
-        let detached = apply(&with_comp, &[op_from(json!({"op": "detach", "id": "n_inst1"}))])
-            .expect("detach");
+        let detached = apply(
+            &with_comp,
+            &[op_from(json!({"op": "detach", "id": "n_inst1"}))],
+        )
+        .expect("detach");
         let dn = node_of(&detached, "n_inst1").expect("detached frame");
         assert_eq!(dn["type"], "frame");
     }
@@ -216,7 +219,9 @@ mod tests {
         let d0 = parse(&base).expect("parse");
         let pid = d0["pages"][0]["id"].as_str().expect("pid");
         let ops = vec![
-            op_from(json!({"op": "add_sticky", "id": "n_s1", "page": pid, "x": 10, "y": 10, "text": "ok"})),
+            op_from(
+                json!({"op": "add_sticky", "id": "n_s1", "page": pid, "x": 10, "y": 10, "text": "ok"}),
+            ),
             op_from(json!({"op": "remove_node", "id": "n_missing"})),
         ];
         let (out, applied) = apply_each(&base, &ops).expect("apply_each");

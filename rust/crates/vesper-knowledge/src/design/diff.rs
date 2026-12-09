@@ -160,7 +160,9 @@ impl Differ<'_> {
         ids.sort();
         for id in ids {
             if let Some(tn) = tx.get(&id)
-                && wx.get(&id).is_some_and(|w| w.node.get("type") != tn.node.get("type"))
+                && wx
+                    .get(&id)
+                    .is_some_and(|w| w.node.get("type") != tn.node.get("type"))
             {
                 if !index_doc(&self.w).contains_key(&id) {
                     continue;
@@ -402,8 +404,18 @@ impl Differ<'_> {
     }
 
     fn tokens(&mut self) -> Result<(), NoNetDiff> {
-        let ws = self.w.get("token_sets").and_then(Value::as_object).cloned().unwrap_or_default();
-        let ts = self.t.get("token_sets").and_then(Value::as_object).cloned().unwrap_or_default();
+        let ws = self
+            .w
+            .get("token_sets")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let ts = self
+            .t
+            .get("token_sets")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
         if ws.len() != ts.len() {
             return Err(NoNetDiff);
         }
@@ -423,8 +435,14 @@ impl Differ<'_> {
             let tm = tset.get("modes").and_then(Value::as_object);
             for mode in ["dark", "light"] {
                 let empty = Map::new();
-                let wt = wm.and_then(|m| m.get(mode)).and_then(Value::as_object).unwrap_or(&empty);
-                let tt = tm.and_then(|m| m.get(mode)).and_then(Value::as_object).unwrap_or(&empty);
+                let wt = wm
+                    .and_then(|m| m.get(mode))
+                    .and_then(Value::as_object)
+                    .unwrap_or(&empty);
+                let tt = tm
+                    .and_then(|m| m.get(mode))
+                    .and_then(Value::as_object)
+                    .unwrap_or(&empty);
                 for tok in union_keys(wt, tt) {
                     if wt.get(&tok) == tt.get(&tok) {
                         continue;

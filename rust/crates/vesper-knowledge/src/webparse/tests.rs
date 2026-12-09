@@ -93,7 +93,11 @@ fn resolve_template_rejects_unsafe_templates_and_slugs() {
             "https://{a}.com/items",
             map_of(&[("a", "evil")]),
         ),
-        ("missing param", "https://example.com/{slug}", HashMap::new()),
+        (
+            "missing param",
+            "https://example.com/{slug}",
+            HashMap::new(),
+        ),
         (
             "extra param",
             "https://example.com/{slug}",

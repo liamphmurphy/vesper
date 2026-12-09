@@ -11,9 +11,9 @@ use url::Url;
 use vesper_core::error::AppError;
 use vesper_db::models::Connector;
 
+use super::AUTH_OAUTH;
 use super::connectors::{Credential, HttpRequest, Service, validate_url};
 use super::presets::normalize_scopes;
-use super::AUTH_OAUTH;
 
 /// Where sign-in providers send the browser back.
 pub const CALLBACK_PATH: &str = "/api/v1/connector-oauth/callback";
@@ -115,7 +115,12 @@ struct TokenResponse {
 /// Path-aware `.well-known` candidate URLs in MCP spec order.
 pub(crate) fn well_known(base: &Url, suffix: &str) -> Vec<String> {
     let origin = match base.port() {
-        Some(port) => format!("{}://{}:{}", base.scheme(), base.host_str().unwrap_or(""), port),
+        Some(port) => format!(
+            "{}://{}:{}",
+            base.scheme(),
+            base.host_str().unwrap_or(""),
+            port
+        ),
         None => format!("{}://{}", base.scheme(), base.host_str().unwrap_or("")),
     };
     let path = base.path().trim_end_matches('/');
@@ -298,7 +303,11 @@ impl Service {
         if !scopes.is_empty() {
             params.push(("scope", scopes.join(" ")));
         }
-        if custom_client || as_meta.authorization_endpoint.contains("accounts.google.com") {
+        if custom_client
+            || as_meta
+                .authorization_endpoint
+                .contains("accounts.google.com")
+        {
             params.push(("access_type", "offline".to_string()));
             params.push(("prompt", "consent".to_string()));
         }
@@ -371,12 +380,9 @@ impl Service {
 
     /// Completes a sign-in from the provider's redirect.
     pub async fn finish_oauth(&self, state: &str, code: &str) -> Result<Connector, AppError> {
-        let c = self
-            .connector_by_oauth_state(state)
-            .await?
-            .ok_or_else(|| {
-                AppError::internal("this sign-in link has expired; start again from Connectors")
-            })?;
+        let c = self.connector_by_oauth_state(state).await?.ok_or_else(|| {
+            AppError::internal("this sign-in link has expired; start again from Connectors")
+        })?;
 
         let mut st: OAuthState =
             serde_json::from_value(c.oauth.clone()).map_err(AppError::internal)?;

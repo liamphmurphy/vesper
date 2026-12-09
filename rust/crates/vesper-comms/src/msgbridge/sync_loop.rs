@@ -143,7 +143,10 @@ impl Service {
         }
     }
 
-    async fn enabled_workspaces_for_transport(&self, transport: &str) -> Result<Vec<Uuid>, AppError> {
+    async fn enabled_workspaces_for_transport(
+        &self,
+        transport: &str,
+    ) -> Result<Vec<Uuid>, AppError> {
         let Some(ref pool) = self.pool else {
             return Ok(Vec::new());
         };

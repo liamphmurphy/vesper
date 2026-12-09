@@ -13,8 +13,9 @@ pub const MAX_URL_LENGTH: usize = 4000;
 pub const MAX_PLACEHOLDERS: usize = 8;
 
 #[allow(clippy::expect_used)]
-static PLACEHOLDER_NAME_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[a-zA-Z_][a-zA-Z0-9_]{0,31}$").expect("static placeholder regex"));
+static PLACEHOLDER_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[a-zA-Z_][a-zA-Z0-9_]{0,31}$").expect("static placeholder regex")
+});
 
 /// Constrains template placeholder values so an agent can supply only a short
 /// lowercase identifier — never arbitrary paths, query strings, hostnames, or
@@ -215,10 +216,7 @@ pub fn token_mentioned(text: &str, target: &str) -> bool {
             return true;
         }
         // Advance past the first UTF-8 character at `start`.
-        let next_step = text[start..]
-            .chars()
-            .next()
-            .map_or(1, char::len_utf8);
+        let next_step = text[start..].chars().next().map_or(1, char::len_utf8);
         offset = start + next_step;
     }
     false

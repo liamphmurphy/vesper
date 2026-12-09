@@ -184,7 +184,11 @@ pub struct CallToolResult {
     pub content: Vec<serde_json::Value>,
     #[serde(default, rename = "isError")]
     pub is_error: bool,
-    #[serde(default, rename = "structuredContent", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "structuredContent",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub structured_content: Option<serde_json::Value>,
 }
 
@@ -365,11 +369,7 @@ impl Service {
         }
 
         let slug = slug(&name)?;
-        if self
-            .get_connector_by_slug(&slug, ws, user)
-            .await?
-            .is_some()
-        {
+        if self.get_connector_by_slug(&slug, ws, user).await?.is_some() {
             return Err(AppError::invalid(
                 "name",
                 "you already have a connector with this name",
@@ -542,7 +542,9 @@ impl Service {
     /// Replaces an API token and rechecks the connector.
     pub async fn set_token(&self, c: &Connector, token: &str) -> Result<Connector, AppError> {
         if c.auth_kind != AUTH_TOKEN {
-            return Err(AppError::conflict("this connector doesn't use an API token"));
+            return Err(AppError::conflict(
+                "this connector doesn't use an API token",
+            ));
         }
         let token = token.trim();
         if token.is_empty() {
@@ -848,12 +850,10 @@ impl Service {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
-            let params = cursor
-                .as_ref()
-                .map(|c| serde_json::json!({ "cursor": c }));
+            let params = cursor.as_ref().map(|c| serde_json::json!({ "cursor": c }));
             let result = self.mcp_rpc(sess, "tools/list", params, &[]).await?;
-            let resp: McpListToolsResult = serde_json::from_value(result)
-                .map_err(|e| McpOpenError::Other(e.to_string()))?;
+            let resp: McpListToolsResult =
+                serde_json::from_value(result).map_err(|e| McpOpenError::Other(e.to_string()))?;
             for t in resp.tools {
                 let write = t
                     .annotations
@@ -1005,7 +1005,10 @@ impl McpSession {
             ("Mcp-Method".to_string(), method.to_string()),
         ];
         if !self.token.is_empty() {
-            h.push(("Authorization".to_string(), format!("Bearer {}", self.token)));
+            h.push((
+                "Authorization".to_string(),
+                format!("Bearer {}", self.token),
+            ));
         }
         if let Some(sid) = &self.session_id {
             h.push(("Mcp-Session-Id".to_string(), sid.clone()));
@@ -1121,8 +1124,9 @@ pub fn validate_url(raw: &str) -> Result<String, AppError> {
     let is_loopback = host_unbracketed
         .parse::<IpAddr>()
         .is_ok_and(|ip| ip.is_loopback());
-    let local =
-        host_unbracketed == "localhost" || host_unbracketed == "host.docker.internal" || is_loopback;
+    let local = host_unbracketed == "localhost"
+        || host_unbracketed == "host.docker.internal"
+        || is_loopback;
     if u.scheme() != "https" && !(u.scheme() == "http" && local) {
         return Err(AppError::invalid(
             "url",
@@ -1253,9 +1257,10 @@ mod tests {
         };
         let transport = MockTransport::new(|req| match req.url.as_str() {
             "https://drivemcp.googleapis.com/.well-known/oauth-protected-resource/mcp/v1"
-            | "https://drivemcp.googleapis.com/.well-known/oauth-protected-resource" => Ok(json_resp(
-                200,
-                r#"{
+            | "https://drivemcp.googleapis.com/.well-known/oauth-protected-resource" => {
+                Ok(json_resp(
+                    200,
+                    r#"{
                     "resource": "https://drivemcp.googleapis.com/mcp/v1",
                     "authorization_servers": ["https://accounts.google.com/"],
                     "scopes_supported": [
@@ -1263,7 +1268,8 @@ mod tests {
                         "https://www.googleapis.com/auth/drive.file"
                     ]
                 }"#,
-            )),
+                ))
+            }
             "https://accounts.google.com/.well-known/oauth-authorization-server" => {
                 Ok(json_resp(404, "{}"))
             }
@@ -1277,7 +1283,8 @@ mod tests {
             )),
             _ => Ok(json_resp(404, "{}")),
         });
-        let svc = Service::with_transport(db.pool.clone(), None, "http://localhost:8000", transport);
+        let svc =
+            Service::with_transport(db.pool.clone(), None, "http://localhost:8000", transport);
         let as_meta = svc
             .discover("https://drivemcp.googleapis.com/mcp/v1")
             .await
@@ -1286,7 +1293,10 @@ mod tests {
             as_meta.authorization_endpoint,
             "https://accounts.google.com/o/oauth2/v2/auth"
         );
-        assert_eq!(as_meta.token_endpoint, "https://oauth2.googleapis.com/token");
+        assert_eq!(
+            as_meta.token_endpoint,
+            "https://oauth2.googleapis.com/token"
+        );
         assert!(as_meta.registration_endpoint.is_empty());
         assert_eq!(
             as_meta.scopes_supported,
@@ -1336,12 +1346,16 @@ mod tests {
                         r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"ok"}}]}}}}"#
                     ),
                 ),
-                _ => json_resp(200, &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#)),
+                _ => json_resp(
+                    200,
+                    &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#),
+                ),
             };
             Ok(resp)
         });
 
-        let svc = Service::with_transport(db.pool.clone(), None, "http://localhost:8000", transport);
+        let svc =
+            Service::with_transport(db.pool.clone(), None, "http://localhost:8000", transport);
         let c = Connector {
             id: Uuid::now_v7(),
             workspace_id: Uuid::now_v7(),
@@ -1386,8 +1400,14 @@ mod tests {
             .unwrap();
         assert!(!res.is_error);
         let hdrs = captured.lock().unwrap();
-        assert!(hdrs.iter().any(|(k, v)| k == "Mcp-Param-owner" && v == "liamphmurphy"));
-        assert!(hdrs.iter().any(|(k, v)| k == "Mcp-Param-repo" && v == "Vesper"));
+        assert!(
+            hdrs.iter()
+                .any(|(k, v)| k == "Mcp-Param-owner" && v == "liamphmurphy")
+        );
+        assert!(
+            hdrs.iter()
+                .any(|(k, v)| k == "Mcp-Param-repo" && v == "Vesper")
+        );
     }
 
     #[tokio::test]
@@ -1444,10 +1464,9 @@ mod tests {
                     }"#,
                 )),
                 "https://oauth2.googleapis.com/token" => {
-                    let parsed: HashMap<String, String> =
-                        url::form_urlencoded::parse(&req.body)
-                            .into_owned()
-                            .collect();
+                    let parsed: HashMap<String, String> = url::form_urlencoded::parse(&req.body)
+                        .into_owned()
+                        .collect();
                     let grant = parsed.get("grant_type").cloned().unwrap_or_default();
                     tr_clone.lock().unwrap().push(parsed);
                     if grant == "refresh_token" {
@@ -1520,7 +1539,11 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(!c.oauth.to_string().contains("super-secret-oauth-client-secret"));
+        assert!(
+            !c.oauth
+                .to_string()
+                .contains("super-secret-oauth-client-secret")
+        );
         let cfg = oauth_config(&c);
         assert_eq!(cfg.client_id, "client-123.apps.googleusercontent.com");
         assert!(cfg.has_secret);

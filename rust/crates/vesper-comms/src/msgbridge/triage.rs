@@ -179,7 +179,9 @@ pub fn parse_inbound(raw: &str) -> ParsedCommand {
 
 fn normalize_code(code: &str) -> String {
     code.trim()
-        .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | '.' | ',' | '!' | '?' | ':' | ';'))
+        .trim_matches(|c: char| {
+            matches!(c, '[' | ']' | '(' | ')' | '.' | ',' | '!' | '?' | ':' | ';')
+        })
         .to_ascii_uppercase()
 }
 

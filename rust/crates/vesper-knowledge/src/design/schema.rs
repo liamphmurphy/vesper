@@ -332,7 +332,11 @@ pub(crate) fn normalize_doc(d: &mut Doc) {
     }
     if let Some(Value::Object(sets)) = d.get_mut("token_sets") {
         for s in sets.values_mut() {
-            if let Some(modes) = s.as_object_mut().and_then(|sm| sm.get_mut("modes")).and_then(Value::as_object_mut) {
+            if let Some(modes) = s
+                .as_object_mut()
+                .and_then(|sm| sm.get_mut("modes"))
+                .and_then(Value::as_object_mut)
+            {
                 for m in modes.values_mut() {
                     if let Some(toks) = m.as_object_mut() {
                         for t in toks.values_mut() {
@@ -365,7 +369,13 @@ fn join_path(path: &str, k: &str) -> String {
     }
 }
 
-fn check_str(v: &Value, path: &str, re: Option<&LazyLock<Option<Regex>>>, min: usize, max: usize) -> Result<(), AppError> {
+fn check_str(
+    v: &Value,
+    path: &str,
+    re: Option<&LazyLock<Option<Regex>>>,
+    min: usize,
+    max: usize,
+) -> Result<(), AppError> {
     let Some(s) = v.as_str() else {
         return Err(at(path, "must be a string"));
     };
@@ -433,7 +443,13 @@ fn check_num_enum(v: &Value, path: &str, vals: &[f64]) -> Result<(), AppError> {
     Err(at(path, format!("must be one of {}", parts.join(", "))))
 }
 
-fn check_arr<F>(v: &Value, path: &str, min: usize, max: Option<usize>, mut item: F) -> Result<(), AppError>
+fn check_arr<F>(
+    v: &Value,
+    path: &str,
+    min: usize,
+    max: Option<usize>,
+    mut item: F,
+) -> Result<(), AppError>
 where
     F: FnMut(&Value, &str) -> Result<(), AppError>,
 {
@@ -876,7 +892,9 @@ fn check_node(v: &Value, path: &str) -> Result<(), AppError> {
         let p = join_path(path, k);
         match t {
             "frame" | "component" => {
-                if let Some(res) = check_box_field(k, x, &p).or_else(|| check_styled_field(k, x, &p)) {
+                if let Some(res) =
+                    check_box_field(k, x, &p).or_else(|| check_styled_field(k, x, &p))
+                {
                     res?;
                 } else {
                     match k.as_str() {
@@ -886,12 +904,12 @@ fn check_node(v: &Value, path: &str) -> Result<(), AppError> {
                         "mode" => check_mode(x, &p)?,
                         "auto_layout" => check_auto_layout(x, &p)?,
                         "preset" => check_str(x, &p, Some(&RE_PRESET), 0, 0)?,
-                        "linked_tickets" => {
-                            check_unique_strings(x, &p, 20, |e, ep| check_str(e, ep, Some(&RE_TICKET), 0, 0))?
-                        }
-                        "linked_paths" => {
-                            check_unique_strings(x, &p, 20, |e, ep| check_str(e, ep, Some(&RE_PATH_REF), 0, 0))?
-                        }
+                        "linked_tickets" => check_unique_strings(x, &p, 20, |e, ep| {
+                            check_str(e, ep, Some(&RE_TICKET), 0, 0)
+                        })?,
+                        "linked_paths" => check_unique_strings(x, &p, 20, |e, ep| {
+                            check_str(e, ep, Some(&RE_PATH_REF), 0, 0)
+                        })?,
                         _ => return Err(at(path, format!("unknown field {k}"))),
                     }
                 }
@@ -917,7 +935,9 @@ fn check_node(v: &Value, path: &str) -> Result<(), AppError> {
                 }
             }
             "shape" => {
-                if let Some(res) = check_box_field(k, x, &p).or_else(|| check_styled_field(k, x, &p)) {
+                if let Some(res) =
+                    check_box_field(k, x, &p).or_else(|| check_styled_field(k, x, &p))
+                {
                     res?;
                 } else {
                     match k.as_str() {
@@ -929,7 +949,9 @@ fn check_node(v: &Value, path: &str) -> Result<(), AppError> {
                 }
             }
             "path" => {
-                if let Some(res) = check_box_field(k, x, &p).or_else(|| check_styled_field(k, x, &p)) {
+                if let Some(res) =
+                    check_box_field(k, x, &p).or_else(|| check_styled_field(k, x, &p))
+                {
                     res?;
                 } else {
                     match k.as_str() {
@@ -982,9 +1004,11 @@ fn check_node(v: &Value, path: &str) -> Result<(), AppError> {
                 } else {
                     match k.as_str() {
                         "text" => check_str(x, &p, None, 0, 2000)?,
-                        "color" => {
-                            check_str_enum(x, &p, &["yellow", "pink", "green", "blue", "violet", "grey"])?
-                        }
+                        "color" => check_str_enum(
+                            x,
+                            &p,
+                            &["yellow", "pink", "green", "blue", "violet", "grey"],
+                        )?,
                         "author" => check_str(x, &p, None, 0, 80)?,
                         _ => return Err(at(path, format!("unknown field {k}"))),
                     }
@@ -1034,7 +1058,11 @@ fn check_page(v: &Value, path: &str) -> Result<(), AppError> {
 }
 
 pub(crate) fn check_design(d: &Doc) -> Result<(), AppError> {
-    check_required(d, "", &["schema", "mode", "pages", "assets", "links", "token_sets"])?;
+    check_required(
+        d,
+        "",
+        &["schema", "mode", "pages", "assets", "links", "token_sets"],
+    )?;
     for (k, x) in d {
         let p = join_path("", k);
         match k.as_str() {
@@ -1105,7 +1133,11 @@ where
     });
     if let Some(ps) = ps {
         for p in ps {
-            if let Some(runs) = p.as_object().and_then(|pm| pm.get("runs")).and_then(Value::as_array) {
+            if let Some(runs) = p
+                .as_object()
+                .and_then(|pm| pm.get("runs"))
+                .and_then(Value::as_array)
+            {
                 for r in runs {
                     if let Some(rm) = r.as_object() {
                         f(rm);
@@ -1128,7 +1160,12 @@ where
         depth: usize,
         f: &mut F,
     ) where
-        F: FnMut(&'a Map<String, Value>, Option<&'a Map<String, Value>>, &'a Map<String, Value>, usize),
+        F: FnMut(
+            &'a Map<String, Value>,
+            Option<&'a Map<String, Value>>,
+            &'a Map<String, Value>,
+            usize,
+        ),
     {
         f(n, parent, page, depth);
         for c in children(n) {
@@ -1198,7 +1235,9 @@ pub fn validate(d: &Doc) -> Result<(), AppError> {
         count += 1;
         let t = str_field(n, "type");
         if depth > MAX_DEPTH {
-            fail(format!("{id} is nested {depth} deep; the cap is {MAX_DEPTH}"));
+            fail(format!(
+                "{id} is nested {depth} deep; the cap is {MAX_DEPTH}"
+            ));
         }
         if let Some(par) = parent {
             let pt = str_field(par, "type");
@@ -1253,7 +1292,9 @@ pub fn validate(d: &Doc) -> Result<(), AppError> {
         return Err(err);
     }
     if count > MAX_NODES {
-        return Err(invalid(format!("has {count} nodes; the cap is {MAX_NODES}")));
+        return Err(invalid(format!(
+            "has {count} nodes; the cap is {MAX_NODES}"
+        )));
     }
 
     // Tokens.
@@ -1262,7 +1303,10 @@ pub fn validate(d: &Doc) -> Result<(), AppError> {
     let mut active_set: Option<&Map<String, Value>> = None;
     if let Some(ref_obj) = d.get("tokens_ref").and_then(Value::as_object) {
         set_name = str_field(ref_obj, "set");
-        let Some(s) = sets.and_then(|ss| ss.get(set_name)).and_then(Value::as_object) else {
+        let Some(s) = sets
+            .and_then(|ss| ss.get(set_name))
+            .and_then(Value::as_object)
+        else {
             return Err(invalid(format!(
                 "tokens_ref.set {set_name} isn't in token_sets"
             )));
@@ -1390,9 +1434,7 @@ pub fn validate(d: &Doc) -> Result<(), AppError> {
                     keys.sort();
                     for k in keys {
                         if !in_main.contains(k.as_str()) || k.as_str() == comp {
-                            err = Some(invalid(format!(
-                                "{id}: override {k} isn't inside {comp}"
-                            )));
+                            err = Some(invalid(format!("{id}: override {k} isn't inside {comp}")));
                             return;
                         }
                     }
