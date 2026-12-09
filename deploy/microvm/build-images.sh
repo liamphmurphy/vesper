@@ -105,6 +105,34 @@ compute_rootfs_inputs_hash() {
       ./cmd/vesper-guest-agent ./cmd/vesper-mac ./cmd/vesper-screenshot \
       | LC_ALL=C sort -u
   )"
+  if [[ "${VESPER_GUEST_AGENT_RUST:-0}" = "1" ]]; then
+    local rust_files
+    rust_files="$(
+      cd "${repo_root}" && find rust/bins/vesper-guest-agent rust/crates/vesper-guest-proto -type f ! -name '.DS_Store' | LC_ALL=C sort
+    )"
+    {
+      printf 'format=rootfs-inputs-v1\n'
+      printf 'guest_agent=rust\n'
+      printf 'agent_base_inputs=%s\n' "${base_hash}"
+      for rel in deploy/microvm/rootfs.Dockerfile deploy/microvm/guest-agent-rust.Dockerfile rust/Cargo.toml rust/Cargo.lock server/go.mod server/go.sum; do
+        printf '%s  %s\n' "$(sha256_file "${repo_root}/${rel}")" "${rel}"
+      done
+      while IFS= read -r rel; do
+        [[ -n "${rel}" ]] || continue
+        printf '%s  %s\n' "$(sha256_file "${repo_root}/${rel}")" "${rel}"
+      done <<EOF
+${rust_files}
+EOF
+      while IFS= read -r abs; do
+        [[ -n "${abs}" ]] || continue
+        local rel="${abs#"${repo_root_real}/"}"
+        printf '%s  %s\n' "$(sha256_file "${abs}")" "${rel}"
+      done <<EOF
+${go_files}
+EOF
+    } | sha256_stdin
+    return
+  fi
   {
     printf 'format=rootfs-inputs-v1\n'
     printf 'agent_base_inputs=%s\n' "${base_hash}"
@@ -253,10 +281,15 @@ elif [[ "${build_kernel}" = true ]]; then
 fi
 
 if [[ "${need_rootfs}" = true ]]; then
-  echo "Cross-compiling vesper-guest-agent (linux/arm64) (${rootfs_reason})..."
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
-    go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
-    -o "${tmpdir}/vesper-guest-agent" ./cmd/vesper-guest-agent
+  if [[ "${VESPER_GUEST_AGENT_RUST:-0}" = "1" ]]; then
+    echo "Cross-compiling Rust vesper-guest-agent (static linux/arm64 musl) (${rootfs_reason})..."
+    "${repo_root}/scripts/build-rust-guest-agent.sh" "${tmpdir}/vesper-guest-agent" >/dev/null
+  else
+    echo "Cross-compiling vesper-guest-agent (linux/arm64) (${rootfs_reason})..."
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+      go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
+      -o "${tmpdir}/vesper-guest-agent" ./cmd/vesper-guest-agent
+  fi
   echo "Cross-compiling mac (linux/arm64)..."
   GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
     go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
