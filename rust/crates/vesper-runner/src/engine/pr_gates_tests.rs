@@ -1002,3 +1002,25 @@ async fn remediation_plan_counts_attempts_up_to_the_cap() {
     drop(conn);
     e.finish().await;
 }
+
+#[test]
+fn rfc3339_nano_trims_trailing_zeros_like_go() {
+    use chrono::TimeZone;
+    let at = |nanos: u32| {
+        Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap()
+            + chrono::Duration::nanoseconds(nanos as i64)
+    };
+    assert_eq!(rfc3339_nano(at(0)), "2026-01-02T03:04:05Z");
+    assert_eq!(rfc3339_nano(at(500_000_000)), "2026-01-02T03:04:05.5Z");
+    assert_eq!(rfc3339_nano(at(123_456_000)), "2026-01-02T03:04:05.123456Z");
+    assert_eq!(rfc3339_nano(at(1)), "2026-01-02T03:04:05.000000001Z");
+}
+
+#[test]
+fn decode_job_params_treats_null_as_default() {
+    let p: PrGateInferJobParams = decode_job_params(&serde_json::Value::Null).unwrap();
+    assert!(p.directory.is_empty());
+    let p: PrGateInferJobParams = decode_job_params(&json!({"directory": "d"})).unwrap();
+    assert_eq!(p.directory, "d");
+    assert!(decode_job_params::<PrGateInferJobParams>(&json!("x")).is_err());
+}

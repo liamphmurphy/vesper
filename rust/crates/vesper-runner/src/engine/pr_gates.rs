@@ -108,8 +108,33 @@ fn in_repository(dir: &str) -> &str {
     if dir == "." { "" } else { dir }
 }
 
+/// Go's `time.RFC3339Nano` in UTC: the fraction drops trailing zeros (and
+/// vanishes when zero).
 fn rfc3339_nano(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+    let base = t.to_rfc3339_opts(SecondsFormat::Nanos, true);
+    // "YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ": split at the fraction.
+    let Some(dot) = base.rfind('.') else {
+        return base;
+    };
+    let (head, frac) = base.split_at(dot);
+    let digits = frac.trim_start_matches('.').trim_end_matches('Z');
+    let digits = digits.trim_end_matches('0');
+    if digits.is_empty() {
+        format!("{head}Z")
+    } else {
+        format!("{head}.{digits}Z")
+    }
+}
+
+/// Decodes a job's params as Go does: absent or `null` params leave the
+/// zero value (Go only unmarshals non-empty params and `null` is a no-op).
+fn decode_job_params<T: Default + serde::de::DeserializeOwned>(
+    v: &serde_json::Value,
+) -> Result<T, serde_json::Error> {
+    if v.is_null() {
+        return Ok(T::default());
+    }
+    serde_json::from_value(v.clone())
 }
 
 fn since_ms(t: DateTime<Utc>) -> i64 {
@@ -622,8 +647,7 @@ impl Runner {
         };
         let out = match job.op.as_str() {
             "infer" => {
-                let params: PrGateInferJobParams = match serde_json::from_value(job.params.clone())
-                {
+                let params: PrGateInferJobParams = match decode_job_params(&job.params) {
                     Ok(p) => p,
                     Err(err) => return fail(format!("invalid infer params: {err}")).await,
                 };
@@ -656,7 +680,7 @@ impl Runner {
                 serde_json::to_value(inf)
             }
             "run" => {
-                let params: PrGateRunJobParams = match serde_json::from_value(job.params.clone()) {
+                let params: PrGateRunJobParams = match decode_job_params(&job.params) {
                     Ok(p) => p,
                     Err(err) => return fail(format!("invalid run params: {err}")).await,
                 };
