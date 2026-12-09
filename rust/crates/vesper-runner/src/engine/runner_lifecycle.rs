@@ -40,6 +40,7 @@ use super::autorag::TurnRecall;
 use super::backend::{Backend, HostFolders};
 use super::chat::{DesignDraftPublisher, ReplyVoicer};
 use super::chat_images::ImageMedia;
+use super::checkpoint::ChatCheckpointPusher;
 use super::execution::{Ctx, EXECUTION_TTL, cancellable, control, db, one};
 use super::microvm_docker::ServiceBackend;
 use super::microvm_spare::SpareWarmer;
@@ -271,6 +272,10 @@ pub struct Runner {
     /// Recalls context for a chat turn (a stand-in for Go's `Semantic`
     /// and the memory index); `None` leaves Auto-RAG off, as in Go.
     pub recall: Option<Arc<dyn TurnRecall>>,
+    /// Pushes a coding chat's checkouts to checkpoint refs; a stand-in for
+    /// the unported parts of `checkpoint.go` (see `checkpoint.rs`). `None`
+    /// keeps such a chat's workspace rather than checkpoint it.
+    pub chat_checkpoints: Option<Arc<dyn ChatCheckpointPusher>>,
     /// Which VM capabilities (Docker, unfree packages, macOS) a run's turns
     /// get; a stand-in for `vm_deps.go` (see `services.rs`). `None` grants
     /// none.
@@ -424,6 +429,7 @@ impl Runner {
             reply_voicer: None,
             media: None,
             recall: None,
+            chat_checkpoints: None,
             vm_capabilities: None,
             on_heartbeat: None,
             slots: Mutex::new(Slots::default()),

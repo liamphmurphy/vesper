@@ -8,11 +8,11 @@ pub const BRANCH_CONFIG: &str = "vesper.branch";
 
 /// Where Vesper pushes checkpoints on its own behalf (Go
 /// `pushreq.CheckpointRefPrefix`).
-const CHECKPOINT_REF_PREFIX: &str = "refs/vesper/checkpoints/";
+pub const CHECKPOINT_REF_PREFIX: &str = "refs/vesper/checkpoints/";
 
 /// The branch namespace checkpoints were pushed to before hidden refs (Go
 /// `pushreq.LegacyCheckpointPrefix`).
-const LEGACY_CHECKPOINT_PREFIX: &str = "vesper-checkpoint/";
+pub const LEGACY_CHECKPOINT_PREFIX: &str = "vesper-checkpoint/";
 
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
