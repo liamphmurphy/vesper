@@ -544,6 +544,7 @@ fn reply_block_status(kind: &str) -> TaStatusInfo {
         "workout" => TaStatusInfo::new("schedule", "planning a workout"),
         "recipe" => TaStatusInfo::new("wiki", "writing a recipe"),
         "itinerary" => TaStatusInfo::new("web", "planning an itinerary"),
+        "briefing" | "hero" => TaStatusInfo::new("web", "composing a briefing"),
         "statblock" => TaStatusInfo::new("wiki", "writing a stat block"),
         "initiative" => TaStatusInfo::new("choices", "rolling initiative"),
         "handout" => TaStatusInfo::new("image", "preparing a handout"),

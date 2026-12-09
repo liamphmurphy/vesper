@@ -24,6 +24,7 @@ pub enum CcChatRichBlockKind {
     Workout,
     Recipe,
     Itinerary,
+    Briefing,
     Statblock,
     Initiative,
     Handout,
@@ -62,6 +63,7 @@ pub fn cc_chat_rich_block_classify(info: Option<String>) -> Option<CcChatRichBlo
         "workout" => Some(CcChatRichBlockKind::Workout),
         "recipe" => Some(CcChatRichBlockKind::Recipe),
         "itinerary" => Some(CcChatRichBlockKind::Itinerary),
+        "briefing" | "hero" => Some(CcChatRichBlockKind::Briefing),
         "statblock" => Some(CcChatRichBlockKind::Statblock),
         "initiative" => Some(CcChatRichBlockKind::Initiative),
         "handout" => Some(CcChatRichBlockKind::Handout),
@@ -206,6 +208,13 @@ pub fn cc_chat_rich_block_meta(kind: CcChatRichBlockKind) -> CcChatRichBlockMeta
             "web",
             "planning an itinerary",
         ),
+        CcChatRichBlockKind::Briefing => (
+            "Briefing",
+            "newspaper",
+            "Composing briefing…",
+            "web",
+            "composing a briefing",
+        ),
         CcChatRichBlockKind::Statblock => (
             "Stat block",
             "shield.lefthalf.filled",
@@ -321,6 +330,14 @@ mod tests {
         assert_eq!(
             cc_chat_rich_block_classify(Some("  Code-Tour extra".into())),
             Some(CcChatRichBlockKind::CodeTour)
+        );
+        assert_eq!(
+            cc_chat_rich_block_classify(Some("briefing".into())),
+            Some(CcChatRichBlockKind::Briefing)
+        );
+        assert_eq!(
+            cc_chat_rich_block_classify(Some("HERO".into())),
+            Some(CcChatRichBlockKind::Briefing)
         );
         assert_eq!(cc_chat_rich_block_classify(Some("swift".into())), None);
         assert_eq!(

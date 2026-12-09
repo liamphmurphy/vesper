@@ -173,6 +173,43 @@ func Previewable(md string) []Recommendation {
 						}
 					}
 				}
+			} else if lang == "briefing" || lang == "hero" {
+				type briefingItem struct {
+					Headline  string `json:"headline"`
+					Title     string `json:"title"`
+					Name      string `json:"name"`
+					Image     string `json:"image"`
+					ImageURL  string `json:"imageUrl"`
+					HeroImage string `json:"heroImage"`
+					URL       string `json:"url"`
+					Link      string `json:"link"`
+				}
+				var spec struct {
+					briefingItem
+					Items   []briefingItem `json:"items"`
+					Stories []briefingItem `json:"stories"`
+					Cards   []briefingItem `json:"cards"`
+				}
+				if json.Unmarshal([]byte(strings.Join(lines[i+1:end], "\n")), &spec) == nil {
+					list := spec.Items
+					if len(list) == 0 {
+						list = spec.Stories
+					}
+					if len(list) == 0 {
+						list = spec.Cards
+					}
+					if len(list) == 0 {
+						list = []briefingItem{spec.briefingItem}
+					}
+					for _, item := range list {
+						note := first(first(item.Headline, item.Title), item.Name)
+						for _, u := range []string{item.Image, item.ImageURL, item.HeroImage, item.URL, item.Link} {
+							if u != "" {
+								add(u, note)
+							}
+						}
+					}
+				}
 			}
 		}
 		i = end
