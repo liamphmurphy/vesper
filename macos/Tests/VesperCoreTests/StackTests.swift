@@ -149,7 +149,8 @@ final class StackLaunchTests: XCTestCase {
         BundledResources(
             baseDir: URL(fileURLWithPath: "/x"), vesperBin: URL(fileURLWithPath: "/x/bin/vesper"),
             postgresBinDir: URL(fileURLWithPath: "/x/postgres/bin"), kernelPath: URL(fileURLWithPath: "/x/images/vmlinux"),
-            designWorkerDir: URL(fileURLWithPath: "/x/design-worker"), nodeBin: URL(fileURLWithPath: "/x/node/bin/node")
+            designWorkerDir: URL(fileURLWithPath: "/x/design-worker"), nodeBin: URL(fileURLWithPath: "/x/node/bin/node"),
+            vzBin: URL(fileURLWithPath: "/x/bin/vesper-vz")
         )
     }
 
@@ -168,6 +169,7 @@ final class StackLaunchTests: XCTestCase {
         XCTAssertEqual(env["VESPER_KERNEL_PATH"], "/x/images/vmlinux")
         XCTAssertEqual(env["VESPER_DESIGN_WORKER_DIR"], "/x/design-worker")
         XCTAssertEqual(env["VESPER_NODE_BIN"], "/x/node/bin/node")
+        XCTAssertEqual(env["VESPER_VZ_BIN"], "/x/bin/vesper-vz")
         XCTAssertEqual(env["VESPER_ROOTFS_URL"], launch.rootfsUrl)
         XCTAssertEqual(env["RUNNER_MAX_CONCURRENT"], "3")
         XCTAssertEqual(env["VESPER_APP_SIGN_IN_CODE"], "stdout")
@@ -180,6 +182,8 @@ final class StackLaunchTests: XCTestCase {
         let env = launch.environment(base: ["VESPER_ROOTFS_URL": "https://mirror.example/rootfs", "RUNNER_MAX_CONCURRENT": "9"])
         XCTAssertEqual(env["VESPER_ROOTFS_URL"], "https://mirror.example/rootfs")
         XCTAssertEqual(env["RUNNER_MAX_CONCURRENT"], "9")
+        let envVz = launch.environment(base: ["VESPER_VZ_BIN": "/custom/vesper-vz"])
+        XCTAssertEqual(envVz["VESPER_VZ_BIN"], "/custom/vesper-vz")
         let none = StackLaunch(resources: resources(), dataDirectory: URL(fileURLWithPath: "/data"), secretsKey: "k").environment(base: [:])
         XCTAssertNil(none["VESPER_ROOTFS_URL"])
         XCTAssertNil(none["RUNNER_MAX_CONCURRENT"])
@@ -212,6 +216,11 @@ final class StackLaunchTests: XCTestCase {
         XCTAssertNotNil(r.kernelPath)
         XCTAssertNotNil(r.designWorkerDir)
         XCTAssertNil(r.nodeBin)
+        XCTAssertNil(r.vzBin)
+        let vzURL = dir.appendingPathComponent("bin/vesper-vz")
+        FileManager.default.createFile(atPath: vzURL.path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        let rWithVz = try XCTUnwrap(BundledResources.resolve(baseDir: dir))
+        XCTAssertEqual(rWithVz.vzBin?.path, vzURL.path)
         XCTAssertEqual(BundledResources.locate(environment: ["VESPER_RESOURCES_DIR": dir.path]), URL(fileURLWithPath: dir.path, isDirectory: true))
         // Without the bundled node, dev falls back to VESPER_NODE_BIN.
         XCTAssertEqual(StackLaunch.resolveNode(resources: r, environment: ["VESPER_NODE_BIN": "/opt/node"]), "/opt/node")
