@@ -443,3 +443,154 @@ async fn runs_list_get_events_cancel_and_costs() {
     .await;
     assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn chat_canvases_use_session_id_and_version_rows() {
+    let Some(f) = fixture().await else {
+        return;
+    };
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+    let resp = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/chats",
+        Some(&cookie),
+        Some(json!({ "title": "Canvas chat" })),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let chat_id: Uuid = json_body(resp).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let user_id: Uuid = sqlx::query_scalar("SELECT id FROM users LIMIT 1")
+        .fetch_one(f.pool())
+        .await
+        .unwrap();
+
+    let mut ids = vec![];
+    for (kind, title) in [("text", "Notes"), ("design", "Flow")] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_canvases (session_id, kind, title) VALUES ($1, $2, $3) RETURNING id",
+        )
+        .bind(chat_id)
+        .bind(kind)
+        .bind(title)
+        .fetch_one(f.pool())
+        .await
+        .unwrap();
+        for (seq, body) in [(1, "one"), (2, "two")] {
+            sqlx::query(
+                "INSERT INTO chat_canvas_versions (canvas_id, seq, body, note, author_type, author_id) \
+                 VALUES ($1, $2, $3, '', 'user', $4)",
+            )
+            .bind(id)
+            .bind(seq)
+            .bind(body)
+            .bind(user_id)
+            .execute(f.pool())
+            .await
+            .unwrap();
+        }
+        ids.push(id);
+    }
+
+    let resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/chats/{chat_id}/canvases"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let list = json_body(resp).await;
+    let canvases = list["canvases"].as_array().unwrap();
+    assert_eq!(canvases.len(), 2);
+    assert_eq!(canvases[0]["id"], ids[0].to_string());
+    for c in canvases {
+        let mut keys: Vec<&str> = c.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["created_at", "id", "kind", "seq", "title", "updated_at"]
+        );
+        assert_eq!(c["seq"], 2);
+    }
+
+    let resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/chats/{chat_id}/canvases/{}?seq=1", ids[0]),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let c = json_body(resp).await;
+    assert_eq!(
+        (c["seq"].as_i64(), c["viewing_seq"].as_i64()),
+        (Some(2), Some(1))
+    );
+    assert_eq!(c["body"], "one");
+    assert_eq!(c["versions"][0]["seq"], 2);
+    assert!(c["promoted_artifact_id"].is_null());
+
+    let resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/canvases/{}", ids[1]),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let c = json_body(resp).await;
+    assert_eq!(c["chat_id"], chat_id.to_string());
+    assert_eq!(c["chat_title"], "Canvas chat");
+    assert_eq!(c["reviewed_seq"], 0);
+
+    let resp = send_json(&app, Method::GET, "/api/v1/designs", Some(&cookie), None).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let d = json_body(resp).await;
+    assert_eq!(d["designs"][0]["id"], ids[1].to_string());
+    assert_eq!(d["designs"][0]["seq"], 2);
+
+    let resp = send_json(&app, Method::GET, "/api/v1/slides", Some(&cookie), None).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(json_body(resp).await["decks"], json!([]));
+
+    let resp = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/designs/{}", ids[1]),
+        Some(&cookie),
+        Some(json!({ "title": "Renamed" })),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(json_body(resp).await["title"], "Renamed");
+
+    let resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/designs/{}/versions/2", ids[1]),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(json_body(resp).await["body"], "two");
+
+    let resp = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/designs/{}", ids[1]),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+}

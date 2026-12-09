@@ -43,7 +43,8 @@ use vesper_core::error::AppError;
 use super::backend::{Backend, shell_quote};
 use super::checkpoint::{
     CHAT_CHECKPOINT_REF, CHECKPOINT_PUSHED, CHECKPOINT_REMOTE_HAS, CheckpointMeta,
-    chat_checkpoint_commit_script, parse_checkpoint_meta,
+    chat_checkpoint_commit_script, checkpoint_too_large_reason, largest_unsaved_files_script,
+    parse_checkpoint_meta,
 };
 use super::code_review::{Commit, is_commit, parse_commit_list};
 use super::codechanges::{CodeChange, parse_code_changes};
@@ -456,10 +457,10 @@ pub async fn copy_guest_file_to_host(
 ) -> io::Result<()> {
     let (mut reader, size) = b.open_workspace_file(ctx, run_id, rel, limit).await?;
     if size > limit {
-        return Err(io::Error::other(format!(
-            "{rel} is larger than {} MiB",
-            limit >> 20
-        )));
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("{rel} is larger than {} MiB", limit >> 20),
+        ));
     }
     let mut opts = tokio::fs::OpenOptions::new();
     opts.create(true).read(true).write(true).truncate(true);
@@ -481,9 +482,10 @@ pub async fn copy_guest_file_to_host(
             res = tokio::io::copy(&mut limited, &mut file) => res?,
         };
         if copied > limit {
-            return Err(io::Error::other(format!(
-                "{rel} exceeds limit of {limit} bytes"
-            )));
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("{rel} exceeds limit of {limit} bytes"),
+            ));
         }
         file.flush().await?;
         Ok(())
@@ -1312,7 +1314,7 @@ impl Runner {
 
         let host_tmp = HostTempDir::new("vesper-ckpt-").map_err(AppError::internal)?;
         let host_bundle = host_tmp.path().join("push.bundle");
-        copy_guest_file_to_host(
+        if let Err(e) = copy_guest_file_to_host(
             &ctx.cancel,
             self.backend.as_ref(),
             run_id_str,
@@ -1321,7 +1323,27 @@ impl Runner {
             MAX_HOST_BUNDLE_BYTES,
         )
         .await
-        .map_err(|e| AppError::internal(format!("read checkpoint bundle: {e}")))?;
+        {
+            if e.kind() != io::ErrorKind::FileTooLarge {
+                return Err(AppError::internal(format!("read checkpoint bundle: {e}")));
+            }
+            // Retrying can't help until the work changes: say what is big so
+            // the person can decide (see CHECKPOINT_TOO_LARGE).
+            let largest = self
+                .run_script(
+                    ctx,
+                    run_id,
+                    "vesper-checkpoint-largest",
+                    &largest_unsaved_files_script(&path_or_dot(dir, "")),
+                    &HashMap::new(),
+                )
+                .await
+                .unwrap_or_default();
+            return Err(AppError::internal(checkpoint_too_large_reason(
+                MAX_HOST_BUNDLE_BYTES,
+                &largest,
+            )));
+        }
 
         let (push_url, push_tok) = match https_url(repo_url) {
             Some(u) => (u, token),

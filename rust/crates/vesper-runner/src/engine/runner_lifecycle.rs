@@ -287,6 +287,9 @@ pub struct Runner {
     pub checkpoints: Option<Arc<dyn PreTurnCheckpoints>>,
     /// Starts and settles scheduled tasks; `None` leaves them idle.
     pub scheduled: Option<runs::Service>,
+    /// Resolves a chat message's canvas context refs when a turn is prepared;
+    /// the default has no canvas domain (Go reads it directly).
+    pub chat_refs: runs::chatrefs::ChatRefs,
     /// Streams ephemeral chat deltas and run events over /events.
     pub events: Option<Arc<dyn EventPublisher>>,
     /// Records which skill playbooks turns read; `None` records nothing.
@@ -534,6 +537,7 @@ impl Runner {
             workflows: None,
             checkpoints: None,
             scheduled: None,
+            chat_refs: runs::chatrefs::ChatRefs::default(),
             events: None,
             skill_usage: None,
             design_drafts: None,
@@ -616,6 +620,7 @@ impl Runner {
         }
         let mut s = runs::Service::new(self.pool.clone());
         s.poll = self.cfg.tool_approval_poll;
+        s.chat_refs = self.chat_refs.clone();
         s
     }
 

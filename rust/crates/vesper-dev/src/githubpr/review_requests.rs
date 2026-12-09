@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vesper_core::error::AppError;
 
+use super::null_default;
+
 pub const DEFAULT_BASE_URL: &str = "https://api.github.com";
 pub const DEFAULT_TTL: Duration = Duration::from_secs(60);
 pub(crate) const SEARCH_QUERY: &str = "is:pr is:open review-requested:@me sort:updated-desc";
@@ -261,7 +263,7 @@ impl Service {
 
         let viewer = resp.data.viewer.login;
         let mut items = Vec::with_capacity(resp.data.search.nodes.len());
-        for n in resp.data.search.nodes {
+        for n in resp.data.search.nodes.into_iter().flatten() {
             if n.number == 0 || n.url.is_empty() {
                 continue;
             }
@@ -269,7 +271,7 @@ impl Service {
             let mut team = false;
             let mut teams = Vec::new();
             let mut seen_team = HashSet::new();
-            for rr in n.review_requests.nodes {
+            for rr in n.review_requests.nodes.into_iter().flatten() {
                 let Some(rev) = rr.requested_reviewer else {
                     continue;
                 };
@@ -354,96 +356,135 @@ const REVIEW_REQUESTS_GRAPHQL: &str = r#"query ReviewRequests($q: String!) {
 
 #[derive(Deserialize, Default)]
 struct GraphQlResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     data: GqlData,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     errors: Vec<GqlError>,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlError {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     message: String,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlData {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     viewer: GqlViewer,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     search: GqlSearch,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlViewer {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     login: String,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlSearch {
-    #[serde(default)]
-    nodes: Vec<GqlPrNode>,
+    #[serde(default, deserialize_with = "null_default")]
+    nodes: Vec<Option<GqlPrNode>>,
 }
 
 #[derive(Deserialize)]
 struct GqlPrNode {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     number: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     url: String,
-    #[serde(default, rename = "isDraft")]
+    #[serde(default, deserialize_with = "null_default", rename = "isDraft")]
     is_draft: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     additions: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     deletions: i32,
-    #[serde(default, rename = "createdAt")]
+    #[serde(default, deserialize_with = "null_default", rename = "createdAt")]
     created_at: DateTime<Utc>,
-    #[serde(default, rename = "updatedAt")]
+    #[serde(default, deserialize_with = "null_default", rename = "updatedAt")]
     updated_at: DateTime<Utc>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     repository: GqlRepo,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     author: Option<GqlAuthor>,
-    #[serde(default, rename = "reviewRequests")]
+    #[serde(default, deserialize_with = "null_default", rename = "reviewRequests")]
     review_requests: GqlReviewRequests,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlRepo {
-    #[serde(default, rename = "nameWithOwner")]
+    #[serde(default, deserialize_with = "null_default", rename = "nameWithOwner")]
     name_with_owner: String,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlAuthor {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     login: String,
-    #[serde(default, rename = "avatarUrl")]
+    #[serde(default, deserialize_with = "null_default", rename = "avatarUrl")]
     avatar_url: String,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlReviewRequests {
-    #[serde(default)]
-    nodes: Vec<GqlReviewRequestNode>,
+    #[serde(default, deserialize_with = "null_default")]
+    nodes: Vec<Option<GqlReviewRequestNode>>,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlReviewRequestNode {
-    #[serde(default, rename = "requestedReviewer")]
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        rename = "requestedReviewer"
+    )]
     requested_reviewer: Option<GqlRequestedReviewer>,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlRequestedReviewer {
-    #[serde(default, rename = "__typename")]
+    #[serde(default, deserialize_with = "null_default", rename = "__typename")]
     type_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     login: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     slug: String,
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    // GitHub returns `null` for search nodes the token can't see and for
+    // nullable objects; Go's decoder treats them as zero values.
+    #[test]
+    fn review_requests_response_tolerates_null_nodes_and_objects() {
+        let raw = r#"{"data":{"viewer":null,"search":{"nodes":[
+            null,
+            {"number":3,"title":null,"url":"https://github.com/o/r/pull/3","isDraft":null,
+             "additions":null,"createdAt":null,"repository":null,"author":null,
+             "reviewRequests":{"nodes":[null,{"requestedReviewer":null},
+               {"requestedReviewer":{"__typename":"Team","login":null,"slug":"core"}}]}},
+            {"number":4,"url":"u","reviewRequests":null}
+        ]}},"errors":null}"#;
+        let resp: GraphQlResponse = serde_json::from_str(raw).unwrap();
+        assert_eq!(resp.data.viewer.login, "");
+        assert!(resp.errors.is_empty());
+        let nodes: Vec<GqlPrNode> = resp.data.search.nodes.into_iter().flatten().collect();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].title, "");
+        assert_eq!(nodes[0].repository.name_with_owner, "");
+        assert!(nodes[0].author.is_none());
+        let rr: Vec<&GqlReviewRequestNode> =
+            nodes[0].review_requests.nodes.iter().flatten().collect();
+        assert_eq!(rr.len(), 2);
+        assert!(rr[0].requested_reviewer.is_none());
+        assert_eq!(rr[1].requested_reviewer.as_ref().unwrap().slug, "core");
+        assert!(nodes[1].review_requests.nodes.is_empty());
+    }
 }

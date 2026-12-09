@@ -345,26 +345,41 @@ async fn ensure_rootfs_with_url(
         s.error.clear();
     });
 
-    if let Some(found) = resolve_rootfs_path(explicit, Some(data_dir), exe_dir) {
-        match verify_file_sha256(found.clone(), expected.clone()).await {
-            Ok(true) => {
-                mark_ready(&status, &found, expected.as_deref());
-                return Ok(found);
-            }
-            Ok(false) => {
-                tracing::warn!(
-                    path = %found.display(),
-                    "local rootfs sha256 mismatch; attempting re-download"
-                );
-            }
-            Err(err) => {
-                tracing::warn!(
-                    path = %found.display(),
-                    err = %err,
-                    "local rootfs verification failed; attempting re-download"
-                );
-            }
+    // An explicitly configured image is used in place, never copied.
+    for path in explicit_rootfs_paths(explicit) {
+        if verifies(&path, expected.as_deref()).await {
+            mark_ready(&status, &path, expected.as_deref());
+            return Ok(path);
         }
+    }
+
+    let images_dir = data_dir.join("images");
+    if let Err(err) = tokio::fs::create_dir_all(&images_dir).await {
+        let msg = format!("create images dir {}: {err}", images_dir.display());
+        mark_error(&status, &msg);
+        return Err(anyhow!(msg));
+    }
+    let dest = images_dir.join("agent-base.erofs");
+    if verifies(&dest, expected.as_deref()).await {
+        mark_ready(&status, &dest, expected.as_deref());
+        return Ok(dest);
+    }
+
+    // The cached copy is missing or stale (e.g. the app was upgraded with a new
+    // image): install a local source that matches before falling back to the
+    // network, as Go's `EnsureRootfs` does. The bundled image is the one the
+    // bundled `.sha256` sidecar describes, so it normally wins here.
+    for src in rootfs_copy_sources(exe_dir) {
+        if src == dest || !verifies(&src, expected.as_deref()).await {
+            continue;
+        }
+        if let Err(err) = copy_rootfs_atomic(&src, &dest, &status).await {
+            let msg = format!("copy rootfs from {}: {err:#}", src.display());
+            mark_error(&status, &msg);
+            return Err(anyhow!(msg));
+        }
+        mark_ready(&status, &dest, expected.as_deref());
+        return Ok(dest);
     }
 
     let Some(raw_url) = download_url.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -373,14 +388,6 @@ async fn ensure_rootfs_with_url(
         bail!("{msg}");
     };
 
-    let images_dir = data_dir.join("images");
-    if let Err(err) = tokio::fs::create_dir_all(&images_dir).await {
-        let msg = format!("create images dir {}: {err}", images_dir.display());
-        mark_error(&status, &msg);
-        return Err(anyhow!(msg));
-    }
-
-    let dest = images_dir.join("agent-base.erofs");
     match download_with_resume(raw_url, &dest, expected.as_deref(), &status).await {
         Ok(()) => {
             mark_ready(&status, &dest, expected.as_deref());
@@ -391,6 +398,101 @@ async fn ensure_rootfs_with_url(
             Err(err)
         }
     }
+}
+
+/// Config `rootfs_path` and `VESPER_ROOTFS_PATH`, in that order.
+fn explicit_rootfs_paths(explicit: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if !explicit.trim().is_empty() {
+        paths.push(PathBuf::from(explicit.trim()));
+    }
+    if let Ok(env_path) = std::env::var("VESPER_ROOTFS_PATH")
+        && !env_path.trim().is_empty()
+    {
+        paths.push(PathBuf::from(env_path.trim()));
+    }
+    paths
+}
+
+/// Local images that may be copied into `<data_dir>/images`:
+/// `VESPER_IMAGE_SOURCE_DIR`, the app bundle, then `~/.cache/vesper/images`.
+fn rootfs_copy_sources(exe_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut sources = Vec::new();
+    if let Ok(dir) = std::env::var("VESPER_IMAGE_SOURCE_DIR")
+        && !dir.trim().is_empty()
+    {
+        sources.push(PathBuf::from(dir.trim()).join("agent-base.erofs"));
+    }
+    if let Some(dir) = exe_dir {
+        if let Some(parent) = dir.parent() {
+            sources.push(parent.join("images").join("agent-base.erofs"));
+        }
+        sources.push(dir.join("images").join("agent-base.erofs"));
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        sources.push(
+            PathBuf::from(home)
+                .join(".cache")
+                .join("vesper")
+                .join("images")
+                .join("agent-base.erofs"),
+        );
+    }
+    sources
+}
+
+/// Whether `path` is a non-empty file matching `expected` (any such file when
+/// `expected` is `None`). Logs a mismatch for files that exist.
+async fn verifies(path: &Path, expected: Option<&str>) -> bool {
+    if !is_nonempty_file(path) {
+        return false;
+    }
+    match verify_file_sha256(path.to_path_buf(), expected.map(str::to_owned)).await {
+        Ok(true) => true,
+        Ok(false) => {
+            tracing::warn!(path = %path.display(), "rootfs sha256 mismatch; skipping");
+            false
+        }
+        Err(err) => {
+            tracing::warn!(path = %path.display(), err = %err, "rootfs verification failed; skipping");
+            false
+        }
+    }
+}
+
+/// Copies `src` to `dest` via `dest.part` and a rename. `std::fs::copy` clones
+/// the file on APFS, so the bundled image installs without duplicating blocks.
+async fn copy_rootfs_atomic(
+    src: &Path,
+    dest: &Path,
+    status: &RwLock<RootfsStatus>,
+) -> anyhow::Result<()> {
+    let part = PathBuf::from(format!("{}.part", dest.display()));
+    let total = tokio::fs::metadata(src)
+        .await
+        .ok()
+        .and_then(|m| i64::try_from(m.len()).ok())
+        .unwrap_or(0);
+    update_status(status, |s| {
+        s.state = "downloading".to_owned();
+        s.total_bytes = total;
+        s.downloaded_bytes = 0;
+    });
+    let _ = tokio::fs::remove_file(&part).await;
+    if let Err(err) = tokio::fs::copy(src, &part).await {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(err).with_context(|| format!("copy to {}", part.display()));
+    }
+    tokio::fs::set_permissions(&part, fs::Permissions::from_mode(0o644))
+        .await
+        .with_context(|| format!("chmod {}", part.display()))?;
+    tokio::fs::rename(&part, dest)
+        .await
+        .with_context(|| format!("rename {} to {}", part.display(), dest.display()))?;
+    update_status(status, |s| s.downloaded_bytes = total);
+    Ok(())
 }
 
 async fn download_with_resume(
@@ -705,6 +807,48 @@ mod tests {
         assert_eq!(snap.total_bytes, payload.len() as i64);
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn ensure_rootfs_replaces_stale_cache_with_bundled_image() {
+        let bundled = b"new-bundled-erofs".to_vec();
+        let expected_sha = hex::encode(Sha256::digest(&bundled));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let exe_dir = tmp.path().join("bundle/bin");
+        let bundle_image = tmp.path().join("bundle/images/agent-base.erofs");
+        let cached = data_dir.join("images/agent-base.erofs");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(bundle_image.parent().unwrap()).unwrap();
+        fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        fs::write(&bundle_image, &bundled).unwrap();
+        fs::write(&cached, b"old-cached-erofs").unwrap();
+
+        let status = Arc::new(RwLock::new(RootfsStatus::checking()));
+        // No download URL: the bundled image must be found without the network.
+        let path = ensure_rootfs_with_url(
+            "",
+            &data_dir,
+            Some(&exe_dir),
+            None,
+            Some(&expected_sha),
+            Arc::clone(&status),
+        )
+        .await
+        .expect("ensure_rootfs from bundle");
+
+        assert_eq!(path, cached);
+        assert_eq!(fs::read(&cached).unwrap(), bundled);
+        assert!(!data_dir.join("images/agent-base.erofs.part").exists());
+        assert_eq!(
+            fs::read(&bundle_image).unwrap(),
+            bundled,
+            "bundle untouched"
+        );
+        let snap = status.read().unwrap().clone();
+        assert_eq!(snap.state, "ready");
+        assert_eq!(snap.expected_sha256, expected_sha);
     }
 
     #[tokio::test]

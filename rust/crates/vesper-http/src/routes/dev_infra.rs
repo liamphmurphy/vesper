@@ -749,10 +749,10 @@ async fn get_runner_environment(
            FROM run_events e \
            JOIN runs r ON r.id = e.run_id \
            WHERE r.workspace_id = $1 \
-             AND e.kind = 'environment_report' \
+             AND e.type = 'lifecycle' AND e.payload->>'state' = 'environment_snapshot' \
              AND ($2::uuid IS NULL OR r.id = $2) \
-           ORDER BY coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), e.at DESC \
-         ) sub ORDER BY recorded_at DESC",
+           ORDER BY coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), e.at DESC, e.seq DESC \
+         ) sub ORDER BY recorded_at DESC LIMIT 50",
     )
     .bind(u.workspace_id)
     .bind(q.run_id)
@@ -1633,7 +1633,7 @@ async fn list_chat_vm_dependencies(
     let requests: Vec<Value> = req_rows.iter().map(vm_dep_request_row_to_json).collect();
 
     let grant_rows = sqlx::query(
-        "SELECT id, chat_id, kind, value, scope, granted_at FROM chat_vm_grants WHERE chat_id = $1 ORDER BY kind, value",
+        "SELECT kind, value, scope, granted_at FROM chat_vm_grants WHERE chat_id = $1 ORDER BY kind, value",
     )
     .bind(chat_id)
     .fetch_all(&state.pool)
@@ -1642,15 +1642,11 @@ async fn list_chat_vm_dependencies(
     let grants: Vec<Value> = grant_rows
         .iter()
         .map(|g| {
-            let gid: Uuid = g.try_get("id").unwrap_or_default();
-            let gchat: Uuid = g.try_get("chat_id").unwrap_or_default();
             let gkind: String = g.try_get("kind").unwrap_or_default();
             let gval: String = g.try_get("value").unwrap_or_default();
             let gscope: String = g.try_get("scope").unwrap_or_default();
             let granted_at: DateTime<Utc> = g.try_get("granted_at").unwrap_or_else(|_| Utc::now());
             json!({
-                "id": gid,
-                "chat_id": gchat,
                 "kind": gkind,
                 "value": gval,
                 "scope": gscope,
@@ -1668,6 +1664,7 @@ async fn list_chat_vm_dependencies(
             "flake_ref": ws_cfg.flake_ref(),
             "requests": requests,
             "grants": grants,
+            "toolbox": ws_cfg.approved_toolbox,
         }),
     ))
 }

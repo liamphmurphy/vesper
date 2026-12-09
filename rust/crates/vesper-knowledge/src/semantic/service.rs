@@ -1122,10 +1122,7 @@ pub(crate) fn memory_visible(
     {
         return false;
     }
-    if !mem_type.is_empty() && e.memory_type != mem_type {
-        return false;
-    }
-    true
+    mem_type.is_empty() || e.memory_type == mem_type
 }
 
 pub(crate) fn min_search_similarity(model: &str) -> f64 {

@@ -139,15 +139,10 @@ pub async fn checkpoint_contained(
     let same_workstream = target.is_ticket
         || ckpt.has_uncommitted
         || (!ckpt.source_branch.is_empty() && ckpt.source_branch == target.pr_branch);
-    if target.clean_head
+    Ok(target.clean_head
         && recovered_by_target
         && same_workstream
-        && files_accounted_for(&cmp.files, &rev_by_path, &rev_removed)
-    {
-        return Ok(true);
-    }
-
-    Ok(false)
+        && files_accounted_for(&cmp.files, &rev_by_path, &rev_removed))
 }
 
 fn files_exact_match(

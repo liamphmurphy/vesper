@@ -30,7 +30,6 @@ use vesper_dev::evals::{
     Assertion as EvalAssertion, CreateSuiteInput, RunInput as EvalRunInput,
     Service as EvalsService, UpdateSuiteInput, builtin_preset_summaries,
 };
-use vesper_dev::githubpr::review_requests::Service as ReviewRequestsService;
 use vesper_dev::packs::{self, ExistingInventory, Pack, PackCustomApp, SCHEMA_VERSION_V1};
 use vesper_dev::playground::Spec as PlaygroundSpec;
 use vesper_dev::skillproposals::{
@@ -365,10 +364,13 @@ where
     Fut: std::future::Future<Output = T>,
     T: Send + 'static,
 {
+    // spawn_blocking starts a new task, so carry the request's knowledge
+    // viewer (a task-local) across explicitly.
+    let viewer = vesper_core::pageview::from();
     let handle = tokio::runtime::Handle::current();
     match tokio::task::spawn_blocking(move || {
         let local = tokio::task::LocalSet::new();
-        handle.block_on(local.run_until(f()))
+        handle.block_on(local.run_until(vesper_core::pageview::with(viewer, f())))
     })
     .await
     {
@@ -403,7 +405,7 @@ async fn require_own_chat(
     chat_id: Uuid,
 ) -> Result<(Uuid, Option<String>), ApiError> {
     let row = sqlx::query(
-        "SELECT id, created_by, repository FROM chat_sessions WHERE id = $1 AND workspace_id = $2",
+        "SELECT id, created_by, repo_url FROM chat_sessions WHERE id = $1 AND workspace_id = $2",
     )
     .bind(chat_id)
     .bind(ws)
@@ -419,7 +421,7 @@ async fn require_own_chat(
             "chat not found",
         ));
     }
-    let repo: Option<String> = row.get("repository");
+    let repo: Option<String> = row.get("repo_url");
     Ok((chat_id, repo))
 }
 
@@ -440,13 +442,10 @@ async fn list_github_review_requests(
     let user = acting_user(&ext)?;
     let ws = user.workspace_id;
 
-    // Look up git:pat from secrets if configured via env / secret store.
-    // When no secret box is configured, return configured=false.
-    let token: Option<String> = std::env::var("GITHUB_TOKEN")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
-
-    let Some(token) = token else {
+    // Go reveals the workspace's `git:pat` secret; no secret (or no secrets
+    // key) is "not configured", not an error.
+    let token = super::github_prs::reveal_github_token(&state, ws).await?;
+    if token.is_empty() {
         return Ok(json_response(
             StatusCode::OK,
             &json!({
@@ -455,15 +454,14 @@ async fn list_github_review_requests(
                 "items": [],
             }),
         ));
-    };
+    }
 
-    let base_url = std::env::var("GITHUB_API_URL").unwrap_or_default();
-    let svc = ReviewRequestsService::new(base_url);
+    // One shared service per API URL, so its feed cache survives requests.
     let refresh = q.refresh.unwrap_or(false);
-    let feed = svc
+    let feed = super::github_prs::github_service()
         .list_review_requests(ws, &token, refresh)
         .await
-        .map_err(|e| ApiError::internal("github review requests", e))?;
+        .map_err(super::github_prs::gh_err)?;
 
     let items: Vec<Value> = feed
         .items
@@ -502,7 +500,6 @@ async fn list_github_review_requests(
     if !feed.viewer_login.is_empty() {
         out["viewer_login"] = json!(feed.viewer_login);
     }
-    let _ = state;
     Ok(json_response(StatusCode::OK, &out))
 }
 
@@ -570,7 +567,7 @@ async fn get_chat_playground(
     let saved_spec = if let Some(ref repo_url) = repo {
         let key = vesper_runner::testenv::repo_key(repo_url);
         let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM playground_specs WHERE workspace_id = $1 AND repo_key = $2)",
+            "SELECT EXISTS(SELECT 1 FROM playground_specs WHERE workspace_id = $1 AND repo = $2)",
         )
         .bind(user.workspace_id)
         .bind(&key)
@@ -1404,25 +1401,62 @@ async fn browser_ext_config_json(
         .await
         .map_err(map_browser_err)?;
     let personas = sqlx::query(
-        "SELECT id, name, handle FROM personas WHERE workspace_id = $1 AND user_id = $2 ORDER BY name ASC LIMIT 50",
+        "SELECT id, name, is_default FROM personas WHERE workspace_id = $1 AND user_id = $2 \
+         ORDER BY is_default DESC, last_used_at DESC NULLS LAST, lower(btrim(name)), id",
     )
     .bind(ws)
     .bind(user_id)
     .fetch_all(&state.pool)
     .await
-    .unwrap_or_default()
+    .map_err(|e| ApiError::internal("list personas", e))?
     .into_iter()
     .map(|r| {
         json!({
             "id": r.get::<Uuid, _>("id"),
             "name": r.get::<String, _>("name"),
-            "handle": r.get::<String, _>("handle"),
+            "is_default": r.get::<bool, _>("is_default"),
         })
     })
     .collect::<Vec<_>>();
+    let chats = sqlx::query(
+        "SELECT id, title, persona_id FROM chat_sessions \
+         WHERE workspace_id = $1 AND created_by = $2 AND NOT archived AND NOT hidden AND NOT temporary \
+         ORDER BY last_message_at DESC NULLS LAST, created_at DESC LIMIT 8",
+    )
+    .bind(ws)
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("recent browser share chats", e))?
+    .into_iter()
+    .map(|r| {
+        json!({
+            "id": r.get::<Uuid, _>("id"),
+            "title": r.get::<String, _>("title"),
+            "persona_id": r.get::<Option<Uuid>, _>("persona_id"),
+        })
+    })
+    .collect::<Vec<_>>();
+    let active: Vec<vesper_db::models::BrowserShare> = sqlx::query_as(
+        "SELECT * FROM browser_shares WHERE user_id = $1 AND stopped_at IS NULL \
+         ORDER BY started_at DESC",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("active browser shares", e))?;
+    let mut shares = Vec::with_capacity(active.len());
+    for sh in &active {
+        shares.push(browser_share_out(state, ws, sh).await?);
+    }
     Ok(json!({
-        "never_share": never_share,
         "personas": personas,
+        "chats": chats,
+        "never_share": {
+            "builtin": browserext::BUILTIN_NEVER_SHARE,
+            "mine": never_share,
+        },
+        "shares": shares,
     }))
 }
 
@@ -1446,10 +1480,9 @@ async fn get_chat_browser_share(
     let chat_id = parse_uuid(&id, "id")?;
     require_own_chat(&state, user.workspace_id, user.id, chat_id).await?;
 
-    let row = sqlx::query(
-        "SELECT id, chat_id, url, title, stopped_at, stop_reason, updated_at \
-         FROM browser_shares WHERE chat_id = $1 AND user_id = $2 \
-         ORDER BY created_at DESC LIMIT 1",
+    let sh: Option<vesper_db::models::BrowserShare> = sqlx::query_as(
+        "SELECT * FROM browser_shares WHERE chat_id = $1 AND user_id = $2 \
+         ORDER BY (stopped_at IS NULL) DESC, started_at DESC LIMIT 1",
     )
     .bind(chat_id)
     .bind(user.id)
@@ -1457,17 +1490,10 @@ async fn get_chat_browser_share(
     .await
     .map_err(|e| ApiError::internal("get chat browser share", e))?;
 
-    let share = row.map(|r| {
-        json!({
-            "id": r.get::<Uuid, _>("id"),
-            "chat_id": r.get::<Uuid, _>("chat_id"),
-            "url": r.get::<String, _>("url"),
-            "title": r.get::<String, _>("title"),
-            "stopped_at": r.get::<Option<DateTime<Utc>>, _>("stopped_at"),
-            "stop_reason": r.get::<Option<String>, _>("stop_reason"),
-            "updated_at": r.get::<DateTime<Utc>, _>("updated_at"),
-        })
-    });
+    let share = match sh {
+        Some(sh) => Some(browser_share_out(&state, user.workspace_id, &sh).await?),
+        None => None,
+    };
     Ok(no_store_json(StatusCode::OK, &json!({ "share": share })))
 }
 
@@ -1482,8 +1508,7 @@ async fn stop_chat_browser_share(
 
     let active_id: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM browser_shares \
-         WHERE chat_id = $1 AND user_id = $2 AND stopped_at IS NULL \
-         ORDER BY created_at DESC LIMIT 1",
+         WHERE chat_id = $1 AND user_id = $2 AND stopped_at IS NULL",
     )
     .bind(chat_id)
     .bind(user.id)
@@ -1501,33 +1526,60 @@ async fn stop_chat_browser_share(
         .map_err(map_browser_err)?;
     Ok(no_store_json(
         StatusCode::OK,
-        &json!({ "share": browser_share_json(&sh) }),
+        &json!({ "share": browser_share_out(&state, user.workspace_id, &sh).await? }),
     ))
 }
 
-fn browser_share_json(sh: &vesper_db::models::BrowserShare) -> Value {
-    json!({
+/// Go `browserShareOut`: the share plus its chat title and recent reads.
+async fn browser_share_out(
+    state: &AppState,
+    ws: Uuid,
+    sh: &vesper_db::models::BrowserShare,
+) -> Result<Value, ApiError> {
+    let chat_title: Option<String> =
+        sqlx::query_scalar("SELECT title FROM chat_sessions WHERE id = $1 AND workspace_id = $2")
+            .bind(sh.chat_id)
+            .bind(ws)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| ApiError::internal("get chat session", e))?;
+    let reads = sqlx::query(
+        "SELECT r.url, r.read_at, coalesce(p.name, '')::text AS persona_name \
+         FROM browser_share_reads r LEFT JOIN personas p ON p.id = r.persona_id \
+         WHERE r.share_id = $1 ORDER BY r.read_at DESC LIMIT 20",
+    )
+    .bind(sh.id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("list browser share reads", e))?
+    .into_iter()
+    .map(|r| {
+        json!({
+            "persona": r.get::<String, _>("persona_name"),
+            "url": r.get::<String, _>("url"),
+            "read_at": r.get::<DateTime<Utc>, _>("read_at"),
+        })
+    })
+    .collect::<Vec<_>>();
+    Ok(json!({
         "id": sh.id,
-        "workspace_id": sh.workspace_id,
-        "user_id": sh.user_id,
         "chat_id": sh.chat_id,
+        "chat_title": chat_title.unwrap_or_default(),
         "tab_id": sh.tab_id,
-        "start_url": sh.start_url,
-        "until": sh.until,
-        "include_screenshot": sh.include_screenshot,
         "url": sh.url,
         "title": sh.title,
-        "page_text": sh.page_text,
-        "snapshot_at": sh.snapshot_at,
-        "started_at": sh.started_at,
-        "stopped_at": sh.stopped_at,
-        "stop_reason": sh.stop_reason,
+        "until": sh.until,
+        "include_screenshot": sh.include_screenshot,
         "copilot_enabled": sh.copilot_enabled,
         "copilot_paused": sh.copilot_paused,
         "copilot_pause_reason": sh.copilot_pause_reason,
         "origin_host": sh.origin_host,
-        "som_elements": sh.som_elements,
-    })
+        "started_at": sh.started_at,
+        "snapshot_at": sh.snapshot_at,
+        "stopped_at": sh.stopped_at,
+        "stop_reason": sh.stop_reason,
+        "reads": reads,
+    }))
 }
 
 async fn get_browser_extension_config(
@@ -1612,7 +1664,10 @@ async fn start_browser_extension_share(
         )
         .await
         .map_err(map_browser_err)?;
-    Ok(no_store_json(StatusCode::CREATED, &browser_share_json(&sh)))
+    Ok(no_store_json(
+        StatusCode::CREATED,
+        &browser_share_out(&state, ws, &sh).await?,
+    ))
 }
 
 async fn get_browser_extension_share(
@@ -1620,30 +1675,21 @@ async fn get_browser_extension_share(
     headers: HeaderMap,
     Path(share): Path<String>,
 ) -> Handled {
-    let (user_id, _) = authenticate_browser_ext(&state, &headers).await?;
+    let (user_id, ws) = authenticate_browser_ext(&state, &headers).await?;
     let share_id = parse_uuid(&share, "share")?;
-    let row = sqlx::query(
-        "SELECT id, chat_id, url, title, stopped_at, stop_reason, updated_at \
-         FROM browser_shares WHERE id = $1 AND user_id = $2",
-    )
-    .bind(share_id)
-    .bind(user_id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("get browser share", e))?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "not found"))?;
-
+    let sh: vesper_db::models::BrowserShare =
+        sqlx::query_as("SELECT * FROM browser_shares WHERE id = $1 AND user_id = $2")
+            .bind(share_id)
+            .bind(user_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| ApiError::internal("get browser share", e))?
+            .ok_or_else(|| {
+                ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "not found")
+            })?;
     Ok(no_store_json(
         StatusCode::OK,
-        &json!({
-            "id": row.get::<Uuid, _>("id"),
-            "chat_id": row.get::<Uuid, _>("chat_id"),
-            "url": row.get::<String, _>("url"),
-            "title": row.get::<String, _>("title"),
-            "stopped_at": row.get::<Option<DateTime<Utc>>, _>("stopped_at"),
-            "stop_reason": row.get::<Option<String>, _>("stop_reason"),
-            "updated_at": row.get::<DateTime<Utc>, _>("updated_at"),
-        }),
+        &browser_share_out(&state, ws, &sh).await?,
     ))
 }
 
@@ -1653,7 +1699,7 @@ async fn update_browser_extension_share_snapshot(
     Path(share): Path<String>,
     body: Body,
 ) -> Handled {
-    let (user_id, _) = authenticate_browser_ext(&state, &headers).await?;
+    let (user_id, ws) = authenticate_browser_ext(&state, &headers).await?;
     let share_id = parse_uuid(&share, "share")?;
     let req: BrowserSnapshotIn = read_json(body, MAX_BROWSER_BODY).await?;
     let snap = req.decode()?;
@@ -1662,7 +1708,10 @@ async fn update_browser_extension_share_snapshot(
         .update(user_id, share_id, snap)
         .await
         .map_err(map_browser_err)?;
-    Ok(no_store_json(StatusCode::OK, &browser_share_json(&sh)))
+    Ok(no_store_json(
+        StatusCode::OK,
+        &browser_share_out(&state, ws, &sh).await?,
+    ))
 }
 
 #[derive(Deserialize, Default)]
@@ -1677,7 +1726,7 @@ async fn stop_browser_extension_share(
     Path(share): Path<String>,
     body: Body,
 ) -> Handled {
-    let (user_id, _) = authenticate_browser_ext(&state, &headers).await?;
+    let (user_id, ws) = authenticate_browser_ext(&state, &headers).await?;
     let share_id = parse_uuid(&share, "share")?;
     let req: StopBrowserShareBody = read_optional_json(body, 4 << 10).await?;
     let svc = BrowserExtService::new(state.pool.clone());
@@ -1685,7 +1734,10 @@ async fn stop_browser_extension_share(
         .stop(user_id, share_id, &req.reason)
         .await
         .map_err(map_browser_err)?;
-    Ok(no_store_json(StatusCode::OK, &browser_share_json(&sh)))
+    Ok(no_store_json(
+        StatusCode::OK,
+        &browser_share_out(&state, ws, &sh).await?,
+    ))
 }
 
 #[derive(Deserialize)]

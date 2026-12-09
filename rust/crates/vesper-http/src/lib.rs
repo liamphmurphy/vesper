@@ -12,6 +12,7 @@
 //!   `companion_auth`, `dev_infra`, `library_spaces`)
 //! - [`router_with_domains`] so Phase 3b domain crates plug in cleanly.
 
+pub mod chat_ports;
 pub mod error;
 mod events;
 mod health;
@@ -66,6 +67,9 @@ pub struct AppState {
     /// desktop app runs the companion listener. CLI/TUI device tokens work
     /// either way.
     pub companion_enabled: bool,
+    /// The design worker's `(url, token)` when the app supervisor started it
+    /// (Go `Server.DesignWorker`); `None` reads `DESIGN_WORKER_URL`/`_TOKEN`.
+    pub design_worker: Option<(Arc<str>, Arc<str>)>,
     logins: Arc<owner::LoginLimiter>,
 }
 
@@ -79,7 +83,10 @@ impl AppState {
         version: impl Into<Arc<str>>,
     ) -> Self {
         let version: Arc<str> = version.into();
-        let runs = Arc::new(RunsService::new(pool.clone()));
+        let mut runs = RunsService::new(pool.clone());
+        // Go resolves canvas refs through the canvas package directly.
+        runs.chat_refs = chat_ports::canvas_chat_refs();
+        let runs = Arc::new(runs);
         let mcp_deps = vesper_mcp::Deps::new(pool.clone(), Arc::clone(&runs), hub.clone())
             .with_blobs(Arc::clone(&blobs))
             .with_version(Arc::clone(&version));
@@ -101,6 +108,7 @@ impl AppState {
             checks: checks.into(),
             anonymous_api: false,
             companion_enabled: false,
+            design_worker: None,
             logins: Arc::default(),
         }
     }
@@ -113,6 +121,17 @@ impl AppState {
     ) -> Self {
         self.public_url = public_url.into();
         self.web_url = web_url.into();
+        self
+    }
+
+    /// Hands the API the design worker `vesper app` supervises.
+    #[must_use]
+    pub fn with_design_worker(
+        mut self,
+        url: impl Into<Arc<str>>,
+        token: impl Into<Arc<str>>,
+    ) -> Self {
+        self.design_worker = Some((url.into(), token.into()));
         self
     }
 

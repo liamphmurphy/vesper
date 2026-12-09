@@ -503,6 +503,7 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
 
     let mut runner = Runner::new(rcfg, pool.clone(), backend);
     runner.caps = caps;
+    runner.chat_refs = vesper_http::chat_ports::canvas_chat_refs();
     if let Some(mv) = &microvm_handle {
         runner.host_git = Some(Arc::clone(mv) as _);
     }
@@ -1099,6 +1100,11 @@ async fn run_app_with_db(
     )
     .with_urls(base_url.as_str(), base_url.as_str());
     state.anonymous_api = false;
+    // Go hands the supervised worker's URL and token to the API
+    // (`Server.DesignWorker`), so rendering works without env vars.
+    if let Some(dw) = &design_worker {
+        state = state.with_design_worker(dw.url(), dw.token());
+    }
     state.companion_enabled = args
         .companion_addr
         .as_deref()
@@ -1192,6 +1198,7 @@ async fn run_app_with_db(
             };
             let mut runner = Runner::new(rcfg, pool.clone(), fake).with_local_leases(local_leases);
             runner.caps = caps;
+            runner.chat_refs = vesper_http::chat_ports::canvas_chat_refs();
             let blob_adapter = Arc::new(BlobAdapter(Arc::clone(&blobs)));
             runner.blobs = Some(Arc::clone(&blob_adapter) as _);
             runner.attachments = Some(blob_adapter as _);
@@ -1261,6 +1268,7 @@ async fn run_app_with_db(
                 let mut runner = Runner::new(rcfg, pool_clone, Arc::clone(&mv) as Arc<dyn Backend>)
                     .with_local_leases(local_leases);
                 runner.caps = caps;
+                runner.chat_refs = vesper_http::chat_ports::canvas_chat_refs();
                 runner.host_git = Some(Arc::clone(&mv) as _);
                 let blob_adapter = Arc::new(BlobAdapter(blobs_clone));
                 runner.blobs = Some(Arc::clone(&blob_adapter) as _);

@@ -69,6 +69,12 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
     let mut state = AppState::new(pool.clone(), hub.clone(), blobs, cfg.version.as_str())
         .with_urls(cfg.public_url.as_str(), cfg.web_url.as_str());
     state.anonymous_api = cfg.no_sign_in;
+    if !cfg.design_worker_token.is_empty() {
+        state = state.with_design_worker(
+            cfg.design_worker_url.as_str(),
+            cfg.design_worker_token.as_str(),
+        );
+    }
 
     let listener = bind(&cfg.addr).await?;
     tracing::info!(addr = %cfg.addr, version = %cfg.version, "listening");
