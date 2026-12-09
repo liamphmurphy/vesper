@@ -2,11 +2,8 @@
 //! `server/internal/runner/prepare.go`.
 //!
 //! Ported: branch names, the setup scripts, the turn wrapper, harness keys,
-//! the secret plan and the env it reveals, and the commit author. The turn's
-//! context files, attachments, AGENTS.md section and space sources are ported
-//! with the chat domains they read (memory, personas, spaces) in a later Phase
-//! 1c commit; until then those methods are stubs that fail, so no chat turn
-//! reaches its harness without the instructions that file decides.
+//! the secret plan and the env it reveals, the commit author, and a chat
+//! turn's context files, attachments, AGENTS.md section and space sources.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;

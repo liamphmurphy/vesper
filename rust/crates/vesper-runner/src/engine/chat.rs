@@ -145,24 +145,31 @@ impl Runner {
 
     /// A stopped setup has no harness result to finalize, but must still
     /// release the chat and deliver any message that interrupted it.
+    ///
+    /// Reports whether the setup was stopped, even when releasing the chat
+    /// then fails: the caller must not treat a stopped setup as a failed one.
     pub async fn finish_stopped_chat_setup(&self, ctx: &Ctx, c: &RunCtx) -> bool {
-        match self.release_stopped_setup(ctx, c).await {
-            Ok(stopped) => stopped,
-            Err(err) => {
-                tracing::error!(run = %c.run.id, %err, "finish stopped chat setup");
-                false
-            }
+        let mut stopped = false;
+        if let Err(err) = self.release_stopped_setup(ctx, c, &mut stopped).await {
+            tracing::error!(run = %c.run.id, %err, "finish stopped chat setup");
         }
+        stopped
     }
 
-    async fn release_stopped_setup(&self, ctx: &Ctx, c: &RunCtx) -> Result<bool, AppError> {
+    async fn release_stopped_setup(
+        &self,
+        ctx: &Ctx,
+        c: &RunCtx,
+        stopped: &mut bool,
+    ) -> Result<(), AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let chat = lock_run_chat(&mut tx, c.run.id, c.run.workspace_id).await?;
         let run = one(qs::lock_run(&mut *tx, c.run.id).await)?;
         if run.state != "paused" {
-            return Ok(false);
+            return Ok(());
         }
         verify_execution(ctx, &mut tx, run.id).await?;
+        *stopped = true;
         // Setup may have been killed halfway through a clone or install. A
         // new turn must run setup again rather than trusting the partial
         // workspace.
@@ -173,8 +180,7 @@ impl Runner {
         self.runs_service()
             .resume_interrupted_chat(&mut tx, chat.id, run.id, None, 0)
             .await?;
-        tx.commit().await.map_err(db)?;
-        Ok(true)
+        tx.commit().await.map_err(db)
     }
 
     /// Answers a turn whose segment can't continue here (its session or
