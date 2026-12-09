@@ -8,6 +8,7 @@ use super::remediation::*;
 use super::skip::*;
 use super::*;
 use crate::personas::prgates_policy::{PRESET_FAST, PRESET_STANDARD, PRESET_STRICT, preset_policy};
+use regex::Regex;
 
 fn diff(path: &str, status: &str, add: i64, del: i64) -> DiffFile {
     DiffFile {
@@ -279,6 +280,38 @@ fn check_diff_budget_and_test_paired() {
         check_test_paired(&cfg, &[diff("README.md", "modified", 10, 0)]).status,
         STATUS_SKIPPED
     );
+}
+
+#[test]
+fn check_secrets_fails_when_a_forbidden_pattern_cannot_compile() {
+    let cfg = RepoConfig {
+        forbidden_patterns: vec![PatternRule {
+            id: "lookbehind".into(),
+            name: "Lookbehind".into(),
+            pattern: "(?<=a)b".into(),
+            ..PatternRule::default()
+        }],
+        ..RepoConfig::default()
+    };
+    // Even a clean diff fails: the rule can't be enforced.
+    let files = [DiffFile {
+        path: "a.go".into(),
+        patch: "@@ -1 +1 @@\n+clean\n".into(),
+        ..DiffFile::default()
+    }];
+    let res = check_secrets_and_patterns(&cfg, &files);
+    assert_eq!(res.status, STATUS_FAILED);
+    assert!(res.blocking);
+    assert!(
+        res.detail
+            .starts_with("forbidden pattern lookbehind couldn't be compiled: "),
+        "{}",
+        res.detail
+    );
+    // A large bounded repeat the regex crate's default limit rejects
+    // compiles under the raised size limit.
+    assert!(Regex::new(r"\w{1,250}").is_err());
+    assert!(compile_pattern(r"\w{1,250}").is_ok());
 }
 
 #[test]

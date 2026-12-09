@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use vesper_harness::gocompat::{go_quote, is_false, is_zero_i64, null_default};
 
 use super::config::{
-    CommandSpec, DEFAULT_IGNORE_GLOBS, DEFAULT_TEST_GLOBS, RepoConfig, match_any_glob,
-    merge_unique_strings,
+    CommandSpec, DEFAULT_IGNORE_GLOBS, DEFAULT_TEST_GLOBS, RepoConfig, compile_pattern,
+    match_any_glob, merge_unique_strings,
 };
 use super::{
     GATE_DIFF_BUDGET, GATE_NO_SECRETS_AND_PATTERNS, GATE_PR_CONTRACT, GATE_TEST_PAIRED,
@@ -628,11 +628,20 @@ fn is_production_source_file(rel: &str) -> bool {
 /// repository's forbidden patterns.
 pub fn check_secrets_and_patterns(cfg: &RepoConfig, files: &[DiffFile]) -> GateResult {
     let mut res = base_result(GATE_NO_SECRETS_AND_PATTERNS);
-    let custom: Vec<(&super::config::PatternRule, Regex)> = cfg
-        .forbidden_patterns
-        .iter()
-        .filter_map(|r| Regex::new(&r.pattern).ok().map(|re| (r, re)))
-        .collect();
+    // A rule that can't compile must not go quietly unenforced (Go's RE2
+    // accepts some patterns the regex crate rejects), so fail the gate.
+    let mut custom: Vec<(&super::config::PatternRule, Regex)> = Vec::new();
+    for r in &cfg.forbidden_patterns {
+        match compile_pattern(&r.pattern) {
+            Ok(re) => custom.push((r, re)),
+            Err(err) => {
+                res.status = STATUS_FAILED.into();
+                res.summary = format!("forbidden pattern {} couldn't be compiled", r.id);
+                res.detail = format!("forbidden pattern {} couldn't be compiled: {err}", r.id);
+                return res;
+            }
+        }
+    }
 
     let mut violations = Vec::new();
     let (mut secret_hits, mut pattern_hits) = (0, 0);

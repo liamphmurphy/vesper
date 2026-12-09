@@ -123,6 +123,19 @@ fn is_zero(v: &i64) -> bool {
     *v == 0
 }
 
+/// Compiled-program size cap for repo-supplied patterns. The `regex` crate's
+/// default (10 MiB) rejects some patterns Go's RE2 accepts; bounded repeats
+/// like `\w{1,1000}` are the usual cause.
+const PATTERN_SIZE_LIMIT: usize = 32 << 20;
+
+/// Compiles a forbidden-pattern regex with the raised size limit; used by
+/// validation and by the pattern gate so both agree on what compiles.
+pub fn compile_pattern(pattern: &str) -> Result<Regex, regex::Error> {
+    regex::RegexBuilder::new(pattern)
+        .size_limit(PATTERN_SIZE_LIMIT)
+        .build()
+}
+
 /// One YAML/JSON scalar read as text. yaml.v3 decodes any scalar (int, float,
 /// bool) into a Go `string` field, so a gates.yaml with `name: 2024`,
 /// `id: 1` or `command: true` must keep loading. Null is the empty string.
@@ -509,7 +522,7 @@ impl RepoConfig {
                     ),
                 ));
             }
-            if let Err(err) = Regex::new(&r.pattern) {
+            if let Err(err) = compile_pattern(&r.pattern) {
                 return Err(AppError::invalid(
                     field,
                     format!("rule #{} has invalid regex: {err}", i + 1),
