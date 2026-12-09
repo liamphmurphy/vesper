@@ -20,6 +20,59 @@ fn diff(path: &str, status: &str, add: i64, del: i64) -> DiffFile {
 }
 
 #[test]
+fn glob_pathological_star_pattern_is_fast() {
+    let start = std::time::Instant::now();
+    let name = "a".repeat(40);
+    assert!(!match_glob("*a*a*a*a*a*a*a*a*a*a*b", &name));
+    assert!(!match_glob(
+        "**/*a*a*a*a*a*a*a*a*a*a*b",
+        &format!("x/{name}")
+    ));
+    assert!(match_glob("*a*a*a*a*a*a*a*a*a*a", &name));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(1),
+        "glob matching must not backtrack exponentially"
+    );
+}
+
+#[test]
+fn path_match_edge_cases_follow_go() {
+    // `*` never crosses `/` and may be empty.
+    assert_eq!(path_match("a*b", "ab"), Some(true));
+    assert_eq!(path_match("a*b", "a/b"), Some(false));
+    assert_eq!(path_match("*", "a/b"), Some(false));
+    assert_eq!(path_match("a*", "abc"), Some(true));
+    assert_eq!(path_match("*b*", "abc"), Some(true));
+    // `?` is one char (multibyte too), not `/`.
+    assert_eq!(path_match("a?c", "a\u{e9}c"), Some(true));
+    assert_eq!(path_match("a?c", "a/c"), Some(false));
+    // Classes: ranges, negation with `^` only, escapes inside classes.
+    assert_eq!(path_match("[a-c]x", "bx"), Some(true));
+    assert_eq!(path_match("[a-c]x", "dx"), Some(false));
+    assert_eq!(path_match("[^a-c]x", "dx"), Some(true));
+    assert_eq!(path_match("[^a-c]x", "bx"), Some(false));
+    assert_eq!(path_match("[!a]", "!"), Some(true));
+    assert_eq!(path_match("[\\]]", "]"), Some(true));
+    assert_eq!(path_match("[a\\-z]", "-"), Some(true));
+    assert_eq!(path_match("[a\\-z]", "b"), Some(false));
+    // Escapes match literally.
+    assert_eq!(path_match("a\\*b", "a*b"), Some(true));
+    assert_eq!(path_match("a\\*b", "axb"), Some(false));
+    assert_eq!(path_match("\\?", "?"), Some(true));
+    // Malformed patterns are errors even when the name already failed.
+    assert_eq!(path_match("a[", "a"), None);
+    assert_eq!(path_match("[a", "a"), None);
+    assert_eq!(path_match("[]a]", "a"), None);
+    assert_eq!(path_match("[-a]", "a"), None);
+    assert_eq!(path_match("[a-]", "a"), None);
+    assert_eq!(path_match("a\\", "a"), None);
+    assert_eq!(path_match("x[", "y"), None);
+    assert_eq!(path_match("*x[", "yy"), None);
+    assert_eq!(path_match("[]", "a"), None);
+    assert!(!match_glob("[a", "a"));
+}
+
+#[test]
 fn glob_matching_follows_go() {
     assert!(match_glob("**/*_test.go", "a/b/c_test.go"));
     assert!(match_glob("**/*_test.go", "c_test.go"));

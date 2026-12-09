@@ -717,112 +717,184 @@ pub fn match_any_glob<S: AsRef<str>>(patterns: &[S], rel_path: &str) -> bool {
     patterns.iter().any(|p| match_glob(p.as_ref(), rel_path))
 }
 
-/// Go's `path.Match` for one path segment: `None` for a malformed pattern.
+/// Go's `path.Match` for one path segment: `None` for a malformed pattern
+/// (`ErrBadPattern`, which the Go caller treats as "no match").
+///
+/// A line-for-line port of Go's chunk algorithm (`Match`, `scanChunk`,
+/// `matchChunk`, `getEsc`), so matching is polynomial: a `*` only retries
+/// its own chunk at each skip position, never the whole remaining pattern.
 pub fn path_match(pattern: &str, name: &str) -> Option<bool> {
-    let p: Vec<char> = pattern.chars().collect();
-    let s: Vec<char> = name.chars().collect();
-    validate_pattern(&p)?;
-    Some(match_chars(&p, &s))
-}
-
-/// A malformed pattern (an unterminated class or trailing escape) is an
-/// error in Go whether or not the name gets that far.
-fn validate_pattern(p: &[char]) -> Option<()> {
-    let mut i = 0;
-    while i < p.len() {
-        match p.get(i) {
-            Some('\\') => {
-                p.get(i + 1)?;
-                i += 2;
-            }
-            Some('[') => {
-                let (_, end) = parse_class(p, i + 1, None)?;
-                i = end;
-            }
-            _ => i += 1,
+    let mut pattern: &[char] = &pattern.chars().collect::<Vec<_>>();
+    let mut name: &[char] = &name.chars().collect::<Vec<_>>();
+    while !pattern.is_empty() {
+        let (star, chunk, rest) = scan_chunk(pattern);
+        pattern = rest;
+        if star && chunk.is_empty() {
+            // Trailing * matches the rest of the name unless it has a /.
+            return Some(!name.contains(&'/'));
         }
+        // Look for a match at the current position.
+        let first = match_chunk(chunk, name);
+        // The last chunk must exhaust the name, else a star may still match.
+        if let Ok(Some(t)) = first
+            && (t.is_empty() || !pattern.is_empty())
+        {
+            name = t;
+            continue;
+        }
+        first.ok()?;
+        if star {
+            // Look for a match skipping i+1 chars; a star cannot skip `/`.
+            let mut i = 0;
+            let mut advanced = false;
+            while i < name.len() && name.get(i) != Some(&'/') {
+                let tail = name.get(i + 1..).unwrap_or_default();
+                match match_chunk(chunk, tail) {
+                    Ok(Some(t)) => {
+                        if pattern.is_empty() && !t.is_empty() {
+                            i += 1;
+                            continue;
+                        }
+                        name = t;
+                        advanced = true;
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(()) => return None,
+                }
+                i += 1;
+            }
+            if advanced {
+                continue;
+            }
+        }
+        // Before returning false, the rest of the pattern must be well-formed.
+        while !pattern.is_empty() {
+            let (_, chunk, rest) = scan_chunk(pattern);
+            pattern = rest;
+            match_chunk(chunk, &[]).ok()?;
+        }
+        return Some(false);
     }
-    Some(())
+    Some(name.is_empty())
 }
 
-/// Parses the class that starts after its `[` at `start`; whether `c`
-/// matches it and the index just after its `]`.
-fn parse_class(p: &[char], start: usize, c: Option<char>) -> Option<(bool, usize)> {
-    let mut i = start;
-    let negated = p.get(i) == Some(&'^');
-    if negated {
+/// Go's `scanChunk`: leading stars, then the pattern up to the next `*`
+/// outside a class.
+fn scan_chunk(mut pattern: &[char]) -> (bool, &[char], &[char]) {
+    let mut star = false;
+    while pattern.first() == Some(&'*') {
+        pattern = pattern.get(1..).unwrap_or_default();
+        star = true;
+    }
+    let mut in_range = false;
+    let mut i = 0;
+    while let Some(&c) = pattern.get(i) {
+        match c {
+            // A trailing backslash is reported by `match_chunk`.
+            '\\' => {
+                if i + 1 < pattern.len() {
+                    i += 1;
+                }
+            }
+            '[' => in_range = true,
+            ']' => in_range = false,
+            '*' if !in_range => break,
+            _ => {}
+        }
         i += 1;
     }
-    let mut matched = false;
-    let mut n = 0;
-    loop {
-        let ch = *p.get(i)?;
-        if ch == ']' && n > 0 {
-            i += 1;
-            break;
-        }
-        let lo = class_char(p, &mut i)?;
-        let mut hi = lo;
-        if p.get(i) == Some(&'-') {
-            i += 1;
-            hi = class_char(p, &mut i)?;
-        }
-        if let Some(c) = c
-            && lo <= c
-            && c <= hi
-        {
-            matched = true;
-        }
-        n += 1;
-    }
-    Some((matched != negated, i))
+    let (chunk, rest) = pattern.split_at(i.min(pattern.len()));
+    (star, chunk, rest)
 }
 
-fn class_char(p: &[char], i: &mut usize) -> Option<char> {
-    let mut ch = *p.get(*i)?;
-    if ch == '-' || ch == ']' {
-        return None;
-    }
-    if ch == '\\' {
-        *i += 1;
-        ch = *p.get(*i)?;
-    }
-    *i += 1;
-    Some(ch)
-}
-
-fn match_chars(p: &[char], s: &[char]) -> bool {
-    let Some(&first) = p.first() else {
-        return s.is_empty();
-    };
-    match first {
-        '*' => {
-            let rest = p.get(1..).unwrap_or_default();
-            (0..=s.len()).any(|i| {
-                s.get(..i).is_some_and(|pre| !pre.contains(&'/'))
-                    && match_chars(rest, s.get(i..).unwrap_or_default())
-            })
+/// Go's `matchChunk`: matches `chunk` at the start of `s`, returning what is
+/// left of `s`. After a mismatch the chunk is still read to the end so a
+/// malformed pattern is reported (`Err`) whether or not `s` ran out.
+fn match_chunk<'a>(mut chunk: &[char], mut s: &'a [char]) -> Result<Option<&'a [char]>, ()> {
+    let mut failed = false;
+    while let Some(&c) = chunk.first() {
+        if !failed && s.is_empty() {
+            failed = true;
         }
-        '?' => match s.split_first() {
-            Some((c, s_rest)) if *c != '/' => match_chars(p.get(1..).unwrap_or_default(), s_rest),
-            _ => false,
-        },
-        '[' => match s.split_first() {
-            Some((c, s_rest)) if *c != '/' => match parse_class(p, 1, Some(*c)) {
-                Some((true, end)) => match_chars(p.get(end..).unwrap_or_default(), s_rest),
-                _ => false,
-            },
-            _ => false,
-        },
-        '\\' => match (p.get(1), s.split_first()) {
-            (Some(lit), Some((c, s_rest))) if lit == c => {
-                match_chars(p.get(2..).unwrap_or_default(), s_rest)
+        match c {
+            '[' => {
+                let mut r = '\0';
+                if !failed && let Some((&ch, tail)) = s.split_first() {
+                    r = ch;
+                    s = tail;
+                }
+                chunk = chunk.get(1..).unwrap_or_default();
+                let negated = chunk.first() == Some(&'^');
+                if negated {
+                    chunk = chunk.get(1..).unwrap_or_default();
+                }
+                let mut matched = false;
+                let mut nrange = 0;
+                loop {
+                    if chunk.first() == Some(&']') && nrange > 0 {
+                        chunk = chunk.get(1..).unwrap_or_default();
+                        break;
+                    }
+                    let (lo, next) = get_esc(chunk)?;
+                    chunk = next;
+                    let mut hi = lo;
+                    if chunk.first() == Some(&'-') {
+                        let (h, next) = get_esc(chunk.get(1..).unwrap_or_default())?;
+                        hi = h;
+                        chunk = next;
+                    }
+                    if lo <= r && r <= hi {
+                        matched = true;
+                    }
+                    nrange += 1;
+                }
+                if matched == negated {
+                    failed = true;
+                }
             }
-            _ => false,
-        },
-        lit => match s.split_first() {
-            Some((c, s_rest)) if *c == lit => match_chars(p.get(1..).unwrap_or_default(), s_rest),
-            _ => false,
-        },
+            '?' => {
+                if !failed && let Some((&ch, tail)) = s.split_first() {
+                    if ch == '/' {
+                        failed = true;
+                    }
+                    s = tail;
+                }
+                chunk = chunk.get(1..).unwrap_or_default();
+            }
+            _ => {
+                if c == '\\' {
+                    chunk = chunk.get(1..).unwrap_or_default();
+                    if chunk.is_empty() {
+                        return Err(());
+                    }
+                }
+                if !failed && let Some((&ch, tail)) = s.split_first() {
+                    if chunk.first() != Some(&ch) {
+                        failed = true;
+                    }
+                    s = tail;
+                }
+                chunk = chunk.get(1..).unwrap_or_default();
+            }
+        }
     }
+    Ok(if failed { None } else { Some(s) })
+}
+
+/// Go's `getEsc`: one (possibly escaped) class character. A class has to
+/// be terminated, so running out of pattern after it is an error too.
+fn get_esc(mut chunk: &[char]) -> Result<(char, &[char]), ()> {
+    match chunk.first() {
+        None | Some('-') | Some(']') => return Err(()),
+        Some('\\') => {
+            chunk = chunk.get(1..).unwrap_or_default();
+        }
+        _ => {}
+    }
+    let (&r, rest) = chunk.split_first().ok_or(())?;
+    if rest.is_empty() {
+        return Err(());
+    }
+    Ok((r, rest))
 }
