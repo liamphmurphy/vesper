@@ -34,6 +34,7 @@ pub mod checkpoint;
 pub mod code_review;
 pub mod codechanges_run;
 pub mod codegraph_worker;
+pub mod design_context;
 pub mod dev_workspace;
 pub mod execution;
 pub mod fallback;
