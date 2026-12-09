@@ -22,9 +22,9 @@
 //!   (a staged request waits for the person), an existing draft pull
 //!   request isn't promoted, and checkpoints aren't checked against or
 //!   dropped for pull requests.
-//! - [`HostGitPusher`] (`Runner::host_git`), Go's `microvm_git.go`
-//!   (`stageOnHost`, `pushCheckpointOnHost`): the microVM backend pushes from
-//!   the host; without it staging and chat checkpoints fail there.
+//! - [`HostGitPusher`] (`Runner::host_git`): optional override for
+//!   `microvm_git.rs` (`Runner::stage_on_host`, `Runner::push_checkpoint_on_host`),
+//!   which is used by default on the microVM backend.
 //!
 //! The pure helpers of `pushreq` this file needs (`ParseRepo`, `HTTPSURL`,
 //! `ParsePRURL`, `StagingBranch`, `CheckpointRefs`) are ported here.
@@ -670,10 +670,7 @@ impl Runner {
         if self.uses_host_git_auth() {
             return match &self.host_git {
                 Some(h) => h.stage_on_host(self, ctx, c, req, dir, url, token).await,
-                None => Err(format!(
-                    "Couldn't stage {}: pushing from this backend's host is not ported yet",
-                    req.branch
-                )),
+                None => self.stage_on_host(ctx, c, req, dir, url, token).await,
             };
         }
         let id = req.id.to_string();
