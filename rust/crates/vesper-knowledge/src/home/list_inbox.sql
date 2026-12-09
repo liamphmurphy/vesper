@@ -1,0 +1,145 @@
+-- Verbatim from the sqlc-generated Go ListInbox (server/internal/store/attention.sql.go).
+WITH items AS (
+ SELECT ('approval:'||a.id)::text AS id, 'approval'::text AS kind,
+ coalesce(nullif(cs.title, ''), 'Chat')::text AS title, a.action_summary AS summary,
+ ('/chat/'||cs.id)::text AS href, ''::text AS project, ''::text AS ticket_key, a.created_at,
+ a.state <> 'pending' AS resolved, a.agent_id, a.run_id, NULL::uuid AS artifact_id, cs.id::uuid AS chat_id, cs.space_id::uuid AS space_id
+ FROM approval_requests a JOIN chat_sessions cs ON cs.id=a.chat_id
+ WHERE a.workspace_id=$4 AND cs.created_by=$1
+ UNION ALL
+ SELECT ('pr_ci_failed:push:'||pr.id)::text, 'pr_ci_failed'::text,
+ coalesce(nullif(pr.title,''), nullif(cs.title,''), 'Pull request')::text,
+ ('PR #'||coalesce(pr.pr_number::text,'')||' has '||pf.failed_checks_count||' failing CI check'||CASE WHEN pf.failed_checks_count=1 THEN '' ELSE 's' END)::text,
+ ('/chat/'||pr.chat_id)::text, ''::text, ''::text, coalesce(pf.ci_failed_at, pf.updated_at)::timestamptz, false,
+ pr.agent_id, pr.run_id, NULL::uuid, cs.id::uuid, cs.space_id::uuid
+ FROM push_requests pr JOIN chat_sessions cs ON cs.id=pr.chat_id
+ JOIN pr_feedback pf ON pf.workspace_id=pr.workspace_id AND pf.pr_url=pr.pr_url
+ WHERE pr.workspace_id=$4 AND pr.user_id=$1
+ AND NOT cs.archived AND pr.state='pushed' AND pr.pr_url IS NOT NULL AND coalesce(pr.pr_state, 'open') IN ('open', 'draft')
+ AND pf.ci_state='failing' AND pf.failed_checks_count > 0
+ UNION ALL
+ SELECT ('pr_review_comments:push:'||pr.id)::text, 'pr_review_comments'::text,
+ coalesce(nullif(pr.title,''), nullif(cs.title,''), 'Pull request')::text,
+ ('PR #'||coalesce(pr.pr_number::text,'')||' has '||pf.unresolved_threads||' unresolved review comment'||CASE WHEN pf.unresolved_threads=1 THEN '' ELSE 's' END)::text,
+ ('/chat/'||pr.chat_id)::text, ''::text, ''::text, coalesce(pf.review_updated_at, pf.updated_at)::timestamptz, false,
+ pr.agent_id, pr.run_id, NULL::uuid, cs.id::uuid, cs.space_id::uuid
+ FROM push_requests pr JOIN chat_sessions cs ON cs.id=pr.chat_id
+ JOIN pr_feedback pf ON pf.workspace_id=pr.workspace_id AND pf.pr_url=pr.pr_url
+ WHERE pr.workspace_id=$4 AND pr.user_id=$1
+ AND NOT cs.archived AND pr.state='pushed' AND pr.pr_url IS NOT NULL AND coalesce(pr.pr_state, 'open') IN ('open', 'draft')
+ AND pf.unresolved_threads > 0
+ UNION ALL
+ -- A pull request you authored on GitHub was approved in the last two weeks: news, nothing to act on.
+ -- The id carries the approval time, so a later approval of the same PR is a new item.
+ SELECT 'pr_approved:'||g.id||':'||(extract(epoch FROM g.approved_at)*1000)::bigint,'pr_approved',g.title,
+ 'Pull request '||g.repository||'#'||g.number||' approved'||CASE WHEN g.approver<>'' THEN ' by '||g.approver ELSE '' END,
+ g.url,'','',g.approved_at,false,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid
+ FROM github_pr_approvals g
+ WHERE g.workspace_id=$4 AND g.approved_at>now()-interval '14 days'
+ UNION ALL
+ SELECT 'suggestion:'||v.id,'suggestion',ar.title,v.note,'/wiki/'||ar.path,'','',v.created_at,v.state<>'suggested',
+ CASE WHEN v.created_by_type='agent' THEN v.created_by_id END,NULL::uuid,ar.id,NULL::uuid,NULL::uuid
+ FROM artifact_versions v JOIN artifacts ar ON ar.id=v.artifact_id
+ WHERE artifact_visible(ar.audience, ar.owner_user_id, $1::uuid) AND ar.workspace_id=$4 AND v.state IN ('suggested','published','rejected') AND v.based_on_version_id IS NOT NULL
+ UNION ALL
+ SELECT 'mockup:'||v.id,'mockup',ar.title,
+ CASE v.review_state WHEN 'pending' THEN 'Mockup '||v.label||' is waiting for your approval'
+ WHEN 'approved' THEN 'Mockup '||v.label||' approved' ELSE 'Changes requested on mockup '||v.label END,
+ '/artifacts/'||ar.id||'/review','','',
+ v.created_at,(v.review_state<>'pending' OR v.id<>ar.current_version_id),
+ CASE WHEN v.created_by_type='agent' THEN v.created_by_id END,NULL::uuid,ar.id,NULL::uuid,NULL::uuid
+ FROM artifact_versions v JOIN artifacts ar ON ar.id=v.artifact_id
+ WHERE artifact_visible(ar.audience, ar.owner_user_id, $1::uuid) AND ar.workspace_id=$4 AND ar.type='mockup' AND v.review_state IS NOT NULL
+ UNION ALL
+ -- Workflow gates are private to the person who started the run.
+ -- A scheduled task's result, and a connector tool waiting for a yes or no; both private.
+ SELECT 'scheduled:'||r.id,'scheduled',st.name,CASE WHEN r.state='failed' THEN 'Failed: '||r.error ELSE left(r.summary,240) END,
+ coalesce(CASE WHEN st.kind='custom_app' THEN coalesce('/apps/'||ca.slug,'/scheduled') WHEN r.workflow_run_id IS NOT NULL THEN '/workflows/runs/'||r.workflow_run_id WHEN r.chat_id IS NOT NULL AND r.trigger_message_id IS NOT NULL THEN '/chat/'||r.chat_id||'?message='||r.trigger_message_id ELSE '/chat/'||r.chat_id END,'/scheduled'),'','',r.finished_at,false,NULL::uuid,NULL::uuid,NULL::uuid,r.chat_id::uuid,cs.space_id::uuid
+ FROM scheduled_task_runs r JOIN scheduled_tasks st ON st.id=r.task_id LEFT JOIN custom_apps ca ON ca.id=st.custom_app_id LEFT JOIN chat_sessions cs ON cs.id=r.chat_id
+ WHERE st.workspace_id=$4 AND st.user_id=$1 AND r.finished_at IS NOT NULL
+ AND ((st.kind='custom_app' AND r.state='failed') OR (st.kind<>'custom_app' AND r.state IN ('done','failed')))
+ UNION ALL
+ SELECT 'connector_approval:'||a.id,'connector_approval',cn.name,'Wants to use '||a.tool,'/chat/'||a.chat_id,'','',a.created_at,a.state<>'pending',NULL::uuid,NULL::uuid,NULL::uuid,cs.id::uuid,cs.space_id::uuid
+ FROM connector_approvals a JOIN connectors cn ON cn.id=a.connector_id LEFT JOIN chat_sessions cs ON cs.id=a.chat_id
+ WHERE a.workspace_id=$4 AND a.user_id=$1 AND a.state='pending'
+ UNION ALL
+ -- A request with an API secret waiting for a yes or no, and a secret about to stop working; both private.
+ SELECT 'secret_approval:'||a.id,'secret_approval',us.name,'Wants to send '||a.method||' to '||coalesce(substring(a.url FROM '^[a-z]+://([^/?#]+)'),a.url),'/chat/'||a.chat_id,'','',a.created_at,a.state<>'pending',NULL::uuid,NULL::uuid,NULL::uuid,cs.id::uuid,cs.space_id::uuid
+ FROM user_secret_approvals a JOIN user_secrets us ON us.id=a.secret_id LEFT JOIN chat_sessions cs ON cs.id=a.chat_id
+ WHERE a.workspace_id=$4 AND a.user_id=$1 AND a.state='pending'
+ UNION ALL
+ SELECT 'vm_dep_approval:'||r.id,'vm_dep_approval',
+ CASE
+   WHEN r.kind='capability' THEN 'VM capability: '||r.capability
+   WHEN r.kind='space_packages' THEN 'Update Space Nix packages'
+   ELSE 'Install '||coalesce(array_length(r.packages,1),0)::text||' Nix package(s)'
+ END,
+ coalesce(nullif(r.reason,''), CASE WHEN r.kind='capability' THEN 'Wants to enable '||r.capability ELSE array_to_string(r.packages, ', ') END),
+ '/chat/'||r.chat_id,'','',r.created_at,r.state<>'pending',NULL::uuid,r.run_id,NULL::uuid,cs.id::uuid,cs.space_id::uuid
+ FROM vm_dependency_requests r LEFT JOIN chat_sessions cs ON cs.id=r.chat_id
+ WHERE r.workspace_id=$4 AND r.user_id=$1 AND r.state='pending'
+ UNION ALL
+ SELECT 'secret_expiring:'||us.id||':'||extract(epoch FROM us.expires_at)::bigint,'secret_expiring',us.name,
+ CASE WHEN us.expires_at<=now() THEN 'Expired. Replace it to keep using it.' ELSE 'Expires within a day. Replace it to keep using it.' END,
+ '/settings?section=secrets&tab=api&secret='||us.id,'','',us.expires_at-interval '1 day',false,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid
+ FROM user_secrets us
+ WHERE us.workspace_id=$4 AND us.user_id=$1 AND us.expires_at<now()+interval '1 day'
+ UNION ALL
+ SELECT 'workflow_gate:'||s.id,'workflow_gate',wr.name,'A workflow step is waiting for your approval','/workflows/runs/'||wr.id,'','',s.created_at,s.state<>'waiting',NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid
+ FROM workflow_steps s JOIN workflow_runs wr ON wr.id=s.run_id
+ WHERE wr.workspace_id=$4 AND wr.user_id=$1 AND (s.state='waiting' OR s.decision<>'')
+ UNION ALL
+ -- Space Coordinator child threads paused on their token budget or a harness rate limit.
+ SELECT ('budget_paused:'||cs.id)::text, 'budget_paused'::text,
+ coalesce(nullif(cs.title, ''), 'Child thread')::text,
+ CASE cs.budget_paused_reason
+   WHEN 'rate_limit' THEN 'Paused after hitting a provider rate limit — continue when ready or stop & summarize'
+   ELSE 'Paused after reaching its token budget cap (' || coalesce(cs.token_budget_cap::text, 'cap') || ' tokens) — continue with more tokens or stop & summarize'
+ END::text,
+ ('/chat/'||cs.id)::text, ''::text, ''::text, cs.updated_at,
+ (cs.coordinator_state <> 'paused_budget'), cs.agent_id, cs.current_run_id, NULL::uuid, cs.id::uuid, cs.space_id::uuid
+ FROM chat_sessions cs
+ WHERE cs.workspace_id=$4 AND cs.created_by=$1
+   AND cs.parent_coordinator_chat_id IS NOT NULL AND NOT cs.archived
+   AND cs.coordinator_state='paused_budget'
+ UNION ALL
+ -- Space Coordinator memory proposals waiting for approval into Space memory.
+ SELECT ('space_memory_proposal:'||smp.id)::text, 'space_memory_proposal'::text,
+ smp.title::text,
+ coalesce(nullif(smp.why, ''), left(smp.fact, 240))::text,
+ ('/spaces/'||smp.space_id)::text, ''::text, ''::text, smp.created_at,
+ (smp.state <> 'pending'), NULL::uuid, smp.run_id, NULL::uuid, smp.coordinator_chat_id::uuid, smp.space_id::uuid
+ FROM space_memory_proposals smp
+ WHERE smp.workspace_id=$4 AND smp.user_id=$1 AND smp.state='pending'
+ UNION ALL
+ -- Proposal-gated skills (agent-proposed, auto-mined from friction, or Curator cleanup).
+ SELECT ('skill_proposal:'||sp.id)::text, 'skill_proposal'::text,
+ CASE sp.kind
+   WHEN 'curator_cleanup' THEN 'Remove stale skill: '||sp.name
+   WHEN 'auto_mined' THEN 'Learned skill: '||sp.name
+   ELSE 'Skill proposal: '||sp.name
+ END::text,
+ coalesce(nullif(sp.evidence_summary,''), nullif(sp.rationale,''), left(sp.description, 240))::text,
+ CASE
+   WHEN sp.chat_id IS NOT NULL THEN '/chat/'||sp.chat_id
+   WHEN sp.scope='space' AND sp.target_id<>'' THEN '/spaces/'||sp.target_id
+   ELSE '/settings?section=personas'
+ END::text,
+ ''::text, ''::text, sp.created_at,
+ (sp.status <> 'pending'), NULL::uuid, sp.source_run_id, NULL::uuid, sp.chat_id::uuid, cs.space_id::uuid
+ FROM skill_proposals sp LEFT JOIN chat_sessions cs ON cs.id=sp.chat_id
+ WHERE sp.workspace_id=$4 AND sp.status='pending'
+   AND (sp.chat_id IS NULL OR cs.created_by=$1)
+)
+SELECT items.id, items.kind, items.title, items.summary, items.href, items.project, items.ticket_key, items.created_at, items.resolved,
+ items.run_id, items.artifact_id, items.chat_id, items.space_id, ag.id AS agent_id, coalesce(ag.handle,'')::text AS agent_handle, coalesce(ag.name,'')::text AS agent_name, coalesce(ag.color_index,0)::int AS agent_color_index,
+ false::boolean AS read,
+ (count(*) FILTER (WHERE NOT items.resolved) OVER ())::int AS unread_count
+FROM items LEFT JOIN inbox_reads rd ON rd.user_id=$1 AND rd.item_id=items.id
+LEFT JOIN agents ag ON ag.id=items.agent_id
+WHERE ($2::text IS NULL OR items.project=$2)
+  AND ($3::uuid IS NULL OR items.space_id=$3)
+  AND (rd.read_at IS NULL OR rd.read_at<items.created_at)
+ORDER BY items.resolved,
+ CASE WHEN items.kind IN ('merged','pr_approved') OR (items.kind='scheduled' AND items.summary NOT LIKE 'Failed: %') THEN 2 WHEN items.kind='mention' THEN 1 ELSE 0 END,
+ items.created_at DESC,items.id LIMIT 500
