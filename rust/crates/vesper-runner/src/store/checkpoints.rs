@@ -68,3 +68,21 @@ WHERE repo_url = $2 AND branch = $3 AND deleted_at IS NULL"#,
     .await
     .map(|_| ())
 }
+
+/// `OpenChatCheckpoints` (`checkpoints.sql`), reading only each row's id:
+/// the runner only asks whether there are any.
+pub async fn open_chat_checkpoint_ids<'e>(
+    db: impl PgExecutor<'e>,
+    chat_id: Uuid,
+    repo_url: &str,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT id, workspace_id, run_id, chat_id, repo_url, branch, commit_sha, tree_sha, source_branch, has_uncommitted, recovered_by_run_id, last_checked_pr_sha, created_at, deleted_at FROM run_checkpoints
+WHERE chat_id = $1::uuid AND repo_url = $2 AND deleted_at IS NULL
+ORDER BY created_at, id",
+    )
+    .bind(chat_id)
+    .bind(repo_url)
+    .fetch_all(db)
+    .await
+}
