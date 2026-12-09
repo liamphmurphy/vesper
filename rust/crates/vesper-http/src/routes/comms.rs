@@ -177,10 +177,7 @@ pub fn router() -> Router<AppState> {
             get(list_mail_followups).post(create_mail_followup),
         )
         .route("/api/v1/mail/followups/due", get(list_due_mail_followups))
-        .route(
-            "/api/v1/mail/followups/{id}",
-            patch(update_mail_followup),
-        )
+        .route("/api/v1/mail/followups/{id}", patch(update_mail_followup))
         .route(
             "/api/v1/mail/newsletters/digest",
             get(get_mail_newsletter_digest),
@@ -200,10 +197,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/mail/drafts/{id}",
             patch(update_mail_draft).delete(delete_mail_draft),
         )
-        .route(
-            "/api/v1/mail/drafts/{id}/approve",
-            post(approve_mail_draft),
-        )
+        .route("/api/v1/mail/drafts/{id}/approve", post(approve_mail_draft))
         .route("/api/v1/mail/drafts/{id}/reject", post(reject_mail_draft))
         // --- Connectors ---
         .route(
@@ -330,7 +324,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/recordings/{id}/export-knowledge",
             post(export_recording_knowledge),
         )
-        .route("/api/v1/recordings/{id}/notes", patch(upsert_recording_notes))
+        .route(
+            "/api/v1/recordings/{id}/notes",
+            patch(upsert_recording_notes),
+        )
         .route(
             "/api/v1/recordings/{id}/copilot-context",
             post(recording_copilot_context),
@@ -354,7 +351,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/messaging-bridge/status", get(get_msgbridge_status))
         .route("/api/v1/messaging-bridge/test", post(test_msgbridge))
-        .route("/api/v1/messaging-bridge/triage", get(list_msgbridge_triage))
+        .route(
+            "/api/v1/messaging-bridge/triage",
+            get(list_msgbridge_triage),
+        )
         .route(
             "/api/v1/messaging-bridge/inbound",
             post(handle_msgbridge_inbound),
@@ -724,10 +724,7 @@ fn media_provider_json(v: &ProviderView) -> Value {
         map.insert("description".to_owned(), json!(v.descriptor.description));
     }
     if !v.unavailable_reason.is_empty() {
-        map.insert(
-            "unavailable_reason".to_owned(),
-            json!(v.unavailable_reason),
-        );
+        map.insert("unavailable_reason".to_owned(), json!(v.unavailable_reason));
     }
     out
 }
@@ -1060,11 +1057,7 @@ struct CreateMailRuleBody {
     enabled: Option<bool>,
 }
 
-async fn create_mail_rule(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_mail_rule(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let b: CreateMailRuleBody = read_json(body, MAX_JSON_BODY).await?;
     let row = mail_service(&state)?
@@ -1294,7 +1287,12 @@ async fn list_mail_folders(
     Query(q): Query<MailFoldersQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let account_id = match q.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let account_id = match q
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(raw) => Some(parse_uuid_param(raw, "account_id")?),
         None => None,
     };
@@ -1327,7 +1325,12 @@ async fn list_mail_messages(
     Query(q): Query<MailMessagesQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let account_id = match q.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let account_id = match q
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(raw) => Some(parse_uuid_param(raw, "account_id")?),
         None => None,
     };
@@ -1346,10 +1349,7 @@ async fn list_mail_messages(
     let msgs = mail_service(&state)?
         .list_messages(user.workspace_id, user.id, &filter)
         .await?;
-    Ok(json_no_store(
-        StatusCode::OK,
-        &json!({ "messages": msgs }),
-    ))
+    Ok(json_no_store(StatusCode::OK, &json!({ "messages": msgs })))
 }
 
 async fn update_mail_message(
@@ -1684,11 +1684,7 @@ struct UpdateSmtpBody {
     smtp_port: i32,
 }
 
-async fn update_mail_smtp(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn update_mail_smtp(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let b: UpdateSmtpBody = read_json(body, MAX_JSON_BODY).await?;
     let cfg = mail_service(&state)?
@@ -1720,11 +1716,7 @@ async fn list_mail_drafts(
     Ok(json_no_store(StatusCode::OK, &json!({ "drafts": drafts })))
 }
 
-async fn create_mail_draft(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_mail_draft(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let input: DraftInput = read_json(body, MAX_JSON_BODY).await?;
     let draft = mail_service(&state)?
@@ -1919,11 +1911,7 @@ struct CreateConnectorBody {
     oauth_scopes: Option<Vec<String>>,
 }
 
-async fn create_connector(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_connector(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let b: CreateConnectorBody = read_json(body, MAX_JSON_BODY).await?;
     let ws = user.workspace_id;
@@ -2251,14 +2239,13 @@ async fn list_connector_approvals(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let chat_id = parse_uuid_param(&id, "id")?;
-    let owner: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT created_by FROM chat_sessions WHERE id = $1 AND workspace_id = $2",
-    )
-    .bind(chat_id)
-    .bind(user.workspace_id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("get chat session", e))?;
+    let owner: Option<(Uuid,)> =
+        sqlx::query_as("SELECT created_by FROM chat_sessions WHERE id = $1 AND workspace_id = $2")
+            .bind(chat_id)
+            .bind(user.workspace_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| ApiError::internal("get chat session", e))?;
     if owner.map(|r| r.0) != Some(user.id) {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -2268,18 +2255,25 @@ async fn list_connector_approvals(
     }
 
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(Uuid, Uuid, String, String, Value, Option<Uuid>, DateTime<Utc>)> =
-        sqlx::query_as(
-            "SELECT a.id, a.connector_id, c.name, a.tool, a.arguments, a.persona_id, a.created_at \
+    let rows: Vec<(
+        Uuid,
+        Uuid,
+        String,
+        String,
+        Value,
+        Option<Uuid>,
+        DateTime<Utc>,
+    )> = sqlx::query_as(
+        "SELECT a.id, a.connector_id, c.name, a.tool, a.arguments, a.persona_id, a.created_at \
              FROM connector_approvals a \
              JOIN connectors c ON c.id = a.connector_id \
              WHERE a.chat_id = $1 AND a.state = 'pending' \
              ORDER BY a.created_at ASC",
-        )
-        .bind(chat_id)
-        .fetch_all(&state.pool)
-        .await
-        .map_err(|e| ApiError::internal("list connector approvals", e))?;
+    )
+    .bind(chat_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("list connector approvals", e))?;
 
     let approvals: Vec<Value> = rows
         .into_iter()
@@ -2378,14 +2372,13 @@ async fn list_connector_proposals(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let chat_id = parse_uuid_param(&id, "id")?;
-    let owner: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT created_by FROM chat_sessions WHERE id = $1 AND workspace_id = $2",
-    )
-    .bind(chat_id)
-    .bind(user.workspace_id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("get chat session", e))?;
+    let owner: Option<(Uuid,)> =
+        sqlx::query_as("SELECT created_by FROM chat_sessions WHERE id = $1 AND workspace_id = $2")
+            .bind(chat_id)
+            .bind(user.workspace_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| ApiError::internal("get chat session", e))?;
     if owner.map(|r| r.0) != Some(user.id) {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -2511,7 +2504,10 @@ async fn list_calendar_sources(State(state): State<AppState>, ext: Extensions) -
         .list_sources(user.workspace_id, user.id)
         .await?;
     let items_json: Vec<Value> = items.iter().map(cal_source_json).collect();
-    Ok(json_no_store(StatusCode::OK, &json!({ "sources": items_json })))
+    Ok(json_no_store(
+        StatusCode::OK,
+        &json!({ "sources": items_json }),
+    ))
 }
 
 async fn upsert_calendar_source(
@@ -2734,7 +2730,12 @@ async fn list_calendar_reminders(
     Query(q): Query<CalendarRemindersQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let completed = match q.completed.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let completed = match q
+        .completed
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some("true" | "1") => Some(true),
         Some("false" | "0") => Some(false),
         Some(_) => {
@@ -2821,7 +2822,12 @@ async fn list_calendar_proposals(
     Query(q): Query<CalendarProposalsQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let session_id = match q.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let session_id = match q
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(raw) => Some(parse_uuid_param(raw, "session_id")?),
         None => None,
     };
@@ -2861,12 +2867,10 @@ async fn approve_calendar_proposals_batch(
         if let Some(sid) = item.proposal.session_id
             && bumped.insert(sid)
         {
-            let _ = sqlx::query(
-                "UPDATE chat_sessions SET revision = revision + 1 WHERE id = $1",
-            )
-            .bind(sid)
-            .execute(&state.pool)
-            .await;
+            let _ = sqlx::query("UPDATE chat_sessions SET revision = revision + 1 WHERE id = $1")
+                .bind(sid)
+                .execute(&state.pool)
+                .await;
         }
     }
     Ok(json_no_store(
@@ -2894,7 +2898,10 @@ async fn approve_calendar_proposal(
             .execute(&state.pool)
             .await;
     }
-    Ok(json_no_store(StatusCode::OK, &cal_approve_proposal_json(&res)))
+    Ok(json_no_store(
+        StatusCode::OK,
+        &cal_approve_proposal_json(&res),
+    ))
 }
 
 async fn reject_calendar_proposal(
@@ -2924,11 +2931,7 @@ async fn get_calendar_focus(State(state): State<AppState>, ext: Extensions) -> H
     Ok(json_no_store(StatusCode::OK, &cal_focus_json(&fs)))
 }
 
-async fn set_calendar_focus(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn set_calendar_focus(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let input: SetFocusStateInput = read_json(body, MAX_JSON_BODY).await?;
     let fs = calendar_service(&state)?
@@ -2956,7 +2959,10 @@ async fn list_calendar_places(
         )
         .await?;
     let items_json: Vec<Value> = items.iter().map(cal_saved_place_json).collect();
-    Ok(json_no_store(StatusCode::OK, &json!({ "places": items_json })))
+    Ok(json_no_store(
+        StatusCode::OK,
+        &json!({ "places": items_json }),
+    ))
 }
 
 async fn upsert_calendar_place(
@@ -3010,18 +3016,22 @@ async fn list_recordings(
     Query(q): Query<ListRecordingsQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let space_id = match q.space_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(parse_uuid_param(raw, "space_id")?),
-        None => None,
-    };
-    let search_q = q
-        .q
+    let space_id = match q
+        .space_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or_else(|| q.query.as_deref().map(str::trim))
-        .unwrap_or("")
-        .to_owned();
+    {
+        Some(raw) => Some(parse_uuid_param(raw, "space_id")?),
+        None => None,
+    };
+    let search_q =
+        q.q.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| q.query.as_deref().map(str::trim))
+            .unwrap_or("")
+            .to_owned();
     let filter = RecordingListFilter {
         space_id,
         source_kind: q.source_kind.unwrap_or_default().trim().to_owned(),
@@ -3037,11 +3047,7 @@ async fn list_recordings(
     ))
 }
 
-async fn create_recording(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_recording(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let input: CreateRecordingInput = read_optional_json(body, MAX_JSON_BODY).await?;
     let rec = recordings_service(&state)?
@@ -3063,13 +3069,12 @@ async fn search_recordings(
     Query(q): Query<SearchRecordingsQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let query = q
-        .q
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| q.query.as_deref().map(str::trim))
-        .unwrap_or("");
+    let query =
+        q.q.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| q.query.as_deref().map(str::trim))
+            .unwrap_or("");
     let hits = recordings_service(&state)?
         .search_transcripts(
             user.workspace_id,
@@ -3254,11 +3259,7 @@ async fn list_voiceprints(State(state): State<AppState>, ext: Extensions) -> Han
     ))
 }
 
-async fn upsert_voiceprint(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn upsert_voiceprint(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let input: UpsertVoiceprintInput = read_json(body, MAX_JSON_BODY).await?;
     let vp = recordings_service(&state)?

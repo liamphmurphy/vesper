@@ -1515,7 +1515,10 @@ async fn draft_pr_thread_reply_tool(ctx: ToolContext, args: Value) -> Result<Val
         .map_err(map_githubpr_err)?;
 
     if input.in_reply_to_id > 0 {
-        body = format!("_(Draft reply to comment #{})_\n\n{body}", input.in_reply_to_id);
+        body = format!(
+            "_(Draft reply to comment #{})_\n\n{body}",
+            input.in_reply_to_id
+        );
     }
 
     let comment = st
@@ -2051,7 +2054,11 @@ async fn wait_for_copilot_command(
         }
         if start.elapsed() >= timeout {
             if let Ok(true) = svc
-                .cancel_copilot_command(user_id, cmd_id, "Co-Pilot command timed out before completion.")
+                .cancel_copilot_command(
+                    user_id,
+                    cmd_id,
+                    "Co-Pilot command timed out before completion.",
+                )
                 .await
             {
                 notify_copilot_hub(deps, chat_id, cmd_id);
@@ -2212,7 +2219,10 @@ async fn browser_act_tool(ctx: ToolContext, args: Value) -> Result<Value, McpErr
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "browser_act").await?;
     let input: BrowserActIn = parse_args(args)?;
     let action = input.action.trim().to_ascii_lowercase();
-    if !matches!(action.as_str(), "click" | "type" | "select" | "scroll" | "wait") {
+    if !matches!(
+        action.as_str(),
+        "click" | "type" | "select" | "scroll" | "wait"
+    ) {
         return Err(McpError::invalid(
             "action: must be one of click, type, select, scroll, wait",
         ));
@@ -2387,9 +2397,7 @@ async fn browser_act_tool(ctx: ToolContext, args: Value) -> Result<Value, McpErr
                 screenshot: false,
                 captcha_detected: false,
                 captcha_reason: String::new(),
-                message: format!(
-                    "{msg} Stop acting on the tab until the person resumes Co-Pilot."
-                ),
+                message: format!("{msg} Stop acting on the tab until the person resumes Co-Pilot."),
             });
         }
         CMD_FAILED => {
@@ -2560,7 +2568,12 @@ async fn compare_eval_runs_tool(ctx: ToolContext, args: Value) -> Result<Value, 
         .map_err(|_| McpError::invalid("candidate_run_id: must be a UUID"))?;
 
     let cmp = svc
-        .compare_runs(ctx.caller.agent.workspace_id, scope.user_id, base_id, cand_id)
+        .compare_runs(
+            ctx.caller.agent.workspace_id,
+            scope.user_id,
+            base_id,
+            cand_id,
+        )
         .await?;
     to_json_value(&cmp)
 }
@@ -3084,11 +3097,10 @@ async fn sync_folder_now_tool(ctx: ToolContext, args: Value) -> Result<Value, Mc
     let ws = ctx.caller.agent.workspace_id;
     let uid = scope.user_id;
     let handle = tokio::runtime::Handle::current();
-    let (view, report) = tokio::task::spawn_blocking(move || {
-        handle.block_on(svc.sync_now(ws, uid, sync_id))
-    })
-    .await
-    .map_err(|e| McpError::internal(format!("sync_folder_now task failed: {e}")))??;
+    let (view, report) =
+        tokio::task::spawn_blocking(move || handle.block_on(svc.sync_now(ws, uid, sync_id)))
+            .await
+            .map_err(|e| McpError::internal(format!("sync_folder_now task failed: {e}")))??;
     Ok(json!({ "sync": view, "report": report }))
 }
 
@@ -3097,18 +3109,14 @@ async fn sync_folder_now_tool(ctx: ToolContext, args: Value) -> Result<Value, Mc
 // ---------------------------------------------------------------------------
 
 fn is_valid_header_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn is_valid_query_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
-        && s.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'[' | b']')
-        })
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'[' | b']'))
 }
 
 fn is_valid_hostname(s: &str) -> bool {
@@ -3119,8 +3127,13 @@ fn is_valid_hostname(s: &str) -> bool {
         let bytes = label.as_bytes();
         !bytes.is_empty()
             && bytes.len() <= 63
-            && bytes[0].is_ascii_lowercase().then_some(()).or_else(|| bytes[0].is_ascii_digit().then_some(())).is_some()
-            && (bytes[bytes.len() - 1].is_ascii_lowercase() || bytes[bytes.len() - 1].is_ascii_digit())
+            && bytes[0]
+                .is_ascii_lowercase()
+                .then_some(())
+                .or_else(|| bytes[0].is_ascii_digit().then_some(()))
+                .is_some()
+            && (bytes[bytes.len() - 1].is_ascii_lowercase()
+                || bytes[bytes.len() - 1].is_ascii_digit())
             && bytes
                 .iter()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
@@ -3478,7 +3491,13 @@ async fn save_file_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError
     let key = chat_attachment_key(ws, scope.user_id);
     let body = Cursor::new(raw);
     blobs
-        .put(DEFAULT_ARTIFACT_BUCKET, &key, body, size as u64, &content_type)
+        .put(
+            DEFAULT_ARTIFACT_BUCKET,
+            &key,
+            body,
+            size as u64,
+            &content_type,
+        )
         .await
         .map_err(|e| McpError::internal(format!("blob put failed: {e}")))?;
 
@@ -3686,15 +3705,24 @@ mod tests {
             normalize_secret_host("https://API.Example.com:8443/v1?x=1").unwrap(),
             "api.example.com"
         );
-        assert_eq!(normalize_secret_host("127.0.0.1:8080").unwrap(), "127.0.0.1");
+        assert_eq!(
+            normalize_secret_host("127.0.0.1:8080").unwrap(),
+            "127.0.0.1"
+        );
         assert!(normalize_secret_host("*.example.com").is_err());
         assert!(normalize_secret_host("").is_err());
 
         assert_eq!(valid_secret_placement("bearer", "ignored").unwrap(), "");
-        assert_eq!(valid_secret_placement("header", "X-Api-Key").unwrap(), "X-Api-Key");
+        assert_eq!(
+            valid_secret_placement("header", "X-Api-Key").unwrap(),
+            "X-Api-Key"
+        );
         assert!(valid_secret_placement("header", "Host").is_err());
         assert!(valid_secret_placement("header", "bad header").is_err());
-        assert_eq!(valid_secret_placement("query", "api_key").unwrap(), "api_key");
+        assert_eq!(
+            valid_secret_placement("query", "api_key").unwrap(),
+            "api_key"
+        );
         assert!(valid_secret_placement("cookie", "sid").is_err());
     }
 

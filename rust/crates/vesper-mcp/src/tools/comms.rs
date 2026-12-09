@@ -38,7 +38,9 @@ use vesper_comms::media::{
     MusicRunner, StartChatMusicInput,
 };
 use vesper_comms::msgbridge::Service as MsgBridgeService;
-use vesper_comms::pdfrender::{Margins, Native as NativePdfRenderer, PdfRenderError, Request as PdfRequest};
+use vesper_comms::pdfrender::{
+    Margins, Native as NativePdfRenderer, PdfRenderError, Request as PdfRequest,
+};
 use vesper_comms::recordings::{
     ActionItem, ListFilter as RecordingListFilter, MatchSpeakersInput, MeetingAttendee,
     Service as RecordingsService, SpeakerClusterInput, UpdateInput as RecordingUpdateInput,
@@ -169,10 +171,9 @@ async fn keep_chat_file_with_detail(
     detail: &str,
     data: &[u8],
 ) -> Result<SavedLibraryFile, McpError> {
-    let blobs = deps
-        .blobs
-        .as_ref()
-        .ok_or_else(|| McpError::conflict("saving files to Library is not available on this server"))?;
+    let blobs = deps.blobs.as_ref().ok_or_else(|| {
+        McpError::conflict("saving files to Library is not available on this server")
+    })?;
     let clean_name = chat_attachment_name(filename);
     let clean_name = if clean_name.is_empty() {
         "file.bin".to_owned()
@@ -763,9 +764,9 @@ async fn require_mail_chat_scope(
     let svc = deps
         .extension::<MailService>()
         .ok_or_else(|| McpError::conflict("Mail Butler is not available on this server"))?;
-    let scope = chat_scope_for(deps, caller)
-        .await?
-        .ok_or_else(|| McpError::conflict(format!("{tool_name} only works in a chat with a person")))?;
+    let scope = chat_scope_for(deps, caller).await?.ok_or_else(|| {
+        McpError::conflict(format!("{tool_name} only works in a chat with a person"))
+    })?;
     Ok((svc, scope))
 }
 
@@ -875,7 +876,10 @@ async fn mail_search(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
             }
             obj.insert("subject".into(), json!(m.subject));
             if let Some(ts) = m.received_at {
-                obj.insert("received_at".into(), json!(ts.format("%Y-%m-%dT%H:%M:%SZ").to_string()));
+                obj.insert(
+                    "received_at".into(),
+                    json!(ts.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                );
             }
             Value::Object(obj)
         })
@@ -924,13 +928,12 @@ async fn mail_list_rules(ctx: ToolContext, _args: Value) -> Result<Value, McpErr
     let rules = svc
         .list_rules(ctx.caller.agent.workspace_id, s.user_id)
         .await?;
-    let contacts_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM mail_contacts WHERE account_id = $1",
-    )
-    .bind(acct.id)
-    .fetch_one(&ctx.deps.pool)
-    .await
-    .unwrap_or(0);
+    let contacts_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mail_contacts WHERE account_id = $1")
+            .bind(acct.id)
+            .fetch_one(&ctx.deps.pool)
+            .await
+            .unwrap_or(0);
     let out: Vec<Value> = rules
         .into_iter()
         .map(|r| {
@@ -1825,7 +1828,9 @@ fn parse_flexible(field: &str, raw: &str) -> Result<Option<(DateTime<Utc>, bool)
     {
         return Ok(Some((Utc.from_utc_datetime(&naive), true)));
     }
-    Err(McpError::invalid(format!("{field}: must be RFC3339 or YYYY-MM-DD")))
+    Err(McpError::invalid(format!(
+        "{field}: must be RFC3339 or YYYY-MM-DD"
+    )))
 }
 
 fn parse_flexible_time(field: &str, raw: &str) -> Result<Option<DateTime<Utc>>, McpError> {
@@ -1833,13 +1838,11 @@ fn parse_flexible_time(field: &str, raw: &str) -> Result<Option<DateTime<Utc>>, 
 }
 
 fn parse_flexible_end(field: &str, raw: &str) -> Result<Option<DateTime<Utc>>, McpError> {
-    Ok(parse_flexible(field, raw)?.map(|(t, date_only)| {
-        if date_only {
-            t + Duration::days(1)
-        } else {
-            t
-        }
-    }))
+    Ok(parse_flexible(field, raw)?.map(
+        |(t, date_only)| {
+            if date_only { t + Duration::days(1) } else { t }
+        },
+    ))
 }
 
 fn start_of_today_utc(now: DateTime<Utc>) -> DateTime<Utc> {
@@ -1993,7 +1996,11 @@ async fn find_free_slots(ctx: ToolContext, args: Value) -> Result<Value, McpErro
     let svc = require_calendar(&ctx.deps)?;
     let start = parse_flexible_time("start", &input.start)?.unwrap_or_else(Utc::now);
     let end = parse_flexible_end("end", &input.end)?.unwrap_or_else(|| start + Duration::days(7));
-    let max_slots = if input.max_slots == 0 { 20 } else { input.max_slots };
+    let max_slots = if input.max_slots == 0 {
+        20
+    } else {
+        input.max_slots
+    };
     let slots = svc
         .find_free_slots(
             ctx.caller.agent.workspace_id,
@@ -2211,7 +2218,8 @@ async fn save_place(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     } else {
         Some(parse_uuid("id", &input.id)?)
     };
-    let active_from = (!input.active_from.trim().is_empty()).then(|| input.active_from.trim().to_owned());
+    let active_from =
+        (!input.active_from.trim().is_empty()).then(|| input.active_from.trim().to_owned());
     let active_to = (!input.active_to.trim().is_empty()).then(|| input.active_to.trim().to_owned());
     let place = svc
         .upsert_saved_place(
@@ -2396,14 +2404,15 @@ async fn propose_connector(ctx: ToolContext, args: Value) -> Result<Value, McpEr
     let input: ProposeConnectorIn = parse_args(args)?;
     let s = chat_scope_for(&ctx.deps, &ctx.caller)
         .await?
-        .ok_or_else(|| McpError::conflict("propose_connector only works in a chat with a persona"))?;
-    let persona_id = s
-        .persona_id
-        .ok_or_else(|| McpError::conflict("propose_connector only works in a chat with a persona"))?;
-    let run_id = ctx
-        .caller
-        .run_id
-        .ok_or_else(|| McpError::conflict("propose_connector only works in a chat with a persona"))?;
+        .ok_or_else(|| {
+            McpError::conflict("propose_connector only works in a chat with a persona")
+        })?;
+    let persona_id = s.persona_id.ok_or_else(|| {
+        McpError::conflict("propose_connector only works in a chat with a persona")
+    })?;
+    let run_id = ctx.caller.run_id.ok_or_else(|| {
+        McpError::conflict("propose_connector only works in a chat with a persona")
+    })?;
 
     let can_create: Option<bool> = sqlx::query_scalar(
         "SELECT can_create_connectors FROM personas \
@@ -4279,9 +4288,9 @@ mod tests {
                     .as_array()
                     .unwrap_or_else(|| panic!("required for {} is not an array", tool.name));
                 for field in req_arr {
-                    let key = field
-                        .as_str()
-                        .unwrap_or_else(|| panic!("required item in {} is not a string", tool.name));
+                    let key = field.as_str().unwrap_or_else(|| {
+                        panic!("required item in {} is not a string", tool.name)
+                    });
                     assert!(
                         props.contains_key(key),
                         "required field {key:?} missing from properties of {}",
@@ -4294,7 +4303,10 @@ mod tests {
 
     #[test]
     fn helper_parsers_behave_as_expected() {
-        assert_eq!(pdf_filename("", "Q4 Architecture Review"), "q4-architecture-review.pdf");
+        assert_eq!(
+            pdf_filename("", "Q4 Architecture Review"),
+            "q4-architecture-review.pdf"
+        );
         assert_eq!(pdf_filename("report", "Ignored"), "report.pdf");
         assert_eq!(pdf_filename("report.PDF", "Ignored"), "report.PDF");
         assert_eq!(format_pdf_detail(1, "Letter"), "1 page · Letter");
@@ -4302,9 +4314,15 @@ mod tests {
         assert_eq!(format_pdf_detail(2, ""), "2 pages");
 
         let d = parse_flexible_time("start", "2026-12-10").unwrap().unwrap();
-        assert_eq!(d.format("%Y-%m-%dT%H:%M:%SZ").to_string(), "2026-12-10T00:00:00Z");
+        assert_eq!(
+            d.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "2026-12-10T00:00:00Z"
+        );
         let end = parse_flexible_end("end", "2026-12-10").unwrap().unwrap();
-        assert_eq!(end.format("%Y-%m-%dT%H:%M:%SZ").to_string(), "2026-12-11T00:00:00Z");
+        assert_eq!(
+            end.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "2026-12-11T00:00:00Z"
+        );
         assert!(parse_flexible_time("start", "not-a-date").is_err());
     }
 }

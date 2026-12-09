@@ -30,7 +30,7 @@ use vesper_core::error::AppError;
 use vesper_core::pageview;
 use vesper_core::youtube;
 use vesper_db::models::{
-    Artifact, ArtifactVersion, ChatCanvase as ChatCanvas, ChatCanvasVersion, KnowledgeImport,
+    Artifact, ArtifactVersion, ChatCanvasVersion, ChatCanvase as ChatCanvas, KnowledgeImport,
 };
 use vesper_harness::agentdef::{self, Mode};
 use vesper_knowledge::artifacts::{self, PageChange, Properties};
@@ -92,9 +92,9 @@ fn run_local_tool<F, Fut>(
     ToolContext,
     Value,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, McpError>> + Send>>
-       + Send
-       + Sync
-       + 'static
++ Send
++ Sync
++ 'static
 where
     F: Fn(ToolContext, Value) -> Fut + Send + Sync + Copy + 'static,
     Fut: std::future::Future<Output = Result<Value, McpError>> + 'static,
@@ -2691,7 +2691,9 @@ fn folder_sync_service(deps: &Deps) -> Arc<folder_sync::FolderSyncService> {
     if let Some(svc) = deps.extension::<folder_sync::FolderSyncService>() {
         return svc;
     }
-    Arc::new(folder_sync::FolderSyncService::new((*wiki_service(deps)).clone()))
+    Arc::new(folder_sync::FolderSyncService::new(
+        (*wiki_service(deps)).clone(),
+    ))
 }
 
 fn memory_service(deps: &Deps) -> memory::Service {
@@ -3219,7 +3221,14 @@ async fn search_knowledge(ctx: ToolContext, args: Value) -> Result<Value, McpErr
     {
         let pv = pageview::from();
         if let Ok(sem_matches) = sem
-            .search_pages(ws, pv.user_id, pv.include_agent, None, &input.q, limit as usize)
+            .search_pages(
+                ws,
+                pv.user_id,
+                pv.include_agent,
+                None,
+                &input.q,
+                limit as usize,
+            )
             .await
             && !sem_matches.is_empty()
         {
@@ -3385,10 +3394,7 @@ async fn propose_pattern(ctx: ToolContext, args: Value) -> Result<Value, McpErro
     Ok(ok_with(m))
 }
 
-async fn require_curator(
-    deps: &Deps,
-    caller: &Caller,
-) -> Result<HashMap<String, Mode>, McpError> {
+async fn require_curator(deps: &Deps, caller: &Caller) -> Result<HashMap<String, Mode>, McpError> {
     let (scopes, _) = scopes_for(deps, caller).await?;
     if !wiki::patterns::can_curate(&scopes) {
         return Err(AppError::invalid(
@@ -3518,18 +3524,15 @@ impl PageIn {
 async fn read_page(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input = PageIn::from_args(args)?;
     let ws = ctx.caller.agent.workspace_id;
-    let (r, t) = wiki::backlinks::lookup_ref(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.ref_str,
-    )
-        .await
-        .map_err(|_| {
-            AppError::invalid(
-                "ref",
-                format!("nothing called {:?}; try search_knowledge", input.ref_str),
-            )
-        })?;
+    let (r, t) =
+        wiki::backlinks::lookup_ref(&mut *ctx.deps.pool.acquire().await?, ws, &input.ref_str)
+            .await
+            .map_err(|_| {
+                AppError::invalid(
+                    "ref",
+                    format!("nothing called {:?}; try search_knowledge", input.ref_str),
+                )
+            })?;
     if r.kind == "ticket" {
         return Err(AppError::invalid(
             "ref",
@@ -3549,10 +3552,11 @@ async fn read_page(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
         .await?
         .ok_or_else(|| McpError::not_found("page not found"))?;
     let Some(cur_id) = a.current_version_id else {
-        return Err(
-            AppError::invalid("ref", format!("{:?} is only a suggestion so far", input.ref_str))
-                .into(),
-        );
+        return Err(AppError::invalid(
+            "ref",
+            format!("{:?} is only a suggestion so far", input.ref_str),
+        )
+        .into());
     };
     let v = fetch_artifact_version(&ctx.deps.pool, ws, a.id, cur_id, viewer)
         .await?
@@ -3616,7 +3620,10 @@ async fn read_page(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let mut out = Map::new();
     out.insert("id".into(), json!(a.id));
     out.insert("version_id".into(), json!(v.id));
-    out.insert("properties".into(), json!(artifacts::decode_properties(&v.properties)));
+    out.insert(
+        "properties".into(),
+        json!(artifacts::decode_properties(&v.properties)),
+    );
     out.insert("title".into(), json!(a.title));
     out.insert("type".into(), json!(a.r#type));
     out.insert("version".into(), json!(v.label));
@@ -3658,7 +3665,11 @@ async fn write_note(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     }
     let guard = ingestguard::scan(
         Surface::Knowledge,
-        &[input.path.as_str(), input.body.as_str(), input.note.as_str()],
+        &[
+            input.path.as_str(),
+            input.body.as_str(),
+            input.note.as_str(),
+        ],
     );
     if guard.blocked {
         return Err(AppError::invalid("body", guard.error_message()).into());
@@ -3704,24 +3715,16 @@ struct BacklinksIn {
 async fn get_backlinks(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: BacklinksIn = parse_args(args)?;
     let ws = ctx.caller.agent.workspace_id;
-    let (r, t) = wiki::backlinks::lookup_ref(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.r#ref,
-    )
-        .await
-        .map_err(|_| {
-            AppError::invalid(
-                "ref",
-                format!("nothing called {:?}; try search_knowledge", input.r#ref),
-            )
-        })?;
-    let bl = wiki::backlinks::backlinks(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &r,
-    )
-    .await?;
+    let (r, t) =
+        wiki::backlinks::lookup_ref(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref)
+            .await
+            .map_err(|_| {
+                AppError::invalid(
+                    "ref",
+                    format!("nothing called {:?}; try search_knowledge", input.r#ref),
+                )
+            })?;
+    let bl = wiki::backlinks::backlinks(&mut *ctx.deps.pool.acquire().await?, ws, &r).await?;
     let mut out = Vec::with_capacity(bl.len());
     for m in bl {
         let mut row = Map::new();
@@ -3743,22 +3746,13 @@ async fn get_backlinks(ctx: ToolContext, args: Value) -> Result<Value, McpError>
 async fn suggest_links(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input = PageIn::from_args(args)?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, _) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.ref_str,
-    )
-    .await?;
+    let (a, _) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.ref_str).await?;
     let target_ref = wiki::backlinks::Ref {
         kind: "artifact".to_owned(),
         id: a.id,
     };
-    let linked = wiki::backlinks::backlinks(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &target_ref,
-    )
-    .await?;
+    let linked =
+        wiki::backlinks::backlinks(&mut *ctx.deps.pool.acquire().await?, ws, &target_ref).await?;
     let mentions = wiki::backlinks::unlinked_mentions(
         &mut *ctx.deps.pool.acquire().await?,
         ws,
@@ -3798,38 +3792,21 @@ async fn list_pages(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: ListPagesIn = parse_args(args)?;
     let ws = ctx.caller.agent.workspace_id;
     if !input.saved_page.is_empty() {
-        let (a, _) = wiki::open_page(
-            &mut *ctx.deps.pool.acquire().await?,
-            ws,
-            &input.saved_page,
-        )
-        .await?;
-        let tbl = wiki::pages::saved_page_query(
-            &mut *ctx.deps.pool.acquire().await?,
-            ws,
-            a.id,
-        )
-        .await?;
+        let (a, _) =
+            wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.saved_page).await?;
+        let tbl =
+            wiki::pages::saved_page_query(&mut *ctx.deps.pool.acquire().await?, ws, a.id).await?;
         return Ok(serde_json::to_value(tbl)?);
     }
-    let tbl = wiki::pages::query_pages(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        input.query,
-    )
-    .await?;
+    let tbl =
+        wiki::pages::query_pages(&mut *ctx.deps.pool.acquire().await?, ws, input.query).await?;
     Ok(serde_json::to_value(tbl)?)
 }
 
 async fn page_outline(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input = PageIn::from_args(args)?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, v) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.ref_str,
-    )
-    .await?;
+    let (a, v) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.ref_str).await?;
     let ls = fetch_links_from_source(&ctx.deps.pool, "artifact", a.id).await?;
     let bs = wiki::backlinks::backlinks(
         &mut *ctx.deps.pool.acquire().await?,
@@ -3866,12 +3843,7 @@ struct PatchPageIn {
 async fn patch_page(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: PatchPageIn = parse_args(args)?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, v) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.r#ref,
-    )
-    .await?;
+    let (a, v) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
     check_canvas_page_body(&ctx.deps.pool, &a).await?;
     if input.base_version != v.id {
         return Err(McpError::conflict(
@@ -3930,12 +3902,7 @@ struct PropertiesIn {
 async fn set_properties(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: PropertiesIn = parse_args(args)?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, v) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.r#ref,
-    )
-    .await?;
+    let (a, v) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
     if input.base_version != v.id {
         return Err(McpError::conflict(
             "this page changed; read it again before setting properties",
@@ -3996,9 +3963,7 @@ async fn apply_literature_source(
     input
         .properties
         .insert("source".into(), json!(input.source));
-    input
-        .properties
-        .insert("type".into(), json!("literature"));
+    input.properties.insert("type".into(), json!("literature"));
     let Some(scope) = chat_scope_for(deps, caller).await? else {
         return Ok(());
     };
@@ -4040,7 +4005,10 @@ async fn apply_literature_source(
         input.title.clone_from(&link_title);
     }
     if input.body.is_empty() && input.template.is_empty() {
-        let mut b = format!("# {}\n\nSource: [{}]({})\n", input.title, link_title, link_url);
+        let mut b = format!(
+            "# {}\n\nSource: [{}]({})\n",
+            input.title, link_title, link_url
+        );
         if !link_summary.is_empty() {
             b.push_str(&format!("\n## Summary\n\n{link_summary}\n"));
         }
@@ -4133,9 +4101,7 @@ async fn capture_note(ctx: ToolContext, args: Value) -> Result<Value, McpError> 
     let mut input: NewPageIn = parse_args(args)?;
     let _ = person_chat_scope(&ctx.deps, &ctx.caller, "capture_note").await?;
     input.folder = "Inbox".to_owned();
-    input
-        .properties
-        .insert("type".into(), json!("fleeting"));
+    input.properties.insert("type".into(), json!("fleeting"));
     input
         .properties
         .insert("zettel_id".into(), json!(Uuid::new_v4().to_string()));
@@ -4159,19 +4125,10 @@ async fn file_capture(ctx: ToolContext, args: Value) -> Result<Value, McpError> 
         return Err(AppError::invalid("folder", "give either folder or merge").into());
     }
     let ws = ctx.caller.agent.workspace_id;
-    let (a, _) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.r#ref,
-    )
-    .await?;
+    let (a, _) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
     let merge_id = if !input.merge.is_empty() {
-        let (target, _) = wiki::open_page(
-            &mut *ctx.deps.pool.acquire().await?,
-            ws,
-            &input.merge,
-        )
-        .await?;
+        let (target, _) =
+            wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.merge).await?;
         Some(target.id)
     } else {
         None
@@ -4207,12 +4164,7 @@ async fn move_page(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: MovePageIn = parse_args(args)?;
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "move_page").await?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, _) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.r#ref,
-    )
-    .await?;
+    let (a, _) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
     let svc = wiki_service(&ctx.deps);
     let moved = svc
         .move_page_as_persona(ws, scope.user_id, a.id, &input.to)
@@ -4263,16 +4215,9 @@ async fn delete_page(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: PageRefIn = parse_args(args)?;
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "delete_page").await?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, _) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.r#ref,
-    )
-    .await?;
+    let (a, _) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
     let svc = wiki_service(&ctx.deps);
-    let gone = svc
-        .delete_page_as_persona(ws, scope.user_id, a.id)
-        .await?;
+    let gone = svc.delete_page_as_persona(ws, scope.user_id, a.id).await?;
     Ok(json!({
         "deleted": gone.id,
         "path": gone.path,
@@ -4385,12 +4330,7 @@ async fn list_page_versions(ctx: ToolContext, args: Value) -> Result<Value, McpE
     let input: PageVersionsIn = parse_args(args)?;
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "list_page_versions").await?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, v) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.r#ref,
-    )
-    .await?;
+    let (a, v) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
     let rows = sqlx::query_as::<_, ArtifactVersion>(&format!(
         "SELECT av.{cols} FROM artifact_versions av \
          JOIN artifacts a ON a.id = av.artifact_id \
@@ -4451,25 +4391,26 @@ async fn restore_page_version(ctx: ToolContext, args: Value) -> Result<Value, Mc
     let input: RestoreVersionIn = parse_args(args)?;
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "restore_page_version").await?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, v) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.r#ref,
-    )
-    .await?;
+    let (a, v) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
     if input.base_version != v.id {
         return Err(McpError::conflict(
             "this page changed; read it again before restoring",
         ));
     }
-    let old = fetch_artifact_version(&ctx.deps.pool, ws, a.id, input.version_id, Some(scope.user_id))
-        .await?
-        .ok_or_else(|| {
-            AppError::invalid(
-                "version_id",
-                format!("no version {} on this page", input.version_id),
-            )
-        })?;
+    let old = fetch_artifact_version(
+        &ctx.deps.pool,
+        ws,
+        a.id,
+        input.version_id,
+        Some(scope.user_id),
+    )
+    .await?
+    .ok_or_else(|| {
+        AppError::invalid(
+            "version_id",
+            format!("no version {} on this page", input.version_id),
+        )
+    })?;
     let Some(old_body) = old.body_md else {
         return Err(AppError::invalid("version_id", "not a text version").into());
     };
@@ -4540,7 +4481,10 @@ async fn attach_file(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
         if input.data.len() / 4 * 3 > max_len + 3 {
             return Err(AppError::invalid(
                 "data",
-                format!("is over the {} MB limit", wiki::assets::PERSONA_ASSET_LIMIT >> 20),
+                format!(
+                    "is over the {} MB limit",
+                    wiki::assets::PERSONA_ASSET_LIMIT >> 20
+                ),
             )
             .into());
         }
@@ -4567,12 +4511,7 @@ async fn list_page_reviews(ctx: ToolContext, args: Value) -> Result<Value, McpEr
     let input: PageRefIn = parse_args(args)?;
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "list_page_reviews").await?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, _) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.r#ref,
-    )
-    .await?;
+    let (a, _) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
     let rows = fetch_page_reviews(&ctx.deps.pool, ws, a.id, Some(scope.user_id)).await?;
     let out: Vec<Value> = rows
         .iter()
@@ -4610,20 +4549,21 @@ async fn withdraw_suggestion(ctx: ToolContext, args: Value) -> Result<Value, Mcp
     let input: WithdrawIn = parse_args(args)?;
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "withdraw_suggestion").await?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, _) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
+    let (a, _) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
+    let v = fetch_artifact_version(
+        &ctx.deps.pool,
         ws,
-        &input.r#ref,
+        a.id,
+        input.version_id,
+        Some(scope.user_id),
     )
-    .await?;
-    let v = fetch_artifact_version(&ctx.deps.pool, ws, a.id, input.version_id, Some(scope.user_id))
-        .await?
-        .ok_or_else(|| {
-            AppError::invalid(
-                "version_id",
-                format!("no version {} on this page", input.version_id),
-            )
-        })?;
+    .await?
+    .ok_or_else(|| {
+        AppError::invalid(
+            "version_id",
+            format!("no version {} on this page", input.version_id),
+        )
+    })?;
     if !own_version(&ctx.caller, &v) {
         return Err(McpError::conflict(
             "that change isn't yours; only the person decides on it",
@@ -4683,12 +4623,7 @@ async fn set_page_controls(ctx: ToolContext, args: Value) -> Result<Value, McpEr
         .into());
     }
     let ws = ctx.caller.agent.workspace_id;
-    let (a, _) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.r#ref,
-    )
-    .await?;
+    let (a, _) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
     let direct = a.persona_direct && !input.review_first;
     let paused = a.persona_paused || input.pause;
     let row = sqlx::query(
@@ -4715,12 +4650,7 @@ async fn attach_chat_to_page(ctx: ToolContext, args: Value) -> Result<Value, Mcp
     let input: PageRefIn = parse_args(args)?;
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "attach_chat_to_page").await?;
     let ws = ctx.caller.agent.workspace_id;
-    let (a, _) = wiki::open_page(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        &input.r#ref,
-    )
-    .await?;
+    let (a, _) = wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, &input.r#ref).await?;
     set_page_chat(&ctx.deps.pool, ws, a.id, scope.user_id, scope.chat_id).await?;
     Ok(json!({
         "page_id": a.id,
@@ -5091,12 +5021,7 @@ async fn query_base(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
         input.spec.unwrap_or_default()
     };
 
-    let mut res = bases::evaluate_base(
-        &mut *ctx.deps.pool.acquire().await?,
-        ws,
-        spec,
-    )
-    .await?;
+    let mut res = bases::evaluate_base(&mut *ctx.deps.pool.acquire().await?, ws, spec).await?;
     if let Some(b) = saved {
         res.base_id = Some(b.id);
         res.name = b.name;
@@ -5190,12 +5115,7 @@ async fn update_base_properties(ctx: ToolContext, args: Value) -> Result<Value, 
             results.push(json!({ "page": item.page, "ok": false, "error": "page is required" }));
             continue;
         }
-        let (a, v) = match wiki::open_page(
-            &mut *ctx.deps.pool.acquire().await?,
-            ws,
-            ref_str,
-        )
-        .await
+        let (a, v) = match wiki::open_page(&mut *ctx.deps.pool.acquire().await?, ws, ref_str).await
         {
             Ok(pair) => pair,
             Err(err) => {
@@ -5283,8 +5203,10 @@ async fn update_base_properties(ctx: ToolContext, args: Value) -> Result<Value, 
 // Canvases (canvas.go)
 // ---------------------------------------------------------------------------
 
-const CANVAS_COLS: &str = "id, session_id, kind, title, created_by_type, created_by_id, created_at, updated_at";
-const CANVAS_VERSION_COLS: &str = "id, canvas_id, seq, body, note, created_by_type, created_by_id, created_at";
+const CANVAS_COLS: &str =
+    "id, session_id, kind, title, created_by_type, created_by_id, created_at, updated_at";
+const CANVAS_VERSION_COLS: &str =
+    "id, canvas_id, seq, body, note, created_by_type, created_by_id, created_at";
 
 async fn fetch_chat_canvas(
     pool: &sqlx::PgPool,
@@ -5666,19 +5588,17 @@ async fn design_target(
     if cv.kind != canvas::KIND_DESIGN {
         return Err(AppError::invalid(
             "canvas_id",
-            format!("this {} canvas isn't a design; {tool} only works on designs", cv.kind),
+            format!(
+                "this {} canvas isn't a design; {tool} only works on designs",
+                cv.kind
+            ),
         )
         .into());
     }
     let mut v = fetch_latest_canvas_version(&deps.pool, cv.id).await?;
     let turn = chat_turn(deps, caller).await?;
-    v.body = designs::drafts::working(
-        &mut *deps.pool.acquire().await?,
-        cv.id,
-        turn,
-        &v.body,
-    )
-    .await?;
+    v.body =
+        designs::drafts::working(&mut *deps.pool.acquire().await?, cv.id, turn, &v.body).await?;
     Ok((scope, cv, v))
 }
 
@@ -5799,7 +5719,8 @@ struct DesignOutlineIn {
 
 async fn design_outline(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: DesignOutlineIn = parse_args(args)?;
-    let (_, cv, v) = design_target(&ctx.deps, &ctx.caller, "design_outline", input.canvas_id).await?;
+    let (_, cv, v) =
+        design_target(&ctx.deps, &ctx.caller, "design_outline", input.canvas_id).await?;
     if input.depth < 0 || input.depth > 32 {
         return Err(AppError::invalid("depth", "use 1 to 32").into());
     }
@@ -5857,7 +5778,8 @@ struct DesignRenderIn {
 
 async fn design_render(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: DesignRenderIn = parse_args(args)?;
-    let (_, cv, v) = design_target(&ctx.deps, &ctx.caller, "design_render", input.canvas_id).await?;
+    let (_, cv, v) =
+        design_target(&ctx.deps, &ctx.caller, "design_render", input.canvas_id).await?;
     if !input.node_id.is_empty() && !input.page.is_empty() {
         return Err(AppError::invalid("page", "give node_id or page, not both").into());
     }
@@ -5872,11 +5794,9 @@ async fn design_render(ctx: ToolContext, args: Value) -> Result<Value, McpError>
         .into());
     }
     if !input.page.is_empty() && !design::view::has_page(&v.body, &input.page) {
-        return Err(AppError::invalid(
-            "page",
-            format!("no page {} in this design", input.page),
-        )
-        .into());
+        return Err(
+            AppError::invalid("page", format!("no page {} in this design", input.page)).into(),
+        );
     }
     let svc = designs_service(&ctx.deps);
     match svc
@@ -6022,10 +5942,7 @@ async fn design_import(ctx: ToolContext, args: Value) -> Result<Value, McpError>
         input.why
     };
     let node = imp.node.unwrap_or_default();
-    let name = node
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let name = node.get("name").and_then(Value::as_str).unwrap_or_default();
     let mut summary = format!("Import {kind}");
     if !name.is_empty() && name != "Imported flowchart" && name != "Imported SVG" {
         summary.push_str(": ");
@@ -6037,8 +5954,16 @@ async fn design_import(ctx: ToolContext, args: Value) -> Result<Value, McpError>
     op.insert("parent".into(), json!(input.page));
     op.insert("node".into(), Value::Object(node));
     op.insert("why".into(), json!(why));
-    let mut out = design_propose(&ctx.deps, &ctx.caller, &scope, cv.id, base, summary, vec![op])
-        .await?;
+    let mut out = design_propose(
+        &ctx.deps,
+        &ctx.caller,
+        &scope,
+        cv.id,
+        base,
+        summary,
+        vec![op],
+    )
+    .await?;
     if let Some(obj) = out.as_object_mut() {
         obj.insert("node_id".into(), node_id);
         obj.insert("warnings".into(), json!(imp.warnings));
@@ -6131,10 +6056,7 @@ async fn design_comment(ctx: ToolContext, args: Value) -> Result<Value, McpError
     if input.x.is_some() != input.y.is_some() {
         return Err(AppError::invalid("x", "give both x and y, or neither").into());
     }
-    let point = input
-        .x
-        .zip(input.y)
-        .map(|(x, y)| canvas::Point { x, y });
+    let point = input.x.zip(input.y).map(|(x, y)| canvas::Point { x, y });
     let svc = canvas_service(&ctx.deps);
     let r = svc
         .add_agent_comment(
@@ -6682,7 +6604,12 @@ async fn sheet_add_chart(ctx: ToolContext, args: Value) -> Result<Value, McpErro
         )
         .await?;
     let eval = svc
-        .evaluate_chart(ctx.caller.agent.workspace_id, scope.user_id, wb_id, chart.id)
+        .evaluate_chart(
+            ctx.caller.agent.workspace_id,
+            scope.user_id,
+            wb_id,
+            chart.id,
+        )
         .await?;
     Ok(json!({
         "chart": chart,
@@ -6968,7 +6895,11 @@ async fn save_memory(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: SaveMemoryIn = parse_args(args)?;
     let guard = ingestguard::scan(
         Surface::Memory,
-        &[input.title.as_str(), input.summary.as_str(), input.body.as_str()],
+        &[
+            input.title.as_str(),
+            input.summary.as_str(),
+            input.body.as_str(),
+        ],
     );
     if guard.blocked {
         return Err(AppError::invalid("body", guard.error_message()).into());
@@ -7298,9 +7229,11 @@ async fn recall_context(ctx: ToolContext, args: Value) -> Result<Value, McpError
     }
     let prompt = input.prompt.trim();
     if prompt.is_empty() {
-        return Err(
-            AppError::invalid("prompt", "provide either prompt or anchor_kind + anchor_id").into(),
-        );
+        return Err(AppError::invalid(
+            "prompt",
+            "provide either prompt or anchor_kind + anchor_id",
+        )
+        .into());
     }
     let is_local = is_local_caller_run(&ctx.deps, &ctx.caller).await;
     let res = sem
@@ -7708,9 +7641,7 @@ async fn list_saved_links(ctx: ToolContext, args: Value) -> Result<Value, McpErr
     let input: ListSavedLinksIn = parse_args(args)?;
     let scope = chat_scope_for(&ctx.deps, &ctx.caller)
         .await?
-        .ok_or_else(|| {
-            McpError::conflict("list_saved_links only works in a chat with a person")
-        })?;
+        .ok_or_else(|| McpError::conflict("list_saved_links only works in a chat with a person"))?;
     let status: Option<&str> = match input.status.as_str() {
         "" => None,
         "to_read" | "done" => Some(input.status.as_str()),
@@ -7800,11 +7731,9 @@ async fn save_link(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
         .into());
     }
     if note.chars().count() > SAVED_LINK_MAX_NOTE {
-        return Err(AppError::invalid(
-            "note",
-            format!("at most {SAVED_LINK_MAX_NOTE} characters"),
-        )
-        .into());
+        return Err(
+            AppError::invalid("note", format!("at most {SAVED_LINK_MAX_NOTE} characters")).into(),
+        );
     }
     let ws = ctx.caller.agent.workspace_id;
     if let Some(existing) = sqlx::query(
@@ -7824,8 +7753,7 @@ async fn save_link(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
             "tell_the_person": "It was already in their Library.",
         }));
     }
-    let parsed = url::Url::parse(raw)
-        .map_err(|_| AppError::invalid("url", "invalid URL"))?;
+    let parsed = url::Url::parse(raw).map_err(|_| AppError::invalid("url", "invalid URL"))?;
     let site = parsed
         .host_str()
         .unwrap_or_default()
@@ -7892,9 +7820,7 @@ fn normalize_web_domain(raw: &str) -> Result<String, McpError> {
     if !domain.is_empty()
         && (domain.contains([' ', '\t', '\r', '\n', '/', '?', '#', '@']) || !domain.contains('.'))
     {
-        return Err(
-            AppError::invalid("domain", "must be a plain hostname such as go.dev").into(),
-        );
+        return Err(AppError::invalid("domain", "must be a plain hostname such as go.dev").into());
     }
     Ok(domain)
 }

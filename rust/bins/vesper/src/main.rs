@@ -120,15 +120,21 @@ mod tests {
         assert_eq!(cli.command, None);
 
         assert_eq!(
-            Cli::try_parse_from(["vesper", "serve"]).expect("serve").command,
+            Cli::try_parse_from(["vesper", "serve"])
+                .expect("serve")
+                .command,
             Some(Command::Serve)
         );
         assert_eq!(
-            Cli::try_parse_from(["vesper", "migrate"]).expect("migrate").command,
+            Cli::try_parse_from(["vesper", "migrate"])
+                .expect("migrate")
+                .command,
             Some(Command::Migrate)
         );
         assert_eq!(
-            Cli::try_parse_from(["vesper", "runner"]).expect("runner").command,
+            Cli::try_parse_from(["vesper", "runner"])
+                .expect("runner")
+                .command,
             Some(Command::Runner)
         );
         assert_eq!(
@@ -146,14 +152,8 @@ mod tests {
             })
         );
 
-        let cli = Cli::try_parse_from([
-            "vesper",
-            "export",
-            "-o",
-            "/tmp/backup.zip",
-            "--plaintext",
-        ])
-        .expect("export");
+        let cli = Cli::try_parse_from(["vesper", "export", "-o", "/tmp/backup.zip", "--plaintext"])
+            .expect("export");
         assert_eq!(
             cli.command,
             Some(Command::Export(ExportArgs {
@@ -214,8 +214,9 @@ mod tests {
             }))
         );
 
-        let cli = Cli::try_parse_from(["vesper", "doctor", "--json", "--repair", "reseed_defaults"])
-            .expect("doctor");
+        let cli =
+            Cli::try_parse_from(["vesper", "doctor", "--json", "--repair", "reseed_defaults"])
+                .expect("doctor");
         assert_eq!(
             cli.command,
             Some(Command::Doctor(DoctorArgs {

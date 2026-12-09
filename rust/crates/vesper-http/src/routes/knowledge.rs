@@ -42,7 +42,9 @@ use vesper_knowledge::sheets::Service as SheetsService;
 use vesper_knowledge::slides::Service as SlidesService;
 use vesper_knowledge::wiki::pages::PageQuery;
 use vesper_knowledge::wiki::reviews::ReviewDecision;
-use vesper_knowledge::wiki::{BaseInput, BasePropertyUpdate, Save as WikiSave, Service as WikiService};
+use vesper_knowledge::wiki::{
+    BaseInput, BasePropertyUpdate, Save as WikiSave, Service as WikiService,
+};
 use vesper_proto::error::ErrorCode;
 
 use crate::error::{ApiError, json_response};
@@ -58,7 +60,10 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("POST", "/artifacts/{id}/versions"),
     ("GET", "/artifacts/{id}/versions/{versionId}/content"),
     ("POST", "/artifacts/{id}/versions/{versionId}/review"),
-    ("GET", "/artifacts/{id}/versions/{versionId}/review-snapshot"),
+    (
+        "GET",
+        "/artifacts/{id}/versions/{versionId}/review-snapshot",
+    ),
     // Canvases (GET /canvases is owned by library_spaces.rs)
     ("GET", "/canvases/{canvasId}"),
     ("GET", "/chats/{id}/canvases"),
@@ -66,9 +71,18 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("GET", "/chats/{id}/canvases/{canvasId}/comments"),
     ("POST", "/chats/{id}/canvases/{canvasId}/comments"),
     ("POST", "/chats/{id}/canvases/{canvasId}/comments/send"),
-    ("PATCH", "/chats/{id}/canvases/{canvasId}/comments/{commentId}"),
-    ("DELETE", "/chats/{id}/canvases/{canvasId}/comments/{commentId}"),
-    ("POST", "/chats/{id}/canvases/{canvasId}/comments/{commentId}/apply"),
+    (
+        "PATCH",
+        "/chats/{id}/canvases/{canvasId}/comments/{commentId}",
+    ),
+    (
+        "DELETE",
+        "/chats/{id}/canvases/{canvasId}/comments/{commentId}",
+    ),
+    (
+        "POST",
+        "/chats/{id}/canvases/{canvasId}/comments/{commentId}/apply",
+    ),
     ("POST", "/chats/{id}/canvases/{canvasId}/promote"),
     ("POST", "/chats/{id}/canvases/{canvasId}/restore"),
     ("POST", "/chats/{id}/canvases/{canvasId}/versions"),
@@ -115,7 +129,10 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("PATCH", "/memories/{id}"),
     ("DELETE", "/memories/{id}"),
     ("GET", "/chat-spaces/{spaceId}/memory-proposals"),
-    ("POST", "/chat-spaces/{spaceId}/memory-proposals/{proposalId}/decide"),
+    (
+        "POST",
+        "/chat-spaces/{spaceId}/memory-proposals/{proposalId}/decide",
+    ),
     // Slides & slide themes
     ("GET", "/slide-starters"),
     ("GET", "/slide-themes"),
@@ -154,7 +171,10 @@ type Handled = Result<Response, ApiError>;
 pub fn router() -> Router<AppState> {
     Router::new()
         // Artifacts (OpenAPI)
-        .route("/api/v1/artifacts", get(list_artifacts).post(create_artifact))
+        .route(
+            "/api/v1/artifacts",
+            get(list_artifacts).post(create_artifact),
+        )
         .route(
             "/api/v1/artifacts/{id}",
             get(get_artifact).patch(patch_artifact),
@@ -320,10 +340,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/knowledge/pages/{id}/query",
             get(get_knowledge_page_query),
         )
-        .route(
-            "/api/v1/knowledge/templates",
-            get(list_knowledge_templates),
-        )
+        .route("/api/v1/knowledge/templates", get(list_knowledge_templates))
         .route("/api/v1/knowledge/daily", post(create_daily_page))
         .route("/api/v1/knowledge/capture", post(capture_knowledge_note))
         .route(
@@ -341,10 +358,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/knowledge/assets",
             get(list_knowledge_assets).post(upload_knowledge_asset),
         )
-        .route(
-            "/api/v1/knowledge/assets/{id}",
-            get(get_knowledge_asset),
-        )
+        .route("/api/v1/knowledge/assets/{id}", get(get_knowledge_asset))
         .route(
             "/api/v1/knowledge/attachments",
             get(list_knowledge_attachments),
@@ -353,19 +367,13 @@ pub fn router() -> Router<AppState> {
             "/api/v1/knowledge/attachments/{id}",
             patch(rename_knowledge_attachment).delete(delete_knowledge_attachment),
         )
-        .route(
-            "/api/v1/knowledge/headings",
-            get(list_knowledge_headings),
-        )
+        .route("/api/v1/knowledge/headings", get(list_knowledge_headings))
         // Knowledge bases (knowledge_bases.go)
         .route(
             "/api/v1/knowledge/bases",
             get(list_knowledge_bases).post(create_knowledge_base),
         )
-        .route(
-            "/api/v1/knowledge/bases/query",
-            post(query_knowledge_base),
-        )
+        .route("/api/v1/knowledge/bases/query", post(query_knowledge_base))
         .route(
             "/api/v1/knowledge/bases/cells",
             patch(patch_knowledge_base_cells),
@@ -385,10 +393,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/knowledge/imports",
             get(list_knowledge_imports).post(create_knowledge_import),
         )
-        .route(
-            "/api/v1/knowledge/imports/{id}",
-            get(get_knowledge_import),
-        )
+        .route("/api/v1/knowledge/imports/{id}", get(get_knowledge_import))
         .route(
             "/api/v1/knowledge/imports/{id}/confirm",
             post(confirm_knowledge_import),
@@ -440,10 +445,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/slides/{canvasId}",
             patch(patch_slides).delete(delete_slides),
         )
-        .route(
-            "/api/v1/slides/{canvasId}/assets",
-            post(upload_slide_asset),
-        )
+        .route("/api/v1/slides/{canvasId}/assets", post(upload_slide_asset))
         .route(
             "/api/v1/slides/{canvasId}/assets/{assetId}",
             get(get_slide_asset),
@@ -501,10 +503,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/sheets/{id}/feeds/{fid}",
             patch(update_sheet_feed).delete(delete_sheet_feed),
         )
-        .route(
-            "/api/v1/sheets/{id}/feeds/{fid}/run",
-            post(run_sheet_feed),
-        )
+        .route("/api/v1/sheets/{id}/feeds/{fid}/run", post(run_sheet_feed))
         .route(
             "/api/v1/sheets/{id}/charts",
             get(list_sheet_charts).post(create_sheet_chart),
@@ -527,14 +526,8 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/memories/export", get(export_memories))
         .route("/api/v1/memories/import", post(import_memories))
-        .route(
-            "/api/v1/memories/insights",
-            get(list_memory_insights),
-        )
-        .route(
-            "/api/v1/memories/insights/run",
-            post(run_memory_insights),
-        )
+        .route("/api/v1/memories/insights", get(list_memory_insights))
+        .route("/api/v1/memories/insights/run", post(run_memory_insights))
         .route(
             "/api/v1/memories/insights/{id}/resolve",
             post(resolve_memory_insight),
@@ -573,10 +566,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/home/cards",
             get(list_home_cards).post(post_home_card),
         )
-        .route(
-            "/api/v1/home/cards/{id}/dismiss",
-            post(dismiss_home_card),
-        )
+        .route("/api/v1/home/cards/{id}/dismiss", post(dismiss_home_card))
         // Reader & Retention (reader_retention.go)
         .route(
             "/api/v1/reader/annotations",
@@ -693,7 +683,10 @@ fn parse_uuid(raw: &str, field: &str) -> Result<Uuid, ApiError> {
     })
 }
 
-async fn decode_json<T: serde::de::DeserializeOwned>(body: Body, limit: usize) -> Result<T, ApiError> {
+async fn decode_json<T: serde::de::DeserializeOwned>(
+    body: Body,
+    limit: usize,
+) -> Result<T, ApiError> {
     let bytes = to_bytes(body, limit).await.map_err(|_| {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -777,7 +770,10 @@ async fn list_artifacts(
             })
         })
         .collect();
-    Ok(json_response(StatusCode::OK, &json!({ "artifacts": items })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "artifacts": items }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -957,11 +953,7 @@ fn save_result_json(r: &vesper_knowledge::wiki::SaveResult) -> Value {
     })
 }
 
-async fn create_artifact(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_artifact(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let req: CreateArtifactReq = decode_json(body, MAX_JSON_BODY).await?;
     let ws = user.workspace_id;
@@ -1005,7 +997,13 @@ async fn get_artifact(
     .fetch_optional(&state.pool)
     .await
     .map_err(|e| ApiError::internal("get artifact", e))?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "artifact not found"))?;
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "artifact not found",
+        )
+    })?;
 
     Ok(json_response(
         StatusCode::OK,
@@ -1117,7 +1115,13 @@ async fn get_artifact_version_content(
     .fetch_optional(&state.pool)
     .await
     .map_err(|e| ApiError::internal("get artifact version content", e))?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "version not found"))?;
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "version not found",
+        )
+    })?;
 
     let key: String = row.get("storage_key");
     let ct: String = row
@@ -1210,7 +1214,13 @@ async fn get_artifact_version_review_snapshot(
     .fetch_optional(&state.pool)
     .await
     .map_err(|e| ApiError::internal("get review snapshot", e))?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "version not found"))?;
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "version not found",
+        )
+    })?;
     Ok(json_response(
         StatusCode::OK,
         &json!({
@@ -1290,7 +1300,10 @@ async fn list_chat_canvases(
             })
         })
         .collect();
-    Ok(json_response(StatusCode::OK, &json!({ "canvases": canvases })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "canvases": canvases }),
+    ))
 }
 
 async fn get_chat_canvas(
@@ -1358,7 +1371,10 @@ async fn list_canvas_comments(
             })
         })
         .collect();
-    Ok(json_response(StatusCode::OK, &json!({ "comments": comments })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "comments": comments }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1510,7 +1526,10 @@ async fn promote_chat_canvas(
     })
     .await
     .map_err(|e| map_err("promote canvas", e))?;
-    Ok(json_response(StatusCode::CREATED, &save_result_json(&moved)))
+    Ok(json_response(
+        StatusCode::CREATED,
+        &save_result_json(&moved),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1561,12 +1580,20 @@ async fn create_chat_canvas_version(
         id: user.id,
     };
     let out = svc
-        .patch_with(chat_id, cid, req.base_version, &req.note, &actor, |_cv, _old| {
-            Ok(req.body.clone())
-        })
+        .patch_with(
+            chat_id,
+            cid,
+            req.base_version,
+            &req.note,
+            &actor,
+            |_cv, _old| Ok(req.body.clone()),
+        )
         .await
         .map_err(|e| map_err("create canvas version", e))?;
-    Ok(json_response(StatusCode::CREATED, &canvas_version_json(&out)))
+    Ok(json_response(
+        StatusCode::CREATED,
+        &canvas_version_json(&out),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1597,7 +1624,10 @@ async fn list_designs(State(state): State<AppState>, ext: Extensions) -> Handled
             })
         })
         .collect();
-    Ok(json_response(StatusCode::OK, &json!({ "designs": designs })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "designs": designs }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1608,11 +1638,7 @@ struct CreateDesignReq {
     starter: String,
 }
 
-async fn create_design(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_design(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let req: CreateDesignReq = decode_json(body, MAX_JSON_BODY).await?;
     let svc = designs_service(&state);
@@ -1896,7 +1922,13 @@ async fn get_design_version(
     .fetch_optional(&state.pool)
     .await
     .map_err(|e| ApiError::internal("get design version", e))?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "version not found"))?;
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "version not found",
+        )
+    })?;
     Ok(json_response(
         StatusCode::OK,
         &json!({
@@ -1919,11 +1951,7 @@ struct CreateDocReq {
     title: String,
 }
 
-async fn create_doc(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_doc(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let req: CreateDocReq = decode_json(body, MAX_JSON_BODY).await?;
     let svc = docs_service(&state);
@@ -2005,7 +2033,10 @@ async fn list_highlights(State(state): State<AppState>, ext: Extensions) -> Hand
             })
         })
         .collect();
-    Ok(json_response(StatusCode::OK, &json!({ "highlights": items })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "highlights": items }),
+    ))
 }
 
 async fn list_message_link_previews(
@@ -2056,10 +2087,20 @@ async fn get_link_preview_image(
     .fetch_optional(&state.pool)
     .await
     .map_err(|e| ApiError::internal("get link preview image", e))?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "preview not found"))?;
-    let key: String = row
-        .get::<Option<String>, _>("image_key")
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "image not found"))?;
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "preview not found",
+        )
+    })?;
+    let key: String = row.get::<Option<String>, _>("image_key").ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "image not found",
+        )
+    })?;
     let ct: String = row
         .get::<Option<String>, _>("image_content_type")
         .unwrap_or_else(|| "image/png".to_owned());
@@ -2086,7 +2127,11 @@ async fn get_knowledge_backlinks(
     Query(q): Query<HashMap<String, String>>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let target = q.get("ref").or_else(|| q.get("path")).map(String::as_str).unwrap_or("");
+    let target = q
+        .get("ref")
+        .or_else(|| q.get("path"))
+        .map(String::as_str)
+        .unwrap_or("");
     let mut conn = state
         .pool
         .acquire()
@@ -2103,9 +2148,14 @@ async fn get_knowledge_backlinks(
     let linked = vesper_knowledge::wiki::backlinks::backlinks(&mut conn, user.workspace_id, &r)
         .await
         .map_err(|e| map_err("backlinks", e))?;
-    let unlinked = vesper_knowledge::wiki::backlinks::unlinked_mentions(&mut conn, user.workspace_id, &r, &linked)
-        .await
-        .map_err(|e| map_err("unlinked mentions", e))?;
+    let unlinked = vesper_knowledge::wiki::backlinks::unlinked_mentions(
+        &mut conn,
+        user.workspace_id,
+        &r,
+        &linked,
+    )
+    .await
+    .map_err(|e| map_err("unlinked mentions", e))?;
     Ok(json_response(
         StatusCode::OK,
         &json!({ "backlinks": linked, "unlinked": unlinked }),
@@ -2118,8 +2168,15 @@ async fn get_knowledge_graph(
     Query(q): Query<HashMap<String, String>>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let target = q.get("ref").or_else(|| q.get("path")).map(String::as_str).unwrap_or("");
-    let depth = q.get("depth").and_then(|s| s.parse::<i32>().ok()).unwrap_or(1);
+    let target = q
+        .get("ref")
+        .or_else(|| q.get("path"))
+        .map(String::as_str)
+        .unwrap_or("");
+    let depth = q
+        .get("depth")
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(1);
     let mut conn = state
         .pool
         .acquire()
@@ -2159,10 +2216,13 @@ async fn link_knowledge_mention(
         .acquire()
         .await
         .map_err(|e| ApiError::internal("acquire conn", e))?;
-    let (r, _) =
-        vesper_knowledge::wiki::backlinks::lookup_ref(&mut conn, user.workspace_id, &req.target_ref)
-            .await
-            .map_err(|e| map_err("lookup ref", e))?;
+    let (r, _) = vesper_knowledge::wiki::backlinks::lookup_ref(
+        &mut conn,
+        user.workspace_id,
+        &req.target_ref,
+    )
+    .await
+    .map_err(|e| map_err("lookup ref", e))?;
     drop(conn);
     let ws = user.workspace_id;
     let uid = user.id;
@@ -2182,7 +2242,11 @@ async fn resolve_knowledge_ref(
     Query(q): Query<HashMap<String, String>>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let target = q.get("ref").or_else(|| q.get("q")).map(String::as_str).unwrap_or("");
+    let target = q
+        .get("ref")
+        .or_else(|| q.get("q"))
+        .map(String::as_str)
+        .unwrap_or("");
     let mut conn = state
         .pool
         .acquire()
@@ -2206,15 +2270,19 @@ async fn search_knowledge(
     let user = acting_user(&ext)?;
     let text = q.get("q").map(String::as_str).unwrap_or("");
     let kinds = parse_csv_param(q.get("kinds"));
-    let limit = q.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(20);
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(20);
     let mut conn = state
         .pool
         .acquire()
         .await
         .map_err(|e| ApiError::internal("acquire conn", e))?;
-    let hits = vesper_knowledge::wiki::graph::search(&mut conn, user.workspace_id, text, &kinds, limit)
-        .await
-        .map_err(|e| map_err("search knowledge", e))?;
+    let hits =
+        vesper_knowledge::wiki::graph::search(&mut conn, user.workspace_id, text, &kinds, limit)
+            .await
+            .map_err(|e| map_err("search knowledge", e))?;
     Ok(json_response(StatusCode::OK, &json!({ "results": hits })))
 }
 
@@ -2247,7 +2315,10 @@ async fn search_palette(
     let user = acting_user(&ext)?;
     let text = q.get("q").map(String::as_str).unwrap_or("");
     let groups = parse_csv_param(q.get("groups"));
-    let per_kind = q.get("limit").and_then(|s| s.parse::<i32>().ok()).unwrap_or(5);
+    let per_kind = q
+        .get("limit")
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(5);
     let mut conn = state
         .pool
         .acquire()
@@ -2278,7 +2349,10 @@ async fn list_knowledge_pages(
         .map_err(|e| ApiError::internal("acquire conn", e))?;
     let query = PageQuery {
         folder: q.get("folder").cloned().unwrap_or_default(),
-        limit: q.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(200),
+        limit: q
+            .get("limit")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(200),
         ..Default::default()
     };
     let pages = vesper_knowledge::wiki::pages::query_pages(&mut conn, user.workspace_id, query)
@@ -2348,7 +2422,10 @@ async fn create_knowledge_page(
     })
     .await
     .map_err(|e| map_err("create knowledge page", e))?;
-    Ok(json_response(StatusCode::CREATED, &save_result_json(&saved)))
+    Ok(json_response(
+        StatusCode::CREATED,
+        &save_result_json(&saved),
+    ))
 }
 
 async fn get_knowledge_page(
@@ -2564,9 +2641,10 @@ async fn get_knowledge_page_query(
         .acquire()
         .await
         .map_err(|e| ApiError::internal("acquire conn", e))?;
-    let out = vesper_knowledge::wiki::pages::saved_page_query(&mut conn, user.workspace_id, page_id)
-        .await
-        .map_err(|e| map_err("saved page query", e))?;
+    let out =
+        vesper_knowledge::wiki::pages::saved_page_query(&mut conn, user.workspace_id, page_id)
+            .await
+            .map_err(|e| map_err("saved page query", e))?;
     Ok(json_response(StatusCode::OK, &out))
 }
 
@@ -2585,11 +2663,7 @@ struct DailyPageReq {
     template: String,
 }
 
-async fn create_daily_page(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_daily_page(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let req: DailyPageReq = decode_json(body, MAX_JSON_BODY).await?;
     let ws = user.workspace_id;
@@ -2708,7 +2782,10 @@ async fn upload_knowledge_asset(
         .store_asset_bytes(user.workspace_id, user.id, filename, &bytes)
         .await
         .map_err(|e| map_err("upload knowledge asset", e))?;
-    Ok(json_response(StatusCode::CREATED, &knowledge_asset_json(&asset)))
+    Ok(json_response(
+        StatusCode::CREATED,
+        &knowledge_asset_json(&asset),
+    ))
 }
 
 async fn get_knowledge_asset(
@@ -2730,10 +2807,7 @@ async fn get_knowledge_asset(
 
 async fn list_knowledge_attachments(State(_state): State<AppState>, ext: Extensions) -> Handled {
     let _user = acting_user(&ext)?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "attachments": [] }),
-    ))
+    Ok(json_response(StatusCode::OK, &json!({ "attachments": [] })))
 }
 
 #[derive(Deserialize)]
@@ -2946,10 +3020,18 @@ async fn create_knowledge_import(
     })?;
     let wiki = wiki_service(&state);
     let job = wiki
-        .queue_vault(user.workspace_id, user.id, folder, std::io::Cursor::new(bytes))
+        .queue_vault(
+            user.workspace_id,
+            user.id,
+            folder,
+            std::io::Cursor::new(bytes),
+        )
         .await
         .map_err(|e| map_err("queue vault import", e))?;
-    Ok(json_response(StatusCode::CREATED, &knowledge_import_json(&job)))
+    Ok(json_response(
+        StatusCode::CREATED,
+        &knowledge_import_json(&job),
+    ))
 }
 
 async fn get_knowledge_import(
@@ -3079,11 +3161,7 @@ async fn list_wiki_pages(
     list_knowledge_pages(State(state), ext, q).await
 }
 
-async fn create_wiki_page(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_wiki_page(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     create_knowledge_page(State(state), ext, body).await
 }
 
@@ -3118,7 +3196,10 @@ async fn list_wiki_patterns(
     let text = q.get("q").map(String::as_str).unwrap_or("");
     let topic = q.get("topic").map(String::as_str).unwrap_or("");
     let tags = parse_csv_param(q.get("tags"));
-    let limit = q.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(50);
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(50);
     let mut conn = state
         .pool
         .acquire()
@@ -3285,11 +3366,7 @@ struct CreateSlidesReq {
     starter: String,
 }
 
-async fn create_slides(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_slides(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let req: CreateSlidesReq = decode_json(body, MAX_JSON_BODY).await?;
     let svc = slides_service(&state);
@@ -3395,11 +3472,7 @@ async fn list_sheets(State(state): State<AppState>, ext: Extensions) -> Handled 
     Ok(json_response(StatusCode::OK, &json!({ "workbooks": rows })))
 }
 
-async fn create_sheet(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_sheet(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let input = decode_json(body, MAX_JSON_BODY).await?;
     let svc = sheets_service(&state);
@@ -3842,9 +3915,7 @@ async fn run_sheet_pivot(
 // ---------------------------------------------------------------------------
 
 fn memory_owner(ws: Uuid, user_id: Uuid, q: &HashMap<String, String>) -> MemoryOwner {
-    let persona_id = q
-        .get("persona_id")
-        .and_then(|s| Uuid::parse_str(s).ok());
+    let persona_id = q.get("persona_id").and_then(|s| Uuid::parse_str(s).ok());
     let space_id = q.get("space_id").and_then(|s| Uuid::parse_str(s).ok());
     let scope = match q.get("scope").map(String::as_str) {
         Some("all") => MemoryScope::All,
@@ -3869,11 +3940,20 @@ async fn list_memories(
     let query = MemoryQuery {
         text: q.get("q").cloned().unwrap_or_default(),
         r#type: q.get("type").cloned().unwrap_or_default(),
-        include_retired: q.get("include_retired").map(|s| s == "true").unwrap_or(false),
+        include_retired: q
+            .get("include_retired")
+            .map(|s| s == "true")
+            .unwrap_or(false),
         by_created: q.get("sort").map(|s| s == "created").unwrap_or(false),
         space: q.get("space_id").and_then(|s| Uuid::parse_str(s).ok()),
-        limit: q.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(100),
-        offset: q.get("offset").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0),
+        limit: q
+            .get("limit")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(100),
+        offset: q
+            .get("offset")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0),
     };
     let svc = memory_service(&state);
     let entries = svc
@@ -3884,7 +3964,10 @@ async fn list_memories(
         .iter()
         .map(|h| json!({ "memory": memory_json(&h.memory), "rank": h.rank }))
         .collect();
-    Ok(json_response(StatusCode::OK, &json!({ "memories": entries_json })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "memories": entries_json }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -3905,11 +3988,7 @@ struct CreateMemoryReq {
     space_id: Option<Uuid>,
 }
 
-async fn create_memory(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_memory(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let req: CreateMemoryReq = decode_json(body, MAX_JSON_BODY).await?;
     let owner = MemoryOwner {
@@ -3936,7 +4015,10 @@ async fn create_memory(
         .save(&owner, input, &src)
         .await
         .map_err(|e| map_err("create memory", e))?;
-    Ok(json_response(StatusCode::CREATED, &memory_save_result_json(&saved)))
+    Ok(json_response(
+        StatusCode::CREATED,
+        &memory_save_result_json(&saved),
+    ))
 }
 
 async fn delete_all_memories(
@@ -3966,7 +4048,10 @@ async fn export_memories(
         .await
         .map_err(|e| map_err("export memories", e))?;
     let entries_json: Vec<Value> = entries.iter().map(memory_json).collect();
-    Ok(json_response(StatusCode::OK, &json!({ "memories": entries_json })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "memories": entries_json }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -3975,11 +4060,7 @@ struct ImportMemoriesReq {
     memories: Vec<CreateMemoryReq>,
 }
 
-async fn import_memories(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn import_memories(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let req: ImportMemoriesReq = decode_json(body, MAX_JSON_BODY).await?;
     let svc = memory_service(&state);
@@ -4160,7 +4241,10 @@ async fn search_related(
     let user = acting_user(&ext)?;
     let source_id = parse_uuid(q.get("id").map(String::as_str).unwrap_or(""), "id")?;
     let kind = q.get("kind").cloned().unwrap_or_else(|| "page".to_owned());
-    let limit = q.get("limit").and_then(|s| s.parse::<i32>().ok()).unwrap_or(10);
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(10);
     let svc = semantic_service(&state);
     let hits = svc
         .related(RelatedQuery {
@@ -4319,11 +4403,7 @@ async fn list_home_cards(
     Ok(json_response(StatusCode::OK, &json!({ "cards": cards })))
 }
 
-async fn post_home_card(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn post_home_card(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let input: PostCardInput = decode_json(body, MAX_JSON_BODY).await?;
     let svc = home_service(&state);
@@ -4362,7 +4442,10 @@ async fn list_reader_annotations(
         source_kind: q.get("source_kind").cloned().unwrap_or_default(),
         source_id: q.get("source_id").cloned().unwrap_or_default(),
         query: q.get("q").cloned().unwrap_or_default(),
-        limit: q.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(100),
+        limit: q
+            .get("limit")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(100),
     };
     let svc = retention_service(&state);
     let items = svc
@@ -4500,7 +4583,10 @@ async fn list_retention_cards(
             .map(|s| s == "true")
             .unwrap_or(false),
         query: q.get("q").cloned().unwrap_or_default(),
-        limit: q.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(100),
+        limit: q
+            .get("limit")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(100),
     };
     let svc = retention_service(&state);
     let cards = svc
@@ -4683,8 +4769,8 @@ async fn retention_card_action(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn router_builds_without_panicking() {

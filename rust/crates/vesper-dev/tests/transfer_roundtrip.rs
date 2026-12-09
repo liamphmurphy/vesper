@@ -137,8 +137,8 @@ fn encrypted_archive_roundtrip_and_password_checks() {
 
     let mut enc_bytes = Vec::new();
     {
-        let mut ew = EncryptWriter::new(&mut enc_bytes, "backup-passphrase")
-            .expect("EncryptWriter");
+        let mut ew =
+            EncryptWriter::new(&mut enc_bytes, "backup-passphrase").expect("EncryptWriter");
         ew.write_all(&zip_bytes).expect("write zip");
         let _ = ew.finish().expect("finish");
     }
@@ -149,8 +149,8 @@ fn encrypted_archive_roundtrip_and_password_checks() {
     assert!(is_encrypted_file(&enc_path).expect("is_encrypted_file"));
 
     // Missing password must fail with PasswordRequired.
-    let err = inspect_archive_path_with_password(&enc_path, "")
-        .expect_err("empty password must fail");
+    let err =
+        inspect_archive_path_with_password(&enc_path, "").expect_err("empty password must fail");
     assert!(matches!(
         err,
         TransferError::Crypto(CryptoError::PasswordRequired)

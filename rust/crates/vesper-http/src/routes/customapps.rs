@@ -21,10 +21,10 @@ use vesper_customapps::customapps::{
     Service as CustomAppsService, SqlStatement, UpdateInput, classify_sql, classify_sql_batch,
     mode_for,
 };
-use vesper_harness::agentdef::Mode;
 use vesper_customapps::dbstudio::{
     CreateConnectionInput, QueryRequest, SaveQueryInput, Service as DbStudioService,
 };
+use vesper_harness::agentdef::Mode;
 use vesper_proto::error::ErrorCode;
 
 use crate::error::{ApiError, json_response};
@@ -75,7 +75,10 @@ pub fn router() -> Router<AppState> {
             get(get_custom_app_version),
         )
         .route("/api/v1/custom-apps/{slug}/invoke", post(invoke_custom_app))
-        .route("/api/v1/custom-apps/{slug}/image", get(get_custom_app_image))
+        .route(
+            "/api/v1/custom-apps/{slug}/image",
+            get(get_custom_app_image),
+        )
         .route(
             "/api/v1/custom-apps/{slug}/media/{mediaId}/content",
             get(get_custom_app_media_content),
@@ -239,19 +242,15 @@ fn db_studio_service(state: &AppState) -> DbStudioService {
 
 fn no_store_json<T: Serialize + ?Sized>(status: StatusCode, value: &T) -> Response {
     let mut resp = json_response(status, value);
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 
 fn no_store_no_content() -> Response {
     let mut resp = StatusCode::NO_CONTENT.into_response();
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 
@@ -873,9 +872,7 @@ async fn get_custom_app_media_content(
     }
     resp.headers_mut()
         .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    if partial
-        && let Ok(cr) = HeaderValue::from_str(&format!("bytes {start}-{end}/{size}"))
-    {
+    if partial && let Ok(cr) = HeaderValue::from_str(&format!("bytes {start}-{end}/{size}")) {
         resp.headers_mut().insert(header::CONTENT_RANGE, cr);
     }
     Ok(resp)
@@ -1310,13 +1307,7 @@ async fn db_studio_explain_query(
     let b = body.0;
     let res = run_local(move || async move {
         db_studio_service(&state)
-            .explain_query(
-                ws,
-                uid,
-                id.trim(),
-                &b.sql,
-                b.analyze.unwrap_or(true),
-            )
+            .explain_query(ws, uid, id.trim(), &b.sql, b.analyze.unwrap_or(true))
             .await
     })
     .await
@@ -1728,7 +1719,8 @@ async fn execute_http_request(input: HttpExecuteInput) -> Result<Value, ApiError
         && let Ok(val) =
             reqwest::header::HeaderValue::from_str(&format!("Bearer {}", input.auth.token))
     {
-        req.headers_mut().insert(reqwest::header::AUTHORIZATION, val);
+        req.headers_mut()
+            .insert(reqwest::header::AUTHORIZATION, val);
     }
     if !input.body.is_empty() {
         *req.body_mut() = Some(reqwest::Body::from(input.body));
@@ -1746,7 +1738,11 @@ async fn execute_http_request(input: HttpExecuteInput) -> Result<Value, ApiError
     let resp_headers: HashMap<String, String> = resp
         .headers()
         .iter()
-        .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_string(), s.to_string())))
+        .filter_map(|(k, v)| {
+            v.to_str()
+                .ok()
+                .map(|s| (k.as_str().to_string(), s.to_string()))
+        })
         .collect();
     let body_bytes = resp
         .bytes()
@@ -2367,19 +2363,19 @@ async fn http_run_saved_request(
         serde_json::from_value(req_row.body_form).unwrap_or_default();
 
     let result = execute_http_request(HttpExecuteInput {
-            method: req_row.method,
-            url: req_row.url,
-            params,
-            headers,
-            auth,
-            body_mode: req_row.body_mode,
-            body: req_row.body,
-            body_form,
-            timeout_ms: req_row.timeout_ms,
-            follow_redirects: req_row.follow_redirects,
-            vars: HashMap::new(),
-        })
-        .await?;
+        method: req_row.method,
+        url: req_row.url,
+        params,
+        headers,
+        auth,
+        body_mode: req_row.body_mode,
+        body: req_row.body,
+        body_form,
+        timeout_ms: req_row.timeout_ms,
+        follow_redirects: req_row.follow_redirects,
+        vars: HashMap::new(),
+    })
+    .await?;
     Ok(no_store_json(StatusCode::OK, &result))
 }
 
@@ -2393,19 +2389,19 @@ async fn http_run_adhoc_request(
     let _ws_id = parse_uuid(&ws_id, "id")?;
     let b = body.0;
     let result = execute_http_request(HttpExecuteInput {
-            method: b.method,
-            url: b.url,
-            params: b.params,
-            headers: b.headers,
-            auth: b.auth,
-            body_mode: b.body_mode,
-            body: b.body,
-            body_form: b.body_form,
-            timeout_ms: b.timeout_ms,
-            follow_redirects: b.follow_redirects,
-            vars: HashMap::new(),
-        })
-        .await?;
+        method: b.method,
+        url: b.url,
+        params: b.params,
+        headers: b.headers,
+        auth: b.auth,
+        body_mode: b.body_mode,
+        body: b.body,
+        body_form: b.body_form,
+        timeout_ms: b.timeout_ms,
+        follow_redirects: b.follow_redirects,
+        vars: HashMap::new(),
+    })
+    .await?;
     Ok(no_store_json(StatusCode::OK, &result))
 }
 

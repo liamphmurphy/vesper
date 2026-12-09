@@ -572,8 +572,7 @@ async fn gate_tool_action(
                         return Ok(policy.apply_decision(&action.tool, &decision));
                     }
                     Some(TurnControl::Interrupt) | None => return Err(()),
-                    Some(TurnControl::Steer(_))
-                    | Some(TurnControl::ApprovalDecision { .. }) => {}
+                    Some(TurnControl::Steer(_)) | Some(TurnControl::ApprovalDecision { .. }) => {}
                 }
             }
         }

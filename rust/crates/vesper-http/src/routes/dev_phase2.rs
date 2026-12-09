@@ -18,8 +18,9 @@ use sqlx::Row;
 use uuid::Uuid;
 use vesper_dev::browserext::{
     self, CoPilotCommandResultInput, MAX_PROMPT_RUNES, MAX_SELECTION_RUNES, MAX_TITLE_RUNES,
-    STOP_BY_PERSON, STOP_NEVER_SHARE, Service as BrowserExtService, ServiceError as BrowserExtError,
-    SetCoPilotParams, Snapshot as BrowserSnapshot, StartInput as BrowserStartInput,
+    STOP_BY_PERSON, STOP_NEVER_SHARE, Service as BrowserExtService,
+    ServiceError as BrowserExtError, SetCoPilotParams, Snapshot as BrowserSnapshot,
+    StartInput as BrowserStartInput,
 };
 use vesper_dev::checkpoints::{
     CaptureRequest as CheckpointCaptureRequest, CheckpointError, Service as CheckpointsService,
@@ -288,7 +289,10 @@ pub fn router() -> Router<AppState> {
 // Shared Helpers
 // ---------------------------------------------------------------------------
 
-async fn read_json<T: for<'de> Deserialize<'de>>(body: Body, max_bytes: usize) -> Result<T, ApiError> {
+async fn read_json<T: for<'de> Deserialize<'de>>(
+    body: Body,
+    max_bytes: usize,
+) -> Result<T, ApiError> {
     let bytes = to_bytes(body, max_bytes)
         .await
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::Invalid, "invalid body"))?;
@@ -384,11 +388,9 @@ fn map_checkpoint_err(err: CheckpointError) -> ApiError {
 
 fn map_browser_err(err: BrowserExtError) -> ApiError {
     match err {
-        BrowserExtError::Policy(p) => ApiError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Forbidden,
-            p.to_string(),
-        ),
+        BrowserExtError::Policy(p) => {
+            ApiError::new(StatusCode::FORBIDDEN, ErrorCode::Forbidden, p.to_string())
+        }
         BrowserExtError::App(app) => ApiError::from(app),
         other => ApiError::internal("browserext", other),
     }
@@ -699,7 +701,10 @@ async fn get_dev_workspace(State(state): State<AppState>, ext: Extensions) -> Ha
                 "updated_at": Utc::now(),
             }),
         )),
-        Some(r) => Ok(json_response(StatusCode::OK, &dev_workspace_row_to_json(&r))),
+        Some(r) => Ok(json_response(
+            StatusCode::OK,
+            &dev_workspace_row_to_json(&r),
+        )),
     }
 }
 
@@ -718,7 +723,9 @@ struct UpdateDevWorkspaceBody {
     tmux_prefix: Option<String>,
 }
 
-fn deserialize_optional_nullable<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+fn deserialize_optional_nullable<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -745,7 +752,10 @@ async fn update_dev_workspace(
     .map_err(|e| ApiError::internal("get dev workspace", e))?;
 
     let has_cur = cur.is_some();
-    let cur_enabled = cur.as_ref().map(|r| r.get::<bool, _>("enabled")).unwrap_or(false);
+    let cur_enabled = cur
+        .as_ref()
+        .map(|r| r.get::<bool, _>("enabled"))
+        .unwrap_or(false);
     let cur_state = cur
         .as_ref()
         .map(|r| r.get::<String, _>("state"))
@@ -780,10 +790,13 @@ async fn update_dev_workspace(
         .unwrap_or_else(|| "C-b".to_owned());
 
     let enabled = req.enabled.unwrap_or(cur_enabled);
-    let nix_mode = req
-        .nix_mode
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| if cur_nix_mode.is_empty() { "default".to_owned() } else { cur_nix_mode });
+    let nix_mode = req.nix_mode.filter(|s| !s.is_empty()).unwrap_or_else(|| {
+        if cur_nix_mode.is_empty() {
+            "default".to_owned()
+        } else {
+            cur_nix_mode
+        }
+    });
 
     let mut repos = cur_repos;
     let mut repos_changed = false;
@@ -832,17 +845,16 @@ async fn update_dev_workspace(
     }
 
     let mut shell_changed = false;
-    let apply_shell = |slot: &mut Option<String>,
-                       incoming: Option<Option<String>>,
-                       changed: &mut bool| {
-        if let Some(opt) = incoming {
-            let next = opt.filter(|s| !s.trim().is_empty());
-            if *slot != next {
-                *slot = next;
-                *changed = true;
+    let apply_shell =
+        |slot: &mut Option<String>, incoming: Option<Option<String>>, changed: &mut bool| {
+            if let Some(opt) = incoming {
+                let next = opt.filter(|s| !s.trim().is_empty());
+                if *slot != next {
+                    *slot = next;
+                    *changed = true;
+                }
             }
-        }
-    };
+        };
     apply_shell(&mut custom_zshrc, req.custom_zshrc, &mut shell_changed);
     apply_shell(
         &mut custom_tmux_conf,
@@ -877,8 +889,8 @@ async fn update_dev_workspace(
         None
     };
 
-    let repos_json = serde_json::to_value(&repos)
-        .map_err(|e| ApiError::internal("marshal repos", e))?;
+    let repos_json =
+        serde_json::to_value(&repos).map_err(|e| ApiError::internal("marshal repos", e))?;
     let extra_pkgs_json = serde_json::to_value(&extra_packages)
         .map_err(|e| ApiError::internal("marshal extra_packages", e))?;
 
@@ -917,7 +929,10 @@ async fn update_dev_workspace(
     .await
     .map_err(|e| ApiError::internal("upsert dev workspace", e))?;
 
-    Ok(json_response(StatusCode::OK, &dev_workspace_row_to_json(&row)))
+    Ok(json_response(
+        StatusCode::OK,
+        &dev_workspace_row_to_json(&row),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -969,7 +984,10 @@ async fn dev_workspace_action(
     .await
     .map_err(|e| ApiError::internal("request dev workspace action", e))?;
 
-    Ok(json_response(StatusCode::OK, &dev_workspace_row_to_json(&row)))
+    Ok(json_response(
+        StatusCode::OK,
+        &dev_workspace_row_to_json(&row),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1055,7 +1073,10 @@ async fn open_dev_workspace_branch(
     .await
     .map_err(|e| ApiError::internal("open dev workspace branch", e))?;
 
-    Ok(json_response(StatusCode::OK, &dev_workspace_row_to_json(&row)))
+    Ok(json_response(
+        StatusCode::OK,
+        &dev_workspace_row_to_json(&row),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1223,7 +1244,12 @@ async fn create_war_room_decision(
     let req: CreateWarRoomDecisionBody = read_json(body, MAX_JSON_BODY).await?;
     let svc = WarRoomService::new(state.pool.clone());
     let entry = svc
-        .commit_decision(user.workspace_id, user.id, req.war_room_session_id, req.input)
+        .commit_decision(
+            user.workspace_id,
+            user.id,
+            req.war_room_session_id,
+            req.input,
+        )
         .await?;
     state.hub.publish(&json!({
         "type": "war_room.updated",
@@ -1473,7 +1499,10 @@ async fn stop_chat_browser_share(
         .stop(user.id, share_id, STOP_BY_PERSON)
         .await
         .map_err(map_browser_err)?;
-    Ok(no_store_json(StatusCode::OK, &json!({ "share": browser_share_json(&sh) })))
+    Ok(no_store_json(
+        StatusCode::OK,
+        &json!({ "share": browser_share_json(&sh) }),
+    ))
 }
 
 fn browser_share_json(sh: &vesper_db::models::BrowserShare) -> Value {
@@ -1918,13 +1947,12 @@ async fn add_browser_extension_never_share(
         .await
         .map_err(map_browser_err)?;
 
-    let active_rows = sqlx::query(
-        "SELECT id, url FROM browser_shares WHERE user_id = $1 AND stopped_at IS NULL",
-    )
-    .bind(user_id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("active browser shares", e))?;
+    let active_rows =
+        sqlx::query("SELECT id, url FROM browser_shares WHERE user_id = $1 AND stopped_at IS NULL")
+            .bind(user_id)
+            .fetch_all(&state.pool)
+            .await
+            .map_err(|e| ApiError::internal("active browser shares", e))?;
 
     for row in active_rows {
         let share_id: Uuid = row.get("id");
@@ -2151,15 +2179,16 @@ struct CreateEvalSuiteBody {
     input: CreateSuiteInput,
 }
 
-async fn create_eval_suite(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_eval_suite(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let req: CreateEvalSuiteBody = read_json(body, MAX_JSON_BODY).await?;
     let svc = EvalsService::new(state.pool.clone());
-    if let Some(preset_id) = req.preset.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(preset_id) = req
+        .preset
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let (suite, created) = svc
             .install_preset(user.workspace_id, user.id, preset_id)
             .await?;
@@ -2509,14 +2538,16 @@ async fn list_skill_mining_jobs(
     Query(q): Query<SkillMiningJobsQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let chat_id = match q.chat_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let chat_id = match q
+        .chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(raw) => Some(parse_uuid(raw, "chat_id")?),
         None => None,
     };
-    let limit = q
-        .limit
-        .filter(|&n| n > 0 && n <= 100)
-        .unwrap_or(20);
+    let limit = q.limit.filter(|&n| n > 0 && n <= 100).unwrap_or(20);
     let svc = SkillProposalsService::new(Some(state.pool.clone()));
     let jobs = svc
         .list_mining_jobs(user.workspace_id, chat_id, limit)
@@ -2724,11 +2755,7 @@ async fn list_folder_syncs(State(state): State<AppState>, ext: Extensions) -> Ha
     Ok(json_response(StatusCode::OK, &json!({ "syncs": items })))
 }
 
-async fn create_folder_sync(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
+async fn create_folder_sync(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let ws = user.workspace_id;
     let uid = user.id;
@@ -2789,10 +2816,11 @@ async fn sync_folder_sync_now(
     let ws = user.workspace_id;
     let uid = user.id;
     let sync_id = parse_uuid(&id, "id")?;
-    let (updated, report) = run_local(move || async move {
-        folder_sync_service(&state).sync_now(ws, uid, sync_id).await
-    })
-    .await?;
+    let (updated, report) =
+        run_local(
+            move || async move { folder_sync_service(&state).sync_now(ws, uid, sync_id).await },
+        )
+        .await?;
     Ok(json_response(
         StatusCode::OK,
         &json!({ "sync": updated, "report": report }),
@@ -2978,7 +3006,9 @@ async fn export_pack(
         .map(|r| PackCustomApp {
             slug: r.get("slug"),
             name: r.get("name"),
-            description: r.get::<Option<String>, _>("description").unwrap_or_default(),
+            description: r
+                .get::<Option<String>, _>("description")
+                .unwrap_or_default(),
             ..Default::default()
         })
         .collect();
@@ -3001,8 +3031,8 @@ async fn export_pack(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
     fn router_builds_without_panicking() {

@@ -217,37 +217,40 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir().join("vesper-runs"));
 
-    let backend: Arc<dyn vesper_runner::engine::backend::Backend> =
-        match backend_name.trim().to_ascii_lowercase().as_str() {
-            "" | "fake" => {
-                let mut bins = HashMap::new();
-                if let Ok(b) = std::env::var("RUNNER_CLAUDE_BIN")
-                    && !b.trim().is_empty()
-                {
-                    bins.insert("claude".to_string(), b);
-                }
-                if let Ok(b) = std::env::var("RUNNER_CODEX_BIN")
-                    && !b.trim().is_empty()
-                {
-                    bins.insert("codex".to_string(), b);
-                }
-                if let Ok(b) = std::env::var("RUNNER_ANTIGRAVITY_BIN")
-                    && !b.trim().is_empty()
-                {
-                    bins.insert("agy".to_string(), b);
-                }
-                Arc::new(Fake {
-                    dir: data_dir,
-                    bins,
-                    env: None,
-                })
+    let backend: Arc<dyn vesper_runner::engine::backend::Backend> = match backend_name
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "" | "fake" => {
+            let mut bins = HashMap::new();
+            if let Ok(b) = std::env::var("RUNNER_CLAUDE_BIN")
+                && !b.trim().is_empty()
+            {
+                bins.insert("claude".to_string(), b);
             }
-            other => {
-                bail!(
-                    "runner backend {other:?} is not supported in standalone Rust runner yet (set RUNNER_BACKEND=fake)"
-                );
+            if let Ok(b) = std::env::var("RUNNER_CODEX_BIN")
+                && !b.trim().is_empty()
+            {
+                bins.insert("codex".to_string(), b);
             }
-        };
+            if let Ok(b) = std::env::var("RUNNER_ANTIGRAVITY_BIN")
+                && !b.trim().is_empty()
+            {
+                bins.insert("agy".to_string(), b);
+            }
+            Arc::new(Fake {
+                dir: data_dir,
+                bins,
+                env: None,
+            })
+        }
+        other => {
+            bail!(
+                "runner backend {other:?} is not supported in standalone Rust runner yet (set RUNNER_BACKEND=fake)"
+            );
+        }
+    };
 
     let runner_id = std::env::var("RUNNER_ID")
         .ok()
@@ -307,7 +310,9 @@ pub async fn run_export(args: ExportArgs, shutdown: Shutdown) -> anyhow::Result<
 
     let res: anyhow::Result<()> = if args.output == "-" {
         let mut stdout = io::stdout().lock();
-        let _manifest = exporter.export_with_password(&mut stdout, &password).await?;
+        let _manifest = exporter
+            .export_with_password(&mut stdout, &password)
+            .await?;
         stdout.flush()?;
         Ok(())
     } else {
@@ -402,8 +407,7 @@ pub async fn run_import(args: ImportArgs, shutdown: Shutdown) -> anyhow::Result<
 pub fn run_pack(args: PackArgs) -> anyhow::Result<()> {
     match args.command {
         PackCommand::Inspect { path } => {
-            let raw =
-                fs::read(&path).with_context(|| format!("read pack {}", path.display()))?;
+            let raw = fs::read(&path).with_context(|| format!("read pack {}", path.display()))?;
             let pack: Pack = serde_json::from_slice(&raw).context("parse pack JSON")?;
             let slug = pack.slug.clone();
             let report = vesper_dev::packs::inspect(pack, &ExistingInventory::default());
@@ -414,8 +418,7 @@ pub fn run_pack(args: PackArgs) -> anyhow::Result<()> {
             Ok(())
         }
         PackCommand::Install { path } => {
-            let raw =
-                fs::read(&path).with_context(|| format!("read pack {}", path.display()))?;
+            let raw = fs::read(&path).with_context(|| format!("read pack {}", path.display()))?;
             let pack: Pack = serde_json::from_slice(&raw).context("parse pack JSON")?;
             let slug = pack.slug.clone();
             let report = vesper_dev::packs::inspect(pack, &ExistingInventory::default());
@@ -639,13 +642,14 @@ pub async fn run_app(args: AppArgs, shutdown: Shutdown) -> anyhow::Result<()> {
     if let Ok(v) = std::env::var("VESPER_NO_SIGNIN") {
         let t = v.trim();
         if !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false") {
-            bail!("vesper app refuses VESPER_NO_SIGNIN: authenticated browser sessions are required");
+            bail!(
+                "vesper app refuses VESPER_NO_SIGNIN: authenticated browser sessions are required"
+            );
         }
     }
 
     let secrets_key = std::env::var("SECRETS_KEY").unwrap_or_default();
-    let box_opt = SecretBox::new(secrets_key.trim())
-        .context("vesper app invalid SECRETS_KEY")?;
+    let box_opt = SecretBox::new(secrets_key.trim()).context("vesper app invalid SECRETS_KEY")?;
     if box_opt.is_none() {
         bail!("vesper app requires a 32-byte base64 SECRETS_KEY");
     }
@@ -720,8 +724,7 @@ fn inspect_archive_manifest(manifest: &Manifest, src_key: &str) -> AppImportInsp
         .map(|t| t.rows)
         .sum();
     let matches_current_key = manifest.secrets_key_fingerprint.is_empty()
-        || (!src_key.is_empty()
-            && key_fingerprint(src_key) == manifest.secrets_key_fingerprint);
+        || (!src_key.is_empty() && key_fingerprint(src_key) == manifest.secrets_key_fingerprint);
     AppImportInspection {
         exported_at: manifest.exported_at.to_rfc3339(),
         app_version: manifest.app_version.clone(),

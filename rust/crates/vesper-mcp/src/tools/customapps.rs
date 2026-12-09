@@ -477,9 +477,13 @@ async fn require_custom_app_write_persona(
             "This chat has no persona with coding enabled to {action}; enable coding in Manage personas."
         )));
     };
-    let persona =
-        persona_store::get_persona(&deps.pool, persona_id, caller.agent.workspace_id, scope.user_id)
-            .await?;
+    let persona = persona_store::get_persona(
+        &deps.pool,
+        persona_id,
+        caller.agent.workspace_id,
+        scope.user_id,
+    )
+    .await?;
     match persona {
         Some(p) if p.can_code => Ok(()),
         _ => Err(McpError::conflict(format!(
@@ -529,9 +533,7 @@ fn select_app_files(
 async fn list_custom_apps(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
     let svc = custom_apps_service(&ctx.deps)?;
     let s = require_chat(&ctx.deps, &ctx.caller).await?;
-    let apps = svc
-        .list(ctx.caller.agent.workspace_id, s.user_id)
-        .await?;
+    let apps = svc.list(ctx.caller.agent.workspace_id, s.user_id).await?;
     let items: Vec<Value> = apps
         .into_iter()
         .map(|a| {
@@ -853,7 +855,13 @@ async fn custom_app_sql(ctx: ToolContext, args: Value) -> Result<Value, McpError
         Ok(serde_json::to_value(res)?)
     } else {
         let res = svc
-            .query_sql(ws, s.user_id, &app.summary.slug, &input.query, &input.params)
+            .query_sql(
+                ws,
+                s.user_id,
+                &app.summary.slug,
+                &input.query,
+                &input.params,
+            )
             .await?;
         Ok(serde_json::to_value(res)?)
     }
@@ -1394,7 +1402,10 @@ fn is_var_char(b: u8) -> bool {
 /// `^\{\{\s*[a-zA-Z0-9_.:-]+\s*\}\}$`).
 fn is_pure_var_placeholder(raw: &str) -> bool {
     let trimmed = raw.trim();
-    let Some(inner) = trimmed.strip_prefix("{{").and_then(|s| s.strip_suffix("}}")) else {
+    let Some(inner) = trimmed
+        .strip_prefix("{{")
+        .and_then(|s| s.strip_suffix("}}"))
+    else {
         return false;
     };
     let name = inner.trim();
@@ -1726,10 +1737,7 @@ fn normalize_body_mode(raw: &str) -> Result<String, McpError> {
     Ok(m)
 }
 
-fn valid_http_auth(
-    mut a: HttpAuthConfig,
-    allow_inherit: bool,
-) -> Result<HttpAuthConfig, McpError> {
+fn valid_http_auth(mut a: HttpAuthConfig, allow_inherit: bool) -> Result<HttpAuthConfig, McpError> {
     let mut t = a.kind.trim().to_lowercase();
     if t.is_empty() {
         t = if allow_inherit {
@@ -1974,7 +1982,10 @@ fn parse_external_url(raw: &str) -> Result<Url, McpError> {
         )));
     }
     if u.host_str().unwrap_or("").is_empty() {
-        return Err(McpError::App(AppError::invalid("url", "URL host is required")));
+        return Err(McpError::App(AppError::invalid(
+            "url",
+            "URL host is required",
+        )));
     }
     Ok(u)
 }
@@ -2166,7 +2177,14 @@ async fn http_save_request(ctx: ToolContext, args: Value) -> Result<Value, McpEr
         kind: AUTH_INHERIT.to_owned(),
         ..Default::default()
     });
-    if contains_secret_ref(&input.url, &input.body, &input.params, &input.headers, &[], &auth) {
+    if contains_secret_ref(
+        &input.url,
+        &input.body,
+        &input.params,
+        &input.headers,
+        &[],
+        &auth,
+    ) {
         return Err(McpError::App(AppError::invalid(
             "request",
             "agent-saved HTTP requests cannot reference {{secret:...}} placeholders; use vesper_secrets http_request instead",
@@ -2328,14 +2346,14 @@ async fn http_run_request(ctx: ToolContext, args: Value) -> Result<Value, McpErr
 
     let req_id = Uuid::parse_str(input.request_id.trim())
         .map_err(|_| McpError::App(AppError::invalid("request_id", "must be a UUID")))?;
-    let env_override_id = if input.environment_id.trim().is_empty() {
-        None
-    } else {
-        Some(
-            Uuid::parse_str(input.environment_id.trim())
-                .map_err(|_| McpError::App(AppError::invalid("environment_id", "must be a UUID")))?,
-        )
-    };
+    let env_override_id =
+        if input.environment_id.trim().is_empty() {
+            None
+        } else {
+            Some(Uuid::parse_str(input.environment_id.trim()).map_err(|_| {
+                McpError::App(AppError::invalid("environment_id", "must be a UUID"))
+            })?)
+        };
     let ws = ctx.caller.agent.workspace_id;
 
     let req_row: HttpRequestRow = sqlx::query_as(
@@ -2600,12 +2618,18 @@ async fn http_run_request(ctx: ToolContext, args: Value) -> Result<Value, McpErr
     .map_err(|e| McpError::internal(format!("building HTTP client: {e}")))?;
 
     let method = Method::from_bytes(req.method.as_bytes()).map_err(|e| {
-        McpError::App(AppError::invalid("method", format!("invalid HTTP method: {e}")))
+        McpError::App(AppError::invalid(
+            "method",
+            format!("invalid HTTP method: {e}"),
+        ))
     })?;
     let mut header_map = HeaderMap::new();
     for (k, v) in &resolved_headers {
         let name = HeaderName::from_bytes(k.as_bytes()).map_err(|e| {
-            McpError::App(AppError::invalid("headers", format!("invalid header {k:?}: {e}")))
+            McpError::App(AppError::invalid(
+                "headers",
+                format!("invalid header {k:?}: {e}"),
+            ))
         })?;
         let val = HeaderValue::from_str(v).map_err(|e| {
             McpError::App(AppError::invalid(
@@ -2847,7 +2871,10 @@ mod tests {
         assert_eq!(select_app_files(&files, &[], false).unwrap().len(), 2);
         let one = select_app_files(&files, &["app.tsx".to_owned()], false).unwrap();
         assert_eq!(one.len(), 1);
-        assert_eq!(one.get("app.tsx").map(String::as_str), Some("export default 1"));
+        assert_eq!(
+            one.get("app.tsx").map(String::as_str),
+            Some("export default 1")
+        );
         assert!(select_app_files(&files, &["missing.ts".to_owned()], false).is_err());
 
         let mut mounts = Mounts::new();
@@ -2926,7 +2953,14 @@ mod tests {
             token: "{{secret:github}}".into(),
             ..Default::default()
         };
-        assert!(contains_secret_ref("https://example.com", "", &[], &[], &[], &auth));
+        assert!(contains_secret_ref(
+            "https://example.com",
+            "",
+            &[],
+            &[],
+            &[],
+            &auth
+        ));
         assert!(!contains_secret_ref(
             "https://{{host}}/items",
             "",
