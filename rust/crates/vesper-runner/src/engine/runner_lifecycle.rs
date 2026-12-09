@@ -47,6 +47,7 @@ use super::microvm_spare::SpareWarmer;
 use super::model_listings::ModelLister;
 use super::prepare::ChatContextSources;
 use super::process::CONTROL_TIMEOUT;
+use super::repomap::RepoMapCache;
 use super::sandbox_shared::ProxyBackend;
 use super::services::{TurnEnvironment, VmCapabilities};
 use super::signin::{LoginStarter, SecretStorer};
@@ -133,6 +134,9 @@ pub struct Config {
     /// Bounds one chat image step; zero is
     /// [`DEFAULT_CHAT_IMAGE_TIMEOUT`](super::chat_images::DEFAULT_CHAT_IMAGE_TIMEOUT).
     pub chat_image_timeout: Duration,
+    /// Delivers a generated map of a ticket run's repository at its base
+    /// commit (RUNNER_REPO_MAP, `repomap.rs`).
+    pub repo_map: bool,
 }
 
 impl Config {
@@ -304,6 +308,8 @@ pub struct Runner {
     /// Serialises worktree creation, merges and removal per workspace within
     /// this process (`wt_lock`).
     wt_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Generated repo maps by repository and commit (`repomap.rs`).
+    pub(crate) repo_maps: RepoMapCache,
 }
 
 /// What a run's work needs to know about it (Go `runCtx`). The fields of
@@ -442,6 +448,7 @@ impl Runner {
             scheduling: AtomicBool::new(false),
             listener_up: AtomicBool::new(false),
             wt_locks: Mutex::new(HashMap::new()),
+            repo_maps: RepoMapCache::default(),
         }
     }
 
