@@ -359,6 +359,9 @@ pub struct Runner {
     /// The host Nix cache's size budget: `None` is
     /// `DEFAULT_NIX_CACHE_MAX_BYTES`, `Some(0)` turns it off.
     pub nix_cache_max_bytes: Option<u64>,
+    /// Coordinates exclusive per-chat leases held by attached local runners
+    /// (`vesper-tui --local`); `None` disables local-lease skip checks.
+    pub local_leases: Option<Arc<vesper_realtime::local_lease::LocalLeaseCoordinator>>,
 
     slots: Mutex<Slots>,
     /// Model listings in flight (capped by `tick_model_listings`).
@@ -553,6 +556,7 @@ impl Runner {
             nixpkgs_now: None,
             nix_cache_max_age: None,
             nix_cache_max_bytes: None,
+            local_leases: None,
             slots: Mutex::new(Slots::default()),
             listings: AtomicI32::new(0),
             usage_checks: AtomicI32::new(0),
@@ -576,6 +580,24 @@ impl Runner {
             chat_dev_busy: AtomicBool::new(false),
             chat_dev_poll_at: AtomicI64::new(0),
         }
+    }
+
+    /// Attaches the shared [`vesper_realtime::local_lease::LocalLeaseCoordinator`]
+    /// so the microVM runner skips chat turns currently leased by a local runner.
+    pub fn with_local_leases(
+        mut self,
+        local_leases: Arc<vesper_realtime::local_lease::LocalLeaseCoordinator>,
+    ) -> Self {
+        self.local_leases = Some(local_leases);
+        self
+    }
+
+    /// Returns `true` when an attached local runner (`vesper-tui --local`)
+    /// currently holds an active lease for `chat_id`.
+    pub fn is_locally_leased(&self, chat_id: Uuid) -> bool {
+        self.local_leases
+            .as_ref()
+            .is_some_and(|leases| leases.has_active_lease(chat_id))
     }
 
     fn slots(&self) -> std::sync::MutexGuard<'_, Slots> {
@@ -1071,8 +1093,10 @@ impl Runner {
     pub async fn load(&self, run_id: Uuid) -> Result<RunCtx, AppError> {
         let run = one(qr::lock_run_no_wait(&self.pool, run_id).await)?;
         let mut chat_repo_at_start = None;
+        let mut chat_id = Uuid::nil();
         let (label, title) = if is_chat_purpose(&run.purpose) {
             let chat = one(qc::chat_session_for_run(&self.pool, Some(run.id)).await)?;
+            chat_id = chat.id;
             let selected = if run.purpose == PURPOSE_CHAT {
                 chat.repo_url.clone().unwrap_or_default()
             } else {
@@ -1107,7 +1131,7 @@ impl Runner {
             agent,
             spec,
             chat_repo_at_start,
-            chat_id: Uuid::nil(),
+            chat_id,
             streamer: None,
             skill_reads: None,
             turn_env: None,
