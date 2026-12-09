@@ -555,3 +555,35 @@ pub async fn create_triggered_workflow_run<'e>(
     .fetch_optional(db)
     .await
 }
+
+/// `CreateWorkflowStepImage`'s parameters.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CreateWorkflowStepImageParams {
+    pub step_id: Uuid,
+    pub run_id: Uuid,
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub blob_key: String,
+}
+
+/// `CreateWorkflowStepImage` (`workflows.sql`). Returns the new row's id
+/// (the first column of sqlc's `RETURNING`): `workflow_step_images` has no
+/// generated row struct, and no caller reads the rest.
+pub async fn create_workflow_step_image<'e>(
+    db: impl PgExecutor<'e>,
+    p: &CreateWorkflowStepImageParams,
+) -> sqlx::Result<Uuid> {
+    sqlx::query_scalar(
+        r#"INSERT INTO workflow_step_images (step_id, run_id, filename, content_type, size_bytes, blob_key)
+VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, step_id, run_id, filename, content_type, size_bytes, blob_key, created_at"#,
+    )
+    .bind(p.step_id)
+    .bind(p.run_id)
+    .bind(&p.filename)
+    .bind(&p.content_type)
+    .bind(p.size_bytes)
+    .bind(&p.blob_key)
+    .fetch_one(db)
+    .await
+}

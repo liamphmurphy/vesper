@@ -175,3 +175,91 @@ WHERE run_id = $2 AND turn_id = $3 AND state IN ('done', 'failed')"#,
     .await
     .map(|_| ())
 }
+
+/// `StartChatImageJob` (`chat_image_jobs.sql`).
+pub async fn start_chat_image_job<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(r#"UPDATE chat_image_jobs SET state = 'running' WHERE id = $1"#)
+        .bind(id)
+        .execute(db)
+        .await
+        .map(|_| ())
+}
+
+/// `FinishChatImageJob`'s parameters.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FinishChatImageJobParams {
+    pub state: String,
+    pub error: Option<String>,
+    pub failure_kind: Option<String>,
+    pub outbox_files: Vec<String>,
+    pub id: Uuid,
+}
+
+/// `FinishChatImageJob` (`chat_image_jobs.sql`): failure_kind is set exactly
+/// when the job failed ('moderation' or 'error').
+pub async fn finish_chat_image_job<'e>(
+    db: impl PgExecutor<'e>,
+    p: &FinishChatImageJobParams,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE chat_image_jobs SET state = $1, error = $2, failure_kind = $3,
+  outbox_files = coalesce($4::text[], '{}'), finished_at = now()
+WHERE id = $5"#,
+    )
+    .bind(&p.state)
+    .bind(p.error.as_deref())
+    .bind(p.failure_kind.as_deref())
+    .bind(&p.outbox_files)
+    .bind(p.id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+/// `SetChatImageJobSession` (`chat_image_jobs.sql`).
+pub async fn set_chat_image_job_session<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    codex_session_id: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(r#"UPDATE chat_image_jobs SET codex_session_id = $2 WHERE id = $1"#)
+        .bind(id)
+        .bind(codex_session_id)
+        .execute(db)
+        .await
+        .map(|_| ())
+}
+
+/// Go's `store.ChatImageJobsForFollowupRow`.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ChatImageJobsForFollowupRow {
+    pub id: Uuid,
+    pub prompt: String,
+    pub state: String,
+    pub failure_kind: Option<String>,
+    pub error: Option<String>,
+    pub turn_seq: i32,
+    pub attachment_filename: Option<String>,
+    pub attachment_content_type: Option<String>,
+    pub attachment_blob_key: Option<String>,
+}
+
+/// `ChatImageJobsForFollowup` (`chat_image_jobs.sql`): what an
+/// image_followup turn reports: each job with its image, if it got one.
+pub async fn chat_image_jobs_for_followup<'e>(
+    db: impl PgExecutor<'e>,
+    followup_turn_id: Option<Uuid>,
+) -> sqlx::Result<Vec<ChatImageJobsForFollowupRow>> {
+    sqlx::query_as(
+        r#"SELECT j.id, j.prompt, j.state, j.failure_kind, j.error, t.seq AS turn_seq,
+  a.filename AS attachment_filename, a.content_type AS attachment_content_type, a.blob_key AS attachment_blob_key
+FROM chat_image_jobs j
+JOIN run_turns t ON t.id = j.turn_id
+LEFT JOIN chat_attachments a ON a.id = j.attachment_id
+WHERE j.followup_turn_id = $1
+ORDER BY j.id"#,
+    )
+    .bind(followup_turn_id)
+    .fetch_all(db)
+    .await
+}
