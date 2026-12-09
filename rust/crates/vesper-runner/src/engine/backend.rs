@@ -33,6 +33,8 @@ pub const CODEX_AUTH_ENV: &str = "VESPER_CODEX_AUTH";
 pub const CODEX_AUTH_SCOPE_ENV: &str = "VESPER_CODEX_AUTH_SCOPE";
 /// Antigravity plan login (`prepare.go`).
 pub const ANTIGRAVITY_AUTH_ENV: &str = "VESPER_ANTIGRAVITY_AUTH";
+/// Scope of the Antigravity plan login.
+pub const ANTIGRAVITY_AUTH_SCOPE_ENV: &str = "VESPER_ANTIGRAVITY_AUTH_SCOPE";
 
 /// Quotes `s` for a POSIX shell (`shellQuote` in `prepare.go`).
 pub fn shell_quote(s: &str) -> String {
@@ -325,6 +327,7 @@ impl Fake {
                     | CODEX_AUTH_ENV
                     | CODEX_AUTH_SCOPE_ENV
                     | ANTIGRAVITY_AUTH_ENV
+                    | ANTIGRAVITY_AUTH_SCOPE_ENV
             ) {
                 continue; // a fake harness needs no login; keep real ones out of host processes
             }
