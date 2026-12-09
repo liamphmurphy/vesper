@@ -52,3 +52,13 @@ The notes go only into the turn's prompt; the stored chat message keeps the
 person's text. A fresh segment records its tools and gets no note. Segments
 from before `chat_tool_names` existed (NULL) are told nothing about tools until
 their set is recorded on their next message.
+
+## Stopped setup
+
+A message sent while a new segment's workspace setup is still running stops
+that setup (`stopChatTurn` pauses the run). Setup only runs when a run starts,
+so `finishStoppedChatSetup` completes the stopped segment (`chat_segment_ended`,
+reason `setup_stopped`) rather than leaving it `waiting` on a half-built
+workspace: the message's turn gets a fresh segment whose setup clones and
+installs the Space's packages again.
+

@@ -140,12 +140,15 @@ func (r *Runner) finishStoppedChatSetup(ctx context.Context, c runCtx) bool {
 			return err
 		}
 		stopped = true
-		// Setup may have been killed halfway through a clone or install. A new
-		// turn must run setup again rather than trusting the partial workspace.
+		// Setup may have been killed halfway through a clone or the Space's
+		// package install. Setup only runs when a run starts, and a waiting run
+		// takes the next message as it is, so end this segment: the next turn
+		// gets a fresh run whose setup starts over.
 		if err := q.FinishUnfinishedChatTurns(ctx, run.ID); err != nil {
 			return err
 		}
-		if err := idleChat(ctx, q, chat, run, "idle"); err != nil {
+		chat.State = "idle"
+		if _, err := runs.EndChatSegment(ctx, q, chat, "Workspace setup was stopped before it finished.", "setup_stopped"); err != nil {
 			return err
 		}
 		return runs.ResumeInterruptedChat(ctx, q, chat.ID, run.ID, nil, 0)
