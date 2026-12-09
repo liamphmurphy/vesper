@@ -67,6 +67,32 @@ fn job_dir(e: &Env, c: &RunCtx, id: Uuid) -> PathBuf {
     d
 }
 
+// progress.json decodes as Go's json.Unmarshal does.
+#[test]
+fn progress_decodes_leniently_like_go() {
+    let p = |b: &[u8]| parse_audio_progress(b);
+    assert_eq!(
+        p(br#"{"percent": null, "note": "mixing"}"#),
+        Some(AudioProgress {
+            percent: 0,
+            note: "mixing".into()
+        })
+    );
+    assert_eq!(
+        p(b"{\"percent\": 40, \"note\": \"a\xffb\"}"),
+        Some(AudioProgress {
+            percent: 40,
+            note: "a\u{fffd}b".into()
+        })
+    );
+    assert_eq!(p(br#"{"percent": 40, "no"#), None, "half-written");
+    assert_eq!(
+        p(br#"{"percent": 4.5}"#),
+        None,
+        "Go's int rejects a fraction"
+    );
+}
+
 #[test]
 fn progress_and_filenames_are_cleaned() {
     let p = clean_audio_progress(AudioProgress {

@@ -2,9 +2,6 @@
 //! Port of `server/internal/runner/local_turn.go`.
 //!
 //! Differences from Go:
-//! - The provider's API key is added to the turn's secrets after the chat's
-//!   delta streamer was built with them (Go shares one map), so streamed
-//!   text deltas don't scrub it; the stored events and the log do.
 //! - The secrets box that opens a provider's stored API key is
 //!   [`Runner::secret_box`] (Go reads it off `Secrets.(*secrets.Service)`);
 //!   without one, a provider with a stored key can't be resolved and the
@@ -605,8 +602,10 @@ impl Runner {
         token: &str,
     ) -> Option<(Arc<McpSession>, Vec<ToolDefinition>)> {
         let conn_cancel = cancel.child_token();
-        let connected = tokio::time::timeout(
-            LOCAL_MCP_CONNECT_TIMEOUT,
+        // One budget for connecting and listing tools, as Go's connCtx.
+        let deadline = tokio::time::Instant::now() + LOCAL_MCP_CONNECT_TIMEOUT;
+        let connected = tokio::time::timeout_at(
+            deadline,
             McpSession::connect(mcp_url, token, LOCAL_MCP_REQUEST_TIMEOUT, &conn_cancel),
         )
         .await;
@@ -622,8 +621,7 @@ impl Runner {
                 return None;
             }
         };
-        let listed =
-            tokio::time::timeout(LOCAL_MCP_CONNECT_TIMEOUT, session.list_tools(&conn_cancel)).await;
+        let listed = tokio::time::timeout_at(deadline, session.list_tools(&conn_cancel)).await;
         let list = match listed {
             Ok(Ok(l)) => l,
             failed => {

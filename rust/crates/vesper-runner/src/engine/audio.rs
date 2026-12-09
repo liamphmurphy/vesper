@@ -54,6 +54,24 @@ pub struct AudioProgress {
     pub note: String,
 }
 
+/// Decodes a progress.json as Go's `json.Unmarshal` does: `null` leaves a
+/// field at its zero value and invalid UTF-8 becomes U+FFFD. `None` when it
+/// isn't a JSON object of that shape (say, half-written).
+pub fn parse_audio_progress(data: &[u8]) -> Option<AudioProgress> {
+    #[derive(Deserialize)]
+    struct Lenient {
+        #[serde(default)]
+        percent: Option<i64>,
+        #[serde(default)]
+        note: Option<String>,
+    }
+    let p: Lenient = serde_json::from_str(&String::from_utf8_lossy(data)).ok()?;
+    Some(AudioProgress {
+        percent: p.percent.unwrap_or_default(),
+        note: p.note.unwrap_or_default(),
+    })
+}
+
 /// Clamps the percent to 0-100 and keeps the note to one line of at most
 /// 120 characters.
 pub fn clean_audio_progress(mut p: AudioProgress) -> AudioProgress {
@@ -153,7 +171,7 @@ impl Runner {
                 continue;
             }
             // Half-written: the next tick reads it again.
-            let Ok(p) = serde_json::from_slice::<AudioProgress>(&f.data) else {
+            let Some(p) = parse_audio_progress(&f.data) else {
                 continue;
             };
             let p = clean_audio_progress(p);
