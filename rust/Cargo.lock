@@ -5615,6 +5615,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "csv",
+ "flate2",
  "futures-util",
  "hex",
  "image",
