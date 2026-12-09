@@ -38,6 +38,7 @@ use vesper_harness::session::{PolicyDecision, PolicyFn};
 
 use super::backend::{Backend, HostFolders};
 use super::chat::{DesignDraftPublisher, ReplyVoicer};
+use super::chat_images::ImageMedia;
 use super::execution::{Ctx, EXECUTION_TTL, cancellable, control, db, one};
 use super::microvm_spare::SpareWarmer;
 use super::model_listings::ModelLister;
@@ -123,6 +124,9 @@ pub struct Config {
     pub tool_approval_wait: Option<Duration>,
     /// Overrides `runs::Service`'s approval poll interval.
     pub tool_approval_poll: Option<Duration>,
+    /// Bounds one chat image step; zero is
+    /// [`DEFAULT_CHAT_IMAGE_TIMEOUT`](super::chat_images::DEFAULT_CHAT_IMAGE_TIMEOUT).
+    pub chat_image_timeout: Duration,
 }
 
 impl Config {
@@ -247,6 +251,10 @@ pub struct Runner {
     /// Starts voicing a spoken turn's reply (a stand-in for Go's
     /// `preSynthesizeReply`); `None` voices replies only when asked.
     pub reply_voicer: Option<Arc<dyn ReplyVoicer>>,
+    /// Makes images in-process with the Gemini API (a stand-in for Go's
+    /// `media.Service`); `None` fails Gemini image jobs and workflow steps
+    /// as not configured, as Go does without one.
+    pub media: Option<Arc<dyn ImageMedia>>,
     /// Runs after a heartbeat succeeds.
     pub on_heartbeat: Option<Arc<dyn Fn() + Send + Sync>>,
 
@@ -391,6 +399,7 @@ impl Runner {
             skill_usage: None,
             design_drafts: None,
             reply_voicer: None,
+            media: None,
             on_heartbeat: None,
             slots: Mutex::new(Slots::default()),
             listings: AtomicI32::new(0),

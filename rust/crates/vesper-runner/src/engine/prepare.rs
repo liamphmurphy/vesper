@@ -792,7 +792,8 @@ pub trait ChatContextSources: Send + Sync {
 }
 
 /// Bounds what one turn loads into memory to deliver its attachments.
-const MAX_CHAT_ATTACHMENT_TURN_BYTES: i64 = MAX_CHAT_ATTACHMENTS as i64 * MAX_CHAT_ATTACHMENT_BYTES;
+pub(crate) const MAX_CHAT_ATTACHMENT_TURN_BYTES: i64 =
+    MAX_CHAT_ATTACHMENTS as i64 * MAX_CHAT_ATTACHMENT_BYTES;
 
 /// The longest pinned page a space injects.
 const MAX_PINNED_CHARS: usize = 12_000;

@@ -245,3 +245,6 @@ impl Runner {
     }
 }
 
+#[cfg(test)]
+#[path = "chat_references_tests.rs"]
+mod tests;
