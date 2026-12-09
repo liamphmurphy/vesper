@@ -6,7 +6,11 @@
 
 pub mod chat;
 pub mod codemode;
+pub mod comms;
+pub mod customapps;
+pub mod dev_phase2;
 pub mod dev_tools;
+pub mod knowledge;
 pub mod runs_coord;
 
 use std::collections::{BTreeMap, HashMap};
@@ -980,6 +984,10 @@ pub fn register_all(reg: &mut ToolRegistry) {
     chat::register(reg);
     runs_coord::register(reg);
     dev_tools::register(reg);
+    knowledge::register(reg);
+    comms::register(reg);
+    customapps::register(reg);
+    dev_phase2::register(reg);
 }
 
 #[cfg(test)]

@@ -4,8 +4,12 @@
 //! files so parallel helpers can implement them without merge conflicts.
 
 pub mod chats_runs;
+pub mod comms;
 pub mod companion_auth;
+pub mod customapps;
 pub mod dev_infra;
+pub mod dev_phase2;
+pub mod knowledge;
 pub mod library_spaces;
 pub mod local_runner;
 pub mod personas_workflows;
@@ -22,6 +26,10 @@ pub fn router() -> Router<AppState> {
         .merge(companion_auth::router())
         .merge(dev_infra::router())
         .merge(library_spaces::router())
+        .merge(knowledge::router())
+        .merge(comms::router())
+        .merge(customapps::router())
+        .merge(dev_phase2::router())
         .merge(local_runner::router())
 }
 
@@ -34,5 +42,9 @@ pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
     out.extend_from_slice(companion_auth::OPENAPI_ROUTES);
     out.extend_from_slice(dev_infra::OPENAPI_ROUTES);
     out.extend_from_slice(library_spaces::OPENAPI_ROUTES);
+    out.extend_from_slice(knowledge::OPENAPI_ROUTES);
+    out.extend_from_slice(comms::OPENAPI_ROUTES);
+    out.extend_from_slice(customapps::OPENAPI_ROUTES);
+    out.extend_from_slice(dev_phase2::OPENAPI_ROUTES);
     out
 }
