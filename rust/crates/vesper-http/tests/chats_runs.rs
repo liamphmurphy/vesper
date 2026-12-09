@@ -1,0 +1,445 @@
+//! DB-backed HTTP integration tests for `routes/chats_runs.rs`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Method, Request, StatusCode, header};
+use axum::response::Response;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+use vesper_core::blob;
+use vesper_db::testdb::{self, TestDb};
+use vesper_http::{AppState, router, session};
+use vesper_realtime::hub::Hub;
+
+struct Fixture {
+    db: TestDb,
+    state: AppState,
+    _blobs: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn app(&self) -> Router {
+        router(self.state.clone())
+    }
+
+    fn pool(&self) -> &PgPool {
+        &self.db.pool
+    }
+}
+
+async fn fixture() -> Option<Fixture> {
+    let db = match testdb::new().await {
+        Ok(db) => db,
+        Err(e) if e.is_skip() => {
+            eprintln!("skipping: {e}");
+            return None;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let opts = vesper_db::seed::Options {
+        user_name: "Liam".into(),
+        ..Default::default()
+    };
+    vesper_db::seed::run(&db.pool, &opts, vesper_core::auth::hash_password)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Arc::new(blob::Store::with_dir(
+        dir.path(),
+        vec!["artifacts".into(), "run-logs".into()],
+    ));
+    blobs.ensure_buckets().await.unwrap();
+    let state = AppState::new(db.pool.clone(), Hub::new(), blobs, "test-version");
+    Some(Fixture {
+        db,
+        state,
+        _blobs: dir,
+    })
+}
+
+async fn sign_in(f: &Fixture) -> String {
+    let code = session::new_sign_in_code(f.pool()).await.unwrap();
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/sign-in?code={code}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = f.app().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    resp.headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("vesper_session="))
+        .map(|v| v.split(';').next().unwrap().to_owned())
+        .expect("session cookie")
+}
+
+async fn send_json(
+    app: &Router,
+    method: Method,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<Value>,
+) -> Response {
+    let mut b = Request::builder().method(method).uri(path);
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, c);
+    }
+    let body = match body {
+        Some(v) => {
+            b = b.header(header::CONTENT_TYPE, "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    app.clone().oneshot(b.body(body).unwrap()).await.unwrap()
+}
+
+async fn json_body(resp: Response) -> Value {
+    let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn unauthenticated_requests_are_rejected() {
+    let Some(f) = fixture().await else {
+        return;
+    };
+    let app = f.app();
+    for (method, path) in [
+        (Method::GET, "/api/v1/chats"),
+        (Method::POST, "/api/v1/chats"),
+        (Method::GET, "/api/v1/chat-search?q=hello"),
+        (Method::GET, "/api/v1/runs"),
+        (Method::GET, "/api/v1/costs"),
+    ] {
+        let resp = send_json(&app, method, path, None, None).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn chat_crud_messages_search_and_attachments() {
+    let Some(f) = fixture().await else {
+        return;
+    };
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+
+    // Chat models & suggestions respond 200.
+    let resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/chat-models",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let models = json_body(resp).await;
+    assert!(models.is_array());
+
+    let resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/chat-suggestions",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(json_body(resp).await["suggestions"], json!([]));
+
+    // Create a chat.
+    let resp = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/chats",
+        Some(&cookie),
+        Some(json!({ "title": "First chat" })),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let created = json_body(resp).await;
+    let chat_id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["title"], "First chat");
+    let rev = created["revision"].as_i64().unwrap();
+
+    // List chats includes the new chat.
+    let resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/chats?persona_id=all",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let listed = json_body(resp).await;
+    assert!(
+        listed["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == chat_id)
+    );
+
+    // Get chat.
+    let resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/chats/{chat_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(json_body(resp).await["title"], "First chat");
+
+    // Update chat title.
+    let resp = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/chats/{chat_id}"),
+        Some(&cookie),
+        Some(json!({ "revision": rev, "title": "Renamed chat" })),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let updated = json_body(resp).await;
+    assert_eq!(updated["title"], "Renamed chat");
+    assert_eq!(updated["revision"], rev + 1);
+
+    // Upload a chat attachment and fetch its content.
+    let boundary = "----VesperTestBoundary";
+    let mp_body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\nhello attachment\r\n--{boundary}--\r\n"
+    );
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/chat-attachments")
+        .header(header::COOKIE, &cookie)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(mp_body))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let att = json_body(resp).await;
+    let att_id = att["id"].as_str().unwrap();
+    assert_eq!(att["filename"], "note.txt");
+
+    let resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/chat-attachments/{att_id}/content"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let content = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    assert_eq!(content.as_ref(), b"hello attachment");
+
+    // Post a message to the chat.
+    let resp = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/chats/{chat_id}/messages"),
+        Some(&cookie),
+        Some(json!({ "body": "Searchable flamingo message", "attachment_ids": [att_id] })),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let posted = json_body(resp).await;
+    let msg_id = posted["message"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(posted["message"]["body_md"], "Searchable flamingo message");
+
+    // List messages.
+    let resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/chats/{chat_id}/messages"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let msgs = json_body(resp).await;
+    assert_eq!(msgs["messages"].as_array().unwrap().len(), 1);
+
+    // Bookmark message.
+    let resp = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/chats/{chat_id}/messages/{msg_id}/bookmark"),
+        Some(&cookie),
+        Some(json!({ "bookmarked": true })),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(json_body(resp).await["bookmarked"], true);
+
+    // Search chats.
+    let resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/chat-search?q=flamingo",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let hits = json_body(resp).await;
+    assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(hits["hits"][0]["chat_id"], chat_id);
+
+    // Delete chat.
+    let resp = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/chats/{chat_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    let resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/chats/{chat_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn runs_list_get_events_cancel_and_costs() {
+    let Some(f) = fixture().await else {
+        return;
+    };
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+
+    // Create a chat with a message so a real run + turn exists in Postgres.
+    let resp = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/chats",
+        Some(&cookie),
+        Some(json!({
+            "title": "Run test chat",
+            "message": { "body": "Hello run" }
+        })),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let chat = json_body(resp).await;
+    let run_id = chat["current_run_id"].as_str().unwrap().to_owned();
+    let run_uuid = Uuid::parse_str(&run_id).unwrap();
+
+    // Add a run event directly via SQL so events endpoint returns it.
+    sqlx::query("INSERT INTO run_events (run_id, type, payload) VALUES ($1, 'message', $2)")
+        .bind(run_uuid)
+        .bind(json!({"text": "started"}))
+        .execute(f.pool())
+        .await
+        .unwrap();
+
+    // GET /api/v1/runs (chat runs are hidden by default, so 200 with empty array).
+    let resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/runs?state=all",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let list = json_body(resp).await;
+    assert!(list["runs"].is_array());
+
+    // GET /api/v1/runs/{id}
+    let resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/runs/{run_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let got = json_body(resp).await;
+    assert_eq!(got["run"]["id"], run_id);
+    assert!(!got["events"].as_array().unwrap().is_empty());
+
+    // GET /api/v1/runs/{id}/events
+    let resp = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/runs/{run_id}/events"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let evs = json_body(resp).await;
+    assert!(!evs["events"].as_array().unwrap().is_empty());
+
+    // POST /api/v1/runs/{id}/cancel
+    let resp = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/runs/{run_id}/cancel"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cancelled = json_body(resp).await;
+    assert!(
+        matches!(
+            cancelled["state"].as_str(),
+            Some("cancelled" | "paused" | "waiting")
+        ),
+        "unexpected post-cancel chat run state: {}",
+        cancelled["state"]
+    );
+
+    // GET /api/v1/costs
+    let resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/costs?from=2026-12-01&to=2026-12-09",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let costs = json_body(resp).await;
+    assert_eq!(costs["total"]["key"], "total");
+    assert_eq!(costs["days"].as_array().unwrap().len(), 9);
+
+    // Invalid costs range (only `from` given) -> 422.
+    let resp = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/costs?from=2026-12-01",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}

@@ -5144,7 +5144,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "vesper-client",
  "vesper-core",
  "vesper-db",
  "vesper-harness",
@@ -5152,7 +5151,6 @@ dependencies = [
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
- "vesper-transport",
 ]
 
 [[package]]
