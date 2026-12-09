@@ -116,6 +116,34 @@ fn looks_like_credential(v: &str) -> bool {
     v.len() >= 8 && DIGIT_OR_SYMBOL.is_match(v)
 }
 
+/// Outbound scrubbing patterns ported from `server/internal/msgbridge/security.go`.
+static SCRUB_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    vec![
+        re(r"(?i)bearer[\t\n\f\r ]+[A-Za-z0-9._\-+/=]{12,}"),
+        re(r"(?-u:\b)(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}(?-u:\b)"),
+        re(r"(?-u:\b)github_pat_[A-Za-z0-9_]{20,}(?-u:\b)"),
+        re(r"(?-u:\b)sk-(?:proj-|ant-)?[A-Za-z0-9_\-]{16,}(?-u:\b)"),
+        re(r"(?-u:\b)AIza[0-9A-Za-z_\-]{20,}(?-u:\b)"),
+        re(r"(?-u:\b)xox[baprs]-[0-9A-Za-z\-]{10,}(?-u:\b)"),
+        re(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"),
+        re(
+            r"(?i)(?-u:\b)(password|passwd|secret|api_key|apikey|access_token|refresh_token)[\t\n\f\r ]*[:=][\t\n\f\r ]*[^\t\n\f\r ,;]{6,}",
+        ),
+    ]
+});
+
+/// Redacts credentials, tokens, and private keys before outbound text leaves
+/// Vesper (Go `msgbridge.ScrubSecrets`). Lives in `vesper-core` so both
+/// `vesper-comms::msgbridge` and `vesper-dev::skillproposals` share it without
+/// a crate cycle.
+pub fn scrub_secrets(input: &str) -> String {
+    let mut out = input.to_string();
+    for pat in SCRUB_PATTERNS.iter() {
+        out = pat.replace_all(&out, "[REDACTED]").into_owned();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

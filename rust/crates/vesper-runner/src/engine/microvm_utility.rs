@@ -22,18 +22,18 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 use tokio_util::sync::CancellationToken;
-use vesper_guest_proto::{ExecReq, FileWrite};
+use vesper_guest_proto::ExecReq;
 use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
 
+use super::auth_sync::AuthHarness;
 use super::backend::{CLAUDE_OAUTH_ENV, ProcessReader, ProcessWriter};
 use super::microvm_backend::{
-    MicroVm, guest_err, keep_refreshed, or_cancelled, path_clean, path_join, stdin_writer, within,
+    MicroVm, guest_err, or_cancelled, path_clean, path_join, stdin_writer, within,
 };
 use super::microvm_trust::apply_trust_env;
-use super::sandbox_shared::{CLAUDE_AUTH_PATH, CODEX_AUTH_PATH, HOME_PATH};
+use super::sandbox_shared::HOME_PATH;
 use crate::chatmodels::{
-    Model, claude_auth_refreshed, claude_oauth_token, clean_antigravity_rel_path,
-    codex_auth_refreshed, discovery_argv, list_over_stdio, parse_antigravity_auth,
+    Model, claude_oauth_token, discovery_argv, list_over_stdio, parse_antigravity_auth,
     parse_claude_auth, parse_codex_auth,
 };
 use crate::microvm::driver::BoxFuture;
@@ -450,8 +450,9 @@ impl MicroVm {
     }
 
     /// Runs `argv` in a utility VM with the harness's login in place, hands its
-    /// stdin/stdout to `converse`, then reads back any refreshed Claude/Codex
-    /// login before the VM goes. A failed converse carries the CLI's stderr.
+    /// stdin/stdout to `converse`, then reads back any refreshed Claude, Codex
+    /// or Antigravity login before the VM goes (persisting it and pushing it to
+    /// any active run VMs). A failed converse carries the CLI's stderr.
     #[allow(clippy::too_many_arguments)]
     async fn converse_utility_cli<T, F, Fut>(
         &self,
@@ -469,6 +470,19 @@ impl MicroVm {
     {
         let ctx = ctx.child_token();
         let deadline = tokio::time::Instant::now() + timeout;
+        // Serialize concurrent utility VMs (usage probes / model listings) for
+        // the same `(scope, harness)` so they don't race on a rotating refresh
+        // token; chat/run VMs never block on this lock.
+        let auth_harness = utility_auth_harness(harness, login);
+        let _utility_guard = if let Some(ah) = auth_harness {
+            tokio::select! {
+                g = self.st.auth_sync.lock_utility(codex_scope, ah) => g,
+                () = ctx.cancelled() => return Err("context canceled".to_string()),
+                () = tokio::time::sleep_until(deadline) => return Err("context deadline exceeded".to_string()),
+            }
+        } else {
+            None
+        };
         let (vm, eg) = tokio::time::timeout_at(deadline, self.boot_utility_vm(&ctx))
             .await
             .map_err(|_| "context deadline exceeded".to_string())?
@@ -508,36 +522,20 @@ impl MicroVm {
     {
         let mut env = self.utility_base_env(&HashMap::new());
         let mut writes = Vec::new();
-        let secret = |path: String, data: &str| FileWrite {
-            path,
-            data: data.as_bytes().to_vec(),
-            mode: 0o600,
-            uid: 1000,
-            gid: 1000,
-        };
-        match harness {
-            HARNESS_CLAUDE_CODE => {
-                if claude_oauth_token(login) {
-                    env.insert(CLAUDE_OAUTH_ENV.to_string(), login.to_string());
-                } else if parse_claude_auth(login).is_some() {
-                    writes.push(secret(path_join(HOME_PATH, CLAUDE_AUTH_PATH), login));
-                }
+        let mut effective_auth: Option<(AuthHarness, String)> = None;
+        if harness == HARNESS_CLAUDE_CODE && claude_oauth_token(login) {
+            env.insert(CLAUDE_OAUTH_ENV.to_string(), login.to_string());
+        } else if let Some(ah) = utility_auth_harness(harness, login) {
+            let hooks = self.auth_hooks(ah);
+            let effective = self
+                .st
+                .auth_sync
+                .prepare_auth(codex_scope, ah, login.to_string(), &hooks)
+                .await;
+            if let Ok(fw) = ah.file_writes(&effective) {
+                writes.extend(fw);
+                effective_auth = Some((ah, effective));
             }
-            HARNESS_CODEX => {
-                if parse_codex_auth(login).is_some() {
-                    writes.push(secret(path_join(HOME_PATH, CODEX_AUTH_PATH), login));
-                }
-            }
-            HARNESS_ANTIGRAVITY => {
-                if let Some(auth) = parse_antigravity_auth(login) {
-                    for (rel, content) in &auth.files {
-                        if let Some(clean) = clean_antigravity_rel_path(rel) {
-                            writes.push(secret(path_join(HOME_PATH, &clean), content));
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
 
         let client = vm.client();
@@ -587,35 +585,19 @@ impl MicroVm {
         }
         let stderr = stderr_task.await.unwrap_or_default();
 
-        // Read refreshed Claude/Codex credentials back after the CLI exits,
-        // before VM destruction.
-        let _ = tokio::time::timeout(Duration::from_secs(3), async {
-            if harness == HARNESS_CLAUDE_CODE && parse_claude_auth(login).is_some() {
-                keep_refreshed(
-                    &client,
-                    &path_join(HOME_PATH, CLAUDE_AUTH_PATH),
-                    login,
-                    codex_scope,
-                    self.cfg.save_claude_auth.as_ref(),
-                    claude_auth_refreshed,
-                    self.cfg.verify_claude_auth.as_ref(),
-                )
-                .await;
-            }
-            if harness == HARNESS_CODEX && parse_codex_auth(login).is_some() {
-                keep_refreshed(
-                    &client,
-                    &path_join(HOME_PATH, CODEX_AUTH_PATH),
-                    login,
-                    codex_scope,
-                    self.cfg.save_codex_auth.as_ref(),
-                    codex_auth_refreshed,
-                    self.cfg.verify_codex_auth.as_ref(),
-                )
-                .await;
-            }
-        })
-        .await;
+        // Read refreshed Claude, Codex, or Antigravity credentials back after
+        // the CLI exits, before VM destruction, persisting and pushing updates
+        // to any active run VMs.
+        if let Some((ah, baseline)) = effective_auth {
+            let hooks = self.auth_hooks(ah);
+            let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                self.st
+                    .auth_sync
+                    .sync_from_guest(codex_scope, ah, &client, &baseline, None, &hooks)
+                    .await
+            })
+            .await;
+        }
 
         match conversed {
             Ok(v) => Ok(v),
@@ -628,6 +610,19 @@ impl MicroVm {
                 }
             }
         }
+    }
+}
+
+fn utility_auth_harness(harness: &str, login: &str) -> Option<AuthHarness> {
+    match harness {
+        HARNESS_CLAUDE_CODE if !claude_oauth_token(login) && parse_claude_auth(login).is_some() => {
+            Some(AuthHarness::Claude)
+        }
+        HARNESS_CODEX if parse_codex_auth(login).is_some() => Some(AuthHarness::Codex),
+        HARNESS_ANTIGRAVITY if parse_antigravity_auth(login).is_some() => {
+            Some(AuthHarness::Antigravity)
+        }
+        _ => None,
     }
 }
 

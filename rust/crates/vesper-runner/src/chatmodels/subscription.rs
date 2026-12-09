@@ -210,6 +210,30 @@ pub fn parse_codex_auth(v: &str) -> Option<CodexAuth> {
         .filter(|a| a.auth_mode == "chatgpt" && !a.tokens.refresh_token.is_empty())
 }
 
+/// The unverified "exp" claim of a three-segment JWT, as UTC time. Only a hint
+/// for proactive token refresh; nothing here trusts it for authorization.
+pub(crate) fn jwt_expiry(raw: &str) -> Option<DateTime<Utc>> {
+    let parts: Vec<&str> = raw.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let payload = RAW_URL.decode(parts[1]).ok()?;
+    #[derive(Deserialize)]
+    struct Claims {
+        #[serde(default)]
+        exp: Option<i64>,
+    }
+    let claims: Claims = serde_json::from_slice(&payload).ok()?;
+    let exp = claims.exp.filter(|&e| e > 0)?;
+    DateTime::<Utc>::from_timestamp(exp, 0)
+}
+
+/// The access token's expiry from a Codex ChatGPT login, when `access_token`
+/// carries a JWT `exp` claim.
+pub fn codex_auth_expires_at(auth: &CodexAuth) -> Option<DateTime<Utc>> {
+    jwt_expiry(&auth.tokens.access_token)
+}
+
 /// The unverified "sub" claim of a three-segment JWT. Only a hint for
 /// comparing two tokens; nothing here trusts it.
 fn jwt_subject(raw: &str) -> Option<String> {
@@ -366,6 +390,205 @@ impl AntigravityAuth {
 /// A `harness:google` value that is a native Antigravity login bundle.
 pub fn parse_antigravity_auth(v: &str) -> Option<AntigravityAuth> {
     parse_object::<AntigravityAuth>(v).filter(|a| a.decode_files().is_some())
+}
+
+/// Maximum size of a single file inside a refreshed Antigravity login bundle
+/// (matches `signin::is_antigravity_login_file`).
+pub const MAX_ANTIGRAVITY_LOGIN_FILE_BYTES: usize = 12 << 10;
+/// Maximum serialized size of an Antigravity login bundle secret (matches
+/// `signin::build_antigravity_auth_bundle`).
+pub const MAX_ANTIGRAVITY_BUNDLE_BYTES: usize = 16 << 10;
+
+/// Packs decoded Antigravity login files back into the `harness:google` JSON
+/// bundle, placing valid UTF-8 in `files` and binary payloads in `files_b64`.
+/// Returns `None` if any path is invalid, empty, oversized, or the encoded
+/// bundle exceeds [`MAX_ANTIGRAVITY_BUNDLE_BYTES`].
+pub fn encode_antigravity_auth_bundle(files: &BTreeMap<String, Vec<u8>>) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let mut bundle = AntigravityAuth {
+        version: 1,
+        ..AntigravityAuth::default()
+    };
+    for (rel, data) in files {
+        let cleaned = clean_antigravity_rel_path(rel)?;
+        if data.is_empty() || data.len() > MAX_ANTIGRAVITY_LOGIN_FILE_BYTES {
+            return None;
+        }
+        match std::str::from_utf8(data) {
+            Ok(text) => {
+                bundle.files.insert(cleaned, text.to_string());
+            }
+            Err(_) => {
+                bundle.files_b64.insert(cleaned, STD.encode(data));
+            }
+        }
+    }
+    let raw = serde_json::to_string(&bundle).ok()?;
+    (raw.len() <= MAX_ANTIGRAVITY_BUNDLE_BYTES).then_some(raw)
+}
+
+/// Parses an OAuth expiry timestamp from a JSON object, supporting standard
+/// Google/CLI field names (`expiry_date`, `expiresAt`, `expires_at`, `expiry`).
+fn json_oauth_expiry(obj: &serde_json::Map<String, serde_json::Value>) -> Option<DateTime<Utc>> {
+    for key in ["expiry_date", "expiresAt", "expires_at"] {
+        if let Some(v) = obj.get(key)
+            && let Some(n) = v.as_i64()
+            && n > 0
+        {
+            // Distinguish Unix milliseconds (> 10^10, i.e. past year 2286 in secs)
+            // from Unix seconds.
+            return if n > 10_000_000_000 {
+                DateTime::<Utc>::from_timestamp_millis(n)
+            } else {
+                DateTime::<Utc>::from_timestamp(n, 0)
+            };
+        }
+    }
+    if let Some(raw) = obj.get("expiry").and_then(|v| v.as_str())
+        && let Ok(dt) = DateTime::parse_from_rfc3339(raw)
+    {
+        return Some(dt.with_timezone(&Utc));
+    }
+    None
+}
+
+/// Earliest recognizable OAuth expiry inside an Antigravity login bundle's
+/// JSON files, when any file stores one in plain JSON.
+pub fn antigravity_auth_expires_at(auth: &AntigravityAuth) -> Option<DateTime<Utc>> {
+    let files = auth.decode_files()?;
+    let mut earliest: Option<DateTime<Utc>> = None;
+    for data in files.values() {
+        let Ok(text) = std::str::from_utf8(data) else {
+            continue;
+        };
+        let Some(serde_json::Value::Object(obj)) = parse_object::<serde_json::Value>(text) else {
+            continue;
+        };
+        let exp = json_oauth_expiry(&obj).or_else(|| {
+            obj.get("access_token")
+                .and_then(|v| v.as_str())
+                .and_then(jwt_expiry)
+        });
+        if let Some(exp) = exp {
+            earliest = Some(match earliest {
+                Some(cur) => cur.min(exp),
+                None => exp,
+            });
+        }
+    }
+    earliest
+}
+
+/// Whether `next` is a plausible refreshed Antigravity login bundle for the
+/// same account as `current`:
+/// - valid v1 bundle within size caps,
+/// - exact same set of relative login paths (prevents smuggling new files),
+/// - at least one file changed,
+/// - `installation_id` (when present) unchanged,
+/// - any JSON credential file preserves non-empty identity fields (`email`,
+///   `emailAddress`, `sub`, `account_id`, `accountUuid`, `client_id`, JWT
+///   `sub`) and does not move expiry backwards or beyond 30 days.
+pub fn antigravity_auth_refreshed(current: &str, next: &str) -> bool {
+    if next.len() > MAX_ANTIGRAVITY_BUNDLE_BYTES {
+        return false;
+    }
+    let (Some(cur_files), Some(next_files)) = (
+        parse_antigravity_auth(current).and_then(|a| a.decode_files()),
+        parse_antigravity_auth(next).and_then(|a| a.decode_files()),
+    ) else {
+        return false;
+    };
+    if cur_files.len() != next_files.len() || !cur_files.keys().eq(next_files.keys()) {
+        return false;
+    }
+    if cur_files == next_files {
+        return false;
+    }
+    let horizon = Utc::now() + chrono::Duration::days(30);
+    for (rel, cur_bytes) in &cur_files {
+        let Some(next_bytes) = next_files.get(rel) else {
+            return false;
+        };
+        if next_bytes.is_empty() || next_bytes.len() > MAX_ANTIGRAVITY_LOGIN_FILE_BYTES {
+            return false;
+        }
+        if rel.rsplit('/').next() == Some("installation_id") && next_bytes != cur_bytes {
+            return false;
+        }
+        let Ok(cur_text) = std::str::from_utf8(cur_bytes) else {
+            continue;
+        };
+        let Some(serde_json::Value::Object(cur_obj)) = parse_object::<serde_json::Value>(cur_text)
+        else {
+            continue;
+        };
+        let Ok(next_text) = std::str::from_utf8(next_bytes) else {
+            return false;
+        };
+        let Some(serde_json::Value::Object(next_obj)) =
+            parse_object::<serde_json::Value>(next_text)
+        else {
+            return false;
+        };
+        for key in ["email", "emailAddress"] {
+            if let Some(cur_val) = cur_obj
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let next_val = next_obj
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or_default();
+                if !eq_fold(cur_val, next_val) {
+                    return false;
+                }
+            }
+        }
+        for key in ["sub", "account_id", "accountUuid", "client_id"] {
+            if let Some(cur_val) = cur_obj
+                .get(key)
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                let next_val = next_obj
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                if next_val != cur_val {
+                    return false;
+                }
+            }
+        }
+        for tok_key in ["id_token", "access_token"] {
+            if let Some(cur_sub) = cur_obj
+                .get(tok_key)
+                .and_then(|v| v.as_str())
+                .and_then(jwt_subject)
+            {
+                let next_sub = next_obj
+                    .get(tok_key)
+                    .and_then(|v| v.as_str())
+                    .and_then(jwt_subject);
+                if next_sub.as_deref() != Some(cur_sub.as_str()) {
+                    return false;
+                }
+            }
+        }
+        if let Some(cur_exp) = json_oauth_expiry(&cur_obj) {
+            let Some(next_exp) = json_oauth_expiry(&next_obj) else {
+                return false;
+            };
+            if next_exp < cur_exp || next_exp >= horizon {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Whether a harness key value is a plan login (listed only through the
@@ -727,6 +950,160 @@ mod tests {
             ("abc/def/../../..", ".."),
         ] {
             assert_eq!(go_path_clean(input), want, "{input}");
+        }
+    }
+
+    fn fake_jwt_with_exp(sub: &str, exp: i64) -> String {
+        let hdr = RAW_URL.encode(br#"{"alg":"RS256"}"#);
+        let body = RAW_URL.encode(serde_json::json!({ "sub": sub, "exp": exp }).to_string());
+        format!("{hdr}.{body}.sig")
+    }
+
+    #[test]
+    fn codex_auth_expires_at_reads_jwt_exp() {
+        let exp = (Utc::now() + Duration::hours(1)).timestamp();
+        let raw = codex_with(&fake_jwt_with_exp("u1", exp), "r", "i", Utc::now());
+        let auth = parse_codex_auth(&raw).expect("codex");
+        assert_eq!(
+            codex_auth_expires_at(&auth).map(|t| t.timestamp()),
+            Some(exp)
+        );
+        let opaque = parse_codex_auth(&codex_with("opaque", "r", "i", Utc::now())).expect("codex");
+        assert_eq!(codex_auth_expires_at(&opaque), None);
+    }
+
+    #[test]
+    fn antigravity_auth_refreshed_and_roundtrip_b64() {
+        let base = Utc::now() + Duration::minutes(10);
+        let later = base + Duration::hours(1);
+        let earlier = base - Duration::minutes(5);
+        let far_future = Utc::now() + Duration::days(45);
+
+        let cur_files = BTreeMap::from([
+            (
+                ".gemini/antigravity-cli/installation_id".to_string(),
+                b"inst-1".to_vec(),
+            ),
+            (
+                ".gemini/oauth_creds.json".to_string(),
+                serde_json::json!({
+                    "access_token": fake_jwt_with_exp("user-1", base.timestamp()),
+                    "refresh_token": "1//old",
+                    "email": "owner@example.com",
+                    "expiry_date": base.timestamp_millis(),
+                })
+                .to_string()
+                .into_bytes(),
+            ),
+            (
+                ".gemini/antigravity-cli/oauth_creds.bin".to_string(),
+                vec![0xff, 0x00, 0x01, 0x02],
+            ),
+        ]);
+        let cur = encode_antigravity_auth_bundle(&cur_files).expect("encode cur");
+        let parsed = parse_antigravity_auth(&cur).expect("parse cur");
+        assert!(
+            parsed
+                .files_b64
+                .contains_key(".gemini/antigravity-cli/oauth_creds.bin")
+        );
+        assert_eq!(parsed.decode_files().expect("decode"), cur_files);
+        assert_eq!(
+            antigravity_auth_expires_at(&parsed).map(|t| t.timestamp_millis()),
+            Some(base.timestamp_millis())
+        );
+
+        // Unchanged rejected.
+        assert!(!antigravity_auth_refreshed(&cur, &cur));
+
+        // Valid rotation (JSON + binary).
+        let mut rotated = cur_files.clone();
+        rotated.insert(
+            ".gemini/oauth_creds.json".to_string(),
+            serde_json::json!({
+                "access_token": fake_jwt_with_exp("user-1", later.timestamp()),
+                "refresh_token": "1//new",
+                "email": "OWNER@example.com",
+                "expiry_date": later.timestamp_millis(),
+            })
+            .to_string()
+            .into_bytes(),
+        );
+        rotated.insert(
+            ".gemini/antigravity-cli/oauth_creds.bin".to_string(),
+            vec![0xff, 0x00, 0x09, 0x0a],
+        );
+        let next = encode_antigravity_auth_bundle(&rotated).expect("encode next");
+        assert!(antigravity_auth_refreshed(&cur, &next));
+
+        // Smuggled extra file rejected.
+        let mut smuggled = rotated.clone();
+        smuggled.insert(".config/evil.json".to_string(), b"{}".to_vec());
+        let smuggled_raw = encode_antigravity_auth_bundle(&smuggled).expect("encode smuggled");
+        assert!(!antigravity_auth_refreshed(&cur, &smuggled_raw));
+
+        // Changed installation_id rejected.
+        let mut bad_inst = rotated.clone();
+        bad_inst.insert(
+            ".gemini/antigravity-cli/installation_id".to_string(),
+            b"inst-evil".to_vec(),
+        );
+        let bad_inst_raw = encode_antigravity_auth_bundle(&bad_inst).expect("encode bad_inst");
+        assert!(!antigravity_auth_refreshed(&cur, &bad_inst_raw));
+
+        // Different email / JWT subject rejected.
+        let mut bad_email = rotated.clone();
+        bad_email.insert(
+            ".gemini/oauth_creds.json".to_string(),
+            serde_json::json!({
+                "access_token": fake_jwt_with_exp("user-1", later.timestamp()),
+                "refresh_token": "1//new",
+                "email": "attacker@example.com",
+                "expiry_date": later.timestamp_millis(),
+            })
+            .to_string()
+            .into_bytes(),
+        );
+        assert!(!antigravity_auth_refreshed(
+            &cur,
+            &encode_antigravity_auth_bundle(&bad_email).expect("enc")
+        ));
+
+        let mut bad_sub = rotated.clone();
+        bad_sub.insert(
+            ".gemini/oauth_creds.json".to_string(),
+            serde_json::json!({
+                "access_token": fake_jwt_with_exp("attacker-2", later.timestamp()),
+                "refresh_token": "1//new",
+                "email": "owner@example.com",
+                "expiry_date": later.timestamp_millis(),
+            })
+            .to_string()
+            .into_bytes(),
+        );
+        assert!(!antigravity_auth_refreshed(
+            &cur,
+            &encode_antigravity_auth_bundle(&bad_sub).expect("enc")
+        ));
+
+        // Backwards expiry or far-future expiry rejected.
+        for bad_exp in [earlier, far_future] {
+            let mut m = rotated.clone();
+            m.insert(
+                ".gemini/oauth_creds.json".to_string(),
+                serde_json::json!({
+                    "access_token": fake_jwt_with_exp("user-1", bad_exp.timestamp()),
+                    "refresh_token": "1//new",
+                    "email": "owner@example.com",
+                    "expiry_date": bad_exp.timestamp_millis(),
+                })
+                .to_string()
+                .into_bytes(),
+            );
+            assert!(!antigravity_auth_refreshed(
+                &cur,
+                &encode_antigravity_auth_bundle(&m).expect("enc")
+            ));
         }
     }
 }

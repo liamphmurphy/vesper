@@ -1,14 +1,12 @@
 //! Chat audio a coding chat renders. Port of
 //! `server/internal/runner/audio.go`.
 //!
-//! Chat audio rides the video sync's ticker (`videos.go`): a coding chat's
+//! Chat audio rides the video sync's ticker (`videos.rs`): a coding chat's
 //! audio renderer reports one progress file per job, and a finished file is
-//! stored once the agent calls finish_audio. The video sync isn't ported yet
-//! (`videos.rs`'s `start_video_sync` is a no-op), so nothing calls
-//! [`Runner::tick_audio`] or [`Runner::fail_leftover_audio`] during a turn
-//! until it is: Go's `videoSync.tick` calls the first, `finishVideoSync`
-//! the second. The sync's per-job stamps (`videoSync.stamps`) are the
-//! caller's [`AudioStamps`].
+//! stored once the agent calls finish_audio. `videos.rs` calls
+//! [`Runner::tick_audio`] on each sync tick and [`Runner::fail_leftover_audio`]
+//! when the turn finishes. The sync's per-job stamps (`videoSync.stamps`) are
+//! the caller's [`AudioStamps`].
 //!
 //! Go copies the file to a temporary file because the decoder seeks; this
 //! port reads it into memory (it is at most [`AUDIO_MAX_OUTPUT_BYTES`]) and

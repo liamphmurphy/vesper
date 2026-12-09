@@ -1,0 +1,545 @@
+//! Catalog-driven Postgres + blob archive importer ported from
+//! `server/internal/transfer/import.go`.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{Cursor, Read, Seek};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use vesper_core::blob;
+use vesper_db::migrate;
+use zip::ZipArchive;
+
+use super::crypto::{
+    decrypt_archive_to_temp, decrypt_stream, has_encrypted_magic, is_encrypted_file,
+};
+use super::export::{TransferError, copy_in_sql};
+use super::manifest::{
+    FORMAT_VERSION, MANIFEST_NAME, Manifest, ObjectEntry, TableEntry, key_fingerprint,
+};
+use super::schema::{Column, Table, discover, exclude_blob_reason, exclude_reason, quote_ident};
+
+/// Loads an archive into another Vesper instance.
+pub struct Importer {
+    pub pool: PgPool,
+    pub blobs: blob::Store,
+    pub secrets_key: String,
+    pub replace: bool,
+    pub drop_secrets: bool,
+}
+
+impl Importer {
+    /// Imports a plain or password-encrypted archive from raw bytes.
+    pub async fn import_bytes(&self, data: &[u8], password: &str) -> Result<(), TransferError> {
+        let zip_bytes = if has_encrypted_magic(data) {
+            let mut plain = Vec::new();
+            let mut cursor = Cursor::new(data);
+            decrypt_stream(&mut cursor, &mut plain, password)?;
+            plain
+        } else {
+            data.to_vec()
+        };
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes))?;
+        let entries = read_zip_entries(&mut archive)?;
+        self.import_from_entries(&entries).await
+    }
+
+    /// Imports an already-opened [`ZipArchive`].
+    pub async fn import_zip<R: Read + Seek>(
+        &self,
+        archive: &mut ZipArchive<R>,
+    ) -> Result<(), TransferError> {
+        let entries = read_zip_entries(archive)?;
+        self.import_from_entries(&entries).await
+    }
+
+    /// Imports an unpacked Vesper export directory containing `manifest.json`,
+    /// `db/`, and `blobs/`.
+    pub async fn import_dir(&self, dir: &Path) -> Result<(), TransferError> {
+        let resolved = resolve_export_dir(dir)?;
+        let manifest_path = resolved.join(MANIFEST_NAME);
+        if !manifest_path.is_file() {
+            return Err(TransferError::Message(
+                "not a Vesper export (no manifest.json)".into(),
+            ));
+        }
+        let manifest_bytes = fs::read(&manifest_path)?;
+        let m = parse_manifest_bytes(&manifest_bytes)?;
+        let mut entries = HashMap::new();
+        entries.insert(MANIFEST_NAME.to_string(), manifest_bytes);
+
+        let mut load_rel = |entry_name: &str| -> Result<(), TransferError> {
+            let p = resolved.join(entry_name);
+            if p.is_file() {
+                entries.insert(entry_name.to_string(), fs::read(p)?);
+            }
+            Ok(())
+        };
+        for t in &m.tables {
+            load_rel(&t.entry)?;
+        }
+        for b in &m.buckets {
+            for o in &b.objects {
+                load_rel(&o.entry)?;
+            }
+        }
+        self.import_from_entries(&entries).await
+    }
+
+    async fn import_from_entries(
+        &self,
+        files: &HashMap<String, Vec<u8>>,
+    ) -> Result<(), TransferError> {
+        let m = read_manifest(files)?;
+        self.preflight(&m, files).await?;
+        self.import_blobs(&m, files).await?;
+        self.import_tables(&m, files).await?;
+
+        // Bring target schema up to latest after loading rows at the archive's schema version.
+        let latest = migrate::latest_version();
+        let cur = migrate::version(&self.pool)
+            .await
+            .map_err(|e| TransferError::Message(format!("read schema version: {e}")))?;
+        if cur < latest {
+            migrate::migrate_to(&self.pool, latest).await.map_err(|e| {
+                TransferError::Message(format!("rows loaded, but upgrading the schema failed: {e}"))
+            })?;
+        }
+        if self.drop_secrets {
+            drop_encrypted_secrets(&self.pool).await.map_err(|e| {
+                TransferError::Message(format!(
+                    "rows loaded, but clearing undecryptable secrets failed: {e}"
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
+    async fn preflight(
+        &self,
+        m: &Manifest,
+        files: &HashMap<String, Vec<u8>>,
+    ) -> Result<(), TransferError> {
+        if !self.drop_secrets
+            && !m.secrets_key_fingerprint.is_empty()
+            && key_fingerprint(&self.secrets_key) != m.secrets_key_fingerprint
+        {
+            return Err(TransferError::Message(
+                "this export holds secrets sealed with a different SECRETS_KEY; \
+                 set SECRETS_KEY to the source instance's value, or the secrets can't be read"
+                    .into(),
+            ));
+        }
+        let latest = migrate::latest_version();
+        if m.schema_version > latest {
+            return Err(TransferError::Message(format!(
+                "the export is from a newer Vesper (schema {}, this build knows {}); upgrade this instance first",
+                m.schema_version, latest
+            )));
+        }
+        let cur = migrate::version(&self.pool)
+            .await
+            .map_err(|e| TransferError::Message(format!("read schema version: {e}")))?;
+        if cur > m.schema_version {
+            return Err(TransferError::Message(format!(
+                "the target's schema ({cur}) is newer than the export's ({}); \
+                 import into an empty database that hasn't been migrated, or re-export from an up-to-date source",
+                m.schema_version
+            )));
+        }
+        if cur < m.schema_version {
+            tracing::info!(
+                from = cur,
+                to = m.schema_version,
+                "migrating target to the export's schema"
+            );
+            migrate::migrate_to(&self.pool, m.schema_version)
+                .await
+                .map_err(|e| TransferError::Message(format!("migrate target: {e}")))?;
+        }
+        for t in &m.tables {
+            if !files.contains_key(&t.entry) {
+                return Err(TransferError::Message(format!(
+                    "archive is missing {}",
+                    t.entry
+                )));
+            }
+        }
+        for b in &m.buckets {
+            for o in &b.objects {
+                if !files.contains_key(&o.entry) {
+                    return Err(TransferError::Message(format!(
+                        "archive is missing {} ({}/{})",
+                        o.entry, b.name, o.key
+                    )));
+                }
+            }
+        }
+        self.check_target(m).await
+    }
+
+    async fn check_target(&self, m: &Manifest) -> Result<(), TransferError> {
+        let mut tx = self.pool.begin().await?;
+        let schema = discover(&mut tx).await?;
+        let have: HashMap<&str, &Table> =
+            schema.tables.iter().map(|t| (t.name.as_str(), t)).collect();
+
+        let mut with_rows = Vec::new();
+        for te in &m.tables {
+            if exclude_reason(&te.name).is_some() {
+                continue;
+            }
+            let Some(t) = have.get(te.name.as_str()) else {
+                return Err(TransferError::Message(format!(
+                    "the target has no table {:?}",
+                    te.name
+                )));
+            };
+            if !same_columns(&t.columns, &te.columns) {
+                return Err(TransferError::Message(format!(
+                    "table {:?} has different columns on the target than in the export",
+                    te.name
+                )));
+            }
+            let has: bool = sqlx::query_scalar(&format!(
+                "SELECT EXISTS (SELECT 1 FROM {})",
+                quote_ident(&te.name)
+            ))
+            .fetch_one(&mut *tx)
+            .await?;
+            if has {
+                with_rows.push(te.name.clone());
+            }
+        }
+        tx.rollback().await?;
+
+        if !with_rows.is_empty() && !self.replace {
+            if with_rows.len() > 5 {
+                with_rows.truncate(5);
+                with_rows.push("...".into());
+            }
+            return Err(TransferError::Message(format!(
+                "the target already has data ({}); import into a fresh instance, or pass --replace to discard it",
+                with_rows.join(", ")
+            )));
+        }
+        Ok(())
+    }
+
+    async fn import_blobs(
+        &self,
+        m: &Manifest,
+        files: &HashMap<String, Vec<u8>>,
+    ) -> Result<(), TransferError> {
+        for b in &m.buckets {
+            self.blobs.ensure_bucket(&b.name).await?;
+            for o in &b.objects {
+                if exclude_blob_reason(&o.key).is_some() {
+                    tracing::info!(bucket = %b.name, key = %o.key, "skipping excluded object from archive");
+                    continue;
+                }
+                let Some(data) = files.get(&o.entry) else {
+                    return Err(TransferError::Message(format!(
+                        "archive is missing {}",
+                        o.entry
+                    )));
+                };
+                self.import_object(&b.name, o, data).await?;
+            }
+            tracing::info!(bucket = %b.name, objects = b.objects.len(), "imported bucket");
+        }
+        Ok(())
+    }
+
+    async fn import_object(
+        &self,
+        bucket: &str,
+        o: &ObjectEntry,
+        data: &[u8],
+    ) -> Result<(), TransferError> {
+        if data.len() as i64 != o.size {
+            return Err(TransferError::Message(format!(
+                "{bucket}/{} is {} bytes in the archive, the manifest says {}",
+                o.key,
+                data.len(),
+                o.size
+            )));
+        }
+        let got = hex::encode(Sha256::digest(data));
+        if got != o.sha256 {
+            return Err(TransferError::Message(format!(
+                "{bucket}/{} is corrupt in the archive (checksum mismatch)",
+                o.key
+            )));
+        }
+        let cursor = Cursor::new(data);
+        self.blobs
+            .put(bucket, &o.key, cursor, o.size as u64, &o.content_type)
+            .await?;
+        Ok(())
+    }
+
+    async fn import_tables(
+        &self,
+        m: &Manifest,
+        files: &HashMap<String, Vec<u8>>,
+    ) -> Result<(), TransferError> {
+        let mut tx = self.pool.begin().await?;
+        let schema = discover(&mut tx).await?;
+        let by_name: HashMap<&str, &TableEntry> =
+            m.tables.iter().map(|te| (te.name.as_str(), te)).collect();
+
+        let load: Vec<&Table> = schema
+            .tables
+            .iter()
+            .filter(|t| by_name.contains_key(t.name.as_str()))
+            .collect();
+
+        if self.replace && !load.is_empty() {
+            let names: Vec<String> = load.iter().map(|t| quote_ident(&t.name)).collect();
+            sqlx::query(&format!("TRUNCATE {} CASCADE", names.join(", ")))
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        for t in &load {
+            sqlx::query(&format!(
+                "ALTER TABLE {} DISABLE TRIGGER USER",
+                quote_ident(&t.name)
+            ))
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        for d in &schema.deferred {
+            if !by_name.contains_key(d.table.as_str()) {
+                continue;
+            }
+            sqlx::query(&format!(
+                "ALTER TABLE {} ALTER CONSTRAINT {} DEFERRABLE INITIALLY DEFERRED",
+                quote_ident(&d.table),
+                quote_ident(&d.constraint)
+            ))
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        for t in &load {
+            let Some(&te) = by_name.get(t.name.as_str()) else {
+                continue;
+            };
+            let Some(csv_bytes) = files.get(&te.entry) else {
+                return Err(TransferError::Message(format!(
+                    "archive is missing {}",
+                    te.entry
+                )));
+            };
+            let got = hex::encode(Sha256::digest(csv_bytes));
+            if got != te.sha256 {
+                return Err(TransferError::Message(format!(
+                    "{} is corrupt in the archive (checksum mismatch)",
+                    t.name
+                )));
+            }
+            let mut copy_in = tx.copy_in_raw(&copy_in_sql(t)).await?;
+            copy_in.send(csv_bytes.as_slice()).await?;
+            let loaded = copy_in.finish().await? as i64;
+            if loaded != te.rows {
+                return Err(TransferError::Message(format!(
+                    "{} loaded {loaded} rows, the export has {}",
+                    t.name, te.rows
+                )));
+            }
+            tracing::info!(table = %t.name, rows = te.rows, "imported table");
+        }
+
+        sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+            .execute(&mut *tx)
+            .await?;
+
+        for d in &schema.deferred {
+            if !by_name.contains_key(d.table.as_str()) {
+                continue;
+            }
+            sqlx::query(&format!(
+                "ALTER TABLE {} ALTER CONSTRAINT {} NOT DEFERRABLE",
+                quote_ident(&d.table),
+                quote_ident(&d.constraint)
+            ))
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        for t in &load {
+            sqlx::query(&format!(
+                "ALTER TABLE {} ENABLE TRIGGER USER",
+                quote_ident(&t.name)
+            ))
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        for s in &schema.sequences {
+            if !by_name.contains_key(s.table.as_str()) {
+                continue;
+            }
+            let q = format!(
+                "SELECT setval($1::regclass, COALESCE(max({col}), 1), max({col}) IS NOT NULL) FROM {tbl}",
+                col = quote_ident(&s.column),
+                tbl = quote_ident(&s.table)
+            );
+            sqlx::query(&q).bind(&s.name).execute(&mut *tx).await?;
+        }
+
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+/// Reads `manifest.json` from a plain `.zip`, password-encrypted `.vesper.enc`,
+/// or unpacked export folder.
+pub fn inspect_archive_path(archive_path: &Path) -> Result<Manifest, TransferError> {
+    inspect_archive_path_with_password(archive_path, "")
+}
+
+pub fn inspect_archive_path_with_password(
+    archive_path: &Path,
+    password: &str,
+) -> Result<Manifest, TransferError> {
+    let meta = fs::metadata(archive_path)?;
+    if meta.is_dir() {
+        let resolved = resolve_export_dir(archive_path)?;
+        let bytes = fs::read(resolved.join(MANIFEST_NAME))?;
+        return parse_manifest_bytes(&bytes);
+    }
+    let encrypted = is_encrypted_file(archive_path)?;
+    let (actual_path, cleanup_path) = if encrypted {
+        let tmp = decrypt_archive_to_temp(archive_path, password)?;
+        (tmp.clone(), Some(tmp))
+    } else {
+        (archive_path.to_path_buf(), None)
+    };
+    let result = (|| -> Result<Manifest, TransferError> {
+        let f = File::open(&actual_path)?;
+        let mut zr = ZipArchive::new(f)?;
+        let entries = read_zip_entries(&mut zr)?;
+        read_manifest(&entries)
+    })();
+    if let Some(tmp) = cleanup_path {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+async fn drop_encrypted_secrets(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    for stmt in [
+        "DELETE FROM secrets",
+        "DELETE FROM user_secrets",
+        "DELETE FROM apns_configs",
+        "UPDATE connectors SET cred_nonce = NULL, cred_ciphertext = NULL",
+    ] {
+        sqlx::query(stmt).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+fn is_ignored_archive_path(name: &str) -> bool {
+    if name.is_empty() || name == "." {
+        return true;
+    }
+    if name.split('/').any(|seg| seg == "__MACOSX") {
+        return true;
+    }
+    let base = name.rsplit('/').next().unwrap_or(name);
+    base == ".DS_Store" || base.starts_with("._")
+}
+
+fn read_zip_entries<R: Read + Seek>(
+    zr: &mut ZipArchive<R>,
+) -> Result<HashMap<String, Vec<u8>>, TransferError> {
+    let mut raw: HashMap<String, Vec<u8>> = HashMap::with_capacity(zr.len());
+    let mut manifest_candidates = Vec::new();
+    for i in 0..zr.len() {
+        let mut f = zr.by_index(i)?;
+        if f.is_dir() {
+            continue;
+        }
+        let norm = f.name()?.replace('\\', "/");
+        let norm = norm.strip_prefix("./").unwrap_or(&norm).to_string();
+        if is_ignored_archive_path(&norm) {
+            continue;
+        }
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf)?;
+        if norm == MANIFEST_NAME || norm.ends_with(&format!("/{MANIFEST_NAME}")) {
+            manifest_candidates.push(norm.clone());
+        }
+        raw.insert(norm, buf);
+    }
+    if raw.contains_key(MANIFEST_NAME) || manifest_candidates.len() != 1 {
+        return Ok(raw);
+    }
+    let prefix = manifest_candidates[0]
+        .strip_suffix(MANIFEST_NAME)
+        .unwrap_or("");
+    let mut out = HashMap::with_capacity(raw.len());
+    for (name, bytes) in raw {
+        if let Some(stripped) = name.strip_prefix(prefix) {
+            out.insert(stripped.to_string(), bytes);
+        }
+    }
+    Ok(out)
+}
+
+fn resolve_export_dir(dir: &Path) -> Result<PathBuf, TransferError> {
+    let resolved = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if resolved.join(MANIFEST_NAME).is_file() {
+        return Ok(resolved);
+    }
+    let mut found: Option<PathBuf> = None;
+    for entry in fs::read_dir(&resolved)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !entry.file_type()?.is_dir() || name_str.starts_with('.') || name_str == "__MACOSX" {
+            continue;
+        }
+        let cand = entry.path();
+        if cand.join(MANIFEST_NAME).is_file() {
+            if found.is_some() {
+                return Err(TransferError::Message(
+                    "multiple export subdirectories contain manifest.json; choose one directly"
+                        .into(),
+                ));
+            }
+            found = Some(cand);
+        }
+    }
+    found.ok_or_else(|| TransferError::Message("not a Vesper export (no manifest.json)".into()))
+}
+
+fn read_manifest(files: &HashMap<String, Vec<u8>>) -> Result<Manifest, TransferError> {
+    let bytes = files
+        .get(MANIFEST_NAME)
+        .ok_or_else(|| TransferError::Message("not a Vesper export (no manifest.json)".into()))?;
+    parse_manifest_bytes(bytes)
+}
+
+fn parse_manifest_bytes(bytes: &[u8]) -> Result<Manifest, TransferError> {
+    let m: Manifest = serde_json::from_slice(bytes)?;
+    if m.format != FORMAT_VERSION {
+        return Err(TransferError::Message(format!(
+            "archive format {} isn't supported (this build reads {FORMAT_VERSION})",
+            m.format
+        )));
+    }
+    Ok(m)
+}
+
+fn same_columns(a: &[Column], b: &[Column]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.name == y.name)
+}

@@ -4,10 +4,9 @@
 //! restarts, failures, idle expiry, and settling a turn (`finish_chat_turn`
 //! with `harvestChatImages` and `dropImageBlobs`).
 //!
-//! What `finish_chat_turn` does is complete, but some of its inputs and
-//! side work come from files and domains not ported yet, so they are off:
-//! - friction skill mining after a clean reply
-//!   (`enqueue_friction_skill_mining`, `skill_mining.go`) is a no-op;
+//! What `finish_chat_turn` does is complete, including friction skill mining
+//! (`enqueue_friction_skill_mining`, `skill_mining.rs`). External domains not
+//! ported yet remain behind stand-ins on [`Runner`]:
 //! - publishing design drafts (`designs.Service.PublishSettled`) and
 //!   pre-voicing a spoken reply (`presynth.rs`'s `pre_synthesize_reply`)
 //!   run through the
