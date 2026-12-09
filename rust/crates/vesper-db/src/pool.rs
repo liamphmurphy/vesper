@@ -49,11 +49,39 @@ impl Default for PoolSettings {
     }
 }
 
+/// Parses a PostgreSQL URL, accepting libpq / `pgembed` Unix-socket DSNs
+/// whose authority omits the host (`postgres://vesper@/vesper?host=%2Ftmp%2F...`).
+fn parse_postgres_url(raw: &str) -> Result<url::Url> {
+    match url::Url::parse(raw) {
+        Ok(u) => Ok(u),
+        Err(url::ParseError::EmptyHost) => {
+            let candidate = if let Some(idx) = raw.find("@/") {
+                format!("{}@localhost/{}", &raw[..idx], &raw[idx + 2..])
+            } else if let Some(idx) = raw.find(":///") {
+                format!("{}://localhost/{}", &raw[..idx], &raw[idx + 4..])
+            } else {
+                return Err(Error::Url(url::ParseError::EmptyHost.to_string()));
+            };
+            let parsed = url::Url::parse(&candidate).map_err(|e| Error::Url(e.to_string()))?;
+            let has_unix_host = parsed
+                .query_pairs()
+                .any(|(k, v)| k == "host" && v.starts_with('/'));
+            if !has_unix_host {
+                return Err(Error::Url(url::ParseError::EmptyHost.to_string()));
+            }
+            Ok(parsed)
+        }
+        Err(e) => Err(Error::Url(e.to_string())),
+    }
+}
+
 /// Splits a database URL into sqlx connect options and pgxpool settings.
 pub fn parse_url(raw: &str) -> Result<(PgConnectOptions, PoolSettings)> {
-    let mut url = url::Url::parse(raw).map_err(|e| Error::Url(e.to_string()))?;
+    let mut url = parse_postgres_url(raw)?;
     let mut settings = PoolSettings::default();
     let mut kept: Vec<(String, String)> = Vec::new();
+    let mut unix_socket: Option<String> = None;
+    let mut query_port: Option<u16> = None;
     for (key, value) in url.query_pairs() {
         let bad = |what: &str| Error::Url(format!("cannot parse {key} {what}: {value:?}"));
         match key.as_ref() {
@@ -79,6 +107,12 @@ pub fn parse_url(raw: &str) -> Result<(PgConnectOptions, PoolSettings)> {
             "pool_health_check_period" | "pool_max_conn_lifetime_jitter" => {
                 tracing::debug!(%key, "pgxpool setting has no sqlx equivalent; ignored");
             }
+            "host" if value.starts_with('/') => {
+                unix_socket = Some(value.into_owned());
+            }
+            "port" if url.port().is_none() => {
+                query_port = Some(value.parse::<u16>().map_err(|_| bad("as a port"))?);
+            }
             _ => kept.push((key.into_owned(), value.into_owned())),
         }
     }
@@ -87,8 +121,14 @@ pub fn parse_url(raw: &str) -> Result<(PgConnectOptions, PoolSettings)> {
     } else {
         url.query_pairs_mut().clear().extend_pairs(kept);
     }
-    let options =
+    let mut options =
         PgConnectOptions::from_str(url.as_str()).map_err(|e| Error::Url(e.to_string()))?;
+    if let Some(sock) = unix_socket {
+        options = options.socket(sock);
+    }
+    if let Some(port) = query_port {
+        options = options.port(port);
+    }
     Ok((options, settings))
 }
 
@@ -194,5 +234,23 @@ mod tests {
         let s = PoolSettings::default();
         assert!(s.max_conns >= 4);
         assert_eq!(s.min_conns, 0);
+    }
+
+    #[test]
+    fn parses_pgembed_unix_socket_dsn() {
+        let (opts, s) = parse_url(
+            "postgres://vesper@/vesper?host=%2Ftmp%2Fvesper-pg-123&port=5432&sslmode=disable&pool_max_conns=8",
+        )
+        .unwrap();
+        assert_eq!(opts.get_database(), Some("vesper"));
+        assert_eq!(opts.get_username(), "vesper");
+        assert_eq!(opts.get_port(), 5432);
+        assert_eq!(
+            opts.get_socket().map(std::path::PathBuf::as_path),
+            Some(std::path::Path::new("/tmp/vesper-pg-123"))
+        );
+        assert_eq!(s.max_conns, 8);
+        // Hostless URL without a Unix socket `?host=/...` param still fails.
+        assert!(parse_url("postgres://vesper@/vesper?sslmode=disable").is_err());
     }
 }

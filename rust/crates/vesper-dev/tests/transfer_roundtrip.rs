@@ -1,6 +1,7 @@
 //! Integration tests for `vesper_dev::transfer` Go-compatible archive layout,
 //! manifest inspection, encrypted archive round-trips, and optional live
 //! Postgres export/import round-trip.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::fs;
 use std::io::{Cursor, Read, Write};

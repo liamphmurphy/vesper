@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -53,6 +53,11 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("POST", "/harness/{harness}/verify"),
     ("GET", "/users/{userId}/avatar"),
     ("GET", "/bootstrap"),
+    ("GET", "/inbox"),
+    ("POST", "/inbox/read"),
+    ("POST", "/inbox/unread"),
+    ("POST", "/inbox/read-all"),
+    ("POST", "/inbox/unread-all"),
     ("POST", "/sign-ins"),
     ("GET", "/sign-ins/{id}"),
     ("DELETE", "/sign-ins/{id}"),
@@ -210,8 +215,16 @@ pub fn router() -> Router<AppState> {
             "/api/v1/harness/{harness}/verify",
             post(handle_verify_harness),
         )
-        // Bootstrap
+        // Bootstrap & Inbox
         .route("/api/v1/bootstrap", get(handle_get_bootstrap))
+        .route("/api/v1/inbox", get(handle_list_inbox))
+        .route("/api/v1/inbox/read", post(handle_read_inbox_item))
+        .route("/api/v1/inbox/unread", post(handle_unread_inbox_item))
+        .route("/api/v1/inbox/read-all", post(handle_read_all_inbox_items))
+        .route(
+            "/api/v1/inbox/unread-all",
+            post(handle_unread_all_inbox_items),
+        )
         // Provider sign-ins
         .route("/api/v1/sign-ins", post(handle_start_sign_in))
         .route(
@@ -3000,6 +3013,433 @@ async fn handle_get_bootstrap(State(state): State<AppState>, extensions: Extensi
         },
     };
     Ok(json_response(StatusCode::OK, &out))
+}
+
+// ---------------------------------------------------------------------------
+// 5b. Inbox (`/api/v1/inbox`, `/api/v1/inbox/{read,unread,read-all,unread-all}`)
+// ---------------------------------------------------------------------------
+
+const MAX_BULK_INBOX_IDS: usize = 500;
+
+#[derive(Deserialize)]
+struct ListInboxQuery {
+    space_id: Option<Uuid>,
+}
+
+#[derive(sqlx::FromRow)]
+struct InboxItemRow {
+    id: String,
+    kind: String,
+    title: String,
+    summary: String,
+    href: String,
+    created_at: DateTime<Utc>,
+    resolved: bool,
+    run_id: Option<Uuid>,
+    artifact_id: Option<Uuid>,
+    chat_id: Option<Uuid>,
+    space_id: Option<Uuid>,
+    agent_id: Option<Uuid>,
+    agent_handle: String,
+    agent_name: String,
+    agent_color_index: i32,
+    read: bool,
+}
+
+#[derive(Serialize)]
+struct InboxAgentRefOut {
+    id: Uuid,
+    handle: String,
+    name: String,
+    color_index: i32,
+}
+
+#[derive(Serialize)]
+struct InboxItemOut {
+    id: String,
+    kind: String,
+    needs_you: bool,
+    title: String,
+    summary: String,
+    href: String,
+    created_at: DateTime<Utc>,
+    resolved: bool,
+    read: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<InboxAgentRefOut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifact_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    space_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+struct InboxItemIdReq {
+    id: String,
+}
+
+#[derive(Deserialize, Default)]
+struct ReadAllInboxReq {
+    ids: Option<Vec<String>>,
+    scope: Option<String>,
+    space_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+struct UnreadAllInboxReq {
+    ids: Vec<String>,
+}
+
+const LIST_INBOX_SQL: &str = r#"
+WITH items AS (
+ SELECT ('approval:'||a.id)::text AS id, 'approval'::text AS kind,
+ coalesce(nullif(cs.title, ''), 'Chat')::text AS title, a.action_summary AS summary,
+ ('/chat/'||cs.id)::text AS href, a.created_at,
+ a.state <> 'pending' AS resolved, a.agent_id, a.run_id, NULL::uuid AS artifact_id, cs.id::uuid AS chat_id, cs.space_id::uuid AS space_id
+ FROM approval_requests a JOIN chat_sessions cs ON cs.id=a.chat_id
+ WHERE a.workspace_id=$1 AND cs.created_by=$2
+ UNION ALL
+ SELECT ('pr_ci_failed:push:'||pr.id)::text, 'pr_ci_failed'::text,
+ coalesce(nullif(pr.title,''), nullif(cs.title,''), 'Pull request')::text,
+ ('PR #'||coalesce(pr.pr_number::text,'')||' has '||pf.failed_checks_count||' failing CI check'||CASE WHEN pf.failed_checks_count=1 THEN '' ELSE 's' END)::text,
+ ('/chat/'||pr.chat_id)::text, coalesce(pf.ci_failed_at, pf.updated_at)::timestamptz, false,
+ pr.agent_id, pr.run_id, NULL::uuid, cs.id::uuid, cs.space_id::uuid
+ FROM push_requests pr JOIN chat_sessions cs ON cs.id=pr.chat_id
+ JOIN pr_feedback pf ON pf.workspace_id=pr.workspace_id AND pf.pr_url=pr.pr_url
+ WHERE pr.workspace_id=$1 AND pr.user_id=$2
+ AND NOT cs.archived AND pr.state='pushed' AND pr.pr_url IS NOT NULL AND coalesce(pr.pr_state, 'open') IN ('open', 'draft')
+ AND pf.ci_state='failing' AND pf.failed_checks_count > 0
+ UNION ALL
+ SELECT ('pr_review_comments:push:'||pr.id)::text, 'pr_review_comments'::text,
+ coalesce(nullif(pr.title,''), nullif(cs.title,''), 'Pull request')::text,
+ ('PR #'||coalesce(pr.pr_number::text,'')||' has '||pf.unresolved_threads||' unresolved review comment'||CASE WHEN pf.unresolved_threads=1 THEN '' ELSE 's' END)::text,
+ ('/chat/'||pr.chat_id)::text, coalesce(pf.review_updated_at, pf.updated_at)::timestamptz, false,
+ pr.agent_id, pr.run_id, NULL::uuid, cs.id::uuid, cs.space_id::uuid
+ FROM push_requests pr JOIN chat_sessions cs ON cs.id=pr.chat_id
+ JOIN pr_feedback pf ON pf.workspace_id=pr.workspace_id AND pf.pr_url=pr.pr_url
+ WHERE pr.workspace_id=$1 AND pr.user_id=$2
+ AND NOT cs.archived AND pr.state='pushed' AND pr.pr_url IS NOT NULL AND coalesce(pr.pr_state, 'open') IN ('open', 'draft')
+ AND pf.unresolved_threads > 0
+ UNION ALL
+ SELECT 'pr_approved:'||g.id||':'||(extract(epoch FROM g.approved_at)*1000)::bigint,'pr_approved',g.title,
+ 'Pull request '||g.repository||'#'||g.number||' approved'||CASE WHEN g.approver<>'' THEN ' by '||g.approver ELSE '' END,
+ g.url,g.approved_at,false,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid
+ FROM github_pr_approvals g
+ WHERE g.workspace_id=$1 AND g.approved_at>now()-interval '14 days'
+ UNION ALL
+ SELECT 'suggestion:'||v.id,'suggestion',ar.title,v.note,'/wiki/'||ar.path,v.created_at,v.state<>'suggested',
+ CASE WHEN v.created_by_type='agent' THEN v.created_by_id END,NULL::uuid,ar.id,NULL::uuid,NULL::uuid
+ FROM artifact_versions v JOIN artifacts ar ON ar.id=v.artifact_id
+ WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND ar.workspace_id=$1 AND v.state IN ('suggested','published','rejected') AND v.based_on_version_id IS NOT NULL
+ UNION ALL
+ SELECT 'mockup:'||v.id,'mockup',ar.title,
+ CASE v.review_state WHEN 'pending' THEN 'Mockup '||v.label||' is waiting for your approval'
+ WHEN 'approved' THEN 'Mockup '||v.label||' approved' ELSE 'Changes requested on mockup '||v.label END,
+ '/artifacts/'||ar.id||'/review',
+ v.created_at,(v.review_state<>'pending' OR v.id<>ar.current_version_id),
+ CASE WHEN v.created_by_type='agent' THEN v.created_by_id END,NULL::uuid,ar.id,NULL::uuid,NULL::uuid
+ FROM artifact_versions v JOIN artifacts ar ON ar.id=v.artifact_id
+ WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND ar.workspace_id=$1 AND ar.type='mockup' AND v.review_state IS NOT NULL
+ UNION ALL
+ SELECT 'scheduled:'||r.id,'scheduled',st.name,CASE WHEN r.state='failed' THEN 'Failed: '||r.error ELSE left(r.summary,240) END,
+ coalesce(CASE WHEN st.kind='custom_app' THEN coalesce('/apps/'||ca.slug,'/scheduled') WHEN r.workflow_run_id IS NOT NULL THEN '/workflows/runs/'||r.workflow_run_id WHEN r.chat_id IS NOT NULL AND r.trigger_message_id IS NOT NULL THEN '/chat/'||r.chat_id||'?message='||r.trigger_message_id ELSE '/chat/'||r.chat_id END,'/scheduled'),r.finished_at,false,NULL::uuid,NULL::uuid,NULL::uuid,r.chat_id::uuid,cs.space_id::uuid
+ FROM scheduled_task_runs r JOIN scheduled_tasks st ON st.id=r.task_id LEFT JOIN custom_apps ca ON ca.id=st.custom_app_id LEFT JOIN chat_sessions cs ON cs.id=r.chat_id
+ WHERE st.workspace_id=$1 AND st.user_id=$2 AND r.finished_at IS NOT NULL
+ AND ((st.kind='custom_app' AND r.state='failed') OR (st.kind<>'custom_app' AND r.state IN ('done','failed')))
+ UNION ALL
+ SELECT 'connector_approval:'||a.id,'connector_approval',cn.name,'Wants to use '||a.tool,'/chat/'||a.chat_id,a.created_at,a.state<>'pending',NULL::uuid,NULL::uuid,NULL::uuid,cs.id::uuid,cs.space_id::uuid
+ FROM connector_approvals a JOIN connectors cn ON cn.id=a.connector_id LEFT JOIN chat_sessions cs ON cs.id=a.chat_id
+ WHERE a.workspace_id=$1 AND a.user_id=$2 AND a.state='pending'
+ UNION ALL
+ SELECT 'secret_approval:'||a.id,'secret_approval',us.name,'Wants to send '||a.method||' to '||coalesce(substring(a.url FROM '^[a-z]+://([^/?#]+)'),a.url),'/chat/'||a.chat_id,a.created_at,a.state<>'pending',NULL::uuid,NULL::uuid,NULL::uuid,cs.id::uuid,cs.space_id::uuid
+ FROM user_secret_approvals a JOIN user_secrets us ON us.id=a.secret_id LEFT JOIN chat_sessions cs ON cs.id=a.chat_id
+ WHERE a.workspace_id=$1 AND a.user_id=$2 AND a.state='pending'
+ UNION ALL
+ SELECT 'vm_dep_approval:'||r.id,'vm_dep_approval',
+ CASE
+   WHEN r.kind='capability' THEN 'VM capability: '||r.capability
+   WHEN r.kind='space_packages' THEN 'Update Space Nix packages'
+   ELSE 'Install '||coalesce(array_length(r.packages,1),0)::text||' Nix package(s)'
+ END,
+ coalesce(nullif(r.reason,''), CASE WHEN r.kind='capability' THEN 'Wants to enable '||r.capability ELSE array_to_string(r.packages, ', ') END),
+ '/chat/'||r.chat_id,r.created_at,r.state<>'pending',NULL::uuid,r.run_id,NULL::uuid,cs.id::uuid,cs.space_id::uuid
+ FROM vm_dependency_requests r LEFT JOIN chat_sessions cs ON cs.id=r.chat_id
+ WHERE r.workspace_id=$1 AND r.user_id=$2 AND r.state='pending'
+ UNION ALL
+ SELECT 'secret_expiring:'||us.id||':'||extract(epoch FROM us.expires_at)::bigint,'secret_expiring',us.name,
+ CASE WHEN us.expires_at<=now() THEN 'Expired. Replace it to keep using it.' ELSE 'Expires within a day. Replace it to keep using it.' END,
+ '/settings?section=secrets&tab=api&secret='||us.id,us.expires_at-interval '1 day',false,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid
+ FROM user_secrets us
+ WHERE us.workspace_id=$1 AND us.user_id=$2 AND us.expires_at<now()+interval '1 day'
+ UNION ALL
+ SELECT 'workflow_gate:'||s.id,'workflow_gate',wr.name,'A workflow step is waiting for your approval','/workflows/runs/'||wr.id,s.created_at,s.state<>'waiting',NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid
+ FROM workflow_steps s JOIN workflow_runs wr ON wr.id=s.run_id
+ WHERE wr.workspace_id=$1 AND wr.user_id=$2 AND (s.state='waiting' OR s.decision<>'')
+ UNION ALL
+ SELECT ('budget_paused:'||cs.id)::text, 'budget_paused'::text,
+ coalesce(nullif(cs.title, ''), 'Child thread')::text,
+ CASE cs.budget_paused_reason
+   WHEN 'rate_limit' THEN 'Paused after hitting a provider rate limit — continue when ready or stop & summarize'
+   ELSE 'Paused after reaching its token budget cap (' || coalesce(cs.token_budget_cap::text, 'cap') || ' tokens) — continue with more tokens or stop & summarize'
+ END::text,
+ ('/chat/'||cs.id)::text, cs.updated_at,
+ (cs.coordinator_state <> 'paused_budget'), cs.agent_id, cs.current_run_id, NULL::uuid, cs.id::uuid, cs.space_id::uuid
+ FROM chat_sessions cs
+ WHERE cs.workspace_id=$1 AND cs.created_by=$2
+   AND cs.parent_coordinator_chat_id IS NOT NULL AND NOT cs.archived
+   AND cs.coordinator_state='paused_budget'
+ UNION ALL
+ SELECT ('space_memory_proposal:'||smp.id)::text, 'space_memory_proposal'::text,
+ smp.title::text,
+ coalesce(nullif(smp.why, ''), left(smp.fact, 240))::text,
+ ('/spaces/'||smp.space_id)::text, smp.created_at,
+ (smp.state <> 'pending'), NULL::uuid, smp.run_id, NULL::uuid, smp.coordinator_chat_id::uuid, smp.space_id::uuid
+ FROM space_memory_proposals smp
+ WHERE smp.workspace_id=$1 AND smp.user_id=$2 AND smp.state='pending'
+ UNION ALL
+ SELECT ('skill_proposal:'||sp.id)::text, 'skill_proposal'::text,
+ CASE sp.kind
+   WHEN 'curator_cleanup' THEN 'Remove stale skill: '||sp.name
+   WHEN 'auto_mined' THEN 'Learned skill: '||sp.name
+   ELSE 'Skill proposal: '||sp.name
+ END::text,
+ coalesce(nullif(sp.evidence_summary,''), nullif(sp.rationale,''), left(sp.description, 240))::text,
+ CASE
+   WHEN sp.chat_id IS NOT NULL THEN '/chat/'||sp.chat_id
+   WHEN sp.scope='space' AND sp.target_id<>'' THEN '/spaces/'||sp.target_id
+   ELSE '/settings?section=personas'
+ END::text,
+ sp.created_at,
+ (sp.status <> 'pending'), NULL::uuid, sp.source_run_id, NULL::uuid, sp.chat_id::uuid, cs.space_id::uuid
+ FROM skill_proposals sp LEFT JOIN chat_sessions cs ON cs.id=sp.chat_id
+ WHERE sp.workspace_id=$1 AND sp.status='pending'
+   AND (sp.chat_id IS NULL OR cs.created_by=$2)
+)
+SELECT items.id, items.kind, items.title, items.summary, items.href, items.created_at, items.resolved,
+ items.run_id, items.artifact_id, items.chat_id, items.space_id, ag.id AS agent_id,
+ coalesce(ag.handle,'')::text AS agent_handle, coalesce(ag.name,'')::text AS agent_name,
+ coalesce(ag.color_index,0)::int AS agent_color_index,
+ false::boolean AS read
+FROM items LEFT JOIN inbox_reads rd ON rd.user_id=$2 AND rd.item_id=items.id
+LEFT JOIN agents ag ON ag.id=items.agent_id
+WHERE ($3::uuid IS NULL OR items.space_id=$3)
+  AND (rd.read_at IS NULL OR rd.read_at<items.created_at)
+ORDER BY items.resolved,
+ CASE WHEN items.kind IN ('merged','pr_approved') OR (items.kind='scheduled' AND items.summary NOT LIKE 'Failed: %') THEN 2 WHEN items.kind='mention' THEN 1 ELSE 0 END,
+ items.created_at DESC, items.id LIMIT 500
+"#;
+
+fn clip_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_owned()
+    } else {
+        s.chars().take(max).collect()
+    }
+}
+
+fn inbox_validation_err(field: &str, msg: &str) -> ApiError {
+    ApiError::with_field(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorCode::Invalid,
+        msg,
+        field,
+    )
+}
+
+fn validate_inbox_ids(ids: &[String]) -> Result<Vec<String>, ApiError> {
+    if ids.len() > MAX_BULK_INBOX_IDS {
+        return Err(inbox_validation_err("ids", "at most 500 item ids"));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    let mut clean = Vec::with_capacity(ids.len());
+    for raw in ids {
+        let id = raw.trim();
+        if id.is_empty() || id.len() > 200 {
+            return Err(inbox_validation_err("ids", "invalid item id"));
+        }
+        if seen.insert(id.to_owned()) {
+            clean.push(id.to_owned());
+        }
+    }
+    Ok(clean)
+}
+
+async fn handle_list_inbox(
+    State(state): State<AppState>,
+    Query(query): Query<ListInboxQuery>,
+    extensions: Extensions,
+) -> Handled {
+    let user = acting_user(&extensions)?;
+    let rows: Vec<InboxItemRow> = sqlx::query_as(LIST_INBOX_SQL)
+        .bind(user.workspace_id)
+        .bind(user.id)
+        .bind(query.space_id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("list inbox", e))?;
+
+    let items: Vec<InboxItemOut> = rows
+        .into_iter()
+        .map(|r| {
+            let needs_you = inbox_needs_you(&r.kind, &r.summary);
+            let summary = if r.kind == "mention" {
+                clip_chars(&r.summary, 240)
+            } else {
+                r.summary
+            };
+            let agent = r.agent_id.map(|id| InboxAgentRefOut {
+                id,
+                handle: r.agent_handle,
+                name: r.agent_name,
+                color_index: r.agent_color_index,
+            });
+            InboxItemOut {
+                id: r.id,
+                kind: r.kind,
+                needs_you,
+                title: r.title,
+                summary,
+                href: r.href,
+                created_at: r.created_at,
+                resolved: r.resolved,
+                read: r.read,
+                agent,
+                run_id: r.run_id,
+                artifact_id: r.artifact_id,
+                chat_id: r.chat_id,
+                space_id: r.space_id,
+            }
+        })
+        .collect();
+    Ok(json_response(StatusCode::OK, &json!({ "items": items })))
+}
+
+async fn handle_read_inbox_item(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    body: Body,
+) -> Handled {
+    let user = acting_user(&extensions)?;
+    let req: InboxItemIdReq = read_json_body(body, 64 * 1024).await?;
+    if req.id.is_empty() || req.id.len() > 200 {
+        return Err(inbox_validation_err("id", "invalid item id"));
+    }
+    sqlx::query(
+        "INSERT INTO inbox_reads (user_id, item_id, read_at) VALUES ($1, $2, clock_timestamp()) \
+         ON CONFLICT (user_id, item_id) DO UPDATE SET read_at = clock_timestamp()",
+    )
+    .bind(user.id)
+    .bind(&req.id)
+    .execute(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("read inbox item", e))?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn handle_unread_inbox_item(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    body: Body,
+) -> Handled {
+    let user = acting_user(&extensions)?;
+    let req: InboxItemIdReq = read_json_body(body, 64 * 1024).await?;
+    if req.id.is_empty() || req.id.len() > 200 {
+        return Err(inbox_validation_err("id", "invalid item id"));
+    }
+    sqlx::query("DELETE FROM inbox_reads WHERE user_id = $1 AND item_id = $2")
+        .bind(user.id)
+        .bind(&req.id)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("unread inbox item", e))?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn handle_read_all_inbox_items(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    body: Body,
+) -> Handled {
+    let user = acting_user(&extensions)?;
+    let req: ReadAllInboxReq = read_optional_json_body(body, 256 * 1024)
+        .await?
+        .unwrap_or_default();
+
+    let ids = if let Some(explicit) = req.ids.as_deref() {
+        validate_inbox_ids(explicit)?
+    } else {
+        let scope = req.scope.as_deref().unwrap_or("all");
+        if !matches!(scope, "all" | "needs_you" | "updates") {
+            return Err(inbox_validation_err(
+                "scope",
+                "must be all, needs_you, or updates",
+            ));
+        }
+        let rows: Vec<InboxItemRow> = sqlx::query_as(LIST_INBOX_SQL)
+            .bind(user.workspace_id)
+            .bind(user.id)
+            .bind(req.space_id)
+            .fetch_all(&state.pool)
+            .await
+            .map_err(|e| ApiError::internal("list inbox for read-all", e))?;
+        rows.into_iter()
+            .filter(|r| !r.resolved && !r.read)
+            .filter(|r| {
+                let ny = inbox_needs_you(&r.kind, &r.summary);
+                match scope {
+                    "needs_you" => ny,
+                    "updates" => !ny,
+                    _ => true,
+                }
+            })
+            .map(|r| r.id)
+            .collect()
+    };
+
+    if !ids.is_empty() {
+        sqlx::query(
+            "INSERT INTO inbox_reads (user_id, item_id, read_at) \
+             SELECT $1::uuid, unnest($2::text[]), clock_timestamp() \
+             ON CONFLICT (user_id, item_id) DO UPDATE SET read_at = clock_timestamp()",
+        )
+        .bind(user.id)
+        .bind(&ids)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("read all inbox items", e))?;
+    }
+
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "cleared_count": ids.len(), "cleared_ids": ids }),
+    ))
+}
+
+async fn handle_unread_all_inbox_items(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    body: Body,
+) -> Handled {
+    let user = acting_user(&extensions)?;
+    let req: UnreadAllInboxReq = read_json_body(body, 256 * 1024).await?;
+    let ids = validate_inbox_ids(&req.ids)?;
+    if ids.is_empty() {
+        return Err(inbox_validation_err(
+            "ids",
+            "at least one item id is required",
+        ));
+    }
+    sqlx::query("DELETE FROM inbox_reads WHERE user_id = $1::uuid AND item_id = ANY($2::text[])")
+        .bind(user.id)
+        .bind(&ids)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("unread all inbox items", e))?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 // ---------------------------------------------------------------------------
