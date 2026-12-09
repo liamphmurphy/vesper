@@ -23,6 +23,7 @@ mod test_guest;
 pub mod turngate;
 
 // Runner core (Phase 1c).
+pub mod audio;
 pub mod autorag;
 pub mod chat;
 pub mod chat_images;
