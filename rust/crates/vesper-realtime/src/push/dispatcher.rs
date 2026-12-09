@@ -1173,7 +1173,8 @@ mod tests {
                 "SELECT pid FROM pg_stat_activity
                  WHERE datname = current_database()
                    AND pid <> pg_backend_pid()
-                   AND query ILIKE '%LISTEN%vesper_changes%'
+                   AND query NOT ILIKE '%pg_stat_activity%'
+                   AND query ILIKE 'LISTEN %vesper_changes%'
                  LIMIT 1",
             )
             .fetch_optional(&db.pool)
