@@ -121,7 +121,6 @@ impl Runner {
 
     /// The services a turn starts: the project's, or else the repository's
     /// recipe (Go `testEnvServices`).
-    #[allow(dead_code)] // services.rs calls it once ported
     pub(crate) async fn test_env_services(&self, ctx: &Ctx, c: &RunCtx) -> Vec<Service> {
         if c.run.purpose != PURPOSE_CHAT && !c.spec.services.is_empty() {
             return c.spec.services.clone();

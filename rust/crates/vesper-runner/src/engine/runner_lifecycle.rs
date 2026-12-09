@@ -41,14 +41,18 @@ use super::backend::{Backend, HostFolders};
 use super::chat::{DesignDraftPublisher, ReplyVoicer};
 use super::chat_images::ImageMedia;
 use super::execution::{Ctx, EXECUTION_TTL, cancellable, control, db, one};
+use super::microvm_docker::ServiceBackend;
 use super::microvm_spare::SpareWarmer;
 use super::model_listings::ModelLister;
 use super::prepare::ChatContextSources;
 use super::process::CONTROL_TIMEOUT;
+use super::sandbox_shared::ProxyBackend;
+use super::services::{TurnEnvironment, VmCapabilities};
 use super::signin::{LoginStarter, SecretStorer};
 use super::skill_telemetry::{SkillReadTracker, SkillUsageRecorder};
 use super::stream::{ChatDeltaStreamer, EventPublisher};
 use super::turn_checkpoint::PreTurnCheckpoints;
+use super::turngate::TurnGateBackend;
 use super::usage_checks::UsageProber;
 use crate::agents::store::Agent;
 use crate::chatmodels::SecretReader;
@@ -177,6 +181,14 @@ pub struct BackendCaps {
     /// The backend's shared dependency cache as turns see it (Go
     /// `CacheBackend.DependencyCacheDir`); "" when it has none.
     pub dependency_cache_dir: String,
+    /// Starts a turn's service containers (Go `ServiceBackend`); `None`
+    /// skips them, as the fake backend does.
+    pub services: Option<Arc<dyn ServiceBackend>>,
+    /// Serves a turn its own Docker API (Go `ProxyBackend`).
+    pub docker_proxy: Option<Arc<dyn ProxyBackend>>,
+    /// Gates a chat turn's shell commands on its environment (Go
+    /// `TurnGateBackend`).
+    pub turn_gate: Option<Arc<dyn TurnGateBackend>>,
 }
 
 /// A counter that waits for in-flight work (Go's `sync.WaitGroup`).
@@ -259,6 +271,10 @@ pub struct Runner {
     /// Recalls context for a chat turn (a stand-in for Go's `Semantic`
     /// and the memory index); `None` leaves Auto-RAG off, as in Go.
     pub recall: Option<Arc<dyn TurnRecall>>,
+    /// Which VM capabilities (Docker, unfree packages, macOS) a run's turns
+    /// get; a stand-in for `vm_deps.go` (see `services.rs`). `None` grants
+    /// none.
+    pub vm_capabilities: Option<Arc<dyn VmCapabilities>>,
     /// Runs after a heartbeat succeeds.
     pub on_heartbeat: Option<Arc<dyn Fn() + Send + Sync>>,
 
@@ -286,8 +302,8 @@ pub struct Runner {
 }
 
 /// What a run's work needs to know about it (Go `runCtx`). The fields of
-/// unported files (`turnEnv`, `prGateCache`, `remediationAttempt`,
-/// `isolateGit`) come with them.
+/// unported files (`prGateCache`, `remediationAttempt`, `isolateGit`) come
+/// with them.
 #[derive(Clone)]
 pub struct RunCtx {
     pub run: Run,
@@ -302,6 +318,9 @@ pub struct RunCtx {
     pub chat_id: Uuid,
     pub streamer: Option<ChatDeltaStreamer>,
     pub skill_reads: Option<Arc<SkillReadTracker>>,
+    /// The turn's services and Docker API once the turn has started them
+    /// (Go `runCtx.turnEnv`).
+    pub turn_env: Option<Arc<TurnEnvironment>>,
 }
 
 impl RunCtx {
@@ -405,6 +424,7 @@ impl Runner {
             reply_voicer: None,
             media: None,
             recall: None,
+            vm_capabilities: None,
             on_heartbeat: None,
             slots: Mutex::new(Slots::default()),
             listings: AtomicI32::new(0),
@@ -942,6 +962,7 @@ impl Runner {
             chat_id: Uuid::nil(),
             streamer: None,
             skill_reads: None,
+            turn_env: None,
         })
     }
 

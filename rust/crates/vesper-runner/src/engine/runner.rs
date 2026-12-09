@@ -493,11 +493,21 @@ impl Runner {
         } = p;
         let chat = is_chat_purpose(&c.run.purpose);
         let coding_chat = c.run.purpose == PURPOSE_CHAT && allowed_scope(&c.spec, "repo:write");
+        let mut environment = None;
         if coding_chat
             && c.chat_repo_at_start
                 .as_deref()
                 .is_some_and(|r| !r.is_empty())
         {
+            // A repository without a recipe yet gets one inferred from this
+            // setup's output, so only a known recipe's services start
+            // alongside it.
+            let repo = self.test_env_repo(ctx, &c).await;
+            if self.load_test_env(ctx, &c, &repo).await.1 {
+                let te = self.start_turn_environment(ctx, &c, turn);
+                deferred.push(te.stopper());
+                environment = Some(te);
+            }
             let Ok(script) = self.chat_setup_script(ctx, &c).await else {
                 self.fail_chat(ctx, &c, "Could not prepare attached repositories.")
                     .await;
@@ -528,7 +538,6 @@ impl Runner {
                 }
             };
             let (_, test_files) = take_test_files(&output);
-            let repo = self.test_env_repo(ctx, &c).await;
             self.infer_test_env(ctx, &c, &repo, test_files.as_ref())
                 .await;
             self.record_recovered_chat_checkpoints(ctx, c.run.id, &output)
@@ -760,13 +769,21 @@ impl Runner {
             code_base = self.workspace_base(ctx, &ws_id(&c.run)).await;
             repository_bases = self.chat_repository_bases(ctx, &c).await;
         }
-        deferred.push(self.start_turn_environment(ctx, &c, turn).await);
+        let environment = match environment {
+            Some(te) => te,
+            None => {
+                let te = self.start_turn_environment(ctx, &c, turn);
+                deferred.push(te.stopper());
+                te
+            }
+        };
+        c.turn_env = Some(Arc::clone(&environment));
         let mut networks = Vec::new();
-        if let Some((gate_env, close_gate)) = self.gate_turn(ctx, &c, turn).await {
+        if let Some((gate_env, close_gate)) = self.gate_turn(ctx, &c, turn, &environment).await {
             deferred.push(close_gate);
             env.extend(gate_env);
         } else {
-            let (nets, failure) = self.wait_turn_environment(ctx, &c, &mut env).await;
+            let (nets, failure) = environment.wait(&mut env).await;
             networks = nets;
             if !failure.is_empty() {
                 if ctx.is_cancelled() {
