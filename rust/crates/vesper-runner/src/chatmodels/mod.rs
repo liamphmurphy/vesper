@@ -38,9 +38,11 @@ pub use subagent::{
     decode_subagent_tier_rules, normalize_subagent_tier_rules, resolve_subagent_from_models,
 };
 pub use subscription::{
-    AntigravityAuth, ClaudeAiOauth, ClaudeAuth, CodexAuth, CodexTokens, claude_auth_refreshed,
-    claude_oauth_token, claude_plan_login, clean_antigravity_rel_path, codex_auth_refreshed,
-    parse_antigravity_auth, parse_claude_auth, parse_codex_auth,
+    AntigravityAuth, ClaudeAiOauth, ClaudeAuth, CodexAuth, CodexTokens,
+    MAX_ANTIGRAVITY_BUNDLE_BYTES, MAX_ANTIGRAVITY_LOGIN_FILE_BYTES, antigravity_auth_expires_at,
+    antigravity_auth_refreshed, claude_auth_refreshed, claude_oauth_token, claude_plan_login,
+    clean_antigravity_rel_path, codex_auth_expires_at, codex_auth_refreshed,
+    encode_antigravity_auth_bundle, parse_antigravity_auth, parse_claude_auth, parse_codex_auth,
 };
 
 /// The API-key secret each harness authenticates with headless (Go

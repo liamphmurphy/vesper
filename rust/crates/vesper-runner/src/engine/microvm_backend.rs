@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, SystemTime};
 
@@ -29,9 +30,13 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use vesper_guest_proto::{DirEntry, ExecReq, FileWrite};
 
+use super::auth_sync::{
+    AuthCoordinator, AuthHarness, AuthHooks, DEFAULT_AUTH_SYNC_INTERVAL, RefreshAuthFn,
+};
 use super::backend::{
-    ANTIGRAVITY_AUTH_ENV, Backend, CLAUDE_AUTH_ENV, CLAUDE_AUTH_SCOPE_ENV, CODEX_AUTH_ENV,
-    CODEX_AUTH_SCOPE_ENV, ExecSpec, HostFolders, Process, ProcessReader, ProcessWriter,
+    ANTIGRAVITY_AUTH_ENV, ANTIGRAVITY_AUTH_SCOPE_ENV, Backend, CLAUDE_AUTH_ENV,
+    CLAUDE_AUTH_SCOPE_ENV, CODEX_AUTH_ENV, CODEX_AUTH_SCOPE_ENV, ExecSpec, HostFolders, Process,
+    ProcessReader, ProcessWriter,
 };
 use super::microvm_hostfolders::{
     ensure_host_workspace, ensure_safe_host_git_config, host_workspace_path, run_dir,
@@ -46,9 +51,6 @@ use super::outbox::{OutboxFile, read_outbox_exec, remove_outbox_exec};
 use super::sandbox_shared::{CLAUDE_AUTH_PATH, CODEX_AUTH_PATH, HOME_PATH, WORKSPACE_PATH};
 use super::videofiles::{
     VideoFile, VideoFilesRequest, open_workspace_file_exec, read_video_files_exec,
-};
-use crate::chatmodels::{
-    claude_auth_refreshed, clean_antigravity_rel_path, codex_auth_refreshed, parse_antigravity_auth,
 };
 use crate::microvm::driver::{BoxFuture, ByteStream, GuestClient};
 use crate::microvm::{
@@ -166,8 +168,23 @@ pub struct MicroVmConfig {
     pub nixpkgs_rev: String,
     pub save_claude_auth: Option<SaveAuthFn>,
     pub save_codex_auth: Option<SaveAuthFn>,
+    pub save_antigravity_auth: Option<SaveAuthFn>,
     pub verify_claude_auth: Option<VerifyAuthFn>,
     pub verify_codex_auth: Option<VerifyAuthFn>,
+    pub verify_antigravity_auth: Option<VerifyAuthFn>,
+    /// Optional host-side single-flight OAuth refreshers per harness. When set,
+    /// expiring credentials are refreshed on the host before VM start and
+    /// periodically during long runs, then pushed to every active VM holding
+    /// that `(scope, harness)`.
+    pub refresh_claude_auth: Option<RefreshAuthFn>,
+    pub refresh_codex_auth: Option<RefreshAuthFn>,
+    pub refresh_antigravity_auth: Option<RefreshAuthFn>,
+    /// How often a running turn checks for proactive host refresh and live
+    /// guest credential rotation (zero uses [`DEFAULT_AUTH_SYNC_INTERVAL`]).
+    pub auth_sync_interval: Duration,
+    /// How far before access-token expiry proactive host refresh triggers (zero
+    /// uses [`super::auth_sync::DEFAULT_AUTH_REFRESH_EARLY`]).
+    pub auth_refresh_early: Duration,
     pub models_timeout: Duration,
     pub usage_timeout: Duration,
     /// Disk template sizes (default 64G/16G/32G sparse ext4 images).
@@ -194,7 +211,7 @@ pub(crate) struct RunVm {
     /// Orders credential writes and sweeps in this VM (a process's post-exit
     /// sweep must not delete a login another process just wrote), and counts
     /// running processes per home credential path they wrote.
-    creds: tokio::sync::Mutex<HashMap<String, usize>>,
+    pub(crate) creds: tokio::sync::Mutex<HashMap<String, usize>>,
 }
 
 #[derive(Default)]
@@ -254,6 +271,9 @@ pub(crate) struct State {
     pub(crate) custom_app_rpc: StdMutex<Option<Router>>,
     pub(crate) playgrounds:
         StdMutex<HashMap<uuid::Uuid, Arc<crate::engine::microvm_playground::ActivePlaygroundVm>>>,
+    /// Coordinates single-flight OAuth refresh and live cross-VM credential
+    /// distribution per `(scope, harness)`.
+    pub(crate) auth_sync: AuthCoordinator,
 }
 
 /// Runs each Vesper run in an isolated NIC-less Linux microVM.
@@ -397,6 +417,7 @@ pub fn host_only_env(k: &str) -> bool {
             | CODEX_AUTH_ENV
             | CODEX_AUTH_SCOPE_ENV
             | ANTIGRAVITY_AUTH_ENV
+            | ANTIGRAVITY_AUTH_SCOPE_ENV
             | "GH_TOKEN"
             | "GITHUB_TOKEN"
             | "GIT_PAT"
@@ -503,7 +524,39 @@ impl MicroVm {
                 usage_sem: tokio::sync::Semaphore::new(
                     crate::engine::microvm_utility::MAX_CONCURRENT_USAGE_CHECKS,
                 ),
+                auth_sync: AuthCoordinator::new(),
             }),
+        }
+    }
+
+    pub(crate) fn auth_hooks(&self, harness: AuthHarness) -> AuthHooks {
+        match harness {
+            AuthHarness::Claude => AuthHooks {
+                save: self.cfg.save_claude_auth.clone(),
+                verify: self.cfg.verify_claude_auth.clone(),
+                refresh: self.cfg.refresh_claude_auth.clone(),
+                refresh_early: self.cfg.auth_refresh_early,
+            },
+            AuthHarness::Codex => AuthHooks {
+                save: self.cfg.save_codex_auth.clone(),
+                verify: self.cfg.verify_codex_auth.clone(),
+                refresh: self.cfg.refresh_codex_auth.clone(),
+                refresh_early: self.cfg.auth_refresh_early,
+            },
+            AuthHarness::Antigravity => AuthHooks {
+                save: self.cfg.save_antigravity_auth.clone(),
+                verify: self.cfg.verify_antigravity_auth.clone(),
+                refresh: self.cfg.refresh_antigravity_auth.clone(),
+                refresh_early: self.cfg.auth_refresh_early,
+            },
+        }
+    }
+
+    pub(crate) fn auth_sync_interval(&self) -> Duration {
+        if self.cfg.auth_sync_interval.is_zero() {
+            DEFAULT_AUTH_SYNC_INTERVAL
+        } else {
+            self.cfg.auth_sync_interval
         }
     }
 
@@ -1206,47 +1259,66 @@ impl MicroVm {
             return Err(io::Error::other("microvm: VM stopped"));
         };
 
-        // held_paths are the credentials this process writes; sweep_paths are
+        // held_paths are the credentials this process holds; sweep_paths are
         // removed after it exits unless a process still running holds them.
+        // Credential writes are collected separately so already-held paths in
+        // this RunVm aren't overwritten with a stale snapshot when a subagent
+        // or sibling exec starts beside a long-running parent turn.
+        let mut cred_writes = Vec::new();
         let mut held_paths = Vec::new();
         let env_of = |k: &str| spec.env.get(k).cloned().unwrap_or_default();
-        let claude_auth = env_of(CLAUDE_AUTH_ENV);
         let claude_scope = env_of(CLAUDE_AUTH_SCOPE_ENV);
-        let codex_auth = env_of(CODEX_AUTH_ENV);
         let codex_scope = env_of(CODEX_AUTH_SCOPE_ENV);
-        let agy_auth_raw = env_of(ANTIGRAVITY_AUTH_ENV);
-        let secret_write = |path: &str, data: &[u8]| FileWrite {
-            path: path.to_string(),
-            data: data.to_vec(),
-            mode: 0o600,
-            uid: 1000,
-            gid: 1000,
-        };
+        let agy_scope = env_of(ANTIGRAVITY_AUTH_SCOPE_ENV);
+        let mut claude_auth = env_of(CLAUDE_AUTH_ENV);
+        let mut codex_auth = env_of(CODEX_AUTH_ENV);
+        let mut agy_auth = env_of(ANTIGRAVITY_AUTH_ENV);
 
         if !claude_auth.is_empty() {
-            let p = path_join(HOME_PATH, CLAUDE_AUTH_PATH);
-            writes.push(secret_write(&p, claude_auth.as_bytes()));
-            held_paths.push(p);
+            claude_auth = self
+                .st
+                .auth_sync
+                .prepare_auth(
+                    &claude_scope,
+                    AuthHarness::Claude,
+                    claude_auth,
+                    &self.auth_hooks(AuthHarness::Claude),
+                )
+                .await;
+            let fw = AuthHarness::Claude.file_writes(&claude_auth)?;
+            held_paths.extend(fw.iter().map(|w| w.path.clone()));
+            cred_writes.extend(fw);
         }
         if !codex_auth.is_empty() {
-            let p = path_join(HOME_PATH, CODEX_AUTH_PATH);
-            writes.push(secret_write(&p, codex_auth.as_bytes()));
-            held_paths.push(p);
+            codex_auth = self
+                .st
+                .auth_sync
+                .prepare_auth(
+                    &codex_scope,
+                    AuthHarness::Codex,
+                    codex_auth,
+                    &self.auth_hooks(AuthHarness::Codex),
+                )
+                .await;
+            let fw = AuthHarness::Codex.file_writes(&codex_auth)?;
+            held_paths.extend(fw.iter().map(|w| w.path.clone()));
+            cred_writes.extend(fw);
         }
-        if !agy_auth_raw.is_empty() {
-            let Some(auth) = parse_antigravity_auth(&agy_auth_raw) else {
-                return Err(io::Error::other(
-                    "microvm: invalid Antigravity login bundle",
-                ));
-            };
-            for (rel, content) in &auth.files {
-                let Some(clean_rel) = clean_antigravity_rel_path(rel) else {
-                    continue;
-                };
-                let p = path_join(HOME_PATH, &clean_rel);
-                writes.push(secret_write(&p, content.as_bytes()));
-                held_paths.push(p);
-            }
+        if !agy_auth.is_empty() {
+            agy_auth = self
+                .st
+                .auth_sync
+                .prepare_auth(
+                    &agy_scope,
+                    AuthHarness::Antigravity,
+                    agy_auth,
+                    &self.auth_hooks(AuthHarness::Antigravity),
+                )
+                .await;
+            // Decode both `files` and `files_b64` (binary tokens).
+            let fw = AuthHarness::Antigravity.file_writes(&agy_auth)?;
+            held_paths.extend(fw.iter().map(|w| w.path.clone()));
+            cred_writes.extend(fw);
         }
         // Sweep the standard secret paths after every process too, except what
         // a process still running in this VM holds (see release_credentials).
@@ -1327,28 +1399,53 @@ impl MicroVm {
 
         // Hold the logins before writing them: a process exiting meanwhile
         // either finished its sweep before the hold (it sweeps under the
-        // credentials lock) or skips them.
-        if !held_paths.is_empty() {
-            let mut holds = rvm.creds.lock().await;
-            hold_credentials(&mut holds, &held_paths);
-        }
+        // credentials lock) or skips them. Keeping the lock across `start_exec`
+        // also ensures a concurrent sibling process in the same RunVm sees the
+        // first process's hold only after its credential files are on disk, and
+        // never overwrites an already-held credential file with a stale copy.
         let client = vm.client();
-        let req = ExecReq {
-            argv: spec.argv.clone(),
-            env: env.into_iter().collect(),
-            dir,
-            uid: 1000,
-            gid: 1000,
-            files: writes,
-            memory_limit_bytes: self.cfg.memory_mb << 20,
-            pids_limit: self.cfg.pids_limit,
-            cgroup_name: spec.name.clone(),
-            ..ExecReq::default()
+        let started = if !held_paths.is_empty() {
+            let mut holds = rvm.creds.lock().await;
+            for fw in cred_writes {
+                if holds.get(&fw.path).copied().unwrap_or(0) == 0 {
+                    writes.push(fw);
+                }
+            }
+            hold_credentials(&mut holds, &held_paths);
+            let req = ExecReq {
+                argv: spec.argv.clone(),
+                env: env.into_iter().collect(),
+                dir,
+                uid: 1000,
+                gid: 1000,
+                files: writes,
+                memory_limit_bytes: self.cfg.memory_mb << 20,
+                pids_limit: self.cfg.pids_limit,
+                cgroup_name: spec.name.clone(),
+                ..ExecReq::default()
+            };
+            or_cancelled(ctx, async {
+                client.start_exec(&req).await.map_err(guest_err)
+            })
+            .await
+        } else {
+            let req = ExecReq {
+                argv: spec.argv.clone(),
+                env: env.into_iter().collect(),
+                dir,
+                uid: 1000,
+                gid: 1000,
+                files: writes,
+                memory_limit_bytes: self.cfg.memory_mb << 20,
+                pids_limit: self.cfg.pids_limit,
+                cgroup_name: spec.name.clone(),
+                ..ExecReq::default()
+            };
+            or_cancelled(ctx, async {
+                client.start_exec(&req).await.map_err(guest_err)
+            })
+            .await
         };
-        let started = or_cancelled(ctx, async {
-            client.start_exec(&req).await.map_err(guest_err)
-        })
-        .await;
         let mut rp = match started {
             Ok(rp) => rp,
             Err(e) => {
@@ -1365,6 +1462,70 @@ impl MicroVm {
             }
         };
         guard.disarm();
+
+        let mut registered_auth: Vec<(AuthHarness, String, String)> = Vec::new();
+        for (harness, scope, auth) in [
+            (AuthHarness::Claude, &claude_scope, &claude_auth),
+            (AuthHarness::Codex, &codex_scope, &codex_auth),
+            (AuthHarness::Antigravity, &agy_scope, &agy_auth),
+        ] {
+            if !auth.is_empty() && !scope.is_empty() {
+                self.st
+                    .auth_sync
+                    .register_active_vm(scope, harness, &rvm.run_id, rvm.clone(), vm.clone())
+                    .await;
+                registered_auth.push((harness, scope.clone(), auth.clone()));
+            }
+        }
+        let sync_cancel = CancellationToken::new();
+        let needs_sync_loop = registered_auth.iter().any(|(h, _, _)| {
+            let hooks = self.auth_hooks(*h);
+            hooks.save.is_some() || hooks.refresh.is_some()
+        });
+        let sync_task = if needs_sync_loop {
+            let b = self.clone();
+            let vm_sync = vm.clone();
+            let run_id_sync = rvm.run_id.clone();
+            let items = registered_auth.clone();
+            let cancel = sync_cancel.clone();
+            let interval = self.auth_sync_interval();
+            Some(tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        () = cancel.cancelled() => break,
+                        () = tokio::time::sleep(interval) => {}
+                    }
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    let client = vm_sync.client();
+                    for (harness, scope, baseline) in &items {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        let hooks = b.auth_hooks(*harness);
+                        let _ =
+                            b.st.auth_sync
+                                .maybe_proactive_refresh(scope, *harness, &hooks)
+                                .await;
+                        let _ =
+                            b.st.auth_sync
+                                .sync_from_guest(
+                                    scope,
+                                    *harness,
+                                    &client,
+                                    baseline,
+                                    Some(&run_id_sync),
+                                    &hooks,
+                                )
+                                .await;
+                    }
+                }
+            }))
+        } else {
+            None
+        };
+
         let stdout = rp.take_stdout();
         let stderr = rp.take_stderr();
         let stdin = rp.stdin();
@@ -1381,6 +1542,12 @@ impl MicroVm {
             claude_scope,
             codex_auth,
             codex_scope,
+            agy_auth,
+            agy_scope,
+            registered_auth,
+            unregistered: AtomicBool::new(false),
+            sync_cancel,
+            sync_task: StdMutex::new(sync_task),
             held_paths,
             sweep_paths,
             nix_manifest: StdMutex::new(None),
@@ -1879,6 +2046,12 @@ struct MicroVmProc {
     claude_scope: String,
     codex_auth: String,
     codex_scope: String,
+    agy_auth: String,
+    agy_scope: String,
+    registered_auth: Vec<(AuthHarness, String, String)>,
+    unregistered: AtomicBool,
+    sync_cancel: CancellationToken,
+    sync_task: StdMutex<Option<JoinHandle<()>>>,
     held_paths: Vec<String>,
     sweep_paths: Vec<String>,
     nix_manifest: StdMutex<Option<Vec<u8>>>,
@@ -1886,43 +2059,30 @@ struct MicroVmProc {
     pg_proxy_set: bool,
 }
 
-/// Persists a login a guest process refreshed, when `guest_file` holds a valid
-/// successor of `current` and `verify` (when set) accepts it.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn keep_refreshed(
-    client: &GuestClient,
-    guest_file: &str,
-    current: &str,
-    scope: &str,
-    save: Option<&SaveAuthFn>,
-    valid: fn(&str, &str) -> bool,
-    verify: Option<&VerifyAuthFn>,
-) {
-    let Some(save) = save else { return };
-    if current.is_empty() {
-        return;
-    }
-    let Ok(b) = client
-        .read_file(guest_file, MAX_AUTH_READ_BYTES as i64 + 1)
-        .await
-    else {
-        return;
-    };
-    if b.len() > MAX_AUTH_READ_BYTES {
-        return;
-    }
-    let next = String::from_utf8_lossy(&b).into_owned();
-    if !valid(current, &next) {
-        return;
-    }
-    if let Some(verify) = verify
-        && let Err(e) = verify(next.clone()).await
-    {
-        tracing::warn!(file = guest_file, err = %e, "refreshed oauth failed verification; refusing to persist");
-        return;
-    }
-    if let Err(e) = save(scope.to_string(), next).await {
-        tracing::warn!(file = guest_file, err = %e, "save refreshed oauth failed");
+impl Drop for MicroVmProc {
+    fn drop(&mut self) {
+        self.sync_cancel.cancel();
+        if let Some(t) = lock(&self.sync_task).take() {
+            t.abort();
+        }
+        if !self.unregistered.swap(true, Ordering::SeqCst) && !self.registered_auth.is_empty() {
+            let b = self.b.clone();
+            let run_id = self.rvm.run_id.clone();
+            let items: Vec<(AuthHarness, String)> = self
+                .registered_auth
+                .iter()
+                .map(|(h, s, _)| (*h, s.clone()))
+                .collect();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    for (h, scope) in items {
+                        b.st.auth_sync
+                            .unregister_active_vm(&scope, h, &run_id)
+                            .await;
+                    }
+                });
+            }
+        }
     }
 }
 
@@ -2035,8 +2195,26 @@ impl Process for MicroVmProc {
 }
 
 impl MicroVmProc {
+    async fn unregister_auth(&self) {
+        if self.unregistered.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        for (h, scope, _) in &self.registered_auth {
+            self.b
+                .st
+                .auth_sync
+                .unregister_active_vm(scope, *h, &self.rvm.run_id)
+                .await;
+        }
+    }
+
     async fn wait_inner(&self) -> io::Result<i32> {
         let exit = self.rp.wait().await;
+        self.sync_cancel.cancel();
+        let sync_task = lock(&self.sync_task).take();
+        if let Some(t) = sync_task {
+            let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
+        }
         let client = self.vm.client();
         let budget = Duration::from_secs(5);
         let _ = tokio::time::timeout(budget, async {
@@ -2049,28 +2227,35 @@ impl MicroVmProc {
             {
                 *lock(&self.nix_manifest) = Some(b);
             }
-            keep_refreshed(
-                &client,
-                &path_join(HOME_PATH, CLAUDE_AUTH_PATH),
-                &self.claude_auth,
-                &self.claude_scope,
-                self.b.cfg.save_claude_auth.as_ref(),
-                claude_auth_refreshed,
-                self.b.cfg.verify_claude_auth.as_ref(),
-            )
-            .await;
-            keep_refreshed(
-                &client,
-                &path_join(HOME_PATH, CODEX_AUTH_PATH),
-                &self.codex_auth,
-                &self.codex_scope,
-                self.b.cfg.save_codex_auth.as_ref(),
-                codex_auth_refreshed,
-                self.b.cfg.verify_codex_auth.as_ref(),
-            )
-            .await;
+            // Read refreshed credentials back for Claude, Codex, AND
+            // Antigravity before `release_credentials` unlinks them (including
+            // `agy_sweep_paths`), and fan out updates to any other active VMs.
+            for (harness, scope, baseline) in [
+                (AuthHarness::Claude, &self.claude_scope, &self.claude_auth),
+                (AuthHarness::Codex, &self.codex_scope, &self.codex_auth),
+                (AuthHarness::Antigravity, &self.agy_scope, &self.agy_auth),
+            ] {
+                if !baseline.is_empty() {
+                    let hooks = self.b.auth_hooks(harness);
+                    let _ = self
+                        .b
+                        .st
+                        .auth_sync
+                        .sync_from_guest(
+                            scope,
+                            harness,
+                            &client,
+                            baseline,
+                            Some(&self.rvm.run_id),
+                            &hooks,
+                        )
+                        .await;
+                }
+            }
         })
         .await;
+
+        self.unregister_auth().await;
 
         // Unlink credentials from /home/node even on error/kill, unless
         // another running process in this VM still holds them.
