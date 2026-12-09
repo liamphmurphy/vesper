@@ -1,6 +1,6 @@
 [package]
 name = "vesper-http"
-description = "Layer 3: axum HTTP surface (Phase 0: health, sign-in and the auth middleware)."
+description = "Layer 3: axum HTTP surface (Phase 0 + Phase 3a routes, /mcp mount, local-runner WS, OpenAPI contract suite)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,11 +14,20 @@ vesper-proto.workspace = true
 vesper-core.workspace = true
 vesper-db.workspace = true
 vesper-realtime.workspace = true
+vesper-harness.workspace = true
+vesper-runner.workspace = true
+vesper-mcp.workspace = true
 axum.workspace = true
+base64.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+hex.workspace = true
+http.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -27,5 +36,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 vesper-db = { workspace = true, features = ["testdb"] }
+tokio-tungstenite.workspace = true
 tempfile.workspace = true
 tower.workspace = true

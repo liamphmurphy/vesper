@@ -1,45 +1,42 @@
 //! vesper-http: the axum HTTP surface of the Rust server, ported from
 //! `server/internal/httpapi`.
 //!
-//! # Phase 0 routes
+//! # Phase 0 + Phase 3a routes
 //!
-//! | Route                       | Go handler                                   |
-//! |-----------------------------|----------------------------------------------|
-//! | `GET  /api/v1/health`       | `Server.GetHealth` (`server.go`)             |
-//! | `GET  /api/v1/sign-in`      | `Server.signIn` (`signin.go`)                |
-//! | `GET  /sign-in`             | `Server.signInPage` (`signin.go`)            |
-//! | `GET  /api/v1/auth/status`  | `Server.authStatus` (`owner_signin.go`)      |
-//! | `POST /api/v1/auth/setup`   | `Server.authSetup`                           |
-//! | `POST /api/v1/auth/login`   | `Server.authLogin` (with its login limiter)  |
-//! | `POST /api/v1/auth/password`| `Server.authPassword`                        |
-//! | `GET  /events`              | `realtime.Hub.ServeHTTP`                     |
-//!
-//! Every request passes Go's middleware in Go's order,
-//! `requestLog(signedIn(localUser(mux)))`, so the sign-in check (browser
-//! session, companion bearer token, cross-origin write refusal) answers
-//! person-facing paths before routing: a signed-out request for an unported
-//! `/api/v1/...` route gets the same 401 the Go server gives. Signed in, the
-//! rest of the REST API, `/mcp`, the agent API and the custom-app routes
-//! answer Go's mux 404 until they arrive in Phase 3.
+//! Phase 0 landed health, browser sign-in, owner setup/login/password, SSE
+//! `/events`, and Go's middleware stack (`requestLog(signedIn(localUser(mux)))`).
+//! Phase 3a mounts:
+//! - `/mcp` and `/api/v1/agent/*` from `vesper-mcp`
+//! - `GET /api/v1/chats/{id}/local-runner` (WebSocket local-runner handshake)
+//! - All Phase 0/1 domain routes (`chats_runs`, `personas_workflows`,
+//!   `companion_auth`, `dev_infra`, `library_spaces`)
+//! - [`router_with_domains`] so Phase 3b domain crates plug in cleanly.
 
-mod error;
+pub mod error;
 mod events;
 mod health;
 mod middleware;
 mod owner;
+pub mod routes;
 pub mod session;
 mod signin;
+pub mod store;
 
 use std::sync::Arc;
 
 use axum::Router;
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use sqlx::PgPool;
 use vesper_core::blob;
+use vesper_db::identity::User;
 use vesper_proto::auth::{AUTH_LOGIN_PATH, AUTH_PASSWORD_PATH, AUTH_SETUP_PATH, AUTH_STATUS_PATH};
+use vesper_proto::error::ErrorCode;
 use vesper_proto::events::EVENTS_PATH;
 use vesper_proto::health::HEALTH_PATH;
 use vesper_realtime::hub::Hub;
+use vesper_realtime::local_lease::LocalLeaseCoordinator;
+use vesper_runner::runs::Service as RunsService;
 
 pub use error::ApiError;
 pub use health::Pinger;
@@ -51,7 +48,14 @@ pub use signin::{SIGN_IN_PAGE, SIGN_IN_PATH};
 pub struct AppState {
     pub pool: PgPool,
     pub hub: Hub,
+    pub blobs: Arc<blob::Store>,
+    pub runs: Arc<RunsService>,
+    pub local_leases: Arc<LocalLeaseCoordinator>,
+    pub mcp_deps: vesper_mcp::Deps,
+    pub cli_auth: Arc<routes::companion_auth::CliAuthStore>,
     pub version: Arc<str>,
+    pub public_url: Arc<str>,
+    pub web_url: Arc<str>,
     /// The health endpoint's probes by name (Go's `Server.Checks`).
     pub checks: Arc<[(String, Arc<dyn Pinger>)]>,
     /// Serves the person-facing API without a browser session
@@ -74,25 +78,79 @@ impl AppState {
         blobs: Arc<blob::Store>,
         version: impl Into<Arc<str>>,
     ) -> Self {
+        let version: Arc<str> = version.into();
+        let runs = Arc::new(RunsService::new(pool.clone()));
+        let mcp_deps = vesper_mcp::Deps::new(pool.clone(), Arc::clone(&runs), hub.clone())
+            .with_blobs(Arc::clone(&blobs))
+            .with_version(Arc::clone(&version));
         let checks: Vec<(String, Arc<dyn Pinger>)> = vec![
             ("postgres".to_owned(), Arc::new(pool.clone())),
-            ("s3".to_owned(), blobs),
+            ("s3".to_owned(), Arc::clone(&blobs) as Arc<dyn Pinger>),
         ];
         Self {
             pool,
             hub,
-            version: version.into(),
+            blobs,
+            runs,
+            local_leases: Arc::new(LocalLeaseCoordinator::default()),
+            mcp_deps,
+            cli_auth: Arc::new(routes::companion_auth::CliAuthStore::default()),
+            version,
+            public_url: Arc::from("http://localhost:8000"),
+            web_url: Arc::from("http://localhost:8000"),
             checks: checks.into(),
             anonymous_api: false,
             companion_enabled: false,
             logins: Arc::default(),
         }
     }
+
+    #[must_use]
+    pub fn with_urls(
+        mut self,
+        public_url: impl Into<Arc<str>>,
+        web_url: impl Into<Arc<str>>,
+    ) -> Self {
+        self.public_url = public_url.into();
+        self.web_url = web_url.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_mcp_deps(mut self, mcp_deps: vesper_mcp::Deps) -> Self {
+        self.mcp_deps = mcp_deps;
+        self
+    }
+
+    #[must_use]
+    pub fn with_local_leases(mut self, local_leases: Arc<LocalLeaseCoordinator>) -> Self {
+        self.local_leases = local_leases;
+        self
+    }
+}
+
+/// Extracts the workspace's acting user injected by `local_user` middleware.
+#[allow(dead_code)]
+pub(crate) fn acting_user(ext: &axum::http::Extensions) -> Result<&User, ApiError> {
+    ext.get::<User>().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::NoUser,
+            "no workspace user yet: restart the API to seed one",
+        )
+    })
 }
 
 /// The root handler (Go's `Server.Handler`).
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    router_with_domains(state, Vec::new())
+}
+
+/// Root handler plus optional Phase 3b domain routers merged before the
+/// middleware stack wraps the mux.
+pub fn router_with_domains(state: AppState, extra_domains: Vec<Router>) -> Router {
+    let mcp = vesper_mcp::router(state.mcp_deps.clone());
+    let mut app = Router::new()
         .route(HEALTH_PATH, get(health::health))
         .route(SIGN_IN_PATH, get(signin::sign_in))
         .route(SIGN_IN_PAGE, get(signin::sign_in_page))
@@ -101,7 +159,15 @@ pub fn router(state: AppState) -> Router {
         .route(AUTH_LOGIN_PATH, post(owner::login))
         .route(AUTH_PASSWORD_PATH, post(owner::change_password))
         .route(EVENTS_PATH, get(events::events))
-        .fallback(error::not_found)
+        .merge(routes::router())
+        .with_state(state.clone())
+        .merge(mcp);
+
+    for domain in extra_domains {
+        app = app.merge(domain);
+    }
+
+    app.fallback(error::not_found)
         .method_not_allowed_fallback(error::method_not_allowed)
         // Layers wrap outward, so the last one added runs first.
         .layer(axum::middleware::from_fn_with_state(
@@ -113,5 +179,18 @@ pub fn router(state: AppState) -> Router {
             middleware::signed_in,
         ))
         .layer(axum::middleware::from_fn(middleware::request_log))
-        .with_state(state)
+}
+
+/// OpenAPI-relative `(method, path)` entries mounted by Phase 0 + Phase 3a,
+/// verified against `api/openapi.yaml` by `tests/openapi_contract.rs`.
+pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
+    let mut out = vec![
+        ("GET", "/health"),
+        ("GET", "/auth/status"),
+        ("POST", "/auth/setup"),
+        ("POST", "/auth/login"),
+        ("POST", "/auth/password"),
+    ];
+    out.extend(routes::registered_openapi_routes());
+    out
 }

@@ -1,0 +1,639 @@
+//! DB-backed integration tests for Phase 0/1 chat, space, history, schedule,
+//! local model, and Step-Into-Run MCP tools registered in `tools::chat`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::Arc;
+
+use chrono::Utc;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+use vesper_db::testdb;
+use vesper_mcp::error::McpError;
+use vesper_mcp::{Deps, ToolContext, ToolRegistry};
+use vesper_realtime::hub::Hub;
+use vesper_runner::agents::store::Agent;
+use vesper_runner::agents::tokens::Caller;
+use vesper_runner::localmodel::Service as LocalModelService;
+use vesper_runner::runs::Service as RunsService;
+
+struct Harness {
+    _db: testdb::TestDb,
+    pool: PgPool,
+    deps: Deps,
+    reg: ToolRegistry,
+    ws: Uuid,
+    user: Uuid,
+    agent: Agent,
+    persona: Uuid,
+    other_persona: Uuid,
+    space: Uuid,
+    chat_id: Uuid,
+    run_id: Uuid,
+}
+
+impl Harness {
+    async fn new() -> Option<Self> {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return None,
+            Err(e) => panic!("testdb::new failed: {e}"),
+        };
+        let pool = db.pool.clone();
+
+        let ws: Uuid = sqlx::query_scalar(
+            "INSERT INTO workspaces (name, slug) \
+             VALUES ('MCP Chat Test', 'mcp-chat-' || gen_random_uuid()::text) \
+             RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let user: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (workspace_id, name, email, initials, password_hash) \
+             VALUES ($1, 'Alice', 'alice@example.com', 'AL', 'x') \
+             RETURNING id",
+        )
+        .bind(ws)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let agent: Agent = sqlx::query_as(
+            "INSERT INTO agents (workspace_id, name, handle, kind) \
+             VALUES ($1, 'Assistant', 'assistant', 'assistant') \
+             RETURNING id, workspace_id, name, handle, color_index, role, specialty, model, \
+                       status, max_concurrency, created_at, updated_at, \
+                       current_definition_version_id, kind, archived_at",
+        )
+        .bind(ws)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let agent_id = agent.id;
+
+        let persona: Uuid = sqlx::query_scalar(
+            "INSERT INTO personas (workspace_id, user_id, name) \
+             VALUES ($1, $2, 'Scout') \
+             RETURNING id",
+        )
+        .bind(ws)
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let other_persona: Uuid = sqlx::query_scalar(
+            "INSERT INTO personas (workspace_id, user_id, name) \
+             VALUES ($1, $2, 'Sage') \
+             RETURNING id",
+        )
+        .bind(ws)
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let space: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, space_memory) \
+             VALUES ($1, $2, 'Engineering', 'Code and design', 'blue', true) \
+             RETURNING id",
+        )
+        .bind(ws)
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO runs (workspace_id, agent_id, mode, state, purpose, harness, model, resolved_spec) \
+             VALUES ($1, $2, 'managed', 'running', 'chat', 'claude', 'sonnet', '{}'::jsonb) \
+             RETURNING id",
+        )
+        .bind(ws)
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let chat_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_sessions \
+             (workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, persona_id, space_id) \
+             VALUES ($1, '', $2, $3, 'claude', 'sonnet', $4, 'running', $5, $6) \
+             RETURNING id",
+        )
+        .bind(ws)
+        .bind(user)
+        .bind(agent_id)
+        .bind(run_id)
+        .bind(persona)
+        .bind(space)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let reg = ToolRegistry::default_phase3a();
+        let runs = Arc::new(RunsService::new(pool.clone()));
+        let local_models = Arc::new(LocalModelService::new(pool.clone()));
+        let hub = Hub::with_channel(&format!("mcp_chat_test_{}", Uuid::new_v4().simple()));
+        let deps = Deps::new(pool.clone(), runs, hub)
+            .with_local_models(local_models)
+            .with_registry(reg.clone());
+
+        Some(Self {
+            _db: db,
+            pool,
+            deps,
+            reg,
+            ws,
+            user,
+            agent,
+            persona,
+            other_persona,
+            space,
+            chat_id,
+            run_id,
+        })
+    }
+
+    fn caller_for(&self, run_id: Option<Uuid>) -> Caller {
+        Caller {
+            agent: self.agent.clone(),
+            token_id: Uuid::new_v4(),
+            kind: "run".to_owned(),
+            run_id,
+        }
+    }
+
+    async fn call_with_deps(
+        &self,
+        deps: Deps,
+        run_id: Option<Uuid>,
+        tool: &str,
+        args: Value,
+    ) -> Result<Value, McpError> {
+        let def = self
+            .reg
+            .get(tool)
+            .unwrap_or_else(|| panic!("tool {tool:?} not registered"));
+        let ctx = ToolContext {
+            deps,
+            caller: self.caller_for(run_id),
+            tool_name: tool.to_owned(),
+        };
+        (def.handler)(ctx, args).await
+    }
+
+    async fn call(&self, tool: &str, args: Value) -> Result<Value, McpError> {
+        self.call_with_deps(self.deps.clone(), Some(self.run_id), tool, args)
+            .await
+    }
+}
+
+#[test]
+fn registry_has_expected_chat_tools_and_read_only_flags() {
+    let reg = ToolRegistry::default_phase3a();
+    let expected = [
+        ("set_chat_title", false),
+        ("generate_image", false),
+        ("propose_persona", false),
+        ("propose_persona_character", false),
+        ("list_connectors", true),
+        ("list_secret_names", true),
+        ("list_spaces", true),
+        ("create_space", false),
+        ("create_scheduled_task", false),
+        ("create_learning_module", false),
+        ("search_chats", true),
+        ("read_chat", true),
+        ("list_scheduled_tasks", true),
+        ("update_scheduled_task", false),
+        ("delete_scheduled_task", false),
+        ("list_local_models", true),
+        ("sync_workspace_edits", true),
+        ("send_channel_notification", false),
+    ];
+    for (name, read_only) in expected {
+        let def = reg
+            .get(name)
+            .unwrap_or_else(|| panic!("missing tool {name}"));
+        assert_eq!(def.read_only, read_only, "read_only mismatch for {name}");
+        assert!(!def.description.is_empty(), "empty description for {name}");
+        assert_eq!(def.input_schema["type"], "object", "schema for {name}");
+    }
+}
+
+#[tokio::test]
+async fn set_chat_title_names_once_and_respects_user_title() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+
+    // Outside a chat run -> conflict.
+    let err = h
+        .call_with_deps(
+            h.deps.clone(),
+            None,
+            "set_chat_title",
+            json!({"title": "Hi"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, McpError::Conflict(_)));
+
+    // Empty title -> invalid.
+    let err = h
+        .call("set_chat_title", json!({"title": "   "}))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, McpError::App(_)));
+
+    // First call on untitled chat applies and strips quotes/trailing period.
+    let res = h
+        .call(
+            "set_chat_title",
+            json!({"title": "  \"Rust   MCP Tools.\" "}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res["applied"], true);
+    assert_eq!(res["title"], "Rust MCP Tools");
+
+    // Second call does not overwrite the now-named chat.
+    let res2 = h
+        .call("set_chat_title", json!({"title": "Another Title"}))
+        .await
+        .unwrap();
+    assert_eq!(res2["applied"], false);
+    assert_eq!(res2["title"], "Rust MCP Tools");
+    assert!(res2["reason"].as_str().unwrap().contains("already named"));
+}
+
+#[tokio::test]
+async fn list_spaces_and_create_space_round_trip() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+
+    let initial = h.call("list_spaces", json!({})).await.unwrap();
+    let spaces = initial["spaces"].as_array().unwrap();
+    assert_eq!(spaces.len(), 1);
+    assert_eq!(spaces[0]["id"], h.space.to_string());
+    assert_eq!(spaces[0]["name"], "Engineering");
+    assert_eq!(spaces[0]["current"], true);
+    assert_eq!(spaces[0]["href"], format!("/spaces/{}", h.space));
+
+    let created = h
+        .call(
+            "create_space",
+            json!({
+                "name": "Health",
+                "description": "Workouts and nutrition",
+                "color": "teal",
+                "instructions": "Be encouraging.",
+                "space_memory": true
+            }),
+        )
+        .await
+        .unwrap();
+    let new_id = created["space_id"].as_str().unwrap().to_owned();
+    assert_eq!(created["name"], "Health");
+    assert_eq!(created["href"], format!("/spaces/{new_id}"));
+    assert!(
+        created["tell_the_person"]
+            .as_str()
+            .unwrap()
+            .contains("[Health]")
+    );
+
+    let after = h.call("list_spaces", json!({})).await.unwrap();
+    let list = after["spaces"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(
+        list.iter()
+            .any(|s| s["name"] == "Health" && s.get("current").is_none())
+    );
+}
+
+#[tokio::test]
+async fn search_chats_and_read_chat_enforce_persona_and_temporary_privacy() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+
+    // Past chat with the same persona (Scout).
+    let same_chat: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, state, persona_id) \
+         VALUES ($1, 'Kubernetes Migration', $2, $3, 'claude', 'sonnet', 'idle', $4) \
+         RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .bind(h.agent.id)
+    .bind(h.persona)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO chat_messages (session_id, seq, role, body_md, persona_id) \
+         VALUES ($1, 1, 'user', 'How should we migrate our kubernetes ingress controller?', NULL), \
+                ($1, 2, 'assistant', 'Start with a canary kubernetes ingress deployment first.', $2)",
+    )
+    .bind(same_chat)
+    .bind(h.persona)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    // Past chat with a different persona (Sage).
+    let other_chat: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, state, persona_id) \
+         VALUES ($1, 'Sage Kubernetes Notes', $2, $3, 'claude', 'sonnet', 'idle', $4) \
+         RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .bind(h.agent.id)
+    .bind(h.other_persona)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO chat_messages (session_id, seq, role, body_md, persona_id) \
+         VALUES ($1, 1, 'user', 'Sage, remember our kubernetes helm values.', NULL)",
+    )
+    .bind(other_chat)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    // Default search (any_persona = false) returns only Scout's chat.
+    let res = h
+        .call("search_chats", json!({"query": "kubernetes"}))
+        .await
+        .unwrap();
+    let hits = res["chats"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["chat_id"], same_chat.to_string());
+    assert_eq!(hits[0]["persona"], "Scout");
+    assert!(hits[0]["snippet"].as_str().unwrap().contains("**"));
+
+    // Reading other_chat without any_persona fails with NotFound.
+    let err = h
+        .call("read_chat", json!({"chat_id": other_chat.to_string()}))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, McpError::App(_)));
+
+    // With any_persona = true, search returns both and read_chat opens other_chat.
+    let res_any = h
+        .call(
+            "search_chats",
+            json!({"query": "kubernetes", "any_persona": true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_any["chats"].as_array().unwrap().len(), 2);
+
+    let read = h
+        .call(
+            "read_chat",
+            json!({"chat_id": same_chat.to_string(), "around_seq": 2, "limit": 10}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read["title"], "Kubernetes Migration");
+    let msgs = read["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[1]["persona"], "Scout");
+
+    // Temporary chat refuses search_chats.
+    let temp_run: Uuid = sqlx::query_scalar(
+        "INSERT INTO runs (workspace_id, agent_id, mode, state, purpose, harness, model, resolved_spec) \
+         VALUES ($1, $2, 'managed', 'running', 'chat', 'claude', 'sonnet', '{}'::jsonb) \
+         RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.agent.id)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chat_sessions \
+         (workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, persona_id, temporary) \
+         VALUES ($1, 'Temp', $2, $3, 'claude', 'sonnet', $4, 'running', $5, true)",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .bind(h.agent.id)
+    .bind(temp_run)
+    .bind(h.persona)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    let err = h
+        .call_with_deps(
+            h.deps.clone(),
+            Some(temp_run),
+            "search_chats",
+            json!({"query": "kubernetes"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, McpError::Conflict(_)));
+}
+
+#[tokio::test]
+async fn scheduled_task_crud_lifecycle() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+
+    // Create a daily prompt task (inherits chat's space when space is omitted).
+    let created = h
+        .call(
+            "create_scheduled_task",
+            json!({
+                "name": "Morning Digest",
+                "instructions": "Summarize open PRs.",
+                "frequency": "daily",
+                "at_time": "08:30",
+                "timezone": "America/Los_Angeles"
+            }),
+        )
+        .await
+        .unwrap();
+    let task_id = created["task_id"].as_str().unwrap().to_owned();
+    assert_eq!(created["name"], "Morning Digest");
+    assert_eq!(created["space"], "Engineering");
+    assert_eq!(created["space_id"], h.space.to_string());
+    assert!(created["next_run_at"].is_string());
+
+    // List tasks.
+    let listed = h.call("list_scheduled_tasks", json!({})).await.unwrap();
+    let tasks = listed["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["task_id"], task_id);
+    assert_eq!(tasks[0]["enabled"], true);
+    assert_eq!(tasks[0]["at_time"], "08:30");
+    let rev = tasks[0]["revision"].as_i64().unwrap();
+
+    // Update: rename, pause, and clear space.
+    let updated = h
+        .call(
+            "update_scheduled_task",
+            json!({
+                "task_id": task_id,
+                "revision": rev,
+                "name": "Paused Digest",
+                "enabled": false,
+                "space": ""
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated["task"]["name"], "Paused Digest");
+    assert_eq!(updated["task"]["enabled"], false);
+    assert!(updated["task"].get("space_id").is_none());
+    assert!(updated["task"]["revision"].as_i64().unwrap() > rev);
+
+    // Stale revision is refused.
+    let err = h
+        .call(
+            "update_scheduled_task",
+            json!({
+                "task_id": task_id,
+                "revision": rev,
+                "name": "Should Fail"
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, McpError::App(_)));
+
+    // Delete task.
+    let deleted = h
+        .call("delete_scheduled_task", json!({"task_id": task_id}))
+        .await
+        .unwrap();
+    assert_eq!(deleted["state"], "deleted");
+
+    let listed_after = h.call("list_scheduled_tasks", json!({})).await.unwrap();
+    assert!(listed_after["tasks"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn list_local_models_reports_providers_and_privacy_lock() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+
+    // Without LocalModelService configured -> conflict.
+    let no_local_deps = Deps::new(h.pool.clone(), Arc::clone(&h.deps.runs), h.deps.hub.clone());
+    let err = h
+        .call_with_deps(
+            no_local_deps,
+            Some(h.run_id),
+            "list_local_models",
+            json!({}),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, McpError::Conflict(_)));
+
+    // Lock the space to local_only and insert a local provider row.
+    sqlx::query("UPDATE chat_spaces SET local_only = true WHERE id = $1")
+        .bind(h.space)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        "INSERT INTO local_model_providers \
+         (workspace_id, name, kind, base_url, default_model, enabled, discovered_models_json) \
+         VALUES ($1, 'Local Ollama', 'ollama', 'http://127.0.0.1:11434', 'llama3.2', true, \
+                 '[{\"id\":\"llama3.2\",\"owned_by\":\"ollama\",\"context_window\":8192}]'::jsonb)",
+    )
+    .bind(h.ws)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    let res = h.call("list_local_models", json!({})).await.unwrap();
+    assert_eq!(res["chat_local_only"], true);
+    assert_eq!(res["local_only_source"], "space");
+    let providers = res["providers"].as_array().unwrap();
+    assert_eq!(providers.len(), 1);
+    assert_eq!(providers[0]["name"], "Local Ollama");
+    let models = res["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0]["model_id"], "llama3.2");
+}
+
+#[tokio::test]
+async fn sync_workspace_edits_returns_stopped_then_handoff_state() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+
+    // Before any /dev session exists.
+    let initial = h.call("sync_workspace_edits", json!({})).await.unwrap();
+    assert_eq!(initial["attached"], false);
+    assert_eq!(initial["state"], "stopped");
+    assert_eq!(initial["checkpoint_seq"], 0);
+    assert!(initial["edited_files"].as_array().unwrap().is_empty());
+    assert!(initial["note"].as_str().unwrap().contains("Step Into Run"));
+
+    // Insert a chat_dev_sessions row with edited files and handoff diff.
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO chat_dev_sessions \
+         (chat_id, workspace_id, user_id, run_id, repo_url, repo_dir, branch, state, \
+          base_sha, checkpoint_seq, edited_files, last_handoff_diff, last_handoff_at) \
+         VALUES ($1, $2, $3, $4, 'https://github.com/acme/demo', '/workspace/demo', 'feat/dev', \
+                 'attached', 'abc1234', 3, $5, $6, $7)",
+    )
+    .bind(h.chat_id)
+    .bind(h.ws)
+    .bind(h.user)
+    .bind(h.run_id)
+    .bind(json!([
+        {"path": "src/main.rs", "additions": 4, "deletions": 1, "status": "modified"}
+    ]))
+    .bind("--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-old\n+new\n")
+    .bind(now)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    let after = h.call("sync_workspace_edits", json!({})).await.unwrap();
+    assert_eq!(after["attached"], true);
+    assert_eq!(after["state"], "attached");
+    assert_eq!(after["branch"], "feat/dev");
+    assert_eq!(after["base_sha"], "abc1234");
+    assert_eq!(after["checkpoint_seq"], 3);
+    assert_eq!(after["edited_files"].as_array().unwrap().len(), 1);
+    assert_eq!(after["edited_files"][0]["path"], "src/main.rs");
+    assert!(after["diff"].as_str().unwrap().contains("+new"));
+    assert!(after["last_handoff_at"].is_string());
+}
+
+#[tokio::test]
+async fn list_connectors_and_secret_names_work_in_chat() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+
+    let conns = h.call("list_connectors", json!({})).await.unwrap();
+    assert_eq!(conns["href"], "/settings?section=connectors");
+    assert!(conns["connectors"].as_array().unwrap().is_empty());
+
+    let secrets = h.call("list_secret_names", json!({})).await.unwrap();
+    assert_eq!(secrets["href"], "/settings?section=secrets&tab=api");
+    assert!(secrets["secrets"].as_array().unwrap().is_empty());
+}

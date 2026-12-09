@@ -11,6 +11,7 @@ use vesper_transport::{
 use vesper_tui::api::TuiApi;
 use vesper_tui::app::{App, AppEffect, ConnectionState};
 use vesper_tui::editor::{edit_in_external_editor, try_open_browser};
+use vesper_tui::local_runner::{LocalRunnerConfig, LocalRunnerHandle, spawn_local_runner};
 use vesper_tui::terminal::{copy_to_clipboard_osc52, enter_tui, leave_tui, ring_bell_osc9};
 use vesper_tui::ui;
 
@@ -32,6 +33,14 @@ struct Cli {
     /// Connect without authentication (permitted for loopback URLs only).
     #[arg(long)]
     no_auth: bool,
+
+    /// Run turns locally on this machine via vesper-harness over the local-runner WS lease.
+    #[arg(long)]
+    local: bool,
+
+    /// Auto-approve all local tool calls without prompting (used with --local).
+    #[arg(long)]
+    yolo: bool,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -193,25 +202,76 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 (name.to_string(), p.clone())
             };
 
-            run_tui(profile_name, profile).await
+            run_tui(profile_name, profile, cli.local, cli.yolo).await
         }
     }
 }
 
-async fn run_tui(profile_name: String, profile: Profile) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_tui(
+    profile_name: String,
+    profile: Profile,
+    local_mode: bool,
+    yolo: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let http = VesperHttpClient::from_profile(&profile)?;
     let api = TuiApi::new(http.clone());
     let mut sse = spawn_sse_stream(http, SseConfig::default());
 
-    let mut app = App::new(profile_name, profile.url);
+    let mut app = App::new(profile_name, profile.url.clone());
     bootstrap_app(&api, &mut app).await;
+
+    let mut local_handle = if local_mode {
+        if let Some(chat_id) = app.active_chat.as_ref().map(|c| c.id.clone()) {
+            attach_local_runner(&profile, &chat_id, yolo, &mut app).await
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let mut terminal = enter_tui()?;
 
-    let res = event_loop(&mut terminal, &api, &mut sse, &mut app).await;
+    let res = event_loop(
+        &mut terminal,
+        &api,
+        &mut sse,
+        &mut app,
+        &profile,
+        local_mode,
+        yolo,
+        &mut local_handle,
+    )
+    .await;
+    if let Some(mut handle) = local_handle.take() {
+        handle.stop();
+    }
     sse.stop();
     leave_tui(&mut terminal)?;
     res
+}
+
+async fn attach_local_runner(
+    profile: &Profile,
+    chat_id: &str,
+    yolo: bool,
+    app: &mut App,
+) -> Option<LocalRunnerHandle> {
+    let cfg = LocalRunnerConfig::detect(yolo);
+    match spawn_local_runner(profile, chat_id, cfg).await {
+        Ok(handle) => {
+            app.status_notice = Some(if yolo {
+                "Local runner attached (--yolo)".to_string()
+            } else {
+                "Local runner attached".to_string()
+            });
+            Some(handle)
+        }
+        Err(err) => {
+            app.status_notice = Some(format!("Local runner failed: {err}"));
+            None
+        }
+    }
 }
 
 async fn bootstrap_app(api: &TuiApi, app: &mut App) {
@@ -233,11 +293,16 @@ async fn bootstrap_app(api: &TuiApi, app: &mut App) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn event_loop(
     terminal: &mut vesper_tui::terminal::TuiTerminal,
     api: &TuiApi,
     sse: &mut vesper_transport::SseHandle,
     app: &mut App,
+    profile: &Profile,
+    local_mode: bool,
+    yolo: bool,
+    local_handle: &mut Option<LocalRunnerHandle>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     loop {
         terminal.draw(|frame| ui::draw(frame, app))?;
@@ -289,6 +354,14 @@ async fn event_loop(
                         {
                             app.run_events = events;
                         }
+                        if local_mode
+                            && local_handle.as_ref().map(|h| h.chat_id()) != Some(chat_id.as_str())
+                        {
+                            if let Some(mut prev) = local_handle.take() {
+                                prev.stop();
+                            }
+                            *local_handle = attach_local_runner(profile, &chat_id, yolo, app).await;
+                        }
                     }
                 }
                 AppEffect::CreateChat {
@@ -309,9 +382,17 @@ async fn event_loop(
                     .await
                 {
                     Ok(chat) => {
+                        let new_chat_id = chat.id.clone();
                         app.chats.insert(0, chat.clone());
                         app.set_active_chat(chat, Vec::new());
                         app.status_notice = Some("Created new chat".to_string());
+                        if local_mode {
+                            if let Some(mut prev) = local_handle.take() {
+                                prev.stop();
+                            }
+                            *local_handle =
+                                attach_local_runner(profile, &new_chat_id, yolo, app).await;
+                        }
                     }
                     Err(err) => {
                         app.status_notice = Some(format!("Create chat failed: {err}"));

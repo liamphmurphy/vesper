@@ -10,6 +10,7 @@ pub mod config;
 pub mod error;
 pub mod http;
 pub mod sse;
+pub mod ws;
 
 pub use auth::{
     CliAuthPollResponse, CliAuthStartResponse, CliAuthStatus, CompanionPairResponse,
@@ -20,3 +21,6 @@ pub use error::{Result, TransportError};
 pub use http::VesperHttpClient;
 pub use reqwest::Method;
 pub use sse::{SseConfig, SseEvent, SseHandle, spawn_sse_stream};
+pub use ws::{
+    LocalRunnerWsClient, build_local_runner_ws_url, connect_local_runner, http_to_ws_url,
+};

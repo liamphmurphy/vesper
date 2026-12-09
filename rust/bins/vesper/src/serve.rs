@@ -66,7 +66,8 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
             "VESPER_NO_SIGNIN is on: the API serves anyone who reaches it as the local user, without signing in"
         );
     }
-    let mut state = AppState::new(pool.clone(), hub.clone(), blobs, cfg.version.as_str());
+    let mut state = AppState::new(pool.clone(), hub.clone(), blobs, cfg.version.as_str())
+        .with_urls(cfg.public_url.as_str(), cfg.web_url.as_str());
     state.anonymous_api = cfg.no_sign_in;
 
     let listener = bind(&cfg.addr).await?;

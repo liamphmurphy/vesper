@@ -4733,8 +4733,12 @@ checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
 dependencies = [
  "futures-util",
  "log",
+ "rustls",
+ "rustls-pki-types",
  "tokio",
+ "tokio-rustls",
  "tungstenite",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -5072,6 +5076,8 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
+ "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror",
 ]
@@ -5410,7 +5416,9 @@ dependencies = [
  "vesper-core",
  "vesper-db",
  "vesper-http",
+ "vesper-mcp",
  "vesper-realtime",
+ "vesper-runner",
 ]
 
 [[package]]
@@ -5673,21 +5681,31 @@ name = "vesper-http"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
  "futures-util",
+ "hex",
+ "http",
+ "reqwest",
  "serde",
  "serde_json",
+ "serde_yaml",
+ "sha2",
  "sqlx",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "tracing",
  "url",
  "uuid",
  "vesper-core",
  "vesper-db",
+ "vesper-harness",
+ "vesper-mcp",
  "vesper-proto",
  "vesper-realtime",
+ "vesper-runner",
 ]
 
 [[package]]
@@ -5727,6 +5745,35 @@ dependencies = [
  "vesper-proto",
  "vesper-realtime",
  "zip",
+]
+
+[[package]]
+name = "vesper-mcp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "http",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
+ "vesper-core",
+ "vesper-db",
+ "vesper-harness",
+ "vesper-proto",
+ "vesper-realtime",
+ "vesper-runner",
 ]
 
 [[package]]
@@ -5824,15 +5871,18 @@ name = "vesper-transport"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "http",
  "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite",
  "toml 0.8.23",
  "url",
  "vesper-client",
+ "vesper-proto",
 ]
 
 [[package]]
@@ -5847,6 +5897,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "vesper-client",
+ "vesper-harness",
+ "vesper-proto",
  "vesper-transport",
 ]
 

@@ -9,6 +9,7 @@
 pub mod broker;
 pub mod companion;
 pub mod hub;
+pub mod local_lease;
 pub mod push;
 
 /// Serializes `value` exactly as Go's `encoding/json.Marshal` would for the
