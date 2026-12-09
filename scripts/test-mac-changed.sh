@@ -82,6 +82,7 @@ resolve_swift_filter() {
   local touched_matte=0
   local touched_embed=0
   local touched_pdf=0
+  local touched_vz=0
 
   while IFS= read -r p; do
     [ -z "$p" ] && continue
@@ -104,6 +105,9 @@ resolve_swift_filter() {
         ;;
       macos/Sources/VesperPDF/*|macos/Tests/VesperPDFTests/*)
         touched_pdf=1
+        ;;
+      macos/Sources/VesperVZ/*|macos/Tests/VesperVZTests/*)
+        touched_vz=1
         ;;
       *)
         # Unknown file under macos/ (e.g. Makefile or scripts): run full suite.
@@ -168,6 +172,7 @@ resolve_swift_filter() {
   [ "$touched_matte" = "1" ] && target_filters="${target_filters}${target_filters:+$'\n'}VesperMatteTests"
   [ "$touched_embed" = "1" ] && target_filters="${target_filters}${target_filters:+$'\n'}VesperEmbedTests"
   [ "$touched_pdf" = "1" ] && target_filters="${target_filters}${target_filters:+$'\n'}VesperPDFTests"
+  [ "$touched_vz" = "1" ] && target_filters="${target_filters}${target_filters:+$'\n'}VesperVZTests"
 
   if [ -n "$suites" ]; then
     local combined
