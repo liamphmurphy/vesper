@@ -50,6 +50,7 @@ use crate::runs::attachments::{
     generated_image_type,
 };
 use crate::runs::chat::chat_citations;
+use crate::runs::chat::end_chat_segment;
 use crate::runs::chat_asides::end_aside;
 use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
 use crate::runs::chat_personas::chat_speaker_id;
@@ -170,15 +171,27 @@ impl Runner {
         }
         verify_execution(ctx, &mut tx, run.id).await?;
         *stopped = true;
-        // Setup may have been killed halfway through a clone or install. A
-        // new turn must run setup again rather than trusting the partial
-        // workspace.
+        // Setup may have been killed halfway through a clone or the Space's
+        // package install. Setup only runs when a run starts, and a waiting
+        // run takes the next message as it is, so end this segment: the next
+        // turn gets a fresh run whose setup starts over.
         qc::finish_unfinished_chat_turns(&mut *tx, run.id)
             .await
             .map_err(db)?;
-        idle_chat(&mut tx, &chat, &run, "idle").await?;
+        let chat_id = chat.id;
+        let chat = ChatSession {
+            state: "idle".into(),
+            ..chat
+        };
+        end_chat_segment(
+            &mut tx,
+            chat,
+            "Workspace setup was stopped before it finished.",
+            "setup_stopped",
+        )
+        .await?;
         self.runs_service()
-            .resume_interrupted_chat(&mut tx, chat.id, run.id, None, 0)
+            .resume_interrupted_chat(&mut tx, chat_id, run.id, None, 0)
             .await?;
         tx.commit().await.map_err(db)
     }

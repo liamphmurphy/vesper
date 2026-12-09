@@ -1211,8 +1211,13 @@ impl Service {
             .map_err(db)?;
         }
         if opts.fresh_context && chat.current_run_id.is_some() {
-            chat = end_chat_segment(conn, chat, "Scheduled run started a fresh context window.")
-                .await?;
+            chat = end_chat_segment(
+                conn,
+                chat,
+                "Scheduled run started a fresh context window.",
+                "project_changed",
+            )
+            .await?;
         }
         let mut prompt = body.to_owned();
         let mut fresh = chat.current_run_id.is_none();
@@ -2267,17 +2272,18 @@ async fn move_chat_to_space(
     if chat.space_id == to {
         return Ok(chat);
     }
-    let chat = end_chat_segment(conn, chat, "The chat's space changed.").await?;
+    let chat = end_chat_segment(conn, chat, "The chat's space changed.", "project_changed").await?;
     one(chat_spaces::set_chat_space(conn, to, chat.id).await)
 }
 
 /// Completes the chat's current run, if any is still live, and detaches it
-/// so the next message starts a fresh segment. The caller holds the chat
-/// lock.
-async fn end_chat_segment(
+/// so the next message starts a fresh segment. `reason` is recorded on the
+/// `chat_segment_ended` event. The caller holds the chat lock.
+pub(crate) async fn end_chat_segment(
     conn: &mut PgConnection,
     chat: ChatSession,
     outcome: &str,
+    reason: &str,
 ) -> Result<ChatSession, AppError> {
     let Some(run_id) = chat.current_run_id else {
         return Ok(chat);
@@ -2292,7 +2298,7 @@ async fn end_chat_segment(
             conn,
             run.id,
             "lifecycle",
-            json!({"state": "chat_segment_ended", "reason": "project_changed", "harness": chat.harness}),
+            json!({"state": "chat_segment_ended", "reason": reason, "harness": chat.harness}),
         )
         .await
         .map_err(db)?;

@@ -739,3 +739,34 @@ async fn delivered_pages_count_as_reads_just_before_the_turn() {
     assert_eq!(at, turn.started_at - chrono::Duration::milliseconds(1));
     e.finish().await;
 }
+
+#[tokio::test]
+async fn a_stopped_setup_ends_its_segment_so_the_next_turn_sets_up_again() {
+    let Some(e) = setup().await else { return };
+    let (c, _turn, chat) = running_chat(&e, "claude-code").await;
+    // What stopChatTurn leaves when a message stops setup.
+    sqlx::query("UPDATE runs SET state = 'paused' WHERE id = $1")
+        .bind(c.run.id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+
+    assert!(e.runner.finish_stopped_chat_setup(&e.ctx, &c).await);
+
+    let (state, current) = chat_state(&e, chat).await;
+    assert_eq!(state, "idle");
+    assert_eq!(
+        current, None,
+        "the half-set-up run must not take the next message"
+    );
+    assert_eq!(run_state(&e, c.run.id).await.0, "completed");
+    let reason: Option<String> = sqlx::query_scalar(
+        "SELECT payload->>'reason' FROM run_events WHERE run_id = $1 AND payload->>'state' = 'chat_segment_ended'",
+    )
+    .bind(c.run.id)
+    .fetch_optional(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(reason.as_deref(), Some("setup_stopped"));
+    e.finish().await;
+}
