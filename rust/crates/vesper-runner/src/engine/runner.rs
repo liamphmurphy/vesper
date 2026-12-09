@@ -85,6 +85,7 @@ use super::backend::{ExecSpec, Process};
 use super::chat::ChatTurnCode;
 use super::chat_images::ChatImages;
 use super::execution::{Ctx, control, db};
+use super::pr_gates::PrGateTier2Cache;
 use super::prepare::ContextFile;
 use super::process::CONTROL_TIMEOUT;
 use super::rollover::plan_step_prompt;
@@ -915,6 +916,7 @@ impl Runner {
             StopFn::noop()
         };
         let stop_code_graph = self.start_code_graph_worker(ctx, &c, &turn_env, &dir).await;
+        c.pr_gate_cache = Some(Arc::new(PrGateTier2Cache::default()));
         let stop_pr_gates = self.start_pr_gates_worker(ctx, &c, &dir).await;
 
         let policy = self.policy_check(&c);
@@ -1195,11 +1197,14 @@ impl Runner {
                     .await;
                 let mut staged_pushes = Vec::new();
                 if allowed_scope(&c.spec, "repo:write") {
-                    if let Err(err) = self
+                    match self
                         .consecutive_pr_gate_remediations(ctx, c.run.id, turn.seq)
                         .await
                     {
-                        tracing::warn!(run = %c.run.id, %err, "count pr gate remediations");
+                        Ok(n) => c.remediation_attempt = n,
+                        Err(err) => {
+                            tracing::warn!(run = %c.run.id, %err, "count pr gate remediations")
+                        }
                     }
                     self.save_code_reviews(ctx, &c, &sensitive, false, review_cache.as_deref())
                         .await;

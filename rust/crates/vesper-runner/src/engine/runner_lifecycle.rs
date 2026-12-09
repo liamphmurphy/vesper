@@ -42,6 +42,7 @@ use super::execution::{Ctx, EXECUTION_TTL, cancellable, control, db, one};
 use super::microvm_docker::ServiceBackend;
 use super::microvm_spare::SpareWarmer;
 use super::model_listings::ModelLister;
+use super::pr_gates::{DraftPrBackup, PrGateCodeGraph, PrGateCommandCache, PrGateTier2Cache};
 use super::prepare::ChatContextSources;
 use super::process::CONTROL_TIMEOUT;
 use super::push_staging::{HostGitPusher, PushGateEvaluator, PushGitHub};
@@ -58,6 +59,7 @@ use super::warm_session::WarmSessionPool;
 use crate::agents::store::Agent;
 use crate::chatmodels::SecretReader;
 use crate::policy::tool::ToolCheck;
+use crate::prgates::infer::RepoInference;
 use crate::runs::learning_advance::advance_learning_courses;
 use crate::runs::research::advance_research_jobs;
 use crate::runs::workflow::WorkflowEngine;
@@ -303,6 +305,17 @@ pub struct Runner {
     /// turns (Go reads it off `Secrets.(*secrets.Service).Box`); `None`
     /// can't resolve a provider that stores one.
     pub secret_box: Option<Arc<vesper_core::secrets::SecretBox>>,
+    /// Infers a repository's gate commands from its manifests (a stand-in
+    /// for Go's `prgates.Infer`); `None` infers nothing.
+    pub pr_gate_inference: Option<Arc<dyn RepoInference>>,
+    /// The code-graph index PR gates read (a stand-in for Go's
+    /// `resolveCodeGraphIndex` and `prgates.CheckUnwiredExports`); `None`
+    /// skips `no_unwired_exports` and finds no affected tests.
+    pub pr_gate_code_graph: Option<Arc<dyn PrGateCodeGraph>>,
+    /// Backs committed work up as a draft PR before slow PR gates (a
+    /// stand-in for Go's `pushreq` and the draft bundle push); `None` backs
+    /// nothing up.
+    pub draft_pr_backup: Option<Arc<dyn DraftPrBackup>>,
     /// Runs after a heartbeat succeeds.
     pub on_heartbeat: Option<Arc<dyn Fn() + Send + Sync>>,
 
@@ -331,11 +344,13 @@ pub struct Runner {
     pub(crate) repo_maps: RepoMapCache,
     /// Parked warm harness sessions (`warm_session.rs`).
     pub(crate) warm_sessions: Arc<WarmSessionPool>,
+    /// Passing per-command Tier 2 PR gate results across turns (Go
+    /// `prGateHist`).
+    pub(crate) pr_gate_hist: PrGateCommandCache,
 }
 
 /// What a run's work needs to know about it (Go `runCtx`). The fields of
-/// unported files (`prGateCache`, `remediationAttempt`, `isolateGit`) come
-/// with them.
+/// unported files (`isolateGit`) come with them.
 #[derive(Clone)]
 pub struct RunCtx {
     pub run: Run,
@@ -353,6 +368,12 @@ pub struct RunCtx {
     /// The turn's services and Docker API once the turn has started them
     /// (Go `runCtx.turnEnv`).
     pub turn_env: Option<Arc<TurnEnvironment>>,
+    /// Passing Tier 2 results of this turn's run_pr_gates, for its push
+    /// staging (Go `runCtx.prGateCache`).
+    pub pr_gate_cache: Option<Arc<PrGateTier2Cache>>,
+    /// How many consecutive pr_gate_remediation turns end at this one (Go
+    /// `runCtx.remediationAttempt`).
+    pub remediation_attempt: i32,
 }
 
 impl RunCtx {
@@ -461,6 +482,9 @@ impl Runner {
             host_git: None,
             vm_capabilities: None,
             secret_box: None,
+            pr_gate_inference: None,
+            pr_gate_code_graph: None,
+            draft_pr_backup: None,
             on_heartbeat: None,
             slots: Mutex::new(Slots::default()),
             listings: AtomicI32::new(0),
@@ -474,6 +498,7 @@ impl Runner {
             wt_locks: Mutex::new(HashMap::new()),
             repo_maps: RepoMapCache::default(),
             warm_sessions: Arc::default(),
+            pr_gate_hist: PrGateCommandCache::default(),
         }
     }
 
@@ -1002,6 +1027,8 @@ impl Runner {
             streamer: None,
             skill_reads: None,
             turn_env: None,
+            pr_gate_cache: None,
+            remediation_attempt: 0,
         })
     }
 
