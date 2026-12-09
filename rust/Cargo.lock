@@ -5408,11 +5408,15 @@ dependencies = [
  "chrono",
  "clap",
  "reqwest",
+ "serde",
  "serde_json",
  "sqlx",
+ "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "vesper-comms",
  "vesper-core",
  "vesper-customapps",
@@ -5425,6 +5429,7 @@ dependencies = [
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
+ "zip",
 ]
 
 [[package]]

@@ -1,42 +1,58 @@
 //! Command vesper: the Rust port of the single Vesper server binary
-//! (`server/cmd/vesper`). Phase 0 ports these subcommands:
+//! (`server/cmd/vesper`).
 //!
 //! ```text
-//! vesper serve         run migrations, ensure buckets, serve HTTP (default)
-//! vesper migrate       run migrations and exit
-//! vesper healthcheck   exit 0 if the local API reports healthy
-//! vesper sign-in-link  print a one-time link that signs a browser in (-code: just the code)
+//! vesper serve          run migrations, ensure buckets, serve HTTP (default)
+//! vesper app            run desktop-app supervisor (embedded Postgres + API + runner)
+//! vesper app-import     inspect or import a backup archive into desktop storage
+//! vesper migrate        run migrations and exit
+//! vesper runner         execute dispatched runs
+//! vesper healthcheck    exit 0 if the local API reports healthy
+//! vesper export         write every table and stored object to one archive (-o FILE)
+//! vesper import         load such an archive into this instance ([--replace] FILE)
+//! vesper sign-in-link   print a one-time link that signs a browser in (-code: just the code)
+//! vesper local-harness  run a local-model harness turn
+//! vesper doctor         run local environment/DB/blob/harness health diagnostics
+//! vesper pack           inspect, install, or export vesper-pack.json bundles
 //! ```
-//!
-//! The Go binary's other subcommands (app, runner, export, ...) say so and
-//! exit 1 until they are ported.
 
 mod commands;
 mod logging;
 mod serve;
+mod subcommands;
 
 use std::process::ExitCode;
 
-use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 
 use commands::Shutdown;
+use subcommands::{AppArgs, AppImportArgs, DoctorArgs, ExportArgs, ImportArgs, PackArgs};
 
-#[derive(Parser)]
-#[command(name = "vesper", about = "The Vesper server (Rust port, Phase 0)")]
+#[derive(Parser, Debug, PartialEq, Eq)]
+#[command(name = "vesper", about = "The Vesper server (Rust port)")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, Debug, PartialEq, Eq)]
 enum Command {
     /// Run migrations, ensure buckets and serve HTTP (the default).
     Serve,
+    /// Run all-in-one desktop-app supervisor (API + runner + local storage).
+    App(AppArgs),
+    /// Inspect or import a backup archive into Vesper desktop storage.
+    AppImport(AppImportArgs),
     /// Run migrations and exit.
     Migrate,
+    /// Execute dispatched runs until shutdown.
+    Runner,
     /// Exit 0 if the local API reports healthy (for container probes).
     Healthcheck,
+    /// Write every table and stored object to one archive (-o FILE|-).
+    Export(ExportArgs),
+    /// Load an exported archive into this instance ([--replace] FILE|-).
+    Import(ImportArgs),
     /// Print a one-time link that signs a browser in.
     SignInLink {
         /// `-code` prints only the code. Go reads the raw argument, so the
@@ -48,21 +64,16 @@ enum Command {
         )]
         args: Vec<String>,
     },
-    #[command(external_subcommand)]
-    Other(Vec<String>),
+    /// Run a local-model harness turn (reads VESPER_LOCAL_* env vars).
+    LocalHarness {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run local environment, database, blob, and harness diagnostics.
+    Doctor(DoctorArgs),
+    /// Inspect, install, or export Vesper capability packs.
+    Pack(PackArgs),
 }
-
-/// Subcommands the Go binary has that aren't ported yet.
-const NOT_YET_PORTED: &[&str] = &[
-    "app",
-    "app-import",
-    "runner",
-    "export",
-    "import",
-    "local-harness",
-    "doctor",
-    "pack",
-];
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -71,13 +82,20 @@ async fn main() -> ExitCode {
     let shutdown = Shutdown::install();
     let result = match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => serve::serve(shutdown).await,
+        Command::App(args) => subcommands::run_app(args, shutdown).await,
+        Command::AppImport(args) => subcommands::run_app_import(args, shutdown).await,
         Command::Migrate => commands::migrate_only(shutdown).await,
+        Command::Runner => subcommands::run_runner(shutdown).await,
         Command::Healthcheck => commands::healthcheck().await,
+        Command::Export(args) => subcommands::run_export(args, shutdown).await,
+        Command::Import(args) => subcommands::run_import(args, shutdown).await,
         Command::SignInLink { args } => {
             let code_only = args.first().is_some_and(|a| a == "-code");
             commands::print_sign_in_link(code_only, shutdown).await
         }
-        Command::Other(args) => Err(unknown(args.first().map_or("", String::as_str))),
+        Command::LocalHarness { args } => subcommands::run_local_harness(args, shutdown).await,
+        Command::Doctor(args) => subcommands::run_doctor(args, shutdown).await,
+        Command::Pack(args) => subcommands::run_pack(args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -88,10 +106,193 @@ async fn main() -> ExitCode {
     }
 }
 
-fn unknown(cmd: &str) -> anyhow::Error {
-    if NOT_YET_PORTED.contains(&cmd) {
-        anyhow!("command {cmd:?} isn't in the Rust server yet: use the Go binary")
-    } else {
-        anyhow!("unknown command {cmd:?} (want serve|migrate|healthcheck|sign-in-link)")
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use subcommands::{PackCommand, is_loopback_host_port};
+
+    #[test]
+    fn parses_all_subcommands() {
+        // Default (no subcommand -> None -> Serve)
+        let cli = Cli::try_parse_from(["vesper"]).expect("default");
+        assert_eq!(cli.command, None);
+
+        assert_eq!(
+            Cli::try_parse_from(["vesper", "serve"]).expect("serve").command,
+            Some(Command::Serve)
+        );
+        assert_eq!(
+            Cli::try_parse_from(["vesper", "migrate"]).expect("migrate").command,
+            Some(Command::Migrate)
+        );
+        assert_eq!(
+            Cli::try_parse_from(["vesper", "runner"]).expect("runner").command,
+            Some(Command::Runner)
+        );
+        assert_eq!(
+            Cli::try_parse_from(["vesper", "healthcheck"])
+                .expect("healthcheck")
+                .command,
+            Some(Command::Healthcheck)
+        );
+
+        let cli = Cli::try_parse_from(["vesper", "sign-in-link", "-code"]).expect("sign-in-link");
+        assert_eq!(
+            cli.command,
+            Some(Command::SignInLink {
+                args: vec!["-code".to_string()],
+            })
+        );
+
+        let cli = Cli::try_parse_from([
+            "vesper",
+            "export",
+            "-o",
+            "/tmp/backup.zip",
+            "--plaintext",
+        ])
+        .expect("export");
+        assert_eq!(
+            cli.command,
+            Some(Command::Export(ExportArgs {
+                output: "/tmp/backup.zip".to_string(),
+                password_file: None,
+                plaintext: true,
+            }))
+        );
+
+        let cli = Cli::try_parse_from([
+            "vesper",
+            "import",
+            "--replace",
+            "--drop-secrets",
+            "/tmp/backup.zip",
+        ])
+        .expect("import");
+        assert_eq!(
+            cli.command,
+            Some(Command::Import(ImportArgs {
+                replace: true,
+                drop_secrets: true,
+                password_file: None,
+                archive: "/tmp/backup.zip".to_string(),
+            }))
+        );
+
+        let cli = Cli::try_parse_from(["vesper", "pack", "inspect", "vesper-pack.json"])
+            .expect("pack inspect");
+        assert_eq!(
+            cli.command,
+            Some(Command::Pack(PackArgs {
+                command: PackCommand::Inspect {
+                    path: PathBuf::from("vesper-pack.json"),
+                },
+            }))
+        );
+
+        let cli = Cli::try_parse_from(["vesper", "pack", "install", "vesper-pack.json"])
+            .expect("pack install");
+        assert_eq!(
+            cli.command,
+            Some(Command::Pack(PackArgs {
+                command: PackCommand::Install {
+                    path: PathBuf::from("vesper-pack.json"),
+                },
+            }))
+        );
+
+        let cli = Cli::try_parse_from(["vesper", "pack", "export", "-o", "out.json"])
+            .expect("pack export");
+        assert_eq!(
+            cli.command,
+            Some(Command::Pack(PackArgs {
+                command: PackCommand::Export {
+                    out: Some(PathBuf::from("out.json")),
+                },
+            }))
+        );
+
+        let cli = Cli::try_parse_from(["vesper", "doctor", "--json", "--repair", "reseed_defaults"])
+            .expect("doctor");
+        assert_eq!(
+            cli.command,
+            Some(Command::Doctor(DoctorArgs {
+                json: true,
+                repair: Some("reseed_defaults".to_string()),
+            }))
+        );
+
+        let cli = Cli::try_parse_from([
+            "vesper",
+            "local-harness",
+            "--prompt-file",
+            "/tmp/prompt.txt",
+            "--model",
+            "qwen2.5",
+        ])
+        .expect("local-harness");
+        assert_eq!(
+            cli.command,
+            Some(Command::LocalHarness {
+                args: vec![
+                    "--prompt-file".to_string(),
+                    "/tmp/prompt.txt".to_string(),
+                    "--model".to_string(),
+                    "qwen2.5".to_string(),
+                ],
+            })
+        );
+
+        let cli = Cli::try_parse_from([
+            "vesper",
+            "app",
+            "--data-dir",
+            "/tmp/vesper-app",
+            "--addr",
+            "127.0.0.1:9090",
+            "--companion-addr",
+            ":8443",
+        ])
+        .expect("app");
+        assert_eq!(
+            cli.command,
+            Some(Command::App(AppArgs {
+                data_dir: Some(PathBuf::from("/tmp/vesper-app")),
+                addr: "127.0.0.1:9090".to_string(),
+                companion_addr: Some(":8443".to_string()),
+            }))
+        );
+
+        let cli = Cli::try_parse_from([
+            "vesper",
+            "app-import",
+            "--inspect",
+            "--data-dir",
+            "/tmp/vesper-app",
+            "/tmp/backup.vesper.enc",
+        ])
+        .expect("app-import");
+        assert_eq!(
+            cli.command,
+            Some(Command::AppImport(AppImportArgs {
+                inspect: true,
+                data_dir: Some(PathBuf::from("/tmp/vesper-app")),
+                drop_secrets: false,
+                password_file: None,
+                archive: PathBuf::from("/tmp/backup.vesper.enc"),
+            }))
+        );
+    }
+
+    #[test]
+    fn loopback_addr_validation() {
+        assert!(is_loopback_host_port("127.0.0.1:8080"));
+        assert!(is_loopback_host_port("localhost:8080"));
+        assert!(is_loopback_host_port("[::1]:8080"));
+        assert!(!is_loopback_host_port("0.0.0.0:8080"));
+        assert!(!is_loopback_host_port(":8080"));
+        assert!(!is_loopback_host_port("192.168.1.10:8080"));
     }
 }
