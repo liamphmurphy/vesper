@@ -10,6 +10,9 @@ use uuid::Uuid;
 use vesper_harness::local::{DiscoveredModel, KIND_OPENAI_COMPAT};
 
 use super::*;
+use vesper_core::secrets::SecretBox;
+
+use crate::engine::stream::tests::CapturePublisher;
 use crate::engine::test_support::{Env, setup};
 use crate::engine::warm_session::tests::{big_stack, chat_state, messages, run_turn, talker};
 use crate::localmodel::UpsertProviderInput;
@@ -65,6 +68,13 @@ type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 /// Serves `/v1/chat/completions` as an SSE stream replying "Local reply
 /// #N.", recording each request.
 async fn fake_provider() -> (String, Seen, tokio::task::JoinHandle<()>) {
+    fake_provider_replying(|n| format!("Local reply #{n}.")).await
+}
+
+/// [`fake_provider`], replying `reply(N)` to the Nth request.
+async fn fake_provider_replying(
+    reply: fn(usize) -> String,
+) -> (String, Seen, tokio::task::JoinHandle<()>) {
     let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = ln.local_addr().unwrap();
     let seen: Seen = Arc::default();
@@ -116,7 +126,7 @@ async fn fake_provider() -> (String, Seen, tokio::task::JoinHandle<()>) {
                     s.push((auth, body));
                     s.len()
                 };
-                let reply = format!("Local reply #{n}.");
+                let reply = reply(n);
                 let c1 = serde_json::json!({"id": "x", "object": "chat.completion.chunk",
                     "choices": [{"index": 0, "delta": {"role": "assistant", "content": reply}}]});
                 let c2 = serde_json::json!({"id": "x", "object": "chat.completion.chunk",
@@ -326,4 +336,60 @@ async fn chat_history_is_budgeted_and_oldest_first() {
     assert_eq!(clipped.len(), 1);
     assert_eq!(clipped[0].content, "reply");
     e.finish().await;
+}
+
+// The provider's API key is resolved after the reply streamer starts, and
+// a reply that echoes it is still scrubbed from the streamed deltas.
+#[test]
+fn streamed_deltas_never_carry_the_provider_api_key() {
+    const API_KEY: &str = "sk-local-0123456789abcdef";
+    big_stack(|| async {
+        let Some(mut e) = setup().await else { return };
+        // base64("0123456789abcdef0123456789abcdef")
+        let secret_box = Arc::new(
+            SecretBox::new("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+                .unwrap()
+                .unwrap(),
+        );
+        let deltas = Arc::new(CapturePublisher::default());
+        {
+            let r = Arc::get_mut(&mut e.runner).expect("sole runner handle");
+            r.secret_box = Some(Arc::clone(&secret_box));
+            r.events = Some(deltas.clone());
+        }
+        let (url, seen, server) =
+            fake_provider_replying(|_| format!("Your key is {API_KEY}.")).await;
+        LocalModels {
+            secret_box: Some(secret_box),
+            ..LocalModels::new(e.pool.clone())
+        }
+        .upsert_provider(
+            e.ws,
+            UpsertProviderInput {
+                name: "LAN model".into(),
+                kind: KIND_OPENAI_COMPAT.into(),
+                base_url: url,
+                api_key: Some(API_KEY.into()),
+                default_model: "lan-model".into(),
+                enabled: Some(true),
+                ..UpsertProviderInput::default()
+            },
+        )
+        .await
+        .unwrap();
+        let chat = local_chat(&e, "What's my key?").await;
+        run_turn(&e.runner, &e, chat).await;
+        assert_eq!(chat_state(&e, chat).await, "idle");
+        assert_eq!(
+            seen.lock().unwrap()[0].0,
+            format!("Bearer {API_KEY}"),
+            "the provider got the key"
+        );
+
+        let streamed: String = deltas.deltas().iter().map(|d| d.delta.as_str()).collect();
+        assert!(streamed.contains("Your key is"), "{streamed:?}");
+        assert!(!streamed.contains(API_KEY), "{streamed:?}");
+        server.abort();
+        e.finish().await;
+    });
 }

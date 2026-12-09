@@ -407,6 +407,10 @@ impl Runner {
         };
         if !api_key.is_empty() {
             sensitive.insert("VESPER_LOCAL_API_KEY".into(), api_key.clone());
+            // Go's streamer shares this map; ours holds a copy.
+            if let Some(s) = &c.streamer {
+                s.add_sensitive("VESPER_LOCAL_API_KEY", &api_key);
+            }
         }
 
         let context_window = local_model_context_window(&prov, &resolved_model);
