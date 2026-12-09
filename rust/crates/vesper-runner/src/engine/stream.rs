@@ -2,7 +2,7 @@
 //! `server/internal/runner/stream.go`.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use serde_json::value::RawValue;
@@ -45,7 +45,9 @@ struct Inner {
     chat_id: String,
     run_id: String,
     turn_id: String,
-    sensitive: HashMap<String, String>,
+    // Shared like Go's map: a value the turn learns later (a local model
+    // provider's API key) is redacted from every later delta.
+    sensitive: RwLock<HashMap<String, String>>,
     wait: Duration,
     max_bytes: usize,
     state: Mutex<StreamState>,
@@ -95,7 +97,7 @@ impl ChatDeltaStreamer {
             chat_id: chat_id.to_string(),
             run_id: run_id.to_string(),
             turn_id: turn_id.to_string(),
-            sensitive,
+            sensitive: RwLock::new(sensitive),
             wait,
             max_bytes,
             state: Mutex::new(StreamState {
@@ -128,13 +130,26 @@ impl ChatDeltaStreamer {
         }
     }
 
+    /// Redacts `value` from every later delta, as Go's streamer does once
+    /// the turn adds it to the shared sensitive map.
+    pub fn add_sensitive(&self, name: &str, value: &str) {
+        self.0
+            .sensitive
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_string(), value.to_string());
+    }
+
     /// Buffers a raw delta after secret redaction. The first chunk of a
     /// segment flushes at once; later ones coalesce.
     pub fn push(&self, delta: &str) {
         if delta.is_empty() {
             return;
         }
-        let clean = redact(delta, &self.0.sensitive);
+        let clean = {
+            let sensitive = self.0.sensitive.read().unwrap_or_else(|e| e.into_inner());
+            redact(delta, &sensitive)
+        };
         if clean.is_empty() {
             return;
         }
@@ -317,4 +332,4 @@ impl Runner {
 
 #[cfg(test)]
 #[path = "stream_tests.rs"]
-mod tests;
+pub(crate) mod tests;

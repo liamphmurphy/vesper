@@ -14,9 +14,7 @@
 //!   `Designs`, `StoreSecret`, `SpeechBroker`, `Media`, `Semantic`,
 //!   `NixpkgsResolver` and the nix cache settings come with the files that
 //!   use them. Go's nil `Pool` (unit tests only) has no Rust equivalent.
-//! - Warm sessions (`warm_session.go`), playgrounds, repo maps, code-graph
-//!   and PR-gate caches arrive with their files; until then shutdown has no
-//!   warm sessions to close and the sweep none to evict.
+//! - Playgrounds, code-graph and PR-gate caches arrive with their files.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
@@ -36,18 +34,28 @@ use vesper_harness::agentdef::Resolved;
 use vesper_harness::core::PriceTable;
 use vesper_harness::session::{PolicyDecision, PolicyFn};
 
+use super::autorag::TurnRecall;
 use super::backend::{Backend, HostFolders};
 use super::chat::{DesignDraftPublisher, ReplyVoicer};
+use super::chat_images::ImageMedia;
 use super::execution::{Ctx, EXECUTION_TTL, cancellable, control, db, one};
+use super::microvm_docker::ServiceBackend;
 use super::microvm_spare::SpareWarmer;
 use super::model_listings::ModelLister;
+use super::pr_gates::{DraftPrBackup, PrGateCodeGraph, PrGateCommandCache, PrGateTier2Cache};
 use super::prepare::ChatContextSources;
 use super::process::CONTROL_TIMEOUT;
+use super::push_staging::{HostGitPusher, PushGitHub};
+use super::repomap::RepoMapCache;
+use super::sandbox_shared::ProxyBackend;
+use super::services::{TurnEnvironment, VmCapabilities};
 use super::signin::{LoginStarter, SecretStorer};
 use super::skill_telemetry::{SkillReadTracker, SkillUsageRecorder};
 use super::stream::{ChatDeltaStreamer, EventPublisher};
 use super::turn_checkpoint::PreTurnCheckpoints;
+use super::turngate::TurnGateBackend;
 use super::usage_checks::UsageProber;
+use super::warm_session::WarmSessionPool;
 use crate::agents::store::Agent;
 use crate::chatmodels::SecretReader;
 use crate::policy::tool::ToolCheck;
@@ -123,6 +131,21 @@ pub struct Config {
     pub tool_approval_wait: Option<Duration>,
     /// Overrides `runs::Service`'s approval poll interval.
     pub tool_approval_poll: Option<Duration>,
+    /// Bounds one chat image step; zero is
+    /// [`DEFAULT_CHAT_IMAGE_TIMEOUT`](super::chat_images::DEFAULT_CHAT_IMAGE_TIMEOUT).
+    pub chat_image_timeout: Duration,
+    /// Delivers a generated map of a ticket run's repository at its base
+    /// commit (RUNNER_REPO_MAP, `repomap.rs`).
+    pub repo_map: bool,
+    /// Keeps a chat's initialized stdio harness process alive between turns
+    /// to avoid CLI/MCP cold-start latency; zero disables warm reuse (Go
+    /// `WarmSessionTTL`; Vesper's commands set
+    /// [`DEFAULT_WARM_SESSION_TTL`](super::warm_session::DEFAULT_WARM_SESSION_TTL)).
+    pub warm_session_ttl: Duration,
+    /// Vesper's /mcp as the runner host reaches it, for in-process local
+    /// model turns (Go `HostMCPURL`); empty falls back to `mcp_url` unless
+    /// that only resolves inside a microVM.
+    pub host_mcp_url: String,
 }
 
 impl Config {
@@ -172,6 +195,14 @@ pub struct BackendCaps {
     /// The backend's shared dependency cache as turns see it (Go
     /// `CacheBackend.DependencyCacheDir`); "" when it has none.
     pub dependency_cache_dir: String,
+    /// Starts a turn's service containers (Go `ServiceBackend`); `None`
+    /// skips them, as the fake backend does.
+    pub services: Option<Arc<dyn ServiceBackend>>,
+    /// Serves a turn its own Docker API (Go `ProxyBackend`).
+    pub docker_proxy: Option<Arc<dyn ProxyBackend>>,
+    /// Gates a chat turn's shell commands on its environment (Go
+    /// `TurnGateBackend`).
+    pub turn_gate: Option<Arc<dyn TurnGateBackend>>,
 }
 
 /// A counter that waits for in-flight work (Go's `sync.WaitGroup`).
@@ -247,6 +278,37 @@ pub struct Runner {
     /// Starts voicing a spoken turn's reply (a stand-in for Go's
     /// `preSynthesizeReply`); `None` voices replies only when asked.
     pub reply_voicer: Option<Arc<dyn ReplyVoicer>>,
+    /// Makes images in-process with the Gemini API (a stand-in for Go's
+    /// `media.Service`); `None` fails Gemini image jobs and workflow steps
+    /// as not configured, as Go does without one.
+    pub media: Option<Arc<dyn ImageMedia>>,
+    /// Recalls context for a chat turn (a stand-in for Go's `Semantic`
+    /// and the memory index); `None` leaves Auto-RAG off, as in Go.
+    pub recall: Option<Arc<dyn TurnRecall>>,
+    /// GitHub for push staging and chat checkpoints (a stand-in for Go's
+    /// `pushreq`, see `push_staging.rs`); `None`: nothing auto-ships, draft
+    /// pull requests aren't promoted and checkpoints aren't checked against
+    /// pull requests.
+    pub push_github: Option<Arc<dyn PushGitHub>>,
+    /// Pushes from the host on the microVM backend (a stand-in for
+    /// `microvm_git.go`); `None` fails staging and chat checkpoints there.
+    pub host_git: Option<Arc<dyn HostGitPusher>>,
+    /// Which VM capabilities (Docker, unfree packages, macOS) a run's turns
+    /// get; a stand-in for `vm_deps.go` (see `services.rs`). `None` grants
+    /// none.
+    pub vm_capabilities: Option<Arc<dyn VmCapabilities>>,
+    /// Opens local model providers' stored API keys for in-process local
+    /// turns (Go reads it off `Secrets.(*secrets.Service).Box`); `None`
+    /// can't resolve a provider that stores one.
+    pub secret_box: Option<Arc<vesper_core::secrets::SecretBox>>,
+    /// The code-graph index PR gates read (a stand-in for Go's
+    /// `resolveCodeGraphIndex` and `prgates.CheckUnwiredExports`); `None`
+    /// skips `no_unwired_exports` and finds no affected tests.
+    pub pr_gate_code_graph: Option<Arc<dyn PrGateCodeGraph>>,
+    /// Backs committed work up as a draft PR before slow PR gates (a
+    /// stand-in for Go's `pushreq` and the draft bundle push); `None` backs
+    /// nothing up.
+    pub draft_pr_backup: Option<Arc<dyn DraftPrBackup>>,
     /// Runs after a heartbeat succeeds.
     pub on_heartbeat: Option<Arc<dyn Fn() + Send + Sync>>,
 
@@ -271,11 +333,17 @@ pub struct Runner {
     /// Serialises worktree creation, merges and removal per workspace within
     /// this process (`wt_lock`).
     wt_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Generated repo maps by repository and commit (`repomap.rs`).
+    pub(crate) repo_maps: RepoMapCache,
+    /// Parked warm harness sessions (`warm_session.rs`).
+    pub(crate) warm_sessions: Arc<WarmSessionPool>,
+    /// Passing per-command Tier 2 PR gate results across turns (Go
+    /// `prGateHist`).
+    pub(crate) pr_gate_hist: PrGateCommandCache,
 }
 
 /// What a run's work needs to know about it (Go `runCtx`). The fields of
-/// unported files (`turnEnv`, `prGateCache`, `remediationAttempt`,
-/// `isolateGit`) come with them.
+/// unported files (`isolateGit`) come with them.
 #[derive(Clone)]
 pub struct RunCtx {
     pub run: Run,
@@ -290,6 +358,15 @@ pub struct RunCtx {
     pub chat_id: Uuid,
     pub streamer: Option<ChatDeltaStreamer>,
     pub skill_reads: Option<Arc<SkillReadTracker>>,
+    /// The turn's services and Docker API once the turn has started them
+    /// (Go `runCtx.turnEnv`).
+    pub turn_env: Option<Arc<TurnEnvironment>>,
+    /// Passing Tier 2 results of this turn's run_pr_gates, for its push
+    /// staging (Go `runCtx.prGateCache`).
+    pub pr_gate_cache: Option<Arc<PrGateTier2Cache>>,
+    /// How many consecutive pr_gate_remediation turns end at this one (Go
+    /// `runCtx.remediationAttempt`).
+    pub remediation_attempt: i32,
 }
 
 impl RunCtx {
@@ -391,6 +468,14 @@ impl Runner {
             skill_usage: None,
             design_drafts: None,
             reply_voicer: None,
+            media: None,
+            recall: None,
+            push_github: None,
+            host_git: None,
+            vm_capabilities: None,
+            secret_box: None,
+            pr_gate_code_graph: None,
+            draft_pr_backup: None,
             on_heartbeat: None,
             slots: Mutex::new(Slots::default()),
             listings: AtomicI32::new(0),
@@ -402,6 +487,9 @@ impl Runner {
             scheduling: AtomicBool::new(false),
             listener_up: AtomicBool::new(false),
             wt_locks: Mutex::new(HashMap::new()),
+            repo_maps: RepoMapCache::default(),
+            warm_sessions: Arc::default(),
+            pr_gate_hist: PrGateCommandCache::default(),
         }
     }
 
@@ -503,6 +591,7 @@ impl Runner {
         loop {
             tokio::select! {
                 () = ctx.cancel.cancelled() => {
+                    self.warm_sessions.close_all().await;
                     self.wg.wait().await;
                     let _ = tokio::time::timeout(
                         CONTROL_TIMEOUT,
@@ -928,6 +1017,9 @@ impl Runner {
             chat_id: Uuid::nil(),
             streamer: None,
             skill_reads: None,
+            turn_env: None,
+            pr_gate_cache: None,
+            remediation_attempt: 0,
         })
     }
 

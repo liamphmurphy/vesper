@@ -12,7 +12,7 @@ mod local;
 mod planlistings;
 pub mod store;
 mod subagent;
-mod subscription;
+pub(crate) mod subscription;
 
 #[cfg(test)]
 mod db_tests;

@@ -23,6 +23,7 @@ mod test_guest;
 pub mod turngate;
 
 // Runner core (Phase 1c).
+pub mod audio;
 pub mod autorag;
 pub mod chat;
 pub mod chat_images;
@@ -33,6 +34,7 @@ pub mod checkpoint;
 pub mod code_review;
 pub mod codechanges_run;
 pub mod codegraph_worker;
+pub mod design_context;
 pub mod dev_workspace;
 pub mod execution;
 pub mod fallback;
@@ -44,6 +46,7 @@ pub mod model_listings;
 pub mod playgrounds;
 pub mod pr_gates;
 pub mod prepare;
+pub mod presynth;
 pub mod process;
 pub mod push_staging;
 pub mod repomap;
@@ -68,6 +71,7 @@ pub mod usage_checks;
 pub mod videos;
 pub mod vm_deps;
 pub mod war_room;
+pub mod warm_session;
 pub mod workflow_images;
 // MicroVM backend (Phase 1c).
 pub mod microvm_backend;

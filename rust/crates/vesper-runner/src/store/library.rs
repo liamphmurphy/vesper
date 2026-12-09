@@ -62,3 +62,49 @@ ORDER BY reference"#,
     .fetch_all(db)
     .await
 }
+
+/// `CreateLibraryAudio`'s parameters.
+#[derive(Debug, Clone, Default)]
+pub struct CreateLibraryAudioParams {
+    pub workspace_id: Uuid,
+    pub user_id: Uuid,
+    pub title: String,
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub blob_key: String,
+    pub source: String,
+    pub chat_id: Option<Uuid>,
+    pub message_id: Option<Uuid>,
+    pub persona_id: Option<Uuid>,
+    pub duration_ms: Option<i32>,
+    pub peaks: Option<Vec<u8>>,
+    pub method: String,
+}
+
+/// `CreateLibraryAudio` (`library.sql`): an audio file, uploaded by the
+/// person or rendered by a persona in a chat. peaks and duration_ms are NULL
+/// for a format the server can't decode.
+pub async fn create_library_audio<'e>(
+    db: impl PgExecutor<'e>,
+    p: &CreateLibraryAudioParams,
+) -> sqlx::Result<Option<LibraryItem>> {
+    sqlx::query_as(r#"INSERT INTO library_items (workspace_id, user_id, kind, title, filename, content_type, size_bytes, blob_key, source, chat_id, message_id, persona_id, duration_ms, peaks, method)
+VALUES ($1, $2, 'audio', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id, workspace_id, user_id, kind, title, filename, content_type, size_bytes, blob_key, chat_id, message_id, persona_id, created_at, reference, reference_persona_id, source, url, note, site, video_id, link_status, summary, duration_ms, width, height, poster_key, peaks, method, detail, source_id, source_stamp"#)
+        .bind(p.workspace_id)
+        .bind(p.user_id)
+        .bind(&p.title)
+        .bind(&p.filename)
+        .bind(&p.content_type)
+        .bind(p.size_bytes)
+        .bind(&p.blob_key)
+        .bind(&p.source)
+        .bind(p.chat_id)
+        .bind(p.message_id)
+        .bind(p.persona_id)
+        .bind(p.duration_ms)
+        .bind(p.peaks.as_deref())
+        .bind(&p.method)
+        .fetch_optional(db)
+        .await
+}

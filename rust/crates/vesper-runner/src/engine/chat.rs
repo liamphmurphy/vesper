@@ -6,17 +6,11 @@
 //!
 //! What `finish_chat_turn` does is complete, but some of its inputs and
 //! side work come from files and domains not ported yet, so they are off:
-//! - `ChatTurnCode` is empty: `chat_repository_code_changes` and
-//!   `chat_repository_branches` (`chat_repositories.go`) and
-//!   `stage_push_requests` (`push_staging.go`) are stubs, so no reply gets
-//!   code changes or a branch, and no PR gate remediation is planned
-//!   (`plan_pr_gate_remediation`, `pr_gates.go`, plans none);
-//! - `ChatImages` never reports a job ran (`run_chat_image_jobs`,
-//!   `chat_images.go`), so only image-generating (Codex) chats harvest;
 //! - friction skill mining after a clean reply
 //!   (`enqueue_friction_skill_mining`, `skill_mining.go`) is a no-op;
 //! - publishing design drafts (`designs.Service.PublishSettled`) and
-//!   pre-voicing a spoken reply (`presynth.go`) run through the
+//!   pre-voicing a spoken reply (`presynth.rs`'s `pre_synthesize_reply`)
+//!   run through the
 //!   [`DesignDraftPublisher`] and [`ReplyVoicer`] stand-ins on [`Runner`];
 //!   without them they are off.
 
@@ -39,6 +33,7 @@ use super::execution::{Ctx, db, is_no_rows, one, verify_execution};
 use super::outbox::OutboxFile;
 use super::pr_gates::plan_pr_gate_remediation;
 use super::prepare::{KEEP_OUR_FILES_OUT_OF_GIT, chat_commit_author, ssh_setup};
+use super::presynth::pre_synthesize_reply;
 use super::runner::usd_micros;
 use super::runner_lifecycle::{RunCtx, Runner};
 use super::runner_start::allowed_scope;
@@ -491,7 +486,7 @@ impl Runner {
     /// Removes stored images that never got a row, through the store they
     /// were written to. A runner crash between the put and the turn's commit
     /// can still orphan blobs; a sweep for those is a follow-up.
-    async fn drop_image_blobs(&self, imgs: &[GeneratedImage]) {
+    pub(super) async fn drop_image_blobs(&self, imgs: &[GeneratedImage]) {
         let Some(blobs) = &self.blobs else {
             return;
         };
@@ -618,13 +613,13 @@ pub struct ChatTurnCode {
 /// A generated image stored for the turn, which its transaction binds to
 /// the turn's assistant message.
 #[derive(Debug, Clone)]
-struct GeneratedImage {
+pub(super) struct GeneratedImage {
     /// The file's name in the outbox.
-    outbox: String,
-    name: String,
-    content_type: String,
-    key: String,
-    size: i64,
+    pub(super) outbox: String,
+    pub(super) name: String,
+    pub(super) content_type: String,
+    pub(super) key: String,
+    pub(super) size: i64,
 }
 
 /// Publishes the design drafts a turn settled (Go
@@ -854,13 +849,14 @@ async fn settle_chat_turn(
         .await)?;
         if role == "assistant" {
             saved_msg_id = Some(msg.id);
-            // Go `preSynthesizeReply`'s own checks; the rest is the voicer's.
-            if let Some(voicer) = &f.voicer
-                && turn.spoken
-                && let Some(persona) = speaker
-            {
-                voicer.pre_synthesize(run.workspace_id, chat.created_by, persona, &body);
-            }
+            pre_synthesize_reply(
+                f.voicer.as_deref(),
+                turn,
+                speaker,
+                run.workspace_id,
+                chat.created_by,
+                &body,
+            );
         }
         // The turn's videos (finished or not) show on the reply it stored.
         qvid::link_chat_video_jobs_to_message(

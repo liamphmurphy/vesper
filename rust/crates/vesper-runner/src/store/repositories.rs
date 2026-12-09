@@ -102,3 +102,21 @@ WHERE chat_sessions.id = $1 AND r.chat_id = chat_sessions.id AND r.repo_url = ch
     .await
     .map(|_| ())
 }
+
+/// `SetRepositoryCheckpoint` (`repositories.sql`).
+pub async fn set_repository_checkpoint<'e>(
+    db: impl PgExecutor<'e>,
+    chat_id: Uuid,
+    repo_url: &str,
+    checkpoint_branch: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE chat_repositories SET checkpoint_branch = $3 WHERE chat_id = $1 AND repo_url = $2"#,
+    )
+    .bind(chat_id)
+    .bind(repo_url)
+    .bind(checkpoint_branch)
+    .execute(db)
+    .await
+    .map(|_| ())
+}

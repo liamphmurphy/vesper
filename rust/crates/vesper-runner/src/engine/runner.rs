@@ -1,35 +1,11 @@
 //! A turn of a running run: claimed by `tick`, run through the harness and
 //! settled. Port of `server/internal/runner/runner.go`.
 //!
-//! Partial port. The turn calls into runner files ported in a later Phase 1c
-//! commit through stubs on [`Runner`], each in a file named after the Go file
-//! it comes from. A stub returns "not ported" (`Err`), nothing (`None`,
-//! `false`, a no-op) or a no-op [`StopFn`]:
+//! Partial port. The turn calls into runner files of a later phase through
+//! stubs on [`Runner`], each in a file named after the Go file it comes
+//! from. A stub does nothing (`None`, `false`, a no-op) or returns a no-op
+//! [`StopFn`]:
 //!
-//! - `services.rs`: `start_turn_environment` (no-op stop), `gate_turn`
-//!   (None), `wait_turn_environment` (no networks, no failure).
-//! - `checkpoint.rs`: `checkpoint` (Err: a workspace is never discarded
-//!   before its work is saved), `run_script` (Err),
-//!   `record_recovered_chat_checkpoints`.
-//! - `repomap.rs`: `wants_repo_map` (false), `base_commit_script` (Err),
-//!   `take_base_commit` (None).
-//! - `local_turn.rs`: `finish_local_turn`.
-//! - `workflow_images.rs`: `run_workflow_gemini_image_step`,
-//!   `workflow_turn_images` (Err), `finish_workflow_image_step` (Err).
-//! - `chat_images.rs`: `image_followup` (Err), `run_chat_image_jobs` (no
-//!   job ran).
-//! - `chat_references.rs`: `chat_turn_references` (None).
-//! - `chat_repositories.rs`: `chat_repository_bases`,
-//!   `chat_test_environment_script` (None), `chat_repository_code_changes`
-//!   (no changes), `chat_repository_branches` (none).
-//! - `autorag.rs`: `chat_auto_rag_prompt` (None).
-//! - `codechanges_run.rs`: `workspace_base` (None).
-//! - `code_review.rs`: `watch_code_review` (no-op stop), `save_code_reviews`,
-//!   `without_push_credentials`, `chat_setup_credentials_done` (Err).
-//! - `push_staging.rs`: `stage_push_requests` (none staged).
-//! - `pr_gates.rs`: `start_pr_gates_worker` (no-op stop),
-//!   `consecutive_pr_gate_remediations` (Err), `plan_pr_gate_remediation`
-//!   (none planned).
 //! - `codegraph_worker.rs`: `start_code_graph_worker` (no-op stop).
 //! - `videos.rs`: `start_video_sync` (no-op stop; the turn stops it where Go
 //!   finishes it with `finishVideoSync`).
@@ -47,48 +23,51 @@
 //!   `mail_triage.rs`: `process_mail_triage`.
 //!   `chat_suggestions.rs`: `refresh_chat_suggestions` (all no-ops).
 //!
-//! Left out of the turn until their files are ported:
-//! - the warm-session branches (`warm_session.go`): without it Go's
-//!   `warmSessionEligible` is false for every turn;
-//! - the test-environment recipe steps (`loadTestEnv`, `inferTestEnv`,
-//!   `learnTestEnv`), which need the unported `testenv` package; with no
-//!   recipe known, a coding chat's turn environment starts where every other
-//!   turn's does;
-//! - `runCtx.turnEnv`, `prGateCache` and `remediationAttempt`, which only
-//!   the unported files read.
+//! Domains outside the runner that aren't ported sit behind stand-in traits
+//! on [`Runner`] (documented on each field); without one the feature is
+//! off, never faked.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use futures_util::future::BoxFuture;
 use serde_json::json;
-use vesper_core::error::AppError;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 use vesper_harness::agentdef::{
     HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, OPTION_IMAGE_ENGINE,
     OPTION_IMAGE_GENERATION, caps_of, subagents_on,
 };
-use vesper_harness::core::{Harness, Turn, Usage, Workspace, usage_limit};
+use vesper_harness::core::{Harness, Turn, TurnResult, Usage, Workspace, usage_limit};
 use vesper_harness::gocompat::go_parse_duration;
 use vesper_harness::instructions::instruction_files;
 use vesper_harness::registry::for_configured;
-use vesper_harness::session::StrCallback;
+use vesper_harness::session::{
+    PersistentSessionHarness, PolicyFn, SessionCallbacks, SessionIo, StrCallback,
+};
 use vesper_harness::skills::{SKILLS_EXCLUDE_FILE, merge_skills};
 
 use super::backend::{ExecSpec, Process};
 use super::chat::ChatTurnCode;
 use super::chat_images::ChatImages;
 use super::execution::{Ctx, control, db};
+use super::pr_gates::PrGateTier2Cache;
 use super::prepare::ContextFile;
 use super::process::CONTROL_TIMEOUT;
 use super::rollover::plan_step_prompt;
-use super::runner_lifecycle::{PURPOSE_WORKFLOW, RunCtx, Runner, TOKEN_ENV, short_id};
-use super::runner_session::session_gone;
+use super::runner_lifecycle::{PURPOSE_WORKFLOW, RunCtx, Runner, TOKEN_ENV, redact, short_id};
+use super::runner_session::{SessionOutcome, session_gone};
 use super::runner_start::{allowed_scope, child_dir, ws_id};
 use super::skill_telemetry::SkillReadTracker;
 use super::stream::ChatDeltaStreamer;
+use super::testenv::take_test_files;
+use super::warm_session::{
+    WarmSession, drain_stderr, harness_start_failure, tail_string, warm_session_eligible,
+    warm_session_fingerprint,
+};
 use crate::agents::tokens::{issue_token, revoke_token};
 use crate::localmodel::Service as LocalModels;
 use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
@@ -98,11 +77,6 @@ use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
 use crate::runs::{PURPOSE_CHAT, VERB_RUN_CANCELLED, VERB_RUN_FAILED, is_chat_purpose};
 use crate::store::models::RunTurn;
 use crate::store::{artifacts as qa, chat as qc, runner as qr, runs as qs};
-
-/// Why a stub of a later Phase 1c file can't do its work yet.
-pub(crate) fn not_ported(what: &str) -> AppError {
-    AppError::internal(format!("runner: {what} is not ported yet"))
-}
 
 /// Stops a turn's background worker (Go's returned `func()`). Some stops
 /// wait for their worker, so stopping is async.
@@ -215,6 +189,8 @@ struct Prepared {
     claimed: Instant,
     queue_wait_ms: i64,
     token: String,
+    /// The token's row, which a parked warm session revokes once it closes.
+    token_id: Uuid,
 }
 
 impl Runner {
@@ -457,9 +433,15 @@ impl Runner {
             claimed,
             queue_wait_ms,
             token,
+            token_id: tok.id,
         };
-        self.run_turn(ctx, &turn, p, &mut deferred).await;
+        // Boxed: the turn's future is too large for a thread's stack.
+        let keep_token = Box::pin(self.run_turn(ctx, &turn, p, &mut deferred)).await;
         run_deferred(deferred).await;
+        if keep_token {
+            // A parked warm session uses it: closing that revokes it.
+            return;
+        }
         let revoked = tokio::time::timeout(CONTROL_TIMEOUT, async {
             let mut conn = self.pool.acquire().await.map_err(db)?;
             revoke_token(&mut conn, tok.agent_id, tok.id).await
@@ -471,14 +453,15 @@ impl Runner {
     }
 
     /// The turn once its harness and token are ready. What Go defers goes on
-    /// `deferred`.
+    /// `deferred`. Returns whether a parked warm session took over the
+    /// turn's token (Go's `keepToken`).
     async fn run_turn(
         self: &Arc<Self>,
         ctx: &Ctx,
         turn: &RunTurn,
         p: Prepared,
         deferred: &mut Vec<StopFn>,
-    ) {
+    ) -> bool {
         let Prepared {
             mut c,
             h,
@@ -489,25 +472,36 @@ impl Runner {
             claimed,
             queue_wait_ms,
             token,
+            token_id,
         } = p;
         let chat = is_chat_purpose(&c.run.purpose);
         let coding_chat = c.run.purpose == PURPOSE_CHAT && allowed_scope(&c.spec, "repo:write");
+        let mut environment = None;
         if coding_chat
             && c.chat_repo_at_start
                 .as_deref()
                 .is_some_and(|r| !r.is_empty())
         {
+            // A repository without a recipe yet gets one inferred from this
+            // setup's output, so only a known recipe's services start
+            // alongside it.
+            let repo = self.test_env_repo(ctx, &c).await;
+            if self.load_test_env(ctx, &c, &repo).await.1 {
+                let te = self.start_turn_environment(ctx, &c, turn);
+                deferred.push(te.stopper());
+                environment = Some(te);
+            }
             let Ok(script) = self.chat_setup_script(ctx, &c).await else {
                 self.fail_chat(ctx, &c, "Could not prepare attached repositories.")
                     .await;
-                return;
+                return false;
             };
             let done = match self.chat_setup_credentials_done(&c) {
                 Ok(d) => d,
                 Err(err) => {
                     let msg = format!("Could not prepare attached repositories: {err}");
                     self.fail_chat(ctx, &c, &msg).await;
-                    return;
+                    return false;
                 }
             };
             let test_env = self
@@ -523,9 +517,12 @@ impl Runner {
                 Err(err) => {
                     let msg = format!("Could not prepare attached repositories: {err}");
                     self.fail_chat(ctx, &c, &msg).await;
-                    return;
+                    return false;
                 }
             };
+            let (_, test_files) = take_test_files(&output);
+            self.infer_test_env(ctx, &c, &repo, test_files.as_ref())
+                .await;
             self.record_recovered_chat_checkpoints(ctx, c.run.id, &output)
                 .await;
         }
@@ -548,7 +545,7 @@ impl Runner {
             else {
                 self.fail_chat(ctx, &c, "Could not load the message's attached context.")
                     .await;
-                return;
+                return false;
             };
             ctx_files.extend(ref_files);
             prompt.push_str(&ref_prompt);
@@ -559,7 +556,7 @@ impl Runner {
                         tracing::warn!(run = %c.run.id, %err, "chat attachments");
                         self.fail_chat(ctx, &c, "Could not load the message's attached files.")
                             .await;
-                        return;
+                        return false;
                     }
                 };
             ctx_files.extend(att_files);
@@ -580,7 +577,7 @@ impl Runner {
                         tracing::warn!(run = %c.run.id, %err, "image follow-up");
                         self.fail_chat(ctx, &c, "Could not load the generated images.")
                             .await;
-                        return;
+                        return false;
                     }
                 }
             }
@@ -607,7 +604,7 @@ impl Runner {
                     tracing::warn!(run = %c.run.id, %err, "space sources");
                     self.fail_chat(ctx, &c, "Could not load the space's sources.")
                         .await;
-                    return;
+                    return false;
                 }
             }
         }
@@ -630,7 +627,7 @@ impl Runner {
                     self.finish_turn_empty(turn).await;
                     self.end(ctx, &c, "failed", &failure.to_string(), VERB_RUN_FAILED)
                         .await;
-                    return;
+                    return false;
                 }
             }
         }
@@ -644,7 +641,7 @@ impl Runner {
             Err((fail_msg, err)) => {
                 tracing::warn!(run = %c.run.id, %err, "agents section");
                 self.fail_chat(ctx, &c, &fail_msg).await;
-                return;
+                return false;
             }
         };
         c.skill_reads = Some(Arc::new(SkillReadTracker::default()));
@@ -656,9 +653,27 @@ impl Runner {
             turn_spec.skills = merge_skills(&[&c.spec.skills, &skills]);
         }
         if c.spec.harness == HARNESS_LOCAL {
-            self.finish_local_turn(ctx, &c, turn, &section, &prompt, &token, &env, remaining)
-                .await;
-            return;
+            self.finish_local_turn(
+                ctx,
+                &c,
+                turn,
+                &section,
+                &prompt,
+                &token,
+                &env,
+                remaining,
+                claimed,
+                queue_wait_ms,
+            )
+            .await;
+            return false;
+        }
+        let warm_eligible = warm_session_eligible(self, &c, h.as_ref(), &turn_spec, &handoff, turn);
+        let mut warm_fp = String::new();
+        if warm_eligible {
+            // Fingerprint before session_invocation adds per-turn token files
+            // so identical consecutive turns reuse the parked harness process.
+            warm_fp = warm_session_fingerprint(&turn_spec, &dir, &section, &files, &env);
         }
         let Some(sh) = h.as_session() else {
             self.end(
@@ -669,7 +684,7 @@ impl Runner {
                 VERB_RUN_FAILED,
             )
             .await;
-            return;
+            return false;
         };
         self.capture_pre_turn_checkpoint(ctx, &c, turn, &ws_dir)
             .await;
@@ -695,7 +710,7 @@ impl Runner {
             Err(err) => {
                 self.end(ctx, &c, "failed", &err.to_string(), VERB_RUN_FAILED)
                     .await;
-                return;
+                return false;
             }
         };
         files.extend(inv.files);
@@ -715,7 +730,7 @@ impl Runner {
             Err(err) => {
                 self.end(ctx, &c, "failed", &err.to_string(), VERB_RUN_FAILED)
                     .await;
-                return;
+                return false;
             }
         };
         env.insert("VESPER_RUN_ID".into(), c.run.id.to_string());
@@ -733,7 +748,7 @@ impl Runner {
                         let msg = format!("Could not load the commit author: {err}");
                         self.end(ctx, &c, "failed", &msg, VERB_RUN_FAILED).await;
                     }
-                    return;
+                    return false;
                 }
             }
         }
@@ -742,7 +757,7 @@ impl Runner {
             Err(err) => {
                 self.end(ctx, &c, "failed", &err.to_string(), VERB_RUN_FAILED)
                     .await;
-                return;
+                return false;
             }
         };
         argv.extend(inv.argv);
@@ -755,25 +770,33 @@ impl Runner {
             code_base = self.workspace_base(ctx, &ws_id(&c.run)).await;
             repository_bases = self.chat_repository_bases(ctx, &c).await;
         }
-        deferred.push(self.start_turn_environment(ctx, &c, turn).await);
+        let environment = match environment {
+            Some(te) => te,
+            None => {
+                let te = self.start_turn_environment(ctx, &c, turn);
+                deferred.push(te.stopper());
+                te
+            }
+        };
+        c.turn_env = Some(Arc::clone(&environment));
         let mut networks = Vec::new();
-        if let Some((gate_env, close_gate)) = self.gate_turn(ctx, &c, turn).await {
+        if let Some((gate_env, close_gate)) = self.gate_turn(ctx, &c, turn, &environment).await {
             deferred.push(close_gate);
             env.extend(gate_env);
         } else {
-            let (nets, failure) = self.wait_turn_environment(ctx, &c, &mut env).await;
+            let (nets, failure) = environment.wait(&mut env).await;
             networks = nets;
             if !failure.is_empty() {
                 if ctx.is_cancelled() {
-                    return; // shutting down: the turn re-runs on the next runner start
+                    return false; // shutting down: the turn re-runs on the next runner start
                 }
                 if chat {
                     self.fail_chat(ctx, &c, &failure).await;
-                    return;
+                    return false;
                 }
                 self.finish_turn_empty(turn).await;
                 self.end(ctx, &c, "failed", &failure, VERB_RUN_FAILED).await;
-                return;
+                return false;
             }
         }
         networks.extend(self.turn_playground(ctx, &c, &env, &sensitive).await);
@@ -784,7 +807,7 @@ impl Runner {
                 Ok(e) => e,
                 Err(err) => {
                     self.fail_chat(ctx, &c, &err.to_string()).await;
-                    return;
+                    return false;
                 }
             }
         } else {
@@ -822,7 +845,9 @@ impl Runner {
                 Box::pin(async move { s.close() }) as BoxFuture<'static, ()>
             }));
         }
-        let harness_start = Arc::new(OnceLock::<Instant>::new());
+        // Set when the harness starts (again, when a dead warm session is
+        // retried cold).
+        let harness_start = Arc::new(Mutex::new(None::<Instant>));
         let on_text: StrCallback = {
             let first = Arc::clone(&first_text_ms);
             let started = Arc::clone(&harness_start);
@@ -831,7 +856,8 @@ impl Runner {
                 if delta.is_empty() {
                     return;
                 }
-                let since = started.get().map_or(0, |t| millis(t.elapsed()));
+                let started = *started.lock().unwrap_or_else(|e| e.into_inner());
+                let since = started.map_or(0, |t| millis(t.elapsed()));
                 let _ = first.compare_exchange(-1, since, Ordering::SeqCst, Ordering::SeqCst);
                 if let Some(s) = &streamer {
                     s.push(delta);
@@ -846,7 +872,7 @@ impl Runner {
         } else {
             StopFn::noop()
         };
-        let stop_review = self.watch_code_review(ctx, &c, &sensitive).await;
+        let (review_cache, stop_review) = self.watch_code_review(ctx, &c, &sensitive).await;
         let stop_subagents = if subagents_on(&turn_spec) {
             self.start_subagent_worker(ctx, &c, &ws, &turn_env, &sensitive, &networks, &dir)
                 .await
@@ -854,66 +880,166 @@ impl Runner {
             StopFn::noop()
         };
         let stop_code_graph = self.start_code_graph_worker(ctx, &c, &turn_env, &dir).await;
+        c.pr_gate_cache = Some(Arc::new(PrGateTier2Cache::default()));
         let stop_pr_gates = self.start_pr_gates_worker(ctx, &c, &dir).await;
 
-        // instruction_bytes and skills feed get_run's efficiency summary:
-        // what each harness had to read before its first tool call.
-        self.event(
-            ctx,
-            c.run.id,
-            "lifecycle",
-            json!({"state": "turn_started", "turn": turn.seq, "trigger": turn.trigger,
-                "harness": c.spec.harness, "resume": !session.is_empty(), "warm_session": false,
-                "instruction_bytes": section.len(), "skills": turn_spec.skills.len()}),
-        )
-        .await;
-        let spec = ExecSpec {
-            name: format!("vesper-turn-{}-{}", c.run.id, turn.seq),
-            argv,
-            env: turn_env,
-            dir: dir.clone(),
-            files,
-            networks,
-        };
-        let proc: Arc<dyn Process> =
-            match self.backend.start(&ctx.cancel, &ws_id(&c.run), spec).await {
-                Ok(p) => Arc::from(p),
-                Err(err) => {
-                    stop_pr_gates.stop().await;
-                    stop_code_graph.stop().await;
-                    stop_subagents.stop().await;
-                    stop_review.stop().await;
-                    stop_videos.stop().await;
-                    self.finish_turn_empty(turn).await;
-                    let msg = format!("Couldn't start the harness: {err}");
-                    self.end(ctx, &c, "failed", &msg, VERB_RUN_FAILED).await;
-                    return;
-                }
-            };
-        // The first turn delivers context files: each counts as one read
-        // (§6.5).
-        if turn.trigger == "start" || (chat && turn.seq == 1) {
-            self.record_context_reads(&c, turn, &ctx_files).await;
-        }
-        let started = Instant::now();
-        let _ = harness_start.set(started);
-        let setup_ms = millis(started.duration_since(claimed));
-        let out = self
-            .run_session(
+        let policy = self.policy_check(&c);
+        let mut warm_ran: Option<(Arc<dyn Process>, SessionOutcome, Instant, i64)> = None;
+        if warm_eligible && let Some(reused) = self.warm_sessions.take(c.run.id, &warm_fp) {
+            self.event(
                 ctx,
-                &c,
-                sh,
-                proc,
-                &ws,
-                &h_turn,
-                &sensitive,
-                remaining,
-                Some(self.policy_check(&c)),
-                Some(on_session),
-                Some(on_text),
-                true,
+                c.run.id,
+                "lifecycle",
+                json!({"state": "turn_started", "turn": turn.seq, "trigger": turn.trigger,
+                    "harness": c.spec.harness, "resume": !session.is_empty(), "warm_session": true,
+                    "instruction_bytes": section.len(), "skills": turn_spec.skills.len()}),
             )
             .await;
+            let started = Instant::now();
+            *harness_start.lock().unwrap_or_else(|e| e.into_inner()) = Some(started);
+            let setup_ms = millis(started.duration_since(claimed));
+            let (w_out, saw_activity) = Box::pin(self.run_warm_turn(
+                ctx,
+                &c,
+                &reused,
+                &h_turn,
+                remaining,
+                Some(Arc::clone(&policy)),
+                Some(Arc::clone(&on_session)),
+                Some(Arc::clone(&on_text)),
+                true,
+            ))
+            .await;
+            if w_out.err.is_some() && !saw_activity {
+                // The parked process exited between turns before handling
+                // this prompt; retry cold.
+                reused.close().await;
+            } else {
+                let keep = w_out.err.is_none()
+                    && !w_out.res.is_error
+                    && !w_out.res.usage_limited
+                    && reused.alive();
+                warm_ran = Some((Arc::clone(&reused.proc), w_out, started, setup_ms));
+                if keep {
+                    self.warm_sessions
+                        .put(Arc::clone(&reused), self.cfg.warm_session_ttl);
+                } else {
+                    reused.close().await;
+                }
+            }
+        }
+
+        let used_warm_session = warm_ran.is_some();
+        let mut keep_token = false;
+        let (proc, out, started, setup_ms) = match warm_ran {
+            Some(ran) => ran,
+            None => {
+                // instruction_bytes and skills feed get_run's efficiency
+                // summary: what each harness had to read before its first
+                // tool call.
+                self.event(
+                    ctx,
+                    c.run.id,
+                    "lifecycle",
+                    json!({"state": "turn_started", "turn": turn.seq, "trigger": turn.trigger,
+                        "harness": c.spec.harness, "resume": !session.is_empty(), "warm_session": false,
+                        "instruction_bytes": section.len(), "skills": turn_spec.skills.len()}),
+                )
+                .await;
+                // A parked warm process must outlive this turn's context;
+                // WarmSession::close owns cancelling it on eviction or
+                // shutdown. Until then this guard cancels it when the turn
+                // returns, as Go's deferred procCancel does.
+                let mut proc_cancel = CancelOnDrop(None);
+                let start_cancel = if warm_eligible {
+                    let t = CancellationToken::new();
+                    proc_cancel.0 = Some(t.clone());
+                    t
+                } else {
+                    ctx.cancel.clone()
+                };
+                let spec = ExecSpec {
+                    name: format!("vesper-turn-{}-{}", c.run.id, turn.seq),
+                    argv,
+                    env: turn_env,
+                    dir: dir.clone(),
+                    files,
+                    networks,
+                };
+                let proc: Arc<dyn Process> = match self
+                    .backend
+                    .start(&start_cancel, &ws_id(&c.run), spec)
+                    .await
+                {
+                    Ok(p) => Arc::from(p),
+                    Err(err) => {
+                        drop(proc_cancel);
+                        stop_pr_gates.stop().await;
+                        stop_code_graph.stop().await;
+                        stop_subagents.stop().await;
+                        stop_review.stop().await;
+                        stop_videos.stop().await;
+                        self.finish_turn_empty(turn).await;
+                        let msg = format!("Couldn't start the harness: {err}");
+                        self.end(ctx, &c, "failed", &msg, VERB_RUN_FAILED).await;
+                        return false;
+                    }
+                };
+                // The first turn delivers context files: each counts as one
+                // read (§6.5).
+                if turn.trigger == "start" || (chat && turn.seq == 1) {
+                    self.record_context_reads(&c, turn, &ctx_files).await;
+                }
+                let started = Instant::now();
+                *harness_start.lock().unwrap_or_else(|e| e.into_inner()) = Some(started);
+                let setup_ms = millis(started.duration_since(claimed));
+                let out = match h.as_persistent() {
+                    Some(psh) if warm_eligible => {
+                        let (out, kept) = Box::pin(self.open_warm_turn(
+                            ctx,
+                            &c,
+                            psh,
+                            Arc::clone(&proc),
+                            &mut proc_cancel,
+                            &ws,
+                            &h_turn,
+                            &sensitive,
+                            remaining,
+                            policy,
+                            on_session,
+                            on_text,
+                            WarmIdentity {
+                                fingerprint: warm_fp,
+                                agent_id: c.agent.id,
+                                token_id,
+                            },
+                        ))
+                        .await;
+                        keep_token = kept;
+                        out
+                    }
+                    _ => {
+                        Box::pin(self.run_session(
+                            ctx,
+                            &c,
+                            sh,
+                            Arc::clone(&proc),
+                            &ws,
+                            &h_turn,
+                            &sensitive,
+                            remaining,
+                            Some(policy),
+                            Some(on_session),
+                            Some(on_text),
+                            true,
+                        ))
+                        .await
+                    }
+                };
+                drop(proc_cancel);
+                (proc, out, started, setup_ms)
+            }
+        };
         let mut res = out.res;
         let raw = out.raw;
         let code = out.code;
@@ -942,7 +1068,7 @@ impl Runner {
             let harness_ms = millis(harness_dur);
             tracing::info!(run = %c.run.id, turn = turn.seq, harness = %c.spec.harness,
                 model = %c.spec.model, effort = %effort, resume = !session.is_empty(),
-                warm_session = false, queue_wait_ms, setup_ms, first_text_ms = ft_ms, harness_ms,
+                warm_session = used_warm_session, queue_wait_ms, setup_ms, first_text_ms = ft_ms, harness_ms,
                 total_ms, "chat_turn_timing");
             self.event(
                 ctx,
@@ -955,7 +1081,7 @@ impl Runner {
                     "model": c.spec.model,
                     "effort": effort,
                     "resume": !session.is_empty(),
-                    "warm_session": false,
+                    "warm_session": used_warm_session,
                     "queue_wait_ms": queue_wait_ms,
                     "setup_ms": setup_ms,
                     "first_text_ms": ft_ms,
@@ -965,6 +1091,7 @@ impl Runner {
             )
             .await;
         }
+        self.learn_test_env(ctx, &c, proc.as_ref()).await;
         self.flush_skill_usage(ctx, &c).await;
         stop_videos.stop().await;
         // Some CLI failures only reach stderr, without a JSON error event.
@@ -1006,7 +1133,7 @@ impl Runner {
                         .restart_chat_segment(ctx, &c, turn, code, log_key.as_deref())
                         .await
                 {
-                    return;
+                    return keep_token;
                 }
                 let mut images = ChatImages::default();
                 if !caps_of(&c.spec.harness).chat_inline_image_gen
@@ -1018,7 +1145,7 @@ impl Runner {
                     images = self.run_chat_image_jobs(ctx, &c, turn, &token).await;
                 }
                 if ctx.is_cancelled() {
-                    return; // shutting down: the turn re-runs on the next runner start
+                    return keep_token; // shutting down: the turn re-runs on the next runner start
                 }
                 let changes = self
                     .chat_repository_code_changes(
@@ -1034,13 +1161,17 @@ impl Runner {
                     .await;
                 let mut staged_pushes = Vec::new();
                 if allowed_scope(&c.spec, "repo:write") {
-                    if let Err(err) = self
+                    match self
                         .consecutive_pr_gate_remediations(ctx, c.run.id, turn.seq)
                         .await
                     {
-                        tracing::warn!(run = %c.run.id, %err, "count pr gate remediations");
+                        Ok(n) => c.remediation_attempt = n,
+                        Err(err) => {
+                            tracing::warn!(run = %c.run.id, %err, "count pr gate remediations")
+                        }
                     }
-                    self.save_code_reviews(ctx, &c, &sensitive, false).await;
+                    self.save_code_reviews(ctx, &c, &sensitive, false, review_cache.as_deref())
+                        .await;
                     staged_pushes = self.stage_push_requests(ctx, &c).await;
                 }
                 let work = ChatTurnCode {
@@ -1062,13 +1193,13 @@ impl Runner {
                 )
                 .await;
             }
-            return;
+            return keep_token;
         }
         if ctx.is_cancelled() {
             // Shutting down killed the harness: leave the turn claimed so
             // the next runner's recover re-runs it. Finishing it here would
             // strand the run.
-            return;
+            return keep_token;
         }
         let usage = serde_json::to_value(&res.usage).unwrap_or_else(|_| json!({}));
         if let Err(err) =
@@ -1098,7 +1229,7 @@ impl Runner {
         )
         .await;
         if ctx.is_cancelled() {
-            return; // shut down after the turn finished: recover's resume_stranded continues the run
+            return keep_token; // shut down after the turn finished: recover's resume_stranded continues the run
         }
         if c.run.purpose == PURPOSE_WORKFLOW
             && c.spec
@@ -1112,10 +1243,156 @@ impl Runner {
         {
             self.end(ctx, &c, "failed", &failure.to_string(), VERB_RUN_FAILED)
                 .await;
-            return;
+            return keep_token;
         }
         self.after_turn(ctx, c.run.id, &res, &limit_msg, code, wait_err.as_deref())
             .await;
+        keep_token
+    }
+}
+
+/// Cancels a warm-eligible process's own context when dropped, unless a
+/// parked session took it over (Go's deferred `procCancel`).
+struct CancelOnDrop(Option<CancellationToken>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(t) = self.0.take() {
+            t.cancel();
+        }
+    }
+}
+
+/// What a warm session opened for this turn is parked under.
+struct WarmIdentity {
+    fingerprint: String,
+    agent_id: Uuid,
+    token_id: Uuid,
+}
+
+impl Runner {
+    /// Opens a persistent session on a freshly started process and runs the
+    /// turn on it, parking it afterwards when it's healthy (Go's
+    /// `PersistentSessionHarness` branch of `runTurn`). Returns the turn's
+    /// outcome and whether the parked (or closed) session now owns the
+    /// turn's token.
+    #[allow(clippy::too_many_arguments)]
+    async fn open_warm_turn(
+        self: &Arc<Self>,
+        ctx: &Ctx,
+        c: &RunCtx,
+        psh: &dyn PersistentSessionHarness,
+        proc: Arc<dyn Process>,
+        proc_cancel: &mut CancelOnDrop,
+        ws: &Workspace,
+        h_turn: &Turn,
+        sensitive: &HashMap<String, String>,
+        remaining: Duration,
+        policy: PolicyFn,
+        on_session: StrCallback,
+        on_text: StrCallback,
+        id: WarmIdentity,
+    ) -> (SessionOutcome, bool) {
+        // stderr is read from the start (see StderrTail), and the handshake
+        // is supervised like a turn: stopping the chat, the runtime limit or
+        // shutdown kills a harness that never finishes starting.
+        let stderr = drain_stderr(proc.as_ref());
+        let init_raw = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sup = self.supervise(ctx, c, Arc::clone(&proc), remaining, None, None);
+        let io = SessionIo {
+            stdin: match proc.take_stdin() {
+                Some(w) => w,
+                None => Box::new(tokio::io::sink()),
+            },
+            stdout: match proc.take_stdout() {
+                Some(r) => r,
+                None => Box::new(tokio::io::empty()),
+            },
+        };
+        let callbacks = SessionCallbacks {
+            on_session: Some(Arc::clone(&on_session)),
+            on_raw: Some({
+                let init_raw = Arc::clone(&init_raw);
+                Arc::new(move |line: &[u8]| {
+                    let mut b = init_raw.lock().unwrap_or_else(|e| e.into_inner());
+                    if b.len() < 1 << 20 {
+                        b.extend_from_slice(line);
+                        b.push(b'\n');
+                    }
+                })
+            }),
+            ..SessionCallbacks::default()
+        };
+        let opened = psh
+            .open_session(ctx.cancel.clone(), io, ws, h_turn, callbacks)
+            .await;
+        let _ = sup.stop().await;
+        let sess = match opened {
+            Ok(sess) => sess,
+            Err(open_err) => {
+                let _ = proc.kill();
+                if let Some(t) = proc_cancel.0.take() {
+                    t.cancel();
+                }
+                let mut code = proc.wait().await.unwrap_or(1);
+                stderr.wait(Duration::from_secs(2)).await;
+                proc.close();
+                if code == 0 {
+                    code = 1;
+                }
+                let stderr_bytes = stderr.take();
+                let mut raw =
+                    std::mem::take(&mut *init_raw.lock().unwrap_or_else(|e| e.into_inner()));
+                raw.extend_from_slice(&stderr_bytes);
+                let res = TurnResult {
+                    error: harness_start_failure(&c.spec.harness, &stderr_bytes, sensitive),
+                    ..TurnResult::default()
+                };
+                if !ctx.is_cancelled() {
+                    tracing::warn!(run = %c.run.id, harness = %c.spec.harness, exit_code = code,
+                        err = %open_err, stderr = %redact(&tail_string(&stderr_bytes, 4 << 10), sensitive),
+                        "harness session did not start");
+                }
+                let out = SessionOutcome {
+                    res,
+                    raw,
+                    code,
+                    err: Some(open_err.to_string()),
+                };
+                return (out, false);
+            }
+        };
+        let warm = WarmSession::new(
+            c.run.id,
+            id.fingerprint,
+            Arc::clone(&proc),
+            proc_cancel.0.take(),
+            sess,
+            Some(stderr),
+            id.agent_id,
+            id.token_id,
+            sensitive.clone(),
+            Some(self.revoke_token_fn()),
+        );
+        let (out, _) = self
+            .run_warm_turn(
+                ctx,
+                c,
+                &warm,
+                h_turn,
+                remaining,
+                Some(policy),
+                Some(on_session),
+                Some(on_text),
+                true,
+            )
+            .await;
+        if out.err.is_none() && !out.res.is_error && !out.res.usage_limited && warm.alive() {
+            self.warm_sessions.put(warm, self.cfg.warm_session_ttl);
+        } else {
+            warm.close().await;
+        }
+        (out, true)
     }
 }
 

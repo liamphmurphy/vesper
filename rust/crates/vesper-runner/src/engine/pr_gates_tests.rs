@@ -1,0 +1,1066 @@
+//! Ports of `pr_gates_cache_test.go` and, at the workspace boundary with
+//! real git in the fake backend, the parts of `pr_gates_test.go` and
+//! `pr_gates_finalize_test.go` the Rust scaffolding can express.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex as StdMutex;
+
+use serde_json::json;
+
+use super::*;
+use crate::engine::test_support::{Env, setup};
+use crate::personas::prgates_policy::PRESET_STANDARD;
+use crate::prgates::eval::SelfCheckGate;
+use crate::prgates::skip::with_gates_skipped;
+use crate::prgates::{GATE_LINT, GATE_PR_CONTRACT};
+use crate::runs::chat::{ChatInput, ChatMessageInput};
+use crate::store::code_review::get_push_request;
+use crate::store::runs::start_turn;
+
+const HEAD_A: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+const HEAD_B: &str = "e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3";
+
+fn passed_gate(id: &str, tier: i64) -> SelfCheckGate {
+    SelfCheckGate {
+        id: id.into(),
+        tier,
+        status: STATUS_PASSED.into(),
+        duration_ms: 0,
+    }
+}
+
+#[test]
+fn tier2_cache_only_stores_passed() {
+    let cache = PrGateTier2Cache::default();
+    let gate = |status: &str| GateResult {
+        status: status.into(),
+        summary: "x".into(),
+        ..GateResult::default()
+    };
+    cache.put("k-fail", gate(STATUS_FAILED));
+    cache.put("k-skip", gate(STATUS_SKIPPED));
+    cache.put(
+        "k-pass",
+        GateResult {
+            status: STATUS_PASSED.into(),
+            summary: "1/1 passed (Go tests)".into(),
+            subcommands: vec![SubcommandResult {
+                name: "Go tests".into(),
+                status: STATUS_PASSED.into(),
+                duration_ms: 4200,
+                ..SubcommandResult::default()
+            }],
+            tail_lines: vec!["transient".into()],
+            ..GateResult::default()
+        },
+    );
+    assert!(
+        cache.get("k-fail").is_none(),
+        "failed results aren't cached"
+    );
+    assert!(
+        cache.get("k-skip").is_none(),
+        "skipped results aren't cached"
+    );
+    let got = cache.get("k-pass").expect("cached pass");
+    let reused = reused_tier2_result(&got);
+    assert!(reused.reused);
+    assert_eq!(reused.subcommands[0].name, "Go tests");
+    assert!(reused.tail_lines.is_empty());
+    assert_eq!(
+        reused.summary,
+        "1/1 passed (Go tests) (reused from run_pr_gates)"
+    );
+    assert_eq!(reused_tier2_result(&reused).summary, reused.summary);
+}
+
+#[test]
+fn command_cache_keeps_passes_and_evicts_the_oldest() {
+    let cache = PrGateCommandCache::default();
+    let entry = |status: &str| CachedPrGateCmd {
+        sub: SubcommandResult {
+            status: status.into(),
+            ..SubcommandResult::default()
+        },
+        ..CachedPrGateCmd::default()
+    };
+    cache.put("fail", entry(STATUS_FAILED));
+    assert!(cache.get("fail").is_none());
+    for i in 0..=PR_GATE_HISTORY_MAX_ENTRIES {
+        cache.put(&format!("k{i}"), entry(STATUS_PASSED));
+    }
+    assert!(cache.get("k0").is_none(), "the oldest entry is evicted");
+    assert!(cache.get("k1").is_some());
+    assert!(
+        cache
+            .get(&format!("k{PR_GATE_HISTORY_MAX_ENTRIES}"))
+            .is_some()
+    );
+}
+
+#[test]
+fn staging_reuse_miss_reasons() {
+    let passed = SelfCheckRecord {
+        summary: SelfCheck {
+            head_sha: HEAD_A.into(),
+            checks: vec![passed_gate(GATE_PR_CONTRACT, 1), passed_gate(GATE_TESTS, 2)],
+            ..SelfCheck::default()
+        },
+        unreusable: String::new(),
+    };
+    let mut skipped_tests = passed_gate(GATE_TESTS, 2);
+    skipped_tests.status = STATUS_SKIPPED.into();
+    let tier1_only = SelfCheckRecord {
+        summary: SelfCheck {
+            head_sha: HEAD_A.into(),
+            checks: vec![skipped_tests],
+            ..SelfCheck::default()
+        },
+        unreusable: String::new(),
+    };
+    let mut dirty_self = passed.clone();
+    dirty_self.unreusable = "worktree had uncommitted changes during run_pr_gates".into();
+
+    for (name, rec, head, can_use, dirty, contains) in [
+        ("same commit reuses", &passed, HEAD_A, true, false, ""),
+        (
+            "nothing passed to reuse",
+            &tier1_only,
+            HEAD_B,
+            false,
+            false,
+            "",
+        ),
+        (
+            "HEAD moved",
+            &passed,
+            HEAD_B,
+            false,
+            false,
+            "HEAD moved a1b2c3d4 → e4f5a6b7 after run_pr_gates",
+        ),
+        (
+            "self-check not cacheable",
+            &dirty_self,
+            HEAD_A,
+            true,
+            false,
+            "uncommitted changes during run_pr_gates",
+        ),
+        (
+            "dirty at staging",
+            &passed,
+            HEAD_A,
+            false,
+            true,
+            "uncommitted changes at staging",
+        ),
+        (
+            "separate checkout",
+            &passed,
+            HEAD_A,
+            false,
+            false,
+            "separate checkout",
+        ),
+    ] {
+        let got = staging_reuse_miss_reason(rec, head, can_use, dirty);
+        if contains.is_empty() {
+            assert!(got.is_empty(), "{name}: got {got:?}");
+        } else {
+            assert!(got.contains(contains), "{name}: got {got:?}");
+        }
+    }
+
+    let rep = Report {
+        checks: vec![
+            GateResult {
+                id: GATE_LINT.into(),
+                tier: 2,
+                status: STATUS_PASSED.into(),
+                reused: true,
+                ..GateResult::default()
+            },
+            GateResult {
+                id: GATE_TESTS.into(),
+                tier: 2,
+                status: STATUS_PASSED.into(),
+                ..GateResult::default()
+            },
+        ],
+        ..Report::default()
+    };
+    assert!(!unexplained_tier2_rerun(&rep, &passed.summary).is_empty());
+    assert!(unexplained_tier2_rerun(&rep, &tier1_only.summary).is_empty());
+    assert_eq!(
+        self_check_unreusable_reason(true, false, true, true, true),
+        "run_pr_gates used an uncommitted .vesper/gates.yaml"
+    );
+    assert_eq!(
+        self_check_unreusable_reason(true, true, false, false, false),
+        ""
+    );
+    assert_eq!(
+        self_check_unreusable_reason(false, false, true, true, true),
+        ""
+    );
+}
+
+#[test]
+fn tier2_command_key_sensitivity() {
+    let base = "a".repeat(40);
+    let head = "b".repeat(40);
+    let other = "c".repeat(40);
+    let cmds = vec![CommandSpec {
+        name: "Tests".into(),
+        run: "go test ./...".into(),
+        ..CommandSpec::default()
+    }];
+    let paths = vec!["app.go".to_string(), "app_test.go".to_string()];
+    let ci = crate::prgates::config::SOURCE_CHECKED_IN_YAML;
+    let key =
+        |dir: &str, b: &str, h: &str, id: &str, src: &str, c: &[CommandSpec], p: &[String]| {
+            pr_gate_tier2_command_key(dir, b, h, id, src, c, p)
+        };
+    assert_eq!(
+        key(".", "not-a-sha", &head, GATE_TESTS, ci, &cmds, &paths),
+        ""
+    );
+    assert_eq!(key(".", &base, &head, GATE_TESTS, ci, &[], &paths), "");
+    let baseline = key("./repo", &base, &head, GATE_TESTS, ci, &cmds, &paths);
+    assert!(!baseline.is_empty());
+    assert_eq!(
+        key("repo", &base, &head, GATE_TESTS, ci, &cmds, &paths),
+        baseline
+    );
+    let true_cmd = [CommandSpec {
+        name: "Tests".into(),
+        run: "true".into(),
+        ..CommandSpec::default()
+    }];
+    for (name, k) in [
+        (
+            "dir",
+            key("other-repo", &base, &head, GATE_TESTS, ci, &cmds, &paths),
+        ),
+        (
+            "baseSHA",
+            key("repo", &other, &head, GATE_TESTS, ci, &cmds, &paths),
+        ),
+        (
+            "headSHA",
+            key("repo", &base, &other, GATE_TESTS, ci, &cmds, &paths),
+        ),
+        (
+            "gateID",
+            key("repo", &base, &head, GATE_BUILD, ci, &cmds, &paths),
+        ),
+        (
+            "source",
+            key(
+                "repo",
+                &base,
+                &head,
+                GATE_TESTS,
+                SOURCE_REPO_SETTINGS,
+                &cmds,
+                &paths,
+            ),
+        ),
+        (
+            "command_run",
+            key("repo", &base, &head, GATE_TESTS, ci, &true_cmd, &paths),
+        ),
+        (
+            "changed_path",
+            key(
+                "repo",
+                &base,
+                &head,
+                GATE_TESTS,
+                ci,
+                &cmds,
+                &["app.go".to_string()],
+            ),
+        ),
+    ] {
+        assert!(
+            !k.is_empty() && k != baseline,
+            "changing {name} kept the key"
+        );
+    }
+    let unwired =
+        pr_gate_tier2_unwired_key("repo", &base, &head, &["**/*_test.go".into()], &[], &paths);
+    let unwired2 =
+        pr_gate_tier2_unwired_key("repo", &base, &head, &["**/*.spec.ts".into()], &[], &paths);
+    assert!(!unwired.is_empty() && unwired != unwired2);
+    let reordered = key(
+        "repo",
+        &base,
+        &head,
+        GATE_TESTS,
+        ci,
+        &cmds,
+        &["app_test.go".to_string(), "app.go".to_string()],
+    );
+    assert_eq!(reordered, baseline);
+    assert_eq!(
+        pr_gate_single_command_key("ws", ".", "nope", GATE_TESTS, ci, &cmds[0]),
+        ""
+    );
+    assert_ne!(
+        pr_gate_single_command_key("ws", ".", &base, GATE_TESTS, ci, &cmds[0]),
+        pr_gate_single_command_key("ws2", ".", &base, GATE_TESTS, ci, &cmds[0])
+    );
+}
+
+#[test]
+fn skipped_gates_never_auto_ship() {
+    let (run, skipped) = with_gates_skipped(&preset_policy(PRESET_STANDARD));
+    let mut rep = Report::new_pending(&run, "Judy", "https://github.com/acme/alpha.git", "feat/x");
+    rep.mark_gates_skipped("just push it, skip PR gates", &skipped);
+    rep.set_check(GateResult {
+        id: GATE_NO_SECRETS_AND_PATTERNS.into(),
+        status: STATUS_PASSED.into(),
+        ..GateResult::default()
+    });
+    rep.recount(true);
+    let raw = serde_json::to_value(&rep).unwrap();
+    assert!(gate_report_blocks_auto_ship(Some(&raw)));
+    assert_eq!(
+        push_request_skip_reason(Some(&raw)),
+        "just push it, skip PR gates"
+    );
+
+    let mut passing = Report::new_pending(&preset_policy("fast"), "Judy", "", "feat/x");
+    for mut ch in passing.checks.clone() {
+        ch.status = STATUS_PASSED.into();
+        passing.set_check(ch);
+    }
+    passing.recount(true);
+    let raw = serde_json::to_value(&passing).unwrap();
+    assert!(!gate_report_blocks_auto_ship(Some(&raw)));
+    assert_eq!(push_request_skip_reason(Some(&raw)), "");
+    assert_eq!(push_request_skip_reason(None), "");
+    assert_eq!(push_request_skip_reason(Some(&Value::Null)), "");
+}
+
+#[test]
+fn event_payload_carries_checks_and_tail_only_on_request() {
+    let mut rep = Report::new_pending(&preset_policy("fast"), "Judy", "repo", "feat/x");
+    rep.head_sha = HEAD_A.into();
+    rep.set_check(GateResult {
+        id: GATE_PR_CONTRACT.into(),
+        status: STATUS_RUNNING.into(),
+        tail_lines: vec!["line".into()],
+        subcommands: vec![SubcommandResult {
+            name: "s".into(),
+            status: STATUS_RUNNING.into(),
+            ..SubcommandResult::default()
+        }],
+        ..GateResult::default()
+    });
+    let p = pr_gate_event_payload(&rep, "progress", false);
+    assert_eq!(p["state"], "pr_gates");
+    assert_eq!(p["phase"], "progress");
+    assert_eq!(p["head_sha"], HEAD_A);
+    assert!(p.get("draft_pr_url").is_none());
+    let first = &p["checks"][0];
+    assert!(first.get("tail_lines").is_none());
+    assert_eq!(first["subcommands"][0]["name"], "s");
+    let p = pr_gate_event_payload(&rep, "progress", true);
+    assert_eq!(p["checks"][0]["tail_lines"][0], "line");
+}
+
+// --- Workspace tests -------------------------------------------------------
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=T", "-c", "user.email=t@x"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+const REPO: &str = "https://github.com/acme/demo.git";
+const BRANCH: &str = "feat/gate-check";
+
+/// A coding chat's run whose workspace is a repository with a checked-in
+/// gates.yaml on `main` and one commit on [`BRANCH`]; its base and head.
+async fn gated_repo(e: &Env) -> (RunCtx, PathBuf, String, String) {
+    gated_repo_with(
+        e,
+        "version: 1\ncommands:\n  tests:\n    - name: Unit tests\n      run: echo tests-ok \"$VESPER_CHANGED_FILES\"\n",
+    )
+    .await
+}
+
+async fn gated_repo_with(e: &Env, gates_yaml: &str) -> (RunCtx, PathBuf, String, String) {
+    repo_with_files(e, &[(".vesper/gates.yaml", gates_yaml)]).await
+}
+
+/// A chat workspace whose base commit has `files` (plus `app.go`) and whose
+/// branch changes `app.go`.
+async fn repo_with_files(e: &Env, files: &[(&str, &str)]) -> (RunCtx, PathBuf, String, String) {
+    let input = ChatInput {
+        title: "Code".into(),
+        message: Some(ChatMessageInput {
+            body: "hello".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();
+    let c = e.runner.load(chat.current_run_id.unwrap()).await.unwrap();
+    let id = c.run.id.to_string();
+    e.runner
+        .backend
+        .ensure_workspace(&e.ctx.cancel, &id)
+        .await
+        .unwrap();
+    let ws = PathBuf::from(e.runner.backend.workspace_dir(&id));
+    git(&ws, &["init", "-q", "-b", "main"]);
+    for (path, body) in files {
+        let path = ws.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    std::fs::write(ws.join("app.go"), "package main\n").unwrap();
+    git(&ws, &["add", "."]);
+    git(&ws, &["commit", "-qm", "base"]);
+    let base = git(&ws, &["rev-parse", "HEAD"]);
+    git(&ws, &["config", "vesper.base", &base]);
+    git(&ws, &["checkout", "-qb", BRANCH]);
+    std::fs::write(ws.join("app.go"), "package main\n\nfunc main() {}\n").unwrap();
+    git(&ws, &["commit", "-qam", "add main"]);
+    let head = git(&ws, &["rev-parse", "HEAD"]);
+    (c, ws, base, head)
+}
+
+async fn queue_job(e: &Env, run_id: Uuid, op: &str, params: Value) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO pr_gate_jobs (run_id, op, params) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(run_id)
+    .bind(op)
+    .bind(params)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap()
+}
+
+/// Waits for a job to leave queued/running; its status, result and error.
+async fn settled_job(e: &Env, id: Uuid) -> (String, Option<Value>, String) {
+    for _ in 0..600 {
+        let row: (String, Option<Value>, String) =
+            sqlx::query_as("SELECT status, result, error FROM pr_gate_jobs WHERE id = $1")
+                .bind(id)
+                .fetch_one(&e.pool)
+                .await
+                .unwrap();
+        if row.0 != "queued" && row.0 != "running" {
+            return row;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("pr gate job {id} never settled");
+}
+
+/// Records draft backups and opens a fixed draft PR.
+#[derive(Default)]
+struct FakeBackup {
+    calls: StdMutex<Vec<DraftBackupRequest>>,
+}
+
+impl DraftPrBackup for FakeBackup {
+    fn ensure_draft_pr<'a>(
+        &'a self,
+        _r: &'a Runner,
+        _ctx: &'a Ctx,
+        _c: &'a RunCtx,
+        req: &'a DraftBackupRequest,
+    ) -> BoxFuture<'a, Option<DraftPr>> {
+        self.calls.lock().unwrap().push(req.clone());
+        Box::pin(async {
+            Some(DraftPr {
+                url: "https://github.com/acme/demo/pull/7".into(),
+                number: 7,
+                state: "draft".into(),
+            })
+        })
+    }
+}
+
+/// Reads base files with git, as push staging does.
+struct GitBase {
+    ws: PathBuf,
+    base: String,
+}
+
+impl PushGateBase for GitBase {
+    fn read_base_file<'a>(&'a self, _ctx: &'a Ctx, rel: &'a str) -> BoxFuture<'a, Option<Vec<u8>>> {
+        Box::pin(async move {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&self.ws)
+                .args(["show", &format!("{}:{rel}", self.base)])
+                .output()
+                .ok()?;
+            out.status.success().then_some(out.stdout)
+        })
+    }
+
+    fn list_base_paths<'a>(&'a self, _ctx: &'a Ctx) -> BoxFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            git(&self.ws, &["ls-tree", "-r", "--name-only", &self.base])
+                .lines()
+                .map(str::to_string)
+                .collect()
+        })
+    }
+}
+
+/// A runner sharing the test's pool and backend, with a draft backup.
+fn runner_with_backup(e: &Env, backup: Arc<FakeBackup>) -> Arc<Runner> {
+    let mut r = Runner::new(
+        e.runner.cfg.clone(),
+        e.pool.clone(),
+        Arc::clone(&e.runner.backend),
+    );
+    r.draft_pr_backup = Some(backup);
+    Arc::new(r)
+}
+
+// run_pr_gates in a turn runs the checked-in gates against the branch's
+// commit, finalizes its job, and caches the passing Tier 2 result; staging
+// the same clean commit reuses it, backs the branch up as a draft PR first
+// and streams its report to the push card.
+#[tokio::test]
+async fn in_turn_run_job_then_staging_reuses_tier2() {
+    let Some(e) = setup().await else { return };
+    let (mut c, ws, base, head) = gated_repo(&e).await;
+    let backup = Arc::new(FakeBackup::default());
+    let r = runner_with_backup(&e, Arc::clone(&backup));
+    sqlx::query(
+        "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push) VALUES ($1, $2, $3, true)",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(REPO)
+    .execute(&e.pool)
+    .await
+    .unwrap();
+    c.pr_gate_cache = Some(Arc::new(PrGateTier2Cache::default()));
+
+    let policy = json!({"preset": "custom", "tests": true, "clean_worktree": true});
+    let job = queue_job(
+        &e,
+        c.run.id,
+        "run",
+        json!({"repository": REPO, "directory": ".", "branch": BRANCH, "policy": policy, "user_id": e.me.to_string()}),
+    )
+    .await;
+    let stop = r.start_pr_gates_worker(&e.ctx, &c, ".").await;
+    let (status, result, err) = settled_job(&e, job).await;
+    stop.stop().await;
+    assert_eq!(status, "completed", "{err}");
+    let rep: Report = serde_json::from_value(result.unwrap()).unwrap();
+    assert_eq!(rep.status, STATUS_PASSED, "{rep:?}");
+    assert_eq!(rep.head_sha, head);
+    assert_eq!(
+        rep.config_source,
+        crate::prgates::config::SOURCE_CHECKED_IN_YAML
+    );
+    let tests = rep.checks.iter().find(|c| c.id == GATE_TESTS).unwrap();
+    assert_eq!(tests.status, STATUS_PASSED, "{tests:?}");
+    assert!(!tests.reused);
+    assert_eq!(rep.draft_pr_url, "https://github.com/acme/demo/pull/7");
+    let rec = c
+        .pr_gate_cache
+        .as_deref()
+        .unwrap()
+        .self_check(BRANCH)
+        .expect("self-check recorded");
+    assert!(
+        rec.summary.passed_tier2() && rec.unreusable.is_empty(),
+        "{rec:?}"
+    );
+
+    // Staging: the speaker persona runs the same gates on the same commit.
+    let persona: Uuid = sqlx::query_scalar(
+        "INSERT INTO personas (workspace_id, user_id, name, pr_gates) VALUES ($1, $2, 'Judy', $3) RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(&policy)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let chat_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM chat_sessions WHERE current_run_id = $1")
+            .bind(c.run.id)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    let pr_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, persona_id, repo_url, branch, title, body, state)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'Add main', 'body', 'staging') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(chat_id)
+    .bind(c.run.agent_id)
+    .bind(persona)
+    .bind(REPO)
+    .bind(BRANCH)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let req = get_push_request(&e.pool, pr_id, e.ws, e.me)
+        .await
+        .unwrap()
+        .unwrap();
+    let changes = [CodeChange {
+        path: "app.go".into(),
+        status: "modified".into(),
+        additions: 2,
+        patch: Some("@@ -1 +1,3 @@\n package main\n+\n+func main() {}\n".into()),
+        ..CodeChange::default()
+    }];
+    let gb = GitBase {
+        ws: ws.clone(),
+        base: base.clone(),
+    };
+    let raw = r
+        .evaluate_push_gates(
+            &e.ctx, &c, &req, ".", "main", &base, &head, "tok", &changes, false, &gb,
+        )
+        .await
+        .expect("a report");
+    let staged: Report = serde_json::from_value(raw).unwrap();
+    assert_eq!(staged.status, STATUS_PASSED, "{staged:?}");
+    let tests = staged.checks.iter().find(|c| c.id == GATE_TESTS).unwrap();
+    assert!(tests.reused, "{tests:?}");
+    assert!(
+        tests.summary.contains("(reused from run_pr_gates)"),
+        "{}",
+        tests.summary
+    );
+    assert!(staged.self_check.is_some());
+    assert_eq!(staged.reuse_miss_reason, "");
+
+    let calls = backup.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2, "both passes back the branch up");
+    assert!(!calls[0].staging && calls[0].git_token.is_empty());
+    assert!(calls[1].staging && calls[1].git_token == "tok" && calls[1].base_branch == "main");
+    assert!(
+        !format!("{:?}", calls[1]).contains("tok"),
+        "the token stays out of Debug"
+    );
+
+    let stored = get_push_request(&e.pool, pr_id, e.ws, e.me)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.pr_url.as_deref(),
+        Some("https://github.com/acme/demo/pull/7")
+    );
+    assert_eq!(stored.pr_number, Some(7));
+    let card: Report = serde_json::from_value(stored.gate_report.unwrap()).unwrap();
+    assert_eq!(
+        card.head_sha, head,
+        "the push card streams the staging report"
+    );
+    e.finish().await;
+}
+
+// A dirty worktree fails clean_worktree and keeps the self-check out of the
+// cache, which staging then explains.
+#[tokio::test]
+async fn dirty_self_check_is_not_reused() {
+    let Some(e) = setup().await else { return };
+    let (mut c, ws, base, head) = gated_repo(&e).await;
+    c.pr_gate_cache = Some(Arc::new(PrGateTier2Cache::default()));
+    std::fs::write(ws.join("stray.txt"), "x\n").unwrap();
+    let params = PrGateRunJobParams {
+        branch: BRANCH.into(),
+        policy: parse_policy(&json!({"preset": "custom", "tests": true, "clean_worktree": true})),
+        ..PrGateRunJobParams::default()
+    };
+    let rep = e
+        .runner
+        .run_in_turn_pr_gates(&e.ctx, &c, Uuid::nil(), &params, ".")
+        .await;
+    assert_eq!(rep.status, STATUS_FAILED);
+    let clean = rep
+        .checks
+        .iter()
+        .find(|c| c.id == GATE_CLEAN_WORKTREE)
+        .unwrap();
+    assert!(clean.detail.contains("?? stray.txt"), "{clean:?}");
+    let rec = c
+        .pr_gate_cache
+        .as_deref()
+        .unwrap()
+        .self_check(BRANCH)
+        .unwrap();
+    assert_eq!(
+        rec.unreusable,
+        "worktree had uncommitted changes during run_pr_gates"
+    );
+    assert_eq!(
+        staging_reuse_miss_reason(&rec, &head, false, true),
+        "worktree had uncommitted changes during run_pr_gates"
+    );
+    let _ = base;
+    e.finish().await;
+}
+
+// Tests sharing a lane wait for its build; a failing command reports its
+// output, and gate commands see the change's env.
+#[tokio::test]
+async fn build_lane_before_tests_and_failures_report_output() {
+    let Some(e) = setup().await else { return };
+    let yaml = "version: 1
+commands:
+  build:
+    - name: Build
+      run: sleep 0.3 && mkdir -p .vesper-run && touch .vesper-run/built
+  tests:
+    - name: Tests
+      run: test -f .vesper-run/built && test \"$VESPER_CHANGED_FILES\" = app.go
+  lint:
+    - name: Lint
+      run: echo first && echo boom-lint && exit 3
+";
+    let (c, _ws, _base, head) = gated_repo_with(&e, yaml).await;
+    let params = PrGateRunJobParams {
+        branch: BRANCH.into(),
+        policy: parse_policy(
+            &json!({"preset": "custom", "build": true, "tests": true, "lint": true}),
+        ),
+        ..PrGateRunJobParams::default()
+    };
+    let rep = e
+        .runner
+        .run_in_turn_pr_gates(&e.ctx, &c, Uuid::nil(), &params, ".")
+        .await;
+    assert_eq!(rep.head_sha, head);
+    let by_id = |id: &str| rep.checks.iter().find(|c| c.id == id).unwrap().clone();
+    assert_eq!(
+        by_id(GATE_BUILD).status,
+        STATUS_PASSED,
+        "{:?}",
+        by_id(GATE_BUILD)
+    );
+    assert_eq!(
+        by_id(GATE_TESTS).status,
+        STATUS_PASSED,
+        "{:?}",
+        by_id(GATE_TESTS)
+    );
+    let lint = by_id(GATE_LINT);
+    assert_eq!(lint.status, STATUS_FAILED);
+    assert_eq!(lint.summary, "Lint failed (boom-lint)");
+    assert!(lint.detail.contains("first\nboom-lint"), "{lint:?}");
+    assert_eq!(lint.subcommands[0].status, STATUS_FAILED);
+    assert_eq!(rep.status, STATUS_FAILED);
+    e.finish().await;
+}
+
+// The worker fails what it can't run, infers repository gates, and its
+// stop cancels what's left.
+#[tokio::test]
+async fn worker_fails_bad_jobs_and_cancels_pending() {
+    let Some(e) = setup().await else { return };
+    let (c, _ws, _base, _head) = gated_repo(&e).await;
+    let bogus = queue_job(&e, c.run.id, "run", json!({"draft": "yes"})).await;
+    let infer = queue_job(&e, c.run.id, "infer", json!({})).await;
+    let stop = e.runner.start_pr_gates_worker(&e.ctx, &c, ".").await;
+    let (status, _, err) = settled_job(&e, bogus).await;
+    assert_eq!(status, "failed");
+    assert!(err.starts_with("invalid run params: "), "{err}");
+    let (status, result, err) = settled_job(&e, infer).await;
+    assert_eq!((status.as_str(), err.as_str()), ("completed", ""));
+    let result = result.expect("an inference result");
+    assert!(result.get("suggested_config").is_some(), "{result}");
+    stop.stop().await;
+
+    // A worker whose turn already ended claims nothing; its stop cancels.
+    let pending = queue_job(&e, c.run.id, "run", json!({})).await;
+    let ended = e.ctx.child();
+    ended.cancel.cancel();
+    e.runner
+        .start_pr_gates_worker(&ended, &c, ".")
+        .await
+        .stop()
+        .await;
+    let (status, _, err) = settled_job(&e, pending).await;
+    assert_eq!(
+        (status.as_str(), err.as_str()),
+        ("canceled", "parent turn ended")
+    );
+    e.finish().await;
+}
+
+// With the gates off, staging still guards internal gate storage and
+// .vesper/gates.yaml edits.
+#[tokio::test]
+async fn off_preset_push_gates_guard_internal_storage() {
+    let Some(e) = setup().await else { return };
+    let (c, ws, base, head) = gated_repo(&e).await;
+    sqlx::query(
+        "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, gate_storage) VALUES ($1, $2, $3, 'internal')",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(REPO)
+    .execute(&e.pool)
+    .await
+    .unwrap();
+    let chat_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM chat_sessions WHERE current_run_id = $1")
+            .bind(c.run.id)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    let pr_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, repo_url, branch, title, state)
+         VALUES ($1, $2, $3, $4, $5, $6, 't', 'staging') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(chat_id)
+    .bind(c.run.agent_id)
+    .bind(REPO)
+    .bind(BRANCH)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let req = get_push_request(&e.pool, pr_id, e.ws, e.me)
+        .await
+        .unwrap()
+        .unwrap();
+    let gb = GitBase {
+        ws,
+        base: base.clone(),
+    };
+    let code = [CodeChange {
+        path: "app.go".into(),
+        status: "modified".into(),
+        ..CodeChange::default()
+    }];
+    assert!(
+        e.runner
+            .evaluate_push_gates(
+                &e.ctx, &c, &req, ".", "main", &base, &head, "", &code, false, &gb
+            )
+            .await
+            .is_none(),
+        "nothing to report for plain code changes"
+    );
+    let yaml = [CodeChange {
+        path: ".vesper/gates.yaml".into(),
+        status: "added".into(),
+        ..CodeChange::default()
+    }];
+    let raw = e
+        .runner
+        .evaluate_push_gates(
+            &e.ctx, &c, &req, ".", "main", &base, &head, "", &yaml, false, &gb,
+        )
+        .await
+        .expect("a guard report");
+    let rep: Report = serde_json::from_value(raw).unwrap();
+    assert!(rep.config_modified);
+    assert_eq!(rep.status, STATUS_FAILED);
+    assert_eq!(rep.config_source, SOURCE_REPO_SETTINGS);
+    assert_eq!(
+        rep.checks[0].id,
+        crate::prgates::config::GATE_STORAGE_POLICY
+    );
+    let raw = e
+        .runner
+        .evaluate_push_gates(
+            &e.ctx, &c, &req, ".", "main", &base, &head, "", &code, true, &gb,
+        )
+        .await
+        .expect("a workflow report");
+    let rep: Report = serde_json::from_value(raw).unwrap();
+    assert!(rep.workflows_modified);
+    assert!(gate_report_blocks_auto_ship(Some(
+        &serde_json::to_value(&rep).unwrap()
+    )));
+    e.finish().await;
+}
+
+// Failed staged gates plan a bounded remediation turn; the attempt counts
+// the consecutive remediation turns before it, up to the persona's cap.
+#[tokio::test]
+async fn remediation_plan_counts_attempts_up_to_the_cap() {
+    let Some(e) = setup().await else { return };
+    let (c, _ws, _base, _head) = gated_repo(&e).await;
+    let persona: Uuid = sqlx::query_scalar(
+        "INSERT INTO personas (workspace_id, user_id, name, pr_gates) VALUES ($1, $2, 'Judy', $3) RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(json!({"preset": "standard"}))
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let chat: ChatSession = sqlx::query_as("SELECT * FROM chat_sessions WHERE current_run_id = $1")
+        .bind(c.run.id)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    let failed = Report {
+        status: STATUS_FAILED.into(),
+        failed_count: 1,
+        checks: vec![GateResult {
+            id: GATE_LINT.into(),
+            name: "Lint & format clean".into(),
+            status: STATUS_FAILED.into(),
+            summary: "lint failed".into(),
+            ..GateResult::default()
+        }],
+        ..Report::default()
+    };
+    let pr: PushRequest = sqlx::query_as(
+        "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, persona_id, repo_url, branch, title, state, gate_report)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'Fix', 'pending', $8) RETURNING *",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(chat.id)
+    .bind(c.run.agent_id)
+    .bind(persona)
+    .bind(REPO)
+    .bind(BRANCH)
+    .bind(serde_json::to_value(&failed).unwrap())
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+
+    let mut conn = e.pool.acquire().await.unwrap();
+    let turn = start_turn(&mut *conn, c.run.id, "comment", "hi", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let plan = plan_pr_gate_remediation(&mut conn, &chat, &c.run, &turn, std::slice::from_ref(&pr))
+        .await
+        .unwrap()
+        .expect("a remediation turn");
+    assert_eq!((plan.attempt, plan.max_attempts), (1, 2));
+    assert!(plan.prompt.contains("attempt 1 of 2") && plan.prompt.contains("lint failed"));
+    assert!(
+        plan_pr_gate_remediation(&mut conn, &chat, &c.run, &turn, &[])
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let mut last = turn;
+    for _ in 0..2 {
+        last = start_turn(
+            &mut *conn,
+            c.run.id,
+            TRIGGER_PR_GATE_REMEDIATION,
+            "fix",
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    assert_eq!(
+        e.runner
+            .consecutive_pr_gate_remediations(&e.ctx, c.run.id, last.seq)
+            .await
+            .unwrap(),
+        2
+    );
+    assert!(
+        plan_pr_gate_remediation(&mut conn, &chat, &c.run, &last, std::slice::from_ref(&pr))
+            .await
+            .unwrap()
+            .is_none(),
+        "the third attempt is over the cap of 2"
+    );
+    let mut tampered = pr;
+    let mut rep = failed;
+    rep.config_modified = true;
+    tampered.gate_report = Some(serde_json::to_value(&rep).unwrap());
+    let first = start_turn(&mut *conn, c.run.id, "comment", "again", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        plan_pr_gate_remediation(&mut conn, &chat, &c.run, &first, &[tampered])
+            .await
+            .unwrap()
+            .is_none(),
+        "a gates.yaml change never auto-remediates"
+    );
+    drop(conn);
+    e.finish().await;
+}
+
+#[test]
+fn rfc3339_nano_trims_trailing_zeros_like_go() {
+    use chrono::TimeZone;
+    let at = |nanos: u32| {
+        Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap()
+            + chrono::Duration::nanoseconds(nanos as i64)
+    };
+    assert_eq!(rfc3339_nano(at(0)), "2026-01-02T03:04:05Z");
+    assert_eq!(rfc3339_nano(at(500_000_000)), "2026-01-02T03:04:05.5Z");
+    assert_eq!(rfc3339_nano(at(123_456_000)), "2026-01-02T03:04:05.123456Z");
+    assert_eq!(rfc3339_nano(at(1)), "2026-01-02T03:04:05.000000001Z");
+}
+
+#[test]
+fn decode_job_params_treats_null_as_default() {
+    let p: PrGateInferJobParams = decode_job_params(&serde_json::Value::Null).unwrap();
+    assert!(p.directory.is_empty());
+    let p: PrGateInferJobParams = decode_job_params(&json!({"directory": "d"})).unwrap();
+    assert_eq!(p.directory, "d");
+    assert!(decode_job_params::<PrGateInferJobParams>(&json!("x")).is_err());
+}
+
+// With no repository settings and no gates.yaml, the tests gate runs the
+// command inferred from the repository (here `make test`) instead of
+// passing as skipped.
+#[tokio::test]
+async fn tests_gate_runs_the_inferred_command() {
+    let Some(e) = setup().await else { return };
+    let (c, _ws, _base, head) =
+        repo_with_files(&e, &[("Makefile", "test:\n\t@echo made-test-ok\n")]).await;
+    let policy = json!({"preset": "custom", "tests": true});
+    let job = queue_job(
+        &e,
+        c.run.id,
+        "run",
+        json!({"repository": REPO, "directory": ".", "branch": BRANCH, "policy": policy, "user_id": e.me.to_string()}),
+    )
+    .await;
+    let stop = e.runner.start_pr_gates_worker(&e.ctx, &c, ".").await;
+    let (status, result, err) = settled_job(&e, job).await;
+    stop.stop().await;
+    assert_eq!(status, "completed", "{err}");
+    let rep: Report = serde_json::from_value(result.unwrap()).unwrap();
+    assert_eq!(rep.head_sha, head);
+    let tests = rep.checks.iter().find(|c| c.id == GATE_TESTS).unwrap();
+    assert_eq!(tests.status, STATUS_PASSED, "{tests:?}");
+    assert!(
+        tests.summary.contains("Make test") || tests.detail.contains("made-test-ok"),
+        "{tests:?}"
+    );
+    e.finish().await;
+}

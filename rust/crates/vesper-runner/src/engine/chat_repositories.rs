@@ -1,6 +1,11 @@
-//! A coding chat's repositories. Stub until
-//! `server/internal/runner/chat_repositories.go` is ported in a later Phase 1c
-//! commit; the runner core calls it through these methods (see `runner.rs`).
+//! A coding chat's repositories. Port of
+//! `server/internal/runner/chat_repositories.go`.
+//!
+//! Go reads a checkout's directory from the context (`inRepository`); here
+//! it is a `git_dir` argument. `chat_test_environment_script` reads the
+//! persona's and space's Nix settings itself (the part of Go's
+//! `resolveChatVMDeps` it needs): `vm_deps.go` isn't ported, so it doesn't
+//! set the backend's nixpkgs pin as a side effect as Go's does.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -10,14 +15,24 @@ use sqlx::PgConnection;
 use vesper_core::error::AppError;
 use vesper_harness::core::TurnResult;
 
-use super::execution::{Ctx, db};
+use super::backend::shell_quote;
+use super::code_review::is_commit;
+use super::codechanges::{CodeChange, apply_code_change_budget};
+use super::dependencies::chat_dependency_setup_script;
+use super::execution::{Ctx, cancellable, db};
 use super::prepare::ChatContextSources;
 use super::runner_lifecycle::{RunCtx, Runner};
+use super::testenv::test_files_script;
 use crate::personas::store::get_persona;
 use crate::repositories::store::list_repository_sources;
+use crate::runs::PURPOSE_CHAT;
 use crate::runs::chat_personas::chat_speaker_id;
-use crate::store::models::{ChatSession, PushRequest};
+use crate::store::chat as qc;
+use crate::store::chat_spaces::get_chat_space_by_id;
+use crate::store::models::{ChatRepository, ChatSession, PushRequest};
 use crate::store::{code_review as qcr, repositories as qrepo};
+use crate::testenv::Recipe;
+use crate::vmdeps;
 
 /// The chat's repositories for its turn's instructions, refreshed even when a
 /// harness session is resumed (Go `chatRepositoryNote`). The PR gate prompt
@@ -139,47 +154,265 @@ pub fn push_state_note(p: &PushRequest) -> String {
 }
 
 impl Runner {
-    /// Ported with chat_repositories.go in a later Phase 1c commit.
+    /// The commit each of the chat's checkouts starts this turn from, by
+    /// repository ("" when it has none yet). `None` when they can't be read.
     pub async fn chat_repository_bases(
         &self,
-        _ctx: &Ctx,
-        _c: &RunCtx,
+        ctx: &Ctx,
+        c: &RunCtx,
     ) -> Option<HashMap<String, String>> {
-        None
+        let repos = self.chat_repositories_of(ctx, c).await?;
+        let mut out = HashMap::new();
+        let run_id = c.run.id.to_string();
+        for repo in repos {
+            out.insert(
+                repo.repo_url.clone(),
+                self.repository_base(ctx, &run_id, &repo.directory).await,
+            );
+        }
+        Some(out)
     }
 
-    /// Ported with chat_repositories.go in a later Phase 1c commit.
-    pub async fn chat_test_environment_script(&self, _ctx: &Ctx, _c: &RunCtx) -> Option<String> {
-        None
+    /// `workspaceBase` in a checkout: its HEAD commit, "" when it has none.
+    async fn repository_base(&self, ctx: &Ctx, run_id: &str, git_dir: &str) -> String {
+        match self
+            .git_cmd(
+                ctx,
+                run_id,
+                git_dir,
+                None,
+                1 << 10,
+                &["rev-parse", "--verify", "-q", "HEAD"],
+            )
+            .await
+        {
+            Ok((out, _, 0)) => {
+                let base = String::from_utf8_lossy(&out).trim().to_string();
+                if is_commit(&base) {
+                    base
+                } else {
+                    String::new()
+                }
+            }
+            _ => String::new(),
+        }
     }
 
-    /// A coding chat's pushed branches by repository (Go
-    /// `chatRepositoryBranches`). Ported with chat_repositories.go in a later
-    /// Phase 1c commit (it needs `chatPushedBranches`); until then none are
-    /// reported, so `finish_chat_turn` records no branches.
+    /// The chat's repositories, `None` when the chat or they can't be read.
+    async fn chat_repositories_of(&self, ctx: &Ctx, c: &RunCtx) -> Option<Vec<ChatRepository>> {
+        let chat = cancellable(ctx, async {
+            qc::chat_session_for_run(&self.pool, Some(c.run.id))
+                .await
+                .map_err(db)
+        })
+        .await
+        .ok()??;
+        cancellable(ctx, async {
+            qrepo::chat_repositories(&self.pool, chat.id)
+                .await
+                .map_err(db)
+        })
+        .await
+        .ok()
+    }
+
+    /// What a coding chat's setup runs after its checkouts: the active
+    /// repository's dependency installs, test environment packages and
+    /// (with no recipe yet) the files inference reads, or only the
+    /// persona's and space's packages. `None` when the chat can't be read.
+    pub async fn chat_test_environment_script(&self, ctx: &Ctx, c: &RunCtx) -> Option<String> {
+        let chat = cancellable(ctx, async {
+            qc::chat_session_for_run(&self.pool, Some(c.run.id))
+                .await
+                .map_err(db)
+        })
+        .await
+        .ok()??;
+        let (nix_on, preinstall) = self.chat_nix_preinstall(ctx, c, &chat).await;
+        if let Some(active) = &chat.repo_url {
+            let repos = cancellable(ctx, async {
+                qrepo::chat_repositories(&self.pool, chat.id)
+                    .await
+                    .map_err(db)
+            })
+            .await
+            .ok()?;
+            if let Some(repo) = repos.iter().find(|r| &r.repo_url == active) {
+                let key = self.test_env_repo(ctx, c).await;
+                let (mut recipe, found) = self.load_test_env(ctx, c, &key).await;
+                let mut nix_script = String::new();
+                if nix_on {
+                    if !preinstall.is_empty() {
+                        recipe = recipe.add_nix_packages(&preinstall).0;
+                    }
+                    nix_script = recipe.nix_install_script();
+                }
+                let infer = if found {
+                    String::new()
+                } else {
+                    test_files_script()
+                };
+                return Some(format!(
+                    "(cd {}\n{}\n{nix_script}{infer})\n",
+                    shell_quote(&repo.directory),
+                    chat_dependency_setup_script()
+                ));
+            }
+        }
+        if !preinstall.is_empty() {
+            return Some(
+                Recipe::default()
+                    .add_nix_packages(&preinstall)
+                    .0
+                    .nix_install_script(),
+            );
+        }
+        Some(String::new())
+    }
+
+    /// Whether the speaking persona may install Nix packages, and the
+    /// `nixpkgs#` packages its and the chat's space's settings preinstall
+    /// (none when it may not). The part of Go's `resolveChatVMDeps` the test
+    /// environment script reads.
+    async fn chat_nix_preinstall(
+        &self,
+        ctx: &Ctx,
+        c: &RunCtx,
+        chat: &ChatSession,
+    ) -> (bool, Vec<String>) {
+        let mut persona = vmdeps::default_persona_config(true);
+        let mut space = vmdeps::default_space_config();
+        if c.run.purpose == PURPOSE_CHAT {
+            if let Some(speaker) = chat_speaker_id(chat)
+                && let Ok(Some(p)) = cancellable(ctx, async {
+                    get_persona(&self.pool, speaker, chat.workspace_id, chat.created_by)
+                        .await
+                        .map_err(db)
+                })
+                .await
+            {
+                persona = vmdeps::parse_persona_config(
+                    &serde_json::to_vec(&p.vm_deps).unwrap_or_default(),
+                    p.can_code,
+                );
+            }
+            if let Some(space_id) = chat.space_id
+                && let Ok(Some(sp)) = cancellable(ctx, async {
+                    get_chat_space_by_id(&self.pool, space_id).await.map_err(db)
+                })
+                .await
+            {
+                space = vmdeps::parse_space_config(
+                    &serde_json::to_vec(&sp.vm_deps).unwrap_or_default(),
+                );
+            }
+        }
+        if persona.nix_policy == vmdeps::NIX_POLICY_DISABLED {
+            return (false, Vec::new());
+        }
+        let preinstall = space
+            .nix_packages
+            .iter()
+            .chain(&persona.preinstalled_packages)
+            .map(|p| format!("nixpkgs#{p}"))
+            .collect();
+        (true, preinstall)
+    }
+
+    /// A coding chat's pushed branches by repository; empty when they can't
+    /// be read.
     pub async fn chat_repository_branches(
         &self,
-        _ctx: &Ctx,
-        _c: &RunCtx,
+        ctx: &Ctx,
+        c: &RunCtx,
     ) -> HashMap<String, Vec<String>> {
-        HashMap::new()
+        let mut out = HashMap::new();
+        let Some(repos) = self.chat_repositories_of(ctx, c).await else {
+            return out;
+        };
+        for repo in repos {
+            let branches = self.chat_pushed_branches(ctx, c, &repo.directory).await;
+            out.insert(repo.repo_url, branches);
+        }
+        out
     }
 
-    /// The changes JSON for a coding chat's reply. Ported with
-    /// chat_repositories.go in a later Phase 1c commit; until then it is
-    /// empty, so no reply carries code changes.
+    /// The changes JSON for a coding chat's reply: each checkout's changes
+    /// since its base (from `bases`, else its `vesper.base` config), naming
+    /// its repository, within one budget. Without repository bases, the
+    /// workspace's changes since `code_base`.
     #[allow(clippy::too_many_arguments)]
     pub async fn chat_repository_code_changes(
         &self,
-        _ctx: &Ctx,
-        _c: &RunCtx,
-        _bases: Option<&HashMap<String, String>>,
-        _code_base: Option<&str>,
-        _sensitive: &HashMap<String, String>,
-        _res: &TurnResult,
-        _code: i32,
-        _wait_err: Option<&str>,
+        ctx: &Ctx,
+        c: &RunCtx,
+        bases: Option<&HashMap<String, String>>,
+        code_base: Option<&str>,
+        sensitive: &HashMap<String, String>,
+        res: &TurnResult,
+        code: i32,
+        wait_err: Option<&str>,
     ) -> Vec<u8> {
-        Vec::new()
+        let Some(bases) = bases.filter(|b| !b.is_empty()) else {
+            return self
+                .chat_code_changes(
+                    ctx,
+                    c,
+                    "",
+                    code_base.unwrap_or_default(),
+                    sensitive,
+                    res,
+                    code,
+                    wait_err,
+                )
+                .await;
+        };
+        let Some(repos) = self.chat_repositories_of(ctx, c).await else {
+            return b"[]".to_vec();
+        };
+        let run_id = c.run.id.to_string();
+        let mut all: Vec<CodeChange> = Vec::new();
+        for repo in &repos {
+            let mut base = bases.get(&repo.repo_url).cloned().unwrap_or_default();
+            if base.is_empty()
+                && let Ok((out, _, 0)) = self
+                    .git_cmd(
+                        ctx,
+                        &run_id,
+                        &repo.directory,
+                        None,
+                        1024,
+                        &["config", "--get", "vesper.base"],
+                    )
+                    .await
+            {
+                base = String::from_utf8_lossy(&out).trim().to_string();
+            }
+            if !is_commit(&base) {
+                continue;
+            }
+            let raw = self
+                .chat_code_changes(
+                    ctx,
+                    c,
+                    &repo.directory,
+                    &base,
+                    sensitive,
+                    res,
+                    code,
+                    wait_err,
+                )
+                .await;
+            let mut changes: Vec<CodeChange> = serde_json::from_slice(&raw).unwrap_or_default();
+            for ch in &mut changes {
+                ch.repository = repo.repo_url.clone();
+            }
+            all.extend(changes);
+        }
+        serde_json::to_vec(&apply_code_change_budget(all)).unwrap_or_else(|_| b"[]".to_vec())
     }
 }
+
+#[cfg(test)]
+#[path = "chat_repositories_tests.rs"]
+mod tests;

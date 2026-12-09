@@ -1,11 +1,9 @@
 //! Starting a queued run: its workspace and setup. Port of
 //! `server/internal/runner/runner_start.go`.
 //!
-//! Partial port: setup builds on `prepare.go`, `checkpoint.go`, `repomap.go`
-//! and `dependencies.go` through the stubs listed in `runner.rs`, and leaves
-//! out the test-environment recipe (`loadTestEnv`, `inferTestEnv`,
-//! `NixInstallScript`, `testFilesScript`), which needs the unported
-//! `testenv` package. Without a recipe those add nothing to the script.
+//! Setup builds on `prepare.go`, `checkpoint.go`, `repomap.go`,
+//! `testenv.go` and `dependencies.go`; the parts of those still stubbed are
+//! listed in `runner.rs`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,7 +21,7 @@ use super::process::capture_process;
 use super::repomap::REPO_MAP_EVENT;
 use super::runner_lifecycle::{RunCtx, Runner, redact};
 use super::subagent_worktree::last_lines;
-use super::testenv::take_test_files;
+use super::testenv::{take_test_files, test_files_script};
 use crate::runs::{self, VERB_RUN_FAILED, is_chat_purpose};
 use crate::store::models::Run;
 use crate::store::{chat as qc, runner as qr, runs as qs};
@@ -258,6 +256,10 @@ impl Runner {
                 }
             }
         }
+        // The repository's test environment: install its tools, or, the
+        // first time, report the files a first recipe is inferred from.
+        let test_repo = self.test_env_repo(ctx, &c).await;
+        let (recipe, has_recipe) = self.load_test_env(ctx, &c, &test_repo).await;
         if chat {
             script = match self.chat_setup_script(ctx, &c).await {
                 Ok(s) => s,
@@ -289,8 +291,10 @@ impl Runner {
                 .unwrap_or_default();
             script = format!("{script}\n{done}{test_env}");
         } else {
-            // Go appends the recipe's NixInstallScript, "" without a recipe.
-            script.push('\n');
+            script = format!("{script}\n{}", recipe.nix_install_script());
+            if !test_repo.is_empty() && !has_recipe && c.spec.services.is_empty() {
+                script.push_str(&test_files_script());
+            }
         }
         self.event(
             ctx,
@@ -347,8 +351,8 @@ impl Runner {
             }
             self.add_timing(run.id, setup_start.elapsed(), Duration::ZERO)
                 .await;
-            // The test files feed inferTestEnv, which comes with testenv.
-            (output, _) = take_test_files(&redact(&out, &env));
+            let test_files;
+            (output, test_files) = take_test_files(&redact(&out, &env));
             if let Some((log, commit, r#ref)) = self.take_base_commit(&output) {
                 output = log;
                 base_commit = Some((commit, r#ref));
@@ -365,6 +369,8 @@ impl Runner {
                 .await;
                 return;
             }
+            self.infer_test_env(ctx, &c, &test_repo, test_files.as_ref())
+                .await;
         }
         if chat {
             self.record_recovered_chat_checkpoints(ctx, run.id, &output)
