@@ -614,49 +614,8 @@ impl PushGitHub for FakeGitHub {
     }
 }
 
-/// Fails the gates when the change adds a file the base doesn't have.
-struct Gates;
-
-impl PushGateEvaluator for Gates {
-    fn evaluate<'a>(
-        &'a self,
-        _runner: &'a Runner,
-        ctx: &'a Ctx,
-        _c: &'a RunCtx,
-        req: &'a PushRequest,
-        _dir: &'a str,
-        base_branch: &'a str,
-        _base_sha: &'a str,
-        _head_sha: &'a str,
-        _token: &'a str,
-        changes: &'a [CodeChange],
-        _workflows_changed: bool,
-        base: &'a dyn GateBaseTree,
-    ) -> BoxFuture<'a, Option<Value>> {
-        Box::pin(async move {
-            assert_eq!(base_branch, "main");
-            assert_eq!(
-                base.read_file(ctx, "README.md", 100).await.as_deref(),
-                Some(&b"hello\n"[..])
-            );
-            assert_eq!(base.read_file(ctx, "new.txt", 100).await, None);
-            assert_eq!(base.list_paths(ctx).await, vec!["README.md"]);
-            let status = if req.branch == "feat/x" && changes.iter().any(|c| c.path == "new.txt") {
-                "failed"
-            } else {
-                "passed"
-            };
-            Some(json!({"status": status}))
-        })
-    }
-
-    fn blocks_auto_ship(&self, report: Option<&Value>) -> bool {
-        report.is_some_and(|r| r["status"] == "failed")
-    }
-}
-
 // A repository the person always allows ships at once, unless the PR gates
-// hold it.
+// hold it: a change to `.vesper/gates.yaml` always waits for the person.
 #[tokio::test]
 async fn auto_ships_unless_gates_block() {
     let Some(mut e) = setup().await else { return };
@@ -665,9 +624,12 @@ async fn auto_ships_unless_gates_block() {
     with(&mut e, |r| {
         r.secrets = Some(Arc::new(Token));
         r.push_github = Some(gh.clone());
-        r.push_gates = Some(Arc::new(Gates));
     });
     let (c, checkout, _) = coding_chat(&e).await;
+    std::fs::create_dir_all(checkout.join(".vesper")).unwrap();
+    std::fs::write(checkout.join(".vesper/gates.yaml"), "gates: []\n").unwrap();
+    git(&checkout, &["add", ".vesper/gates.yaml"]);
+    git(&checkout, &["commit", "-qm", "Change gates"]);
     sqlx::query(
         "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push) VALUES ($1, $2, $3, true)",
     )
@@ -680,12 +642,11 @@ async fn auto_ships_unless_gates_block() {
 
     let id = request(&e, &c, URL, "feat/x").await;
     let pending = e.runner.stage_push_requests(&e.ctx, &c).await;
-    assert_eq!(pending.len(), 1, "failed gates hold the request");
+    assert_eq!(pending.len(), 1, "a gates.yaml change holds the request");
     let r = push_request(&e, id).await;
-    assert_eq!(
-        (r.state.as_str(), r.gate_report),
-        ("pending", Some(json!({"status": "failed"})))
-    );
+    assert_eq!(r.state, "pending");
+    let report = r.gate_report.expect("a gate report");
+    assert_eq!(report["config_modified"], json!(true), "{report}");
     assert!(gh.shipped.lock().unwrap().is_empty());
 
     git(&checkout, &["checkout", "-q", "-b", "feat/y", "main"]);

@@ -15,16 +15,13 @@
 //!      bundle and pushes to the repository's https URL, never to a remote
 //!      the checkout names.
 //!
-//! Partial port. Three domains it calls aren't ported, each behind a
+//! Partial port. Two domains it calls aren't ported, each behind a
 //! stand-in on [`Runner`] (without one the feature is off, never faked):
 //! - [`PushGitHub`] (`Runner::push_github`), Go's `pushreq` GitHub client,
 //!   `Ship`/`Finish` and checkpoint cleanup: without it nothing auto-ships
 //!   (a staged request waits for the person), an existing draft pull
 //!   request isn't promoted, and checkpoints aren't checked against or
 //!   dropped for pull requests.
-//! - [`PushGateEvaluator`] (`Runner::push_gates`), Go's `pr_gates.go`
-//!   (`evaluatePushGates`, `gateReportBlocksAutoShip`): without it no gate
-//!   report is recorded.
 //! - [`HostGitPusher`] (`Runner::host_git`), Go's `microvm_git.go`
 //!   (`stageOnHost`, `pushCheckpointOnHost`): the microVM backend pushes from
 //!   the host; without it staging and chat checkpoints fail there.
@@ -47,6 +44,7 @@ use super::code_review::{Commit, is_commit};
 use super::codechanges::{CodeChange, apply_code_change_budget, parse_code_changes};
 use super::codechanges_run::CODE_DIFF_READ_LIMIT;
 use super::execution::{Ctx, cancellable, db};
+use super::pr_gates::{PR_GATE_MAX_FILE_BYTES, PushGateBase, gate_report_blocks_auto_ship};
 use super::runner_lifecycle::{RunCtx, Runner, redact};
 use crate::repositories::{CHECKPOINT_REF_PREFIX, LEGACY_CHECKPOINT_PREFIX};
 use crate::store::code_review::{
@@ -418,47 +416,6 @@ pub trait PushGitHub: Send + Sync {
     ) -> BoxFuture<'a, Result<(), AppError>>;
 }
 
-/// What the PR gates read of a staged change's base tree (Go passes these as
-/// closures to `evaluatePushGates`).
-pub trait GateBaseTree: Send + Sync {
-    /// A file at the base commit, at most `limit` bytes; `None` when it isn't
-    /// there.
-    fn read_file<'a>(
-        &'a self,
-        ctx: &'a Ctx,
-        rel_path: &'a str,
-        limit: usize,
-    ) -> BoxFuture<'a, Option<Vec<u8>>>;
-    /// Every path at the base commit.
-    fn list_paths<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, Vec<String>>;
-}
-
-/// What a staged push request is checked against: a stand-in for Go's
-/// `pr_gates.go` (`evaluatePushGates`, `gateReportBlocksAutoShip`) until it
-/// is ported.
-pub trait PushGateEvaluator: Send + Sync {
-    /// The gate report to store on the staged request, `None` for none.
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate<'a>(
-        &'a self,
-        runner: &'a Runner,
-        ctx: &'a Ctx,
-        c: &'a RunCtx,
-        req: &'a PushRequest,
-        dir: &'a str,
-        base_branch: &'a str,
-        base_sha: &'a str,
-        head_sha: &'a str,
-        token: &'a str,
-        changes: &'a [CodeChange],
-        workflows_changed: bool,
-        base: &'a dyn GateBaseTree,
-    ) -> BoxFuture<'a, Option<Value>>;
-
-    /// Whether a stored gate report keeps the request from auto-shipping.
-    fn blocks_auto_ship(&self, report: Option<&Value>) -> bool;
-}
-
 /// Pushes from the runner's host instead of the workspace: a stand-in for
 /// Go's `microvm_git.go` (`stageOnHost`, `pushCheckpointOnHost`), which the
 /// microVM backend needs, until it is ported.
@@ -502,12 +459,11 @@ struct WorkspaceBaseTree<'r> {
     base: String,
 }
 
-impl GateBaseTree for WorkspaceBaseTree<'_> {
-    fn read_file<'a>(
+impl PushGateBase for WorkspaceBaseTree<'_> {
+    fn read_base_file<'a>(
         &'a self,
         ctx: &'a Ctx,
         rel_path: &'a str,
-        limit: usize,
     ) -> BoxFuture<'a, Option<Vec<u8>>> {
         Box::pin(async move {
             let spec = format!("{}:{rel_path}", self.base);
@@ -518,7 +474,7 @@ impl GateBaseTree for WorkspaceBaseTree<'_> {
                     &self.run_id,
                     &self.git_dir,
                     None,
-                    limit,
+                    PR_GATE_MAX_FILE_BYTES,
                     &["show", &spec],
                 )
                 .await
@@ -529,7 +485,7 @@ impl GateBaseTree for WorkspaceBaseTree<'_> {
         })
     }
 
-    fn list_paths<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, Vec<String>> {
+    fn list_base_paths<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, Vec<String>> {
         Box::pin(async move {
             match self
                 .runner
@@ -919,42 +875,6 @@ impl Runner {
         }
     }
 
-    /// The gate report of a staged change, through the
-    /// [`PushGateEvaluator`] stand-in; `None` without one.
-    #[allow(clippy::too_many_arguments)]
-    async fn evaluate_push_gates(
-        &self,
-        ctx: &Ctx,
-        c: &RunCtx,
-        req: &PushRequest,
-        dir: &str,
-        base_branch: &str,
-        base_sha: &str,
-        head_sha: &str,
-        token: &str,
-        changes: &[CodeChange],
-        workflows_changed: bool,
-        base: &dyn GateBaseTree,
-    ) -> Option<Value> {
-        let gates = self.push_gates.as_ref()?;
-        gates
-            .evaluate(
-                self,
-                ctx,
-                c,
-                req,
-                dir,
-                base_branch,
-                base_sha,
-                head_sha,
-                token,
-                changes,
-                workflows_changed,
-                base,
-            )
-            .await
-    }
-
     /// Handles a non-draft request_push whose branch tip is already on
     /// GitHub as an open draft PR (for example after a draft push followed
     /// by git fetch), staging it for gate evaluation and ready-for-review
@@ -1149,12 +1069,7 @@ impl Runner {
     /// auto-shipping (no longer pending). Without the [`PushGitHub`]
     /// stand-in nothing auto-ships: the request waits for the person.
     async fn auto_ship(&self, ctx: &Ctx, req: &PushRequest, token: &str) -> bool {
-        let blocks = match &self.push_gates {
-            Some(g) => g.blocks_auto_ship(req.gate_report.as_ref()),
-            // No evaluator records no report; any other report is unknown
-            // here, so it holds the request.
-            None => req.gate_report.as_ref().is_some_and(|r| !r.is_null()),
-        };
+        let blocks = gate_report_blocks_auto_ship(req.gate_report.as_ref());
         if blocks {
             tracing::info!(id = %req.id, branch = %req.branch, "skip auto-ship due to PR quality gates");
             return false;

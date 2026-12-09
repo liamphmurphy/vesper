@@ -44,6 +44,7 @@ use super::codechanges_run::CODE_DIFF_READ_LIMIT;
 use super::execution::{Ctx, cancellable, control, db};
 use super::hold::go_duration;
 use super::process::{LineFn, capture_process_streaming};
+use super::push_staging::last_line;
 use super::runner::StopFn;
 use super::runner_lifecycle::{RunCtx, Runner, redact};
 use super::runner_start::ws_id;
@@ -95,7 +96,7 @@ use crate::store::runs::recent_run_turn_triggers;
 pub const PR_GATE_WORKER_POLL: Duration = Duration::from_millis(40);
 const PR_GATE_OUTPUT_TAIL_SIZE: usize = 4096;
 const PR_GATE_MAX_SCAN_FILES: usize = 32;
-const PR_GATE_MAX_FILE_BYTES: usize = 65536;
+pub(crate) const PR_GATE_MAX_FILE_BYTES: usize = 65536;
 const PR_GATE_MAX_TOTAL_BYTES: usize = 512 * 1024;
 const PR_GATE_HISTORY_MAX_ENTRIES: usize = 512;
 
@@ -109,21 +110,6 @@ fn is_commit(s: &str) -> bool {
 /// Go's `inRepository`: "." is the workspace root.
 fn in_repository(dir: &str) -> &str {
     if dir == "." { "" } else { dir }
-}
-
-/// The last non-empty output line, else the error (Go push_staging.go's
-/// `lastLine`, kept private here until that file is ported).
-fn gate_last_line(out: &str, err: Option<&str>) -> String {
-    if let Some(l) = out
-        .trim()
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-    {
-        return l.strip_prefix("vesper: ").unwrap_or(l).to_string();
-    }
-    err.map_or_else(|| "no output".to_string(), str::to_string)
 }
 
 fn rfc3339_nano(t: DateTime<Utc>) -> String {
@@ -851,9 +837,7 @@ impl Runner {
     /// internal storage, a `.vesper/gates.yaml` change nor a workflow change
     /// needs a report. `workflows_changed` is staging's own finding that a
     /// commit touches `.github/workflows/` (the diff is checked too).
-    // push_staging.rs (ported separately) calls this; until it does only
-    // the tests do.
-    #[allow(clippy::too_many_arguments, dead_code)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn evaluate_push_gates(
         &self,
         ctx: &Ctx,
@@ -2219,7 +2203,7 @@ impl Runner {
             let msg = err.to_string();
             return Err(format!(
                 "create detached worktree: {}",
-                gate_last_line(&msg, Some(&msg))
+                last_line(&msg, Some(&msg))
             ));
         }
         Ok(wt_rel)
@@ -2842,11 +2826,7 @@ impl CmdRun<'_> {
                 if !has_fail {
                     st.first_fail = Some(GateResult {
                         status: STATUS_FAILED.into(),
-                        summary: format!(
-                            "{} failed ({})",
-                            cmd.name,
-                            gate_last_line(&out, Some(&err))
-                        ),
+                        summary: format!("{} failed ({})", cmd.name, last_line(&out, Some(&err))),
                         detail,
                         command: cmd.run.clone(),
                         source: self.source.into(),

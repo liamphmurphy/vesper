@@ -45,7 +45,7 @@ use super::model_listings::ModelLister;
 use super::pr_gates::{DraftPrBackup, PrGateCodeGraph, PrGateCommandCache, PrGateTier2Cache};
 use super::prepare::ChatContextSources;
 use super::process::CONTROL_TIMEOUT;
-use super::push_staging::{HostGitPusher, PushGateEvaluator, PushGitHub};
+use super::push_staging::{HostGitPusher, PushGitHub};
 use super::repomap::RepoMapCache;
 use super::sandbox_shared::ProxyBackend;
 use super::services::{TurnEnvironment, VmCapabilities};
@@ -291,9 +291,6 @@ pub struct Runner {
     /// pull requests aren't promoted and checkpoints aren't checked against
     /// pull requests.
     pub push_github: Option<Arc<dyn PushGitHub>>,
-    /// Evaluates PR quality gates on staged pushes (a stand-in for
-    /// `pr_gates.go`'s `evaluatePushGates`); `None` records no report.
-    pub push_gates: Option<Arc<dyn PushGateEvaluator>>,
     /// Pushes from the host on the microVM backend (a stand-in for
     /// `microvm_git.go`); `None` fails staging and chat checkpoints there.
     pub host_git: Option<Arc<dyn HostGitPusher>>,
@@ -478,7 +475,6 @@ impl Runner {
             media: None,
             recall: None,
             push_github: None,
-            push_gates: None,
             host_git: None,
             vm_capabilities: None,
             secret_box: None,
