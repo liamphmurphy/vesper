@@ -34,3 +34,4 @@ pub mod auth;
 pub mod error;
 pub mod events;
 pub mod health;
+pub mod local_runner;

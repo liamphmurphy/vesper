@@ -1,0 +1,38 @@
+[package]
+name = "vesper-mcp"
+description = "Layer 3: Vesper MCP Streamable HTTP + REST Agent API server, tool profiles, Code Mode, and Phase 0/1 persona tools with pluggable domain registration."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+http.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+vesper-core.workspace = true
+vesper-db.workspace = true
+vesper-harness.workspace = true
+vesper-proto.workspace = true
+vesper-realtime.workspace = true
+vesper-runner.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tower.workspace = true
+vesper-db = { workspace = true, features = ["testdb"] }

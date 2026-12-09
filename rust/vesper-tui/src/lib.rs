@@ -6,6 +6,7 @@ pub mod app;
 pub mod approvals;
 pub mod composer;
 pub mod editor;
+pub mod local_runner;
 pub mod markdown;
 pub mod picker;
 pub mod rich_blocks;

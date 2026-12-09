@@ -10,6 +10,7 @@ pub mod config;
 pub mod error;
 pub mod http;
 pub mod sse;
+pub mod ws;
 
 pub use auth::{
     CliAuthPollResponse, CliAuthStartResponse, CliAuthStatus, CompanionPairResponse,
