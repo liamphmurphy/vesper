@@ -48,4 +48,7 @@ pub enum TransportError {
 
     #[error("browser sign-in timed out")]
     AuthTimedOut,
+
+    #[error("websocket error: {0}")]
+    WebSocket(String),
 }
