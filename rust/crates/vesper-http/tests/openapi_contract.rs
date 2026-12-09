@@ -164,6 +164,28 @@ fn registered_routes_exist_in_openapi_spec() {
     );
 }
 
+#[test]
+fn all_openapi_spec_routes_are_registered() {
+    let spec_routes = load_openapi_routes();
+    let registered: BTreeSet<(String, String)> = registered_openapi_routes()
+        .into_iter()
+        .map(|(m, p)| (m.to_ascii_uppercase(), normalize_path(p)))
+        .collect();
+
+    let unimplemented: Vec<String> = spec_routes
+        .iter()
+        .filter(|key| !registered.contains(*key))
+        .map(|(m, p)| format!("{m} {p}"))
+        .collect();
+
+    assert!(
+        unimplemented.is_empty(),
+        "routes in api/openapi.yaml not registered in vesper-http ({} missing):\n{}",
+        unimplemented.len(),
+        unimplemented.join("\n")
+    );
+}
+
 #[tokio::test]
 async fn router_builds_and_serves_health_without_db() {
     let pool = PgPoolOptions::new()
