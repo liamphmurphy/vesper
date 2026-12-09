@@ -89,6 +89,7 @@ use super::runner_session::session_gone;
 use super::runner_start::{allowed_scope, child_dir, ws_id};
 use super::skill_telemetry::SkillReadTracker;
 use super::stream::ChatDeltaStreamer;
+use super::testenv::take_test_files;
 use crate::agents::tokens::{issue_token, revoke_token};
 use crate::localmodel::Service as LocalModels;
 use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
@@ -526,6 +527,10 @@ impl Runner {
                     return;
                 }
             };
+            let (_, test_files) = take_test_files(&output);
+            let repo = self.test_env_repo(ctx, &c).await;
+            self.infer_test_env(ctx, &c, &repo, test_files.as_ref())
+                .await;
             self.record_recovered_chat_checkpoints(ctx, c.run.id, &output)
                 .await;
         }
@@ -903,7 +908,7 @@ impl Runner {
                 ctx,
                 &c,
                 sh,
-                proc,
+                Arc::clone(&proc),
                 &ws,
                 &h_turn,
                 &sensitive,
@@ -965,6 +970,7 @@ impl Runner {
             )
             .await;
         }
+        self.learn_test_env(ctx, &c, proc.as_ref()).await;
         self.flush_skill_usage(ctx, &c).await;
         stop_videos.stop().await;
         // Some CLI failures only reach stderr, without a JSON error event.
