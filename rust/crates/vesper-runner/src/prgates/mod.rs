@@ -1,10 +1,10 @@
 //! PR quality gates (Go `server/internal/prgates`): the pieces the runner's
 //! gate execution (`engine::pr_gates`) needs. A partial port: a persona's
 //! policy is [`crate::personas::prgates_policy`]; repository configuration,
-//! reports, the Tier 1 checks, skipping and remediation prompts are here.
-//! Left in Go: `Infer`'s manifest heuristics (the [`infer::RepoInference`]
-//! stand-in), `CheckUnwiredExports` (it needs the unported code graph),
-//! `ValidateYAMLWithSamples`, `MarshalYAML`, the catalog's preset
+//! reports, the Tier 1 checks, stack inference (`MarshalYAML` lives in
+//! [`infer`]), skipping and remediation prompts are here.
+//! Left in Go: `CheckUnwiredExports` (it needs the unported code graph),
+//! `ValidateYAMLWithSamples`, the catalog's preset
 //! descriptions and `PromptMarkdown`.
 
 pub mod config;

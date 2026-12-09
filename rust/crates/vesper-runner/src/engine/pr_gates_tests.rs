@@ -765,7 +765,8 @@ commands:
     e.finish().await;
 }
 
-// The worker fails what it can't run, and its stop cancels what's left.
+// The worker fails what it can't run, infers repository gates, and its
+// stop cancels what's left.
 #[tokio::test]
 async fn worker_fails_bad_jobs_and_cancels_pending() {
     let Some(e) = setup().await else { return };
@@ -776,9 +777,10 @@ async fn worker_fails_bad_jobs_and_cancels_pending() {
     let (status, _, err) = settled_job(&e, bogus).await;
     assert_eq!(status, "failed");
     assert!(err.starts_with("invalid run params: "), "{err}");
-    let (status, _, err) = settled_job(&e, infer).await;
-    assert_eq!(status, "failed");
-    assert!(err.contains("inference isn't available"), "{err}");
+    let (status, result, err) = settled_job(&e, infer).await;
+    assert_eq!((status.as_str(), err.as_str()), ("completed", ""));
+    let result = result.expect("an inference result");
+    assert!(result.get("suggested_config").is_some(), "{result}");
     stop.stop().await;
 
     // A worker whose turn already ended claims nothing; its stop cancels.

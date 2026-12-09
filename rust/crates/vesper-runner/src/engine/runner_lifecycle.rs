@@ -59,7 +59,6 @@ use super::warm_session::WarmSessionPool;
 use crate::agents::store::Agent;
 use crate::chatmodels::SecretReader;
 use crate::policy::tool::ToolCheck;
-use crate::prgates::infer::RepoInference;
 use crate::runs::learning_advance::advance_learning_courses;
 use crate::runs::research::advance_research_jobs;
 use crate::runs::workflow::WorkflowEngine;
@@ -302,9 +301,6 @@ pub struct Runner {
     /// turns (Go reads it off `Secrets.(*secrets.Service).Box`); `None`
     /// can't resolve a provider that stores one.
     pub secret_box: Option<Arc<vesper_core::secrets::SecretBox>>,
-    /// Infers a repository's gate commands from its manifests (a stand-in
-    /// for Go's `prgates.Infer`); `None` infers nothing.
-    pub pr_gate_inference: Option<Arc<dyn RepoInference>>,
     /// The code-graph index PR gates read (a stand-in for Go's
     /// `resolveCodeGraphIndex` and `prgates.CheckUnwiredExports`); `None`
     /// skips `no_unwired_exports` and finds no affected tests.
@@ -478,7 +474,6 @@ impl Runner {
             host_git: None,
             vm_capabilities: None,
             secret_box: None,
-            pr_gate_inference: None,
             pr_gate_code_graph: None,
             draft_pr_backup: None,
             on_heartbeat: None,

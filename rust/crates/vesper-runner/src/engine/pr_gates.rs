@@ -7,12 +7,8 @@
 //! cross-turn per-command cache, push staging's evaluation
 //! ([`Runner::evaluate_push_gates`]) and remediation planning.
 //!
-//! Three pieces reach domains that aren't ported yet through stand-ins on
+//! Two pieces reach domains that aren't ported yet through stand-ins on
 //! [`Runner`]; without one the piece is off:
-//! - [`Runner::pr_gate_inference`] (Go `prgates.Infer`): without it no
-//!   commands are inferred from manifests (gates run what the repository's
-//!   settings and `.vesper/gates.yaml` configure) and `infer_repo_gates` jobs
-//!   fail as unavailable;
 //! - [`Runner::pr_gate_code_graph`] (Go `resolveCodeGraphIndex`,
 //!   `BlastRadius` and `prgates.CheckUnwiredExports`): without it
 //!   `no_unwired_exports` is skipped as Go skips it when the index can't be
@@ -631,10 +627,6 @@ impl Runner {
                     Ok(p) => p,
                     Err(err) => return fail(format!("invalid infer params: {err}")).await,
                 };
-                let Some(inference) = &self.pr_gate_inference else {
-                    return fail("repository gate inference isn't available in this runner".into())
-                        .await;
-                };
                 let target = if params.directory.is_empty() {
                     default_dir
                 } else {
@@ -644,7 +636,7 @@ impl Runner {
                     .scan_repo_gate_files_in_workdir(ctx, c.run.id, target)
                     .await
                     .unwrap_or_default();
-                let mut inf = inference.infer(&files);
+                let mut inf = crate::prgates::infer::infer(&files);
                 let (mut storage, mut internal) = (String::new(), RepoConfig::default());
                 let repo = params.repository.trim();
                 if let Ok(uid) = Uuid::parse_str(&params.user_id)
@@ -1722,13 +1714,11 @@ impl Runner {
 
         let mut inferred = RepoConfig::default();
         let mut inferred_label = "inferred".to_string();
-        if let Some(inference) = &self.pr_gate_inference {
-            let scan = input.sources.list_base_files(ctx).await;
-            if !scan.is_empty() {
-                let inf = inference.infer(&scan);
-                inferred_label = inf.inferred_source_label();
-                inferred = inf.suggested_config;
-            }
+        let scan = input.sources.list_base_files(ctx).await;
+        if !scan.is_empty() {
+            let inf = crate::prgates::infer::infer(&scan);
+            inferred_label = inf.inferred_source_label();
+            inferred = inf.suggested_config;
         }
 
         let resolved = resolve(&repo_override, &checked_in, &inferred, &inferred_label);
