@@ -82,10 +82,24 @@ impl AppState {
         blobs: Arc<blob::Store>,
         version: impl Into<Arc<str>>,
     ) -> Self {
+        Self::with_runs(pool, hub, blobs, version, |_| {})
+    }
+
+    /// [`AppState::new`] with the runs service adjusted before the API and
+    /// MCP share it, e.g. to hand it the workspace secrets and plan-login
+    /// listings its chat model catalog needs (Go sets them on `runs.Service`).
+    pub fn with_runs(
+        pool: PgPool,
+        hub: Hub,
+        blobs: Arc<blob::Store>,
+        version: impl Into<Arc<str>>,
+        configure: impl FnOnce(&mut RunsService),
+    ) -> Self {
         let version: Arc<str> = version.into();
         let mut runs = RunsService::new(pool.clone());
         // Go resolves canvas refs through the canvas package directly.
         runs.chat_refs = chat_ports::canvas_chat_refs();
+        configure(&mut runs);
         let runs = Arc::new(runs);
         let mcp_deps = vesper_mcp::Deps::new(pool.clone(), Arc::clone(&runs), hub.clone())
             .with_blobs(Arc::clone(&blobs))

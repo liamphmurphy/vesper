@@ -43,6 +43,9 @@ use vesper_runner::vmdeps::DEFAULT_NIXPKGS_REV;
 use crate::commands::{Shutdown, connect};
 use crate::companion_tls::CompanionTlsServer;
 use crate::design_worker::{self, DesignWorkerProcess};
+use crate::harness_creds::{
+    WorkspaceSecrets, configure_auth_savers, configure_runner, configure_runs,
+};
 use crate::serve;
 use crate::vz::{self, RootfsStatus, VzProcess};
 use crate::workers::{AppWorkers, WorkerDeps};
@@ -331,6 +334,7 @@ fn microvm_caps(mv: &Arc<MicroVm>) -> BackendCaps {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn build_microvm_backend(
     cfg: &Config,
     vm_dir: &Path,
@@ -339,6 +343,7 @@ async fn build_microvm_backend(
     mcp_url: String,
     api_handler: Option<axum::Router>,
     api_upstream: String,
+    secrets: &Arc<WorkspaceSecrets>,
 ) -> anyhow::Result<(Arc<MicroVm>, Option<VzProcess>, PathBuf)> {
     let rootfs_path = vz::resolve_rootfs_path(&cfg.runner.rootfs_path, data_dir, exe_dir)
         .ok_or_else(|| anyhow!("microvm rootfs (agent-base.erofs) not found"))?;
@@ -351,6 +356,7 @@ async fn build_microvm_backend(
         mcp_url,
         api_handler,
         api_upstream,
+        secrets,
     )
     .await
 }
@@ -365,6 +371,7 @@ async fn build_microvm_backend_with_rootfs(
     mcp_url: String,
     api_handler: Option<axum::Router>,
     api_upstream: String,
+    secrets: &Arc<WorkspaceSecrets>,
 ) -> anyhow::Result<(Arc<MicroVm>, Option<VzProcess>, PathBuf)> {
     let kernel_path = vz::resolve_kernel_path(&cfg.runner.kernel_path, data_dir, exe_dir)
         .ok_or_else(|| anyhow!("microvm kernel (vmlinux) not found"))?;
@@ -390,7 +397,7 @@ async fn build_microvm_backend_with_rootfs(
     .ok()
     .map(Arc::new);
 
-    let mv = Arc::new(MicroVm::new(MicroVmConfig {
+    let mut mv_cfg = MicroVmConfig {
         driver: Some(driver),
         state_dir: vm_dir.to_path_buf(),
         kernel_path,
@@ -409,7 +416,9 @@ async fn build_microvm_backend_with_rootfs(
         cache_store,
         nixpkgs_rev: DEFAULT_NIXPKGS_REV.to_string(),
         ..MicroVmConfig::default()
-    }));
+    };
+    configure_auth_savers(&mut mv_cfg, secrets);
+    let mv = Arc::new(MicroVm::new(mv_cfg));
     Ok((mv, vz_proc, rootfs_path))
 }
 
@@ -420,6 +429,12 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     tokio::time::timeout(Duration::from_secs(60), blobs.ensure_buckets())
         .await
         .map_err(|_| anyhow!("context deadline exceeded"))??;
+
+    let secret_box = SecretBox::new(cfg.secrets_key.trim())
+        .ok()
+        .flatten()
+        .map(Arc::new);
+    let harness_secrets = WorkspaceSecrets::new(pool.clone(), secret_box.clone());
 
     let backend_name = std::env::var("RUNNER_BACKEND").unwrap_or_else(|_| "fake".to_string());
     let data_dir = std::env::var("RUNNER_DATA_DIR")
@@ -461,6 +476,7 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
                 mcp_url.clone(),
                 None,
                 cfg.public_url.clone(),
+                &harness_secrets,
             )
             .await?;
             caps = microvm_caps(&mv);
@@ -510,10 +526,8 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     let blob_adapter = Arc::new(BlobAdapter(blobs));
     runner.blobs = Some(Arc::clone(&blob_adapter) as _);
     runner.attachments = Some(blob_adapter as _);
-    runner.secret_box = SecretBox::new(cfg.secrets_key.trim())
-        .ok()
-        .flatten()
-        .map(Arc::new);
+    runner.secret_box = secret_box;
+    configure_runner(&mut runner, &harness_secrets);
 
     let runner = Arc::new(runner);
     tracing::info!(runner_id = %runner_id, backend = %backend_name, "runner starting");
@@ -1092,11 +1106,18 @@ async fn run_app_with_db(
         .flatten()
         .map(Arc::new);
 
-    let mut state = AppState::new(
+    let harness_secrets = WorkspaceSecrets::new(pool.clone(), secret_box.clone());
+    let backend_env = std::env::var("RUNNER_BACKEND").unwrap_or_default();
+    let is_fake = backend_env.trim().eq_ignore_ascii_case("fake");
+
+    // Mirrors the runner below: microVM runs need the harness's stored key,
+    // and a runner lists a plan login's models.
+    let mut state = AppState::with_runs(
         pool.clone(),
         hub.clone(),
         Arc::clone(&blobs),
         cfg.version.as_str(),
+        |runs| configure_runs(runs, &harness_secrets, &pool, !is_fake),
     )
     .with_urls(base_url.as_str(), base_url.as_str());
     state.anonymous_api = false;
@@ -1158,8 +1179,6 @@ async fn run_app_with_db(
     let mut runner_task: Option<tokio::task::JoinHandle<()>> = None;
 
     if !disable_runner {
-        let backend_env = std::env::var("RUNNER_BACKEND").unwrap_or_default();
-        let is_fake = backend_env.trim().eq_ignore_ascii_case("fake");
         let host_mcp_url = format!("{base_url}/mcp");
         let mcp_url = if is_fake {
             host_mcp_url.clone()
@@ -1204,6 +1223,7 @@ async fn run_app_with_db(
             runner.attachments = Some(blob_adapter as _);
             runner.events = Some(Arc::new(hub.clone()));
             runner.secret_box = secret_box;
+            configure_runner(&mut runner, &harness_secrets);
             let runner = Arc::new(runner);
             let cancel = runner_cancel.clone();
             runner_task = Some(tokio::spawn(async move {
@@ -1224,6 +1244,7 @@ async fn run_app_with_db(
             let blobs_clone = Arc::clone(&blobs);
             let hub_clone = hub.clone();
             let rootfs_status_clone = Arc::clone(&rootfs_status);
+            let harness_secrets = Arc::clone(&harness_secrets);
             let cancel = runner_cancel.clone();
             runner_task = Some(tokio::spawn(async move {
                 let rootfs_res = tokio::select! {
@@ -1252,6 +1273,7 @@ async fn run_app_with_db(
                     mcp_url,
                     Some(api_router_clone),
                     base_url_clone,
+                    &harness_secrets,
                 )
                 .await
                 {
@@ -1275,6 +1297,7 @@ async fn run_app_with_db(
                 runner.attachments = Some(blob_adapter as _);
                 runner.events = Some(Arc::new(hub_clone));
                 runner.secret_box = secret_box;
+                configure_runner(&mut runner, &harness_secrets);
                 let runner = Arc::new(runner);
                 if let Err(err) = runner.run(cancel).await {
                     tracing::warn!(err = %err, "embedded microvm runner stopped with error");
