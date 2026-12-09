@@ -1,10 +1,9 @@
 //! Saving a run's work before its workspace goes. Port of
 //! `server/internal/runner/checkpoint.go`.
 //!
-//! The microVM backend pushes a chat's checkpoint from the host (Go
-//! `pushCheckpointOnHost`, `microvm_git.go`), through the [`HostGitPusher`]
-//! stand-in; without it such a chat's workspace is kept (and the failure
-//! recorded) rather than discarded. Checking a checkpoint against the chat's
+//! The microVM backend pushes a chat's checkpoint from the host via
+//! `Runner::push_checkpoint_on_host` (`microvm_git.rs`), with [`HostGitPusher`]
+//! available as an optional test override. Checking a checkpoint against the chat's
 //! pull requests and dropping those they contain go through the
 //! [`PushGitHub`] stand-in (Go `pushreq`); without it checkpoints are pushed
 //! and kept.
@@ -673,29 +672,39 @@ impl Runner {
     ) -> Result<String, AppError> {
         let token = env.get("GH_TOKEN").map(String::as_str).unwrap_or_default();
         if self.uses_host_git_auth() {
-            let Some(host) = &self.host_git else {
-                return Err(AppError::internal(
-                    "runner: pushing a checkpoint from this backend's host is not ported yet",
-                ));
-            };
             let skip = |meta: CheckpointMeta| -> BoxFuture<'_, bool> {
                 Box::pin(async move {
                     self.chat_commit_already_in_pr(ctx, chat_id, &repo.repo_url, token, &meta)
                         .await
                 })
             };
-            return host
-                .push_checkpoint_on_host(
-                    self,
-                    ctx,
-                    run.id,
-                    &repo.directory,
-                    branch,
-                    &repo.repo_url,
-                    token,
-                    &skip,
-                )
-                .await;
+            return match &self.host_git {
+                Some(host) => {
+                    host.push_checkpoint_on_host(
+                        self,
+                        ctx,
+                        run.id,
+                        &repo.directory,
+                        branch,
+                        &repo.repo_url,
+                        token,
+                        &skip,
+                    )
+                    .await
+                }
+                None => {
+                    self.push_checkpoint_on_host(
+                        ctx,
+                        run.id,
+                        &repo.directory,
+                        branch,
+                        &repo.repo_url,
+                        token,
+                        Some(&skip),
+                    )
+                    .await
+                }
+            };
         }
         let script = format!(
             "if [ ! -d {} ]; then echo vesper-checkpoint-absent; exit 0; fi\n(cd {}\n{})\n",

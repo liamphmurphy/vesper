@@ -2,9 +2,9 @@
 //! garbage collection. Port of `server/internal/runner/runner_sweep.go`.
 //!
 //! Partial port: Go's `sweepDeckBlobs` needs the unported `slides` package
-//! and is left out. The passes of other later files are stubs (see
-//! `runner.rs`).
+//! and is left out.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -31,22 +31,22 @@ fn ago(d: Duration) -> chrono::DateTime<Utc> {
 impl Runner {
     /// Ends idle chat segments, removes workspaces of runs that ended
     /// between turns, and runs the periodic garbage-collection passes.
-    pub async fn sweep(&self, ctx: &Ctx) {
-        self.sweep_fast(ctx).await;
-        self.sweep_gc(ctx).await;
+    pub async fn sweep(self: &Arc<Self>, ctx: &Ctx) {
+        Box::pin(self.sweep_fast(ctx)).await;
+        Box::pin(self.sweep_gc(ctx)).await;
     }
 
     /// State transitions and workspace cleanup that should settle within a
     /// minute even if a notification was missed.
     pub async fn sweep_fast(&self, ctx: &Ctx) {
-        self.sweep_workspaces(ctx).await;
+        Box::pin(self.sweep_workspaces(ctx)).await;
         // Go's deferred passes, last deferred first.
-        self.process_skill_mining(ctx).await;
-        self.process_mail_triage(ctx, Utc::now()).await;
-        self.advance_workflows(ctx).await;
-        self.advance_research(ctx).await;
-        self.advance_learning(ctx).await;
-        self.sweep_playgrounds(ctx).await;
+        Box::pin(self.process_skill_mining(ctx)).await;
+        Box::pin(self.process_mail_triage(ctx, Utc::now())).await;
+        Box::pin(self.advance_workflows(ctx)).await;
+        Box::pin(self.advance_research(ctx)).await;
+        Box::pin(self.advance_learning(ctx)).await;
+        Box::pin(self.sweep_playgrounds(ctx)).await;
     }
 
     async fn sweep_workspaces(&self, ctx: &Ctx) {
@@ -79,15 +79,15 @@ impl Runner {
 
     /// Low-frequency garbage collection (24h–90d TTLs) and periodic
     /// conversation-starter refreshes.
-    pub async fn sweep_gc(&self, ctx: &Ctx) {
-        self.refresh_chat_suggestions(ctx, Utc::now()).await;
+    pub async fn sweep_gc(self: &Arc<Self>, ctx: &Ctx) {
+        Box::pin(self.refresh_chat_suggestions(ctx, Utc::now())).await;
         // Go's deferred passes, last deferred first.
-        self.prune_nix_cache_lru(ctx).await;
-        self.refresh_nixpkgs_pins(ctx).await;
-        self.sweep_link_previews(ctx).await;
-        self.sweep_chat_videos(ctx).await;
-        self.sweep_temporary_chats(ctx).await;
-        self.sweep_chat_attachments(ctx).await;
+        Box::pin(self.prune_nix_cache_lru(ctx)).await;
+        Box::pin(self.refresh_nixpkgs_pins(ctx)).await;
+        Box::pin(self.sweep_link_previews(ctx)).await;
+        Box::pin(self.sweep_chat_videos(ctx)).await;
+        Box::pin(self.sweep_temporary_chats(ctx)).await;
+        Box::pin(self.sweep_chat_attachments(ctx)).await;
     }
 
     /// Deletes a batch of temporary chats idle for [`TEMPORARY_CHAT_TTL`].

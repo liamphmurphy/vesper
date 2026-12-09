@@ -12,8 +12,8 @@
 //!   the signal to a task and report success; a failed send is logged.
 //! - Go's `*MemDriver` / `Pauser` type assertions are `Driver::is_memory` and
 //!   `Vm::can_pause`.
-//! - The git upload proxy (`microvm_git.go`) is not ported: [`GitProxy`] stands
-//!   in for it and, without one, SSH/PAT git access is not wired into VMs.
+//! - The git upload proxy (`microvm_git.rs`, [`super::microvm_git::GitUploadProxy`])
+//!   is wired by default; [`GitProxy`] remains as an override hook for tests.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -1300,11 +1300,12 @@ impl MicroVm {
         }
         // An SSH-URL checkout fetches through the same host proxy as an HTTPS
         // one (rewrite_instead_of_env), so the deploy key never enters the VM.
-        if let Some(gp) = &self.cfg.git_proxy
-            && (!git_pat.is_empty()
-                || !env_of(SSH_KEY_ENV).is_empty()
-                || !self.cfg.git_upstream_base.is_empty())
+        if !git_pat.is_empty()
+            || !env_of(SSH_KEY_ENV).is_empty()
+            || !self.cfg.git_upstream_base.is_empty()
         {
+            let default_proxy = super::microvm_git::GitUploadProxy;
+            let gp: &dyn GitProxy = self.cfg.git_proxy.as_deref().unwrap_or(&default_proxy);
             if let Some(eg) = &eg {
                 eg.set_git_handler(Some(gp.upload_proxy(&self.cfg.git_upstream_base, &git_pat)));
                 git_proxy_set = true;
