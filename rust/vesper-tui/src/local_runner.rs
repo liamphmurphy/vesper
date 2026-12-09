@@ -199,11 +199,24 @@ fn find_git_root(start: &std::path::Path) -> Option<PathBuf> {
     None
 }
 
-/// Control signals forwarded from the server into an in-flight local turn.
+/// Control signals forwarded from the server or TUI into an in-flight local turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnControl {
     Steer(String),
+    ApprovalDecision {
+        call_id: String,
+        decision: LocalPolicyDecision,
+    },
     Interrupt,
+}
+
+/// A tool action requested during a local turn that must pass [`LocalPolicy`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalToolAction {
+    pub call_id: String,
+    pub tool: String,
+    pub input: serde_json::Value,
+    pub summary: Option<String>,
 }
 
 /// Active turn execution state tracked by [`LocalRunnerSession`].
@@ -307,6 +320,25 @@ impl LocalRunnerSession {
 
     pub fn policy_mut(&mut self) -> &mut LocalPolicy {
         &mut self.policy
+    }
+
+    /// Sends an interactive approval decision for an active local turn's pending tool call.
+    pub fn send_approval_decision(
+        &self,
+        call_id: impl Into<String>,
+        decision: LocalPolicyDecision,
+    ) -> bool {
+        if let Some(active) = &self.active_turn {
+            active
+                .control_tx
+                .send(TurnControl::ApprovalDecision {
+                    call_id: call_id.into(),
+                    decision,
+                })
+                .is_ok()
+        } else {
+            false
+        }
     }
 
     /// Runs the local-runner heartbeat + turn-dispatch loop until `shutdown_rx`
@@ -448,8 +480,9 @@ impl LocalRunnerSession {
 
         let tx = turn_tx.clone();
         let cwd = self.config.cwd.clone();
+        let policy = self.policy.clone();
         tokio::spawn(async move {
-            execute_local_turn(offer, cwd, control_rx, tx).await;
+            execute_local_turn(offer, cwd, policy, Vec::new(), control_rx, tx).await;
         });
 
         Ok(())
@@ -507,9 +540,51 @@ impl LocalRunnerSession {
     }
 }
 
+/// Evaluates `action` against `policy`. When interactive approval is required,
+/// emits [`LocalTurnEvent::ApprovalRequired`] and awaits a matching
+/// [`TurnControl::ApprovalDecision`] (or [`TurnControl::Interrupt`]).
+async fn gate_tool_action(
+    turn_id: &str,
+    action: &LocalToolAction,
+    policy: &mut LocalPolicy,
+    control_rx: &mut mpsc::UnboundedReceiver<TurnControl>,
+    tx: &mpsc::UnboundedSender<LocalTurnMsg>,
+) -> Result<PolicyVerdict, ()> {
+    match policy.check(&action.tool) {
+        PolicyVerdict::Allow => Ok(PolicyVerdict::Allow),
+        PolicyVerdict::Deny { reason } => Ok(PolicyVerdict::Deny { reason }),
+        PolicyVerdict::Prompt => {
+            let _ = tx.send(LocalTurnMsg::Event {
+                turn_id: turn_id.to_string(),
+                event: LocalTurnEvent::ApprovalRequired {
+                    call_id: action.call_id.clone(),
+                    tool: action.tool.clone(),
+                    input: action.input.clone(),
+                    summary: action.summary.clone(),
+                },
+            });
+
+            loop {
+                match control_rx.recv().await {
+                    Some(TurnControl::ApprovalDecision { call_id, decision })
+                        if call_id == action.call_id =>
+                    {
+                        return Ok(policy.apply_decision(&action.tool, &decision));
+                    }
+                    Some(TurnControl::Interrupt) | None => return Err(()),
+                    Some(TurnControl::Steer(_))
+                    | Some(TurnControl::ApprovalDecision { .. }) => {}
+                }
+            }
+        }
+    }
+}
+
 async fn execute_local_turn(
     offer: TurnOfferPayload,
     cwd: PathBuf,
+    mut policy: LocalPolicy,
+    tool_actions: Vec<LocalToolAction>,
     mut control_rx: mpsc::UnboundedReceiver<TurnControl>,
     tx: mpsc::UnboundedSender<LocalTurnMsg>,
 ) {
@@ -532,6 +607,77 @@ async fn execute_local_turn(
             error: Some("interrupted".to_string()),
         });
         return;
+    }
+
+    for action in tool_actions {
+        if let Ok(TurnControl::Interrupt) = control_rx.try_recv() {
+            let _ = tx.send(LocalTurnMsg::Event {
+                turn_id: turn_id.clone(),
+                event: LocalTurnEvent::Lifecycle {
+                    state: "interrupted".to_string(),
+                    detail: Some("cancelled before tool execution".to_string()),
+                },
+            });
+            let _ = tx.send(LocalTurnMsg::Complete {
+                turn_id,
+                session_id: offer.resume_session_id,
+                usage: LocalTurnUsage::default(),
+                final_text: String::new(),
+                error: Some("interrupted".to_string()),
+            });
+            return;
+        }
+
+        match gate_tool_action(&turn_id, &action, &mut policy, &mut control_rx, &tx).await {
+            Ok(PolicyVerdict::Allow) => {
+                let _ = tx.send(LocalTurnMsg::Event {
+                    turn_id: turn_id.clone(),
+                    event: LocalTurnEvent::ToolCall {
+                        call_id: action.call_id.clone(),
+                        tool: action.tool.clone(),
+                        input: action.input.clone(),
+                    },
+                });
+                let _ = tx.send(LocalTurnMsg::Event {
+                    turn_id: turn_id.clone(),
+                    event: LocalTurnEvent::ToolResult {
+                        call_id: action.call_id,
+                        tool: action.tool,
+                        output: serde_json::json!({ "status": "ok" }),
+                        is_error: false,
+                    },
+                });
+            }
+            Ok(PolicyVerdict::Deny { reason }) => {
+                let _ = tx.send(LocalTurnMsg::Event {
+                    turn_id: turn_id.clone(),
+                    event: LocalTurnEvent::ToolResult {
+                        call_id: action.call_id,
+                        tool: action.tool,
+                        output: serde_json::json!({ "error": reason }),
+                        is_error: true,
+                    },
+                });
+            }
+            Ok(PolicyVerdict::Prompt) => {}
+            Err(()) => {
+                let _ = tx.send(LocalTurnMsg::Event {
+                    turn_id: turn_id.clone(),
+                    event: LocalTurnEvent::Lifecycle {
+                        state: "interrupted".to_string(),
+                        detail: Some("cancelled while awaiting approval".to_string()),
+                    },
+                });
+                let _ = tx.send(LocalTurnMsg::Complete {
+                    turn_id,
+                    session_id: offer.resume_session_id,
+                    usage: LocalTurnUsage::default(),
+                    final_text: String::new(),
+                    error: Some("interrupted".to_string()),
+                });
+                return;
+            }
+        }
     }
 
     let _ = tx.send(LocalTurnMsg::Complete {
@@ -681,5 +827,170 @@ mod tests {
         assert_eq!(batcher.last_acked_seq(), 2);
         batcher.ack(3, false);
         assert_eq!(batcher.last_acked_seq(), 2);
+    }
+
+    fn sample_offer(turn_id: &str) -> TurnOfferPayload {
+        TurnOfferPayload {
+            turn_id: turn_id.into(),
+            run_id: "run-1".into(),
+            backend: HARNESS_CLAUDE_CODE.into(),
+            model: None,
+            prompt: "run tests".into(),
+            system_append: None,
+            mcp_url: None,
+            mcp_token: None,
+            scopes: Vec::new(),
+            resume_session_id: Some("sess-1".into()),
+            policy_mode: LocalPolicyMode::InteractivePrompt,
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_local_turn_interactive_approval_allow_once_and_deny() {
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        let actions = vec![
+            LocalToolAction {
+                call_id: "call-1".into(),
+                tool: "Bash".into(),
+                input: serde_json::json!({ "command": "cargo test" }),
+                summary: Some("Run cargo test".into()),
+            },
+            LocalToolAction {
+                call_id: "call-2".into(),
+                tool: "Write".into(),
+                input: serde_json::json!({ "path": "README.md" }),
+                summary: Some("Edit README.md".into()),
+            },
+        ];
+
+        let handle = tokio::spawn(execute_local_turn(
+            sample_offer("turn-approve"),
+            PathBuf::from("/workspace"),
+            LocalPolicy::from_yolo(false),
+            actions,
+            control_rx,
+            tx,
+        ));
+
+        // 1. Lifecycle started.
+        assert!(matches!(
+            rx.recv().await,
+            Some(LocalTurnMsg::Event {
+                event: LocalTurnEvent::Lifecycle { ref state, .. },
+                ..
+            }) if state == "started"
+        ));
+
+        // 2. First tool requires approval -> AllowOnce.
+        assert!(matches!(
+            rx.recv().await,
+            Some(LocalTurnMsg::Event {
+                event: LocalTurnEvent::ApprovalRequired { ref call_id, ref tool, .. },
+                ..
+            }) if call_id == "call-1" && tool == "Bash"
+        ));
+        control_tx
+            .send(TurnControl::ApprovalDecision {
+                call_id: "call-1".into(),
+                decision: LocalPolicyDecision::AllowOnce,
+            })
+            .unwrap();
+
+        assert!(matches!(
+            rx.recv().await,
+            Some(LocalTurnMsg::Event {
+                event: LocalTurnEvent::ToolCall { ref call_id, ref tool, .. },
+                ..
+            }) if call_id == "call-1" && tool == "Bash"
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(LocalTurnMsg::Event {
+                event: LocalTurnEvent::ToolResult { ref call_id, is_error: false, .. },
+                ..
+            }) if call_id == "call-1"
+        ));
+
+        // 3. Second tool requires approval -> Deny.
+        assert!(matches!(
+            rx.recv().await,
+            Some(LocalTurnMsg::Event {
+                event: LocalTurnEvent::ApprovalRequired { ref call_id, ref tool, .. },
+                ..
+            }) if call_id == "call-2" && tool == "Write"
+        ));
+        control_tx
+            .send(TurnControl::ApprovalDecision {
+                call_id: "call-2".into(),
+                decision: LocalPolicyDecision::Deny {
+                    reason: Some("blocked by user".into()),
+                },
+            })
+            .unwrap();
+
+        assert!(matches!(
+            rx.recv().await,
+            Some(LocalTurnMsg::Event {
+                event: LocalTurnEvent::ToolResult { ref call_id, is_error: true, ref output, .. },
+                ..
+            }) if call_id == "call-2" && output["error"] == "blocked by user"
+        ));
+
+        // 4. Turn completes cleanly.
+        assert!(matches!(
+            rx.recv().await,
+            Some(LocalTurnMsg::Complete { error: None, .. })
+        ));
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn execute_local_turn_interrupt_cancels_pending_approval() {
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        let actions = vec![LocalToolAction {
+            call_id: "call-int".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": "rm -rf /tmp/x" }),
+            summary: None,
+        }];
+
+        let handle = tokio::spawn(execute_local_turn(
+            sample_offer("turn-interrupt"),
+            PathBuf::from("/workspace"),
+            LocalPolicy::from_yolo(false),
+            actions,
+            control_rx,
+            tx,
+        ));
+
+        // Drain started + ApprovalRequired.
+        let _ = rx.recv().await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(LocalTurnMsg::Event {
+                event: LocalTurnEvent::ApprovalRequired { ref call_id, .. },
+                ..
+            }) if call_id == "call-int"
+        ));
+
+        // Interrupt while waiting on approval.
+        control_tx.send(TurnControl::Interrupt).unwrap();
+
+        assert!(matches!(
+            rx.recv().await,
+            Some(LocalTurnMsg::Event {
+                event: LocalTurnEvent::Lifecycle { ref state, .. },
+                ..
+            }) if state == "interrupted"
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(LocalTurnMsg::Complete { error: Some(ref err), .. }) if err == "interrupted"
+        ));
+        handle.await.unwrap();
     }
 }

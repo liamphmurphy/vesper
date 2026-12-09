@@ -188,6 +188,15 @@ impl Runner {
             }
         };
         let chat = is_chat_purpose(&c.run.purpose);
+        if chat && !c.chat_id.is_nil() && self.is_locally_leased(c.chat_id) {
+            tracing::info!(
+                run = %c.run.id,
+                chat = %c.chat_id,
+                turn = turn.seq,
+                "skipping chat turn: local runner holds active lease"
+            );
+            return;
+        }
         if c.run.state != "running" {
             if chat && c.run.state == "paused" {
                 self.finish_chat_turn(

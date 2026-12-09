@@ -80,6 +80,41 @@ fn runner_adaptive_poll_intervals() {
 }
 
 #[test]
+fn local_lease_skip_check_respects_register_and_unregister() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _g = rt.enter();
+
+    let chat_id = Uuid::new_v4();
+    let without_leases = offline_runner(Config::default());
+    assert!(!without_leases.is_locally_leased(chat_id));
+
+    let leases = Arc::new(vesper_realtime::local_lease::LocalLeaseCoordinator::default());
+    let runner = offline_runner(Config::default()).with_local_leases(Arc::clone(&leases));
+    assert!(!runner.is_locally_leased(chat_id));
+
+    let handle = leases
+        .register(
+            chat_id,
+            vesper_realtime::local_lease::LocalRunnerInfo {
+                runner_id: "tui-local-1".into(),
+                cwd: "/workspace".into(),
+                git_root: Some("/workspace".into()),
+                hostname: "mbp".into(),
+                backends: vec!["claude".into()],
+            },
+        )
+        .expect("register lease");
+    assert!(runner.is_locally_leased(chat_id));
+
+    let orphaned = leases.unregister(chat_id, &handle.lease_id);
+    assert!(orphaned.is_empty());
+    assert!(!runner.is_locally_leased(chat_id));
+}
+
+#[test]
 fn classify_runner_notify_cases() {
     let cases = [
         ("vesper_work", "sign_in", true, false, false),
