@@ -1,29 +1,115 @@
-//! Telescope-style fuzzy picker modal for Spaces, Chats, Personas, Harnesses, Models, and Repos.
+//! Unified fuzzy Command Palette & specialized pickers for Spaces/Chats, Actions,
+//! Personas, Harnesses, and Repositories.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteCommand {
+    NewChat,
+    SwitchPersona,
+    SwitchHarness,
+    SwitchRepository,
+    ToggleSidebar,
+    ToggleDrawer,
+    ToggleActivity,
+    OpenApproval,
+    ToggleInputStyle,
+    OpenExternalEditor,
+    CopyLastReply,
+    RetryLastTurn,
+    ShowShortcuts,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerItem {
     pub id: String,
     pub title: String,
     pub subtitle: String,
+    pub shortcut: Option<String>,
+    pub command: Option<PaletteCommand>,
+}
+
+impl PickerItem {
+    pub fn simple(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: subtitle.into(),
+            shortcut: None,
+            command: None,
+        }
+    }
+
+    pub fn action(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        shortcut: Option<&str>,
+        command: PaletteCommand,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: subtitle.into(),
+            shortcut: shortcut.map(str::to_string),
+            command: Some(command),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerKind {
     SpaceAndChat,
+    Commands,
     Persona,
     Harness,
     Repository,
 }
 
 impl PickerKind {
+    pub const ALL_TABS: [PickerKind; 5] = [
+        PickerKind::SpaceAndChat,
+        PickerKind::Commands,
+        PickerKind::Persona,
+        PickerKind::Harness,
+        PickerKind::Repository,
+    ];
+
     pub fn title(self) -> &'static str {
         match self {
-            PickerKind::SpaceAndChat => "Switch Space / Chat (Enter select, Ctrl-N new chat)",
+            PickerKind::SpaceAndChat => "Switch Space / Chat",
+            PickerKind::Commands => "Command Palette",
             PickerKind::Persona => "Select Persona",
             PickerKind::Harness => "Select Harness",
             PickerKind::Repository => "Select Repository",
+        }
+    }
+
+    pub fn tab_label(self) -> &'static str {
+        match self {
+            PickerKind::SpaceAndChat => "Chats",
+            PickerKind::Commands => "Actions",
+            PickerKind::Persona => "Personas",
+            PickerKind::Harness => "Harnesses",
+            PickerKind::Repository => "Repos",
+        }
+    }
+
+    pub fn next_tab(self) -> Self {
+        let idx = Self::ALL_TABS.iter().position(|k| *k == self).unwrap_or(0);
+        Self::ALL_TABS[(idx + 1) % Self::ALL_TABS.len()]
+    }
+
+    pub fn prev_tab(self) -> Self {
+        let idx = Self::ALL_TABS.iter().position(|k| *k == self).unwrap_or(0);
+        if idx == 0 {
+            Self::ALL_TABS[Self::ALL_TABS.len() - 1]
+        } else {
+            Self::ALL_TABS[idx - 1]
         }
     }
 }
@@ -34,6 +120,7 @@ pub enum PickerAction {
     Close,
     Select(PickerItem),
     CreateNewChat,
+    SwitchTab(PickerKind),
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +157,12 @@ impl PickerState {
         self.items.get(idx)
     }
 
+    pub fn select_visible(&mut self, visible_idx: usize) -> Option<PickerItem> {
+        let idx = *self.filtered.get(visible_idx)?;
+        self.selected = visible_idx;
+        self.items.get(idx).cloned()
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> PickerAction {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
@@ -89,6 +182,8 @@ impl PickerState {
         }
         match key.code {
             KeyCode::Esc => PickerAction::Close,
+            KeyCode::Tab => PickerAction::SwitchTab(self.kind.next_tab()),
+            KeyCode::BackTab => PickerAction::SwitchTab(self.kind.prev_tab()),
             KeyCode::Enter => match self.selected_item().cloned() {
                 Some(item) => PickerAction::Select(item),
                 None => PickerAction::Close,
@@ -115,13 +210,13 @@ impl PickerState {
         }
     }
 
-    fn move_down(&mut self) {
+    pub fn move_down(&mut self) {
         if !self.filtered.is_empty() {
             self.selected = (self.selected + 1) % self.filtered.len();
         }
     }
 
-    fn move_up(&mut self) {
+    pub fn move_up(&mut self) {
         if !self.filtered.is_empty() {
             self.selected = if self.selected == 0 {
                 self.filtered.len() - 1
@@ -141,7 +236,13 @@ impl PickerState {
                 if q.is_empty() {
                     return Some((0, idx));
                 }
-                let hay = format!("{} {}", item.title, item.subtitle).to_ascii_lowercase();
+                let hay = format!(
+                    "{} {} {}",
+                    item.title,
+                    item.subtitle,
+                    item.shortcut.as_deref().unwrap_or("")
+                )
+                .to_ascii_lowercase();
                 fuzzy_score(&q, &hay).map(|score| (score, idx))
             })
             .collect();
