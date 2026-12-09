@@ -14,9 +14,7 @@
 //!   `Designs`, `StoreSecret`, `SpeechBroker`, `Media`, `Semantic`,
 //!   `NixpkgsResolver` and the nix cache settings come with the files that
 //!   use them. Go's nil `Pool` (unit tests only) has no Rust equivalent.
-//! - Warm sessions (`warm_session.go`), playgrounds, repo maps, code-graph
-//!   and PR-gate caches arrive with their files; until then shutdown has no
-//!   warm sessions to close and the sweep none to evict.
+//! - Playgrounds, code-graph and PR-gate caches arrive with their files.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
@@ -56,6 +54,7 @@ use super::stream::{ChatDeltaStreamer, EventPublisher};
 use super::turn_checkpoint::PreTurnCheckpoints;
 use super::turngate::TurnGateBackend;
 use super::usage_checks::UsageProber;
+use super::warm_session::WarmSessionPool;
 use crate::agents::store::Agent;
 use crate::chatmodels::SecretReader;
 use crate::policy::tool::ToolCheck;
@@ -137,6 +136,11 @@ pub struct Config {
     /// Delivers a generated map of a ticket run's repository at its base
     /// commit (RUNNER_REPO_MAP, `repomap.rs`).
     pub repo_map: bool,
+    /// Keeps a chat's initialized stdio harness process alive between turns
+    /// to avoid CLI/MCP cold-start latency; zero disables warm reuse (Go
+    /// `WarmSessionTTL`; Vesper's commands set
+    /// [`DEFAULT_WARM_SESSION_TTL`](super::warm_session::DEFAULT_WARM_SESSION_TTL)).
+    pub warm_session_ttl: Duration,
 }
 
 impl Config {
@@ -317,6 +321,8 @@ pub struct Runner {
     wt_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Generated repo maps by repository and commit (`repomap.rs`).
     pub(crate) repo_maps: RepoMapCache,
+    /// Parked warm harness sessions (`warm_session.rs`).
+    pub(crate) warm_sessions: Arc<WarmSessionPool>,
 }
 
 /// What a run's work needs to know about it (Go `runCtx`). The fields of
@@ -458,6 +464,7 @@ impl Runner {
             listener_up: AtomicBool::new(false),
             wt_locks: Mutex::new(HashMap::new()),
             repo_maps: RepoMapCache::default(),
+            warm_sessions: Arc::default(),
         }
     }
 
@@ -559,6 +566,7 @@ impl Runner {
         loop {
             tokio::select! {
                 () = ctx.cancel.cancelled() => {
+                    self.warm_sessions.close_all().await;
                     self.wg.wait().await;
                     let _ = tokio::time::timeout(
                         CONTROL_TIMEOUT,

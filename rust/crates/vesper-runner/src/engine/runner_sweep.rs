@@ -2,8 +2,7 @@
 //! garbage collection. Port of `server/internal/runner/runner_sweep.go`.
 //!
 //! Partial port: Go's `sweepDeckBlobs` needs the unported `slides` package
-//! and is left out, and evicting the run's parked warm session comes with
-//! `warm_session.go`. The passes of other later files are stubs (see
+//! and is left out. The passes of other later files are stubs (see
 //! `runner.rs`).
 
 use std::time::Duration;
@@ -73,6 +72,7 @@ impl Runner {
                     .push(id);
                 continue;
             }
+            self.warm_sessions.evict(id).await;
             self.cleanup(ctx, id).await;
         }
     }

@@ -71,6 +71,7 @@ pub mod usage_checks;
 pub mod videos;
 pub mod vm_deps;
 pub mod war_room;
+pub mod warm_session;
 pub mod workflow_images;
 // MicroVM backend (Phase 1c).
 pub mod microvm_backend;
