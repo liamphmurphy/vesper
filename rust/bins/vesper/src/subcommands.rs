@@ -45,6 +45,7 @@ use crate::companion_tls::CompanionTlsServer;
 use crate::design_worker::{self, DesignWorkerProcess};
 use crate::serve;
 use crate::vz::{self, RootfsStatus, VzProcess};
+use crate::workers::{AppWorkers, WorkerDeps};
 
 // ---------------------------------------------------------------------------
 // Argument structs
@@ -1085,33 +1086,10 @@ async fn run_app_with_db(
         }
     }
 
-    // `wiki::Service::run_vault_worker` holds a `!Sync` `Box<dyn AsyncRead>`
-    // across an `.await` inside `vesper-knowledge`, so its future is `!Send`.
-    // Run it on a dedicated lightweight current-thread Tokio runtime so it
-    // still executes cleanly alongside the multi-threaded server runtime.
-    let vault_worker_thread = {
-        let artifacts_svc = vesper_knowledge::artifacts::Service {
-            pool: pool.clone(),
-            blobs: Some(Arc::clone(&blobs)),
-            bucket: cfg.blob.artifact_bucket.clone(),
-        };
-        let wiki_svc = vesper_knowledge::wiki::Service::new(pool.clone(), artifacts_svc);
-        let cancel = bg_cancel.clone();
-        std::thread::Builder::new()
-            .name("vesper-vault-worker".to_owned())
-            .spawn(move || {
-                match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(rt) => rt.block_on(wiki_svc.run_vault_worker(cancel)),
-                    Err(err) => {
-                        tracing::warn!(err = %err, "failed to build vault worker runtime");
-                    }
-                }
-            })
-            .ok()
-    };
+    let secret_box = SecretBox::new(cfg.secrets_key.trim())
+        .ok()
+        .flatten()
+        .map(Arc::new);
 
     let mut state = AppState::new(
         pool.clone(),
@@ -1125,6 +1103,19 @@ async fn run_app_with_db(
         .companion_addr
         .as_deref()
         .is_some_and(|a| !a.trim().is_empty());
+
+    let workers = AppWorkers::start(WorkerDeps {
+        pool: pool.clone(),
+        blobs: Arc::clone(&blobs),
+        artifact_bucket: cfg.blob.artifact_bucket.clone(),
+        data_dir: data_dir.to_path_buf(),
+        secret_box: secret_box.clone(),
+        runs: Arc::clone(&state.runs),
+        pr_sync_interval_secs: cfg.pr_sync_interval_secs,
+        memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
+        cancel: bg_cancel.clone(),
+    })
+    .await;
 
     let local_leases = Arc::clone(&state.local_leases);
     let rootfs_status = Arc::new(RwLock::new(RootfsStatus::checking()));
@@ -1189,11 +1180,6 @@ async fn run_app_with_db(
             repo_map: cfg.runner.repo_map,
             ..RunnerConfig::default()
         };
-
-        let secret_box = SecretBox::new(cfg.secrets_key.trim())
-            .ok()
-            .flatten()
-            .map(Arc::new);
 
         if is_fake {
             if let Ok(mut g) = rootfs_status.write() {
@@ -1324,20 +1310,12 @@ async fn run_app_with_db(
 
     bg_cancel.cancel();
     runner_cancel.cancel();
+    workers.stop().await;
     if let Some(srv) = companion_server {
         srv.stop().await;
     }
     if let Some(handle) = runner_task {
         let _ = tokio::time::timeout(Duration::from_secs(35), handle).await;
-    }
-    if let Some(handle) = vault_worker_thread {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(5),
-            tokio::task::spawn_blocking(move || {
-                let _ = handle.join();
-            }),
-        )
-        .await;
     }
     if let Some(dw) = design_worker {
         dw.stop().await;
