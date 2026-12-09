@@ -37,6 +37,7 @@ pub mod semantic;
 pub mod subagent_jobs;
 pub mod test_environments;
 pub mod user_secrets;
+pub mod vm_deps;
 pub mod wiki;
 pub mod workflows;
 

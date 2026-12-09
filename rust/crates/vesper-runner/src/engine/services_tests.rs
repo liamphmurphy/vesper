@@ -126,7 +126,7 @@ async fn lifecycle(e: &Env, c: &RunCtx) -> Vec<serde_json::Value> {
 }
 
 // The fake backend can't start services: the turn goes on without them and
-// says so, and without the VM capabilities turns get no macOS.
+// says so, and a chat with default coding capabilities keeps macOS allowed.
 #[tokio::test]
 async fn services_are_skipped_without_a_service_backend() {
     let Some(e) = setup().await else { return };
@@ -134,10 +134,7 @@ async fn services_are_skipped_without_a_service_backend() {
     let te = e.runner.start_turn_environment(&e.ctx, &c, &turn);
     let mut env = HashMap::new();
     assert_eq!(te.wait(&mut env).await, (Vec::new(), String::new()));
-    assert_eq!(
-        env,
-        HashMap::from([(MACOS_ENV.to_string(), "0".to_string())])
-    );
+    assert!(env.is_empty(), "unexpected env: {env:?}");
     te.stop().await;
     assert!(
         lifecycle(&e, &c)
