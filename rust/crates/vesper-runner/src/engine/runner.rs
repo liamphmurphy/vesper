@@ -1,35 +1,11 @@
 //! A turn of a running run: claimed by `tick`, run through the harness and
 //! settled. Port of `server/internal/runner/runner.go`.
 //!
-//! Partial port. The turn calls into runner files ported in a later Phase 1c
-//! commit through stubs on [`Runner`], each in a file named after the Go file
-//! it comes from. A stub returns "not ported" (`Err`), nothing (`None`,
-//! `false`, a no-op) or a no-op [`StopFn`]:
+//! Partial port. The turn calls into runner files of a later phase through
+//! stubs on [`Runner`], each in a file named after the Go file it comes
+//! from. A stub does nothing (`None`, `false`, a no-op) or returns a no-op
+//! [`StopFn`]:
 //!
-//! - `services.rs`: `start_turn_environment` (no-op stop), `gate_turn`
-//!   (None), `wait_turn_environment` (no networks, no failure).
-//! - `checkpoint.rs`: `checkpoint` (Err: a workspace is never discarded
-//!   before its work is saved), `run_script` (Err),
-//!   `record_recovered_chat_checkpoints`.
-//! - `repomap.rs`: `wants_repo_map` (false), `base_commit_script` (Err),
-//!   `take_base_commit` (None).
-//! - `local_turn.rs`: `finish_local_turn`.
-//! - `workflow_images.rs`: `run_workflow_gemini_image_step`,
-//!   `workflow_turn_images` (Err), `finish_workflow_image_step` (Err).
-//! - `chat_images.rs`: `image_followup` (Err), `run_chat_image_jobs` (no
-//!   job ran).
-//! - `chat_references.rs`: `chat_turn_references` (None).
-//! - `chat_repositories.rs`: `chat_repository_bases`,
-//!   `chat_test_environment_script` (None), `chat_repository_code_changes`
-//!   (no changes), `chat_repository_branches` (none).
-//! - `autorag.rs`: `chat_auto_rag_prompt` (None).
-//! - `codechanges_run.rs`: `workspace_base` (None).
-//! - `code_review.rs`: `watch_code_review` (no-op stop), `save_code_reviews`,
-//!   `without_push_credentials`, `chat_setup_credentials_done` (Err).
-//! - `push_staging.rs`: `stage_push_requests` (none staged).
-//! - `pr_gates.rs`: `start_pr_gates_worker` (no-op stop),
-//!   `consecutive_pr_gate_remediations` (Err), `plan_pr_gate_remediation`
-//!   (none planned).
 //! - `codegraph_worker.rs`: `start_code_graph_worker` (no-op stop).
 //! - `videos.rs`: `start_video_sync` (no-op stop; the turn stops it where Go
 //!   finishes it with `finishVideoSync`).
@@ -47,15 +23,9 @@
 //!   `mail_triage.rs`: `process_mail_triage`.
 //!   `chat_suggestions.rs`: `refresh_chat_suggestions` (all no-ops).
 //!
-//! Left out of the turn until their files are ported:
-//! - the warm-session branches (`warm_session.go`): without it Go's
-//!   `warmSessionEligible` is false for every turn;
-//! - the test-environment recipe steps (`loadTestEnv`, `inferTestEnv`,
-//!   `learnTestEnv`), which need the unported `testenv` package; with no
-//!   recipe known, a coding chat's turn environment starts where every other
-//!   turn's does;
-//! - `runCtx.turnEnv`, `prGateCache` and `remediationAttempt`, which only
-//!   the unported files read.
+//! Domains outside the runner that aren't ported sit behind stand-in traits
+//! on [`Runner`] (documented on each field); without one the feature is
+//! off, never faked.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -67,7 +37,6 @@ use futures_util::future::BoxFuture;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
     HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, OPTION_IMAGE_ENGINE,
     OPTION_IMAGE_GENERATION, caps_of, subagents_on,
@@ -108,11 +77,6 @@ use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
 use crate::runs::{PURPOSE_CHAT, VERB_RUN_CANCELLED, VERB_RUN_FAILED, is_chat_purpose};
 use crate::store::models::RunTurn;
 use crate::store::{artifacts as qa, chat as qc, runner as qr, runs as qs};
-
-/// Why a stub of a later Phase 1c file can't do its work yet.
-pub(crate) fn not_ported(what: &str) -> AppError {
-    AppError::internal(format!("runner: {what} is not ported yet"))
-}
 
 /// Stops a turn's background worker (Go's returned `func()`). Some stops
 /// wait for their worker, so stopping is async.

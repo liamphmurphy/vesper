@@ -6,11 +6,6 @@
 //!
 //! What `finish_chat_turn` does is complete, but some of its inputs and
 //! side work come from files and domains not ported yet, so they are off:
-//! - `ChatTurnCode` is empty: `chat_repository_code_changes` and
-//!   `chat_repository_branches` (`chat_repositories.go`) and
-//!   `stage_push_requests` (`push_staging.go`) are stubs, so no reply gets
-//!   code changes or a branch, and no PR gate remediation is planned
-//!   (`plan_pr_gate_remediation`, `pr_gates.go`, plans none);
 //! - friction skill mining after a clean reply
 //!   (`enqueue_friction_skill_mining`, `skill_mining.go`) is a no-op;
 //! - publishing design drafts (`designs.Service.PublishSettled`) and
