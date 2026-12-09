@@ -4,8 +4,12 @@
 
 use super::execution::Ctx;
 use super::runner_lifecycle::{RunCtx, Runner};
+use crate::store::models::PushRequest;
 
 impl Runner {
-    /// Ported with push_staging.go in a later Phase 1c commit.
-    pub async fn stage_push_requests(&self, _ctx: &Ctx, _c: &RunCtx) {}
+    /// The push requests staged in this turn that remain pending. Ported
+    /// with push_staging.go in a later Phase 1c commit; until then none are.
+    pub async fn stage_push_requests(&self, _ctx: &Ctx, _c: &RunCtx) -> Vec<PushRequest> {
+        Vec::new()
+    }
 }

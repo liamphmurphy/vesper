@@ -37,6 +37,7 @@ use vesper_harness::core::PriceTable;
 use vesper_harness::session::{PolicyDecision, PolicyFn};
 
 use super::backend::{Backend, HostFolders};
+use super::chat::{DesignDraftPublisher, ReplyVoicer};
 use super::execution::{Ctx, EXECUTION_TTL, cancellable, control, db, one};
 use super::microvm_spare::SpareWarmer;
 use super::model_listings::ModelLister;
@@ -240,6 +241,12 @@ pub struct Runner {
     pub events: Option<Arc<dyn EventPublisher>>,
     /// Records which skill playbooks turns read; `None` records nothing.
     pub skill_usage: Option<Arc<dyn SkillUsageRecorder>>,
+    /// Publishes a chat turn's settled design drafts (a stand-in for Go's
+    /// designs service); `None` leaves them to be published when opened.
+    pub design_drafts: Option<Arc<dyn DesignDraftPublisher>>,
+    /// Starts voicing a spoken turn's reply (a stand-in for Go's
+    /// `preSynthesizeReply`); `None` voices replies only when asked.
+    pub reply_voicer: Option<Arc<dyn ReplyVoicer>>,
     /// Runs after a heartbeat succeeds.
     pub on_heartbeat: Option<Arc<dyn Fn() + Send + Sync>>,
 
@@ -382,6 +389,8 @@ impl Runner {
             scheduled: None,
             events: None,
             skill_usage: None,
+            design_drafts: None,
+            reply_voicer: None,
             on_heartbeat: None,
             slots: Mutex::new(Slots::default()),
             listings: AtomicI32::new(0),

@@ -64,3 +64,41 @@ RETURNING chat_sessions.id, chat_sessions.workspace_id, chat_sessions.title, cha
         .fetch_optional(db)
         .await
 }
+
+/// `SaveRepositoryBranches` (`repositories.sql`).
+pub async fn save_repository_branches<'e>(
+    db: impl PgExecutor<'e>,
+    branches: &[String],
+    chat_id: Uuid,
+    repo_url: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE chat_repositories SET work_branches = (
+ SELECT coalesce(array_agg(b ORDER BY first), '{}') FROM (
+  SELECT b, min(n) AS first FROM unnest(work_branches || $1::text[]) WITH ORDINALITY AS t(b,n)
+  GROUP BY b ORDER BY first LIMIT 50
+ ) kept
+) WHERE chat_id = $2 AND repo_url = $3"#,
+    )
+    .bind(branches)
+    .bind(chat_id)
+    .bind(repo_url)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+/// `RefreshChatRepositoryBranches` (`repositories.sql`).
+pub async fn refresh_chat_repository_branches<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE chat_sessions SET work_branches = r.work_branches FROM chat_repositories r
+WHERE chat_sessions.id = $1 AND r.chat_id = chat_sessions.id AND r.repo_url = chat_sessions.repo_url"#,
+    )
+    .bind(id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}

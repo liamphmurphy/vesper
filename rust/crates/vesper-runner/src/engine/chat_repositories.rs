@@ -153,7 +153,21 @@ impl Runner {
         None
     }
 
-    /// Ported with chat_repositories.go in a later Phase 1c commit.
+    /// A coding chat's pushed branches by repository (Go
+    /// `chatRepositoryBranches`). Ported with chat_repositories.go in a later
+    /// Phase 1c commit (it needs `chatPushedBranches`); until then none are
+    /// reported, so `finish_chat_turn` records no branches.
+    pub async fn chat_repository_branches(
+        &self,
+        _ctx: &Ctx,
+        _c: &RunCtx,
+    ) -> HashMap<String, Vec<String>> {
+        HashMap::new()
+    }
+
+    /// The changes JSON for a coding chat's reply. Ported with
+    /// chat_repositories.go in a later Phase 1c commit; until then it is
+    /// empty, so no reply carries code changes.
     #[allow(clippy::too_many_arguments)]
     pub async fn chat_repository_code_changes(
         &self,
@@ -165,6 +179,7 @@ impl Runner {
         _res: &TurnResult,
         _code: i32,
         _wait_err: Option<&str>,
-    ) {
+    ) -> Vec<u8> {
+        Vec::new()
     }
 }

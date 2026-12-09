@@ -1,24 +1,72 @@
 //! A run's chat segment. Partial port of `server/internal/runner/chat.go`.
 //!
 //! Ported: the chat lock, idling, the setup script, stopped setups, segment
-//! restarts, failures and idle expiry. `finish_chat_turn` follows.
+//! restarts, failures, idle expiry, and settling a turn (`finish_chat_turn`
+//! with `harvestChatImages` and `dropImageBlobs`).
+//!
+//! What `finish_chat_turn` does is complete, but some of its inputs and
+//! side work come from files and domains not ported yet, so they are off:
+//! - `ChatTurnCode` is empty: `chat_repository_code_changes` and
+//!   `chat_repository_branches` (`chat_repositories.go`) and
+//!   `stage_push_requests` (`push_staging.go`) are stubs, so no reply gets
+//!   code changes or a branch, and no PR gate remediation is planned
+//!   (`plan_pr_gate_remediation`, `pr_gates.go`, plans none);
+//! - `ChatImages` never reports a job ran (`run_chat_image_jobs`,
+//!   `chat_images.go`), so only image-generating (Codex) chats harvest;
+//! - friction skill mining after a clean reply
+//!   (`enqueue_friction_skill_mining`, `skill_mining.go`) is a no-op;
+//! - publishing design drafts (`designs.Service.PublishSettled`) and
+//!   pre-voicing a spoken reply (`presynth.go`) run through the
+//!   [`DesignDraftPublisher`] and [`ReplyVoicer`] stand-ins on [`Runner`];
+//!   without them they are off.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use chrono::Utc;
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::OPTION_IMAGE_GENERATION;
+use vesper_harness::agentdef::{OPTION_IMAGE_GENERATION, caps_of};
 use vesper_harness::core::TurnResult;
 
+use super::chat_images::{
+    ChatImages, DirectChatImage, IMAGE_FAIL_ERROR, IMAGE_FOLLOWUP_PROMPT, image_failure_message,
+};
 use super::execution::{Ctx, db, is_no_rows, one, verify_execution};
+use super::outbox::OutboxFile;
+use super::pr_gates::plan_pr_gate_remediation;
 use super::prepare::{KEEP_OUR_FILES_OUT_OF_GIT, chat_commit_author, ssh_setup};
-use super::runner::not_ported;
+use super::runner::usd_micros;
 use super::runner_lifecycle::{RunCtx, Runner};
 use super::runner_start::allowed_scope;
+use crate::personas::repos::MAX_WORK_BRANCHES;
 use crate::repositories::setup_script_with_fork;
 use crate::runs;
-use crate::store::chat::AppendChatMessageParams;
-use crate::store::models::{ChatSession, Run, RunTurn};
-use crate::store::{chat as qc, repositories as qrepo, runner as qr, runs as qs};
+use crate::runs::attachments::{
+    MAX_GENERATED_IMAGE_STORAGE_BYTES, chat_attachment_key, chat_attachment_name,
+    generated_image_type,
+};
+use crate::runs::chat::chat_citations;
+use crate::runs::chat_asides::end_aside;
+use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
+use crate::runs::chat_personas::chat_speaker_id;
+use crate::runs::chat_suggested_prompts::{
+    extract_suggested_prompts, gate_and_extract_suggested_prompts,
+};
+use crate::runs::chat_svg::gate_svg_fences;
+use crate::runs::coordinator::{CoordinatorTurnFinishInput, record_coordinator_child_turn_finish};
+use crate::runs::library::library_image_title;
+use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
+use crate::store::chat::{AppendChatMessageParams, CreateGeneratedChatAttachmentParams};
+use crate::store::library::CreateLibraryItemParams;
+use crate::store::models::{ChatSession, PushRequest, Run, RunTurn};
+use crate::store::{
+    chat as qc, chat_audio as qaud, chat_image_jobs as qij, chat_videos as qvid,
+    code_review as qcr, library as qlib, repositories as qrepo, runner as qr, runs as qs,
+};
 
 /// Locks the chat a run belongs to (session lock before run lock, like
 /// every chat mutation). A run without one is Go's `pgx.ErrNoRows`.
@@ -109,21 +157,21 @@ impl Runner {
 
     async fn release_stopped_setup(&self, ctx: &Ctx, c: &RunCtx) -> Result<bool, AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        let chat = lock_run_chat(&mut *tx, c.run.id, c.run.workspace_id).await?;
+        let chat = lock_run_chat(&mut tx, c.run.id, c.run.workspace_id).await?;
         let run = one(qs::lock_run(&mut *tx, c.run.id).await)?;
         if run.state != "paused" {
             return Ok(false);
         }
-        verify_execution(ctx, &mut *tx, run.id).await?;
+        verify_execution(ctx, &mut tx, run.id).await?;
         // Setup may have been killed halfway through a clone or install. A
         // new turn must run setup again rather than trusting the partial
         // workspace.
         qc::finish_unfinished_chat_turns(&mut *tx, run.id)
             .await
             .map_err(db)?;
-        idle_chat(&mut *tx, &chat, &run, "idle").await?;
+        idle_chat(&mut tx, &chat, &run, "idle").await?;
         self.runs_service()
-            .resume_interrupted_chat(&mut *tx, chat.id, run.id, None, 0)
+            .resume_interrupted_chat(&mut tx, chat.id, run.id, None, 0)
             .await?;
         tx.commit().await.map_err(db)?;
         Ok(true)
@@ -162,15 +210,15 @@ impl Runner {
         log_key: Option<&str>,
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        let chat = lock_run_chat(&mut *tx, c.run.id, c.run.workspace_id).await?;
+        let chat = lock_run_chat(&mut tx, c.run.id, c.run.workspace_id).await?;
         let run = one(qs::lock_run(&mut *tx, c.run.id).await)?;
         if run.state != "running" {
             return Ok(false);
         }
-        verify_execution(ctx, &mut *tx, run.id).await?;
+        verify_execution(ctx, &mut tx, run.id).await?;
         let restarted = self
             .runs_service()
-            .restart_chat_segment(&mut *tx, chat, &run, turn)
+            .restart_chat_segment(&mut tx, chat, &run, turn)
             .await?;
         if !restarted {
             return Ok(false);
@@ -200,12 +248,12 @@ impl Runner {
             .retry_chat_transaction(ctx, |tx| {
                 let (ctx, svc, outcome) = (ctx.clone(), svc.clone(), outcome.to_string());
                 Box::pin(async move {
-                    let chat = lock_run_chat(&mut **tx, run_id, workspace_id).await?;
+                    let chat = lock_run_chat(&mut *tx, run_id, workspace_id).await?;
                     let run = one(qs::lock_run(&mut **tx, run_id).await)?;
                     if !matches!(run.state.as_str(), "running" | "paused" | "starting") {
                         return Ok(());
                     }
-                    verify_execution(&ctx, &mut **tx, run.id).await?;
+                    verify_execution(&ctx, &mut *tx, run.id).await?;
                     qc::finish_unfinished_chat_turns(&mut **tx, run.id)
                         .await
                         .map_err(db)?;
@@ -226,11 +274,11 @@ impl Runner {
                         },
                     )
                     .await)?;
-                    idle_chat(&mut **tx, &chat, &run, "failed").await?;
+                    idle_chat(&mut *tx, &chat, &run, "failed").await?;
                     qc::expire_run_chat_steers(&mut **tx, run.id)
                         .await
                         .map_err(db)?;
-                    svc.resume_interrupted_chat(&mut **tx, chat.id, run.id, None, 0)
+                    svc.resume_interrupted_chat(&mut *tx, chat.id, run.id, None, 0)
                         .await
                 })
             })
@@ -268,7 +316,7 @@ impl Runner {
     async fn expire_idle_chat(&self, id: Uuid, workspace_id: Uuid) -> Result<(), AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         // Session lock before run lock, like every chat mutation.
-        let chat = match lock_run_chat(&mut *tx, id, workspace_id).await {
+        let chat = match lock_run_chat(&mut tx, id, workspace_id).await {
             Ok(chat) => Some(chat),
             // No chat holds this segment any more; still end it.
             Err(err) if is_no_rows(&err) => None,
@@ -299,24 +347,773 @@ impl Runner {
         {
             one(qc::set_chat_run_state(&mut *tx, chat.id, None, &chat.state).await)?;
         }
-        runs::recompute_agent_status(&mut *tx, run.agent_id)
+        runs::recompute_agent_status(&mut tx, run.agent_id)
             .await
             .map_err(db)?;
         tx.commit().await.map_err(db)
     }
 
-    /// Ported with chat.go in a later Phase 1c commit.
+    /// Stores the images an image-generating chat copied into its outbox,
+    /// plus any produced directly in-process (e.g. Gemini API). It runs
+    /// before the turn's transaction so no blob I/O happens under row locks;
+    /// a failure is logged as a run event and never fails the turn.
+    async fn harvest_chat_images(
+        &self,
+        ctx: &Ctx,
+        c: &RunCtx,
+        direct: Vec<DirectChatImage>,
+    ) -> Vec<GeneratedImage> {
+        let run_id = c.run.id;
+        let Some(blobs) = self
+            .blobs
+            .as_ref()
+            .filter(|_| !self.cfg.attachment_bucket.is_empty())
+        else {
+            self.image_warning(
+                ctx,
+                run_id,
+                "chat_images_skipped",
+                json!("no attachment storage is configured"),
+            )
+            .await;
+            return Vec::new();
+        };
+        let chat = match one(qc::chat_session_for_run(&self.pool, Some(run_id)).await) {
+            Ok(chat) => chat,
+            Err(err) => {
+                tracing::warn!(run = %run_id, %err, "harvest chat images");
+                return Vec::new();
+            }
+        };
+        let mut stored =
+            match qc::chat_generated_image_bytes(&self.pool, chat.workspace_id, chat.created_by)
+                .await
+            {
+                Ok(n) => n.unwrap_or(0),
+                Err(err) => {
+                    tracing::warn!(run = %run_id, %err, "generated image usage");
+                    return Vec::new();
+                }
+            };
+        if stored >= MAX_GENERATED_IMAGE_STORAGE_BYTES {
+            self.image_warning(ctx, run_id, "chat_images_skipped", json!("quota"))
+                .await;
+            return Vec::new();
+        }
+        let (mut files, mut skipped) = match self
+            .backend
+            .read_outbox(&ctx.cancel, &run_id.to_string())
+            .await
+        {
+            Ok(read) => read,
+            Err(err) => {
+                tracing::warn!(run = %run_id, %err, "read chat outbox");
+                if direct.is_empty() {
+                    self.image_warning(ctx, run_id, "chat_images_failed", json!(err.to_string()))
+                        .await;
+                    return Vec::new();
+                }
+                (Vec::new(), Vec::new())
+            }
+        };
+        files.extend(direct.into_iter().map(|d| OutboxFile {
+            name: d.name,
+            data: d.data,
+        }));
+        let mut out = Vec::new();
+        for f in files {
+            let name = chat_attachment_name(&f.name);
+            let Some(ct) =
+                generated_image_type(&f.data).filter(|_| !name.is_empty() && !f.data.is_empty())
+            else {
+                skipped.push(format!("{}: not a png, jpeg, webp or gif image", f.name));
+                continue;
+            };
+            let size = i64::try_from(f.data.len()).unwrap_or(i64::MAX);
+            if stored.saturating_add(size) > MAX_GENERATED_IMAGE_STORAGE_BYTES {
+                skipped.push(format!("{}: quota", f.name));
+                continue;
+            }
+            stored += size;
+            let key = chat_attachment_key(chat.workspace_id, chat.created_by);
+            if let Err(err) = blobs
+                .put(&self.cfg.attachment_bucket, &key, f.data, ct)
+                .await
+            {
+                tracing::warn!(run = %run_id, %err, "store generated image");
+                skipped.push(format!("{}: couldn't be stored", f.name));
+                continue;
+            }
+            out.push(GeneratedImage {
+                outbox: f.name,
+                name,
+                content_type: ct.to_string(),
+                key,
+                size,
+            });
+        }
+        if !skipped.is_empty() {
+            self.image_warning(ctx, run_id, "chat_images_skipped", json!(skipped))
+                .await;
+        }
+        out
+    }
+
+    async fn image_warning(&self, ctx: &Ctx, run_id: Uuid, state: &str, detail: Value) {
+        self.event(
+            ctx,
+            run_id,
+            "lifecycle",
+            json!({"state": state, "detail": detail}),
+        )
+        .await;
+    }
+
+    /// Removes stored images that never got a row, through the store they
+    /// were written to. A runner crash between the put and the turn's commit
+    /// can still orphan blobs; a sweep for those is a follow-up.
+    async fn drop_image_blobs(&self, imgs: &[GeneratedImage]) {
+        let Some(blobs) = &self.blobs else {
+            return;
+        };
+        for im in imgs {
+            if let Err(err) = blobs.delete(&self.cfg.attachment_bucket, &im.key).await {
+                tracing::warn!(key = %im.key, %err, "remove unbound generated image");
+            }
+        }
+    }
+
+    /// Settles a chat turn the harness answered (or that was stopped): stores
+    /// its reply or failure, usage and images, then idles the chat or starts
+    /// the turn that follows (an image follow-up, a PR gate remediation, a
+    /// relay, a steer or a queued follow-up).
     #[allow(clippy::too_many_arguments)]
     pub async fn finish_chat_turn(
         &self,
-        _ctx: &Ctx,
+        ctx: &Ctx,
         c: &RunCtx,
         turn: &RunTurn,
-        _res: &TurnResult,
-        _code: i32,
-        _wait_err: Option<&str>,
-        _log_key: Option<&str>,
+        res: &TurnResult,
+        code: i32,
+        wait_err: Option<&str>,
+        log_key: Option<&str>,
+        work: ChatTurnCode,
+        jobs: ChatImages,
     ) {
-        tracing::error!(run = %c.run.id, turn = turn.seq, err = %not_ported("finishChatTurn"), "finish chat turn");
+        let succeeded = wait_err.is_none() && code == 0 && !res.is_error && !res.usage_limited;
+        // A Codex chat copies its pictures to the outbox itself; any other
+        // chat's come from the image jobs its generate_image requests ran.
+        let mut imgs = Vec::new();
+        if (c.spec.option(OPTION_IMAGE_GENERATION) == "true" || jobs.ran) && succeeded {
+            imgs = self.harvest_chat_images(ctx, c, jobs.direct).await;
+        }
+        // The closure hands its future to a `for<'t>` bound, which can't name
+        // the lifetime of anything it borrows: each attempt shares owned
+        // inputs and reports its outcome through `outcome`.
+        let input = Arc::new(TurnFinish {
+            run_id: c.run.id,
+            workspace_id: c.run.workspace_id,
+            execution: ctx.execution,
+            turn: turn.clone(),
+            res: res.clone(),
+            code,
+            turn_failed: !succeeded,
+            log_key: log_key.map(str::to_string),
+            work,
+            imgs,
+            svc: self.runs_service(),
+            voicer: self.reply_voicer.clone(),
+        });
+        let outcome = Arc::new(Mutex::new(TurnOutcome::default()));
+        let r = self
+            .retry_chat_transaction(ctx, |tx| {
+                let (input, outcome) = (Arc::clone(&input), Arc::clone(&outcome));
+                Box::pin(async move {
+                    let o = settle_chat_turn(&mut *tx, &input).await?;
+                    *outcome.lock().unwrap_or_else(|e| e.into_inner()) = o;
+                    Ok(())
+                })
+            })
+            .await;
+        let o = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Err(err) = &r {
+            tracing::error!(run = %c.run.id, %err, "finish chat turn");
+            if !ctx.is_cancelled() {
+                self.fail_chat(
+                    ctx,
+                    c,
+                    "The reply could not be saved. Send another message to retry.",
+                )
+                .await;
+            }
+        }
+        // What the turn drafted on designs becomes the person's to see now.
+        // Best effort: opening the design publishes whatever this misses.
+        if let Some(designs) = &self.design_drafts
+            && let Err(err) = designs.publish_settled(turn.id).await
+        {
+            tracing::error!(run = %c.run.id, turn = %turn.id, %err, "publish design drafts");
+        }
+        if r.is_ok() && code == 0 && !res.is_error && !res.usage_limited && o.replied {
+            self.enqueue_friction_skill_mining(
+                ctx,
+                c,
+                turn,
+                &o.reply,
+                &input.work,
+                o.remediation_attempt,
+            )
+            .await;
+        }
+        let imgs = &input.imgs;
+        if imgs.is_empty() {
+            return;
+        }
+        if r.is_err() || !o.bound {
+            self.drop_image_blobs(imgs).await;
+            return;
+        }
+        // Committed: the files must not be attached to a later message too.
+        let names: Vec<String> = imgs.iter().map(|im| im.outbox.clone()).collect();
+        if let Err(err) = self
+            .backend
+            .remove_outbox(&ctx.without_cancel().cancel, &c.run.id.to_string(), &names)
+            .await
+        {
+            tracing::warn!(run = %c.run.id, %err, "clear chat outbox");
+        }
     }
 }
+
+/// What a coding chat's turn did in its repository (Go `chatTurnCode`): the
+/// changes JSON for its reply, the branches it has pushed, and any push
+/// requests staged in this turn that remain pending.
+#[derive(Debug, Clone, Default)]
+pub struct ChatTurnCode {
+    pub changes: Vec<u8>,
+    pub branches: Vec<String>,
+    pub repository_branches: HashMap<String, Vec<String>>,
+    pub staged_pushes: Vec<PushRequest>,
+}
+
+/// A generated image stored for the turn, which its transaction binds to
+/// the turn's assistant message.
+#[derive(Debug, Clone)]
+struct GeneratedImage {
+    /// The file's name in the outbox.
+    outbox: String,
+    name: String,
+    content_type: String,
+    key: String,
+    size: i64,
+}
+
+/// Publishes the design drafts a turn settled (Go
+/// `designs.Service.PublishSettled` with no canvas,
+/// `server/internal/designs/drafts.go`). A stand-in until the designs domain
+/// is ported: without one, a turn's drafts are published when the design is
+/// next opened, Go's own fallback.
+pub trait DesignDraftPublisher: Send + Sync {
+    fn publish_settled<'a>(&'a self, turn_id: Uuid) -> BoxFuture<'a, Result<(), AppError>>;
+}
+
+/// Starts voicing a Live Voice turn's reply through the speech broker as
+/// soon as it is stored (Go `preSynthesizeReply`, `presynth.go`, after its
+/// spoken-turn and speaker checks: the persona's voice settings, the speech
+/// provider and the broker). A stand-in until speech and media are ported:
+/// without one, a spoken reply is voiced when the client asks. It runs
+/// inside the turn's transaction, so it must only start the work.
+pub trait ReplyVoicer: Send + Sync {
+    fn pre_synthesize(&self, workspace_id: Uuid, user_id: Uuid, persona_id: Uuid, body: &str);
+}
+
+/// A turn's settlement inputs, shared by each transaction attempt.
+struct TurnFinish {
+    run_id: Uuid,
+    workspace_id: Uuid,
+    execution: Option<Uuid>,
+    turn: RunTurn,
+    res: TurnResult,
+    code: i32,
+    turn_failed: bool,
+    log_key: Option<String>,
+    work: ChatTurnCode,
+    imgs: Vec<GeneratedImage>,
+    svc: runs::Service,
+    voicer: Option<Arc<dyn ReplyVoicer>>,
+}
+
+/// What a committed settlement did, for the work after it.
+#[derive(Debug, Clone, Default)]
+struct TurnOutcome {
+    /// The images have attachment rows.
+    bound: bool,
+    replied: bool,
+    reply: String,
+    remediation_attempt: i32,
+}
+
+/// The persona an appended message is from: the speaker for an assistant
+/// reply, none for a system notice.
+fn persona_for(role: &str, speaker: Option<Uuid>) -> Option<Uuid> {
+    if role == "assistant" { speaker } else { None }
+}
+
+/// A run-turn message with no harness, model or persona (a system notice).
+fn system_message(
+    chat_id: Uuid,
+    run_id: Uuid,
+    turn_id: Uuid,
+    body: String,
+) -> AppendChatMessageParams {
+    AppendChatMessageParams {
+        session_id: chat_id,
+        role: "system".into(),
+        body_md: body,
+        harness: None,
+        model: None,
+        run_id: Some(run_id),
+        run_turn_id: Some(turn_id),
+        context_refs: json!([]),
+        citations: json!([]),
+        usage: None,
+        persona_id: None,
+    }
+}
+
+/// One attempt at `finish_chat_turn`'s transaction (the closure of Go's
+/// `finishChatTurn`).
+async fn settle_chat_turn(
+    conn: &mut PgConnection,
+    f: &TurnFinish,
+) -> Result<TurnOutcome, AppError> {
+    let (turn, res, code) = (&f.turn, &f.res, f.code);
+    let mut out = TurnOutcome::default();
+    let chat = lock_run_chat(&mut *conn, f.run_id, f.workspace_id).await?;
+    let run = one(qs::lock_run(&mut *conn, f.run_id).await)?;
+    let current = one(qr::lock_turn(&mut *conn, turn.id).await)?;
+    if current.status == "done" {
+        // A commit whose acknowledgement was lost must not duplicate the
+        // reply, its usage, or its automatic follow-up turn.
+        out.bound = !f.imgs.is_empty();
+        return Ok(out);
+    }
+    if let Some(token) = f.execution
+        && (current.execution_token != Some(token)
+            || current
+                .execution_expires_at
+                .is_none_or(|until| until <= Utc::now()))
+    {
+        return Err(AppError::internal("chat execution lease was lost"));
+    }
+    // Kept whatever came of the turn: a branch it pushed is on the remote.
+    if !f.work.branches.is_empty() {
+        qc::add_chat_work_branches(
+            &mut *conn,
+            &f.work.branches,
+            i32::try_from(MAX_WORK_BRANCHES).unwrap_or(i32::MAX),
+            chat.id,
+        )
+        .await
+        .map_err(db)?;
+    }
+    for (url, branches) in &f.work.repository_branches {
+        qrepo::save_repository_branches(&mut *conn, branches, chat.id, url)
+            .await
+            .map_err(db)?;
+    }
+    if !f.work.repository_branches.is_empty() {
+        qrepo::refresh_chat_repository_branches(&mut *conn, chat.id)
+            .await
+            .map_err(db)?;
+    }
+    let usage = serde_json::to_value(&res.usage).map_err(AppError::internal)?;
+    qr::finish_turn(
+        &mut *conn,
+        turn.id,
+        Some(code),
+        f.log_key.as_deref(),
+        &usage,
+    )
+    .await
+    .map_err(db)?;
+    one(qs::add_run_usage(
+        &mut *conn,
+        &qs::AddRunUsageParams {
+            id: run.id,
+            tool_calls: res.usage.tool_calls as i32,
+            input_tokens: res.usage.input_tokens,
+            output_tokens: res.usage.output_tokens,
+            cost_usd_micros: usd_micros(res.usage.cost_usd),
+            cost_source: (!res.usage.cost_source.is_empty()).then(|| res.usage.cost_source.clone()),
+        },
+    )
+    .await)?;
+    // generate_image requests the turn never got to (its reply failed, or
+    // the run was stopped) end as failed rather than staying queued with
+    // nothing to show for them.
+    let drop_reason = if run.state != "running" {
+        "stopped"
+    } else if f.turn_failed {
+        "the reply failed before the image could be made"
+    } else {
+        "the image step never ran"
+    };
+    let dropped = qij::fail_queued_chat_image_jobs(&mut *conn, drop_reason, run.id, turn.id)
+        .await
+        .map_err(db)?;
+    if run.state != "running" && run.state != "paused" {
+        return Ok(out);
+    }
+    let mut state = "idle";
+    let (mut followup, mut image_followup) = (false, false);
+    let (mut remediation_attempt, mut remediation_max) = (0, 0);
+    let (mut replied, mut reply) = (false, String::new());
+    let mut suggested_prompts: Option<Value> = None;
+    let mut saved_msg_id: Option<Uuid> = None;
+    let speaker = chat_speaker_id(&chat);
+    if run.state == "running" {
+        let (mut role, mut body) = ("assistant", res.final_text.clone());
+        if f.turn_failed {
+            (state, role) = ("failed", "system");
+            body = res.error.clone();
+            if body.is_empty() {
+                body =
+                    format!("The chat turn stopped (exit {code}). Send another message to retry.");
+            }
+        }
+        let mut citations = json!([]);
+        if role == "assistant" {
+            citations = chat_citations(&mut *conn, run.id, turn.started_at).await?;
+            body = gate_svg_fences(&mut *conn, &chat, &body).await?;
+            (body, suggested_prompts) =
+                gate_and_extract_suggested_prompts(&mut *conn, &chat, &body).await?;
+        }
+        // The opening line the chat showed while the turn worked stays in
+        // the conversation, as its own reply ahead of the answer.
+        let opening = res.opening.trim();
+        if role == "assistant" && !opening.is_empty() {
+            let (opening, _) = extract_suggested_prompts(opening);
+            let opening = opening.trim();
+            if !opening.is_empty() && opening != body.trim() {
+                let opening = gate_svg_fences(&mut *conn, &chat, opening).await?;
+                one(qc::append_chat_message(
+                    &mut *conn,
+                    &AppendChatMessageParams {
+                        session_id: chat.id,
+                        role: role.into(),
+                        body_md: opening,
+                        harness: Some(run.harness.clone()),
+                        model: Some(run.model.clone()),
+                        run_id: Some(run.id),
+                        run_turn_id: Some(turn.id),
+                        context_refs: json!([]),
+                        citations: json!([]),
+                        usage: None,
+                        persona_id: speaker,
+                    },
+                )
+                .await)?;
+            }
+        }
+        let msg = one(qc::append_chat_message(
+            &mut *conn,
+            &AppendChatMessageParams {
+                session_id: chat.id,
+                role: role.into(),
+                body_md: body.clone(),
+                harness: Some(run.harness.clone()),
+                model: Some(run.model.clone()),
+                run_id: Some(run.id),
+                run_turn_id: Some(turn.id),
+                context_refs: json!([]),
+                citations,
+                usage: Some(usage),
+                persona_id: persona_for(role, speaker),
+            },
+        )
+        .await)?;
+        if role == "assistant" {
+            saved_msg_id = Some(msg.id);
+            // Go `preSynthesizeReply`'s own checks; the rest is the voicer's.
+            if let Some(voicer) = &f.voicer
+                && turn.spoken
+                && let Some(persona) = speaker
+            {
+                voicer.pre_synthesize(run.workspace_id, chat.created_by, persona, &body);
+            }
+        }
+        // The turn's videos (finished or not) show on the reply it stored.
+        qvid::link_chat_video_jobs_to_message(
+            &mut *conn,
+            Some(msg.id),
+            Some(run.id),
+            Some(turn.id),
+        )
+        .await
+        .map_err(db)?;
+        qaud::link_chat_audio_jobs_to_message(
+            &mut *conn,
+            Some(msg.id),
+            Some(run.id),
+            Some(turn.id),
+        )
+        .await
+        .map_err(db)?;
+        qcr::link_push_requests_to_message(&mut *conn, Some(msg.id), Some(run.id), Some(turn.id))
+            .await
+            .map_err(db)?;
+        // A failed reply gets no follow-up turn, so the person hears of its
+        // image requests here. (A reply's own jobs are reported below.)
+        if role == "system" {
+            for j in &dropped {
+                let body =
+                    image_failure_message(IMAGE_FAIL_ERROR, j.error.as_deref().unwrap_or_default());
+                one(qc::append_chat_message(
+                    &mut *conn,
+                    &system_message(chat.id, run.id, turn.id, body),
+                )
+                .await)?;
+            }
+        }
+        if role == "assistant" {
+            (replied, reply) = (true, body);
+            if f.work.changes.len() > 2 {
+                // more than "[]"
+                let changes: Value =
+                    serde_json::from_slice(&f.work.changes).map_err(AppError::internal)?;
+                qc::set_chat_message_code_changes(&mut *conn, msg.id, &changes)
+                    .await
+                    .map_err(db)?;
+            }
+            let reviews = qcr::chat_code_reviews(&mut *conn, chat.id)
+                .await
+                .map_err(db)?;
+            if let Some(first) = reviews.first() {
+                let rev = chat
+                    .repo_url
+                    .as_deref()
+                    .and_then(|url| reviews.iter().find(|r| r.repo_url == url))
+                    .unwrap_or(first);
+                if rev.branch.is_some() || rev.head_sha.is_some() {
+                    qc::set_chat_message_git_ref(
+                        &mut *conn,
+                        msg.id,
+                        rev.branch.as_deref(),
+                        rev.head_sha.as_deref(),
+                    )
+                    .await
+                    .map_err(db)?;
+                }
+            }
+            // The image jobs this turn ran, by the outbox files they made, so
+            // each job is linked to the attachment its image became.
+            let job_rows = qij::chat_image_jobs_for_turn(&mut *conn, run.id, turn.id)
+                .await
+                .map_err(db)?;
+            let job_by_file: HashMap<&str, Uuid> = job_rows
+                .iter()
+                .flat_map(|j| j.outbox_files.iter().map(move |f| (f.as_str(), j.id)))
+                .collect();
+            let mut linked = HashSet::new();
+            for im in &f.imgs {
+                let att = one(qc::create_generated_chat_attachment(
+                    &mut *conn,
+                    &CreateGeneratedChatAttachmentParams {
+                        workspace_id: chat.workspace_id,
+                        user_id: chat.created_by,
+                        message_id: Some(msg.id),
+                        filename: im.name.clone(),
+                        content_type: im.content_type.clone(),
+                        size_bytes: im.size,
+                        blob_key: im.key.clone(),
+                    },
+                )
+                .await)?;
+                // A step asked for one image; if it left more, the first is its image.
+                if let Some(&id) = job_by_file.get(im.outbox.as_str())
+                    && !linked.contains(&id)
+                {
+                    qij::link_chat_image_job_attachment(&mut *conn, id, Some(att.id))
+                        .await
+                        .map_err(db)?;
+                    linked.insert(id);
+                }
+                // Every generated image is kept in the person's Library too,
+                // sharing the attachment's object.
+                one(qlib::create_library_item(
+                    &mut *conn,
+                    &CreateLibraryItemParams {
+                        workspace_id: chat.workspace_id,
+                        user_id: chat.created_by,
+                        kind: "image".into(),
+                        title: library_image_title(&chat.title),
+                        filename: im.name.clone(),
+                        content_type: im.content_type.clone(),
+                        size_bytes: im.size,
+                        blob_key: im.key.clone(),
+                        chat_id: Some(chat.id),
+                        message_id: Some(msg.id),
+                        persona_id: speaker,
+                    },
+                )
+                .await)?;
+            }
+            out.bound = !f.imgs.is_empty();
+            let mut finished = false;
+            for j in &job_rows {
+                finished = finished || j.state == "done" || j.state == "failed";
+                if j.state != "failed" {
+                    continue;
+                }
+                let (Some(kind), Some(error)) = (&j.failure_kind, &j.error) else {
+                    continue;
+                };
+                let body = image_failure_message(kind, error);
+                one(qc::append_chat_message(
+                    &mut *conn,
+                    &system_message(chat.id, run.id, turn.id, body),
+                )
+                .await)?;
+            }
+            // The assistant hasn't seen what came of its generate_image
+            // calls: one automatic turn shows it the images and failures to
+            // react to, and the chat keeps working until it ends. A Codex
+            // chat made its images itself, and a follow-up never gets one.
+            if finished
+                && !caps_of(&run.harness).chat_inline_image_gen
+                && turn.trigger != TRIGGER_IMAGE_FOLLOWUP
+            {
+                let next = one(qs::start_turn(
+                    &mut *conn,
+                    run.id,
+                    TRIGGER_IMAGE_FOLLOWUP,
+                    IMAGE_FOLLOWUP_PROMPT,
+                    None,
+                )
+                .await)?;
+                qij::set_chat_image_jobs_followup(&mut *conn, Some(next.id), run.id, turn.id)
+                    .await
+                    .map_err(db)?;
+                image_followup = true;
+                followup = true;
+            }
+            if !followup
+                && !f.work.staged_pushes.is_empty()
+                && !(chat.parent_chat_id.is_some() && chat.anchor_message_id.is_none())
+                && let Some(plan) =
+                    plan_pr_gate_remediation(&mut *conn, &chat, &run, turn, &f.work.staged_pushes)
+                        .await?
+            {
+                one(qs::start_turn(
+                    &mut *conn,
+                    run.id,
+                    TRIGGER_PR_GATE_REMEDIATION,
+                    &plan.prompt,
+                    None,
+                )
+                .await)?;
+                followup = true;
+                remediation_attempt = plan.attempt;
+                remediation_max = plan.max_attempts;
+            }
+        }
+    }
+    if !followup {
+        idle_chat(&mut *conn, &chat, &run, state).await?;
+    }
+    let mut ended = json!({"state": "turn_ended", "turn": turn.seq, "exit_code": code});
+    out.replied = replied;
+    out.reply = reply.clone();
+    out.remediation_attempt = remediation_attempt;
+    if image_followup {
+        ended["image_followup"] = json!(true);
+    }
+    if remediation_attempt > 0 {
+        ended["pr_gate_remediation"] = json!(true);
+        ended["remediation_attempt"] = json!(remediation_attempt);
+        ended["max_remediation_attempts"] = json!(remediation_max);
+    }
+    qs::add_run_event(&mut *conn, run.id, "lifecycle", &ended)
+        .await
+        .map_err(db)?;
+    if followup {
+        // The same persona reacts to its images first; that turn's reply is
+        // what hands the conversation on.
+        return Ok(out);
+    }
+    if chat.parent_chat_id.is_some() {
+        // A thread waits for the person's next reply, like a chat, but hands
+        // nothing on to other personas.
+        if chat.anchor_message_id.is_some() {
+            if replied && let (Some(prompts), Some(id)) = (&suggested_prompts, saved_msg_id) {
+                qc::set_chat_message_suggested_prompts(&mut *conn, id, prompts)
+                    .await
+                    .map_err(db)?;
+            }
+            return Ok(out);
+        }
+        // An aside answers one question: it hands nothing on and keeps no
+        // workspace once it has answered (or was stopped).
+        end_aside(&mut *conn, chat.id).await?;
+        return Ok(out);
+    }
+    if chat.parent_coordinator_chat_id.is_some() {
+        let paused_budget = record_coordinator_child_turn_finish(
+            &mut *conn,
+            &chat,
+            &CoordinatorTurnFinishInput {
+                replied,
+                reply: reply.clone(),
+                error_body: res.error.clone(),
+                usage_limited: res.usage_limited,
+                code_changes: f.work.changes.clone(),
+                branches: f.work.branches.clone(),
+            },
+        )
+        .await?;
+        if paused_budget {
+            // Never silently auto-resume a budget-paused or rate-limited child thread.
+            qc::expire_run_chat_steers(&mut *conn, run.id)
+                .await
+                .map_err(db)?;
+            return Ok(out);
+        }
+    }
+    // A reply that mentions other personas hands the conversation on.
+    f.svc
+        .relay_chat(&mut *conn, chat.id, &reply, replied)
+        .await?;
+    // A stopped reply may have been interrupted by a new message.
+    f.svc
+        .resume_interrupted_chat(&mut *conn, chat.id, run.id, Some(turn.started_at), 0)
+        .await?;
+    // Only a turn that ended with a reply sends a remaining pending steer or
+    // the next queued follow-up; after a stop or a failure, expire pending
+    // steers and hold the follow-up queue for the person.
+    if !replied {
+        qc::expire_run_chat_steers(&mut *conn, run.id)
+            .await
+            .map_err(db)?;
+        return Ok(out);
+    }
+    f.svc
+        .resume_pending_chat_steer(&mut *conn, chat.id, run.id, 0)
+        .await?;
+    f.svc.send_next_followup(&mut *conn, chat.id, 0).await?;
+    // Attach suggested follow-ups only when the chat actually settled to
+    // idle (no persona relay, steer, or queued follow-up took over).
+    if let (Some(prompts), Some(id)) = (&suggested_prompts, saved_msg_id) {
+        let latest = one(qc::get_chat_session(&mut *conn, chat.id, chat.workspace_id).await)?;
+        if latest.state == "idle" {
+            qc::set_chat_message_suggested_prompts(&mut *conn, id, prompts)
+                .await
+                .map_err(db)?;
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+#[path = "chat_tests.rs"]
+mod tests;

@@ -150,3 +150,22 @@ pub async fn chat_push_requests<'e>(
     .fetch_all(db)
     .await
 }
+
+/// `LinkPushRequestsToMessage` (`code_review.sql`).
+pub async fn link_push_requests_to_message<'e>(
+    db: impl PgExecutor<'e>,
+    message_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    turn_id: Option<Uuid>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE push_requests SET message_id = $1
+WHERE run_id = $2 AND (turn_id = $3 OR turn_id IS NULL) AND message_id IS NULL"#,
+    )
+    .bind(message_id)
+    .bind(run_id)
+    .bind(turn_id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
