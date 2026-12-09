@@ -15,6 +15,10 @@ members = [
     "crates/vesper-guest-proto",
     "crates/vesper-harness",
     "crates/vesper-runner",
+    "crates/vesper-customapps",
+    "crates/vesper-dev",
+    "crates/vesper-comms",
+    "crates/vesper-knowledge",
     "bins/vesper",
     "bins/vesper-guest-agent",
     "bins/fake-harness",
@@ -56,6 +60,10 @@ vesper-http = { path = "crates/vesper-http" }
 vesper-guest-proto = { path = "crates/vesper-guest-proto" }
 vesper-harness = { path = "crates/vesper-harness" }
 vesper-runner = { path = "crates/vesper-runner" }
+vesper-customapps = { path = "crates/vesper-customapps" }
+vesper-dev = { path = "crates/vesper-dev" }
+vesper-comms = { path = "crates/vesper-comms" }
+vesper-knowledge = { path = "crates/vesper-knowledge" }
 
 aes-gcm = "0.10"
 anyhow = "1"
@@ -64,23 +72,37 @@ async-stream = "0.3"
 axum = { version = "0.8", features = ["macros"] }
 base64 = "0.22"
 bytes = "1"
+calcard = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
+csv = "1"
+flate2 = "1"
 futures-util = "0.3"
 hex = "0.4"
 http = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+mail-parser = "0.11"
 p256 = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"] }
+percent-encoding = "2"
+quick-xml = "0.42"
 rand = "0.8"
 rcgen = "0.13"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2"] }
+rusqlite = { version = "0.32", features = ["bundled", "hooks", "backup", "functions", "chrono", "serde_json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+scraper = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml = "0.9"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json", "macros"] }
+tar = "0.4"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "signal", "process", "fs", "io-util", "net"] }
+tokio-rustls = "0.26"
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tower = { version = "0.5", features = ["util"] }
@@ -89,6 +111,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
+webpki-roots = "0.26"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.dev]

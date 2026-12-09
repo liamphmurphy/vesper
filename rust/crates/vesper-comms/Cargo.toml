@@ -1,0 +1,49 @@
+[package]
+name = "vesper-comms"
+description = "Layer 2: mail (IMAP/CardDAV), calendar (CalDAV), messaging bridges, connectors, media, recordings, transcript, speech, and pdfrender."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+calcard.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+image.workspace = true
+mail-parser.workspace = true
+percent-encoding.workspace = true
+quick-xml.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+vesper-core.workspace = true
+vesper-db.workspace = true
+vesper-harness.workspace = true
+vesper-proto.workspace = true
+vesper-realtime.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+vesper-db = { path = "../vesper-db", features = ["testdb"] }
