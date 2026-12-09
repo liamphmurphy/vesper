@@ -2396,3 +2396,49 @@ pub async fn set_chat_message_git_ref<'e>(
 #[cfg(test)]
 #[path = "chat_tests.rs"]
 mod tests;
+
+const CHAT_MESSAGE_COLUMNS: &str = "id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts";
+
+/// `DesignFeedbackBetween` (`designs.sql`): the review feedback notices
+/// (system messages that carry a canvas ref) posted after one user message
+/// and before another, for the later one's turn.
+pub async fn design_feedback_between<'e>(
+    db: impl PgExecutor<'e>,
+    session_id: Uuid,
+    after_seq: i64,
+    before_seq: i64,
+) -> sqlx::Result<Vec<ChatMessage>> {
+    sqlx::query_as(&format!(
+        "SELECT {CHAT_MESSAGE_COLUMNS} FROM chat_messages
+WHERE session_id = $1 AND role = 'system' AND seq > $2 AND seq < $3
+  AND context_refs @> '[{{\"kind\": \"canvas\"}}]'::jsonb
+ORDER BY seq"
+    ))
+    .bind(session_id)
+    .bind(after_seq)
+    .bind(before_seq)
+    .fetch_all(db)
+    .await
+}
+
+/// `MockupFeedbackBetween` (`designs.sql`): the mockup review notices
+/// (system messages that carry an artifact ref) posted after one user message
+/// and before another, for the later one's turn.
+pub async fn mockup_feedback_between<'e>(
+    db: impl PgExecutor<'e>,
+    session_id: Uuid,
+    after_seq: i64,
+    before_seq: i64,
+) -> sqlx::Result<Vec<ChatMessage>> {
+    sqlx::query_as(&format!(
+        "SELECT {CHAT_MESSAGE_COLUMNS} FROM chat_messages
+WHERE session_id = $1 AND role = 'system' AND seq > $2 AND seq < $3
+  AND context_refs @> '[{{\"kind\": \"artifact\"}}]'::jsonb
+ORDER BY seq"
+    ))
+    .bind(session_id)
+    .bind(after_seq)
+    .bind(before_seq)
+    .fetch_all(db)
+    .await
+}
