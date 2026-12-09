@@ -6,14 +6,6 @@
 //! it comes from. A stub returns "not ported" (`Err`), nothing (`None`,
 //! `false`, a no-op) or a no-op [`StopFn`]:
 //!
-//! - `chat.rs`: `fail_chat`, `finish_chat_turn` (without Go's `chatTurnCode`
-//!   and `chatImages`, which come with it), `restart_chat_segment` (false),
-//!   `expire_idle_chats`, `finish_stopped_chat_setup` (false),
-//!   `chat_setup_script` (Err). `lock_run_chat` and `idle_chat` are ported:
-//!   reconcile and start can't do without them.
-//! - `prepare.rs`: `chat_turn_context`, `chat_turn_attachments`,
-//!   `agents_section_with_pool`, `space_source_files` (all Err). The secret
-//!   plan, setup scripts, turn wrapper and commit author are ported.
 //! - `services.rs`: `start_turn_environment` (no-op stop), `gate_turn`
 //!   (None), `wait_turn_environment` (no networks, no failure).
 //! - `checkpoint.rs`: `checkpoint` (Err: a workspace is never discarded
@@ -24,17 +16,20 @@
 //! - `local_turn.rs`: `finish_local_turn`.
 //! - `workflow_images.rs`: `run_workflow_gemini_image_step`,
 //!   `workflow_turn_images` (Err), `finish_workflow_image_step` (Err).
-//! - `chat_images.rs`: `image_followup` (Err), `run_chat_image_jobs`.
+//! - `chat_images.rs`: `image_followup` (Err), `run_chat_image_jobs` (no
+//!   job ran).
 //! - `chat_references.rs`: `chat_turn_references` (None).
 //! - `chat_repositories.rs`: `chat_repository_bases`,
-//!   `chat_test_environment_script` (None), `chat_repository_code_changes`.
+//!   `chat_test_environment_script` (None), `chat_repository_code_changes`
+//!   (no changes), `chat_repository_branches` (none).
 //! - `autorag.rs`: `chat_auto_rag_prompt` (None).
 //! - `codechanges_run.rs`: `workspace_base` (None).
 //! - `code_review.rs`: `watch_code_review` (no-op stop), `save_code_reviews`,
 //!   `without_push_credentials`, `chat_setup_credentials_done` (Err).
-//! - `push_staging.rs`: `stage_push_requests`.
+//! - `push_staging.rs`: `stage_push_requests` (none staged).
 //! - `pr_gates.rs`: `start_pr_gates_worker` (no-op stop),
-//!   `consecutive_pr_gate_remediations` (Err).
+//!   `consecutive_pr_gate_remediations` (Err), `plan_pr_gate_remediation`
+//!   (none planned).
 //! - `codegraph_worker.rs`: `start_code_graph_worker` (no-op stop).
 //! - `videos.rs`: `start_video_sync` (no-op stop; the turn stops it where Go
 //!   finishes it with `finishVideoSync`).
@@ -48,7 +43,8 @@
 //!   `refresh_nixpkgs_pins`, `prune_nix_cache_lru`. `war_room.rs`:
 //!   `tick_war_rooms`, `war_rooms_in_flight` (false),
 //!   `recover_war_room_sessions`. `skill_mining.rs`: `process_skill_mining`,
-//!   `recover_skill_mining_jobs`. `mail_triage.rs`: `process_mail_triage`.
+//!   `recover_skill_mining_jobs`, `enqueue_friction_skill_mining`.
+//!   `mail_triage.rs`: `process_mail_triage`.
 //!   `chat_suggestions.rs`: `refresh_chat_suggestions` (all no-ops).
 //!
 //! Left out of the turn until their files are ported:
@@ -58,9 +54,6 @@
 //!   `learnTestEnv`), which need the unported `testenv` package; with no
 //!   recipe known, a coding chat's turn environment starts where every other
 //!   turn's does;
-//! - recording the first turn's context files as artifact reads
-//!   (`artifacts.RecordRead`): context files only come from `prepare.go`'s
-//!   chat context, so there are none yet;
 //! - `runCtx.turnEnv`, `prGateCache` and `remediationAttempt`, which only
 //!   the unported files read.
 
@@ -85,7 +78,10 @@ use vesper_harness::session::StrCallback;
 use vesper_harness::skills::{SKILLS_EXCLUDE_FILE, merge_skills};
 
 use super::backend::{ExecSpec, Process};
+use super::chat::ChatTurnCode;
+use super::chat_images::ChatImages;
 use super::execution::{Ctx, control, db};
+use super::prepare::ContextFile;
 use super::process::CONTROL_TIMEOUT;
 use super::rollover::plan_step_prompt;
 use super::runner_lifecycle::{PURPOSE_WORKFLOW, RunCtx, Runner, TOKEN_ENV, short_id};
@@ -101,7 +97,7 @@ use crate::runs::image_engine::ENGINE_GEMINI;
 use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
 use crate::runs::{PURPOSE_CHAT, VERB_RUN_CANCELLED, VERB_RUN_FAILED, is_chat_purpose};
 use crate::store::models::RunTurn;
-use crate::store::{chat as qc, runner as qr, runs as qs};
+use crate::store::{artifacts as qa, chat as qc, runner as qr, runs as qs};
 
 /// Why a stub of a later Phase 1c file can't do its work yet.
 pub(crate) fn not_ported(what: &str) -> AppError {
@@ -240,8 +236,18 @@ impl Runner {
         let chat = is_chat_purpose(&c.run.purpose);
         if c.run.state != "running" {
             if chat && c.run.state == "paused" {
-                self.finish_chat_turn(ctx, &c, &turn, &Default::default(), 130, None, None)
-                    .await;
+                self.finish_chat_turn(
+                    ctx,
+                    &c,
+                    &turn,
+                    &Default::default(),
+                    130,
+                    None,
+                    None,
+                    ChatTurnCode::default(),
+                    ChatImages::default(),
+                )
+                .await;
                 return;
             }
             self.finish_turn_empty(&turn).await;
@@ -884,6 +890,11 @@ impl Runner {
                     return;
                 }
             };
+        // The first turn delivers context files: each counts as one read
+        // (§6.5).
+        if turn.trigger == "start" || (chat && turn.seq == 1) {
+            self.record_context_reads(&c, turn, &ctx_files).await;
+        }
         let started = Instant::now();
         let _ = harness_start.set(started);
         let setup_ms = millis(started.duration_since(claimed));
@@ -997,28 +1008,31 @@ impl Runner {
                 {
                     return;
                 }
+                let mut images = ChatImages::default();
                 if !caps_of(&c.spec.harness).chat_inline_image_gen
                     && wait_err.is_none()
                     && code == 0
                     && !res.is_error
                     && !res.usage_limited
                 {
-                    self.run_chat_image_jobs(ctx, &c, turn, &token).await;
+                    images = self.run_chat_image_jobs(ctx, &c, turn, &token).await;
                 }
                 if ctx.is_cancelled() {
                     return; // shutting down: the turn re-runs on the next runner start
                 }
-                self.chat_repository_code_changes(
-                    ctx,
-                    &c,
-                    repository_bases.as_ref(),
-                    code_base.as_deref(),
-                    &sensitive,
-                    &res,
-                    code,
-                    wait_err.as_deref(),
-                )
-                .await;
+                let changes = self
+                    .chat_repository_code_changes(
+                        ctx,
+                        &c,
+                        repository_bases.as_ref(),
+                        code_base.as_deref(),
+                        &sensitive,
+                        &res,
+                        code,
+                        wait_err.as_deref(),
+                    )
+                    .await;
+                let mut staged_pushes = Vec::new();
                 if allowed_scope(&c.spec, "repo:write") {
                     if let Err(err) = self
                         .consecutive_pr_gate_remediations(ctx, c.run.id, turn.seq)
@@ -1027,8 +1041,14 @@ impl Runner {
                         tracing::warn!(run = %c.run.id, %err, "count pr gate remediations");
                     }
                     self.save_code_reviews(ctx, &c, &sensitive, false).await;
-                    self.stage_push_requests(ctx, &c).await;
+                    staged_pushes = self.stage_push_requests(ctx, &c).await;
                 }
+                let work = ChatTurnCode {
+                    changes,
+                    repository_branches: self.chat_repository_branches(ctx, &c).await,
+                    staged_pushes,
+                    ..ChatTurnCode::default()
+                };
                 self.finish_chat_turn(
                     ctx,
                     &c,
@@ -1037,6 +1057,8 @@ impl Runner {
                     code,
                     wait_err.as_deref(),
                     log_key.as_deref(),
+                    work,
+                    images,
                 )
                 .await;
             }
@@ -1094,6 +1116,49 @@ impl Runner {
         }
         self.after_turn(ctx, c.run.id, &res, &limit_msg, code, wait_err.as_deref())
             .await;
+    }
+}
+
+impl Runner {
+    /// Records each delivered context file that came from a page as one read
+    /// by the run's agent (Go's `artifacts.RecordRead` loop in `runTurn`).
+    /// A chat's delivered context sits just before the turn, so it isn't
+    /// cited as something the assistant looked up (see `runs.ChatCitations`).
+    /// Like Go, a page that can't be read or recorded is skipped.
+    pub(super) async fn record_context_reads(
+        &self,
+        c: &RunCtx,
+        turn: &RunTurn,
+        files: &[ContextFile],
+    ) {
+        let at = if is_chat_purpose(&c.run.purpose) {
+            turn.started_at - chrono::Duration::milliseconds(1)
+        } else {
+            Utc::now()
+        };
+        let viewer = crate::pageview::from().user_id;
+        for f in files.iter().filter(|f| !f.artifact_id.is_nil()) {
+            let artifact =
+                qa::get_artifact(&self.pool, f.artifact_id, c.run.workspace_id, viewer).await;
+            let Ok(Some(artifact)) = artifact else {
+                continue;
+            };
+            let Some(version) = artifact.current_version_id else {
+                continue;
+            };
+            if let Err(err) = qa::insert_artifact_read(
+                &self.pool,
+                version,
+                None,
+                c.agent.id,
+                Some(c.run.id),
+                Some(at),
+            )
+            .await
+            {
+                tracing::debug!(run = %c.run.id, artifact = %artifact.id, %err, "record context read");
+            }
+        }
     }
 }
 

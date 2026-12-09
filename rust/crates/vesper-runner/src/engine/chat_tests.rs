@@ -1,0 +1,741 @@
+//! Tests for `chat.rs`'s `finish_chat_turn` (Go `finishChatTurn`), against a
+//! database: a reply idling the chat, a failed turn, a paused run, image
+//! follow-ups and generated images, and the repository and job bookkeeping
+//! queries it runs. Also recording delivered context as page reads
+//! (`runner.rs`), which needs the same running chat.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use futures_util::future::BoxFuture;
+use serde_json::json;
+use uuid::Uuid;
+use vesper_core::error::AppError;
+use vesper_harness::core::{TurnResult, Usage};
+
+use super::*;
+use crate::engine::backend::Fake;
+use crate::engine::chat_images::{ChatImages, DirectChatImage};
+use crate::engine::prepare::ContextFile;
+use crate::engine::runner_lifecycle::{Blobs, Config};
+use crate::engine::test_support::{Env, setup};
+use crate::runs::chat::{ChatInput, ChatMessageInput};
+use crate::store::chat_image_jobs::{CreateChatImageJobParams, create_chat_image_job};
+use crate::store::chat_videos::{CreateChatVideoJobParams, create_chat_video_job};
+
+/// A started chat whose run and turn are running, as when the harness
+/// returns.
+async fn running_chat(e: &Env, harness: &str) -> (RunCtx, RunTurn, Uuid) {
+    let input = ChatInput {
+        title: "Finish".into(),
+        message: Some(ChatMessageInput {
+            body: "hello".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();
+    let run_id = chat.current_run_id.expect("chat run");
+    sqlx::query("UPDATE runs SET state = 'running', harness = $2 WHERE id = $1")
+        .bind(run_id)
+        .bind(harness)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE run_turns SET status = 'running' WHERE run_id = $1")
+        .bind(run_id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE chat_sessions SET state = 'running' WHERE id = $1")
+        .bind(chat.id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    let c = e.runner.load(run_id).await.unwrap();
+    let turn_id: Uuid = sqlx::query_scalar("SELECT id FROM run_turns WHERE run_id = $1")
+        .bind(run_id)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    let turn = qr::lock_turn(&e.pool, turn_id).await.unwrap().unwrap();
+    (c, turn, chat.id)
+}
+
+/// The chat's messages after the person's, as (role, body).
+async fn replies(e: &Env, chat: Uuid) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT role, body_md FROM chat_messages WHERE session_id = $1 AND role <> 'user' ORDER BY seq",
+    )
+    .bind(chat)
+    .fetch_all(&e.pool)
+    .await
+    .unwrap()
+}
+
+async fn chat_state(e: &Env, chat: Uuid) -> (String, Option<Uuid>) {
+    sqlx::query_as("SELECT state, current_run_id FROM chat_sessions WHERE id = $1")
+        .bind(chat)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap()
+}
+
+async fn run_state(e: &Env, run: Uuid) -> (String, Option<String>) {
+    sqlx::query_as("SELECT state, wait_reason FROM runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap()
+}
+
+async fn turn_ended(e: &Env, run: Uuid) -> Value {
+    sqlx::query_scalar(
+        "SELECT payload FROM run_events WHERE run_id = $1 AND payload->>'state' = 'turn_ended' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(run)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap()
+}
+
+fn reply(text: &str) -> TurnResult {
+    TurnResult {
+        final_text: text.into(),
+        usage: Usage {
+            input_tokens: 120,
+            output_tokens: 30,
+            tool_calls: 2,
+            ..Usage::default()
+        },
+        ..TurnResult::default()
+    }
+}
+
+async fn image_job(e: &Env, c: &RunCtx, turn: &RunTurn, chat: Uuid, prompt: &str) -> Uuid {
+    create_chat_image_job(
+        &e.pool,
+        &CreateChatImageJobParams {
+            workspace_id: e.ws,
+            run_id: c.run.id,
+            turn_id: turn.id,
+            chat_id: chat,
+            prompt: prompt.into(),
+            model: "gpt-image".into(),
+            harness: "codex".into(),
+            reference_roles: vec![],
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .id
+}
+
+#[tokio::test]
+async fn a_reply_is_stored_after_its_opening_and_idles_the_chat() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, chat) = running_chat(&e, "claude-code").await;
+    // A video and a push request the turn made go on its reply.
+    let video = create_chat_video_job(
+        &e.pool,
+        &CreateChatVideoJobParams {
+            workspace_id: e.ws,
+            user_id: e.me,
+            chat_id: Some(chat),
+            run_id: Some(c.run.id),
+            turn_id: Some(turn.id),
+            title: "Clip".into(),
+            width: 64,
+            height: 64,
+            fps: 24,
+            duration_ms: 1000,
+            script_path: "clip.sh".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let push: Uuid = sqlx::query_scalar(
+        "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, run_id, turn_id, repo_url, branch, title, state)
+         VALUES ($1, $2, $3, $4, $5, $6, 'https://example.com/r.git', 'feat', 'Feat', 'pending') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(chat)
+    .bind(c.run.agent_id)
+    .bind(c.run.id)
+    .bind(turn.id)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+
+    let mut res = reply("Here is the answer.");
+    res.opening = "Let me look.".into();
+    e.runner
+        .finish_chat_turn(
+            &e.ctx,
+            &c,
+            &turn,
+            &res,
+            0,
+            None,
+            Some("logs/turn-1"),
+            ChatTurnCode::default(),
+            ChatImages::default(),
+        )
+        .await;
+
+    assert_eq!(
+        replies(&e, chat).await,
+        [
+            ("assistant".to_string(), "Let me look.".to_string()),
+            ("assistant".to_string(), "Here is the answer.".to_string()),
+        ]
+    );
+    assert_eq!(chat_state(&e, chat).await, ("idle".into(), Some(c.run.id)));
+    assert_eq!(
+        run_state(&e, c.run.id).await,
+        ("waiting".into(), Some("human_reply".into()))
+    );
+    let (status, exit, log_key): (String, Option<i32>, Option<String>) =
+        sqlx::query_as("SELECT status, exit_code, log_key FROM run_turns WHERE id = $1")
+            .bind(turn.id)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "done");
+    assert_eq!(exit, Some(0));
+    assert_eq!(log_key.as_deref(), Some("logs/turn-1"));
+    let (input, calls): (i64, i32) =
+        sqlx::query_as("SELECT input_tokens, tool_calls FROM runs WHERE id = $1")
+            .bind(c.run.id)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!((input, calls), (120, 2));
+    assert_eq!(
+        turn_ended(&e, c.run.id).await,
+        json!({"state": "turn_ended", "turn": turn.seq, "exit_code": 0})
+    );
+    let answer: Uuid = sqlx::query_scalar(
+        "SELECT id FROM chat_messages WHERE session_id = $1 AND body_md = 'Here is the answer.'",
+    )
+    .bind(chat)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let video_msg: Option<Uuid> =
+        sqlx::query_scalar("SELECT message_id FROM chat_video_jobs WHERE id = $1")
+            .bind(video.id)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!(video_msg, Some(answer));
+    let push_msg: Option<Uuid> =
+        sqlx::query_scalar("SELECT message_id FROM push_requests WHERE id = $1")
+            .bind(push)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!(push_msg, Some(answer));
+
+    // A retried settlement whose commit was lost changes nothing.
+    e.runner
+        .finish_chat_turn(
+            &e.ctx,
+            &c,
+            &turn,
+            &res,
+            0,
+            None,
+            None,
+            ChatTurnCode::default(),
+            ChatImages::default(),
+        )
+        .await;
+    assert_eq!(replies(&e, chat).await.len(), 2);
+    e.finish().await;
+}
+
+#[tokio::test]
+async fn a_failed_turn_says_so_fails_the_chat_and_its_queued_images() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, chat) = running_chat(&e, "claude-code").await;
+    let job = image_job(&e, &c, &turn, chat, "a cat").await;
+    e.runner
+        .finish_chat_turn(
+            &e.ctx,
+            &c,
+            &turn,
+            &TurnResult::default(),
+            1,
+            None,
+            None,
+            ChatTurnCode::default(),
+            ChatImages::default(),
+        )
+        .await;
+    assert_eq!(
+        replies(&e, chat).await,
+        [
+            (
+                "system".to_string(),
+                "The chat turn stopped (exit 1). Send another message to retry.".to_string()
+            ),
+            (
+                "system".to_string(),
+                "Couldn't create the image: the reply failed before the image could be made."
+                    .to_string()
+            ),
+        ]
+    );
+    assert_eq!(chat_state(&e, chat).await.0, "failed");
+    assert_eq!(run_state(&e, c.run.id).await.0, "waiting");
+    let (state, kind): (String, Option<String>) =
+        sqlx::query_as("SELECT state, failure_kind FROM chat_image_jobs WHERE id = $1")
+            .bind(job)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!((state.as_str(), kind.as_deref()), ("failed", Some("error")));
+    e.finish().await;
+}
+
+#[tokio::test]
+async fn the_harness_error_is_the_failure_message() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, chat) = running_chat(&e, "claude-code").await;
+    let res = TurnResult {
+        is_error: true,
+        error: "The model refused.".into(),
+        ..TurnResult::default()
+    };
+    e.runner
+        .finish_chat_turn(
+            &e.ctx,
+            &c,
+            &turn,
+            &res,
+            0,
+            None,
+            None,
+            ChatTurnCode::default(),
+            ChatImages::default(),
+        )
+        .await;
+    assert_eq!(
+        replies(&e, chat).await,
+        [("system".to_string(), "The model refused.".to_string())]
+    );
+    assert_eq!(chat_state(&e, chat).await.0, "failed");
+    e.finish().await;
+}
+
+#[tokio::test]
+async fn a_paused_run_finishes_its_turn_without_a_message() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, chat) = running_chat(&e, "claude-code").await;
+    sqlx::query("UPDATE runs SET state = 'paused' WHERE id = $1")
+        .bind(c.run.id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    let job = image_job(&e, &c, &turn, chat, "a dog").await;
+    e.runner
+        .finish_chat_turn(
+            &e.ctx,
+            &c,
+            &turn,
+            &TurnResult::default(),
+            130,
+            None,
+            None,
+            ChatTurnCode::default(),
+            ChatImages::default(),
+        )
+        .await;
+    assert!(replies(&e, chat).await.is_empty());
+    assert_eq!(chat_state(&e, chat).await.0, "idle");
+    let error: Option<String> =
+        sqlx::query_scalar("SELECT error FROM chat_image_jobs WHERE id = $1")
+            .bind(job)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!(error.as_deref(), Some("stopped"));
+    e.finish().await;
+}
+
+#[tokio::test]
+async fn a_lost_lease_saves_nothing() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, chat) = running_chat(&e, "claude-code").await;
+    let mut ctx = e.ctx.clone();
+    ctx.execution = Some(Uuid::new_v4());
+    e.runner
+        .finish_chat_turn(
+            &ctx,
+            &c,
+            &turn,
+            &reply("lost"),
+            0,
+            None,
+            None,
+            ChatTurnCode::default(),
+            ChatImages::default(),
+        )
+        .await;
+    assert!(replies(&e, chat).await.is_empty());
+    let status: String = sqlx::query_scalar("SELECT status FROM run_turns WHERE id = $1")
+        .bind(turn.id)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "running");
+    e.finish().await;
+}
+
+#[tokio::test]
+async fn finished_image_jobs_start_one_follow_up_turn() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, chat) = running_chat(&e, "claude-code").await;
+    let done = image_job(&e, &c, &turn, chat, "a cat").await;
+    let refused = image_job(&e, &c, &turn, chat, "a fight").await;
+    sqlx::query("UPDATE chat_image_jobs SET state = 'done' WHERE id = $1")
+        .bind(done)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE chat_image_jobs SET state = 'failed', failure_kind = 'moderation', error = 'refused by moderation' WHERE id = $1",
+    )
+    .bind(refused)
+    .execute(&e.pool)
+    .await
+    .unwrap();
+    e.runner
+        .finish_chat_turn(
+            &e.ctx,
+            &c,
+            &turn,
+            &reply("Making them now."),
+            0,
+            None,
+            None,
+            ChatTurnCode::default(),
+            ChatImages::default(),
+        )
+        .await;
+    assert_eq!(
+        replies(&e, chat).await,
+        [
+            ("assistant".to_string(), "Making them now.".to_string()),
+            (
+                "system".to_string(),
+                "The image request was refused by moderation.".to_string()
+            ),
+        ]
+    );
+    // The chat keeps working on the follow-up rather than idling.
+    assert_eq!(chat_state(&e, chat).await.0, "running");
+    assert_eq!(run_state(&e, c.run.id).await.0, "running");
+    let (next, trigger): (Uuid, String) =
+        sqlx::query_as("SELECT id, trigger FROM run_turns WHERE run_id = $1 AND seq > $2")
+            .bind(c.run.id)
+            .bind(turn.seq)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!(trigger, TRIGGER_IMAGE_FOLLOWUP);
+    let followups: Vec<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT followup_turn_id FROM chat_image_jobs WHERE turn_id = $1 ORDER BY id",
+    )
+    .bind(turn.id)
+    .fetch_all(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(followups, [Some(next), Some(next)]);
+    assert_eq!(
+        turn_ended(&e, c.run.id).await["image_followup"],
+        json!(true)
+    );
+    e.finish().await;
+}
+
+#[tokio::test]
+async fn a_turns_pushed_branches_are_kept_on_the_chat() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, chat) = running_chat(&e, "claude-code").await;
+    let url = "https://example.com/r.git";
+    qrepo::attach_chat_repository(&e.pool, chat, url, ".")
+        .await
+        .unwrap();
+    qrepo::activate_chat_repository(&e.pool, chat, url)
+        .await
+        .unwrap();
+    let work = ChatTurnCode {
+        repository_branches: HashMap::from([(
+            url.to_string(),
+            vec!["feat/a".to_string(), "feat/b".to_string()],
+        )]),
+        changes: br#"[{"path":"main.go"}]"#.to_vec(),
+        ..ChatTurnCode::default()
+    };
+    e.runner
+        .finish_chat_turn(
+            &e.ctx,
+            &c,
+            &turn,
+            &reply("Pushed."),
+            0,
+            None,
+            None,
+            work,
+            ChatImages::default(),
+        )
+        .await;
+    let repo_branches: Vec<String> =
+        sqlx::query_scalar("SELECT work_branches FROM chat_repositories WHERE chat_id = $1")
+            .bind(chat)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!(repo_branches, ["feat/a", "feat/b"]);
+    let chat_branches: Vec<String> =
+        sqlx::query_scalar("SELECT work_branches FROM chat_sessions WHERE id = $1")
+            .bind(chat)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!(chat_branches, ["feat/a", "feat/b"]);
+    let changes: Option<Value> = sqlx::query_scalar(
+        "SELECT code_changes FROM chat_messages WHERE session_id = $1 AND role = 'assistant'",
+    )
+    .bind(chat)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(changes, Some(json!([{"path": "main.go"}])));
+    e.finish().await;
+}
+
+/// Blobs kept in memory, by key.
+#[derive(Default)]
+struct MemBlobs(Mutex<HashMap<String, Vec<u8>>>);
+
+impl MemBlobs {
+    fn keys(&self) -> Vec<String> {
+        self.0.lock().unwrap().keys().cloned().collect()
+    }
+}
+
+impl Blobs for MemBlobs {
+    fn put<'a>(
+        &'a self,
+        _bucket: &'a str,
+        key: &'a str,
+        body: Vec<u8>,
+        _content_type: &'a str,
+    ) -> BoxFuture<'a, Result<(), AppError>> {
+        self.0.lock().unwrap().insert(key.into(), body);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn delete<'a>(&'a self, _bucket: &'a str, key: &'a str) -> BoxFuture<'a, Result<(), AppError>> {
+        self.0.lock().unwrap().remove(key);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A runner on the test's database that stores images in `blobs`.
+fn image_runner(e: &Env, blobs: Arc<MemBlobs>) -> Runner {
+    let cfg = Config {
+        attachment_bucket: "attachments".into(),
+        ..Config::default()
+    };
+    let backend = Fake {
+        dir: e.dir.path().join("image-work"),
+        bins: HashMap::new(),
+        env: None,
+    };
+    let mut r = Runner::new(cfg, e.pool.clone(), Arc::new(backend));
+    r.blobs = Some(blobs);
+    r
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+#[tokio::test]
+async fn generated_images_are_bound_to_the_reply_and_its_job() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, chat) = running_chat(&e, "claude-code").await;
+    let job = image_job(&e, &c, &turn, chat, "a cat").await;
+    sqlx::query(
+        "UPDATE chat_image_jobs SET state = 'done', outbox_files = '{cat.png}' WHERE id = $1",
+    )
+    .bind(job)
+    .execute(&e.pool)
+    .await
+    .unwrap();
+    let blobs = Arc::new(MemBlobs::default());
+    let runner = image_runner(&e, Arc::clone(&blobs));
+    let jobs = ChatImages {
+        ran: true,
+        direct: vec![
+            DirectChatImage {
+                name: "cat.png".into(),
+                content_type: "image/png".into(),
+                data: PNG.to_vec(),
+            },
+            DirectChatImage {
+                name: "notes.txt".into(),
+                content_type: "text/plain".into(),
+                data: b"not an image".to_vec(),
+            },
+        ],
+    };
+    runner
+        .finish_chat_turn(
+            &e.ctx,
+            &c,
+            &turn,
+            &reply("Here you go."),
+            0,
+            None,
+            None,
+            ChatTurnCode::default(),
+            jobs,
+        )
+        .await;
+    let keys = blobs.keys();
+    assert_eq!(keys.len(), 1, "only the image is stored");
+    let (att, filename, key, msg_role): (Uuid, String, String, String) = sqlx::query_as(
+        "SELECT a.id, a.filename, a.blob_key, m.role FROM chat_attachments a JOIN chat_messages m ON m.id = a.message_id WHERE m.session_id = $1",
+    )
+    .bind(chat)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (filename.as_str(), msg_role.as_str()),
+        ("cat.png", "assistant")
+    );
+    assert_eq!(key, keys[0]);
+    let linked: Option<Uuid> =
+        sqlx::query_scalar("SELECT attachment_id FROM chat_image_jobs WHERE id = $1")
+            .bind(job)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!(linked, Some(att));
+    let library: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM library_items WHERE chat_id = $1 AND blob_key = $2 AND kind = 'image'",
+    )
+    .bind(chat)
+    .bind(&key)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(library, 1);
+    let skipped: Value = sqlx::query_scalar(
+        "SELECT payload FROM run_events WHERE run_id = $1 AND payload->>'state' = 'chat_images_skipped'",
+    )
+    .bind(c.run.id)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        skipped["detail"],
+        json!(["notes.txt: not a png, jpeg, webp or gif image"])
+    );
+    e.finish().await;
+}
+
+#[tokio::test]
+async fn images_of_a_failed_turn_are_not_harvested() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, _chat) = running_chat(&e, "claude-code").await;
+    let blobs = Arc::new(MemBlobs::default());
+    let runner = image_runner(&e, Arc::clone(&blobs));
+    let jobs = ChatImages {
+        ran: true,
+        direct: vec![DirectChatImage {
+            name: "cat.png".into(),
+            content_type: "image/png".into(),
+            data: PNG.to_vec(),
+        }],
+    };
+    runner
+        .finish_chat_turn(
+            &e.ctx,
+            &c,
+            &turn,
+            &TurnResult::default(),
+            2,
+            None,
+            None,
+            ChatTurnCode::default(),
+            jobs,
+        )
+        .await;
+    assert!(blobs.keys().is_empty());
+    e.finish().await;
+}
+
+#[tokio::test]
+async fn delivered_pages_count_as_reads_just_before_the_turn() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, _chat) = running_chat(&e, "claude-code").await;
+    let artifact: Uuid = sqlx::query_scalar(
+        "INSERT INTO artifacts (workspace_id, type, title, author_type, author_id, audience) \
+         VALUES ($1, 'spec', 'Spec', 'user', $2, 'shared') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let version: Uuid = sqlx::query_scalar(
+        "INSERT INTO artifact_versions (artifact_id, seq, label, created_by_type, created_by_id, body_md) \
+         VALUES ($1, 1, 'v1', 'user', $2, '# Spec') RETURNING id",
+    )
+    .bind(artifact)
+    .bind(e.me)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE artifacts SET current_version_id = $2 WHERE id = $1")
+        .bind(artifact)
+        .bind(version)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    let files = [
+        ContextFile {
+            path: "chat-turn-1-ref-0.md".into(),
+            body: b"# Spec".to_vec(),
+            artifact_id: artifact,
+        },
+        // An attachment isn't a page: nothing to record.
+        ContextFile {
+            path: "turn-1/0-notes.txt".into(),
+            body: b"notes".to_vec(),
+            artifact_id: Uuid::nil(),
+        },
+    ];
+
+    e.runner.record_context_reads(&c, &turn, &files).await;
+
+    let reads: Vec<(Uuid, Uuid, Option<Uuid>, chrono::DateTime<chrono::Utc>)> =
+        sqlx::query_as("SELECT version_id, agent_id, run_id, read_at FROM artifact_reads")
+            .fetch_all(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!(reads.len(), 1, "one read for the one page: {reads:?}");
+    let (v, agent, run, at) = reads[0];
+    assert_eq!((v, agent, run), (version, c.agent.id, Some(c.run.id)));
+    assert_eq!(at, turn.started_at - chrono::Duration::milliseconds(1));
+    e.finish().await;
+}

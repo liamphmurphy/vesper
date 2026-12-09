@@ -37,9 +37,11 @@ use vesper_harness::core::PriceTable;
 use vesper_harness::session::{PolicyDecision, PolicyFn};
 
 use super::backend::{Backend, HostFolders};
+use super::chat::{DesignDraftPublisher, ReplyVoicer};
 use super::execution::{Ctx, EXECUTION_TTL, cancellable, control, db, one};
 use super::microvm_spare::SpareWarmer;
 use super::model_listings::ModelLister;
+use super::prepare::ChatContextSources;
 use super::process::CONTROL_TIMEOUT;
 use super::signin::{LoginStarter, SecretStorer};
 use super::skill_telemetry::{SkillReadTracker, SkillUsageRecorder};
@@ -146,6 +148,14 @@ pub trait Blobs: Send + Sync {
 /// reading them comes with `chat_attachments.go`).
 pub trait AttachmentStore: Send + Sync {
     fn delete<'a>(&'a self, bucket: &'a str, key: &'a str) -> BoxFuture<'a, Result<(), AppError>>;
+    /// Reads at most `limit` bytes of an object; a missing one is
+    /// [`AppError::NotFound`] (Go `blob.ErrNotFound`).
+    fn get<'a>(
+        &'a self,
+        bucket: &'a str,
+        key: &'a str,
+        limit: u64,
+    ) -> BoxFuture<'a, Result<Vec<u8>, AppError>>;
 }
 
 /// What the backend offers beyond [`Backend`]: Go asserts each of these on
@@ -214,6 +224,9 @@ pub struct Runner {
     /// Saves a sign-in's login as the provider's secret (Go `StoreSecret`);
     /// `None` leaves sign-ins unanswered.
     pub store_secret: Option<Arc<dyn SecretStorer>>,
+    /// The prompt parts of domains not ported yet (memory, learned skills,
+    /// PR gates); `None` leaves those out of a chat turn's instructions.
+    pub chat_sources: Option<Arc<dyn ChatContextSources>>,
     /// `None`: raw logs aren't kept.
     pub blobs: Option<Arc<dyn Blobs>>,
     /// `None`: stale uploads aren't swept.
@@ -228,6 +241,12 @@ pub struct Runner {
     pub events: Option<Arc<dyn EventPublisher>>,
     /// Records which skill playbooks turns read; `None` records nothing.
     pub skill_usage: Option<Arc<dyn SkillUsageRecorder>>,
+    /// Publishes a chat turn's settled design drafts (a stand-in for Go's
+    /// designs service); `None` leaves them to be published when opened.
+    pub design_drafts: Option<Arc<dyn DesignDraftPublisher>>,
+    /// Starts voicing a spoken turn's reply (a stand-in for Go's
+    /// `preSynthesizeReply`); `None` voices replies only when asked.
+    pub reply_voicer: Option<Arc<dyn ReplyVoicer>>,
     /// Runs after a heartbeat succeeds.
     pub on_heartbeat: Option<Arc<dyn Fn() + Send + Sync>>,
 
@@ -362,6 +381,7 @@ impl Runner {
             caps: BackendCaps::default(),
             secrets: None,
             store_secret: None,
+            chat_sources: None,
             blobs: None,
             attachments: None,
             workflows: None,
@@ -369,6 +389,8 @@ impl Runner {
             scheduled: None,
             events: None,
             skill_usage: None,
+            design_drafts: None,
+            reply_voicer: None,
             on_heartbeat: None,
             slots: Mutex::new(Slots::default()),
             listings: AtomicI32::new(0),

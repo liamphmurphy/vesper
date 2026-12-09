@@ -134,3 +134,27 @@ pub async fn lock_chat_video_job<'e>(
     .fetch_optional(db)
     .await
 }
+
+/// `LinkChatVideoJobsToMessage` (`chat_videos.sql`): puts a turn's videos, and
+/// the Library copies of the finished ones, on the reply that turn stored.
+pub async fn link_chat_video_jobs_to_message<'e>(
+    db: impl PgExecutor<'e>,
+    message_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    turn_id: Option<Uuid>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"WITH j AS (
+  UPDATE chat_video_jobs SET message_id = $1, updated_at = now()
+  WHERE run_id = $2 AND turn_id = $3 AND message_id IS NULL
+  RETURNING library_item_id
+)
+UPDATE library_items SET message_id = $1 WHERE id IN (SELECT library_item_id FROM j WHERE library_item_id IS NOT NULL)"#,
+    )
+    .bind(message_id)
+    .bind(run_id)
+    .bind(turn_id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}

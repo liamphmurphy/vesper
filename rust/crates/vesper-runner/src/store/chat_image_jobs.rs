@@ -104,3 +104,74 @@ ORDER BY created_at DESC, id DESC LIMIT $2"#,
     .fetch_all(db)
     .await
 }
+
+/// `ChatImageJobsForTurn` (`chat_image_jobs.sql`).
+pub async fn chat_image_jobs_for_turn<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+    turn_id: Uuid,
+) -> sqlx::Result<Vec<ChatImageJob>> {
+    sqlx::query_as(
+        r#"SELECT id, workspace_id, run_id, turn_id, chat_id, prompt, model, state, codex_session_id, error, created_at, finished_at, failure_kind, outbox_files, attachment_id, followup_turn_id, reference_roles, harness FROM chat_image_jobs WHERE run_id = $1 AND turn_id = $2 ORDER BY id"#,
+    )
+    .bind(run_id)
+    .bind(turn_id)
+    .fetch_all(db)
+    .await
+}
+
+/// `FailQueuedChatImageJobs` (`chat_image_jobs.sql`): a turn that ends
+/// without running its image jobs (its reply failed, or the run was stopped)
+/// fails them, so no request is left queued with no result.
+pub async fn fail_queued_chat_image_jobs<'e>(
+    db: impl PgExecutor<'e>,
+    error: &str,
+    run_id: Uuid,
+    turn_id: Uuid,
+) -> sqlx::Result<Vec<ChatImageJob>> {
+    sqlx::query_as(
+        r#"UPDATE chat_image_jobs SET state = 'failed', error = $1::text, failure_kind = 'error', finished_at = now()
+WHERE run_id = $2 AND turn_id = $3 AND state = 'queued'
+RETURNING id, workspace_id, run_id, turn_id, chat_id, prompt, model, state, codex_session_id, error, created_at, finished_at, failure_kind, outbox_files, attachment_id, followup_turn_id, reference_roles, harness"#,
+    )
+    .bind(error)
+    .bind(run_id)
+    .bind(turn_id)
+    .fetch_all(db)
+    .await
+}
+
+/// `LinkChatImageJobAttachment` (`chat_image_jobs.sql`): the chat attachment
+/// a job's image became when its turn's reply was stored.
+pub async fn link_chat_image_job_attachment<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    attachment_id: Option<Uuid>,
+) -> sqlx::Result<()> {
+    sqlx::query(r#"UPDATE chat_image_jobs SET attachment_id = $2 WHERE id = $1"#)
+        .bind(id)
+        .bind(attachment_id)
+        .execute(db)
+        .await
+        .map(|_| ())
+}
+
+/// `SetChatImageJobsFollowup` (`chat_image_jobs.sql`): the finished jobs of
+/// a turn, reported to the assistant by its image_followup turn.
+pub async fn set_chat_image_jobs_followup<'e>(
+    db: impl PgExecutor<'e>,
+    followup_turn_id: Option<Uuid>,
+    run_id: Uuid,
+    turn_id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"UPDATE chat_image_jobs SET followup_turn_id = $1
+WHERE run_id = $2 AND turn_id = $3 AND state IN ('done', 'failed')"#,
+    )
+    .bind(followup_turn_id)
+    .bind(run_id)
+    .bind(turn_id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}

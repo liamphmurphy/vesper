@@ -466,3 +466,453 @@ fn codex_auth_scope_names_the_project() {
     );
     assert!(parse_codex_auth_scope("nope").is_err());
 }
+
+mod db {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use futures_util::future::BoxFuture;
+    use serde_json::json;
+    use uuid::Uuid;
+    use vesper_core::error::AppError;
+
+    use crate::engine::runner_lifecycle::AttachmentStore;
+    use crate::engine::runner_lifecycle::RunCtx;
+    use crate::engine::test_support::{Env, setup};
+    use crate::runs::chat::{ChatContextRef, ChatInput, ChatMessageInput};
+    use crate::store::chat_spaces::{
+        CreateChatSpaceParams, CreateChatSpaceSourceParams, create_chat_space,
+        create_chat_space_source,
+    };
+    use crate::store::models::RunTurn;
+    use crate::store::runner as qr;
+
+    /// Serves attachment bytes from memory; a key it doesn't hold is gone.
+    #[derive(Default)]
+    struct MemStore(Mutex<HashMap<String, Vec<u8>>>);
+
+    impl AttachmentStore for MemStore {
+        fn delete<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Result<(), AppError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn get<'a>(
+            &'a self,
+            _: &'a str,
+            key: &'a str,
+            _: u64,
+        ) -> BoxFuture<'a, Result<Vec<u8>, AppError>> {
+            Box::pin(async move {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .get(key)
+                    .cloned()
+                    .ok_or(AppError::NotFound)
+            })
+        }
+    }
+
+    fn store(e: &mut Env, blobs: &[(&str, &[u8])]) {
+        let s = MemStore::default();
+        for (k, v) in blobs {
+            s.0.lock().unwrap().insert((*k).into(), v.to_vec());
+        }
+        Arc::get_mut(&mut e.runner)
+            .expect("runner not shared yet")
+            .attachments = Some(Arc::new(s));
+    }
+
+    async fn started(e: &Env, input: ChatInput) -> (RunCtx, RunTurn, Uuid) {
+        let chat = e.runs.start_chat(e.ws, e.me, input).await.unwrap();
+        let run_id = chat.current_run_id.expect("chat run");
+        let turn_id: Uuid = sqlx::query_scalar("SELECT id FROM run_turns WHERE run_id = $1")
+            .bind(run_id)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+        let turn = qr::lock_turn(&e.pool, turn_id).await.unwrap().unwrap();
+        (e.runner.load(run_id).await.unwrap(), turn, chat.id)
+    }
+
+    fn message(refs: Vec<ChatContextRef>) -> Option<ChatMessageInput> {
+        Some(ChatMessageInput {
+            body: "look".into(),
+            context_refs: refs,
+            ..Default::default()
+        })
+    }
+
+    async fn page(e: &Env, title: &str, body: &str) -> Uuid {
+        let artifact: Uuid = sqlx::query_scalar(
+            "INSERT INTO artifacts (workspace_id, type, title, path, author_type, author_id, audience)
+             VALUES ($1, 'note', $2, $3, 'user', $4, 'shared') RETURNING id",
+        )
+        .bind(e.ws)
+        .bind(title)
+        .bind(format!("Docs/{title}"))
+        .bind(e.me)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+        let version: Uuid = sqlx::query_scalar(
+            "INSERT INTO artifact_versions (artifact_id, seq, label, created_by_type, created_by_id, body_md)
+             VALUES ($1, 1, 'v1', 'user', $2, $3) RETURNING id",
+        )
+        .bind(artifact)
+        .bind(e.me)
+        .bind(body)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE artifacts SET current_version_id = $1 WHERE id = $2")
+            .bind(version)
+            .bind(artifact)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        artifact
+    }
+
+    fn page_ref(id: Uuid) -> ChatContextRef {
+        ChatContextRef {
+            kind: "page".into(),
+            id: Some(id),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_turn_context_delivers_referenced_pages_and_names_missing_ones() {
+        let Some(e) = setup().await else { return };
+        let keep = page(&e, "Guide", "# Guide\nHello there").await;
+        let gone = page(&e, "Gone", "bye").await;
+        let (_, turn, _) = started(
+            &e,
+            ChatInput {
+                title: "Refs".into(),
+                message: message(vec![page_ref(keep), page_ref(gone)]),
+                ..Default::default()
+            },
+        )
+        .await;
+        sqlx::query("DELETE FROM artifacts WHERE id = $1")
+            .bind(gone)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        let run: crate::store::models::Run = sqlx::query_as("SELECT * FROM runs WHERE id = $1")
+            .bind(turn.run_id)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+
+        let (files, prompt) = e
+            .runner
+            .chat_turn_context(&e.ctx, &run, &turn)
+            .await
+            .unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].path,
+            format!(".vesper-run/context/chat-turn-{}-ref-1.md", turn.seq)
+        );
+        assert_eq!(files[0].body, b"# Guide\nHello there");
+        assert_eq!(files[0].artifact_id, keep);
+        assert!(prompt.contains("Read them first"), "{prompt}");
+        assert!(prompt.contains(&files[0].path), "{prompt}");
+        assert!(prompt.contains("no longer available"), "{prompt}");
+        e.finish().await;
+    }
+
+    #[tokio::test]
+    async fn chat_turn_context_without_refs_or_message_is_empty() {
+        let Some(e) = setup().await else { return };
+        let (c, turn, _) = started(
+            &e,
+            ChatInput {
+                title: "Plain".into(),
+                message: message(vec![]),
+                ..Default::default()
+            },
+        )
+        .await;
+        let (files, prompt) = e
+            .runner
+            .chat_turn_context(&e.ctx, &c.run, &turn)
+            .await
+            .unwrap();
+        assert!(files.is_empty());
+        assert_eq!(prompt, "");
+        let mut orphan = turn.clone();
+        orphan.id = Uuid::new_v4();
+        let (files, prompt) = e
+            .runner
+            .chat_turn_context(&e.ctx, &c.run, &orphan)
+            .await
+            .unwrap();
+        assert!(files.is_empty() && prompt.is_empty());
+        e.finish().await;
+    }
+
+    #[tokio::test]
+    async fn chat_turn_context_reports_design_and_mockup_feedback_between_user_messages() {
+        let Some(e) = setup().await else { return };
+        let (c, turn, chat) = started(
+            &e,
+            ChatInput {
+                title: "Feedback".into(),
+                message: message(vec![]),
+                ..Default::default()
+            },
+        )
+        .await;
+        let mockup = Uuid::new_v4();
+        // The first user message stays; feedback lands after it, then the
+        // message this turn answers.
+        sqlx::query("UPDATE chat_messages SET run_turn_id = NULL WHERE session_id = $1")
+            .bind(chat)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        let rows = [
+            (
+                10,
+                "system",
+                "Design approved",
+                json!([{"kind": "canvas", "id": Uuid::new_v4()}]),
+            ),
+            (
+                11,
+                "system",
+                "Mockup rejected",
+                json!([{"kind": "artifact", "id": mockup}]),
+            ),
+            (12, "system", "Unrelated note", json!([])),
+            (13, "user", "next", json!([])),
+        ];
+        for (seq, role, body, refs) in rows {
+            sqlx::query(
+                "INSERT INTO chat_messages (session_id, seq, role, body_md, context_refs, run_turn_id)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(chat)
+            .bind(seq)
+            .bind(role)
+            .bind(body)
+            .bind(refs)
+            .bind((seq == 13).then_some(turn.id))
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        }
+        let (files, prompt) = e
+            .runner
+            .chat_turn_context(&e.ctx, &c.run, &turn)
+            .await
+            .unwrap();
+        assert!(files.is_empty());
+        assert!(
+            prompt.contains("reviewed your design suggestions"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("Design approved"), "{prompt}");
+        assert!(prompt.contains("reviewed your mockups"), "{prompt}");
+        assert!(prompt.contains("Mockup rejected"), "{prompt}");
+        assert!(prompt.contains(&format!("mockup_id {mockup}")), "{prompt}");
+        assert!(!prompt.contains("Unrelated note"), "{prompt}");
+        e.finish().await;
+    }
+
+    async fn attach(e: &Env, chat: Uuid, name: &str, ctype: &str, size: i64, key: &str) {
+        sqlx::query(
+            "INSERT INTO chat_attachments (workspace_id, user_id, message_id, filename, content_type, size_bytes, blob_key)
+             SELECT $1, $2, id, $3, $4, $5, $6 FROM chat_messages WHERE session_id = $7 AND role = 'user'",
+        )
+        .bind(e.ws)
+        .bind(e.me)
+        .bind(name)
+        .bind(ctype)
+        .bind(size)
+        .bind(key)
+        .bind(chat)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn chat_turn_attachments_land_under_the_turn_and_report_missing_bytes() {
+        let Some(mut e) = setup().await else { return };
+        store(&mut e, &[("k-notes", b"some notes")]);
+        let (_, turn, chat) = started(
+            &e,
+            ChatInput {
+                title: "Files".into(),
+                message: message(vec![]),
+                ..Default::default()
+            },
+        )
+        .await;
+        attach(&e, chat, "notes.txt", "text/plain", 10, "k-notes").await;
+        attach(&e, chat, "lost.png", "image/png", 4, "k-lost").await;
+
+        let (files, unpacked, prompt) =
+            e.runner.chat_turn_attachments(&e.ctx, &turn).await.unwrap();
+        assert!(unpacked.is_empty());
+        assert_eq!(files.len(), 1);
+        let want = format!(".vesper-run/attachments/turn-{}/1-notes.txt", turn.seq);
+        assert_eq!(files[0].path, want);
+        assert_eq!(files[0].body, b"some notes");
+        assert!(
+            prompt.contains("Open each with your file-reading tool"),
+            "{prompt}"
+        );
+        assert!(prompt.contains(&want), "{prompt}");
+        assert!(
+            prompt.contains("\"lost.png\" (image/png): not available"),
+            "{prompt}"
+        );
+        e.finish().await;
+    }
+
+    #[tokio::test]
+    async fn chat_turn_attachments_past_the_turn_budget_are_not_delivered() {
+        let Some(mut e) = setup().await else { return };
+        store(&mut e, &[("k-big", b"x"), ("k-small", b"y")]);
+        let (_, turn, chat) = started(
+            &e,
+            ChatInput {
+                title: "Big".into(),
+                message: message(vec![]),
+                ..Default::default()
+            },
+        )
+        .await;
+        attach(
+            &e,
+            chat,
+            "big.bin",
+            "application/octet-stream",
+            i64::MAX / 4,
+            "k-big",
+        )
+        .await;
+        attach(&e, chat, "small.txt", "text/plain", 1, "k-small").await;
+        let (files, _, prompt) = e.runner.chat_turn_attachments(&e.ctx, &turn).await.unwrap();
+        assert!(
+            files.is_empty(),
+            "{:?}",
+            files.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
+        assert!(
+            prompt.contains("\"big.bin\" (application/octet-stream): not available"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("\"small.txt\" (text/plain): not available"),
+            "{prompt}"
+        );
+        e.finish().await;
+    }
+
+    async fn space_chat(e: &Env) -> (RunCtx, RunTurn, Uuid) {
+        let space = create_chat_space(
+            &e.pool,
+            &CreateChatSpaceParams {
+                workspace_id: e.ws,
+                user_id: e.me,
+                name: "Health".into(),
+                description: "Workouts and food".into(),
+                color: "blue".into(),
+                instructions: "Be my coach.".into(),
+                persona_id: None,
+                connector_ids: vec![],
+                space_memory: false,
+                vm_deps: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        for (title, body, blob) in [
+            ("Plan", "Lift on Monday", None),
+            ("Scan", "", Some("k-scan")),
+            ("Lost", "", Some("k-lost")),
+        ] {
+            create_chat_space_source(
+                &e.pool,
+                &CreateChatSpaceSourceParams {
+                    space_id: space.id,
+                    kind: if blob.is_some() { "file" } else { "text" }.into(),
+                    title: title.into(),
+                    url: None,
+                    body: body.into(),
+                    filename: blob.map(|_| format!("{title}.pdf")),
+                    content_type: if blob.is_some() {
+                        "application/pdf"
+                    } else {
+                        "text/plain"
+                    }
+                    .into(),
+                    size_bytes: 3,
+                    blob_key: blob.map(Into::into),
+                    tokens: 1,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        }
+        started(
+            e,
+            ChatInput {
+                title: "In space".into(),
+                space_id: Some(space.id),
+                message: message(vec![]),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn space_source_files_come_back_and_skip_missing_bytes() {
+        let Some(mut e) = setup().await else { return };
+        store(&mut e, &[("k-scan", b"%PDF")]);
+        let (c, _, _) = space_chat(&e).await;
+        let files = e.runner.space_source_files(&e.ctx, &c.run).await.unwrap();
+        let mut got: Vec<_> = files
+            .iter()
+            .map(|(p, b)| (p.as_str(), b.as_slice()))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    ".vesper-run/context/space-1-plan.md",
+                    b"Lift on Monday".as_slice()
+                ),
+                (".vesper-run/context/space-2-scan.pdf", b"%PDF".as_slice()),
+            ]
+        );
+        e.finish().await;
+    }
+
+    #[tokio::test]
+    async fn agents_section_for_a_space_chat_carries_the_space() {
+        let Some(e) = setup().await else { return };
+        let (c, _, _) = space_chat(&e).await;
+        let (md, _skills) = e
+            .runner
+            .agents_section_with_pool(&e.ctx, &c, &[])
+            .await
+            .unwrap();
+        let md = String::from_utf8(md).unwrap();
+        assert!(md.contains("## Space: Health"), "{md}");
+        assert!(md.contains("Be my coach."), "{md}");
+        assert!(md.contains(".vesper-run/context/space-1-plan.md"), "{md}");
+        e.finish().await;
+    }
+}
