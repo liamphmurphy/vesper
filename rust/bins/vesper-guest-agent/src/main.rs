@@ -121,7 +121,7 @@ fn log_ready() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn serve_vsock(srv: &Arc<AgentServer>) -> Result<(), String> {
     let mut ln = match vsock::listen_vsock(vesper_guest_proto::PORT_RPC) {
         Ok(ln) => ln,
@@ -136,7 +136,7 @@ async fn serve_vsock(srv: &Arc<AgentServer>) -> Result<(), String> {
     srv.serve(&mut ln).await
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 async fn serve_vsock(_srv: &Arc<AgentServer>) -> Result<(), String> {
     match vsock::listen_vsock(vesper_guest_proto::PORT_RPC) {
         Ok(never) => match never {},

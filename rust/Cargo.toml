@@ -22,6 +22,8 @@ members = [
     "crates/vesper-knowledge",
     "bins/vesper",
     "bins/vesper-guest-agent",
+    "bins/vesper-mac",
+    "bins/vesper-screenshot",
     "bins/fake-harness",
 ]
 # Plain `cargo build --bins` (stage-mac-resources.sh, CI's live-stack E2E,

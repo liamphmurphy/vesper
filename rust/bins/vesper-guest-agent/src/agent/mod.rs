@@ -50,7 +50,7 @@ impl Accept for tokio::net::UnixListener {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Accept for crate::vsock::VsockListener {
     type Conn = crate::vsock::VsockStream;
     async fn accept(&mut self) -> io::Result<Self::Conn> {

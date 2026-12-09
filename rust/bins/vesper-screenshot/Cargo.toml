@@ -1,0 +1,20 @@
+[package]
+name = "vesper-screenshot"
+description = "Guest CLI `screenshot` inside Linux microVMs: captures a PNG of a web page via headless Chromium (ported from server/cmd/vesper-screenshot)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "vesper-screenshot"
+path = "src/main.rs"
+
+[dependencies]
+reqwest.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+url.workspace = true

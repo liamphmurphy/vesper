@@ -97,24 +97,21 @@ EOF
 
 compute_rootfs_inputs_hash() {
   local base_hash="$1"
-  local go_files
-  go_files="$(
-    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
-      go -C "${repo_root}/server" list -deps \
-      -f '{{if and (not .Standard) .Module .Module.Main}}{{$d := .Dir}}{{range .GoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .SFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .EmbedFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{end}}' \
-      ./cmd/vesper-guest-agent ./cmd/vesper-mac ./cmd/vesper-screenshot \
-      | LC_ALL=C sort -u
-  )"
   if [[ "${VESPER_GUEST_AGENT_RUST:-0}" = "1" ]]; then
     local rust_files
     rust_files="$(
-      cd "${repo_root}" && find rust/bins/vesper-guest-agent rust/crates/vesper-guest-proto -type f ! -name '.DS_Store' | LC_ALL=C sort
+      cd "${repo_root}" && find \
+        rust/bins/vesper-guest-agent \
+        rust/bins/vesper-mac \
+        rust/bins/vesper-screenshot \
+        rust/crates/vesper-guest-proto \
+        -type f ! -name '.DS_Store' | LC_ALL=C sort
     )"
     {
-      printf 'format=rootfs-inputs-v1\n'
-      printf 'guest_agent=rust\n'
+      printf 'format=rootfs-inputs-v2\n'
+      printf 'guest_binaries=rust\n'
       printf 'agent_base_inputs=%s\n' "${base_hash}"
-      for rel in deploy/microvm/rootfs.Dockerfile deploy/microvm/guest-agent-rust.Dockerfile rust/Cargo.toml rust/Cargo.lock server/go.mod server/go.sum; do
+      for rel in deploy/microvm/rootfs.Dockerfile deploy/microvm/guest-agent-rust.Dockerfile rust/Cargo.toml rust/Cargo.lock; do
         printf '%s  %s\n' "$(sha256_file "${repo_root}/${rel}")" "${rel}"
       done
       while IFS= read -r rel; do
@@ -123,16 +120,17 @@ compute_rootfs_inputs_hash() {
       done <<EOF
 ${rust_files}
 EOF
-      while IFS= read -r abs; do
-        [[ -n "${abs}" ]] || continue
-        local rel="${abs#"${repo_root_real}/"}"
-        printf '%s  %s\n' "$(sha256_file "${abs}")" "${rel}"
-      done <<EOF
-${go_files}
-EOF
     } | sha256_stdin
     return
   fi
+  local go_files
+  go_files="$(
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+      go -C "${repo_root}/server" list -deps \
+      -f '{{if and (not .Standard) .Module .Module.Main}}{{$d := .Dir}}{{range .GoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .SFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .EmbedFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{end}}' \
+      ./cmd/vesper-guest-agent ./cmd/vesper-mac ./cmd/vesper-screenshot \
+      | LC_ALL=C sort -u
+  )"
   {
     printf 'format=rootfs-inputs-v1\n'
     printf 'agent_base_inputs=%s\n' "${base_hash}"
@@ -282,22 +280,22 @@ fi
 
 if [[ "${need_rootfs}" = true ]]; then
   if [[ "${VESPER_GUEST_AGENT_RUST:-0}" = "1" ]]; then
-    echo "Cross-compiling Rust vesper-guest-agent (static linux/arm64 musl) (${rootfs_reason})..."
-    "${repo_root}/scripts/build-rust-guest-agent.sh" "${tmpdir}/vesper-guest-agent" >/dev/null
+    echo "Cross-compiling Rust guest binaries (vesper-guest-agent, mac, screenshot; static linux/arm64 musl) (${rootfs_reason})..."
+    "${repo_root}/scripts/build-rust-guest-agent.sh" --out-dir "${tmpdir}" >/dev/null
   else
     echo "Cross-compiling vesper-guest-agent (linux/arm64) (${rootfs_reason})..."
     GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
       go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
       -o "${tmpdir}/vesper-guest-agent" ./cmd/vesper-guest-agent
+    echo "Cross-compiling mac (linux/arm64)..."
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+      go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
+      -o "${tmpdir}/mac" ./cmd/vesper-mac
+    echo "Cross-compiling screenshot (linux/arm64)..."
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+      go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
+      -o "${tmpdir}/screenshot" ./cmd/vesper-screenshot
   fi
-  echo "Cross-compiling mac (linux/arm64)..."
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
-    go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
-    -o "${tmpdir}/mac" ./cmd/vesper-mac
-  echo "Cross-compiling screenshot (linux/arm64)..."
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
-    go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
-    -o "${tmpdir}/screenshot" ./cmd/vesper-screenshot
 
   echo "Building rootfs stage image..."
   docker build \
