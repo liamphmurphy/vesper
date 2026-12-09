@@ -1,7 +1,8 @@
 //! Tests for `chat.rs`'s `finish_chat_turn` (Go `finishChatTurn`), against a
 //! database: a reply idling the chat, a failed turn, a paused run, image
 //! follow-ups and generated images, and the repository and job bookkeeping
-//! queries it runs.
+//! queries it runs. Also recording delivered context as page reads
+//! (`runner.rs`), which needs the same running chat.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,7 @@ use vesper_harness::core::{TurnResult, Usage};
 use super::*;
 use crate::engine::backend::Fake;
 use crate::engine::chat_images::{ChatImages, DirectChatImage};
+use crate::engine::prepare::ContextFile;
 use crate::engine::runner_lifecycle::{Blobs, Config};
 use crate::engine::test_support::{Env, setup};
 use crate::runs::chat::{ChatInput, ChatMessageInput};
@@ -679,5 +681,61 @@ async fn images_of_a_failed_turn_are_not_harvested() {
         )
         .await;
     assert!(blobs.keys().is_empty());
+    e.finish().await;
+}
+
+#[tokio::test]
+async fn delivered_pages_count_as_reads_just_before_the_turn() {
+    let Some(e) = setup().await else { return };
+    let (c, turn, _chat) = running_chat(&e, "claude-code").await;
+    let artifact: Uuid = sqlx::query_scalar(
+        "INSERT INTO artifacts (workspace_id, type, title, author_type, author_id, audience) \
+         VALUES ($1, 'spec', 'Spec', 'user', $2, 'shared') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let version: Uuid = sqlx::query_scalar(
+        "INSERT INTO artifact_versions (artifact_id, seq, label, created_by_type, created_by_id, body_md) \
+         VALUES ($1, 1, 'v1', 'user', $2, '# Spec') RETURNING id",
+    )
+    .bind(artifact)
+    .bind(e.me)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE artifacts SET current_version_id = $2 WHERE id = $1")
+        .bind(artifact)
+        .bind(version)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    let files = [
+        ContextFile {
+            path: "chat-turn-1-ref-0.md".into(),
+            body: b"# Spec".to_vec(),
+            artifact_id: artifact,
+        },
+        // An attachment isn't a page: nothing to record.
+        ContextFile {
+            path: "turn-1/0-notes.txt".into(),
+            body: b"notes".to_vec(),
+            artifact_id: Uuid::nil(),
+        },
+    ];
+
+    e.runner.record_context_reads(&c, &turn, &files).await;
+
+    let reads: Vec<(Uuid, Uuid, Option<Uuid>, chrono::DateTime<chrono::Utc>)> =
+        sqlx::query_as("SELECT version_id, agent_id, run_id, read_at FROM artifact_reads")
+            .fetch_all(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!(reads.len(), 1, "one read for the one page: {reads:?}");
+    let (v, agent, run, at) = reads[0];
+    assert_eq!((v, agent, run), (version, c.agent.id, Some(c.run.id)));
+    assert_eq!(at, turn.started_at - chrono::Duration::milliseconds(1));
     e.finish().await;
 }

@@ -6,9 +6,6 @@
 //! it comes from. A stub returns "not ported" (`Err`), nothing (`None`,
 //! `false`, a no-op) or a no-op [`StopFn`]:
 //!
-//! - `prepare.rs`: `chat_turn_context`, `chat_turn_attachments`,
-//!   `agents_section_with_pool`, `space_source_files` (all Err). The secret
-//!   plan, setup scripts, turn wrapper and commit author are ported.
 //! - `services.rs`: `start_turn_environment` (no-op stop), `gate_turn`
 //!   (None), `wait_turn_environment` (no networks, no failure).
 //! - `checkpoint.rs`: `checkpoint` (Err: a workspace is never discarded
@@ -57,9 +54,6 @@
 //!   `learnTestEnv`), which need the unported `testenv` package; with no
 //!   recipe known, a coding chat's turn environment starts where every other
 //!   turn's does;
-//! - recording the first turn's context files as artifact reads
-//!   (`artifacts.RecordRead`): context files only come from `prepare.go`'s
-//!   chat context, so there are none yet;
 //! - `runCtx.turnEnv`, `prGateCache` and `remediationAttempt`, which only
 //!   the unported files read.
 
@@ -87,6 +81,7 @@ use super::backend::{ExecSpec, Process};
 use super::chat::ChatTurnCode;
 use super::chat_images::ChatImages;
 use super::execution::{Ctx, control, db};
+use super::prepare::ContextFile;
 use super::process::CONTROL_TIMEOUT;
 use super::rollover::plan_step_prompt;
 use super::runner_lifecycle::{PURPOSE_WORKFLOW, RunCtx, Runner, TOKEN_ENV, short_id};
@@ -102,7 +97,7 @@ use crate::runs::image_engine::ENGINE_GEMINI;
 use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
 use crate::runs::{PURPOSE_CHAT, VERB_RUN_CANCELLED, VERB_RUN_FAILED, is_chat_purpose};
 use crate::store::models::RunTurn;
-use crate::store::{chat as qc, runner as qr, runs as qs};
+use crate::store::{artifacts as qa, chat as qc, runner as qr, runs as qs};
 
 /// Why a stub of a later Phase 1c file can't do its work yet.
 pub(crate) fn not_ported(what: &str) -> AppError {
@@ -895,6 +890,11 @@ impl Runner {
                     return;
                 }
             };
+        // The first turn delivers context files: each counts as one read
+        // (§6.5).
+        if turn.trigger == "start" || (chat && turn.seq == 1) {
+            self.record_context_reads(&c, turn, &ctx_files).await;
+        }
         let started = Instant::now();
         let _ = harness_start.set(started);
         let setup_ms = millis(started.duration_since(claimed));
@@ -1116,6 +1116,49 @@ impl Runner {
         }
         self.after_turn(ctx, c.run.id, &res, &limit_msg, code, wait_err.as_deref())
             .await;
+    }
+}
+
+impl Runner {
+    /// Records each delivered context file that came from a page as one read
+    /// by the run's agent (Go's `artifacts.RecordRead` loop in `runTurn`).
+    /// A chat's delivered context sits just before the turn, so it isn't
+    /// cited as something the assistant looked up (see `runs.ChatCitations`).
+    /// Like Go, a page that can't be read or recorded is skipped.
+    pub(super) async fn record_context_reads(
+        &self,
+        c: &RunCtx,
+        turn: &RunTurn,
+        files: &[ContextFile],
+    ) {
+        let at = if is_chat_purpose(&c.run.purpose) {
+            turn.started_at - chrono::Duration::milliseconds(1)
+        } else {
+            Utc::now()
+        };
+        let viewer = crate::pageview::from().user_id;
+        for f in files.iter().filter(|f| !f.artifact_id.is_nil()) {
+            let artifact =
+                qa::get_artifact(&self.pool, f.artifact_id, c.run.workspace_id, viewer).await;
+            let Ok(Some(artifact)) = artifact else {
+                continue;
+            };
+            let Some(version) = artifact.current_version_id else {
+                continue;
+            };
+            if let Err(err) = qa::insert_artifact_read(
+                &self.pool,
+                version,
+                None,
+                c.agent.id,
+                Some(c.run.id),
+                Some(at),
+            )
+            .await
+            {
+                tracing::debug!(run = %c.run.id, artifact = %artifact.id, %err, "record context read");
+            }
+        }
     }
 }
 

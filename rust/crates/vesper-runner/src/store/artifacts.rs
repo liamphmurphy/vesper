@@ -89,6 +89,29 @@ pub async fn get_artifact<'e>(
         .await
 }
 
+/// `InsertArtifactRead` (`artifacts.sql`).
+pub async fn insert_artifact_read<'e>(
+    db: impl PgExecutor<'e>,
+    version_id: Uuid,
+    section_id: Option<Uuid>,
+    agent_id: Uuid,
+    run_id: Option<Uuid>,
+    read_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"INSERT INTO artifact_reads (version_id, section_id, agent_id, run_id, read_at)
+VALUES ($1, $2, $3, $4, coalesce($5::timestamptz, now()))"#,
+    )
+    .bind(version_id)
+    .bind(section_id)
+    .bind(agent_id)
+    .bind(run_id)
+    .bind(read_at)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
 /// `GetArtifactVersion` (`artifacts.sql`).
 pub async fn get_artifact_version<'e>(
     db: impl PgExecutor<'e>,
