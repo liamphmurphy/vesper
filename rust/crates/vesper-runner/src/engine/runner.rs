@@ -1,28 +1,6 @@
 //! A turn of a running run: claimed by `tick`, run through the harness and
 //! settled. Port of `server/internal/runner/runner.go`.
 //!
-//! Partial port. The turn calls into runner files of a later phase through
-//! stubs on [`Runner`], each in a file named after the Go file it comes
-//! from. A stub does nothing (`None`, `false`, a no-op) or returns a no-op
-//! [`StopFn`]:
-//!
-//! - `codegraph_worker.rs`: `start_code_graph_worker` (no-op stop).
-//! - `videos.rs`: `start_video_sync` (no-op stop; the turn stops it where Go
-//!   finishes it with `finishVideoSync`).
-//! - `playgrounds.rs`: `turn_playground` (no networks), `serve_playgrounds`,
-//!   `tick_playgrounds`, `sweep_playgrounds`, `stop_run_playgrounds`.
-//! - `dev_workspace.rs`:
-//!   `init_dev_workspaces`, `tick_dev_workspace`. `step_into_run.rs`:
-//!   `init_chat_dev_sessions`, `tick_chat_dev_session`. `vm_deps.rs`:
-//!   `sync_nixpkgs_rev_from_db`, `refresh_nixpkgs_async`,
-//!   `tick_vm_dependencies`, `tick_runner_cache_jobs`,
-//!   `refresh_nixpkgs_pins`, `prune_nix_cache_lru`. `war_room.rs`:
-//!   `tick_war_rooms`, `war_rooms_in_flight` (false),
-//!   `recover_war_room_sessions`. `skill_mining.rs`: `process_skill_mining`,
-//!   `recover_skill_mining_jobs`, `enqueue_friction_skill_mining`.
-//!   `mail_triage.rs`: `process_mail_triage`.
-//!   `chat_suggestions.rs`: `refresh_chat_suggestions` (all no-ops).
-//!
 //! Domains outside the runner that aren't ported sit behind stand-in traits
 //! on [`Runner`] (documented on each field); without one the feature is
 //! off, never faked.
@@ -725,7 +703,7 @@ impl Runner {
         env.extend(inv.env);
         // Only secrets and the token are scrubbed from events, not every env
         // value (the ticket key is in env too).
-        let sensitive = match self.sensitive_env(&env) {
+        let mut sensitive = match self.sensitive_env(&env) {
             Ok(s) => s,
             Err(err) => {
                 self.end(ctx, &c, "failed", &err.to_string(), VERB_RUN_FAILED)
@@ -799,7 +777,10 @@ impl Runner {
                 return false;
             }
         }
-        networks.extend(self.turn_playground(ctx, &c, &env, &sensitive).await);
+        networks.extend(
+            self.turn_playground(ctx, &c, &mut env, &mut sensitive)
+                .await,
+        );
         let turn_env = if coding_chat {
             // Pushing waits for the person: the persona asks with
             // request_push.
