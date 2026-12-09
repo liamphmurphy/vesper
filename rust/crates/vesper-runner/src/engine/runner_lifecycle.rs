@@ -36,6 +36,7 @@ use vesper_harness::agentdef::Resolved;
 use vesper_harness::core::PriceTable;
 use vesper_harness::session::{PolicyDecision, PolicyFn};
 
+use super::autorag::TurnRecall;
 use super::backend::{Backend, HostFolders};
 use super::chat::{DesignDraftPublisher, ReplyVoicer};
 use super::chat_images::ImageMedia;
@@ -255,6 +256,9 @@ pub struct Runner {
     /// `media.Service`); `None` fails Gemini image jobs and workflow steps
     /// as not configured, as Go does without one.
     pub media: Option<Arc<dyn ImageMedia>>,
+    /// Recalls context for a chat turn (a stand-in for Go's `Semantic`
+    /// and the memory index); `None` leaves Auto-RAG off, as in Go.
+    pub recall: Option<Arc<dyn TurnRecall>>,
     /// Runs after a heartbeat succeeds.
     pub on_heartbeat: Option<Arc<dyn Fn() + Send + Sync>>,
 
@@ -400,6 +404,7 @@ impl Runner {
             design_drafts: None,
             reply_voicer: None,
             media: None,
+            recall: None,
             on_heartbeat: None,
             slots: Mutex::new(Slots::default()),
             listings: AtomicI32::new(0),
