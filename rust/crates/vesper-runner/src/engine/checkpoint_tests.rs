@@ -5,6 +5,8 @@
 use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
+
+use futures_util::future::BoxFuture;
 use std::time::Instant;
 
 use super::*;
@@ -244,84 +246,196 @@ async fn grant_repo_write(e: &Env, run: &Run) -> Run {
     run
 }
 
-/// Reports a push for every checkout, recording the branches.
-#[derive(Default)]
-struct Pusher {
-    pushed: Mutex<Vec<String>>,
+/// Every secret reads as a token.
+struct Token;
+
+impl crate::chatmodels::SecretReader for Token {
+    fn reveal<'a>(&'a self, _ws: Uuid, name: &'a str) -> BoxFuture<'a, Result<String, AppError>> {
+        let v = if name == "git:pat" {
+            Ok("ghp_checkpointtoken".to_string())
+        } else {
+            Err(AppError::NotFound)
+        };
+        Box::pin(async move { v })
+    }
 }
 
-impl ChatCheckpointPusher for Pusher {
-    fn push<'a>(
+/// Answers every pull request as open, recording the cleanups asked for.
+#[derive(Default)]
+struct FakeGitHub {
+    cleaned: Mutex<Vec<(Uuid, String, String)>>,
+}
+
+impl super::super::push_staging::PushGitHub for FakeGitHub {
+    fn open_pull_request<'a>(
         &'a self,
         _ctx: &'a Ctx,
-        _run: &'a Run,
-        _chat_id: Uuid,
-        _repo: &'a ChatRepository,
-        branch: &'a str,
-        _env: &'a HashMap<String, String>,
-    ) -> BoxFuture<'a, Result<String, AppError>> {
-        self.pushed.lock().unwrap().push(branch.to_string());
+        _token: &'a str,
+        _owner: &'a str,
+        _name: &'a str,
+        _branch: &'a str,
+    ) -> BoxFuture<'a, Result<Option<super::super::push_staging::GitHubPullRequest>, AppError>>
+    {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn get_pull_request<'a>(
+        &'a self,
+        _ctx: &'a Ctx,
+        _token: &'a str,
+        _owner: &'a str,
+        _name: &'a str,
+        _number: i64,
+    ) -> BoxFuture<'a, Result<super::super::push_staging::GitHubPullRequest, AppError>> {
         Box::pin(async {
-            Ok(format!(
-                "vesper-checkpoint-sha {}\nvesper-checkpoint-branch main\nvesper-checkpoint-uncommitted 1\n{CHECKPOINT_PUSHED}",
-                "a".repeat(40)
-            ))
+            Ok(super::super::push_staging::GitHubPullRequest {
+                state: "open".into(),
+                head_ref: "feat/x".into(),
+                head_sha: "c".repeat(40),
+                ..Default::default()
+            })
         })
     }
 
-    fn cleanup_from_prs<'a>(
+    fn commit_contained_in_pr<'a>(
         &'a self,
         _ctx: &'a Ctx,
-        _chat_id: Uuid,
-        _repo_url: &'a str,
         _token: &'a str,
-        _run_id: Uuid,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
+        _owner: &'a str,
+        _name: &'a str,
+        _pr_head_sha: &'a str,
+        _commit_sha: &'a str,
+        _tree_sha: &'a str,
+    ) -> BoxFuture<'a, Result<bool, AppError>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn ship_and_finish<'a>(
+        &'a self,
+        _ctx: &'a Ctx,
+        _token: &'a str,
+        _claimed: &'a crate::store::models::PushRequest,
+    ) -> BoxFuture<'a, (Result<crate::store::models::PushRequest, AppError>, bool)> {
+        unreachable!("checkpoints ship nothing")
+    }
+
+    fn cleanup_chat_checkpoints<'a>(
+        &'a self,
+        _ctx: &'a Ctx,
+        _token: &'a str,
+        _done: &'a crate::store::models::PushRequest,
+    ) -> BoxFuture<'a, Result<(), AppError>> {
+        unreachable!("checkpoints ship nothing")
+    }
+
+    fn cleanup_chat_checkpoints_at_pr<'a>(
+        &'a self,
+        _ctx: &'a Ctx,
+        token: &'a str,
+        chat_id: Uuid,
+        repo_url: &'a str,
+        pr_url: &'a str,
+        _pr_branch: &'a str,
+        _pr_head_sha: &'a str,
+        _run_id: Option<Uuid>,
+        skip_checked: bool,
+    ) -> BoxFuture<'a, Result<(), AppError>> {
+        assert!(skip_checked);
+        assert_eq!(token, "ghp_checkpointtoken");
+        self.cleaned
+            .lock()
+            .unwrap()
+            .push((chat_id, repo_url.to_string(), pr_url.to_string()));
+        Box::pin(async { Ok(()) })
     }
 }
 
-// Without the pusher a coding chat's checkout can't be saved: its workspace
-// is kept and the failure recorded once however often the sweep retries.
-// With it, the push is recorded on the run, the checkpoint and the
-// repository, and a later setup that recovers it marks it so.
+/// A checkout at `app` in the run's workspace of a new local origin, with
+/// its first commit on the origin.
+fn app_checkout(e: &Env, run: &Run) -> (std::path::PathBuf, std::path::PathBuf) {
+    let origin = e.dir.path().join(format!("origin-{}.git", run.id));
+    git(
+        e.dir.path(),
+        &["init", "-q", "--bare", origin.to_str().unwrap()],
+    );
+    let ws = std::path::PathBuf::from(e.runner.backend.workspace_dir(&run.id.to_string()));
+    let app = ws.join(".vesper-run/repos/app");
+    std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+    git(
+        &ws,
+        &[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            app.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(app.join("a.txt"), "one\n").unwrap();
+    git(&app, &["add", "a.txt"]);
+    git(&app, &["commit", "-q", "-m", "one"]);
+    git(&app, &["push", "-q", "origin", "HEAD:main"]);
+    git(&app, &["fetch", "-q"]);
+    (origin, app)
+}
+
+// A coding chat's checkout is bundled without a credential and pushed from a
+// clean repository to its checkpoint ref. The push is recorded on the run,
+// the checkpoint and the repository, and a later setup that recovers it
+// marks it so. A repository with no checkout has nothing to save.
 #[tokio::test]
-async fn coding_chat_checkpoints_go_through_the_pusher() {
+async fn coding_chat_checkpoints_are_pushed() {
     let Some(mut e) = setup().await else { return };
-    let (chat_id, run) = ended_chat(&e).await;
-    let run = grant_repo_write(&e, &run).await;
-    let url = "https://github.com/acme/app";
-    qrepo::attach_chat_repository(&e.pool, chat_id, url, "app")
-        .await
-        .unwrap();
-
-    for _ in 0..2 {
-        let err = e.runner.checkpoint(&e.ctx, run.id).await.unwrap_err();
-        assert!(err.to_string().contains("not ported"), "{err}");
-    }
-    assert_eq!(states(&e, run.id, "checkpoint_failed").await.len(), 1);
-    assert!(run_row(&e, run.id).await.checkpoint_error.is_some());
-
-    let pusher = Arc::new(Pusher::default());
     Arc::get_mut(&mut e.runner)
         .expect("sole runner handle")
-        .chat_checkpoints = Some(pusher.clone());
+        .secrets = Some(Arc::new(Token));
+    let (chat_id, run) = ended_chat(&e).await;
+    let run = grant_repo_write(&e, &run).await;
+    let (origin, app) = app_checkout(&e, &run);
+    let url = origin.to_str().unwrap();
+    qrepo::attach_chat_repository(&e.pool, chat_id, url, ".vesper-run/repos/app")
+        .await
+        .unwrap();
+    qrepo::attach_chat_repository(
+        &e.pool,
+        chat_id,
+        "https://github.com/acme/none",
+        ".vesper-run/repos/none",
+    )
+    .await
+    .unwrap();
+    std::fs::write(app.join("a.txt"), "two\n").unwrap();
+
     e.runner.checkpoint(&e.ctx, run.id).await.unwrap();
-    let branch = pusher.pushed.lock().unwrap()[0].clone();
     let digest = hex::encode(Sha256::digest(url.as_bytes()));
+    let branch = format!("refs/vesper/checkpoints/chat/{}/{}", &digest[..16], run.id);
+    let sha = git(&origin, &["rev-parse", &branch]);
+    assert_eq!(git(&origin, &["show", &format!("{sha}:a.txt")]), "two");
     assert_eq!(
-        branch,
-        format!("refs/vesper/checkpoints/chat/{}/{}", &digest[..16], run.id)
+        git(&app, &["status", "--porcelain"]),
+        "M a.txt",
+        "the checkout is left as it was"
+    );
+    let ws = app.parent().unwrap().parent().unwrap().parent().unwrap();
+    assert!(
+        !ws.join(format!(".vesper-run/push/checkpoint-{}.bundle", run.id))
+            .exists()
+    );
+    assert!(
+        !ws.join(format!(".vesper-run/push/checkpoint-{}.git", run.id))
+            .exists()
     );
     let row = run_row(&e, run.id).await;
     assert_eq!(row.checkpoint_branch.as_deref(), Some(branch.as_str()));
     assert!(row.checkpoint_error.is_none());
-    let repo = qrepo::chat_repositories(&e.pool, chat_id)
-        .await
-        .unwrap()
-        .remove(0);
+    let repos = qrepo::chat_repositories(&e.pool, chat_id).await.unwrap();
+    let repo = repos.iter().find(|r| r.repo_url == url).unwrap();
     assert_eq!(repo.checkpoint_branch.as_deref(), Some(branch.as_str()));
-    let (sha, uncommitted): (Option<String>, bool) = sqlx::query_as(
+    let none = repos
+        .iter()
+        .find(|r| r.directory == ".vesper-run/repos/none")
+        .unwrap();
+    assert!(none.checkpoint_branch.is_none());
+    let (commit, uncommitted): (Option<String>, bool) = sqlx::query_as(
         "SELECT commit_sha, has_uncommitted FROM run_checkpoints WHERE repo_url = $1 AND branch = $2",
     )
     .bind(url)
@@ -329,7 +443,7 @@ async fn coding_chat_checkpoints_go_through_the_pusher() {
     .fetch_one(&e.pool)
     .await
     .unwrap();
-    assert_eq!((sha, uncommitted), (Some("a".repeat(40)), true));
+    assert_eq!((commit, uncommitted), (Some(sha), true));
     assert_eq!(states(&e, run.id, "checkpoint_pushed").await.len(), 1);
 
     // The next run's setup recovers it. The chat's current run is this one.
@@ -349,5 +463,59 @@ async fn coding_chat_checkpoints_go_through_the_pusher() {
     let events = states(&e, run.id, "checkpoint_recovered").await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].payload["repo"], url);
+    e.finish().await;
+}
+
+// Work already on the remote needs no checkpoint; with a token, the chat's
+// open checkpoints its pull requests contain are dropped.
+#[tokio::test]
+async fn saved_work_drops_checkpoints_pull_requests_contain() {
+    let Some(mut e) = setup().await else { return };
+    let gh = Arc::new(FakeGitHub::default());
+    {
+        let r = Arc::get_mut(&mut e.runner).expect("sole runner handle");
+        r.secrets = Some(Arc::new(Token));
+        r.push_github = Some(gh.clone());
+    }
+    let (chat_id, run) = ended_chat(&e).await;
+    let run = grant_repo_write(&e, &run).await;
+    let (origin, _) = app_checkout(&e, &run);
+    let url = origin.to_str().unwrap();
+    qrepo::attach_chat_repository(&e.pool, chat_id, url, ".vesper-run/repos/app")
+        .await
+        .unwrap();
+    let p = RecordRunCheckpointParams {
+        workspace_id: run.workspace_id,
+        run_id: Some(run.id),
+        chat_id: Some(chat_id),
+        repo_url: url,
+        branch: "refs/vesper/checkpoints/chat/old",
+        source_branch: "main",
+        ..Default::default()
+    };
+    record_run_checkpoint(&e.pool, &p).await.unwrap();
+    let pr = "https://github.com/acme/app/pull/7";
+    sqlx::query(
+        "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, repo_url, branch, title, state, pr_url)
+         VALUES ($1, $2, $3, $4, $5, 'feat/x', 'T', 'pushed', $6)",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(chat_id)
+    .bind(run.agent_id)
+    .bind(url)
+    .bind(pr)
+    .execute(&e.pool)
+    .await
+    .unwrap();
+
+    e.runner.checkpoint(&e.ctx, run.id).await.unwrap();
+    let row = run_row(&e, run.id).await;
+    assert!(row.checkpoint_at.is_some() && row.checkpoint_branch.is_none());
+    assert!(git(&origin, &["for-each-ref", "refs/vesper/"]).is_empty());
+    assert_eq!(
+        *gh.cleaned.lock().unwrap(),
+        vec![(chat_id, url.to_string(), pr.to_string())]
+    );
     e.finish().await;
 }

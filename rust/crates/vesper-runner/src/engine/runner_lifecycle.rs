@@ -40,13 +40,13 @@ use super::autorag::TurnRecall;
 use super::backend::{Backend, HostFolders};
 use super::chat::{DesignDraftPublisher, ReplyVoicer};
 use super::chat_images::ImageMedia;
-use super::checkpoint::ChatCheckpointPusher;
 use super::execution::{Ctx, EXECUTION_TTL, cancellable, control, db, one};
 use super::microvm_docker::ServiceBackend;
 use super::microvm_spare::SpareWarmer;
 use super::model_listings::ModelLister;
 use super::prepare::ChatContextSources;
 use super::process::CONTROL_TIMEOUT;
+use super::push_staging::{HostGitPusher, PushGateEvaluator, PushGitHub};
 use super::repomap::RepoMapCache;
 use super::sandbox_shared::ProxyBackend;
 use super::services::{TurnEnvironment, VmCapabilities};
@@ -276,10 +276,17 @@ pub struct Runner {
     /// Recalls context for a chat turn (a stand-in for Go's `Semantic`
     /// and the memory index); `None` leaves Auto-RAG off, as in Go.
     pub recall: Option<Arc<dyn TurnRecall>>,
-    /// Pushes a coding chat's checkouts to checkpoint refs; a stand-in for
-    /// the unported parts of `checkpoint.go` (see `checkpoint.rs`). `None`
-    /// keeps such a chat's workspace rather than checkpoint it.
-    pub chat_checkpoints: Option<Arc<dyn ChatCheckpointPusher>>,
+    /// GitHub for push staging and chat checkpoints (a stand-in for Go's
+    /// `pushreq`, see `push_staging.rs`); `None`: nothing auto-ships, draft
+    /// pull requests aren't promoted and checkpoints aren't checked against
+    /// pull requests.
+    pub push_github: Option<Arc<dyn PushGitHub>>,
+    /// Evaluates PR quality gates on staged pushes (a stand-in for
+    /// `pr_gates.go`'s `evaluatePushGates`); `None` records no report.
+    pub push_gates: Option<Arc<dyn PushGateEvaluator>>,
+    /// Pushes from the host on the microVM backend (a stand-in for
+    /// `microvm_git.go`); `None` fails staging and chat checkpoints there.
+    pub host_git: Option<Arc<dyn HostGitPusher>>,
     /// Which VM capabilities (Docker, unfree packages, macOS) a run's turns
     /// get; a stand-in for `vm_deps.go` (see `services.rs`). `None` grants
     /// none.
@@ -435,7 +442,9 @@ impl Runner {
             reply_voicer: None,
             media: None,
             recall: None,
-            chat_checkpoints: None,
+            push_github: None,
+            push_gates: None,
+            host_git: None,
             vm_capabilities: None,
             on_heartbeat: None,
             slots: Mutex::new(Slots::default()),

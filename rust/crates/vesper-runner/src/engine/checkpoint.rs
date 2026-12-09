@@ -1,15 +1,16 @@
 //! Saving a run's work before its workspace goes. Port of
 //! `server/internal/runner/checkpoint.go`.
 //!
-//! Partial port: pushing one checkout of a coding chat (Go
-//! `pushChatCheckpoint`, with `chatCommitAlreadyInPR`) and dropping
-//! checkpoints a pull request already contains (Go
-//! `cleanupChatCheckpointsFromPRs`) go through the [`ChatCheckpointPusher`]
-//! stand-in on `Runner::chat_checkpoints`: they need `push_staging.go`'s
-//! bundle scripts, `microvm_git.go`'s host-side push and the `pushreq`
-//! GitHub client, none ported. Without it a coding chat with repositories
-//! can't be checkpointed, so its workspace is kept (and the failure
-//! recorded) rather than discarded.
+//! The microVM backend pushes a chat's checkpoint from the host (Go
+//! `pushCheckpointOnHost`, `microvm_git.go`), through the [`HostGitPusher`]
+//! stand-in; without it such a chat's workspace is kept (and the failure
+//! recorded) rather than discarded. Checking a checkpoint against the chat's
+//! pull requests and dropping those they contain go through the
+//! [`PushGitHub`] stand-in (Go `pushreq`); without it checkpoints are pushed
+//! and kept.
+//!
+//! [`HostGitPusher`]: super::push_staging::HostGitPusher
+//! [`PushGitHub`]: super::push_staging::PushGitHub
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,14 +28,20 @@ use super::execution::{Ctx, cancellable, db};
 use super::hold::go_duration;
 use super::prepare::{CHECKPOINT_RECOVERED, SSH_KEY_ENV};
 use super::process::capture_process;
+use super::push_staging::{
+    BUNDLE_MARKER, PUSH_ROOT, bundle_script, https_url, marker_value, parse_pr_url, parse_repo,
+    push_checkpoint_bundle_script,
+};
 use super::runner_lifecycle::{Runner, redact};
 use super::runner_start::allowed_scope;
 use super::subagent_worktree::last_lines;
 use crate::repositories::{CHECKPOINT_REF_PREFIX, LEGACY_CHECKPOINT_PREFIX};
 use crate::runs::{self, PURPOSE_CHAT};
 use crate::store::checkpoints::{
-    RecordRunCheckpointParams, mark_checkpoint_recovered, record_run_checkpoint,
+    RecordRunCheckpointParams, mark_checkpoint_recovered, open_chat_checkpoint_ids,
+    record_run_checkpoint,
 };
+use crate::store::code_review::pushed_chat_prs_for_repo;
 use crate::store::models::{ChatRepository, Run};
 use crate::store::{chat as qc, repositories as qrepo, runner as qr};
 
@@ -57,19 +64,6 @@ pub struct CheckpointMeta {
     pub tree_sha: String,
     pub source_branch: String,
     pub has_uncommitted: bool,
-}
-
-/// The text after the last line starting with `marker` (Go `markerValue`,
-/// `push_staging.go`, which this file shares).
-fn marker_value(out: &str, marker: &str) -> String {
-    let marker = marker.trim();
-    let mut v = String::new();
-    for line in out.split('\n') {
-        if let Some(rest) = line.trim().strip_prefix(marker) {
-            v = rest.trim().to_string();
-        }
-    }
-    v
 }
 
 pub fn parse_checkpoint_meta(out: &str) -> CheckpointMeta {
@@ -154,38 +148,6 @@ for f in * .[!.]* ..?*; do
   case "$f" in AGENTS.md|CLAUDE.md|.vesper-run|.lazyagents|.claude|.codex|.agents) ;; *) printf '%s\n' "$f" ;; esac
 done"#;
 
-/// Pushes a coding chat's checkouts to their checkpoint refs (a stand-in for
-/// Go's `pushChatCheckpoint` and `cleanupChatCheckpointsFromPRs` until
-/// `push_staging.go`, `microvm_git.go` and `pushreq` are ported).
-pub trait ChatCheckpointPusher: Send + Sync {
-    /// Saves one checkout to `branch`. The output says
-    /// `vesper-checkpoint-absent` when there is no checkout,
-    /// [`CHECKPOINT_PUSHED`] after a push, and nothing (with the commit's
-    /// [`CheckpointMeta`] markers) when the work is already on the remote or
-    /// in one of the chat's pull requests. `env` holds `GH_TOKEN` and the SSH
-    /// key when the workspace has them.
-    fn push<'a>(
-        &'a self,
-        ctx: &'a Ctx,
-        run: &'a Run,
-        chat_id: Uuid,
-        repo: &'a ChatRepository,
-        branch: &'a str,
-        env: &'a HashMap<String, String>,
-    ) -> BoxFuture<'a, Result<String, AppError>>;
-
-    /// Drops the chat's open checkpoints of `repo_url` that its pushed pull
-    /// requests already contain, logging failures.
-    fn cleanup_from_prs<'a>(
-        &'a self,
-        ctx: &'a Ctx,
-        chat_id: Uuid,
-        repo_url: &'a str,
-        token: &'a str,
-        run_id: Uuid,
-    ) -> BoxFuture<'a, ()>;
-}
-
 impl Runner {
     /// Runs a script in a run's workspace and returns its combined output,
     /// redacted of `env`'s values. It is killed after [`SCRIPT_TIMEOUT`] or
@@ -213,6 +175,38 @@ impl Runner {
         env: &HashMap<String, String>,
         timeout: Duration,
     ) -> Result<String, AppError> {
+        match self
+            .run_script_output_with_timeout(ctx, run_id, name, script, env, timeout)
+            .await
+        {
+            (output, None) => Ok(output),
+            (_, Some(err)) => Err(err),
+        }
+    }
+
+    /// [`Runner::run_script`] that returns the (redacted) output with the
+    /// error, as Go's `runScript` does.
+    pub async fn run_script_output(
+        &self,
+        ctx: &Ctx,
+        run_id: Uuid,
+        name: &str,
+        script: &str,
+        env: &HashMap<String, String>,
+    ) -> (String, Option<AppError>) {
+        self.run_script_output_with_timeout(ctx, run_id, name, script, env, SCRIPT_TIMEOUT)
+            .await
+    }
+
+    async fn run_script_output_with_timeout(
+        &self,
+        ctx: &Ctx,
+        run_id: Uuid,
+        name: &str,
+        script: &str,
+        env: &HashMap<String, String>,
+        timeout: Duration,
+    ) -> (String, Option<AppError>) {
         let sctx = ctx.child();
         let expired = Arc::new(AtomicBool::new(false));
         let timer = {
@@ -225,24 +219,26 @@ impl Runner {
         };
         let r = self.run_script_in(&sctx, run_id, name, script, env).await;
         timer.abort();
-        let (output, code, err) = r?;
+        let (output, code, err) = match r {
+            Ok(v) => v,
+            Err(e) => return (String::new(), Some(e)),
+        };
         if let Some(err) = err {
-            return Err(AppError::internal(err));
+            return (output, Some(AppError::internal(err)));
         }
         if expired.load(Ordering::SeqCst) {
-            return Err(AppError::internal(format!(
+            let err = AppError::internal(format!(
                 "{name} timed out after {}: {}",
                 go_duration(timeout),
                 last_lines(&output, 10)
-            )));
+            ));
+            return (output, Some(err));
         }
         if code != 0 {
-            return Err(AppError::internal(format!(
-                "exit {code}: {}",
-                last_lines(&output, 10)
-            )));
+            let err = AppError::internal(format!("exit {code}: {}", last_lines(&output, 10)));
+            return (output, Some(err));
         }
-        Ok(output)
+        (output, None)
     }
 
     async fn run_script_in(
@@ -340,13 +336,10 @@ impl Runner {
                 let digest = hex::encode(Sha256::digest(repo.repo_url.as_bytes()));
                 let key = format!("chat/{}", digest.get(..16).unwrap_or(&digest));
                 let branch = checkpoint_ref(&key, run.id);
-                let out = match &self.chat_checkpoints {
-                    Some(p) => p.push(ctx, &run, chat.id, repo, &branch, &env).await,
-                    None => Err(AppError::internal(
-                        "runner: pushing a chat's checkpoint is not ported yet",
-                    )),
-                };
-                let out = match out {
+                let out = match self
+                    .push_chat_checkpoint(ctx, &run, chat.id, repo, &branch, &env)
+                    .await
+                {
                     Ok(out) => out,
                     Err(e) => return Err(self.checkpoint_failed(ctx, &run, e).await),
                 };
@@ -395,12 +388,15 @@ impl Runner {
                     .map_err(db)
                 })
                 .await?;
-                if checkpoint.is_none()
-                    && !token.is_empty()
-                    && let Some(p) = &self.chat_checkpoints
-                {
-                    p.cleanup_from_prs(ctx, chat.id, &repo.repo_url, &token, run.id)
-                        .await;
+                if checkpoint.is_none() && !token.is_empty() {
+                    self.cleanup_chat_checkpoints_from_prs(
+                        ctx,
+                        chat.id,
+                        &repo.repo_url,
+                        &token,
+                        Some(run.id),
+                    )
+                    .await;
                 }
             }
         }
@@ -525,6 +521,281 @@ impl Runner {
                 }
             }
         }
+    }
+}
+
+impl Runner {
+    /// Whether a checkpoint's commit is already in one of the chat's pushed
+    /// pull requests of `repo_url` (needs the [`PushGitHub`] stand-in;
+    /// without it, never).
+    ///
+    /// [`PushGitHub`]: super::push_staging::PushGitHub
+    async fn chat_commit_already_in_pr(
+        &self,
+        ctx: &Ctx,
+        chat_id: Uuid,
+        repo_url: &str,
+        token: &str,
+        meta: &CheckpointMeta,
+    ) -> bool {
+        if token.is_empty() || meta.commit_sha.is_empty() {
+            return false;
+        }
+        let Some((owner, name)) = parse_repo(repo_url) else {
+            return false;
+        };
+        let prs = match cancellable(ctx, async {
+            pushed_chat_prs_for_repo(&self.pool, chat_id, repo_url)
+                .await
+                .map_err(db)
+        })
+        .await
+        {
+            Ok(prs) if !prs.is_empty() => prs,
+            _ => return false,
+        };
+        let Some(gh) = &self.push_github else {
+            return false;
+        };
+        for p in &prs {
+            let Some(pr_url) = p.pr_url.as_deref().filter(|u| !u.is_empty()) else {
+                continue;
+            };
+            let Some((po, pn, number)) = parse_pr_url(pr_url) else {
+                continue;
+            };
+            if !po.eq_ignore_ascii_case(&owner) || !pn.eq_ignore_ascii_case(&name) {
+                continue;
+            }
+            let pr = match gh.get_pull_request(ctx, token, &po, &pn, number).await {
+                Ok(pr) if !pr.head_sha.is_empty() && (pr.state == "open" || pr.merged) => pr,
+                _ => continue,
+            };
+            if let Ok(true) = gh
+                .commit_contained_in_pr(
+                    ctx,
+                    token,
+                    &po,
+                    &pn,
+                    &pr.head_sha,
+                    &meta.commit_sha,
+                    &meta.tree_sha,
+                )
+                .await
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Drops the chat's open checkpoints of `repo_url` that its pushed pull
+    /// requests already contain, logging failures.
+    async fn cleanup_chat_checkpoints_from_prs(
+        &self,
+        ctx: &Ctx,
+        chat_id: Uuid,
+        repo_url: &str,
+        token: &str,
+        run_id: Option<Uuid>,
+    ) {
+        if token.is_empty() {
+            return;
+        }
+        match cancellable(ctx, async {
+            open_chat_checkpoint_ids(&self.pool, chat_id, repo_url)
+                .await
+                .map_err(db)
+        })
+        .await
+        {
+            Ok(ids) if !ids.is_empty() => {}
+            _ => return,
+        }
+        let prs = match cancellable(ctx, async {
+            pushed_chat_prs_for_repo(&self.pool, chat_id, repo_url)
+                .await
+                .map_err(db)
+        })
+        .await
+        {
+            Ok(prs) if !prs.is_empty() => prs,
+            _ => return,
+        };
+        let Some(gh) = &self.push_github else {
+            return;
+        };
+        for p in &prs {
+            let Some(pr_url) = p.pr_url.as_deref().filter(|u| !u.is_empty()) else {
+                continue;
+            };
+            let Some((po, pn, number)) = parse_pr_url(pr_url) else {
+                continue;
+            };
+            let pr = match gh.get_pull_request(ctx, token, &po, &pn, number).await {
+                Ok(pr) if !pr.head_sha.is_empty() && (pr.state == "open" || pr.merged) => pr,
+                _ => continue,
+            };
+            if let Err(err) = gh
+                .cleanup_chat_checkpoints_at_pr(
+                    &ctx.without_cancel(),
+                    token,
+                    chat_id,
+                    repo_url,
+                    pr_url,
+                    &pr.head_ref,
+                    &pr.head_sha,
+                    run_id,
+                    true,
+                )
+                .await
+            {
+                tracing::warn!(chat = %chat_id, %err, "cleanup chat checkpoints from PR");
+            }
+        }
+    }
+
+    /// Saves one checkout of a coding chat to `branch` in two steps (see
+    /// [`bundle_script`]): the commit and bundle are made with no
+    /// credential, and only a clean repository of ours pushes them with the
+    /// token. The output says `vesper-checkpoint-absent` when there is no
+    /// checkout, [`CHECKPOINT_PUSHED`] after a push, and nothing (with the
+    /// commit's [`CheckpointMeta`] markers) when the work is already on the
+    /// remote or in one of the chat's pull requests.
+    async fn push_chat_checkpoint(
+        &self,
+        ctx: &Ctx,
+        run: &Run,
+        chat_id: Uuid,
+        repo: &ChatRepository,
+        branch: &str,
+        env: &HashMap<String, String>,
+    ) -> Result<String, AppError> {
+        let token = env.get("GH_TOKEN").map(String::as_str).unwrap_or_default();
+        if self.uses_host_git_auth() {
+            let Some(host) = &self.host_git else {
+                return Err(AppError::internal(
+                    "runner: pushing a checkpoint from this backend's host is not ported yet",
+                ));
+            };
+            let skip = |meta: CheckpointMeta| -> BoxFuture<'_, bool> {
+                Box::pin(async move {
+                    self.chat_commit_already_in_pr(ctx, chat_id, &repo.repo_url, token, &meta)
+                        .await
+                })
+            };
+            return host
+                .push_checkpoint_on_host(
+                    self,
+                    ctx,
+                    run.id,
+                    &repo.directory,
+                    branch,
+                    &repo.repo_url,
+                    token,
+                    &skip,
+                )
+                .await;
+        }
+        let script = format!(
+            "if [ ! -d {} ]; then echo vesper-checkpoint-absent; exit 0; fi\n(cd {}\n{})\n",
+            shell_quote(&format!("{}/.git", repo.directory)),
+            shell_quote(&repo.directory),
+            chat_checkpoint_commit_script()
+        );
+        let commit_out = self
+            .run_script(ctx, run.id, "vesper-checkpoint", &script, &HashMap::new())
+            .await?;
+        if commit_out.contains("vesper-checkpoint-absent") {
+            return Ok(commit_out);
+        }
+        let bundle = format!("{PUSH_ROOT}/checkpoint-{}.bundle", run.id);
+        let bare = format!("{PUSH_ROOT}/checkpoint-{}.git", run.id);
+        let r = self
+            .push_chat_checkpoint_bundle(
+                ctx,
+                run,
+                chat_id,
+                repo,
+                branch,
+                token,
+                &commit_out,
+                &bundle,
+                &bare,
+            )
+            .await;
+        let cleanup = format!(
+            "rm -rf {} {} {}",
+            shell_quote(&bundle),
+            shell_quote(&format!("{bundle}.lock")),
+            shell_quote(&bare)
+        );
+        let _ = self
+            .run_script(
+                &ctx.without_cancel(),
+                run.id,
+                "vesper-checkpoint-cleanup",
+                &cleanup,
+                &HashMap::new(),
+            )
+            .await;
+        r
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn push_chat_checkpoint_bundle(
+        &self,
+        ctx: &Ctx,
+        run: &Run,
+        chat_id: Uuid,
+        repo: &ChatRepository,
+        branch: &str,
+        token: &str,
+        commit_out: &str,
+        bundle: &str,
+        bare: &str,
+    ) -> Result<String, AppError> {
+        let out = self
+            .run_script(
+                ctx,
+                run.id,
+                "vesper-checkpoint-bundle",
+                &bundle_script(&repo.directory, CHAT_CHECKPOINT_REF, bundle),
+                &HashMap::new(),
+            )
+            .await?;
+        if !out.contains(BUNDLE_MARKER) {
+            return Ok(commit_out.to_string()); // already on the remote
+        }
+        let meta = parse_checkpoint_meta(commit_out);
+        if self
+            .chat_commit_already_in_pr(ctx, chat_id, &repo.repo_url, token, &meta)
+            .await
+        {
+            return Ok(commit_out.to_string());
+        }
+        // The token only ever goes to github.com; another remote gets none.
+        let mut url = repo.repo_url.clone();
+        let mut push_env = HashMap::new();
+        if let Some(u) = https_url(&repo.repo_url) {
+            url = u;
+            if !token.is_empty() {
+                push_env.insert("GH_TOKEN".to_string(), token.to_string());
+            }
+        }
+        let out = self
+            .run_script(
+                ctx,
+                run.id,
+                "vesper-checkpoint-push",
+                &push_checkpoint_bundle_script(bundle, bare, &url, branch, self.isolates_git()),
+                &push_env,
+            )
+            .await?;
+        if out.contains(CHECKPOINT_REMOTE_HAS) {
+            return Ok(commit_out.to_string());
+        }
+        Ok(format!("{commit_out}\n{CHECKPOINT_PUSHED}"))
     }
 }
 
