@@ -527,3 +527,87 @@ extension RbItinerary: ChatRichBlockSpec {
         .joined(separator: "\n\n")
     }
 }
+
+// MARK: - briefing
+
+/// Editorial hero card(s) for news roundups, digests, highlights, and single-item spotlights.
+public typealias ChatBriefingLayout = RbBriefingLayout
+public typealias ChatBriefingItem = RbBriefingItem
+public typealias ChatBriefingSpec = RbBriefing
+
+extension RbBriefingLayout: CaseIterable {
+    public static let allCases: [RbBriefingLayout] = [.hero, .grid]
+
+    public var rawValue: String {
+        switch self {
+        case .hero: "hero"
+        case .grid: "grid"
+        }
+    }
+}
+
+extension RbBriefingItem {
+    /// Library/attachment image reference when `image` is a local Vesper ID or `/api/v1/` path.
+    public var localImageRef: ChatImageRef? {
+        guard let image, !isExternalHTTPURL(image) else { return nil }
+        return ChatImageRef.resolve(image)
+    }
+
+    /// Direct `http(s)` image URL when `image` points to a remote web image.
+    public var externalImageURL: String? {
+        guard let image, isExternalHTTPURL(image) else { return nil }
+        return image
+    }
+
+    /// Concise display host extracted from `source` or `url`.
+    public var sourceLabel: String? {
+        if let source, !source.isEmpty { return source }
+        if let url {
+            let host = ChatMediaURL.hostLabel(url)
+            if !host.isEmpty { return host }
+        }
+        return nil
+    }
+
+    private func isExternalHTTPURL(_ raw: String) -> Bool {
+        let lower = raw.lowercased()
+        return lower.hasPrefix("https://") || lower.hasPrefix("http://")
+    }
+}
+
+extension RbBriefing: ChatRichBlockSpec {
+    public typealias Layout = RbBriefingLayout
+    public typealias Item = RbBriefingItem
+
+    public static func parse(_ code: String) -> Result<ChatBriefingSpec, ChatVisualizationError> {
+        RustRichBlock.parse { try parseRbBriefing(source: code) }
+    }
+
+    public var markdownFallback: String {
+        var lines: [String] = []
+        if let title { lines.append("**\(title)**") }
+        if let subtitle { lines.append("_\(subtitle)_") }
+        if !lines.isEmpty { lines.append("") }
+        for (idx, item) in items.enumerated() {
+            let prefix = items.count > 1 ? "\(idx + 1). " : ""
+            var header = "\(prefix)**\(item.headline)**"
+            let metaParts = [item.tag, item.sourceLabel, item.meta]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+            if !metaParts.isEmpty {
+                header += " · \(metaParts.joined(separator: " · "))"
+            }
+            lines.append(header)
+            if let summary = item.summary {
+                lines.append("   \(summary)")
+            }
+            for point in item.highlights {
+                lines.append("   - \(point)")
+            }
+            if let url = item.url {
+                lines.append("   [\(item.sourceLabel ?? url)](\(url))")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+}

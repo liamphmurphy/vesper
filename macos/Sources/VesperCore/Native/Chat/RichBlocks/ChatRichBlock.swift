@@ -23,7 +23,7 @@ extension CcChatRichBlockKind: CaseIterable, RawRepresentable {
     public static let allCases: [CcChatRichBlockKind] = [
         .run, .stacktrace, .changeset, .flame, .logs, .cron, .codeTour,
         .estimate, .decision, .positions, .palette, .gauge, .annotate,
-        .ask, .quiz, .week, .workout, .recipe, .itinerary,
+        .ask, .quiz, .week, .workout, .recipe, .itinerary, .briefing,
         .statblock, .initiative, .handout, .scene,
     ]
 
@@ -48,6 +48,7 @@ extension CcChatRichBlockKind: CaseIterable, RawRepresentable {
         case .workout: "workout"
         case .recipe: "recipe"
         case .itinerary: "itinerary"
+        case .briefing: "briefing"
         case .statblock: "statblock"
         case .initiative: "initiative"
         case .handout: "handout"
@@ -115,6 +116,7 @@ public enum ChatRichBlock: Sendable, Equatable, Hashable {
     case workout(ChatWorkoutSpec)
     case recipe(ChatRecipeSpec)
     case itinerary(ChatItinerarySpec)
+    case briefing(ChatBriefingSpec)
     case statblock(ChatStatblockSpec)
     case initiative(ChatInitiativeSpec)
     case handout(ChatHandoutSpec)
@@ -141,6 +143,7 @@ public enum ChatRichBlock: Sendable, Equatable, Hashable {
         case .workout: ChatWorkoutSpec.parse(source).map(ChatRichBlock.workout)
         case .recipe: ChatRecipeSpec.parse(source).map(ChatRichBlock.recipe)
         case .itinerary: ChatItinerarySpec.parse(source).map(ChatRichBlock.itinerary)
+        case .briefing: ChatBriefingSpec.parse(source).map(ChatRichBlock.briefing)
         case .statblock: ChatStatblockSpec.parse(source).map(ChatRichBlock.statblock)
         case .initiative: ChatInitiativeSpec.parse(source).map(ChatRichBlock.initiative)
         case .handout: ChatHandoutSpec.parse(source).map(ChatRichBlock.handout)
@@ -169,6 +172,7 @@ public enum ChatRichBlock: Sendable, Equatable, Hashable {
         case .workout: .workout
         case .recipe: .recipe
         case .itinerary: .itinerary
+        case .briefing: .briefing
         case .statblock: .statblock
         case .initiative: .initiative
         case .handout: .handout
@@ -198,6 +202,7 @@ public enum ChatRichBlock: Sendable, Equatable, Hashable {
         case .workout(let s): s
         case .recipe(let s): s
         case .itinerary(let s): s
+        case .briefing(let s): s
         case .statblock(let s): s
         case .initiative(let s): s
         case .handout(let s): s
