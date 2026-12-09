@@ -1501,7 +1501,7 @@ mod tests {
                 &person.persona(gwen_id),
                 Input {
                     title: "Deploy".into(),
-                    body: "key AKIAABCDEFGHIJKLMNOP".into(),
+                    body: concat!("key AKIA", "ABCDEFGHIJKLMNOP").into(),
                     ..Input::default()
                 },
                 &src,
