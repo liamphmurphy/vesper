@@ -370,6 +370,10 @@ fn app_checkout(e: &Env, run: &Run) -> (std::path::PathBuf, std::path::PathBuf) 
             app.to_str().unwrap(),
         ],
     );
+    // Chat setup gives every checkout its own identity; the checkpoint's
+    // commit relies on it rather than on the machine's git config.
+    git(&app, &["config", "user.name", "T"]);
+    git(&app, &["config", "user.email", "t@x"]);
     std::fs::write(app.join("a.txt"), "one\n").unwrap();
     git(&app, &["add", "a.txt"]);
     git(&app, &["commit", "-q", "-m", "one"]);

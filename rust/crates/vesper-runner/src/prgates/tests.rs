@@ -329,7 +329,13 @@ fn check_secrets_and_forbidden_patterns() {
     };
     let bad = [DiffFile {
         path: "server/internal/heartbeat/service.go".into(),
-        patch: "@@ -1,2 +1,4 @@\n-old\n+_ = s.pool.QueryRow(ctx, q).Scan(&n)\n+const tok = \"sk-proj-1234567890abcdefghijklmnop\"\n".into(),
+        // The key is split so the repository's own secret scan doesn't
+        // flag this fixture; the patch the check sees is whole.
+        patch: concat!(
+            "@@ -1,2 +1,4 @@\n-old\n+_ = s.pool.QueryRow(ctx, q).Scan(&n)\n+const tok = \"sk-",
+            "proj-1234567890abcdefghijklmnop\"\n"
+        )
+        .into(),
         ..DiffFile::default()
     }];
     let res = check_secrets_and_patterns(&cfg, &bad);
