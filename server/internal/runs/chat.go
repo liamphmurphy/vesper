@@ -947,7 +947,7 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 	}
 	if opts.freshContext && chat.CurrentRunID != nil {
 		var err error
-		chat, err = endChatSegment(ctx, q, chat, "Scheduled run started a fresh context window.")
+		chat, err = EndChatSegment(ctx, q, chat, "Scheduled run started a fresh context window.", "project_changed")
 		if err != nil {
 			return chat, run, turn, err
 		}
@@ -1522,7 +1522,7 @@ func moveChatToSpace(ctx context.Context, q *store.Queries, ws, user uuid.UUID, 
 	if sameUUIDPtr(chat.SpaceID, to) {
 		return chat, nil
 	}
-	chat, err := endChatSegment(ctx, q, chat, "The chat's space changed.")
+	chat, err := EndChatSegment(ctx, q, chat, "The chat's space changed.", "project_changed")
 	if err != nil {
 		return chat, err
 	}
@@ -1536,10 +1536,10 @@ func sameUUIDPtr(a, b *uuid.UUID) bool {
 	return *a == *b
 }
 
-// endChatSegment completes the chat's current run, if any is still live, and
-// detaches it so the next message starts a fresh segment. The caller holds the
-// chat lock.
-func endChatSegment(ctx context.Context, q *store.Queries, chat store.ChatSession, outcome string) (store.ChatSession, error) {
+// EndChatSegment completes the chat's current run, if any is still live, and
+// detaches it so the next message starts a fresh segment. reason is recorded
+// on the chat_segment_ended event. The caller holds the chat lock.
+func EndChatSegment(ctx context.Context, q *store.Queries, chat store.ChatSession, outcome, reason string) (store.ChatSession, error) {
 	if chat.CurrentRunID == nil {
 		return chat, nil
 	}
@@ -1554,7 +1554,7 @@ func endChatSegment(ctx context.Context, q *store.Queries, chat store.ChatSessio
 		if err = q.ExpireRunApprovals(ctx, run.ID); err != nil {
 			return chat, err
 		}
-		if err = event(ctx, q, run.ID, "lifecycle", map[string]any{"state": "chat_segment_ended", "reason": "project_changed", "harness": chat.Harness}); err != nil {
+		if err = event(ctx, q, run.ID, "lifecycle", map[string]any{"state": "chat_segment_ended", "reason": reason, "harness": chat.Harness}); err != nil {
 			return chat, err
 		}
 		if err = RecomputeAgentStatus(ctx, q, run.AgentID); err != nil {
