@@ -1446,65 +1446,6 @@ struct ReviewSnapshotReq {
     source_sha256: String,
 }
 
-/// Go `artifacts.Service`'s review-snapshot storage for the runs service
-/// (the rest of [`MockupArtifacts`] isn't reached from a review).
-struct ReviewSnapshotStore(ArtifactService);
-
-impl vesper_runner::runs::mockups::MockupArtifacts for ReviewSnapshotStore {
-    fn create_mockup_tx<'a>(
-        &'a self,
-        _conn: &'a mut sqlx::PgConnection,
-        _ws: Uuid,
-        _by: &'a vesper_runner::runs::mockups::Actor,
-        _title: &'a str,
-        _svg: &'a str,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<vesper_runner::store::models::Artifact, vesper_core::error::AppError>,
-    > {
-        Box::pin(async { Err(vesper_core::error::AppError::internal("not a review step")) })
-    }
-
-    fn add_mockup_version_tx<'a>(
-        &'a self,
-        _conn: &'a mut sqlx::PgConnection,
-        _artifact: &'a vesper_runner::store::models::Artifact,
-        _svg: &'a str,
-        _by: &'a vesper_runner::runs::mockups::Actor,
-        _note: &'a str,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<vesper_runner::store::models::ArtifactVersion, vesper_core::error::AppError>,
-    > {
-        Box::pin(async { Err(vesper_core::error::AppError::internal("not a review step")) })
-    }
-
-    fn put_review_snapshot<'a>(
-        &'a self,
-        ws: Uuid,
-        version_id: Uuid,
-        snap: &'a vesper_runner::runs::mockups::ReviewSnapshot,
-    ) -> futures_util::future::BoxFuture<'a, Result<String, vesper_core::error::AppError>> {
-        Box::pin(async move {
-            // The runs service deletes the key itself if the review fails.
-            let snap = vesper_knowledge::artifacts::review_snapshot::ReviewSnapshot {
-                png: snap.png.clone(),
-                renderer: snap.renderer.clone(),
-                source_sha256: snap.source_sha256.clone(),
-            };
-            let put = self.0.put_review_snapshot(ws, version_id, &snap).await?;
-            Ok(put.key)
-        })
-    }
-
-    fn delete_review_snapshot<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> futures_util::future::BoxFuture<'a, ()> {
-        Box::pin(async move { self.0.delete_review_snapshot(key).await })
-    }
-}
-
 /// Go `ReviewArtifactVersion`: a person's decision on a mockup's current
 /// version, through the runs service so waiting runs resume.
 async fn review_artifact_version(
@@ -1534,11 +1475,8 @@ async fn review_artifact_version(
         })
         .transpose()
         .map_err(ApiError::from)?;
-    let mut runs = (*state.runs).clone();
-    if runs.mockup_artifacts.is_none() {
-        runs.mockup_artifacts = Some(Arc::new(ReviewSnapshotStore(artifact_service(&state))));
-    }
-    let a = runs
+    let a = state
+        .runs
         .review_mockup(
             user.workspace_id,
             user.id,

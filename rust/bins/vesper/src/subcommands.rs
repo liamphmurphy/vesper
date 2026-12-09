@@ -19,7 +19,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio_util::sync::CancellationToken;
 use vesper_core::auth::hash_password;
 use vesper_core::blob::{self, BlobError};
-use vesper_core::config::{BlobConfig, Config};
+use vesper_core::config::{BlobConfig, Config, isolates_backend};
 use vesper_core::error::AppError;
 use vesper_core::pgembed;
 use vesper_core::secrets::SecretBox;
@@ -28,7 +28,7 @@ use vesper_dev::transfer::{
     Exporter, Importer, Manifest, decrypt_archive_to_temp, inspect_archive_path, is_encrypted_file,
     key_fingerprint,
 };
-use vesper_http::{AppState, router as http_router, session};
+use vesper_http::{AppState, router as http_router, runs_service, session};
 use vesper_realtime::hub::Hub;
 use vesper_runner::engine::backend::{Backend, Fake};
 use vesper_runner::engine::microvm_backend::{
@@ -38,6 +38,7 @@ use vesper_runner::engine::runner_lifecycle::{
     AttachmentStore, BackendCaps, Blobs, Config as RunnerConfig, Runner,
 };
 use vesper_runner::microvm::{CacheStore, CacheStoreConfig, INTERNAL_API_HOST, VzDriver};
+use vesper_runner::runs::Service as RunsService;
 use vesper_runner::vmdeps::DEFAULT_NIXPKGS_REV;
 
 use crate::commands::{Shutdown, connect};
@@ -422,6 +423,13 @@ async fn build_microvm_backend_with_rootfs(
     Ok((mv, vz_proc, rootfs_path))
 }
 
+/// Gives a runner the runs service that starts its scheduled tasks and
+/// advances its workflows (Go `Runner.Scheduled` and `Runner.Workflows`).
+fn configure_runner_runs(runner: &mut Runner, runs: &RunsService) {
+    runner.scheduled = Some(runs.clone());
+    runner.workflows = Some(Arc::new(runs.workflows()));
+}
+
 pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     let cfg = Config::from_env()?;
     let pool = connect(&cfg, shutdown.clone()).await?;
@@ -523,11 +531,23 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     if let Some(mv) = &microvm_handle {
         runner.host_git = Some(Arc::clone(mv) as _);
     }
+    let blob_store = Arc::clone(&blobs);
     let blob_adapter = Arc::new(BlobAdapter(blobs));
     runner.blobs = Some(Arc::clone(&blob_adapter) as _);
     runner.attachments = Some(blob_adapter as _);
     runner.secret_box = secret_box;
     configure_runner(&mut runner, &harness_secrets);
+    // Go builds `Scheduled` and `Workflows` the way `serve` builds its API's
+    // service, so scheduled tasks start and workflows advance here too.
+    let runs = runs_service(pool.clone(), Arc::clone(&blob_store), |runs| {
+        configure_runs(
+            runs,
+            &harness_secrets,
+            &pool,
+            isolates_backend(&backend_name),
+        );
+    });
+    configure_runner_runs(&mut runner, &runs);
 
     let runner = Arc::new(runner);
     tracing::info!(runner_id = %runner_id, backend = %backend_name, "runner starting");
@@ -1145,6 +1165,9 @@ async fn run_app_with_db(
     .await;
 
     let local_leases = Arc::clone(&state.local_leases);
+    // The runner starts scheduled tasks and advances workflows through the
+    // API's configured service (Go `Scheduled` and `Workflows`).
+    let runner_runs = Arc::clone(&state.runs);
     let rootfs_status = Arc::new(RwLock::new(RootfsStatus::checking()));
     // Mount `/api/v1/system/vm-image` outside auth middleware so the native shell
     // can poll VM image readiness during startup (matching Go's `buildAppMux`).
@@ -1224,6 +1247,7 @@ async fn run_app_with_db(
             runner.events = Some(Arc::new(hub.clone()));
             runner.secret_box = secret_box;
             configure_runner(&mut runner, &harness_secrets);
+            configure_runner_runs(&mut runner, &runner_runs);
             let runner = Arc::new(runner);
             let cancel = runner_cancel.clone();
             runner_task = Some(tokio::spawn(async move {
@@ -1298,6 +1322,7 @@ async fn run_app_with_db(
                 runner.events = Some(Arc::new(hub_clone));
                 runner.secret_box = secret_box;
                 configure_runner(&mut runner, &harness_secrets);
+                configure_runner_runs(&mut runner, &runner_runs);
                 let runner = Arc::new(runner);
                 if let Err(err) = runner.run(cancel).await {
                     tracing::warn!(err = %err, "embedded microvm runner stopped with error");

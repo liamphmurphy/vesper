@@ -19,6 +19,7 @@ mod health;
 mod middleware;
 mod owner;
 pub mod routes;
+pub mod runs_seams;
 pub mod session;
 mod signin;
 pub mod store;
@@ -73,6 +74,23 @@ pub struct AppState {
     logins: Arc<owner::LoginLimiter>,
 }
 
+/// The runs service the API, MCP and a runner share: canvas refs and the
+/// ported domains' seams are set, then `configure` adjusts it (e.g. to hand
+/// it the workspace secrets). Without an [`AppState`], so a standalone runner
+/// builds the same service (Go's `runs.Service` literal in `app.go`/`main.go`).
+pub fn runs_service(
+    pool: PgPool,
+    blobs: Arc<blob::Store>,
+    configure: impl FnOnce(&mut RunsService),
+) -> RunsService {
+    let mut runs = RunsService::new(pool.clone());
+    // Go resolves canvas refs through the canvas package directly.
+    runs.chat_refs = chat_ports::canvas_chat_refs();
+    runs_seams::install_runs_seams(&mut runs, pool, blobs);
+    configure(&mut runs);
+    runs
+}
+
 impl AppState {
     /// State as `vesper serve` builds it: health checks `postgres` (the pool)
     /// and `s3` (the blob store), named as in Go.
@@ -96,11 +114,7 @@ impl AppState {
         configure: impl FnOnce(&mut RunsService),
     ) -> Self {
         let version: Arc<str> = version.into();
-        let mut runs = RunsService::new(pool.clone());
-        // Go resolves canvas refs through the canvas package directly.
-        runs.chat_refs = chat_ports::canvas_chat_refs();
-        configure(&mut runs);
-        let runs = Arc::new(runs);
+        let runs = Arc::new(runs_service(pool.clone(), Arc::clone(&blobs), configure));
         let mcp_deps = vesper_mcp::Deps::new(pool.clone(), Arc::clone(&runs), hub.clone())
             .with_blobs(Arc::clone(&blobs))
             .with_version(Arc::clone(&version));
