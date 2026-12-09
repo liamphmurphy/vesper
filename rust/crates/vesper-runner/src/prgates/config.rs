@@ -123,22 +123,107 @@ fn is_zero(v: &i64) -> bool {
     *v == 0
 }
 
+/// One YAML/JSON scalar read as text. yaml.v3 decodes any scalar (int, float,
+/// bool) into a Go `string` field, so a gates.yaml with `name: 2024`,
+/// `id: 1` or `command: true` must keep loading. Null is the empty string.
+///
+/// yaml.v3 keeps the scalar's source text; serde_yaml parses the number
+/// first, so forms that don't survive that (`0x10` becomes `16`, `1.10`
+/// becomes `1.1`, `1e3` becomes `1000`) come out as the parsed value. A
+/// float is its shortest round-trip form.
+struct Scalar(String);
+
+impl<'de> Deserialize<'de> for Scalar {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Scalar;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a string, number or boolean")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Scalar, E> {
+                Ok(Scalar(v.to_string()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Scalar, E> {
+                Ok(Scalar(v))
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Scalar, E> {
+                Ok(Scalar(v.to_string()))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Scalar, E> {
+                Ok(Scalar(v.to_string()))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Scalar, E> {
+                Ok(Scalar(v.to_string()))
+            }
+            fn visit_i128<E>(self, v: i128) -> Result<Scalar, E> {
+                Ok(Scalar(v.to_string()))
+            }
+            fn visit_u128<E>(self, v: u128) -> Result<Scalar, E> {
+                Ok(Scalar(v.to_string()))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Scalar, E> {
+                Ok(Scalar(if v.is_nan() {
+                    ".nan".to_string()
+                } else if v.is_infinite() {
+                    if v < 0.0 { "-.inf" } else { ".inf" }.to_string()
+                } else {
+                    v.to_string()
+                }))
+            }
+            fn visit_unit<E>(self) -> Result<Scalar, E> {
+                Ok(Scalar(String::new()))
+            }
+            fn visit_none<E>(self) -> Result<Scalar, E> {
+                Ok(Scalar(String::new()))
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(self, d: D2) -> Result<Scalar, D2::Error> {
+                d.deserialize_any(self)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// `deserialize_with` for a `String` field: any scalar, null as empty.
+fn scalar_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Scalar::deserialize(d).map(|s| s.0)
+}
+
+/// `deserialize_with` for a `Vec<String>` field: a list of any scalars, null
+/// (the field or the list) as empty.
+fn scalar_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::<Vec<Scalar>>::deserialize(d)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.0)
+        .collect())
+}
+
 /// A single repository verification command (Go `CommandSpec`). Fields
 /// serialize in Go's order with Go's `omitempty`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandSpec {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "scalar_string")]
     pub name: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "scalar_string"
+    )]
     pub dir: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "scalar_string")]
     pub run: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "scalar_string"
+    )]
     pub lane: String,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "vesper_harness::gocompat::null_default"
+        deserialize_with = "scalar_strings"
     )]
     pub when_changed: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -224,25 +309,33 @@ pub struct CommandSet {
 /// A repository-specific regex rule checked against added diff lines.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatternRule {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "scalar_string"
+    )]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "scalar_string")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "scalar_string")]
     pub pattern: String,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "vesper_harness::gocompat::null_default"
+        deserialize_with = "scalar_strings"
     )]
     pub paths: Vec<String>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "vesper_harness::gocompat::null_default"
+        deserialize_with = "scalar_strings"
     )]
     pub exclude_paths: Vec<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "scalar_string"
+    )]
     pub message: String,
 }
 
@@ -264,13 +357,13 @@ pub struct RepoConfig {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "vesper_harness::gocompat::null_default"
+        deserialize_with = "scalar_strings"
     )]
     pub test_globs: Vec<String>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "vesper_harness::gocompat::null_default"
+        deserialize_with = "scalar_strings"
     )]
     pub ignore_globs: Vec<String>,
 }

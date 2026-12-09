@@ -92,6 +92,55 @@ fn glob_matching_follows_go() {
 }
 
 #[test]
+fn parse_yaml_accepts_any_scalar_in_string_fields() {
+    let raw = r#"
+version: 1
+commands:
+  build:
+    - name: 2024
+      run: true
+      lane: 1
+      when_changed: [123, false, 1.5, src/**]
+  lint:
+    - name: ~
+      run: echo hi
+forbidden_patterns:
+  - id: 1
+    name: 3.25
+    pattern: 12345
+    paths: [7]
+    exclude_paths: ~
+    message: false
+test_globs: [42]
+ignore_globs: ~
+"#;
+    let cfg = parse_yaml(raw.as_bytes()).expect("scalars decode as strings");
+    let b = &cfg.commands.build[0];
+    assert_eq!(b.name, "2024");
+    assert_eq!(b.run, "true");
+    assert_eq!(b.lane, "1");
+    assert_eq!(b.when_changed, ["123", "false", "1.5", "src/**"]);
+    assert_eq!(
+        cfg.commands.lint[0].name, "lint #1",
+        "null is empty, so the default name applies"
+    );
+    let p = &cfg.forbidden_patterns[0];
+    assert_eq!(p.id, "1");
+    assert_eq!(p.name, "3.25");
+    assert_eq!(p.pattern, "12345");
+    assert_eq!(p.paths, ["7"]);
+    assert!(p.exclude_paths.is_empty());
+    assert_eq!(p.message, "false");
+    assert_eq!(cfg.test_globs, ["42"]);
+    assert!(cfg.ignore_globs.is_empty());
+    // Containers are still not strings.
+    assert!(parse_yaml(b"commands:\n  build:\n    - run: [a]\n").is_err());
+    assert!(
+        parse_yaml(b"commands:\n  build:\n    - run: x\n      when_changed: {a: b}\n").is_err()
+    );
+}
+
+#[test]
 fn parse_yaml_validation_and_resolution() {
     let raw = r#"
 version: 1
