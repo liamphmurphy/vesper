@@ -516,7 +516,7 @@ func (s *Service) launchPersistentPromptScheduled(ctx context.Context, q *store.
 	// detach it so the next turn starts cleanly instead of conflicting on run.State != waiting.
 	if !t.FreshContextPerRun && chat.CurrentRunID != nil {
 		if prevRun, rerr := q.LockRun(ctx, *chat.CurrentRunID); rerr == nil && slices.Contains(Terminal, prevRun.State) {
-			if chat, err = endChatSegment(ctx, q, chat, "Scheduled run resumed after ended segment."); err != nil {
+			if chat, err = EndChatSegment(ctx, q, chat, "Scheduled run resumed after ended segment.", "project_changed"); err != nil {
 				return err
 			}
 		} else if rerr != nil && !errors.Is(rerr, pgx.ErrNoRows) {

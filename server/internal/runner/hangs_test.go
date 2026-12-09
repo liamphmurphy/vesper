@@ -222,6 +222,52 @@ func TestChatStopKillsWorkspaceSetup(t *testing.T) {
 	}
 }
 
+// A message that stops a chat's setup gets a fresh segment, whose setup runs
+// again from the start: the stopped one may have been killed halfway through
+// a clone or the Space's package install, and its workspace can't be trusted.
+func TestChatMessageDuringSetupRunsSetupAgain(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	b := &setupScriptBackend{Backend: e.runner.Backend, script: "sleep 30", started: make(chan runner.Process, 2)}
+	e.runner.Backend = b
+	chat := e.startChat("Interrupt setup")
+	e.runner.Tick(e.ctx)
+	first := <-b.started
+	defer first.Kill()
+	stopped := e.chatRun(chat.ID)
+	if _, err := e.runs.PostChatMessage(e.ctx, e.ws, e.me.ID, chat.ID, runs.ChatMessageInput{Body: "actually, do this"}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { e.runner.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		_ = first.Kill()
+		<-done
+		t.Fatal("the message did not stop workspace setup")
+	}
+	if run, err := e.q.GetRun(e.ctx, store.GetRunParams{ID: stopped.ID, WorkspaceID: e.ws}); err != nil || run.State != "completed" {
+		t.Fatalf("stopped setup's run is %s (%v), want completed", run.State, err)
+	}
+	next := e.chatRun(chat.ID)
+	if next.ID == stopped.ID {
+		t.Fatal("the message's turn reused the run whose setup was stopped")
+	}
+
+	e.runner.Tick(e.ctx)
+	select {
+	case second := <-b.started:
+		defer second.Kill()
+	case <-time.After(3 * time.Second):
+		t.Fatal("the message's turn skipped workspace setup")
+	}
+	if _, err := e.runs.CancelChat(e.ctx, e.ws, e.me.ID, chat.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.runner.Wait()
+}
+
 func TestChatSetupTimeoutLeavesChatUsable(t *testing.T) {
 	e := setup(t)
 	old := runner.ScriptTimeout
