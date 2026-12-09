@@ -97,7 +97,7 @@ EOF
 
 compute_rootfs_inputs_hash() {
   local base_hash="$1"
-  if [[ "${VESPER_GUEST_AGENT_RUST:-0}" = "1" ]]; then
+  if [[ "${VESPER_GUEST_AGENT_RUST:-1}" = "1" ]]; then
     local rust_files
     rust_files="$(
       cd "${repo_root}" && find \
@@ -279,7 +279,7 @@ elif [[ "${build_kernel}" = true ]]; then
 fi
 
 if [[ "${need_rootfs}" = true ]]; then
-  if [[ "${VESPER_GUEST_AGENT_RUST:-0}" = "1" ]]; then
+  if [[ "${VESPER_GUEST_AGENT_RUST:-1}" = "1" ]]; then
     echo "Cross-compiling Rust guest binaries (vesper-guest-agent, mac, screenshot; static linux/arm64 musl) (${rootfs_reason})..."
     "${repo_root}/scripts/build-rust-guest-agent.sh" --out-dir "${tmpdir}" >/dev/null
   else

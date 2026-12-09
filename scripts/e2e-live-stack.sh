@@ -17,7 +17,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$tmp/bin" "$tmp/blobs" "$tmp/runs"
-if [[ "${VESPER_SERVER_RUST:-0}" = "1" ]]; then
+if [[ "${VESPER_SERVER_RUST:-1}" = "1" ]]; then
   cargo build --manifest-path "$repo_root/rust/Cargo.toml" \
     -p vesper --bin vesper \
     -p fake-harness --bin fake-harness

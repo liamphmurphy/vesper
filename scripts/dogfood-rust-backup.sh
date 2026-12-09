@@ -108,13 +108,14 @@ fi
 
 # Guard against copying an active Postgres data directory, which can produce a
 # torn/inconsistent snapshot unless Vesper is stopped first.
-pg_pid_file="${abs_source}/pgdata/postmaster.pid"
-if [[ "$allow_live" != "1" && -f "$pg_pid_file" ]]; then
-  pg_pid="$(head -n 1 "$pg_pid_file" 2>/dev/null | tr -d '[:space:]' || true)"
-  if [[ -n "$pg_pid" && "$pg_pid" =~ ^[0-9]+$ ]] && kill -0 "$pg_pid" 2>/dev/null; then
-    die "Postgres (pid ${pg_pid}) is running in ${abs_source}; quit Vesper first for a clean backup or pass --allow-live"
+for pg_pid_file in "${abs_source}/postgres/postmaster.pid" "${abs_source}/pgdata/postmaster.pid"; do
+  if [[ "$allow_live" != "1" && -f "$pg_pid_file" ]]; then
+    pg_pid="$(head -n 1 "$pg_pid_file" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ -n "$pg_pid" && "$pg_pid" =~ ^[0-9]+$ ]] && kill -0 "$pg_pid" 2>/dev/null; then
+      die "Postgres (pid ${pg_pid}) is running in ${abs_source}; quit Vesper first for a clean backup or pass --allow-live"
+    fi
   fi
-fi
+done
 
 if [[ -e "$abs_out" && "$replace_existing" != "1" ]]; then
   die "target directory already exists: ${abs_out} (pass --replace to overwrite)"
@@ -150,8 +151,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 else
   cp -R "$abs_source" "$abs_out"
 fi
-# Clear any stale lockfile in the clone so embedded Postgres boots cleanly.
-rm -f "${abs_out}/pgdata/postmaster.pid"
+# Clear any stale lockfiles and runtime metadata in the clone so embedded Postgres boots cleanly.
+rm -f "${abs_out}/postgres/postmaster.pid" "${abs_out}/pgdata/postmaster.pid" "${abs_out}/runtime.json"
 
 cat <<EOF
 

@@ -140,6 +140,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # Rust toolchain for VesperClientFFI (scripts/build-rust-apple.sh), sidecars, and the Rust vesper server binary.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
       # scripts/bundle-postgres-darwin.sh takes Postgres 17 from nixpkgs.
       - uses: cachix/install-nix-action@v31
         with:
@@ -209,6 +216,7 @@ jobs:
         run: |
           codesign --verify --strict --verbose=2 macos/build/Vesper.app
           codesign --verify --strict macos/build/Vesper.app/Contents/Resources/bin/vesper
+          codesign --verify --strict macos/build/Vesper.app/Contents/Resources/bin/vesper-vz
           codesign --verify --strict macos/build/Vesper.app/Contents/Resources/node/bin/node
           swift test --package-path macos --filter StackIntegrationTests
       - name: Clean up signing keychain

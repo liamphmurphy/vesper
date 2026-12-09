@@ -31,7 +31,11 @@
         vesper = pkgs.rustPlatform.buildRustPackage {
           pname = "vesper";
           version = "0.1.0";
-          src = ./rust;
+          # Include the repository root because vesper-db embeds server/migrations
+          # and vesper-http embeds server/internal/httpapi/signin_page.html.
+          src = ./.;
+          cargoRoot = "rust";
+          buildAndTestSubdir = "rust";
           cargoLock = {
             lockFile = ./rust/Cargo.lock;
           };
@@ -39,7 +43,7 @@
           # Server crate tests require a live PostgreSQL 17 instance.
           doCheck = false;
           meta = with pkgs.lib; {
-            description = "Vesper Rust server binary (serve, migrate, healthcheck, sign-in-link)";
+            description = "Vesper Rust server binary (serve, app, runner, migrate, export, import, doctor, pack)";
             homepage = "https://github.com/liamphmurphy/vesper";
             license = licenses.mit;
             mainProgram = "vesper";

@@ -33,7 +33,7 @@ rm -rf "${res_dir}/design-worker" "${res_dir}/web"
 mkdir -p "${res_dir}/design-worker"
 cp -R "${repo_root}/design-worker/dist/." "${res_dir}/design-worker/"
 
-if [[ "${VESPER_SERVER_RUST:-0}" = "1" ]]; then
+if [[ "${VESPER_SERVER_RUST:-1}" = "1" ]]; then
   echo "Building Rust vesper binary (VESPER_SERVER_RUST=1)..."
   if ! command -v cargo >/dev/null 2>&1; then
     echo "Missing cargo (install cargo/rustc to build Rust vesper)" >&2
@@ -42,7 +42,7 @@ if [[ "${VESPER_SERVER_RUST:-0}" = "1" ]]; then
   cargo build --manifest-path "${repo_root}/rust/Cargo.toml" --release -p vesper --bin vesper
   cp -f "${repo_root}/rust/target/release/vesper" "${res_dir}/bin/vesper"
 else
-  echo "Building vesper (darwin/arm64) binary..."
+  echo "Building Go vesper (darwin/arm64) binary (VESPER_SERVER_RUST=0)..."
   CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
     go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
     -o "${res_dir}/bin/vesper" ./cmd/vesper

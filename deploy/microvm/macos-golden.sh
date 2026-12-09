@@ -29,7 +29,7 @@ if [[ "$(uname -s)/$(uname -m)" != "Darwin/arm64" ]]; then
   exit 1
 fi
 build_tool="go"
-if [[ "${VESPER_GUEST_AGENT_RUST:-0}" = "1" ]]; then
+if [[ "${VESPER_GUEST_AGENT_RUST:-1}" = "1" ]]; then
   build_tool="cargo"
 fi
 for tool in tart "${build_tool}"; do
@@ -50,7 +50,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [[ "${VESPER_GUEST_AGENT_RUST:-0}" = "1" ]]; then
+if [[ "${VESPER_GUEST_AGENT_RUST:-1}" = "1" ]]; then
   echo "Building Rust vesper-guest-agent (darwin/arm64)..."
   cargo build --manifest-path "${repo_root}/rust/Cargo.toml" --release \
     -p vesper-guest-agent --bin vesper-guest-agent
