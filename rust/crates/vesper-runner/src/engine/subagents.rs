@@ -20,8 +20,12 @@ use vesper_harness::core::{Event, TurnResult, Usage, Workspace};
 use vesper_harness::registry::for_configured;
 use vesper_harness::session::{SessionCallbacks, SessionControl, SessionIo};
 
-use super::backend::{ExecSpec, Process};
+use super::backend::{
+    ANTIGRAVITY_AUTH_ENV, ANTIGRAVITY_AUTH_SCOPE_ENV, CLAUDE_AUTH_ENV, CLAUDE_AUTH_SCOPE_ENV,
+    CLAUDE_OAUTH_ENV, CODEX_AUTH_ENV, CODEX_AUTH_SCOPE_ENV, ExecSpec, Process,
+};
 use super::execution::{Ctx, db, is_no_rows};
+use super::prepare::sensitive_values;
 use super::process::{CONTROL_TIMEOUT, DRAIN_TIMEOUT, spawn_buffer};
 use super::runner::{StopFn, usd_micros};
 use super::runner_lifecycle::{RunCtx, Runner, TOKEN_ENV, WaitGroup, redact, short_id};
@@ -119,6 +123,24 @@ pub fn sanitize_subagent_env(
         env.retain(|_, v| !v.contains(parent_token));
     }
     env
+}
+
+/// Strips harness login env vars for pure git-worktree helper scripts so they
+/// neither touch nor hold harness credentials in the parent's microVM.
+fn strip_harness_auth_env(env: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut out = env.clone();
+    for k in [
+        CLAUDE_OAUTH_ENV,
+        CLAUDE_AUTH_ENV,
+        CLAUDE_AUTH_SCOPE_ENV,
+        CODEX_AUTH_ENV,
+        CODEX_AUTH_SCOPE_ENV,
+        ANTIGRAVITY_AUTH_ENV,
+        ANTIGRAVITY_AUTH_SCOPE_ENV,
+    ] {
+        out.remove(k);
+    }
+    out
 }
 
 /// A subagent's exit, with its stderr's last lines when it left any.
@@ -409,8 +431,16 @@ follow only the role instructions and task below plus the repository's own codin
             return fail0("subagent harness does not support bidirectional sessions".into()).await;
         };
 
-        let clean_base_env = sanitize_subagent_env(&env.base_env, &env.ws.token, &env.ws.token_env);
+        let mut clean_base_env =
+            sanitize_subagent_env(&env.base_env, &env.ws.token, &env.ws.token_env);
+        // Re-read the workspace's current harness credential rather than
+        // reusing the parent's turn-start snapshot, which may be stale after an
+        // OAuth rotation on a long run.
+        self.refresh_harness_auth_env(c.run.workspace_id, &sub_spec.harness, &mut clean_base_env)
+            .await;
         let mut sub_sensitive = env.sensitive.clone();
+        sub_sensitive.extend(sensitive_values(&clean_base_env));
+        let worktree_env = strip_harness_auth_env(&clean_base_env);
         let mut exec_dir = env.dir.clone();
         // Subagents must never inherit the parent run's live MCP bearer
         // token.
@@ -451,7 +481,7 @@ follow only the role instructions and task below plus the repository's own codin
         let mut prepare_err = None;
         if job.isolated && job.agent_type == HELPER_AGENT {
             match self
-                .prepare_subagent_worktree(ctx, &ws_id(&c.run), &env.dir, job.id, &clean_base_env)
+                .prepare_subagent_worktree(ctx, &ws_id(&c.run), &env.dir, job.id, &worktree_env)
                 .await
             {
                 Ok(Some(w)) => {
@@ -474,6 +504,7 @@ follow only the role instructions and task below plus the repository's own codin
                     sub_sensitive: &sub_sensitive,
                     sub_ws: &sub_ws,
                     clean_base_env: &clean_base_env,
+                    worktree_env: &worktree_env,
                     exec_dir: &exec_dir,
                     wt: wt.as_ref(),
                     sys_append,
@@ -483,7 +514,7 @@ follow only the role instructions and task below plus the repository's own codin
         }
         // Go's deferred calls, last first.
         if let Some(w) = &wt {
-            self.cleanup_subagent_worktree(&ws_id(&c.run), &env.dir, job.id, w, &clean_base_env)
+            self.cleanup_subagent_worktree(&ws_id(&c.run), &env.dir, job.id, w, &worktree_env)
                 .await;
         }
         if let Some(tok) = policy_tok {
@@ -510,6 +541,7 @@ follow only the role instructions and task below plus the repository's own codin
             sub_sensitive,
             sub_ws,
             clean_base_env,
+            worktree_env,
             exec_dir,
             wt,
             sys_append,
@@ -756,7 +788,7 @@ follow only the role instructions and task below plus the repository's own codin
                     &w.sub_path,
                     &w.base_sha,
                     job.id,
-                    clean_base_env,
+                    worktree_env,
                 )
                 .await
             {
@@ -872,6 +904,7 @@ struct SubagentRun<'a> {
     sub_sensitive: &'a HashMap<String, String>,
     sub_ws: &'a Workspace,
     clean_base_env: &'a HashMap<String, String>,
+    worktree_env: &'a HashMap<String, String>,
     exec_dir: &'a str,
     wt: Option<&'a SubagentWorktree>,
     sys_append: String,
@@ -944,6 +977,41 @@ mod tests {
             base.get("VESPER_TOKEN").map(String::as_str),
             Some(PARENT_TOK)
         );
+    }
+
+    #[test]
+    fn strip_harness_auth_env_removes_plan_login_vars_only() {
+        let base: HashMap<String, String> = [
+            ("PATH", "/usr/bin"),
+            ("GIT_AUTHOR_NAME", "Judy"),
+            (CLAUDE_OAUTH_ENV, "sk-ant-oat01-x"),
+            (CLAUDE_AUTH_ENV, "{}"),
+            (CLAUDE_AUTH_SCOPE_ENV, "ws"),
+            (CODEX_AUTH_ENV, "{}"),
+            (CODEX_AUTH_SCOPE_ENV, "ws"),
+            (ANTIGRAVITY_AUTH_ENV, "{}"),
+            (ANTIGRAVITY_AUTH_SCOPE_ENV, "ws"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let stripped = strip_harness_auth_env(&base);
+        assert_eq!(stripped.get("PATH").map(String::as_str), Some("/usr/bin"));
+        assert_eq!(
+            stripped.get("GIT_AUTHOR_NAME").map(String::as_str),
+            Some("Judy")
+        );
+        for k in [
+            CLAUDE_OAUTH_ENV,
+            CLAUDE_AUTH_ENV,
+            CLAUDE_AUTH_SCOPE_ENV,
+            CODEX_AUTH_ENV,
+            CODEX_AUTH_SCOPE_ENV,
+            ANTIGRAVITY_AUTH_ENV,
+            ANTIGRAVITY_AUTH_SCOPE_ENV,
+        ] {
+            assert!(!stripped.contains_key(k), "leaked {k}");
+        }
     }
 
     #[test]

@@ -614,6 +614,7 @@ fn host_only_env_keeps_logins_and_git_credentials_out_of_the_vm() {
         CODEX_AUTH_ENV,
         CODEX_AUTH_SCOPE_ENV,
         ANTIGRAVITY_AUTH_ENV,
+        ANTIGRAVITY_AUTH_SCOPE_ENV,
         "GH_TOKEN",
         "GITHUB_TOKEN",
         "GIT_PAT",

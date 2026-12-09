@@ -24,6 +24,7 @@ pub mod turngate;
 
 // Runner core (Phase 1c).
 pub mod audio;
+pub mod auth_sync;
 pub mod autorag;
 pub mod chat;
 pub mod chat_images;
