@@ -110,7 +110,7 @@ pub trait CacheLruBackend: Send + Sync {
 }
 
 /// `^[A-Za-z0-9][A-Za-z0-9._+/:-]*#[A-Za-z0-9._+-]+$` (Go's `installableRe`).
-fn is_installable(p: &str) -> bool {
+pub fn is_installable(p: &str) -> bool {
     let Some((flake, attr)) = p.split_once('#') else {
         return false;
     };

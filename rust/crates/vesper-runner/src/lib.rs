@@ -22,5 +22,6 @@ pub mod repositories;
 pub mod runs;
 pub mod schedule;
 pub mod store;
+pub mod testenv;
 pub mod usage;
 pub mod vmdeps;

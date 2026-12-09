@@ -269,7 +269,7 @@ pub struct AntigravityAuth {
 }
 
 /// Go's `path.Clean`: the shortest lexically equivalent slash path.
-fn go_path_clean(p: &str) -> String {
+pub(crate) fn go_path_clean(p: &str) -> String {
     if p.is_empty() {
         return ".".to_string();
     }
