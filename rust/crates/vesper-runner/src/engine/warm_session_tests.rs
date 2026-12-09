@@ -365,9 +365,13 @@ pub(crate) async fn messages(e: &Env, chat: Uuid, role: &str) -> Vec<String> {
     .unwrap()
 }
 
-/// Runs `f` on a thread with a 16 MiB stack: `Runner::turn`'s
-/// unoptimized future overflows the default 2 MiB (with or without a warm
-/// session).
+/// Runs `f` on a thread with a 16 MiB stack. Unoptimized, the poll frames
+/// of `Runner::run_turn` (about 1.1 MiB) and `Runner::turn` (about 460 KiB)
+/// don't share slots between awaits, so a full turn overflows a 2 MiB thread
+/// stack (measured from the debug test binary's prologues; boxing the
+/// sub-futures at the call sites doesn't shrink them). Splitting those two
+/// functions is what would let a turn run on a default tokio worker in a
+/// debug build.
 pub(crate) fn big_stack<F>(f: impl FnOnce() -> F + Send + 'static)
 where
     F: std::future::Future<Output = ()>,
