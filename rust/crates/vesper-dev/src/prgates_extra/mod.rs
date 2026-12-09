@@ -1,0 +1,205 @@
+//! Port of the remaining Go-only pieces of `server/internal/prgates`:
+//! - Preset catalog descriptions and [`Policy::prompt_markdown`] (`catalog.rs`)
+//! - [`validate_yaml_with_samples`] and YAML config validation (`yaml_preview.rs`)
+//! - [`check_unwired_exports`] behind a narrow [`CodeGraphIndex`] trait seam (`unwired.rs`)
+
+pub mod catalog;
+pub mod unwired;
+pub mod yaml_preview;
+
+pub use catalog::{
+    CatalogData, GateDescriptor, Policy, PresetInfo, catalog, normalize_gate_storage,
+    preset_policy, total_gates,
+};
+pub use unwired::{
+    CallersQuery, CodeGraphIndex, Reference, Symbol, SymbolKind, SymbolsQuery,
+    check_unwired_exports,
+};
+pub use yaml_preview::{
+    CommandSet, CommandSpec, DiffFile, GateResult, PatternRule, RepoConfig,
+    ValidateYamlPreviewResult, check_secrets_and_patterns, match_any_glob, match_changed_commands,
+    match_glob, parse_yaml, validate_yaml_with_samples,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catalog::{
+        GATE_NO_UNWIRED_EXPORTS, PRESET_FAST, PRESET_STANDARD, PRESET_STRICT, RUN_MODE_ASK,
+        STORAGE_INTERNAL, STORAGE_REPO, STORAGE_UNSET,
+    };
+    use yaml_preview::{STATUS_FAILED, STATUS_PASSED, STATUS_SKIPPED};
+
+    struct FakeGraph {
+        symbols: Vec<Symbol>,
+        callers: Vec<(String, Reference)>,
+    }
+
+    impl CodeGraphIndex for FakeGraph {
+        fn supported_file(&self, rel_path: &str) -> bool {
+            rel_path.ends_with(".go") || rel_path.ends_with(".swift") || rel_path.ends_with(".ts")
+        }
+
+        fn query_symbols(&self, query: &SymbolsQuery) -> Vec<Symbol> {
+            self.symbols
+                .iter()
+                .filter(|s| s.file.starts_with(&query.path_prefix))
+                .take(query.limit)
+                .cloned()
+                .collect()
+        }
+
+        fn query_callers(&self, query: &CallersQuery) -> Vec<Reference> {
+            self.callers
+                .iter()
+                .filter(|(name, _)| name == &query.symbol)
+                .map(|(_, r)| r.clone())
+                .take(query.limit)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn catalog_contains_all_gates_and_presets() {
+        let cat = catalog();
+        assert_eq!(cat.gates.len(), total_gates());
+        assert_eq!(cat.presets.len(), 4);
+        assert!(cat.gates.iter().all(|g| !g.description.is_empty()));
+        assert!(cat.presets.iter().all(|p| !p.description.is_empty()));
+    }
+
+    #[test]
+    fn prompt_markdown_respects_storage_and_modes() {
+        let std_pol = preset_policy(PRESET_STANDARD);
+        let unset = std_pol.prompt_markdown("Judy", None, STORAGE_UNSET);
+        assert!(unset.contains("First-time gate setup"));
+        assert!(unset.contains("Automatic remediation"));
+
+        let internal_cfg = RepoConfig {
+            version: 1,
+            commands: CommandSet {
+                tests: vec![CommandSpec {
+                    name: "Unit".into(),
+                    run: "go test ./...".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let internal = std_pol.prompt_markdown("Judy", Some(&internal_cfg), STORAGE_INTERNAL);
+        assert!(internal.contains("Internal in Vesper"));
+        assert!(internal.contains("Configured repo gate commands"));
+        assert!(internal.contains("`go test ./...` (Unit)"));
+
+        let repo_md = std_pol.prompt_markdown("Judy", None, STORAGE_REPO);
+        assert!(repo_md.contains("In-repo (`.vesper/gates.yaml`)"));
+
+        let mut ask_pol = preset_policy(PRESET_FAST);
+        ask_pol.run_mode = RUN_MODE_ASK.into();
+        ask_pol.auto_remediate = Some(false);
+        let ask_md = ask_pol.prompt_markdown("Judy", None, STORAGE_UNSET);
+        assert!(ask_md.contains("**Ask first:**"));
+        assert!(!ask_md.contains("Automatic remediation"));
+    }
+
+    #[test]
+    fn validate_yaml_with_samples_matches_commands_and_patterns() {
+        let raw = r#"
+version: 1
+commands:
+  tests:
+    - name: Go server tests
+      run: go test ./internal/foo
+      when_changed:
+        - "server/**/*.go"
+forbidden_patterns:
+  - id: no-panic
+    name: Disallow panic
+    pattern: '\bpanic\('
+    paths:
+      - "server/**/*.go"
+"#;
+        let res = validate_yaml_with_samples(
+            raw,
+            &["server/internal/foo/a.go".into()],
+            &[r#"panic("boom")"#.into()],
+        );
+        assert!(res.valid, "err: {}", res.error);
+        assert!(res.matched_commands.contains_key("tests"));
+        assert_eq!(res.pattern_violations.len(), 1);
+        assert!(res.pattern_violations[0].contains("no-panic"));
+
+        let bad = validate_yaml_with_samples("version: 99\n", &[], &[]);
+        assert!(!bad.valid);
+        assert!(bad.error.contains("version 1"));
+    }
+
+    #[test]
+    fn check_unwired_exports_flags_dead_and_passes_wired() {
+        let graph = FakeGraph {
+            symbols: vec![
+                Symbol {
+                    file: "pkg/svc.go".into(),
+                    line: 10,
+                    name: "WiredFunc".into(),
+                    container: String::new(),
+                    kind: SymbolKind::Func,
+                },
+                Symbol {
+                    file: "pkg/svc.go".into(),
+                    line: 20,
+                    name: "DeadFunc".into(),
+                    container: String::new(),
+                    kind: SymbolKind::Func,
+                },
+            ],
+            callers: vec![
+                (
+                    "WiredFunc".into(),
+                    Reference {
+                        file: "pkg/main.go".into(),
+                        line: 5,
+                    },
+                ),
+                (
+                    "DeadFunc".into(),
+                    Reference {
+                        file: "pkg/svc_test.go".into(),
+                        line: 12,
+                    },
+                ),
+            ],
+        };
+
+        let skipped = check_unwired_exports(None, &RepoConfig::default(), &[]);
+        assert_eq!(skipped.id, GATE_NO_UNWIRED_EXPORTS);
+        assert_eq!(skipped.status, STATUS_SKIPPED);
+
+        let failed = check_unwired_exports(
+            Some(&graph),
+            &RepoConfig::default(),
+            &[DiffFile {
+                path: "pkg/svc.go".into(),
+                status: "added".into(),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(failed.status, STATUS_FAILED);
+        assert!(failed.detail.contains("DeadFunc"));
+        assert!(!failed.detail.contains("WiredFunc"));
+
+        let passed = check_unwired_exports(
+            Some(&graph),
+            &RepoConfig::default(),
+            &[DiffFile {
+                path: "pkg/svc.go".into(),
+                status: "modified".into(),
+                patch: "@@ -8,0 +10,1 @@\n+func WiredFunc() {}\n".into(),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(passed.status, STATUS_PASSED);
+        let _ = preset_policy(PRESET_STRICT);
+    }
+}

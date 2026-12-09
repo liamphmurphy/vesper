@@ -15,7 +15,8 @@ pub mod heartbeat;
 pub mod ingestguard;
 pub mod localmodel;
 pub mod microvm;
-pub mod pageview;
+/// Hoisted to vesper-core so Layer-2 crates share the same task-local viewer.
+pub use vesper_core::pageview;
 pub mod personas;
 pub mod policy;
 pub mod prgates;
