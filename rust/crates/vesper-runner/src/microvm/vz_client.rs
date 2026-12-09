@@ -8,14 +8,20 @@
 //! Wire convention:
 //! - Requests are single-line JSON [`RpcRequest`] objects terminated by `\n`.
 //! - Responses are single-line JSON [`RpcResponse`] objects terminated by `\n`.
-//! - For `dial_vsock`, `vesper-vz` attaches the connected socket FD to the
-//!   response line via `SCM_RIGHTS`.
+//! - Unsolicited host-bound events (such as guest-initiated connections to
+//!   `listen_ports`) are single-line JSON [`RpcEvent`] objects terminated by
+//!   `\n`.
+//! - For `dial_vsock` responses and `vsock_accept` events, `vesper-vz` attaches
+//!   the connected socket FD to the JSON line via `SCM_RIGHTS` and sets
+//!   `"has_fd": true`.
 
 #[cfg(unix)]
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex as StdMutex;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -29,20 +35,25 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
-use tokio::io::{AsyncWriteExt, Interest};
+use tokio::io::Interest;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 #[cfg(unix)]
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
+#[cfg(unix)]
+use tokio::task::JoinHandle;
 #[cfg(unix)]
 use vesper_guest_proto::{Client, PORT_RPC};
 
 use super::driver::{BoxFuture, Driver, Vm, VmConfig};
 #[cfg(unix)]
-use super::driver::{ByteStream, GuestClient, VmDialer};
+use super::driver::{ByteStream, GuestClient, VSockHandler, VmDialer};
 
 /// Default boot timeout when [`VmConfig::boot_timeout`] is zero.
 pub const DEFAULT_BOOT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Event name sent by `vesper-vz` when a guest connects to a listened vsock port.
+pub const EVENT_VSOCK_ACCEPT: &str = "vsock_accept";
 
 /// JSON-RPC request line sent to `vesper-vz`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +72,53 @@ pub struct RpcResponse {
     pub result: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// True when this response is accompanied by an `SCM_RIGHTS` file descriptor.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_fd: bool,
+}
+
+/// Unsolicited event sent from `vesper-vz` over the control socket.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RpcEvent {
+    pub event: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vm_id: String,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub port: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_fd: bool,
+}
+
+/// Raw inbound frame decoded from `vesper-vz` before routing as a response or event.
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+struct InboundFrame {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    event: Option<String>,
+    #[serde(default)]
+    vm_id: String,
+    #[serde(default)]
+    port: u32,
+    #[serde(default)]
+    result: Option<serde_json::Value>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    has_fd: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,10 +162,6 @@ pub struct StartParams {
     pub boot_timeout_ms: u64,
 }
 
-fn is_zero_u64(v: &u64) -> bool {
-    *v == 0
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StartResult {
     #[serde(default)]
@@ -145,7 +199,8 @@ pub struct ConsoleOutputResult {
 #[repr(C)]
 union CmsgBuf {
     _align: libc::cmsghdr,
-    buf: [u8; 64],
+    // Enough room for multiple coalesced SCM_RIGHTS file descriptors.
+    buf: [u8; 256],
 }
 
 /// Sends `data` (must be non-empty) together with `fd` as an `SCM_RIGHTS`
@@ -170,7 +225,7 @@ pub fn send_fd(sock: BorrowedFd<'_>, data: &[u8], fd: BorrowedFd<'_>) -> io::Res
         iov_base: data.as_ptr().cast_mut().cast(),
         iov_len: data.len(),
     };
-    let mut cmsg_storage = CmsgBuf { buf: [0u8; 64] };
+    let mut cmsg_storage = CmsgBuf { buf: [0u8; 256] };
 
     // SAFETY: `msghdr` may contain platform-specific padding fields; zeroing
     // initializes all of them before populating the portable fields.
@@ -211,25 +266,25 @@ pub fn send_fd(sock: BorrowedFd<'_>, data: &[u8], fd: BorrowedFd<'_>) -> io::Res
     }
 }
 
-/// Receives up to `buf.len()` bytes and an optional `SCM_RIGHTS` file
-/// descriptor from Unix domain socket `sock`.
+/// Receives up to `buf.len()` bytes and all attached `SCM_RIGHTS` file
+/// descriptors from Unix domain socket `sock`.
 #[cfg(unix)]
-pub fn recv_fd(sock: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize, Option<OwnedFd>)> {
+pub fn recv_fds(sock: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
     if buf.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "recv_fd requires a non-empty buffer",
+            "recv_fds requires a non-empty buffer",
         ));
     }
 
-    let fd_size = std::mem::size_of::<RawFd>() as libc::c_uint;
-    let cmsg_len = unsafe { libc::CMSG_LEN(fd_size) } as usize;
+    let raw_fd_size = std::mem::size_of::<RawFd>();
+    let header_len = unsafe { libc::CMSG_LEN(0) } as usize;
 
     let mut iov = libc::iovec {
         iov_base: buf.as_mut_ptr().cast(),
         iov_len: buf.len(),
     };
-    let mut cmsg_storage = CmsgBuf { buf: [0u8; 64] };
+    let mut cmsg_storage = CmsgBuf { buf: [0u8; 256] };
 
     // SAFETY: Zero-initialize platform padding fields on `msghdr`.
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
@@ -255,42 +310,54 @@ pub fn recv_fd(sock: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize, Optio
         return Err(err);
     };
 
-    let mut received_fd: Option<OwnedFd> = None;
+    let mut received_fds = Vec::new();
     let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
     while !cmsg.is_null() {
         let (level, ty, len) = unsafe { ((*cmsg).cmsg_level, (*cmsg).cmsg_type, (*cmsg).cmsg_len) };
         #[allow(clippy::unnecessary_cast)]
         let cmsg_len_usize = len as usize;
-        if level == libc::SOL_SOCKET && ty == libc::SCM_RIGHTS && cmsg_len_usize >= cmsg_len {
-            let mut raw_fd: RawFd = -1;
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    libc::CMSG_DATA(cmsg),
-                    (&mut raw_fd as *mut RawFd).cast::<u8>(),
-                    std::mem::size_of::<RawFd>(),
-                );
-            }
-            if raw_fd >= 0 {
-                #[cfg(not(target_os = "linux"))]
+        if level == libc::SOL_SOCKET && ty == libc::SCM_RIGHTS && cmsg_len_usize >= header_len {
+            let payload_len = cmsg_len_usize - header_len;
+            let count = payload_len / raw_fd_size;
+            let data_ptr = unsafe { libc::CMSG_DATA(cmsg) };
+            for i in 0..count {
+                let mut raw_fd: RawFd = -1;
                 unsafe {
-                    let _ = libc::fcntl(raw_fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                    std::ptr::copy_nonoverlapping(
+                        data_ptr.add(i * raw_fd_size),
+                        (&mut raw_fd as *mut RawFd).cast::<u8>(),
+                        raw_fd_size,
+                    );
                 }
-                if received_fd.is_none() {
+                if raw_fd >= 0 {
+                    #[cfg(not(target_os = "linux"))]
+                    unsafe {
+                        let _ = libc::fcntl(raw_fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                    }
                     // SAFETY: The kernel just transferred ownership of `raw_fd`
                     // to this process via `SCM_RIGHTS`.
-                    received_fd = Some(unsafe { OwnedFd::from_raw_fd(raw_fd) });
-                } else {
-                    // Close any unexpected extra FDs so they never leak.
-                    unsafe {
-                        let _ = libc::close(raw_fd);
-                    }
+                    received_fds.push(unsafe { OwnedFd::from_raw_fd(raw_fd) });
                 }
             }
         }
         cmsg = unsafe { libc::CMSG_NXTHDR(&msg, cmsg) };
     }
 
-    Ok((n, received_fd))
+    Ok((n, received_fds))
+}
+
+/// Receives up to `buf.len()` bytes and an optional `SCM_RIGHTS` file
+/// descriptor from Unix domain socket `sock`.
+#[cfg(unix)]
+pub fn recv_fd(sock: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize, Option<OwnedFd>)> {
+    let (n, mut fds) = recv_fds(sock, buf)?;
+    let first = if fds.is_empty() {
+        None
+    } else {
+        Some(fds.remove(0))
+    };
+    // Any extra FDs in `fds` are dropped (closed) automatically via `OwnedFd`.
+    Ok((n, first))
 }
 
 /// Async wrapper around [`send_fd`] for non-blocking [`tokio::net::UnixStream`].
@@ -303,6 +370,21 @@ pub async fn send_fd_async(
     loop {
         stream.writable().await?;
         match stream.try_io(Interest::WRITABLE, || send_fd(stream.as_fd(), data, fd)) {
+            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+            res => return res,
+        }
+    }
+}
+
+/// Async wrapper around [`recv_fds`] for non-blocking [`tokio::net::UnixStream`].
+#[cfg(unix)]
+pub async fn recv_fds_async(
+    stream: &UnixStream,
+    buf: &mut [u8],
+) -> io::Result<(usize, Vec<OwnedFd>)> {
+    loop {
+        stream.readable().await?;
+        match stream.try_io(Interest::READABLE, || recv_fds(stream.as_fd(), buf)) {
             Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => continue,
             res => return res,
         }
@@ -324,6 +406,26 @@ pub async fn recv_fd_async(
     }
 }
 
+/// Writes all bytes in `buf` to a shared [`tokio::net::UnixStream`].
+#[cfg(unix)]
+async fn write_all_shared(stream: &UnixStream, mut buf: &[u8]) -> io::Result<()> {
+    while !buf.is_empty() {
+        stream.writable().await?;
+        match stream.try_write(buf) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "vesper-vz: short write on control socket",
+                ));
+            }
+            Ok(n) => buf = &buf[n..],
+            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// Converts a received socket [`OwnedFd`] into a non-blocking Tokio [`UnixStream`].
 #[cfg(unix)]
 pub fn owned_fd_to_unix_stream(fd: OwnedFd) -> io::Result<UnixStream> {
@@ -337,41 +439,31 @@ pub fn owned_fd_to_unix_stream(fd: OwnedFd) -> io::Result<UnixStream> {
 // ---------------------------------------------------------------------------
 
 #[cfg(unix)]
-struct ControlConn {
-    stream: UnixStream,
+struct ControlReaderState {
     read_buf: Vec<u8>,
     pending_fds: VecDeque<OwnedFd>,
 }
 
 #[cfg(unix)]
-impl ControlConn {
-    fn new(stream: UnixStream) -> Self {
+impl ControlReaderState {
+    fn new() -> Self {
         Self {
-            stream,
             read_buf: Vec::new(),
             pending_fds: VecDeque::new(),
         }
     }
 
-    async fn send_request(&mut self, req: &RpcRequest) -> io::Result<()> {
-        let mut line =
-            serde_json::to_vec(req).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        line.push(b'\n');
-        self.stream.write_all(&line).await
-    }
-
-    async fn read_response(&mut self) -> io::Result<(RpcResponse, Option<OwnedFd>)> {
+    async fn read_frame(&mut self, stream: &UnixStream) -> io::Result<InboundFrame> {
         let mut tmp = [0u8; 4096];
         loop {
             if let Some(pos) = self.read_buf.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = self.read_buf.drain(..=pos).collect();
-                let resp: RpcResponse = serde_json::from_slice(&line)
+                let frame: InboundFrame = serde_json::from_slice(&line)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                let fd = self.pending_fds.pop_front();
-                return Ok((resp, fd));
+                return Ok(frame);
             }
-            let (n, fd) = recv_fd_async(&self.stream, &mut tmp).await?;
-            if let Some(fd) = fd {
+            let (n, fds) = recv_fds_async(stream, &mut tmp).await?;
+            for fd in fds {
                 self.pending_fds.push_back(fd);
             }
             if n == 0 {
@@ -382,6 +474,104 @@ impl ControlConn {
             }
             self.read_buf.extend_from_slice(&tmp[..n]);
         }
+    }
+
+    fn take_fd(&mut self) -> Option<OwnedFd> {
+        self.pending_fds.pop_front()
+    }
+}
+
+#[cfg(unix)]
+struct PendingCall {
+    expects_fd: bool,
+    tx: oneshot::Sender<io::Result<(RpcResponse, Option<OwnedFd>)>>,
+}
+
+#[cfg(unix)]
+type PendingMap = Arc<StdMutex<HashMap<u64, PendingCall>>>;
+
+/// Dispatches an accepted inbound vsock FD to the registered listener handler.
+#[cfg(unix)]
+fn dispatch_vsock_accept(listeners: &HashMap<u32, VSockHandler>, port: u32, fd: Option<OwnedFd>) {
+    let Some(fd) = fd else {
+        tracing::warn!(port, "vesper-vz vsock_accept event missing SCM_RIGHTS fd");
+        return;
+    };
+    let Some(handler) = listeners.get(&port).cloned() else {
+        tracing::warn!(port, "vesper-vz vsock_accept for unregistered port");
+        drop(fd);
+        return;
+    };
+    match owned_fd_to_unix_stream(fd) {
+        Ok(stream) => {
+            tokio::spawn(async move {
+                handler(Box::new(stream));
+            });
+        }
+        Err(err) => {
+            tracing::warn!(port, %err, "vesper-vz vsock_accept: convert fd to stream");
+        }
+    }
+}
+
+/// Background control-socket reader loop demultiplexing RPC responses and
+/// unsolicited `vsock_accept` events.
+#[cfg(unix)]
+async fn run_control_reader(
+    stream: Arc<UnixStream>,
+    mut state: ControlReaderState,
+    pending: PendingMap,
+    listeners: HashMap<u32, VSockHandler>,
+) {
+    let reason = loop {
+        let frame = match state.read_frame(&stream).await {
+            Ok(f) => f,
+            Err(err) => break err,
+        };
+        if let Some(ev) = frame.event {
+            let fd = if frame.has_fd || ev == EVENT_VSOCK_ACCEPT {
+                state.take_fd()
+            } else {
+                None
+            };
+            if ev == EVENT_VSOCK_ACCEPT {
+                dispatch_vsock_accept(&listeners, frame.port, fd);
+            } else {
+                tracing::debug!(event = %ev, vm_id = %frame.vm_id, "ignoring unknown vesper-vz event");
+            }
+            continue;
+        }
+        let call = pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&frame.id);
+        let expects_fd = call.as_ref().is_some_and(|c| c.expects_fd);
+        let fd = if frame.has_fd || (expects_fd && frame.error.is_none()) {
+            state.take_fd()
+        } else {
+            None
+        };
+        let resp = RpcResponse {
+            id: frame.id,
+            result: frame.result,
+            error: frame.error,
+            has_fd: frame.has_fd,
+        };
+        if let Some(call) = call {
+            let _ = call.tx.send(Ok((resp, fd)));
+        }
+    };
+
+    let drained: Vec<PendingCall> = pending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain()
+        .map(|(_, c)| c)
+        .collect();
+    for call in drained {
+        let _ = call
+            .tx
+            .send(Err(io::Error::new(reason.kind(), reason.to_string())));
     }
 }
 
@@ -432,7 +622,8 @@ impl Driver for VzDriver {
             } else {
                 cfg.boot_timeout
             };
-            let mut listen_ports: Vec<u32> = cfg.listeners.keys().copied().collect();
+            let listeners = cfg.listeners;
+            let mut listen_ports: Vec<u32> = listeners.keys().copied().collect();
             listen_ports.sort_unstable();
 
             let params = StartParams {
@@ -466,16 +657,42 @@ impl Driver for VzDriver {
                 boot_timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
             };
 
-            let stream = UnixStream::connect(&self.socket_path).await?;
-            let mut conn = ControlConn::new(stream);
+            let stream = Arc::new(UnixStream::connect(&self.socket_path).await?);
+            let mut reader_state = ControlReaderState::new();
             let req = RpcRequest {
                 id: 1,
                 method: "start".to_owned(),
                 params: serde_json::to_value(&params)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?,
             };
-            conn.send_request(&req).await?;
-            let (resp, _fd) = conn.read_response().await?;
+            let mut line = serde_json::to_vec(&req)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+            line.push(b'\n');
+            write_all_shared(&stream, &line).await?;
+
+            // Read frames until we see response id 1; dispatch any early
+            // vsock_accept events emitted during guest boot.
+            let resp = loop {
+                let frame = reader_state.read_frame(&stream).await?;
+                if let Some(ev) = frame.event {
+                    let fd = if frame.has_fd || ev == EVENT_VSOCK_ACCEPT {
+                        reader_state.take_fd()
+                    } else {
+                        None
+                    };
+                    if ev == EVENT_VSOCK_ACCEPT {
+                        dispatch_vsock_accept(&listeners, frame.port, fd);
+                    }
+                    continue;
+                }
+                break RpcResponse {
+                    id: frame.id,
+                    result: frame.result,
+                    error: frame.error,
+                    has_fd: frame.has_fd,
+                };
+            };
+
             if resp.id != 1 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -491,11 +708,22 @@ impl Driver for VzDriver {
                 _ => StartResult::default(),
             };
 
+            let pending: PendingMap = Arc::new(StdMutex::new(HashMap::new()));
+            let reader_task = tokio::spawn(run_control_reader(
+                Arc::clone(&stream),
+                reader_state,
+                Arc::clone(&pending),
+                listeners,
+            ));
+
             let vm = Arc::new(VzVm {
                 inner: Arc::new(VzVmInner {
                     vm_id: start_res.vm_id,
-                    conn: Mutex::new(conn),
+                    stream,
+                    write_lock: Mutex::new(()),
+                    pending,
                     next_id: AtomicU64::new(2),
+                    reader_task: StdMutex::new(Some(reader_task)),
                 }),
             });
             Ok(vm as Arc<dyn Vm>)
@@ -518,8 +746,25 @@ impl Driver for VzDriver {
 #[cfg(unix)]
 struct VzVmInner {
     vm_id: String,
-    conn: Mutex<ControlConn>,
+    stream: Arc<UnixStream>,
+    write_lock: Mutex<()>,
+    pending: PendingMap,
     next_id: AtomicU64,
+    reader_task: StdMutex<Option<JoinHandle<()>>>,
+}
+
+#[cfg(unix)]
+impl Drop for VzVmInner {
+    fn drop(&mut self) {
+        if let Some(handle) = self
+            .reader_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            handle.abort();
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -528,6 +773,7 @@ impl VzVmInner {
         &self,
         method: &str,
         params: serde_json::Value,
+        expects_fd: bool,
     ) -> io::Result<(serde_json::Value, Option<OwnedFd>)> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = RpcRequest {
@@ -535,9 +781,36 @@ impl VzVmInner {
             method: method.to_owned(),
             params,
         };
-        let mut conn = self.conn.lock().await;
-        conn.send_request(&req).await?;
-        let (resp, fd) = conn.read_response().await?;
+        let mut line =
+            serde_json::to_vec(&req).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        line.push(b'\n');
+
+        let (tx, rx) = oneshot::channel();
+        {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, PendingCall { expects_fd, tx });
+        }
+
+        let write_res = {
+            let _guard = self.write_lock.lock().await;
+            write_all_shared(&self.stream, &line).await
+        };
+        if let Err(err) = write_res {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            return Err(err);
+        }
+
+        let (resp, fd) = rx.await.map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "vesper-vz: control socket closed",
+            )
+        })??;
         if resp.id != id {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -559,7 +832,7 @@ impl VzVmInner {
             port,
         })
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let (_val, fd) = self.call_with_fd("dial_vsock", params).await?;
+        let (_val, fd) = self.call_with_fd("dial_vsock", params, true).await?;
         let fd = fd.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -609,7 +882,9 @@ impl Vm for VzVm {
                 bytes,
             })
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-            self.inner.call_with_fd("set_memory_target", params).await?;
+            self.inner
+                .call_with_fd("set_memory_target", params, false)
+                .await?;
             Ok(())
         })
     }
@@ -622,7 +897,11 @@ impl Vm for VzVm {
                 Ok(v) => v,
                 Err(_) => return String::new(),
             };
-            match self.inner.call_with_fd("console_output", params).await {
+            match self
+                .inner
+                .call_with_fd("console_output", params, false)
+                .await
+            {
                 Ok((val, _)) => serde_json::from_value::<ConsoleOutputResult>(val)
                     .map(|r| r.output)
                     .unwrap_or_default(),
@@ -637,7 +916,7 @@ impl Vm for VzVm {
                 vm_id: self.inner.vm_id.clone(),
             })
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-            self.inner.call_with_fd("stop", params).await?;
+            self.inner.call_with_fd("stop", params, false).await?;
             Ok(())
         })
     }
@@ -648,7 +927,7 @@ impl Vm for VzVm {
                 vm_id: self.inner.vm_id.clone(),
             })
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-            self.inner.call_with_fd("pause", params).await?;
+            self.inner.call_with_fd("pause", params, false).await?;
             Ok(())
         })
     }
@@ -659,7 +938,7 @@ impl Vm for VzVm {
                 vm_id: self.inner.vm_id.clone(),
             })
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-            self.inner.call_with_fd("resume", params).await?;
+            self.inner.call_with_fd("resume", params, false).await?;
             Ok(())
         })
     }
@@ -668,9 +947,16 @@ impl Vm for VzVm {
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::driver::DriveSpec;
+    use super::super::egress::{Egress, EgressConfig};
     use super::*;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::OnceLock;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
+    use vesper_guest_proto::{
+        ExecReq, PORT_EGRESS_DNS, PORT_EGRESS_TCP, read_dns_frame, write_dns_frame,
+    };
 
     #[tokio::test]
     async fn scm_rights_roundtrip_over_unix_pair() {
@@ -724,6 +1010,7 @@ mod tests {
                             id: req.id,
                             result: Some(serde_json::json!({ "vm_id": "vm-test-1" })),
                             error: None,
+                            has_fd: false,
                         };
                         let mut out = serde_json::to_vec(&resp).unwrap();
                         out.push(b'\n');
@@ -737,6 +1024,7 @@ mod tests {
                             id: req.id,
                             result: Some(serde_json::Value::Null),
                             error: None,
+                            has_fd: false,
                         };
                         let mut out = serde_json::to_vec(&resp).unwrap();
                         out.push(b'\n');
@@ -749,6 +1037,7 @@ mod tests {
                             id: req.id,
                             result: Some(serde_json::Value::Null),
                             error: None,
+                            has_fd: false,
                         };
                         let mut out = serde_json::to_vec(&resp).unwrap();
                         out.push(b'\n');
@@ -762,6 +1051,7 @@ mod tests {
                             id: req.id,
                             result: Some(serde_json::json!({ "output": "booted ok\n" })),
                             error: None,
+                            has_fd: false,
                         };
                         let mut out = serde_json::to_vec(&resp).unwrap();
                         out.push(b'\n');
@@ -772,7 +1062,6 @@ mod tests {
                         assert_eq!(p.vm_id, "vm-test-1");
                         assert_eq!(p.port, 5050);
                         let (host_end, mut guest_end) = UnixStream::pair().unwrap();
-                        // Spawn echo server on the guest end of the passed socket.
                         tokio::spawn(async move {
                             let mut buf = [0u8; 64];
                             let n = guest_end.read(&mut buf).await.unwrap();
@@ -782,6 +1071,7 @@ mod tests {
                             id: req.id,
                             result: Some(serde_json::Value::Null),
                             error: None,
+                            has_fd: true,
                         };
                         let mut out = serde_json::to_vec(&resp).unwrap();
                         out.push(b'\n');
@@ -815,7 +1105,6 @@ mod tests {
         vm.resume().await.unwrap();
         assert_eq!(vm.console_output().await, "booted ok\n");
 
-        // Exercise dial_vsock with real SCM_RIGHTS FD passing and echo bytes.
         let mut vsock = vm.dial_vsock(5050).await.unwrap();
         vsock.write_all(b"scm-rights-echo").await.unwrap();
         let mut echoed = [0u8; 15];
@@ -838,5 +1127,303 @@ mod tests {
             ]
         );
         assert_eq!(last_target, 384 << 20);
+    }
+
+    /// Minimal DNS A query packet for `domain` (e.g. `"api.vesper.internal"`).
+    fn build_dns_a_query(id: u16, domain: &str) -> Vec<u8> {
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&id.to_be_bytes());
+        pkt.extend_from_slice(&[0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        for label in domain.split('.') {
+            pkt.push(label.len() as u8);
+            pkt.extend_from_slice(label.as_bytes());
+        }
+        pkt.push(0);
+        pkt.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]); // QTYPE=A, QCLASS=IN
+        pkt
+    }
+
+    #[tokio::test]
+    async fn vz_client_dispatches_vsock_accept_events_to_egress_proxy_interleaved_with_rpcs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("vesper-vz-events.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let egress = Arc::new(Egress::new(EgressConfig::default()));
+        let (guest_dns_tx, guest_dns_rx) = oneshot::channel::<UnixStream>();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+
+            // 1. Receive start and verify listen_ports include egress DNS + TCP.
+            reader.read_line(&mut line).await.unwrap();
+            let req: RpcRequest = serde_json::from_str(&line).unwrap();
+            assert_eq!(req.method, "start");
+            let params: StartParams = serde_json::from_value(req.params).unwrap();
+            assert!(params.listen_ports.contains(&PORT_EGRESS_DNS));
+            assert!(params.listen_ports.contains(&PORT_EGRESS_TCP));
+
+            let start_resp = RpcResponse {
+                id: req.id,
+                result: Some(serde_json::json!({ "vm_id": "vm-egress-1" })),
+                error: None,
+                has_fd: false,
+            };
+            let mut out = serde_json::to_vec(&start_resp).unwrap();
+            out.push(b'\n');
+            reader.get_mut().write_all(&out).await.unwrap();
+
+            // 2. Push an unsolicited vsock_accept event for PORT_EGRESS_DNS
+            //    BEFORE answering the next RPC to prove events & RPCs don't collide.
+            let (host_dns, guest_dns) = UnixStream::pair().unwrap();
+            let ev = RpcEvent {
+                event: EVENT_VSOCK_ACCEPT.to_owned(),
+                vm_id: "vm-egress-1".to_owned(),
+                port: PORT_EGRESS_DNS,
+                has_fd: true,
+            };
+            let mut ev_line = serde_json::to_vec(&ev).unwrap();
+            ev_line.push(b'\n');
+            send_fd_async(reader.get_ref(), &ev_line, host_dns.as_fd())
+                .await
+                .unwrap();
+            let _ = guest_dns_tx.send(guest_dns);
+
+            // 3. Answer console_output + stop cleanly.
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                let req: RpcRequest = serde_json::from_str(&line).unwrap();
+                let result = if req.method == "console_output" {
+                    serde_json::json!({ "output": "egress ok" })
+                } else {
+                    serde_json::Value::Null
+                };
+                let resp = RpcResponse {
+                    id: req.id,
+                    result: Some(result),
+                    error: None,
+                    has_fd: false,
+                };
+                let mut out = serde_json::to_vec(&resp).unwrap();
+                out.push(b'\n');
+                reader.get_mut().write_all(&out).await.unwrap();
+                if req.method == "stop" {
+                    break;
+                }
+            }
+        });
+
+        let drv = VzDriver::new(&sock_path);
+        let vm = drv
+            .start(VmConfig {
+                kernel_path: PathBuf::from("/tmp/vmlinux"),
+                cpus: 2,
+                memory_bytes: 512 << 20,
+                drives: vec![DriveSpec {
+                    path: PathBuf::from("/tmp/root.erofs"),
+                    read_only: true,
+                }],
+                listeners: egress.listeners(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        // Interleave an RPC while the guest queries EgressProxy DNS over vsock_accept.
+        assert_eq!(vm.console_output().await, "egress ok");
+
+        let mut guest_dns = guest_dns_rx.await.unwrap();
+        let query = build_dns_a_query(0x4242, "api.vesper.internal");
+        write_dns_frame(&mut guest_dns, &query).await.unwrap();
+        let resp_pkt = read_dns_frame(&mut guest_dns).await.unwrap();
+        assert_eq!(&resp_pkt[0..2], &0x4242u16.to_be_bytes());
+        // Last 4 bytes of A-record answer are the synthetic IPv4 address in 198.18.0.0/15.
+        let ip = &resp_pkt[resp_pkt.len() - 4..];
+        assert_eq!(ip[0], 198);
+        assert!(
+            ip[1] == 18 || ip[1] == 19,
+            "unexpected synthetic ip: {ip:?}"
+        );
+
+        vm.stop().await.unwrap();
+        server_task.await.unwrap();
+    }
+
+    fn guest_agent_bin() -> &'static Path {
+        static BIN: OnceLock<PathBuf> = OnceLock::new();
+        BIN.get_or_init(|| {
+            if let Ok(override_path) = std::env::var("VESPER_GUEST_AGENT_BIN")
+                && !override_path.is_empty()
+            {
+                return PathBuf::from(override_path);
+            }
+            let exe = std::env::current_exe().expect("test binary path");
+            let profile_dir = exe
+                .parent()
+                .and_then(Path::parent)
+                .expect("target profile directory");
+            let target = profile_dir.parent().expect("target directory");
+            let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+            let mut build = Command::new(env!("CARGO"));
+            build
+                .args([
+                    "build",
+                    "--quiet",
+                    "--package",
+                    "vesper-guest-agent",
+                    "--manifest-path",
+                ])
+                .arg(&manifest)
+                .env("CARGO_TARGET_DIR", target);
+            if profile_dir.file_name().is_some_and(|n| n == "release") {
+                build.arg("--release");
+            }
+            let out = build.output().expect("build vesper-guest-agent");
+            assert!(
+                out.status.success(),
+                "build vesper-guest-agent: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            profile_dir.join("vesper-guest-agent")
+        })
+    }
+
+    #[tokio::test]
+    async fn vz_client_end_to_end_with_live_guest_agent_binary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent_sock = tmp.path().join("guest-agent.sock");
+        let vz_sock = tmp.path().join("vesper-vz.sock");
+
+        let bin = tokio::task::spawn_blocking(guest_agent_bin)
+            .await
+            .expect("build guest agent")
+            .to_path_buf();
+
+        let mut agent_child = tokio::process::Command::new(&bin)
+            .arg("--listen-unix")
+            .arg(&agent_sock)
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn vesper-guest-agent");
+
+        // Wait up to 5s for the guest agent to bind its Unix RPC socket.
+        let mut ready = false;
+        for _ in 0..100 {
+            if agent_sock.exists() {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(ready, "vesper-guest-agent never bound {agent_sock:?}");
+
+        let listener = UnixListener::bind(&vz_sock).unwrap();
+        let agent_sock_srv = agent_sock.clone();
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                let req: RpcRequest = serde_json::from_str(&line).unwrap();
+                match req.method.as_str() {
+                    "start" => {
+                        let resp = RpcResponse {
+                            id: req.id,
+                            result: Some(serde_json::json!({ "vm_id": "vm-live-agent" })),
+                            error: None,
+                            has_fd: false,
+                        };
+                        let mut out = serde_json::to_vec(&resp).unwrap();
+                        out.push(b'\n');
+                        reader.get_mut().write_all(&out).await.unwrap();
+                    }
+                    "dial_vsock" => {
+                        let p: DialVsockParams = serde_json::from_value(req.params).unwrap();
+                        assert_eq!(p.port, PORT_RPC);
+                        let conn = UnixStream::connect(&agent_sock_srv).await.unwrap();
+                        let resp = RpcResponse {
+                            id: req.id,
+                            result: Some(serde_json::Value::Null),
+                            error: None,
+                            has_fd: true,
+                        };
+                        let mut out = serde_json::to_vec(&resp).unwrap();
+                        out.push(b'\n');
+                        send_fd_async(reader.get_ref(), &out, conn.as_fd())
+                            .await
+                            .unwrap();
+                    }
+                    "stop" => {
+                        let resp = RpcResponse {
+                            id: req.id,
+                            result: Some(serde_json::Value::Null),
+                            error: None,
+                            has_fd: false,
+                        };
+                        let mut out = serde_json::to_vec(&resp).unwrap();
+                        out.push(b'\n');
+                        reader.get_mut().write_all(&out).await.unwrap();
+                        break;
+                    }
+                    other => panic!("unexpected rpc method: {other}"),
+                }
+            }
+        });
+
+        let drv = VzDriver::new(&vz_sock);
+        let vm = drv
+            .start(VmConfig {
+                kernel_path: PathBuf::from("/tmp/vmlinux"),
+                cpus: 2,
+                memory_bytes: 512 << 20,
+                drives: vec![DriveSpec {
+                    path: PathBuf::from("/tmp/root.erofs"),
+                    read_only: true,
+                }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let client = vm.client();
+        let pong = client.ping().await.expect("ping live vesper-guest-agent");
+        assert!(!pong.version.is_empty());
+
+        let mut proc = client
+            .start_exec(&ExecReq {
+                argv: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "echo hello-from-guest".into(),
+                ],
+                dir: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            })
+            .await
+            .expect("exec in live guest agent");
+        let mut stdout = String::new();
+        proc.take_stdout()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .await
+            .unwrap();
+        let exit = proc.wait().await.expect("wait exit");
+        assert_eq!(exit.code, 0);
+        assert_eq!(stdout.trim(), "hello-from-guest");
+
+        vm.stop().await.unwrap();
+        let _ = agent_child.kill().await;
+        server_task.await.unwrap();
     }
 }
