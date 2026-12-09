@@ -21,7 +21,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use serde_json::Map;
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncBufReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
@@ -91,7 +91,11 @@ async fn read_tail(rd: Option<ProcessReader>, s: &StderrTail) {
     let mut line = Vec::new();
     loop {
         line.clear();
-        match rd.read_until(b'\n', &mut line).await {
+        // Read at most one byte past the cap (plus the newline), like Go's
+        // scanner with a 4 MiB buffer, so a line with no newline can't grow
+        // without bound.
+        let cap = u64::try_from(STDERR_MAX_LINE + 2).unwrap_or(u64::MAX);
+        match (&mut rd).take(cap).read_until(b'\n', &mut line).await {
             Ok(0) => return,
             Ok(_) => {
                 if line.last() == Some(&b'\n') {
@@ -141,7 +145,6 @@ pub fn harness_start_failure(name: &str, stderr: &[u8], env: &HashMap<String, St
     let text = String::from_utf8_lossy(stderr);
     let mut lines = Vec::new();
     for line in text.split('\n') {
-        let line = line.trim();
         let mut line = line.strip_prefix("[stderr] ").unwrap_or(line).trim();
         if let Some(i) = line.rfind('\r') {
             line = line[i + 1..].trim();

@@ -196,6 +196,19 @@ fn start_failure_reports_the_last_stderr_lines() {
         "claude-code stopped before it was ready: two; three; four [redacted]"
     );
     assert_eq!(harness_start_failure("x", b"\n\n", &env), "");
+    // Blank stderr lines are skipped, not reported as "[stderr]".
+    assert_eq!(
+        harness_start_failure("x", b"[stderr] \n[stderr] \n", &env),
+        ""
+    );
+    assert_eq!(
+        harness_start_failure(
+            "x",
+            b"[stderr] boom\n[stderr] \n[stderr] \n[stderr] \n",
+            &env
+        ),
+        "x stopped before it was ready: boom"
+    );
     assert_eq!(
         harness_start_failure(
             "x",
@@ -651,4 +664,21 @@ fn stopping_a_chat_stops_a_session_that_never_opens() {
         assert_eq!(r.warm_sessions.len(), 0);
         e.finish().await;
     });
+}
+
+// A stderr line longer than Go's 4 MiB scanner buffer ends the tail, as
+// Go's scanner does, and the rest of the stream is drained.
+#[tokio::test]
+async fn an_overlong_stderr_line_ends_the_tail() {
+    let mut input = b"[early]\n".to_vec();
+    input.extend(std::iter::repeat_n(b'a', STDERR_MAX_LINE + 1));
+    input.extend_from_slice(b"\nlate\n");
+    let tail = StderrTail {
+        buf: Mutex::new(Vec::new()),
+        done: CancellationToken::new(),
+        task: Mutex::new(None),
+    };
+    let rd: ProcessReader = Box::new(std::io::Cursor::new(input));
+    read_tail(Some(rd), &tail).await;
+    assert_eq!(tail.take(), b"[stderr] [early]\n");
 }
