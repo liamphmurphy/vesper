@@ -102,6 +102,15 @@ fn reads_git_archives() {
     assert_eq!(entries["big.txt"].len(), 1001);
     assert_eq!(entries.len(), 3, "{:?}", entries.keys());
     assert!(read_tar(b"garbage", 10).is_empty());
+
+    // A forged base-256 size near u64::MAX ends the archive instead of
+    // overflowing the next header's offset.
+    let mut forged = vec![0u8; 1024];
+    forged[0] = b'a';
+    forged[124] = 0x80;
+    forged[128..136].fill(0xff); // u64::MAX
+    forged[156] = b'0';
+    assert!(read_tar(&forged, 10).len() <= 1);
 }
 
 // A coding chat turn gets no credential that can push; its setup ends by

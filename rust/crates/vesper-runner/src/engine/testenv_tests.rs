@@ -211,3 +211,28 @@ async fn learns_installed_packages() {
     );
     e.finish().await;
 }
+
+// A stored recipe that doesn't decode keeps its services: learning skips it
+// rather than overwriting it with only the packages.
+#[tokio::test]
+async fn learning_leaves_an_undecodable_recipe_alone() {
+    let Some(e) = setup().await else { return };
+    let c = coding_chat(&e).await;
+    let repo = e.runner.test_env_repo(&e.ctx, &c).await;
+    let stored =
+        json!({"services": [{"name": "db", "image": "postgres:17"}], "nix_packages": "not-a-list"});
+    qt::save_learned_test_environment(&e.pool, c.run.workspace_id, &repo, &stored, None)
+        .await
+        .unwrap();
+    let manifest = br#"{"version":3,"elements":{
+        "jq":{"attrPath":"legacyPackages.x86_64-linux.jq","originalUrl":"flake:nixpkgs"}}}"#;
+    e.runner
+        .learn_test_env(&e.ctx, &c, &ManifestProc(Some(manifest.to_vec())))
+        .await;
+    let row = qt::get_test_environment(&e.pool, c.run.workspace_id, &repo)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.recipe, stored);
+    e.finish().await;
+}

@@ -221,7 +221,7 @@ fn read_tar(data: &[u8], limit: usize) -> Vec<TarEntry> {
     let mut pos = 0usize;
     let (mut long_name, mut long_link): (Option<String>, Option<String>) = (None, None);
     let mut pax: HashMap<String, String> = HashMap::new();
-    while let Some(h) = data.get(pos..pos + 512) {
+    while let Some(h) = pos.checked_add(512).and_then(|end| data.get(pos..end)) {
         if h.iter().all(|c| *c == 0) {
             break;
         }
@@ -235,7 +235,7 @@ fn read_tar(data: &[u8], limit: usize) -> Vec<TarEntry> {
             break;
         };
         let typ = h.get(156).copied().unwrap_or(0);
-        let start = pos + 512;
+        let start = pos.saturating_add(512);
         let body = data
             .get(start..start.saturating_add(size).min(data.len()))
             .unwrap_or_default();

@@ -193,9 +193,19 @@ impl Runner {
             let row = qt::lock_test_environment(&mut *tx, c.run.workspace_id, &repo)
                 .await
                 .map_err(db)?;
-            let rec: Recipe = row
-                .and_then(|row| serde_json::from_value(row.recipe).ok())
-                .unwrap_or_default();
+            // Go keeps whatever fields of a stored recipe decode; serde
+            // decodes all or nothing, so a stored recipe that doesn't decode
+            // is left alone rather than overwritten with only the packages
+            // (which would drop its services).
+            let rec: Recipe = match row.map(|row| serde_json::from_value(row.recipe)) {
+                None => Recipe::default(),
+                Some(Ok(rec)) => rec,
+                Some(Err(err)) => {
+                    tracing::warn!(%repo, %err, "learn test env: stored recipe doesn't decode");
+                    tx.commit().await.map_err(db)?;
+                    return Ok(Vec::new());
+                }
+            };
             let (next, changed) = rec.add_nix_packages(&pkgs);
             if !changed {
                 tx.commit().await.map_err(db)?;

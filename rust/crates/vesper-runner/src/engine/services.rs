@@ -302,6 +302,9 @@ impl Runner {
         });
         let (r, c, turn, env) = (Arc::clone(self), c.clone(), turn.clone(), Arc::clone(&te));
         tokio::spawn(async move {
+            // Go closes done with a defer: wait and stop must return even if
+            // starting the environment panics.
+            let _done = env.done.clone().drop_guard();
             let mut exposed = HashMap::new();
             let (networks, stop_services, failure) =
                 r.start_services(&cctx, &c, &turn, &mut exposed).await;
