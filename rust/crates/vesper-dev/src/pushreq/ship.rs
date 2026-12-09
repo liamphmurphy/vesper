@@ -1,0 +1,306 @@
+//! Push request shipping and database recording, ported from
+//! `server/internal/pushreq/ship.go`.
+
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use uuid::Uuid;
+use vesper_db::models::PushRequest;
+
+use super::github::{GitHub, PushReqError, parse_repo};
+use super::refs::CHECKPOINT_REF_PREFIX;
+
+/// Names the refs the runner stages reviewed commits on.
+pub const STAGING_PREFIX: &str = "refs/vesper/checkpoints/push/";
+
+/// Returns the staging ref where request `id`'s commit waits for the person.
+pub fn staging_branch(id: Uuid) -> String {
+    let _ = CHECKPOINT_REF_PREFIX;
+    format!("{STAGING_PREFIX}{id}")
+}
+
+/// One commit a request ships, as the card lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commit {
+    pub sha: String,
+    pub subject: String,
+}
+
+/// What shipping did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShipResult {
+    pub pr_number: i32,
+    pub pr_url: String,
+    pub pr_state: String,
+    pub opened: bool,
+    pub promoted: bool,
+}
+
+fn refuse(err: PushReqError) -> PushReqError {
+    match err {
+        PushReqError::Api {
+            status: 401,
+            message,
+        } => PushReqError::Refusal(format!(
+            "GitHub rejected the token in Settings → Connections & secrets (git:pat): {message}"
+        )),
+        PushReqError::Api {
+            status: 403,
+            message,
+        } => PushReqError::Refusal(format!(
+            "The GitHub token can't push to this repository: {message}"
+        )),
+        PushReqError::Api {
+            status: 422,
+            message,
+        } => PushReqError::Refusal(format!("GitHub refused: {message}")),
+        PushReqError::NotFound => PushReqError::Refusal(
+            "GitHub can't find the repository with this token (it may lack access).".to_owned(),
+        ),
+        other => other,
+    }
+}
+
+async fn push_branch_ref(
+    gh: &GitHub,
+    owner: &str,
+    name: &str,
+    branch: &str,
+    sha: &str,
+) -> Result<(), PushReqError> {
+    let current = gh.branch_sha(owner, name, branch).await.map_err(refuse)?;
+    if current.is_empty() {
+        gh.create_branch(owner, name, branch, sha)
+            .await
+            .map_err(refuse)?;
+    } else if current != sha
+        && let Err(err) = gh.fast_forward(owner, name, branch, sha).await
+    {
+        if matches!(err, PushReqError::Api { status: 422, .. }) {
+            return Err(PushReqError::Refusal(format!(
+                "{branch} moved on GitHub since this was staged, and Vesper never force-pushes. Ask the persona to build on the branch's latest commit and request the push again."
+            )));
+        }
+        return Err(refuse(err));
+    }
+    Ok(())
+}
+
+/// Points `branch` at `head_sha` (fast-forward only) and opens a draft PR into
+/// `base` if none is open yet.
+#[allow(clippy::too_many_arguments)]
+pub async fn ensure_draft_pr(
+    gh: &GitHub,
+    repo_url: &str,
+    branch: &str,
+    base: &str,
+    head_sha: &str,
+    title: &str,
+    body: &str,
+) -> Result<ShipResult, PushReqError> {
+    let Some((owner, name)) = parse_repo(repo_url) else {
+        return Err(PushReqError::Refusal(
+            "Vesper only pushes to github.com repositories.".to_owned(),
+        ));
+    };
+    if branch.trim().is_empty() || base.trim().is_empty() || head_sha.trim().is_empty() {
+        return Err(PushReqError::Refusal(
+            "Missing branch, base, or commit SHA for draft backup.".to_owned(),
+        ));
+    }
+    push_branch_ref(gh, &owner, &name, branch, head_sha).await?;
+
+    let mut out = ShipResult::default();
+    let existing = gh
+        .open_pull_request(&owner, &name, branch)
+        .await
+        .map_err(refuse)?;
+    let trimmed_title = title.trim();
+    let pr = match existing {
+        None => {
+            let t = if trimmed_title.is_empty() {
+                branch
+            } else {
+                trimmed_title
+            };
+            let created = gh
+                .create_pull_request(&owner, &name, branch, base, t, body, true)
+                .await
+                .map_err(refuse)?;
+            out.opened = true;
+            created
+        }
+        Some(mut pr) => {
+            if pr.draft
+                && !trimmed_title.is_empty()
+                && (trimmed_title != pr.title || (!body.is_empty() && body != pr.body))
+                && let Some(updated) = gh
+                    .update_pull_request(&owner, &name, pr.number, trimmed_title, body)
+                    .await
+                    .map_err(refuse)?
+            {
+                pr = updated;
+            }
+            pr
+        }
+    };
+    out.pr_number = pr.number;
+    out.pr_url = pr.html_url;
+    out.pr_state = if pr.draft || out.opened {
+        "draft".to_owned()
+    } else {
+        "open".to_owned()
+    };
+    Ok(out)
+}
+
+/// Points the request's branch at its reviewed commit and opens its PR (or
+/// marks an existing draft PR ready for review when `r.draft` is false).
+pub async fn ship(gh: &GitHub, r: &PushRequest) -> Result<ShipResult, PushReqError> {
+    let Some((owner, name)) = parse_repo(&r.repo_url) else {
+        return Err(PushReqError::Refusal(
+            "Vesper only pushes to github.com repositories.".to_owned(),
+        ));
+    };
+    let (Some(sha), Some(base)) = (
+        r.head_sha.as_deref().filter(|s| !s.is_empty()),
+        r.base_branch.as_deref().filter(|s| !s.is_empty()),
+    ) else {
+        return Err(PushReqError::Refusal(
+            "This request was never staged, so there is nothing to push.".to_owned(),
+        ));
+    };
+    push_branch_ref(gh, &owner, &name, &r.branch, sha).await?;
+
+    let mut out = ShipResult::default();
+    let existing = gh
+        .open_pull_request(&owner, &name, &r.branch)
+        .await
+        .map_err(refuse)?;
+    let trimmed_title = r.title.trim();
+    let pr = match existing {
+        None => {
+            let t = if trimmed_title.is_empty() {
+                r.branch.as_str()
+            } else {
+                trimmed_title
+            };
+            let created = gh
+                .create_pull_request(&owner, &name, &r.branch, base, t, &r.body, r.draft)
+                .await
+                .map_err(refuse)?;
+            out.opened = true;
+            created
+        }
+        Some(mut pr) => {
+            if pr.draft && !r.draft {
+                if !trimmed_title.is_empty()
+                    && (trimmed_title != pr.title || (!r.body.is_empty() && r.body != pr.body))
+                    && let Some(mut updated) = gh
+                        .update_pull_request(&owner, &name, pr.number, trimmed_title, &r.body)
+                        .await
+                        .map_err(refuse)?
+                {
+                    if updated.node_id.is_empty() {
+                        updated.node_id = pr.node_id;
+                    }
+                    pr = updated;
+                }
+                gh.mark_pull_request_ready_for_review(&pr.node_id)
+                    .await
+                    .map_err(refuse)?;
+                pr.draft = false;
+                out.promoted = true;
+            }
+            pr
+        }
+    };
+    out.pr_number = pr.number;
+    out.pr_url = pr.html_url;
+    out.pr_state = if pr.draft || (out.opened && r.draft) {
+        "draft".to_owned()
+    } else {
+        "open".to_owned()
+    };
+    if let Some(staging) = r.staging_ref.as_deref().filter(|s| !s.is_empty()) {
+        gh.delete_checkpoint(&owner, &name, staging).await;
+    }
+    Ok(out)
+}
+
+/// Drops a declined or replaced request's staging ref, best effort.
+pub async fn discard(gh: &GitHub, r: &PushRequest) {
+    let Some((owner, name)) = parse_repo(&r.repo_url) else {
+        return;
+    };
+    let Some(staging) = r.staging_ref.as_deref().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    gh.delete_checkpoint(&owner, &name, staging).await;
+}
+
+/// Records how shipping a claimed request went in Postgres.
+pub async fn finish(
+    pool: &PgPool,
+    r: &PushRequest,
+    res: Result<&ShipResult, &PushReqError>,
+) -> Result<PushRequest, PushReqError> {
+    match res {
+        Err(ship_err) => {
+            let msg = match ship_err {
+                PushReqError::Refusal(reason) => reason.clone(),
+                other => format!("Pushing failed: {other}"),
+            };
+            let updated: PushRequest = sqlx::query_as(
+                r#"
+                UPDATE push_requests
+                SET state = 'failed', error = $2, pr_url = NULL, pr_number = NULL,
+                    pr_state = NULL, decided_at = coalesce(decided_at, now())
+                WHERE id = $1
+                RETURNING *
+                "#,
+            )
+            .bind(r.id)
+            .bind(&msg)
+            .fetch_one(pool)
+            .await?;
+            Ok(updated)
+        }
+        Ok(ship_res) => {
+            let pr_state = if ship_res.pr_state.is_empty() {
+                if r.draft { "draft" } else { "open" }
+            } else {
+                ship_res.pr_state.as_str()
+            };
+            let updated: PushRequest = sqlx::query_as(
+                r#"
+                UPDATE push_requests
+                SET state = 'pushed', error = NULL, pr_url = $2, pr_number = $3,
+                    pr_state = $4, decided_at = coalesce(decided_at, now())
+                WHERE id = $1
+                RETURNING *
+                "#,
+            )
+            .bind(r.id)
+            .bind(&ship_res.pr_url)
+            .bind(ship_res.pr_number)
+            .bind(pr_state)
+            .fetch_one(pool)
+            .await?;
+
+            sqlx::query(
+                r#"
+                UPDATE chat_repositories
+                SET work_branches = array_append(work_branches, $3::text)
+                WHERE chat_id = $1 AND repo_url = $2 AND NOT ($3::text = ANY(work_branches))
+                "#,
+            )
+            .bind(r.chat_id)
+            .bind(&r.repo_url)
+            .bind(&r.branch)
+            .execute(pool)
+            .await?;
+
+            Ok(updated)
+        }
+    }
+}
