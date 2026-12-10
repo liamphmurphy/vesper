@@ -23,5 +23,6 @@ mod sessions;
 mod turn;
 
 fn main() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     turn::run_turn();
 }

@@ -199,15 +199,13 @@ pub struct SmtpSender {
     pub tls_config: Option<Arc<rustls::ClientConfig>>,
 }
 
-/// TLS client config trusting the webpki root set, TLS 1.2+.
-// The workspace enables rustls' `ring` feature only (no aws-lc), so this is the
-// one provider constructor available; the deprecation only notes missing PQ kx.
-#[allow(deprecated)]
+/// TLS client config trusting the webpki root set, TLS 1.2+, using aws-lc-rs
+/// so TLS 1.3 negotiates hybrid post-quantum X25519MLKEM768 key exchange.
 pub(crate) fn default_tls_config() -> Result<Arc<rustls::ClientConfig>> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
     .map_err(|e| internal(format!("tls config: {e}")))?
@@ -732,8 +730,7 @@ mod tests {
 
         let rcgen::CertifiedKey { cert, key_pair } =
             rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).expect("cert");
-        #[allow(deprecated)] // see `default_tls_config`
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let server_cfg = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .expect("versions")
@@ -842,6 +839,14 @@ mod tests {
                     .accept(conn.into_inner())
                     .await
                     .expect("tls accept");
+                assert_eq!(
+                    tls.get_ref()
+                        .1
+                        .negotiated_key_exchange_group()
+                        .map(|g| g.name()),
+                    Some(rustls::NamedGroup::X25519MLKEM768),
+                    "STARTTLS should negotiate hybrid post-quantum X25519MLKEM768"
+                );
                 let mut conn = BufReader::new(tls);
                 session(&mut conn, &mut seen, true).await;
             }
@@ -881,5 +886,21 @@ mod tests {
         assert!(seen.from.contains("liam@icloud.com"), "{}", seen.from);
         assert_eq!(seen.rcpts.len(), 2, "{:?}", seen.rcpts);
         assert!(seen.body.contains("Testing SMTP sender."), "{}", seen.body);
+    }
+
+    #[test]
+    fn default_tls_config_prefers_x25519_mlkem768() {
+        let cfg = default_tls_config().expect("default tls config");
+        let groups: Vec<rustls::NamedGroup> = cfg
+            .crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|g| g.name())
+            .collect();
+        assert_eq!(
+            groups.first().copied(),
+            Some(rustls::NamedGroup::X25519MLKEM768),
+            "expected X25519MLKEM768 as preferred key exchange group, got {groups:?}"
+        );
     }
 }

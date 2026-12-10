@@ -1448,6 +1448,7 @@ dependencies = [
  "libc",
  "regex",
  "reqwest",
+ "rustls",
  "tempfile",
  "uuid",
 ]
@@ -3472,7 +3473,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6266,6 +6267,7 @@ name = "vesper-screenshot"
 version = "0.1.0"
 dependencies = [
  "reqwest",
+ "rustls",
  "tempfile",
  "tokio",
  "url",
@@ -6297,6 +6299,7 @@ dependencies = [
  "clap",
  "crossterm",
  "ratatui",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
