@@ -17,7 +17,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
@@ -76,7 +75,6 @@ const SAVED_LINK_MAX_TITLE: usize = 300;
 const SAVED_LINK_MAX_NOTE: usize = 300;
 const SAVED_LINK_CONTENT_TYPE: &str = "text/uri-list";
 
-const WEB_SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
 const WEB_SEARCH_MAX_BYTES: usize = 2 << 20;
 const WEB_SEARCH_DEFAULT_LIMIT: usize = 8;
 const WEB_SEARCH_MAX_LIMIT: usize = 20;
@@ -88,32 +86,6 @@ const DDG_HTML_URL: &str = "https://html.duckduckgo.com/html/";
 const DDG_LITE_URL: &str = "https://lite.duckduckgo.com/lite/";
 
 const PATCH_OPS_HELP: &str = "Each op is {op, ...fields, why}. Ids you leave out are minted for you. Ops: add_page {page:{name}, after?}; set_page {id, name?, background?}; remove_page {id}; add_node {parent (page or container id), after? or before? (a sibling id), node: a node or subtree}; set_node {id, fields: {...}} (a merge patch; not paragraphs or children); move_node {id, parent?, after? or before?, x?, y?}; remove_node {id} (also removes its connectors and links); set_text {id, text | paragraphs}; connect {from, to, label?, route?, stroke?, end_arrow?}; add_sticky {page, x, y, text, color?}; add_link {from, to, trigger?, transition?}; set_link {id, ...}; remove_link {id}; create_component {id, name?}; instantiate {component, parent, x, y, overrides?}; set_overrides {id, overrides}; detach {id}; set_token {set, name, mode, value}; link_ticket / unlink_ticket {node, ticket}. Colours are \"$token\" or \"#RRGGBB\". why says in a few words what the change is for, and is what the person reads when they review it";
-
-/// Bridges a `!Send` tool handler (caused by `vesper_knowledge::artifacts::NewVersion`
-/// containing `Option<File>` with `Box<dyn AsyncRead + Send + Unpin>`, which is `!Sync`)
-/// into a `Send` future by polling it on a blocking thread via the current Tokio handle.
-fn run_local_tool<F, Fut>(
-    f: F,
-) -> impl Fn(
-    ToolContext,
-    Value,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, McpError>> + Send>>
-+ Send
-+ Sync
-+ 'static
-where
-    F: Fn(ToolContext, Value) -> Fut + Send + Sync + Copy + 'static,
-    Fut: std::future::Future<Output = Result<Value, McpError>> + 'static,
-{
-    move |ctx, args| {
-        Box::pin(async move {
-            let handle = tokio::runtime::Handle::current();
-            tokio::task::spawn_blocking(move || handle.block_on(f(ctx, args)))
-                .await
-                .map_err(|e| McpError::internal(format!("local tool join: {e}")))?
-        })
-    }
-}
 
 /// Registers all `vesper-knowledge`-backed MCP / Agent API tools.
 #[allow(clippy::too_many_lines)]
@@ -256,7 +228,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["title", "topic", "tags", "body"]
         }),
         false,
-        run_local_tool(propose_pattern),
+        propose_pattern,
     ));
 
     reg.register(ToolDef::new(
@@ -296,7 +268,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["proposed_title"]
         }),
         false,
-        run_local_tool(publish_pattern),
+        publish_pattern,
     ));
 
     reg.register(ToolDef::new(
@@ -372,7 +344,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["path", "body"]
         }),
         false,
-        run_local_tool(write_note),
+        write_note,
     ));
 
     reg.register(ToolDef::new(
@@ -479,7 +451,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["ref", "base_version", "changes"]
         }),
         false,
-        run_local_tool(patch_page),
+        patch_page,
     ));
 
     reg.register(ToolDef::new(
@@ -496,7 +468,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["ref", "base_version", "properties", "note"]
         }),
         false,
-        run_local_tool(set_properties),
+        set_properties,
     ));
 
     reg.register(ToolDef::new(
@@ -519,7 +491,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["title", "body"]
         }),
         false,
-        run_local_tool(create_page),
+        create_page,
     ));
 
     reg.register(ToolDef::new(
@@ -539,7 +511,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["title", "body"]
         }),
         false,
-        run_local_tool(capture_note),
+        capture_note,
     ));
 
     reg.register(ToolDef::new(
@@ -564,7 +536,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["ref"]
         }),
         false,
-        run_local_tool(file_capture),
+        file_capture,
     ));
 
     reg.register(ToolDef::new(
@@ -655,7 +627,7 @@ pub fn register(reg: &mut ToolRegistry) {
             }
         }),
         false,
-        run_local_tool(daily_note),
+        daily_note,
     ));
 
     reg.register(ToolDef::new(
@@ -671,7 +643,7 @@ pub fn register(reg: &mut ToolRegistry) {
             }
         }),
         false,
-        run_local_tool(librarian_pass),
+        librarian_pass,
     ));
 
     // -----------------------------------------------------------------------
@@ -722,7 +694,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["ref", "version_id", "base_version"]
         }),
         false,
-        run_local_tool(restore_page_version),
+        restore_page_version,
     ));
 
     reg.register(ToolDef::new(
@@ -800,7 +772,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["ref", "version_id"]
         }),
         false,
-        run_local_tool(withdraw_suggestion),
+        withdraw_suggestion,
     ));
 
     reg.register(ToolDef::new(
@@ -864,7 +836,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["canvas_id"]
         }),
         false,
-        run_local_tool(promote_canvas),
+        promote_canvas,
     ));
 
     reg.register(ToolDef::new(
@@ -999,7 +971,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["sync_id"]
         }),
         false,
-        run_local_tool(sync_folder_now),
+        sync_folder_now,
     ));
 
     // -----------------------------------------------------------------------
@@ -1122,7 +1094,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "required": ["updates"]
         }),
         false,
-        run_local_tool(update_base_properties),
+        update_base_properties,
     ));
 
     // -----------------------------------------------------------------------
@@ -2646,68 +2618,35 @@ async fn chat_turn(deps: &Deps, caller: &Caller) -> Result<Option<Uuid>, McpErro
 }
 
 fn wiki_service(deps: &Deps) -> Arc<wiki::Service> {
-    if let Some(svc) = deps.extension::<wiki::Service>() {
-        return svc;
-    }
-    let art = artifacts::Service {
-        pool: deps.pool.clone(),
-        blobs: deps.blobs.clone(),
-        bucket: "artifacts".to_owned(),
-    };
-    Arc::new(wiki::Service::new(deps.pool.clone(), art))
+    Arc::clone(&deps.services.wiki)
 }
 
 fn sheets_service(deps: &Deps) -> Arc<sheets::Service> {
-    if let Some(svc) = deps.extension::<sheets::Service>() {
-        return svc;
-    }
-    let mut svc = sheets::Service::new(deps.pool.clone());
-    svc.wiki = Some((*wiki_service(deps)).clone());
-    Arc::new(svc)
+    Arc::clone(&deps.services.sheets)
 }
 
 fn designs_service(deps: &Deps) -> Arc<designs::Service> {
-    if let Some(svc) = deps.extension::<designs::Service>() {
-        return svc;
-    }
-    Arc::new(designs::Service::new(deps.pool.clone(), None))
+    Arc::clone(&deps.services.designs)
 }
 
 fn home_service(deps: &Deps) -> Arc<home::Service> {
-    if let Some(svc) = deps.extension::<home::Service>() {
-        return svc;
-    }
-    Arc::new(home::Service::new(deps.pool.clone()))
+    Arc::clone(&deps.services.home)
 }
 
 fn retention_service(deps: &Deps) -> Result<Arc<retention::Service>, McpError> {
-    if let Some(svc) = deps.extension::<retention::Service>() {
-        return Ok(svc);
-    }
-    let fetcher = linkpreview::Fetcher::new()
-        .map_err(|e| McpError::internal(format!("init linkpreview fetcher: {e}")))?;
-    Ok(Arc::new(retention::Service::new(
-        deps.pool.clone(),
-        Arc::new(fetcher),
-        None,
-    )))
+    Ok(Arc::clone(&deps.services.retention))
 }
 
 fn folder_sync_service(deps: &Deps) -> Arc<folder_sync::FolderSyncService> {
-    if let Some(svc) = deps.extension::<folder_sync::FolderSyncService>() {
-        return svc;
-    }
-    Arc::new(folder_sync::FolderSyncService::new(
-        (*wiki_service(deps)).clone(),
-    ))
+    Arc::clone(&deps.services.folder_sync)
 }
 
-fn memory_service(deps: &Deps) -> memory::Service {
-    memory::Service::new(deps.pool.clone())
+fn memory_service(deps: &Deps) -> Arc<memory::Service> {
+    Arc::clone(&deps.services.memory)
 }
 
-fn canvas_service(deps: &Deps) -> canvas::Service {
-    canvas::Service::new(deps.pool.clone())
+fn canvas_service(deps: &Deps) -> Arc<canvas::Service> {
+    Arc::clone(&deps.services.canvas)
 }
 
 fn review_outside_person_chat() -> bool {
@@ -3213,9 +3152,8 @@ async fn search_knowledge(ctx: ToolContext, args: Value) -> Result<Value, McpErr
     )
     .await?;
 
-    if let Some(sem) = ctx.deps.extension::<semantic::Service>()
-        && (input.kinds.is_empty() || input.kinds.iter().any(|k| k == "note"))
-    {
+    if input.kinds.is_empty() || input.kinds.iter().any(|k| k == "note") {
+        let sem = &ctx.deps.services.semantic;
         let pv = pageview::from();
         if let Ok(sem_matches) = sem
             .search_pages(
@@ -6803,10 +6741,12 @@ async fn search_memory(ctx: ToolContext, args: Value) -> Result<Value, McpError>
         )
         .await?;
 
-    if let Some(sem) = ctx.deps.extension::<semantic::Service>()
-        && !input.query.trim().is_empty()
+    if !input.query.trim().is_empty()
         && !input.include_retired
-        && let Ok(sem_matches) = sem
+        && let Ok(sem_matches) = ctx
+            .deps
+            .services
+            .semantic
             .search_memories(&owner, &input.r#type, None, &input.query, limit as usize)
             .await
         && !sem_matches.is_empty()
@@ -7107,12 +7047,7 @@ async fn search_workspace(ctx: ToolContext, args: Value) -> Result<Value, McpErr
         .ok_or_else(|| {
             McpError::conflict("search_workspace only works in a chat or workflow step")
         })?;
-    let Some(sem) = ctx.deps.extension::<semantic::Service>() else {
-        return Ok(json!({
-            "items": [],
-            "note": "Local semantic index is not active.",
-        }));
-    };
+    let sem = &ctx.deps.services.semantic;
     let query = input.query.trim();
     if query.is_empty() {
         return Err(AppError::invalid("query", "give a query to search").into());
@@ -7188,9 +7123,7 @@ async fn recall_context(ctx: ToolContext, args: Value) -> Result<Value, McpError
         .ok_or_else(|| {
             McpError::conflict("recall_context only works in a chat or workflow step")
         })?;
-    let Some(sem) = ctx.deps.extension::<semantic::Service>() else {
-        return Ok(json!({ "items": [] }));
-    };
+    let sem = &ctx.deps.services.semantic;
     let limit = if input.limit <= 0 || input.limit > 20 {
         8
     } else {
@@ -7859,14 +7792,8 @@ async fn web_search(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
         format!("site:{domain} {query}")
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(WEB_SEARCH_TIMEOUT)
-        .user_agent("Vesper/1.0")
-        .build()
-        .map_err(|e| McpError::internal(format!("build http client: {e}")))?;
-
     let (provider, raw_items) = execute_web_search(
-        &client,
+        &ctx.deps.services.http_client,
         ctx.deps.web_search_endpoint.as_deref(),
         &effective_query,
         limit,

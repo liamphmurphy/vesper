@@ -5724,6 +5724,7 @@ dependencies = [
  "vesper-core",
  "vesper-customapps",
  "vesper-db",
+ "vesper-desktop",
  "vesper-dev",
  "vesper-harness",
  "vesper-http",
@@ -5904,6 +5905,24 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "vesper-desktop"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "libc",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "vesper-core",
 ]
 
 [[package]]

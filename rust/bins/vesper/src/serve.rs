@@ -15,7 +15,7 @@ use vesper_core::blob;
 use vesper_core::config::{Config, isolates_backend};
 use vesper_core::secrets::SecretBox;
 use vesper_db::identity;
-use vesper_http::{AppState, router, session};
+use vesper_http::{AppState, ApplicationServices, ApplicationServicesConfig, router, session};
 use vesper_realtime::hub::Hub;
 
 use crate::commands::{Shutdown, connect, go_duration, sign_in_link};
@@ -92,6 +92,12 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
     }
 
     let isolated = isolates_backend(&cfg.runner.backend);
+    let services_cfg = ApplicationServicesConfig::new(pool.clone())
+        .with_blobs(Some(Arc::clone(&blobs)))
+        .with_secrets_key(secret_box.clone())
+        .with_public_url(cfg.public_url.as_str())
+        .with_artifact_bucket(cfg.blob.artifact_bucket.clone());
+    let services = Arc::new(ApplicationServices::try_new(services_cfg)?);
     let secrets_svc = vesper_db::secrets::Service::new(pool.clone(), secret_box.clone());
     let media_svc = wiring::build_media_service(pool.clone(), secrets_svc);
     let speech_broker = Arc::new(vesper_comms::speech::Broker::new(Duration::from_secs(120)));
@@ -115,6 +121,7 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
         },
     )
     .with_urls(cfg.public_url.as_str(), cfg.web_url.as_str())
+    .with_services(services)
     .with_usage(usage)
     .with_codegraph(codegraph)
     .with_speech_broker(Arc::clone(&speech_broker))
@@ -133,7 +140,6 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
         cancel: bg_cancel.clone(),
     })
     .await;
-
     state.anonymous_api = cfg.no_sign_in;
     let exe_dir = std::env::current_exe()
         .ok()

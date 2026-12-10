@@ -19,18 +19,14 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use uuid::Uuid;
-use vesper_comms::media::providers::gemini;
 use vesper_comms::media::{
-    Descriptor, MusicLength, MusicRunner, Registry as MediaRegistry, ResolveError,
-    Service as MediaService, SpeechGenerator, SpeechRequest, StartChatMusicInput,
-    register_local_mlx_placeholder,
+    Descriptor, MusicLength, MusicRunner, ResolveError, Service as MediaService, SpeechGenerator,
+    SpeechRequest, StartChatMusicInput,
 };
 use vesper_comms::speech::{MAX_WORDS as SPEECH_MAX_WORDS, cache_hash, speakable, split_lead};
 use vesper_core::blob::BlobError;
-use vesper_core::secrets::SecretBox;
 use vesper_db::identity::User;
 use vesper_db::models::{ChatAudioJob, ChatVideoFrame, ChatVideoJob};
-use vesper_db::secrets::Service as SecretsService;
 use vesper_proto::error::ErrorCode;
 use vesper_runner::personas::store::get_persona;
 use vesper_runner::runs::image_engine::{
@@ -173,43 +169,12 @@ async fn read_optional_json_body<T: serde::de::DeserializeOwned>(
     Ok(Some(val))
 }
 
-fn secret_box_from_env() -> Result<Option<SecretBox>, ApiError> {
-    let raw = std::env::var("SECRETS_KEY").unwrap_or_default();
-    SecretBox::new(&raw).map_err(|e| ApiError::internal("secrets key", e))
-}
-
-fn secrets_service(state: &AppState) -> Result<SecretsService, ApiError> {
-    let box_opt = secret_box_from_env()?;
-    Ok(SecretsService::new(
-        state.pool.clone(),
-        box_opt.map(Arc::new),
-    ))
-}
-
-fn default_media_registry() -> Arc<MediaRegistry> {
-    let reg = MediaRegistry::new();
-    gemini::register(&reg, gemini::Options::default());
-    register_local_mlx_placeholder(&reg);
-    Arc::new(reg)
-}
-
-fn media_service(state: &AppState) -> Result<MediaService, ApiError> {
-    let secrets = secrets_service(state)?;
-    Ok(MediaService::new(
-        state.pool.clone(),
-        Some(secrets),
-        Some(default_media_registry()),
-    ))
+fn media_service(state: &AppState) -> Result<Arc<MediaService>, ApiError> {
+    Ok(Arc::clone(&state.services.media))
 }
 
 pub(crate) fn music_runner(state: &AppState) -> Result<MusicRunner, ApiError> {
-    let svc = media_service(state)?;
-    Ok(MusicRunner::new(
-        svc,
-        state.pool.clone(),
-        Some(Arc::clone(&state.blobs)),
-        ARTIFACT_BUCKET,
-    ))
+    Ok((*state.services.music).clone())
 }
 
 async fn own_chat(pool: &PgPool, user: &User, id: Uuid) -> Result<ChatSession, ApiError> {

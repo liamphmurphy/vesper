@@ -25,16 +25,21 @@ use vesper_core::config::{BlobConfig, Config, isolates_backend};
 use vesper_core::error::AppError;
 use vesper_core::pgembed;
 use vesper_core::secrets::SecretBox;
+use vesper_desktop::paths::DesktopDirs;
 use vesper_dev::packs::{ExistingInventory, Pack, SCHEMA_VERSION_V1};
 use vesper_dev::transfer::{
     Exporter, Importer, Manifest, decrypt_archive_to_temp, inspect_archive_path, is_encrypted_file,
     key_fingerprint,
 };
-use vesper_http::{AppState, CompanionRuntimeInfo, router as http_router, runs_service, session};
+use vesper_http::{
+    AppState, ApplicationServices, ApplicationServicesConfig, CompanionRuntimeInfo,
+    router as http_router, runs_service, session,
+};
 use vesper_realtime::hub::Hub;
 use vesper_runner::codegraph::NativeCodeGraphEngine;
 use vesper_runner::doctor;
 use vesper_runner::engine::backend::{Backend, Fake};
+use vesper_runner::engine::bwrap::BwrapBackend;
 use vesper_runner::engine::microvm_backend::{
     DEFAULT_CACHE_DROP_DELAY, DEFAULT_PAUSE_SETTLE_DELAY, MicroVm, MicroVmConfig,
 };
@@ -43,6 +48,7 @@ use vesper_runner::engine::runner_lifecycle::{
     AttachmentStore, BackendCaps, Blobs, Config as RunnerConfig, Runner,
 };
 use vesper_runner::engine::warm_session::DEFAULT_WARM_SESSION_TTL;
+use vesper_runner::microvm::kvm::{KvmDriver, KvmDriverConfig, KvmVmmKind, check_kvm_device};
 use vesper_runner::microvm::{CacheStore, CacheStoreConfig, Driver, INTERNAL_API_HOST, VzDriver};
 use vesper_runner::runs::Service as RunsService;
 use vesper_runner::vmdeps::{ChannelResolver, DEFAULT_NIXPKGS_REV, HydraChannelResolver};
@@ -203,19 +209,9 @@ fn read_backup_password(password_file: Option<&Path>) -> anyhow::Result<String> 
 }
 
 fn default_app_data_dir() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        #[cfg(target_os = "macos")]
-        {
-            return PathBuf::from(home).join("Library/Application Support/Vesper");
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            return PathBuf::from(home).join(".local/share/vesper");
-        }
-    }
-    PathBuf::from(".vesper-app")
+    DesktopDirs::resolve()
+        .map(|d| d.data_dir)
+        .unwrap_or_else(|_| PathBuf::from(".vesper-app"))
 }
 
 pub fn is_loopback_host_port(addr: &str) -> bool {
@@ -376,6 +372,71 @@ async fn build_microvm_backend(
     .await
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectedVmDriver {
+    Vz,
+    Kvm(Option<KvmVmmKind>),
+}
+
+fn select_vm_driver(vm_driver_cfg: &str, is_macos: bool) -> SelectedVmDriver {
+    match vm_driver_cfg.trim().to_ascii_lowercase().as_str() {
+        "vz" => SelectedVmDriver::Vz,
+        "cloud-hypervisor" => SelectedVmDriver::Kvm(Some(KvmVmmKind::CloudHypervisor)),
+        "firecracker" => SelectedVmDriver::Kvm(Some(KvmVmmKind::Firecracker)),
+        "kvm" => SelectedVmDriver::Kvm(None),
+        _ => {
+            if is_macos {
+                SelectedVmDriver::Vz
+            } else {
+                SelectedVmDriver::Kvm(None)
+            }
+        }
+    }
+}
+
+fn build_kvm_driver(
+    cfg: &Config,
+    vm_dir: &Path,
+    preferred: Option<KvmVmmKind>,
+) -> anyhow::Result<Arc<dyn Driver>> {
+    let state_dir = vm_dir.join("kvm");
+    let explicit_bin = cfg.runner.kvm_bin.trim();
+    let explicit_virtiofsd = {
+        let s = cfg.runner.virtiofsd_bin.trim();
+        (!s.is_empty()).then(|| PathBuf::from(s))
+    };
+
+    if !explicit_bin.is_empty() {
+        check_kvm_device(Path::new("/dev/kvm"))?;
+        let kind = preferred.unwrap_or_else(|| {
+            if explicit_bin.to_ascii_lowercase().contains("firecracker") {
+                KvmVmmKind::Firecracker
+            } else {
+                KvmVmmKind::CloudHypervisor
+            }
+        });
+        let mut drv_cfg = KvmDriverConfig::new(kind, PathBuf::from(explicit_bin), state_dir);
+        drv_cfg.virtiofsd_bin = explicit_virtiofsd;
+        return Ok(Arc::new(KvmDriver::new(drv_cfg)));
+    }
+
+    let driver = KvmDriver::detect_with_state_dir(state_dir.clone())?;
+    if let Some(want) = preferred
+        && driver.config().vmm_kind != want
+    {
+        let mut drv_cfg = KvmDriverConfig::new(want, want.default_bin_name(), state_dir);
+        drv_cfg.virtiofsd_bin =
+            explicit_virtiofsd.or_else(|| driver.config().virtiofsd_bin.clone());
+        return Ok(Arc::new(KvmDriver::new(drv_cfg)));
+    }
+    if let Some(vfs) = explicit_virtiofsd {
+        let mut drv_cfg = driver.config().clone();
+        drv_cfg.virtiofsd_bin = Some(vfs);
+        return Ok(Arc::new(KvmDriver::new(drv_cfg)));
+    }
+    Ok(Arc::new(driver))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn build_microvm_backend_with_rootfs(
     cfg: &Config,
@@ -392,20 +453,35 @@ async fn build_microvm_backend_with_rootfs(
     let kernel_path = vz::resolve_kernel_path(&cfg.runner.kernel_path, data_dir, exe_dir)
         .ok_or_else(|| anyhow!("microvm kernel (vmlinux) not found"))?;
 
-    let (socket_path, vz_proc) = if let Ok(sock) = std::env::var("VESPER_VZ_SOCKET")
-        && !sock.trim().is_empty()
-    {
-        (PathBuf::from(sock.trim()), None)
-    } else {
-        let env_bin = std::env::var("VESPER_VZ_BIN").ok();
-        let vz_bin = vz::resolve_vz_bin(env_bin.as_deref(), exe_dir)
-            .ok_or_else(|| anyhow!("vesper-vz helper binary not found (set VESPER_VZ_BIN or stage macos/staged/bin/vesper-vz)"))?;
-        let sock = vm_dir.join("vesper-vz.sock");
-        let proc = VzProcess::spawn(&vz_bin, sock.clone()).await?;
-        (sock, Some(proc))
+    let (driver, vz_proc): (Arc<dyn Driver>, Option<VzProcess>) = match select_vm_driver(
+        &cfg.runner.vm_driver,
+        cfg!(target_os = "macos"),
+    ) {
+        SelectedVmDriver::Vz => {
+            let (socket_path, vz_proc) = if let Ok(sock) = std::env::var("VESPER_VZ_SOCKET")
+                && !sock.trim().is_empty()
+            {
+                (PathBuf::from(sock.trim()), None)
+            } else {
+                let env_bin = std::env::var("VESPER_VZ_BIN").ok();
+                let vz_bin = vz::resolve_vz_bin(env_bin.as_deref(), exe_dir).ok_or_else(
+                        || {
+                            anyhow!(
+                                "vesper-vz helper binary not found (set VESPER_VZ_BIN or stage macos/staged/bin/vesper-vz)"
+                            )
+                        },
+                    )?;
+                let sock = vm_dir.join("vesper-vz.sock");
+                let proc = VzProcess::spawn(&vz_bin, sock.clone()).await?;
+                (sock, Some(proc))
+            };
+            (Arc::new(VzDriver::new(socket_path)), vz_proc)
+        }
+        SelectedVmDriver::Kvm(preferred) => {
+            let drv = build_kvm_driver(cfg, vm_dir, preferred)?;
+            (drv, None)
+        }
     };
-
-    let driver: Arc<dyn Driver> = Arc::new(VzDriver::new(socket_path));
     let cache_store = CacheStore::new(CacheStoreConfig {
         dir: vm_dir.join("caches"),
         ..CacheStoreConfig::default()
@@ -489,6 +565,13 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
             caps.turn_gate = Some(Arc::clone(&fake) as _);
             fake
         }
+        "bwrap" => {
+            if !BwrapBackend::is_available() {
+                bail!("runner backend \"bwrap\" requested, but `bwrap` was not found on PATH");
+            }
+            mcp_url = host_mcp_url.clone();
+            Arc::new(BwrapBackend::new(data_dir))
+        }
         "microvm" => {
             mcp_url = std::env::var("RUNNER_MCP_URL")
                 .ok()
@@ -516,8 +599,55 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
             microvm_handle = Some(Arc::clone(&mv));
             mv
         }
+        "auto" => {
+            let vm_dir = if cfg.runner.vm_dir.trim().is_empty() {
+                data_dir.join("vm")
+            } else {
+                PathBuf::from(cfg.runner.vm_dir.trim())
+            };
+            let vm_mcp_url = std::env::var("RUNNER_MCP_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("http://{INTERNAL_API_HOST}/mcp"));
+            match build_microvm_backend(
+                &cfg,
+                &vm_dir,
+                None,
+                exe_dir.as_deref(),
+                vm_mcp_url.clone(),
+                None,
+                cfg.public_url.clone(),
+                &harness_secrets,
+                false,
+            )
+            .await
+            {
+                Ok((mv, proc, _rootfs)) => {
+                    mcp_url = vm_mcp_url;
+                    caps = microvm_caps(&mv);
+                    vz_proc = proc;
+                    microvm_handle = Some(Arc::clone(&mv));
+                    mv
+                }
+                Err(vm_err) if cfg!(target_os = "linux") && BwrapBackend::is_available() => {
+                    tracing::warn!(
+                        err = %vm_err,
+                        "microVM driver unavailable; falling back to rootless bwrap sandbox"
+                    );
+                    mcp_url = host_mcp_url.clone();
+                    Arc::new(BwrapBackend::new(data_dir))
+                }
+                Err(vm_err) => {
+                    return Err(vm_err.context(
+                        "RUNNER_BACKEND=auto found no usable microVM driver or rootless bwrap sandbox",
+                    ));
+                }
+            }
+        }
         other => {
-            bail!("runner backend {other:?} is not supported (want \"fake\" or \"microvm\")");
+            bail!(
+                "runner backend {other:?} is not supported (want \"fake\", \"bwrap\", \"microvm\", or \"auto\")"
+            );
         }
     };
 
@@ -1170,8 +1300,18 @@ async fn run_app_with_db(
         .is_some_and(|v| v.trim() == "1");
     let harness_secrets = WorkspaceSecrets::new(pool.clone(), secret_box.clone());
     let backend_env = std::env::var("RUNNER_BACKEND").unwrap_or_default();
-    let is_fake = backend_env.trim().eq_ignore_ascii_case("fake");
+    let backend_norm = backend_env.trim().to_ascii_lowercase();
+    let is_fake = backend_norm == "fake";
+    let is_bwrap = backend_norm == "bwrap";
     let require_harness_key = !is_fake;
+
+    let services_cfg = ApplicationServicesConfig::new(pool.clone())
+        .with_blobs(Some(Arc::clone(&blobs)))
+        .with_secrets_key(secret_box.clone())
+        .with_public_url(base_url.as_str())
+        .with_data_dir(Some(data_dir.to_path_buf()))
+        .with_artifact_bucket(cfg.blob.artifact_bucket.clone());
+    let services = Arc::new(ApplicationServices::try_new(services_cfg)?);
 
     let media_svc = wiring::build_media_service(pool.clone(), secrets_svc);
     let speech_broker = Arc::new(vesper_comms::speech::Broker::new(Duration::from_secs(120)));
@@ -1199,6 +1339,7 @@ async fn run_app_with_db(
         },
     )
     .with_urls(base_url.as_str(), base_url.as_str())
+    .with_services(services)
     .with_usage(usage)
     .with_codegraph(codegraph)
     .with_speech_broker(Arc::clone(&speech_broker))
@@ -1295,7 +1436,7 @@ async fn run_app_with_db(
 
     if !disable_runner {
         let host_mcp_url = format!("{base_url}/mcp");
-        let mcp_url = if is_fake {
+        let mcp_url = if is_fake || is_bwrap {
             host_mcp_url.clone()
         } else {
             format!("http://{INTERNAL_API_HOST}/mcp")
@@ -1400,6 +1541,42 @@ async fn run_app_with_db(
             runner_task = Some(tokio::spawn(async move {
                 if let Err(err) = runner.run(cancel).await {
                     tracing::warn!(err = %err, "embedded runner stopped with error");
+                }
+                starting_done.store(false, Ordering::SeqCst);
+            }));
+        } else if is_bwrap {
+            if let Ok(mut g) = rootfs_status.write() {
+                *g = RootfsStatus::ready(&data_dir.join("images"));
+            }
+            let bwrap = Arc::new(BwrapBackend::new(data_dir.join("runs")));
+            let mut runner = Runner::new(rcfg, pool.clone(), bwrap).with_local_leases(local_leases);
+            runner.chat_refs = vesper_http::chat_ports::canvas_chat_refs();
+            let blob_adapter = Arc::new(BlobAdapter(Arc::clone(&blobs)));
+            runner.blobs = Some(Arc::clone(&blob_adapter) as _);
+            runner.attachments = Some(blob_adapter as _);
+            runner.events = Some(Arc::new(hub.clone()));
+            runner.secret_box = secret_box;
+            crate::wiring::wire_runner_collaborators(
+                &mut runner,
+                &crate::wiring::github_api_url_from_env(),
+            );
+            configure_runner(&mut runner, &harness_secrets);
+            configure_runner_runs(&mut runner, &runner_runs);
+            runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
+            runner.media = Some(media_adapter as _);
+            if let Some(recall) = recall_adapter {
+                runner.recall = Some(recall as _);
+            }
+            runner.design_drafts = Some(designs_adapter as _);
+            runner.playground_auth = Some(Arc::clone(&session_auth) as _);
+            runner.terminal_auth = Some(session_auth as _);
+            runner.on_heartbeat = Some(on_heartbeat);
+            let runner = Arc::new(runner);
+            let cancel = runner_cancel.clone();
+            let starting_done = Arc::clone(&runner_starting);
+            runner_task = Some(tokio::spawn(async move {
+                if let Err(err) = runner.run(cancel).await {
+                    tracing::warn!(err = %err, "embedded bwrap runner stopped with error");
                 }
                 starting_done.store(false, Ordering::SeqCst);
             }));
@@ -1822,6 +1999,22 @@ mod tests {
             let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
             assert_eq!(bytes.as_ref(), b"unknown host", "host={bad}");
         }
+    }
+
+    #[test]
+    fn select_vm_driver_matches_platform_and_explicit_overrides() {
+        assert_eq!(select_vm_driver("auto", true), SelectedVmDriver::Vz);
+        assert_eq!(select_vm_driver("auto", false), SelectedVmDriver::Kvm(None));
+        assert_eq!(select_vm_driver("vz", false), SelectedVmDriver::Vz);
+        assert_eq!(select_vm_driver("kvm", true), SelectedVmDriver::Kvm(None));
+        assert_eq!(
+            select_vm_driver("cloud-hypervisor", false),
+            SelectedVmDriver::Kvm(Some(KvmVmmKind::CloudHypervisor))
+        );
+        assert_eq!(
+            select_vm_driver("firecracker", false),
+            SelectedVmDriver::Kvm(Some(KvmVmmKind::Firecracker))
+        );
     }
 
     #[test]

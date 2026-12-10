@@ -41,7 +41,7 @@ use vesper_dev::browserext::{
     ServiceError as BrowserExtServiceError, classify_action_gate, element_display_label,
     is_sensitive_input, untrusted,
 };
-use vesper_dev::checkpoints::{CheckpointError, Service as CheckpointsService};
+use vesper_dev::checkpoints::CheckpointError;
 use vesper_dev::evals::{
     CreateSuiteInput, EvalCase, RunInput as EvalRunInput, Service as EvalsService,
     builtin_preset_summaries,
@@ -107,7 +107,7 @@ const RESERVED_SECRET_HEADERS: &[&str] = &[
 
 /// Configurable polling intervals and timeouts for Co-Pilot browser tools
 /// (`browser_observe`, `browser_act`). Tests can attach an override via
-/// [`Deps::with_extension`].
+/// [`Deps::with_browser_copilot_timing`].
 #[derive(Clone, Copy, Debug)]
 pub struct BrowserCoPilotTiming {
     pub poll_interval: Duration,
@@ -128,9 +128,7 @@ impl Default for BrowserCoPilotTiming {
 }
 
 fn copilot_timing(deps: &Deps) -> BrowserCoPilotTiming {
-    deps.extension::<BrowserCoPilotTiming>()
-        .map(|t| *t)
-        .unwrap_or_default()
+    deps.browser_copilot_timing
 }
 
 // ---------------------------------------------------------------------------
@@ -1082,8 +1080,7 @@ async fn pr_workbench_github_token(deps: &Deps, ws: Uuid) -> Result<String, McpE
 }
 
 fn github_pr_service(deps: &Deps) -> Arc<GitHubPrService> {
-    deps.extension::<GitHubPrService>()
-        .unwrap_or_else(|| Arc::new(GitHubPrService::default()))
+    Arc::clone(&deps.services.github_pr)
 }
 
 #[derive(Deserialize)]
@@ -1484,8 +1481,7 @@ async fn draft_pr_thread_reply_tool(ctx: ToolContext, args: Value) -> Result<Val
 // ---------------------------------------------------------------------------
 
 fn war_room_service(deps: &Deps) -> Arc<WarRoomService> {
-    deps.extension::<WarRoomService>()
-        .unwrap_or_else(|| Arc::new(WarRoomService::new(deps.pool.clone())))
+    Arc::clone(&deps.services.war_room)
 }
 
 #[derive(FromRow)]
@@ -2371,8 +2367,7 @@ async fn browser_act_tool(ctx: ToolContext, args: Value) -> Result<Value, McpErr
 // ---------------------------------------------------------------------------
 
 fn evals_service(deps: &Deps) -> Arc<EvalsService> {
-    deps.extension::<EvalsService>()
-        .unwrap_or_else(|| Arc::new(EvalsService::new(deps.pool.clone())))
+    Arc::clone(&deps.services.evals)
 }
 
 async fn list_eval_suites_tool(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
@@ -2512,8 +2507,7 @@ async fn compare_eval_runs_tool(ctx: ToolContext, args: Value) -> Result<Value, 
 // ---------------------------------------------------------------------------
 
 fn skill_proposals_service(deps: &Deps) -> Arc<SkillProposalsService> {
-    deps.extension::<SkillProposalsService>()
-        .unwrap_or_else(|| Arc::new(SkillProposalsService::new(Some(deps.pool.clone()))))
+    Arc::clone(&deps.services.skill_proposals)
 }
 
 fn chat_speaker_persona_id(chat: &ChatSession) -> Option<Uuid> {
@@ -2984,10 +2978,7 @@ async fn list_turn_checkpoints_tool(ctx: ToolContext, args: Value) -> Result<Val
     if chat_id.is_nil() {
         return Err(McpError::invalid("chat_id: chat_id is required"));
     }
-    let svc = ctx
-        .deps
-        .extension::<CheckpointsService>()
-        .unwrap_or_else(|| Arc::new(CheckpointsService::new(Some(ctx.deps.pool.clone()), "")));
+    let svc = &ctx.deps.services.checkpoints;
     let items = svc
         .list_by_chat(ctx.caller.agent.workspace_id, chat_id)
         .await

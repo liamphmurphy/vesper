@@ -50,6 +50,7 @@ pub use error::ApiError;
 pub use health::Pinger;
 pub use middleware::CompanionAuth;
 pub use signin::{SIGN_IN_PAGE, SIGN_IN_PATH};
+pub use vesper_mcp::{ApplicationServices, ApplicationServicesConfig};
 
 /// Runtime status of the desktop app's mobile companion TLS listener (Go's
 /// `httpapi.CompanionRuntimeInfo`).
@@ -71,6 +72,7 @@ pub struct AppState {
     pub blobs: Arc<blob::Store>,
     pub runs: Arc<RunsService>,
     pub local_leases: Arc<LocalLeaseCoordinator>,
+    pub services: Arc<ApplicationServices>,
     pub mcp_deps: vesper_mcp::Deps,
     pub cli_auth: Arc<routes::companion_auth::CliAuthStore>,
     pub version: Arc<str>,
@@ -170,9 +172,17 @@ impl AppState {
     ) -> Self {
         let version: Arc<str> = version.into();
         let runs = Arc::new(runs_service(pool.clone(), Arc::clone(&blobs), configure));
-        let mcp_deps = vesper_mcp::Deps::new(pool.clone(), Arc::clone(&runs), hub.clone())
-            .with_blobs(Arc::clone(&blobs))
-            .with_version(Arc::clone(&version));
+        let services = Arc::new(ApplicationServices::new(
+            ApplicationServicesConfig::new(pool.clone()).with_blobs(Some(Arc::clone(&blobs))),
+        ));
+        let mcp_deps = vesper_mcp::Deps::new_with_services(
+            pool.clone(),
+            Arc::clone(&runs),
+            hub.clone(),
+            Arc::clone(&services),
+        )
+        .with_blobs(Arc::clone(&blobs))
+        .with_version(Arc::clone(&version));
         let checks: Vec<(String, Arc<dyn Pinger>)> = vec![
             ("postgres".to_owned(), Arc::new(pool.clone())),
             ("s3".to_owned(), Arc::clone(&blobs) as Arc<dyn Pinger>),
@@ -183,6 +193,7 @@ impl AppState {
             blobs,
             runs,
             local_leases: Arc::new(LocalLeaseCoordinator::default()),
+            services,
             mcp_deps,
             cli_auth: Arc::new(routes::companion_auth::CliAuthStore::default()),
             version,
@@ -220,9 +231,26 @@ impl AppState {
         public_url: impl Into<Arc<str>>,
         web_url: impl Into<Arc<str>>,
     ) -> Self {
-        self.public_url = public_url.into();
-        self.web_url = web_url.into();
+        let public_url: Arc<str> = public_url.into();
+        let web_url: Arc<str> = web_url.into();
+        let updated = Arc::new(
+            (*self.services)
+                .clone()
+                .with_public_url(self.pool.clone(), public_url.as_ref()),
+        );
+        self.services = Arc::clone(&updated);
+        self.mcp_deps.services = updated;
+        self.public_url = public_url;
+        self.web_url = web_url;
         self
+    }
+
+    fn update_services(&mut self, f: impl FnOnce(&mut ApplicationServices)) {
+        let mut next = (*self.services).clone();
+        f(&mut next);
+        let shared = Arc::new(next);
+        self.services = Arc::clone(&shared);
+        self.mcp_deps.services = shared;
     }
 
     /// Hands the API the design worker `vesper app` supervises.
@@ -232,8 +260,31 @@ impl AppState {
         url: impl Into<Arc<str>>,
         token: impl Into<Arc<str>>,
     ) -> Self {
-        self.design_worker = Some((url.into(), token.into()));
+        let url: Arc<str> = url.into();
+        let token: Arc<str> = token.into();
+        self.design_worker = Some((Arc::clone(&url), Arc::clone(&token)));
+        self.update_services(|s| {
+            let mut pdf = (*s.pdf_renderer).clone();
+            pdf.design_worker_url = url.to_string();
+            pdf.design_worker_token = token.to_string();
+            s.pdf_renderer = Arc::new(pdf);
+        });
         self
+    }
+
+    #[must_use]
+    pub fn with_services(mut self, services: Arc<ApplicationServices>) -> Self {
+        self.services = Arc::clone(&services);
+        self.mcp_deps.services = services;
+        self
+    }
+
+    #[must_use]
+    pub fn with_config(mut self, cfg: ApplicationServicesConfig) -> Self {
+        let public_url = Arc::clone(&cfg.public_url);
+        let services = Arc::new(ApplicationServices::new(cfg));
+        self.public_url = public_url;
+        self.with_services(services)
     }
 
     #[must_use]
@@ -262,7 +313,37 @@ impl AppState {
 
     #[must_use]
     pub fn with_secret_box(mut self, secret_box: Arc<SecretBox>) -> Self {
-        self.secret_box = Some(secret_box);
+        self.secret_box = Some(Arc::clone(&secret_box));
+        let pool = self.pool.clone();
+        let public_url = Arc::clone(&self.public_url);
+        let has_mail_override = self.mail.is_some();
+        self.update_services(|s| {
+            s.secrets_key = Some(Arc::clone(&secret_box));
+            let secrets_val =
+                vesper_db::secrets::Service::new(pool.clone(), Some(Arc::clone(&secret_box)));
+            s.secrets = Arc::new(secrets_val.clone());
+            if !has_mail_override {
+                s.mail = Arc::new(vesper_comms::mail::service::Service::new(
+                    pool.clone(),
+                    Some(Arc::clone(&secret_box)),
+                ));
+            }
+            s.calendar = Arc::new(vesper_comms::calendar::Service::new(
+                pool.clone(),
+                secrets_val,
+            ));
+            s.db_studio = Arc::new(vesper_customapps::dbstudio::Service::new(
+                pool.clone(),
+                Some(Arc::clone(&secret_box)),
+            ));
+            if let Ok(conn) = vesper_comms::connectors::Service::new(
+                pool.clone(),
+                Some(secret_box),
+                public_url.as_ref(),
+            ) {
+                s.connectors = Some(Arc::new(conn));
+            }
+        });
         self
     }
 
@@ -274,7 +355,13 @@ impl AppState {
 
     #[must_use]
     pub fn with_pdf_fonts_dir(mut self, dir: PathBuf) -> Self {
+        let fonts_str = dir.to_string_lossy().into_owned();
         self.pdf_fonts_dir = Some(dir);
+        self.update_services(|s| {
+            let mut pdf = (*s.pdf_renderer).clone();
+            pdf.fonts_dir = fonts_str;
+            s.pdf_renderer = Arc::new(pdf);
+        });
         self
     }
 
@@ -310,7 +397,8 @@ impl AppState {
 
     #[must_use]
     pub fn with_semantic(mut self, semantic: Arc<vesper_knowledge::semantic::Service>) -> Self {
-        self.semantic = Some(semantic);
+        self.semantic = Some(Arc::clone(&semantic));
+        self.update_services(|s| s.semantic = semantic);
         self
     }
 
@@ -319,19 +407,22 @@ impl AppState {
         mut self,
         folder_sync: Arc<vesper_knowledge::wiki::FolderSyncService>,
     ) -> Self {
-        self.folder_sync = Some(folder_sync);
+        self.folder_sync = Some(Arc::clone(&folder_sync));
+        self.update_services(|s| s.folder_sync = folder_sync);
         self
     }
 
     #[must_use]
     pub fn with_msg_bridge(mut self, msg_bridge: Arc<vesper_comms::msgbridge::Service>) -> Self {
-        self.msg_bridge = Some(msg_bridge);
+        self.msg_bridge = Some(Arc::clone(&msg_bridge));
+        self.update_services(|s| s.msg_bridge = msg_bridge);
         self
     }
 
     #[must_use]
     pub fn with_mail(mut self, mail: Arc<vesper_comms::mail::service::Service>) -> Self {
-        self.mail = Some(mail);
+        self.mail = Some(Arc::clone(&mail));
+        self.update_services(|s| s.mail = mail);
         self
     }
 
@@ -506,4 +597,60 @@ pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
     ];
     out.extend(routes::registered_openapi_routes());
     out
+}
+
+#[cfg(test)]
+mod services_di_tests {
+    use std::sync::Arc;
+
+    use sqlx::postgres::PgPoolOptions;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn app_state_and_mcp_deps_share_single_application_services() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
+            .expect("lazy pool");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let blobs = Arc::new(blob::Store::with_dir(tmp.path(), Vec::new()));
+        let hub = Hub::new();
+
+        let state = AppState::new(pool.clone(), hub, blobs, "0.1.0-test");
+        assert!(Arc::ptr_eq(&state.services, &state.mcp_deps.services));
+        assert!(state.services.connectors.is_some());
+
+        let updated = state.with_urls("https://vesper.example.com", "https://vesper.example.com");
+        assert!(Arc::ptr_eq(&updated.services, &updated.mcp_deps.services));
+        assert!(updated.services.connectors.is_some());
+
+        let custom_cfg =
+            ApplicationServicesConfig::new(pool).with_public_url("https://custom.example.com");
+        let reconfigured = updated.with_config(custom_cfg);
+        assert!(Arc::ptr_eq(
+            &reconfigured.services,
+            &reconfigured.mcp_deps.services
+        ));
+        assert_eq!(
+            reconfigured.public_url.as_ref(),
+            "https://custom.example.com"
+        );
+    }
+
+    #[tokio::test]
+    async fn artifacts_and_wiki_futures_are_send_without_run_local() {
+        fn assert_send<T: Send>(_: &T) {}
+
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
+            .expect("lazy pool");
+        let services = ApplicationServices::new(ApplicationServicesConfig::new(pool));
+        let actor = vesper_knowledge::artifacts::Actor {
+            kind: "user".to_owned(),
+            id: uuid::Uuid::nil(),
+        };
+        let input = vesper_knowledge::artifacts::NewArtifact::default();
+        let fut = services.artifacts.create(uuid::Uuid::nil(), &actor, input);
+        assert_send(&fut);
+    }
 }

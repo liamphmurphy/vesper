@@ -5,6 +5,7 @@
 pub mod cache;
 pub mod driver;
 pub mod egress;
+pub mod kvm;
 pub mod macos_image;
 pub mod vz_client;
 
@@ -22,6 +23,7 @@ pub use egress::{
     INTERNAL_GIT_HOST, INTERNAL_MAC_HOST, INTERNAL_PLAYGROUND_HOST, SyntheticEntry, SyntheticTable,
     is_allowed_public_ip,
 };
+pub use kvm::{KvmDriver, KvmDriverConfig, KvmVm, KvmVmmKind};
 pub use macos_image::{
     MACOS_AUX_FILE, MACOS_CONFIG_FILE, MACOS_DISK_FILE, MacOsImage, is_macos_image_missing,
     load_macos_image,

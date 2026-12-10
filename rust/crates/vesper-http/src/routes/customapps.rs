@@ -27,7 +27,7 @@ use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_core::httpclient::{blocked_addr, is_local};
 use vesper_customapps::customapps::{
-    Capabilities, CreateInput, HlsRelay, Manifest, McpCallContext, Media, MediaBlobs, Mounts, Nix,
+    Capabilities, CreateInput, Manifest, McpCallContext, Media, MediaBlobs, Mounts, Nix,
     Service as CustomAppsService, SqlStatement, UpdateInput, classify_sql, classify_sql_batch,
     mode_for, valid_capability_key,
 };
@@ -245,14 +245,24 @@ pub fn router() -> Router<AppState> {
 // Service constructors & shared helpers
 // ---------------------------------------------------------------------------
 
-pub(crate) fn custom_apps_service(state: &AppState) -> CustomAppsService {
-    let mut svc = CustomAppsService::new(state.pool.clone());
+pub(crate) fn custom_apps_service(state: &AppState) -> Arc<CustomAppsService> {
+    let needs_override = state.custom_app_nix_scratch_dir.is_some()
+        || state
+            .custom_app_vm
+            .try_read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|_| ()))
+            .is_some()
+        || state.artifact_bucket.as_ref() != ARTIFACT_BUCKET;
+    if !needs_override {
+        return Arc::clone(&state.services.custom_apps);
+    }
+    let mut svc = (*state.services.custom_apps).clone();
     svc.media = Some(Media::new(
         state.pool.clone(),
         Arc::clone(&state.blobs) as Arc<dyn MediaBlobs>,
         state.artifact_bucket.as_ref(),
     ));
-    svc.hls_relay = Some(HlsRelay::new());
     let mut nix = Nix::new(state.pool.clone());
     nix.scratch_dir = state.custom_app_nix_scratch_dir.clone();
     svc.nix = Some(nix);
@@ -261,11 +271,17 @@ pub(crate) fn custom_apps_service(state: &AppState) -> CustomAppsService {
     {
         svc.set_vm(Some(Arc::clone(vm)));
     }
-    svc
+    Arc::new(svc)
 }
 
-pub(crate) fn db_studio_service(state: &AppState) -> DbStudioService {
-    DbStudioService::new(state.pool.clone(), state.secret_box.clone())
+pub(crate) fn db_studio_service(state: &AppState) -> Arc<DbStudioService> {
+    if state.secret_box.is_some() && state.services.secrets_key.is_none() {
+        return Arc::new(DbStudioService::new(
+            state.pool.clone(),
+            state.secret_box.clone(),
+        ));
+    }
+    Arc::clone(&state.services.db_studio)
 }
 
 fn no_store_json<T: Serialize + ?Sized>(status: StatusCode, value: &T) -> Response {
@@ -1063,12 +1079,9 @@ async fn get_custom_app_image(
         ));
     }
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(3))
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| ApiError::internal("build image client", e))?;
-    let resp = client
+    let resp = state
+        .services
+        .http_client
         .get(parsed.as_str())
         .header(header::USER_AGENT, "Vesper")
         .send()
@@ -1227,8 +1240,9 @@ async fn start_custom_app_media_relay(
         .await
         .map_err(ApiError::from)?;
     let blobs = Arc::clone(&state.blobs);
-    let relay = HlsRelay::new();
-    let relayed = relay
+    let relayed = state
+        .services
+        .hls_relay
         .start_media(
             app_id,
             media_id,
@@ -1267,7 +1281,9 @@ async fn stop_custom_app_media_relay(
 ) -> Handled {
     let u = acting_user(&ext)?;
     let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
-    HlsRelay::new()
+    state
+        .services
+        .hls_relay
         .stop_media(app_id, relay_id)
         .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -1280,7 +1296,9 @@ async fn get_custom_app_hls_stream(
 ) -> Handled {
     let u = acting_user(&ext)?;
     let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
-    let st = HlsRelay::new()
+    let st = state
+        .services
+        .hls_relay
         .get(app_id, stream_id)
         .map_err(ApiError::from)?;
     Ok(json_response(StatusCode::OK, &st))
@@ -1293,7 +1311,9 @@ async fn stop_custom_app_hls_stream(
 ) -> Handled {
     let u = acting_user(&ext)?;
     let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
-    HlsRelay::new()
+    state
+        .services
+        .hls_relay
         .stop(app_id, stream_id)
         .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT.into_response())

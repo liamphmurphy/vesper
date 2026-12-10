@@ -27,7 +27,6 @@ use vesper_knowledge::canvas::Service as CanvasService;
 use vesper_knowledge::designs::Service as DesignsService;
 use vesper_knowledge::docs::Service as DocsService;
 use vesper_knowledge::home::{PostCardInput, Service as HomeService};
-use vesper_knowledge::linkpreview::Fetcher as LinkPreviewFetcher;
 use vesper_knowledge::memory::{
     Input as MemoryInput, Owner as MemoryOwner, Patch as MemoryPatch, Query as MemoryQuery,
     Scope as MemoryScope, Service as MemoryService, Source as MemorySource,
@@ -450,41 +449,29 @@ pub fn router() -> Router<AppState> {
 // Service constructors & shared helpers
 // ---------------------------------------------------------------------------
 
-async fn run_local<F, Fut, T>(f: F) -> T
-where
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = T>,
-    T: Send + 'static,
-{
-    // spawn_blocking starts a new task, so carry the request's knowledge
-    // viewer (a task-local) across explicitly.
-    let viewer = vesper_core::pageview::from();
-    let handle = tokio::runtime::Handle::current();
-    match tokio::task::spawn_blocking(move || {
-        let local = tokio::task::LocalSet::new();
-        handle.block_on(local.run_until(vesper_core::pageview::with(viewer, f())))
-    })
-    .await
-    {
-        Ok(v) => v,
-        Err(e) => std::panic::resume_unwind(e.into_panic()),
+fn artifact_service(state: &AppState) -> Arc<ArtifactService> {
+    if state.artifact_bucket.as_ref() != state.services.artifacts.bucket {
+        return Arc::new(ArtifactService {
+            pool: state.pool.clone(),
+            blobs: Some(Arc::clone(&state.blobs)),
+            bucket: state.artifact_bucket.to_string(),
+        });
     }
+    Arc::clone(&state.services.artifacts)
 }
 
-fn artifact_service(state: &AppState) -> ArtifactService {
-    ArtifactService {
-        pool: state.pool.clone(),
-        blobs: Some(Arc::clone(&state.blobs)),
-        bucket: state.artifact_bucket.to_string(),
+pub(crate) fn wiki_service(state: &AppState) -> Arc<WikiService> {
+    if state.artifact_bucket.as_ref() != state.services.artifacts.bucket {
+        return Arc::new(WikiService::new(
+            state.pool.clone(),
+            (*artifact_service(state)).clone(),
+        ));
     }
+    Arc::clone(&state.services.wiki)
 }
 
-pub(crate) fn wiki_service(state: &AppState) -> WikiService {
-    WikiService::new(state.pool.clone(), artifact_service(state))
-}
-
-fn canvas_service(state: &AppState) -> CanvasService {
-    CanvasService::new(state.pool.clone())
+fn canvas_service(state: &AppState) -> Arc<CanvasService> {
+    Arc::clone(&state.services.canvas)
 }
 
 fn docs_service(state: &AppState) -> DocsService {
@@ -499,44 +486,37 @@ fn slides_service(state: &AppState) -> SlidesService {
     crate::chat_ports::slides_service(state)
 }
 
-pub(crate) fn sheets_service(state: &AppState) -> SheetsService {
-    SheetsService::new(state.pool.clone())
+pub(crate) fn sheets_service(state: &AppState) -> Arc<SheetsService> {
+    Arc::clone(&state.services.sheets)
 }
 
-fn memory_service(state: &AppState) -> MemoryService {
-    MemoryService::new(state.pool.clone())
+fn memory_service(state: &AppState) -> Arc<MemoryService> {
+    Arc::clone(&state.services.memory)
 }
 
 fn semantic_service(state: &AppState) -> Arc<SemanticService> {
-    if let Some(sem) = &state.semantic {
-        return Arc::clone(sem);
-    }
-    Arc::new(SemanticService::new(state.pool.clone(), None))
+    state
+        .semantic
+        .clone()
+        .unwrap_or_else(|| Arc::clone(&state.services.semantic))
 }
 
 #[allow(dead_code)]
 pub(crate) fn folder_sync_service(
     state: &AppState,
 ) -> Arc<vesper_knowledge::wiki::FolderSyncService> {
-    if let Some(fs) = &state.folder_sync {
-        return Arc::clone(fs);
-    }
-    Arc::new(vesper_knowledge::wiki::FolderSyncService::new(
-        wiki_service(state),
-    ))
+    state
+        .folder_sync
+        .clone()
+        .unwrap_or_else(|| Arc::clone(&state.services.folder_sync))
 }
 
-pub(crate) fn home_service(state: &AppState) -> HomeService {
-    HomeService::new(state.pool.clone())
+pub(crate) fn home_service(state: &AppState) -> Arc<HomeService> {
+    Arc::clone(&state.services.home)
 }
 
-#[allow(clippy::expect_used)]
-fn retention_service(state: &AppState) -> RetentionService {
-    RetentionService::new(
-        state.pool.clone(),
-        Arc::new(LinkPreviewFetcher::new().expect("link preview fetcher")),
-        None,
-    )
+fn retention_service(state: &AppState) -> Arc<RetentionService> {
+    Arc::clone(&state.services.retention)
 }
 
 fn parse_uuid(raw: &str, field: &str) -> Result<Uuid, ApiError> {
@@ -1210,25 +1190,23 @@ async fn create_artifact(
     let form = read_form(&headers, body).await?;
     let ws = user.workspace_id;
     let uid = user.id;
-    let svc_state = state.clone();
-    let created = run_local(move || async move {
-        let svc = artifact_service(&svc_state);
-        let actor = ArtifactActor {
-            kind: "user".to_owned(),
-            id: uid,
-        };
-        let input = NewArtifact {
-            r#type: form.str("type"),
-            title: form.str("title"),
-            summary: form.str("summary"),
-            version_label: form.str("version_label"),
-            content: form.content(),
-            ..Default::default()
-        };
-        svc.create(ws, &actor, input).await
-    })
-    .await
-    .map_err(ApiError::from)?;
+    let svc = artifact_service(&state);
+    let actor = ArtifactActor {
+        kind: "user".to_owned(),
+        id: uid,
+    };
+    let input = NewArtifact {
+        r#type: form.str("type"),
+        title: form.str("title"),
+        summary: form.str("summary"),
+        version_label: form.str("version_label"),
+        content: form.content(),
+        ..Default::default()
+    };
+    let created = svc
+        .create(ws, &actor, input)
+        .await
+        .map_err(ApiError::from)?;
     // Go re-reads the row: the service's copy predates the new version.
     let a = visible_artifact(&state, ws, created.id).await?;
     let d = artifact_detail(&state, ws, &a).await?;
@@ -1292,23 +1270,21 @@ async fn create_artifact_version(
     let form = read_form(&headers, body).await?;
     let ws = user.workspace_id;
     let uid = user.id;
-    let svc_state = state.clone();
-    let ver = run_local(move || async move {
-        let svc = artifact_service(&svc_state);
-        let actor = ArtifactActor {
-            kind: "user".to_owned(),
-            id: uid,
-        };
-        let input = NewVersion {
-            label: form.str("version_label"),
-            note: form.str("note"),
-            content: form.content(),
-            ..Default::default()
-        };
-        svc.add_version(ws, &actor, artifact_id, input).await
-    })
-    .await
-    .map_err(ApiError::from)?;
+    let svc = artifact_service(&state);
+    let actor = ArtifactActor {
+        kind: "user".to_owned(),
+        id: uid,
+    };
+    let input = NewVersion {
+        label: form.str("version_label"),
+        note: form.str("note"),
+        content: form.content(),
+        ..Default::default()
+    };
+    let ver = svc
+        .add_version(ws, &actor, artifact_id, input)
+        .await
+        .map_err(ApiError::from)?;
     let a = visible_artifact(&state, ws, ver.id).await?;
     let d = artifact_detail(&state, ws, &a).await?;
     Ok(json_response(StatusCode::CREATED, &d))
@@ -1981,13 +1957,10 @@ async fn promote_chat_canvas(
     let cid = parse_uuid(&canvas_id, "canvasId")?;
     let ws = user.workspace_id;
     let uid = user.id;
-    let moved = run_local(move || async move {
-        wiki_service(&state)
-            .move_canvas_to_page(ws, uid, chat_id, cid, "")
-            .await
-    })
-    .await
-    .map_err(|e| map_err("promote canvas", e))?;
+    let moved = wiki_service(&state)
+        .move_canvas_to_page(ws, uid, chat_id, cid, "")
+        .await
+        .map_err(|e| map_err("promote canvas", e))?;
     Ok(json_response(
         StatusCode::CREATED,
         &save_result_json(&moved),
@@ -2536,14 +2509,6 @@ async fn list_highlights(
 /// `linkPreviewRetry`).
 const LINK_PREVIEW_RETRY: chrono::Duration = chrono::Duration::hours(24);
 
-fn link_preview_fetcher() -> Result<&'static LinkPreviewFetcher, ApiError> {
-    static FETCHER: std::sync::OnceLock<Option<LinkPreviewFetcher>> = std::sync::OnceLock::new();
-    FETCHER
-        .get_or_init(|| LinkPreviewFetcher::new().ok())
-        .as_ref()
-        .ok_or_else(|| ApiError::internal("link preview fetcher", "unavailable"))
-}
-
 /// Go `linkPreviewKey`.
 fn link_preview_key(ws: Uuid, url: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -2572,7 +2537,7 @@ async fn link_preview(
     {
         return Ok(r);
     }
-    let p = link_preview_fetcher()?.fetch(url).await;
+    let p = state.services.link_preview_fetcher.fetch(url).await;
     let mut key = String::new();
     if let Some(img) = &p.image {
         key = link_preview_key(ws, url);
@@ -2828,13 +2793,10 @@ async fn link_knowledge_mention(
     drop(conn);
     let ws = user.workspace_id;
     let uid = user.id;
-    run_local(move || async move {
-        wiki_service(&state)
-            .link_mention(ws, uid, &r, &req.source_kind, req.source_id)
-            .await
-    })
-    .await
-    .map_err(|e| map_err("link mention", e))?;
+    wiki_service(&state)
+        .link_mention(ws, uid, &r, &req.source_kind, req.source_id)
+        .await
+        .map_err(|e| map_err("link mention", e))?;
     Ok(json_response(StatusCode::OK, &json!({ "linked": true })))
 }
 
@@ -3052,12 +3014,10 @@ async fn create_knowledge_page(
     let input: KnowledgePageInput = kw::decode_json(body).await?;
     let (ws, uid) = (user.workspace_id, user.id);
     let save = input.save("create");
-    let saved = kw::run_local({
-        let state = state.clone();
-        move || async move { kw::wiki_service(&state).save_as_user(ws, uid, save).await }
-    })
-    .await
-    .map_err(ApiError::from)?;
+    let saved = wiki_service(&state)
+        .save_as_user(ws, uid, save)
+        .await
+        .map_err(ApiError::from)?;
     page_detail(&state, ws, saved.note.id).await
 }
 
@@ -3085,16 +3045,10 @@ async fn update_knowledge_page(
     let (ws, uid) = (user.workspace_id, user.id);
     let save = input.save("");
     let (new_path, body) = (input.path, input.body_md);
-    kw::run_local({
-        let state = state.clone();
-        move || async move {
-            kw::wiki_service(&state)
-                .update_as_user(ws, uid, id, save, new_path.as_deref(), body.as_deref())
-                .await
-        }
-    })
-    .await
-    .map_err(ApiError::from)?;
+    wiki_service(&state)
+        .update_as_user(ws, uid, id, save, new_path.as_deref(), body.as_deref())
+        .await
+        .map_err(ApiError::from)?;
     page_detail(&state, ws, id).await
 }
 
@@ -3138,16 +3092,10 @@ async fn resolve_knowledge_page_review(
     let vid = kw::parse_uuid(&version, "version")?;
     let req: ResolveReviewReq = kw::decode_json(body).await?;
     let (ws, uid) = (user.workspace_id, user.id);
-    kw::run_local({
-        let state = state.clone();
-        move || async move {
-            kw::wiki_service(&state)
-                .resolve_changes(ws, uid, page_id, vid, &req.decisions)
-                .await
-        }
-    })
-    .await
-    .map_err(ApiError::from)?;
+    wiki_service(&state)
+        .resolve_changes(ws, uid, page_id, vid, &req.decisions)
+        .await
+        .map_err(ApiError::from)?;
     page_detail(&state, ws, page_id).await
 }
 
@@ -3161,16 +3109,10 @@ async fn restore_knowledge_page_version(
     let page_id = kw::parse_uuid(&id, "id")?;
     let vid = kw::parse_uuid(&version, "version")?;
     let (ws, uid) = (user.workspace_id, user.id);
-    kw::run_local({
-        let state = state.clone();
-        move || async move {
-            kw::wiki_service(&state)
-                .restore_page(ws, uid, page_id, vid)
-                .await
-        }
-    })
-    .await
-    .map_err(ApiError::from)?;
+    wiki_service(&state)
+        .restore_page(ws, uid, page_id, vid)
+        .await
+        .map_err(ApiError::from)?;
     page_detail(&state, ws, page_id).await
 }
 
@@ -3209,16 +3151,10 @@ async fn create_daily_page(State(state): State<AppState>, ext: Extensions, body:
         req.date = Utc::now().format("%Y-%m-%d").to_string();
     }
     let (ws, uid) = (user.workspace_id, user.id);
-    let page = kw::run_local({
-        let state = state.clone();
-        move || async move {
-            kw::wiki_service(&state)
-                .daily_page(ws, uid, &req.date, &req.folder, &req.template)
-                .await
-        }
-    })
-    .await
-    .map_err(ApiError::from)?;
+    let page = wiki_service(&state)
+        .daily_page(ws, uid, &req.date, &req.folder, &req.template)
+        .await
+        .map_err(ApiError::from)?;
     page_detail(&state, ws, page.note.id).await
 }
 
@@ -3282,16 +3218,10 @@ async fn file_knowledge_capture(
     let capture_id = kw::parse_uuid(&id, "id")?;
     let req: FileCaptureReq = kw::decode_json(body).await?;
     let (ws, uid) = (user.workspace_id, user.id);
-    let out = kw::run_local({
-        let state = state.clone();
-        move || async move {
-            kw::wiki_service(&state)
-                .file_capture(ws, uid, capture_id, &req.folder, req.merge)
-                .await
-        }
-    })
-    .await
-    .map_err(ApiError::from)?;
+    let out = wiki_service(&state)
+        .file_capture(ws, uid, capture_id, &req.folder, req.merge)
+        .await
+        .map_err(ApiError::from)?;
     page_detail(&state, ws, out.note.id).await
 }
 
@@ -3312,16 +3242,10 @@ async fn create_page_from_canvas(
     let user = acting_user(&ext)?;
     let req: FromCanvasReq = kw::decode_json(body).await?;
     let (ws, uid) = (user.workspace_id, user.id);
-    let out = kw::run_local({
-        let state = state.clone();
-        move || async move {
-            kw::wiki_service(&state)
-                .move_canvas_to_page(ws, uid, req.chat_id, req.canvas_id, &req.folder)
-                .await
-        }
-    })
-    .await
-    .map_err(ApiError::from)?;
+    let out = wiki_service(&state)
+        .move_canvas_to_page(ws, uid, req.chat_id, req.canvas_id, &req.folder)
+        .await
+        .map_err(ApiError::from)?;
     page_detail(&state, ws, out.note.id).await
 }
 
@@ -3627,13 +3551,11 @@ async fn patch_knowledge_base_cells(
     let req: PatchBaseCellsReq = kw::decode_json(body).await?;
     let ws = user.workspace_id;
     let uid = user.id;
-    let out = run_local(move || async move {
-        let wiki = wiki_service(&state);
+    let wiki = wiki_service(&state);
+    let out =
         vesper_knowledge::wiki::bulk_update_base_properties_as_user(&wiki, ws, uid, &req.updates)
             .await
-    })
-    .await
-    .map_err(ApiError::from)?;
+            .map_err(ApiError::from)?;
     Ok(kw::no_store(&out))
 }
 
@@ -3986,13 +3908,10 @@ async fn decide_wiki_suggestion(
     let accept = decision == "accept";
     let ws = user.workspace_id;
     let uid = user.id;
-    run_local(move || async move {
-        wiki_service(&state)
-            .decide_suggestion(ws, uid, vid, accept)
-            .await
-    })
-    .await
-    .map_err(ApiError::from)?;
+    wiki_service(&state)
+        .decide_suggestion(ws, uid, vid, accept)
+        .await
+        .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

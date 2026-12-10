@@ -5,6 +5,7 @@
 //! Named `engine` because `vesper_runner::runner` would read as a stutter.
 
 pub mod backend;
+pub mod bwrap;
 pub mod codechanges;
 pub mod dependencies;
 pub mod disk;

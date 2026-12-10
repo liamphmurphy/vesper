@@ -69,7 +69,7 @@ const MAX_PENDING_CHAT_VM_DEP_REQUESTS: i32 = 3;
 /// Configurable polling intervals and timeouts for async runner-backed tools
 /// (`code_*`, `infer_repo_gates`, `run_pr_gates`, `request_packages`).
 ///
-/// Tests can attach an override via [`Deps::with_extension`] to keep polling
+/// Tests can attach an override via [`Deps::with_dev_tools_timing`] to keep polling
 /// fast and deterministic.
 #[derive(Clone, Copy, Debug)]
 pub struct DevToolsTiming {
@@ -99,9 +99,7 @@ impl Default for DevToolsTiming {
 }
 
 fn timing(deps: &Deps) -> DevToolsTiming {
-    deps.extension::<DevToolsTiming>()
-        .map(|t| *t)
-        .unwrap_or_default()
+    deps.dev_tools_timing
 }
 
 pub fn register(reg: &mut ToolRegistry) {

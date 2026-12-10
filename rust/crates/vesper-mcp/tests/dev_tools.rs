@@ -49,7 +49,7 @@ async fn setup_env() -> Option<TestEnv> {
 
     let runs = Arc::new(RunsService::new(pool.clone()));
     let hub = Hub::new();
-    let deps = Deps::new(pool, runs, hub).with_extension(Arc::new(DevToolsTiming {
+    let deps = Deps::new(pool, runs, hub).with_dev_tools_timing(DevToolsTiming {
         codegraph_poll_interval: Duration::from_millis(10),
         codegraph_poll_timeout: Duration::from_secs(5),
         pr_gate_poll_interval: Duration::from_millis(10),
@@ -58,7 +58,7 @@ async fn setup_env() -> Option<TestEnv> {
         vm_dep_poll_interval: Duration::from_millis(10),
         vm_dep_approval_wait: Duration::from_secs(5),
         vm_dep_install_wait: Duration::from_secs(5),
-    }));
+    });
 
     Some(TestEnv {
         deps,

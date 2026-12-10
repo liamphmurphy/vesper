@@ -69,8 +69,15 @@ pub struct ModelPrice {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunnerConfig {
     pub model_prices: HashMap<String, ModelPrice>,
-    /// `microvm`, or `fake` (stand-in harnesses on the host, for tests).
+    /// `microvm`, `bwrap`, `auto`, or `fake` (stand-in harnesses on the host, for tests).
     pub backend: String,
+    /// MicroVM hypervisor driver (`RUNNER_VM_DRIVER`): `auto`, `vz`, `kvm`,
+    /// `cloud-hypervisor`, or `firecracker`.
+    pub vm_driver: String,
+    /// Optional explicit Linux KVM VMM binary (`VESPER_KVM_BIN`).
+    pub kvm_bin: String,
+    /// Optional explicit `virtiofsd` sidecar binary (`VESPER_VIRTIOFSD_BIN`).
+    pub virtiofsd_bin: String,
     pub max_concurrent: i64,
     /// How turns reach the API's `/mcp`.
     pub mcp_url: String,
@@ -164,9 +171,9 @@ pub struct BlobConfig {
 }
 
 /// Reports whether `backend` runs harnesses inside an isolated sandbox (a
-/// microVM) rather than unisolated host fake mode.
+/// microVM or bubblewrap sandbox) rather than unisolated host fake mode.
 pub fn isolates_backend(backend: &str) -> bool {
-    backend == "microvm"
+    matches!(backend, "microvm" | "bwrap" | "auto")
 }
 
 /// Bounds `RUNNER_PLAYGROUND_PORTS`: each is a running app.
@@ -255,6 +262,9 @@ impl RunnerConfig {
         Self {
             model_prices: HashMap::new(),
             backend: env.str("RUNNER_BACKEND", "microvm"),
+            vm_driver: env.str("RUNNER_VM_DRIVER", "auto"),
+            kvm_bin: env.str("VESPER_KVM_BIN", ""),
+            virtiofsd_bin: env.str("VESPER_VIRTIOFSD_BIN", ""),
             max_concurrent: 0,
             mcp_url: String::new(),
             memory_mb: 0,
@@ -328,7 +338,7 @@ impl RunnerConfig {
         }
         self.macos = load_macos_guests(env, host_cpus)?;
         match self.backend.as_str() {
-            "microvm" => {}
+            "microvm" | "bwrap" | "auto" => {}
             "fake" => {
                 // Fake turns run on the host with no isolation, so they may
                 // only ever start stand-in harnesses, never a real CLI on PATH.
@@ -340,12 +350,21 @@ impl RunnerConfig {
             }
             other => {
                 return Err(err(format!(
-                    "config: RUNNER_BACKEND={} must be microvm (or fake, for tests and playgrounds)",
+                    "config: RUNNER_BACKEND={} must be microvm, bwrap, auto, or fake (for tests and playgrounds)",
                     go_quote(other)
                 )));
             }
         }
-        let default_mcp = if self.backend == "fake" {
+        match self.vm_driver.as_str() {
+            "auto" | "vz" | "kvm" | "cloud-hypervisor" | "firecracker" => {}
+            other => {
+                return Err(err(format!(
+                    "config: RUNNER_VM_DRIVER={} must be auto, vz, kvm, cloud-hypervisor, or firecracker",
+                    go_quote(other)
+                )));
+            }
+        }
+        let default_mcp = if self.backend == "fake" || self.backend == "bwrap" {
             "http://localhost:8000/mcp"
         } else {
             "http://api.vesper.internal/mcp"
@@ -700,6 +719,9 @@ mod tests {
         assert!(!c.seed && !c.no_sign_in);
         let r = &c.runner;
         assert_eq!(r.backend, "microvm");
+        assert_eq!(r.vm_driver, "auto");
+        assert_eq!(r.kvm_bin, "");
+        assert_eq!(r.virtiofsd_bin, "");
         assert!(isolates_backend(&r.backend));
         assert_eq!(r.mcp_url, "http://api.vesper.internal/mcp");
         assert_eq!((r.cpus, r.max_concurrent, r.spare_vms), (6, 2, 1));
@@ -935,14 +957,16 @@ mod tests {
         }
     }
 
-    // Only the isolating backend (microvm) runs real harnesses. The fake
-    // backend runs on the host with no isolation, so it's accepted only with
-    // a stand-in for every harness.
+    // Only isolating backends (microvm, bwrap, auto) run real harnesses. The
+    // fake backend runs on the host with no isolation, so it's accepted only
+    // with a stand-in for every harness.
     #[test]
     fn runner_backend_is_isolating_or_fake() {
         for (backend, claude, codex, want_mcp) in [
             ("docker", "", "", None),
             ("microvm", "", "", Some("http://api.vesper.internal/mcp")),
+            ("bwrap", "", "", Some("http://localhost:8000/mcp")),
+            ("auto", "", "", Some("http://api.vesper.internal/mcp")),
             (
                 "fake",
                 "/fake/claude",
@@ -963,12 +987,34 @@ mod tests {
             match (want_mcp, got) {
                 (Some(mcp), Ok(c)) => {
                     assert_eq!(c.runner.mcp_url, mcp, "{backend}");
-                    assert_eq!(isolates_backend(&c.runner.backend), backend == "microvm");
+                    assert_eq!(
+                        isolates_backend(&c.runner.backend),
+                        matches!(backend, "microvm" | "bwrap" | "auto")
+                    );
                 }
                 (None, Err(_)) => {}
                 (_, other) => panic!("{backend} claude={claude:?} codex={codex:?}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn vm_driver_and_kvm_bins_configuration() {
+        for driver in ["auto", "vz", "kvm", "cloud-hypervisor", "firecracker"] {
+            let c = load(&[
+                ("RUNNER_VM_DRIVER", driver),
+                ("VESPER_KVM_BIN", "/usr/local/bin/cloud-hypervisor"),
+                ("VESPER_VIRTIOFSD_BIN", "/usr/libexec/virtiofsd"),
+            ])
+            .expect(driver);
+            assert_eq!(c.runner.vm_driver, driver);
+            assert_eq!(c.runner.kvm_bin, "/usr/local/bin/cloud-hypervisor");
+            assert_eq!(c.runner.virtiofsd_bin, "/usr/libexec/virtiofsd");
+        }
+        let err = load(&[("RUNNER_VM_DRIVER", "qemu")])
+            .expect_err("qemu rejected")
+            .to_string();
+        assert!(err.contains("RUNNER_VM_DRIVER=\"qemu\""), "{err}");
     }
 
     #[test]

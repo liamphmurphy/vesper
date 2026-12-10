@@ -4,17 +4,15 @@
 //!
 //! Phase 3a implements the transport, auth/profile gating, Code Mode, and the
 //! Phase 0/1 tool modules whose backing services are already ported in
-//! `vesper-runner`. Phase 3b domain crates (`vesper-knowledge`, `vesper-comms`,
-//! `vesper-customapps`, `vesper-dev`) plug their tools in through
-//! [`ToolRegistry::register_domain`] and [`Deps::with_extension`] without
-//! modifying this crate's core.
+//! `vesper-runner`. Domain services are wired at compile time via
+//! [`ApplicationServices`] on [`Deps`].
 
 pub mod error;
 pub mod proxy;
+pub mod services;
 pub mod tools;
 pub mod transport;
 
-use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -31,6 +29,9 @@ use vesper_runner::runs::Service as RunsService;
 
 use crate::error::McpError;
 pub use crate::proxy::{ConnectorCallExtension, ConnectorCallProvider};
+pub use crate::services::{ApplicationServices, ApplicationServicesConfig};
+use crate::tools::dev_phase2::BrowserCoPilotTiming;
+use crate::tools::dev_tools::DevToolsTiming;
 pub use crate::tools::parity::{
     CodeGraphBlastRadiusRequest, CodeGraphMcpExtension, CodeGraphMcpProvider,
     CodeGraphPackageDepsRequest,
@@ -144,8 +145,8 @@ impl ToolRegistry {
 
 /// Shared dependencies injected into MCP and Agent REST handlers.
 ///
-/// Mirrors Go's `agentapi.Deps`, with an `extensions` type-map so Phase 3b
-/// domain services can be attached cleanly without altering this struct.
+/// Mirrors Go's `agentapi.Deps`, with compile-time [`ApplicationServices`]
+/// shared with `vesper-http`'s `AppState`.
 #[derive(Clone)]
 pub struct Deps {
     pub pool: PgPool,
@@ -157,11 +158,29 @@ pub struct Deps {
     pub web_search_endpoint: Option<String>,
     pub version: Arc<str>,
     pub registry: Arc<ToolRegistry>,
-    extensions: Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+    pub services: Arc<ApplicationServices>,
+    pub codegraph_provider: Option<Arc<dyn CodeGraphMcpProvider>>,
+    pub connector_caller: Option<Arc<dyn ConnectorCallProvider>>,
+    pub dev_tools_timing: DevToolsTiming,
+    pub browser_copilot_timing: BrowserCoPilotTiming,
 }
 
 impl Deps {
     pub fn new(pool: PgPool, runs: Arc<RunsService>, hub: Hub) -> Self {
+        let services = Arc::new(ApplicationServices::new(ApplicationServicesConfig::new(
+            pool.clone(),
+        )));
+        Self::new_with_services(pool, runs, hub, services)
+    }
+
+    /// Creates [`Deps`] sharing a pre-constructed [`ApplicationServices`]
+    /// container (e.g. from `vesper-http`'s `AppState`).
+    pub fn new_with_services(
+        pool: PgPool,
+        runs: Arc<RunsService>,
+        hub: Hub,
+        services: Arc<ApplicationServices>,
+    ) -> Self {
         Self {
             pool,
             runs,
@@ -172,7 +191,11 @@ impl Deps {
             web_search_endpoint: None,
             version: Arc::from("0.1.0"),
             registry: Arc::new(ToolRegistry::default_phase3a()),
-            extensions: Arc::new(HashMap::new()),
+            services,
+            codegraph_provider: None,
+            connector_caller: None,
+            dev_tools_timing: DevToolsTiming::default(),
+            browser_copilot_timing: BrowserCoPilotTiming::default(),
         }
     }
 
@@ -203,15 +226,17 @@ impl Deps {
     /// Attaches a live CodeGraph Explorer provider for `codegraph_blast_radius`
     /// and `codegraph_package_deps`.
     #[must_use]
-    pub fn with_codegraph_provider(self, provider: Arc<dyn CodeGraphMcpProvider>) -> Self {
-        self.with_extension(Arc::new(CodeGraphMcpExtension(provider)))
+    pub fn with_codegraph_provider(mut self, provider: Arc<dyn CodeGraphMcpProvider>) -> Self {
+        self.codegraph_provider = Some(provider);
+        self
     }
 
     /// Attaches a custom upstream MCP connector caller (e.g. with OAuth token
     /// refresh) for `/mcp/connectors/{slug}`.
     #[must_use]
-    pub fn with_connector_caller(self, provider: Arc<dyn ConnectorCallProvider>) -> Self {
-        self.with_extension(Arc::new(ConnectorCallExtension(provider)))
+    pub fn with_connector_caller(mut self, provider: Arc<dyn ConnectorCallProvider>) -> Self {
+        self.connector_caller = Some(provider);
+        self
     }
 
     #[must_use]
@@ -226,20 +251,22 @@ impl Deps {
         self
     }
 
-    /// Attaches an opaque Phase 3b domain service retrievable via [`Deps::extension`].
     #[must_use]
-    pub fn with_extension<T: Send + Sync + 'static>(mut self, svc: Arc<T>) -> Self {
-        let mut map = (*self.extensions).clone();
-        map.insert(TypeId::of::<T>(), svc);
-        self.extensions = Arc::new(map);
+    pub fn with_services(mut self, services: Arc<ApplicationServices>) -> Self {
+        self.services = services;
         self
     }
 
-    /// Retrieves a Phase 3b domain service previously registered with [`Deps::with_extension`].
-    pub fn extension<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
-        self.extensions
-            .get(&TypeId::of::<T>())
-            .and_then(|v| Arc::clone(v).downcast::<T>().ok())
+    #[must_use]
+    pub fn with_dev_tools_timing(mut self, timing: DevToolsTiming) -> Self {
+        self.dev_tools_timing = timing;
+        self
+    }
+
+    #[must_use]
+    pub fn with_browser_copilot_timing(mut self, timing: BrowserCoPilotTiming) -> Self {
+        self.browser_copilot_timing = timing;
+        self
     }
 }
 

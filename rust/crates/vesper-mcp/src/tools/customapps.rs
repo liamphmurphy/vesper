@@ -437,13 +437,11 @@ pub fn register(reg: &mut ToolRegistry) {
 // ---------------------------------------------------------------------------
 
 fn custom_apps_service(deps: &Deps) -> Result<Arc<CustomAppsService>, McpError> {
-    deps.extension::<CustomAppsService>()
-        .ok_or_else(|| McpError::conflict("custom apps are unavailable"))
+    Ok(Arc::clone(&deps.services.custom_apps))
 }
 
 fn dbstudio_service(deps: &Deps) -> Arc<DbStudioService> {
-    deps.extension::<DbStudioService>()
-        .unwrap_or_else(|| Arc::new(DbStudioService::new(deps.pool.clone(), None)))
+    Arc::clone(&deps.services.db_studio)
 }
 
 async fn person_chat_scope(

@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 vesper-core.workspace = true
 vesper-db.workspace = true
+vesper-desktop.workspace = true
 vesper-harness.workspace = true
 vesper-http.workspace = true
 vesper-knowledge.workspace = true

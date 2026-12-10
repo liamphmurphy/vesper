@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use vesper_core::httpclient::{SafeClientOptions, SafeHttpError, safe_client};
-use vesper_core::secrets::SecretBox;
 use vesper_customapps::customapps::{
     McpCallContext, McpServerApp, Service as CustomAppsService, TOOL_SCOPE_APP_ONLY, valid_slug,
 };
@@ -293,7 +292,7 @@ async fn resolve_custom_app_for_mcp(
     caller: &Caller,
     raw_slug: &str,
 ) -> Option<(Arc<CustomAppsService>, McpServerApp, CustomAppRunScope)> {
-    let svc = deps.extension::<CustomAppsService>()?;
+    let svc = Arc::clone(&deps.services.custom_apps);
     let run_id = caller.run_id?;
     let stripped = raw_slug.trim().strip_prefix(CUSTOM_APP_MCP_PREFIX)?;
     let slug = valid_slug(stripped).ok()?;
@@ -546,13 +545,15 @@ async fn call_upstream_connector(
     tool_name: &str,
     args: Value,
 ) -> Result<Value, String> {
-    if let Some(ext) = deps.extension::<ConnectorCallExtension>() {
-        return ext.0.call_connector_tool(conn, tool_name, args).await;
+    if let Some(caller) = &deps.connector_caller {
+        return caller.call_connector_tool(conn, tool_name, args).await;
     }
 
     let bearer = if conn.auth_kind != "none" {
         let box_ext = deps
-            .extension::<SecretBox>()
+            .services
+            .secrets_key
+            .as_ref()
             .ok_or_else(|| format!("{} needs you to sign in again", conn.name))?;
         let nonce = conn
             .cred_nonce
@@ -924,7 +925,7 @@ fn check_secret_request(
 }
 
 fn decrypt_secret_value(deps: &Deps, sec: &UserSecretRow) -> Result<String, String> {
-    let box_ext = deps.extension::<SecretBox>().ok_or_else(|| {
+    let box_ext = deps.services.secrets_key.as_ref().ok_or_else(|| {
         "Vesper couldn't decrypt this secret. Ask the person to replace it.".to_owned()
     })?;
     let scope = format!("user-secret:{}", sec.id);

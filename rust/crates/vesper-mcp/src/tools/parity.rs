@@ -1696,11 +1696,10 @@ async fn test_trigger_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
 async fn codegraph_blast_radius_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: CodeGraphBlastRadiusRequest = parse_args(args)?;
     let s = person_chat_scope(&ctx.deps, &ctx.caller, "codegraph_blast_radius").await?;
-    let Some(ext) = ctx.deps.extension::<CodeGraphMcpExtension>() else {
+    let Some(provider) = &ctx.deps.codegraph_provider else {
         return Err(McpError::conflict("CodeGraph Explorer is unavailable"));
     };
-    let mut out = ext
-        .0
+    let mut out = provider
         .blast_radius(ctx.caller.agent.workspace_id, s.user_id, input)
         .await?;
     if let Some(obj) = out.as_object_mut() {
@@ -1713,11 +1712,10 @@ async fn codegraph_blast_radius_tool(ctx: ToolContext, args: Value) -> Result<Va
 async fn codegraph_package_deps_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: CodeGraphPackageDepsRequest = parse_args(args)?;
     let s = person_chat_scope(&ctx.deps, &ctx.caller, "codegraph_package_deps").await?;
-    let Some(ext) = ctx.deps.extension::<CodeGraphMcpExtension>() else {
+    let Some(provider) = &ctx.deps.codegraph_provider else {
         return Err(McpError::conflict("CodeGraph Explorer is unavailable"));
     };
-    let mut out = ext
-        .0
+    let mut out = provider
         .package_deps(ctx.caller.agent.workspace_id, s.user_id, input)
         .await?;
     if let Some(obj) = out.as_object_mut() {
