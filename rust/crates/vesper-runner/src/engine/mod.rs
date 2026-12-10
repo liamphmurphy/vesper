@@ -62,6 +62,7 @@ pub mod signin;
 pub mod skill_mining;
 pub mod skill_telemetry;
 pub mod step_into_run;
+pub mod storage;
 pub mod stream;
 pub mod subagents;
 #[cfg(test)]

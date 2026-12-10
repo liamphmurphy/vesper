@@ -94,6 +94,7 @@ pub const ASIDE_TOOLS: &[&str] = &[
     "fetch_url", "list_messaging_bridges", "list_turn_checkpoints", "list_skill_proposals",
     "list_skill_mining_jobs", "get_pr_gate_config", "validate_gates_yaml",
     "list_installed_packages", "sync_workspace_edits", "list_home_feed",
+    "get_runner_storage",
 ];
 
 /// Default-deny MCP surface of a Space Coordinator run (`runs.CoordinatorTools`).
@@ -190,6 +191,7 @@ pub const LEAD_HIDDEN_TOOLS: &[&str] = &[
     "update_space_thread_state", "propose_space_memory", "request_packages",
     "list_installed_packages", "propose_space_packages", "sync_workspace_edits",
     "list_home_feed", "post_home_card", "dismiss_home_card",
+    "get_runner_storage", "prune_runner_storage",
 ];
 
 /// Read-only tools a regular chat's `run_script` program may call (`codemode.go::scriptTools`).

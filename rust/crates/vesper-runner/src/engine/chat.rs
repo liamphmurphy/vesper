@@ -326,7 +326,11 @@ impl Runner {
         }
     }
 
-    async fn expire_idle_chat(&self, id: Uuid, workspace_id: Uuid) -> Result<(), AppError> {
+    pub(crate) async fn expire_idle_chat(
+        &self,
+        id: Uuid,
+        workspace_id: Uuid,
+    ) -> Result<(), AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         // Session lock before run lock, like every chat mutation.
         let chat = match lock_run_chat(&mut tx, id, workspace_id).await {

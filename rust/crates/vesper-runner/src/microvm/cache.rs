@@ -271,6 +271,11 @@ impl CacheStore {
         })
     }
 
+    /// Root directory holding all cache buckets on the host.
+    pub fn dir(&self) -> &Path {
+        &self.cfg.dir
+    }
+
     /// Returns the Nix binary cache public key (`"vesper-cache-1:<base64>"`).
     pub fn nix_public_key(&self) -> &str {
         &self.nix_pub_key

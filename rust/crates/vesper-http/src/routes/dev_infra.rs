@@ -42,6 +42,8 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("PUT", "/runner/settings"),
     ("PUT", "/runner/slot-limit"),
     ("GET", "/runner/environment"),
+    ("GET", "/runner/storage"),
+    ("POST", "/runner/storage/prune"),
     // Test environments
     ("GET", "/runner/test-environments"),
     ("PUT", "/runner/test-environments"),
@@ -91,6 +93,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/runner/settings", put(update_runner_settings))
         .route("/api/v1/runner/slot-limit", put(set_runner_slot_limit))
         .route("/api/v1/runner/environment", get(get_runner_environment))
+        .route("/api/v1/runner/storage", get(get_runner_storage))
+        .route("/api/v1/runner/storage/prune", post(prune_runner_storage))
         // Test environments
         .route(
             "/api/v1/runner/test-environments",
@@ -1870,16 +1874,65 @@ async fn build_vm_deps_workspace_config(state: &AppState, ws: Uuid) -> Result<Va
     if let Some(ts) = cfg.pinned_at {
         obj.insert("pin_updated_at".into(), json!(ts));
     }
-    obj.insert(
-        "cache_stats".into(),
-        json!({
-            "total_bytes": 0,
-            "nix_closures": 0,
-            "buckets": [],
-        }),
-    );
-    obj.insert("recent_jobs".into(), json!([]));
+    let live_cache_stats = load_live_runner_cache_stats(&state.pool).await;
+    obj.insert("cache_stats".into(), live_cache_stats);
+    let recent_jobs = load_recent_runner_cache_jobs(&state.pool, ws).await;
+    obj.insert("recent_jobs".into(), json!(recent_jobs));
     Ok(Value::Object(obj))
+}
+
+async fn load_live_runner_cache_stats(pool: &sqlx::PgPool) -> Value {
+    let row = sqlx::query_scalar::<_, Value>(
+        "SELECT cache_stats FROM runners \
+         WHERE heartbeat_at > now() - interval '45 seconds' \
+           AND cache_stats IS NOT NULL AND cache_stats <> '{}'::jsonb \
+         ORDER BY heartbeat_at DESC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    if let Some(mut val) = row {
+        if let Some(map) = val.as_object_mut() {
+            map.remove("storage");
+            map.entry("total_bytes".to_string()).or_insert(json!(0));
+            map.entry("nix_closures".to_string()).or_insert(json!(0));
+            map.entry("buckets".to_string()).or_insert(json!([]));
+        }
+        return val;
+    }
+    json!({
+        "total_bytes": 0,
+        "nix_closures": 0,
+        "buckets": [],
+    })
+}
+
+async fn load_recent_runner_cache_jobs(pool: &sqlx::PgPool, ws: Uuid) -> Vec<RunnerCacheJobDto> {
+    let rows = sqlx::query(
+        "SELECT id, op, target, flake_ref, status, error, created_at, completed_at \
+         FROM runner_cache_jobs WHERE workspace_id = $1 \
+         ORDER BY created_at DESC LIMIT 20",
+    )
+    .bind(ws)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    rows.into_iter()
+        .map(|row| {
+            let flake_ref: String = row.try_get("flake_ref").unwrap_or_default();
+            RunnerCacheJobDto {
+                id: row.try_get("id").unwrap_or_default(),
+                op: row.try_get("op").unwrap_or_default(),
+                target: row.try_get("target").unwrap_or_default(),
+                flake_ref: (!flake_ref.is_empty()).then_some(flake_ref),
+                status: row.try_get("status").unwrap_or_default(),
+                error: row.try_get("error").unwrap_or_default(),
+                created_at: row.try_get("created_at").unwrap_or_else(|_| Utc::now()),
+                completed_at: row.try_get("completed_at").ok().flatten(),
+            }
+        })
+        .collect()
 }
 
 async fn get_vm_deps_config(State(state): State<AppState>, ext: Extensions) -> Handled {
@@ -2103,12 +2156,14 @@ async fn prune_vm_deps_cache(
     let kind = match req.kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => "all".to_owned(),
         Some(raw) => match raw.to_ascii_lowercase().as_str() {
-            "all" | "nix" | "oci" | "gomod" | "npm" => raw.to_ascii_lowercase(),
+            "all" | "nix" | "oci" | "gomod" | "npm" | "crates" | "build" | "git" => {
+                raw.to_ascii_lowercase()
+            }
             _ => {
                 return Err(ApiError::with_field(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     ErrorCode::Invalid,
-                    "must be all, nix, oci, gomod, or npm",
+                    "must be all, nix, oci, gomod, npm, crates, build, or git",
                     "kind",
                 ));
             }
@@ -2127,6 +2182,144 @@ async fn prune_vm_deps_cache(
     .fetch_one(&state.pool)
     .await
     .map_err(|e| ApiError::internal("create prune_cache job", e))?;
+
+    let flake_ref: String = row.try_get("flake_ref").unwrap_or_default();
+    let job = RunnerCacheJobDto {
+        id: row.try_get("id").unwrap_or_default(),
+        op: row.try_get("op").unwrap_or_default(),
+        target: row.try_get("target").unwrap_or_default(),
+        flake_ref: (!flake_ref.is_empty()).then_some(flake_ref),
+        status: row.try_get("status").unwrap_or_default(),
+        error: row.try_get("error").unwrap_or_default(),
+        created_at: row.try_get("created_at").unwrap_or_else(|_| Utc::now()),
+        completed_at: row.try_get("completed_at").ok().flatten(),
+    };
+    Ok(json_response(StatusCode::ACCEPTED, &job))
+}
+
+#[derive(Deserialize, Default)]
+struct PruneStorageBody {
+    target: Option<String>,
+}
+
+async fn get_runner_storage(State(state): State<AppState>, ext: Extensions) -> Handled {
+    let _u = acting_user(&ext)?;
+    let rows = sqlx::query(
+        "SELECT id, backend, heartbeat_at, cache_stats \
+         FROM runners \
+         WHERE heartbeat_at > now() - interval '45 seconds' \
+         ORDER BY heartbeat_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("list runner storage", e))?;
+
+    let mut runners_out = Vec::new();
+    let mut primary_storage: Option<Value> = None;
+    for row in rows {
+        let id: String = row.try_get("id").unwrap_or_default();
+        let backend: String = row.try_get("backend").unwrap_or_default();
+        let heartbeat_at: DateTime<Utc> =
+            row.try_get("heartbeat_at").unwrap_or_else(|_| Utc::now());
+        let cache_stats: Value = row.try_get("cache_stats").unwrap_or_else(|_| json!({}));
+        let storage = cache_stats.get("storage").cloned();
+        if primary_storage.is_none()
+            && let Some(st) = &storage
+        {
+            primary_storage = Some(st.clone());
+        }
+        runners_out.push(json!({
+            "id": id,
+            "backend": backend,
+            "heartbeat_at": heartbeat_at,
+            "storage": storage,
+        }));
+    }
+
+    let summary = primary_storage.unwrap_or_else(|| {
+        json!({
+            "total_physical_bytes": 0,
+            "total_apparent_bytes": 0,
+            "runs_budget_bytes": 0,
+            "runs_over_budget": false,
+            "categories": [],
+        })
+    });
+
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({
+            "total_physical_bytes": summary.get("total_physical_bytes").cloned().unwrap_or(json!(0)),
+            "total_apparent_bytes": summary.get("total_apparent_bytes").cloned().unwrap_or(json!(0)),
+            "runs_budget_bytes": summary.get("runs_budget_bytes").cloned().unwrap_or(json!(0)),
+            "runs_over_budget": summary.get("runs_over_budget").cloned().unwrap_or(json!(false)),
+            "categories": summary.get("categories").cloned().unwrap_or(json!([])),
+            "runners": runners_out,
+        }),
+    ))
+}
+
+async fn prune_runner_storage(
+    State(state): State<AppState>,
+    ext: Extensions,
+    body: Body,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let bytes = to_bytes(body, 64 << 10).await.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "request body too large",
+        )
+    })?;
+    let req: PruneStorageBody = if bytes.iter().all(u8::is_ascii_whitespace) {
+        PruneStorageBody::default()
+    } else {
+        serde_json::from_slice(&bytes).map_err(|_| {
+            ApiError::with_field(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                "invalid JSON",
+                "body",
+            )
+        })?
+    };
+
+    let target = match req
+        .target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => "idle_vm_disks".to_owned(),
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "idle_vm_disks" | "legacy_macos" | "mac_sandbox" | "orphans" | "cache_crates"
+            | "cache_build" | "cache_git" | "cache_nix" | "cache_all" | "all" => {
+                raw.to_ascii_lowercase()
+            }
+            _ => {
+                return Err(ApiError::with_field(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorCode::Invalid,
+                    "must be idle_vm_disks, legacy_macos, mac_sandbox, orphans, cache_crates, cache_build, cache_git, cache_nix, cache_all, or all",
+                    "target",
+                ));
+            }
+        },
+    };
+
+    let row = sqlx::query(
+        "INSERT INTO runner_cache_jobs (workspace_id, op, target, flake_ref) \
+         VALUES ($1, $2, $3, $4) \
+         RETURNING id, op, target, flake_ref, status, error, created_at, completed_at",
+    )
+    .bind(u.workspace_id)
+    .bind("prune_storage")
+    .bind(&target)
+    .bind("")
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("create prune_storage job", e))?;
 
     let flake_ref: String = row.try_get("flake_ref").unwrap_or_default();
     let job = RunnerCacheJobDto {
@@ -2344,7 +2537,7 @@ mod tests {
 
     #[test]
     fn openapi_routes_non_empty_and_unique() {
-        assert_eq!(OPENAPI_ROUTES.len(), 33);
+        assert_eq!(OPENAPI_ROUTES.len(), 35);
         let mut seen = std::collections::HashSet::new();
         for &(method, path) in OPENAPI_ROUTES {
             assert!(path.starts_with('/'), "path must start with /: {path}");

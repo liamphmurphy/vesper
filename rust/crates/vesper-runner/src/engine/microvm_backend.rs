@@ -1181,6 +1181,8 @@ impl MicroVm {
         }
         stop_timer(&mut st.idle_timer);
         let (rvm2, ttl) = (rvm.clone(), self.cfg.warm_ttl);
+        let macos = self.cfg.macos.clone();
+        let state_dir = self.cfg.state_dir.clone();
         st.idle_timer = Some(tokio::spawn(async move {
             tokio::time::sleep(ttl).await;
             let mut st = rvm2.st.lock().await;
@@ -1194,6 +1196,18 @@ impl MicroVm {
             st.egress = None;
             st.paused_at = None;
             st.idle_timer = None;
+            drop(st);
+            // Reclaim any legacy per-run macOS guest disk immediately on idle
+            // eviction rather than waiting for full workspace teardown.
+            if let Some(m) = macos {
+                m.stop(&rvm2.run_id).await;
+            }
+            if let Ok(run_dir) = run_dir(&state_dir, &rvm2.run_id) {
+                let macos_dir = run_dir.join("macos");
+                if macos_dir.exists() {
+                    let _ = std::fs::remove_dir_all(&macos_dir);
+                }
+            }
         }));
     }
 
@@ -2386,6 +2400,193 @@ impl HostFolders for MicroVm {
 impl SpareWarmer for MicroVm {
     fn warm_spares(&self) {
         MicroVm::warm_spares(self);
+    }
+}
+
+impl MicroVm {
+    fn is_run_active_sync(&self, run_id: &str) -> bool {
+        let Some(rvm) = lock(&self.st.runs).vms.get(run_id).cloned() else {
+            return false;
+        };
+        match rvm.st.try_lock() {
+            Ok(st) => st.active_turns > 0 || st.vm.is_some(),
+            // Contended lock means a turn or lifecycle op is currently active.
+            Err(_) => true,
+        }
+    }
+}
+
+impl super::storage::RunnerStorageBackend for MicroVm {
+    fn list_run_dirs(&self) -> io::Result<Vec<super::storage::RunDirEntry>> {
+        super::storage::scan_run_dirs(&self.cfg.state_dir, |id| self.is_run_active_sync(id))
+    }
+
+    fn remove_orphan_run_dir(&self, name: &str) -> io::Result<u64> {
+        if self.is_run_active_sync(name) {
+            return Ok(0);
+        }
+        let dir = run_dir(&self.cfg.state_dir, name)?;
+        let freed = super::disk::allocated_bytes(&dir).unwrap_or(0);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(freed),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn remove_legacy_macos_dir(&self, run_id: &str) -> io::Result<u64> {
+        if self.is_run_active_sync(run_id) {
+            return Ok(0);
+        }
+        let dir = run_dir(&self.cfg.state_dir, run_id)?.join("macos");
+        let freed = super::disk::allocated_bytes(&dir).unwrap_or(0);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(freed),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn list_mac_sandbox_run_dirs(&self) -> io::Result<Vec<super::storage::MacSandboxRunDirEntry>> {
+        super::storage::scan_mac_sandbox_run_dirs(&self.cfg.state_dir, |id| {
+            self.is_run_active_sync(id)
+        })
+    }
+
+    fn remove_mac_sandbox_run_dir(&self, name: &str) -> io::Result<u64> {
+        if self.is_run_active_sync(name) {
+            return Ok(0);
+        }
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid mac-sandbox run directory name",
+            ));
+        }
+        let dir = self
+            .cfg
+            .state_dir
+            .join("mac-sandbox")
+            .join("runs")
+            .join(name);
+        let freed = super::disk::allocated_bytes(&dir).unwrap_or(0);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(freed),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn reap_stale_spares(&self, grace: Duration) -> io::Result<(u64, usize)> {
+        let dir = spares_dir(&self.cfg.state_dir);
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
+            Err(e) => return Err(e),
+        };
+        let owned: std::collections::HashSet<PathBuf> = {
+            let pool = lock(&self.st.spare);
+            if pool.booting > 0 {
+                // Skip reaping while a spare is mid-boot to avoid racing on its
+                // newly created directory.
+                return Ok((0, 0));
+            }
+            pool.spares.iter().map(|s| s.dir.clone()).collect()
+        };
+        let now = std::time::SystemTime::now();
+        let mut freed = 0u64;
+        let mut removed = 0usize;
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if owned.contains(&path) {
+                continue;
+            }
+            let modified = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+            if age < grace {
+                continue;
+            }
+            let bytes = super::disk::allocated_bytes(&path).unwrap_or(0);
+            if std::fs::remove_dir_all(&path).is_ok() {
+                freed = freed.saturating_add(bytes);
+                removed += 1;
+            }
+        }
+        Ok((freed, removed))
+    }
+
+    fn storage_breakdown(&self, runs_budget_bytes: u64) -> super::storage::RunnerStorageReport {
+        let cache_dir = self.cfg.cache_store.as_ref().map(|c| c.dir().to_path_buf());
+        let vm_dir = self.cfg.rootfs_path.parent().map(Path::to_path_buf);
+        super::storage::inspect_state_dir_storage(
+            &self.cfg.state_dir,
+            cache_dir.as_deref(),
+            vm_dir.as_deref(),
+            runs_budget_bytes,
+        )
+    }
+
+    fn prune_storage(&self, target: &str) -> io::Result<super::storage::StoragePruneResult> {
+        let mut freed_bytes = 0u64;
+        let mut removed_items = 0usize;
+        match target {
+            "legacy_macos" => {
+                for entry in self.list_run_dirs()? {
+                    if !entry.active && entry.has_legacy_macos_dir {
+                        let f = self.remove_legacy_macos_dir(&entry.name)?;
+                        freed_bytes = freed_bytes.saturating_add(f);
+                        removed_items += 1;
+                    }
+                }
+            }
+            "mac_sandbox" => {
+                for entry in self.list_mac_sandbox_run_dirs()? {
+                    if !entry.active {
+                        let f = self.remove_mac_sandbox_run_dir(&entry.name)?;
+                        freed_bytes = freed_bytes.saturating_add(f);
+                        removed_items += 1;
+                    }
+                }
+            }
+            "idle_vm_disks" | "orphans" | "all" => {
+                for entry in self.list_run_dirs()? {
+                    if !entry.active && entry.has_legacy_macos_dir {
+                        let f = self.remove_legacy_macos_dir(&entry.name)?;
+                        freed_bytes = freed_bytes.saturating_add(f);
+                        removed_items += 1;
+                    }
+                }
+                for entry in self.list_mac_sandbox_run_dirs()? {
+                    if !entry.active {
+                        let f = self.remove_mac_sandbox_run_dir(&entry.name)?;
+                        freed_bytes = freed_bytes.saturating_add(f);
+                        removed_items += 1;
+                    }
+                }
+                if let Ok((sf, sr)) = self.reap_stale_spares(Duration::ZERO) {
+                    freed_bytes = freed_bytes.saturating_add(sf);
+                    removed_items += sr;
+                }
+            }
+            other => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unknown storage prune target {other:?}"),
+                ));
+            }
+        }
+        Ok(super::storage::StoragePruneResult {
+            target: target.to_string(),
+            freed_bytes,
+            removed_items,
+        })
     }
 }
 

@@ -108,6 +108,16 @@ pub struct RunnerConfig {
     pub playground_ports: Vec<u16>,
     /// Stops a playground unused this long.
     pub playground_idle_ttl: Duration,
+    /// How long failed/cancelled non-chat run workspaces stay on disk before
+    /// automatic cleanup (`RUNNER_FAILED_WORKSPACE_TTL_H`, default 72h; 0 = keep).
+    pub failed_workspace_ttl: Duration,
+    /// How long a run with repeated checkpoint errors retries before abandoning
+    /// its checkpoint so its workspace can be reclaimed (`RUNNER_CHECKPOINT_RETRY_TTL_H`,
+    /// default 24h; 0 = unlimited).
+    pub checkpoint_retry_ttl: Duration,
+    /// Soft physical disk cap on `StateDir/runs/` in GiB (`RUNNER_MAX_RUNS_DISK_GB`,
+    /// default 100; 0 = unlimited).
+    pub max_runs_disk_gb: u64,
     pub macos: MacOsGuests,
 }
 
@@ -249,6 +259,9 @@ impl RunnerConfig {
             extra_ca_files: Vec::new(),
             playground_ports: Vec::new(),
             playground_idle_ttl: Duration::ZERO,
+            failed_workspace_ttl: Duration::ZERO,
+            checkpoint_retry_ttl: Duration::ZERO,
+            max_runs_disk_gb: 0,
             macos: MacOsGuests {
                 image_dir: String::new(),
                 max_vms: 0,
@@ -363,6 +376,25 @@ impl RunnerConfig {
             return Err(err("config: RUNNER_MAX_HOLD_ATTEMPTS must be at least 1"));
         }
         self.repo_map = env.bool("RUNNER_REPO_MAP", false)?;
+        let failed_ttl_h = env.int("RUNNER_FAILED_WORKSPACE_TTL_H", 72)?;
+        if failed_ttl_h < 0 {
+            return Err(err(
+                "config: RUNNER_FAILED_WORKSPACE_TTL_H can't be negative",
+            ));
+        }
+        self.failed_workspace_ttl = secs(failed_ttl_h.saturating_mul(3600));
+        let ckpt_retry_h = env.int("RUNNER_CHECKPOINT_RETRY_TTL_H", 24)?;
+        if ckpt_retry_h < 0 {
+            return Err(err(
+                "config: RUNNER_CHECKPOINT_RETRY_TTL_H can't be negative",
+            ));
+        }
+        self.checkpoint_retry_ttl = secs(ckpt_retry_h.saturating_mul(3600));
+        let max_runs_gb = env.int("RUNNER_MAX_RUNS_DISK_GB", 100)?;
+        if max_runs_gb < 0 {
+            return Err(err("config: RUNNER_MAX_RUNS_DISK_GB can't be negative"));
+        }
+        self.max_runs_disk_gb = u64::try_from(max_runs_gb).unwrap_or(0);
         Ok(())
     }
 }

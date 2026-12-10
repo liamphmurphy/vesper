@@ -23,6 +23,7 @@ struct SettingsRunnersPane: View {
     var body: some View {
         let runnerEntry = store?.entry(API.getRunnerStatus())
         let vmDepsEntry = store?.entry(API.getVMDepsConfig())
+        let storageEntry = store?.entry(API.getRunnerStorage())
         let modelsEntry = store?.entry(API.listChatModels())
         let envRequest = API.getRunnerEnvironment(runId: navigation.runnerRunId)
         let envEntry = store?.entry(envRequest)
@@ -37,6 +38,7 @@ struct SettingsRunnersPane: View {
                     Task {
                         await store?.refetch(API.getRunnerStatus())
                         await store?.refetch(API.getVMDepsConfig())
+                        await store?.refetch(API.getRunnerStorage())
                         await store?.refetch(API.listChatModels())
                         await store?.refetch(envRequest)
                         await store?.refetch(API.listTestEnvironments())
@@ -82,6 +84,9 @@ struct SettingsRunnersPane: View {
 
                 if let vmDeps {
                     sharedNixCacheCard(vmDeps: vmDeps)
+                    if let storage = storageEntry?.data {
+                        runnerStorageCard(storage: storage)
+                    }
                     workspaceToolboxCard(vmDeps: vmDeps)
                 } else if vmDepsEntry?.isFetching == true {
                     SettingsCard("Shared Nix Cache & Toolbox") {
@@ -378,6 +383,7 @@ struct SettingsRunnersPane: View {
         .task(id: navigation.runnerRunId) {
             store?.load(API.getRunnerStatus())
             store?.load(API.getVMDepsConfig())
+            store?.load(API.getRunnerStorage())
             store?.load(API.listChatModels())
             store?.load(envRequest)
             store?.load(API.listTestEnvironments())
@@ -437,7 +443,12 @@ struct SettingsRunnersPane: View {
                 }
 
                 Menu("Prune") {
+                    Button("Prune idle VM disks") { pruneStorage(target: "idle_vm_disks") }
+                    Divider()
                     Button("Prune Nix store cache") { pruneCache(kind: "nix") }
+                    Button("Prune Cargo crates cache") { pruneCache(kind: "crates") }
+                    Button("Prune Rust build cache") { pruneCache(kind: "build") }
+                    Button("Prune Git mirror cache") { pruneCache(kind: "git") }
                     Button("Prune OCI image cache") { pruneCache(kind: "oci") }
                     Button("Prune Go & npm caches") { pruneCache(kind: "gomod") }
                     Divider()
@@ -644,12 +655,82 @@ struct SettingsRunnersPane: View {
         }
     }
 
+    @ViewBuilder
+    private func runnerStorageCard(storage: API.RunnerStorageResponse) -> some View {
+        SettingsCard(
+            "Runner Disk Storage",
+            subtitle: "Actual APFS physical allocation (st_blocks) vs apparent sparse size across runs, macOS sandbox, caches, and VM images."
+        ) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("\(VMDepsDisplay.formatBytes(storage.totalPhysicalBytes)) physical")
+                            .font(.callout.weight(.semibold))
+                        Text("(\(VMDepsDisplay.formatBytes(storage.totalApparentBytes)) apparent)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                        if storage.runsBudgetBytes > 0 {
+                            SettingsBadge(
+                                label: storage.runsOverBudget
+                                    ? "Over \(VMDepsDisplay.formatBytes(storage.runsBudgetBytes)) runs cap"
+                                    : "Cap \(VMDepsDisplay.formatBytes(storage.runsBudgetBytes))",
+                                tone: storage.runsOverBudget ? .blocked : .done
+                            )
+                        }
+                    }
+                }
+                Spacer()
+                Button("Prune idle VM disks") {
+                    pruneStorage(target: "idle_vm_disks")
+                }
+                .disabled(busy)
+            }
+
+            if !storage.categories.isEmpty {
+                Divider()
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 8)], spacing: 6) {
+                    ForEach(storage.categories, id: \.category) { cat in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(storageCategoryLabel(cat.category))
+                                    .font(.caption.weight(.medium))
+                                Spacer()
+                                Text(VMDepsDisplay.formatBytes(cat.physicalBytes))
+                                    .font(.caption.monospaced().weight(.medium))
+                            }
+                            Text("\(VMDepsDisplay.formatBytes(cat.apparentBytes)) apparent · \(cat.itemCount) items")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(6)
+                        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+            }
+        }
+    }
+
+    private func storageCategoryLabel(_ category: String) -> String {
+        switch category {
+        case "runs": return "Runs (runs/)"
+        case "mac_sandbox": return "macOS Sandbox"
+        case "cache_pull_through": return "Pull-Through Caches"
+        case "cache_build": return "Rust Build Cache"
+        case "cache_git": return "Git Mirrors"
+        case "vm_images": return "VM Images & Spares"
+        default: return category
+        }
+    }
+
     private func bucketColor(_ kind: String) -> Color {
         switch kind {
         case "nix": return .blue
         case "oci": return .purple
         case "gomod": return .teal
         case "npm": return .orange
+        case "crates": return .red
+        case "build": return .indigo
+        case "git": return .green
         default: return .secondary
         }
     }
@@ -1005,7 +1086,25 @@ struct SettingsRunnersPane: View {
             do {
                 _ = try await store.mutate(API.pruneVMDepsCache(body: API.VMDepsCachePruneRequest(kind: kind)))
                 await store.refetch(API.getVMDepsConfig())
+                await store.refetch(API.getRunnerStorage())
                 statusMessage = "Queued host cache prune (\(kind))."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func pruneStorage(target: String) {
+        guard let store else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await store.mutate(API.pruneRunnerStorage(body: API.RunnerStoragePruneRequest(target: target)))
+                await store.refetch(API.getRunnerStorage())
+                await store.refetch(API.getVMDepsConfig())
+                statusMessage = "Queued runner storage prune (\(target))."
             } catch {
                 errorMessage = settingsErrorText(error)
             }
