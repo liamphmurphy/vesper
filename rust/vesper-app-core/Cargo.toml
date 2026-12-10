@@ -1,0 +1,25 @@
+[package]
+name = "vesper-app-core"
+description = "Shared async/reactive client runtime for multi-platform Vesper Rust shells (TUI, Linux GUI, headless CLI)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+vesper-client = { path = "../vesper-client" }
+vesper-proto.workspace = true
+vesper-transport = { path = "../vesper-transport" }
+
+[dev-dependencies]
+tempfile.workspace = true

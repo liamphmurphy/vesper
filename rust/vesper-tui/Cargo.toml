@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Terminal-native Rust shell for Vesper (chat, coding, MCP activity, vim composer)."
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "vesper-tui"
 path = "src/main.rs"
@@ -17,6 +20,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+vesper-app-core.workspace = true
 vesper-client = { path = "../vesper-client" }
 vesper-harness.workspace = true
 vesper-proto.workspace = true

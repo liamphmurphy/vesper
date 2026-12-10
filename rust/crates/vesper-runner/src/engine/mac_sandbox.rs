@@ -5,7 +5,7 @@
 //! 60–80 GB macOS golden images, per-run `disk.img` APFS clones, and 8–16 GB
 //! of pinned VM RAM for trusted repositories.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -134,6 +134,22 @@ fn canonical_or_clean(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+fn collect_ancestor_literals(paths: &[&str]) -> Vec<String> {
+    let mut ancestors = BTreeSet::new();
+    for raw in paths {
+        let mut cur = Path::new(raw).parent();
+        while let Some(parent) = cur {
+            if let Some(s) = parent.to_str()
+                && !s.is_empty()
+            {
+                ancestors.insert(s.to_owned());
+            }
+            cur = parent.parent();
+        }
+    }
+    ancestors.into_iter().collect()
+}
+
 /// Generates a strict network-off macOS Seatbelt (`.sb`) sandbox profile for
 /// one command execution.
 ///
@@ -164,6 +180,11 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
         }
     }
 
+    let mut ancestor_meta_lines = String::new();
+    for ancestor in collect_ancestor_literals(&[&ws, &cache, &tmp, &fake_home]) {
+        ancestor_meta_lines.push_str(&format!("  (literal \"{ancestor}\")\n"));
+    }
+
     // Minimal documented mach-lookup set empirically required by swiftc, clang,
     // ld, xcodebuild, xctest, and codesign on macOS.
     let profile = format!(
@@ -189,10 +210,16 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
   (global-name "com.apple.bsd.dirhelper")
 )
 
-;; Restricted read access: system/developer toolchains plus this run's workspace,
-;; repo build cache, fake HOME, and per-exec TMPDIR. Blanket $HOME is never granted.
+;; Restricted read access: system/developer toolchains and macOS symlink/select
+;; roots (/var/select/developer_dir, /private/var/select/sh) needed by /bin/sh
+;; and xcrun/xcode-select/make/swift. Blanket $HOME is never granted.
+(allow file-read-metadata)
 (allow file-read*
   (literal "/")
+  (literal "/var")
+  (literal "/etc")
+  (literal "/private")
+  (literal "/private/var")
   (subpath "/System")
   (subpath "/usr")
   (subpath "/bin")
@@ -202,21 +229,34 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
   (subpath "/Applications")
   (subpath "/opt/homebrew")
   (subpath "/private/var/db")
+  (subpath "/private/var/select")
+  (subpath "/var/select")
   (subpath "/private/etc")
   (literal "/dev/null")
   (literal "/dev/urandom")
   (literal "/dev/random")
   (literal "/dev/zero")
+)
+
+;; Defense-in-depth explicit denies on sensitive host user directories.
+;; Placed BEFORE the per-run sandbox carve-out below because Seatbelt evaluates
+;; matching rules last-match-wins: this denies all of host $HOME's sensitive
+;; trees (including vesper-desktop's DB, blobs, and sibling runs) while still
+;; allowing this run to read/write its own isolated sandbox directories.
+{deny_block}
+;; Allow stat/lstat on exact literal ancestor directories of this run's sandbox
+;; paths so getcwd(3)/realpath(3) succeed when state_dir lives inside
+;; ~/Library/Application Support/vesper-desktop, without granting readdir or
+;; file-read-data on those ancestor directories.
+{ancestor_meta_block}
+;; Strict sandbox boundary: only this run's staging workspace, its repo cache,
+;; its per-exec TMPDIR, its fake HOME, and null/dtrace devices.
+(allow file-read*
   (subpath "{ws}")
   (subpath "{cache}")
   (subpath "{tmp}")
   (subpath "{fake_home}")
 )
-
-;; Defense-in-depth explicit denies on sensitive host user directories.
-{deny_block}
-;; Strict write boundary: only this run's staging workspace, its repo cache,
-;; its per-exec TMPDIR, its fake HOME, and null/dtrace devices.
 (allow file-write*
   (subpath "{ws}")
   (subpath "{cache}")
@@ -234,6 +274,11 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
             String::new()
         } else {
             format!("(deny file-read* file-write*\n{deny_home_lines})\n")
+        },
+        ancestor_meta_block = if ancestor_meta_lines.is_empty() {
+            String::new()
+        } else {
+            format!("(allow file-read-metadata\n{ancestor_meta_lines})\n")
         }
     );
     Ok(profile)
@@ -1186,11 +1231,55 @@ mod tests {
         assert!(profile.contains("(version 1)"));
         assert!(profile.contains("(deny default)"));
         assert!(profile.contains("(deny network*)"));
+        assert!(profile.contains("(literal \"/var\")"));
+        assert!(profile.contains("(subpath \"/private/var/select\")"));
+        assert!(profile.contains("(subpath \"/var/select\")"));
         assert!(profile.contains("/Users/alice/.ssh"));
         assert!(profile.contains("/Users/alice/.aws"));
         assert!(profile.contains("/Users/alice/Library/Keychains"));
         assert!(profile.contains("/Users/alice/Library/Application Support/vesper-desktop"));
         assert!(profile.contains("(allow file-write*"));
+
+        // Seatbelt evaluates rules last-match-wins: when state_dir lives under
+        // ~/Library/Application Support/vesper-desktop (production layout), the
+        // per-run sandbox read/write allow rules and literal ancestor metadata
+        // rules MUST come AFTER the vesper-desktop deny block so the run can
+        // read/write its own workspace and call getcwd(3) while sibling paths
+        // in vesper-desktop remain denied.
+        let prod_ws = PathBuf::from(
+            "/Users/alice/Library/Application Support/vesper-desktop/vm/mac-sandbox/runs/r1/workspace",
+        );
+        let prod_cache = PathBuf::from(
+            "/Users/alice/Library/Application Support/vesper-desktop/vm/mac-sandbox/repos/repo1",
+        );
+        let prod_tmp = PathBuf::from(
+            "/Users/alice/Library/Application Support/vesper-desktop/vm/mac-sandbox/runs/r1/tmp/e1",
+        );
+        let prod_home = PathBuf::from(
+            "/Users/alice/Library/Application Support/vesper-desktop/vm/mac-sandbox/runs/r1/home",
+        );
+        let prod_profile = generate_seatbelt_profile(&SeatbeltPaths {
+            workspace_dir: prod_ws.clone(),
+            repo_cache_dir: prod_cache,
+            tmp_dir: prod_tmp,
+            fake_home_dir: prod_home,
+            host_home_dir: Some(PathBuf::from("/Users/alice")),
+        })
+        .expect("generate production-layout profile");
+
+        let deny_pos = prod_profile
+            .find("(deny file-read* file-write*")
+            .expect("deny block present");
+        let meta_pos = prod_profile
+            .find("(literal \"/Users/alice/Library/Application Support/vesper-desktop\")")
+            .expect("ancestor metadata literal present");
+        let ws_allow_pos = prod_profile
+            .find(&format!("(subpath \"{}\")", prod_ws.display()))
+            .expect("workspace allow present");
+        assert!(
+            deny_pos < meta_pos && meta_pos < ws_allow_pos,
+            "workspace read/write carve-out and ancestor metadata must appear after vesper-desktop deny:\n{prod_profile}"
+        );
 
         // Path with quote or newline must be rejected to prevent S-expression injection.
         let bad = generate_seatbelt_profile(&SeatbeltPaths {
@@ -1573,8 +1662,19 @@ mod tests {
             }
         };
 
-        // Positive: writing inside workspace succeeds.
-        assert_eq!(run_exec("echo ok > inside.txt && cat inside.txt").await, 0);
+        // Positive: reading/writing inside workspace, getcwd(3), and /var/select
+        // resolution (used by /bin/sh and xcrun/xcode-select) succeed.
+        assert_eq!(
+            run_exec("pwd >/dev/null && echo ok > inside.txt && cat inside.txt").await,
+            0
+        );
+        if Path::new("/var/select/developer_dir").exists() {
+            assert_eq!(
+                run_exec("xcode-select -p >/dev/null").await,
+                0,
+                "xcode-select must resolve /var/select/developer_dir inside Seatbelt sandbox"
+            );
+        }
 
         // Negative 1: outbound network must fail.
         assert_ne!(
