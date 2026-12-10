@@ -83,6 +83,10 @@ done
 manifest="${repo_root}/rust/Cargo.toml"
 target_dir="${repo_root}/rust/target"
 export MACOSX_DEPLOYMENT_TARGET=26.0 IPHONEOS_DEPLOYMENT_TARGET=26.0
+# Cap Cargo parallelism by default (matching root Makefile's lint-rust/test-rust)
+# so vesper-client's release LLVM codegen stays within 8 GiB RAM on multi-vCPU
+# no-swap microVMs while still letting callers override CARGO_BUILD_JOBS.
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
 
 for target in "${targets[@]}"; do
   log "cargo: vesper-client staticlib for ${target}"
