@@ -185,13 +185,17 @@ pub fn register(reg: &mut ToolRegistry) {
     // PR gates
     reg.register(ToolDef::new(
         "get_pr_gate_config",
-        "Inspect a persona's configured PR quality gates checklist, available presets/gates catalog, and the active repository's saved gate storage preference (unset, repo, internal), internal gate config, and auto-push setting.",
+        "Inspect the Space-level floor PR quality gates, a persona's PR quality gates, the effective merged checklist (Space floor ∪ Persona), available presets/gates catalog, and the active repository's saved gate storage preference (unset, repo, internal), internal gate config, and auto-push setting.",
         json!({
             "type": "object",
             "properties": {
                 "persona": {
                     "type": "string",
                     "description": "Optional persona name to inspect (defaults to the speaking persona, or the chat host)"
+                },
+                "space": {
+                    "type": "string",
+                    "description": "Optional Space name or ID to inspect (defaults to this chat's Space)"
                 },
                 "repository": {
                     "type": "string",
@@ -284,10 +288,18 @@ pub fn register(reg: &mut ToolRegistry) {
     ));
     reg.register(ToolDef::new(
         "propose_pr_gate_settings",
-        "Propose updated PR quality gate checkboxes/preset/auto-remediation settings for a persona and/or per-repository gate storage preference ('internal' or 'repo') and internal gate commands/patterns as an interactive approval card in chat (nothing is changed until the person approves).",
+        "Propose updated PR quality gate checkboxes/preset/auto-remediation settings for a Space (floor policy shared across every persona in that Space), a persona, and/or per-repository gate storage preference ('internal' or 'repo') and internal gate commands/patterns as an interactive approval card in chat (nothing is changed until the person approves).",
         json!({
             "type": "object",
             "properties": {
+                "space": {
+                    "type": "string",
+                    "description": "Target Space name or ID to update (defaults to this chat's Space) when proposing space_pr_gates"
+                },
+                "space_pr_gates": {
+                    "type": "object",
+                    "description": "Proposed Space-level PR quality gate floor policy shared across every persona in the Space (pass preset like off/fast/standard/strict, individual boolean checkboxes, limits, draft_exempt, auto_remediate / max_remediation_attempts, or run_mode)"
+                },
                 "persona": {
                     "type": "string",
                     "description": "Target persona name to update (defaults to you or the chat host) when proposing pr_gates"
@@ -877,14 +889,21 @@ async fn request_push_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
 
     let turn = chat_turn(&ctx.deps, &ctx.caller).await?;
 
-    let mut policy = preset_policy(PRESET_OFF);
+    let mut persona_policy = preset_policy(PRESET_OFF);
     let mut persona_name = String::new();
     if let Some(pid) = scope.persona_id
         && let Ok(Some(p)) = get_persona(&ctx.deps.pool, pid, ws, scope.user_id).await
     {
-        policy = parse_policy(&p.pr_gates);
+        persona_policy = parse_policy(&p.pr_gates);
         persona_name = p.name;
     }
+    let mut space_policy = preset_policy(PRESET_OFF);
+    if let Some(sid) = chat.space_id
+        && let Ok(Some(sp)) = get_chat_space(&ctx.deps.pool, sid, ws, scope.user_id).await
+    {
+        space_policy = parse_policy(&sp.pr_gates);
+    }
+    let policy = Policy::merge_floor(&space_policy, &persona_policy);
 
     let skipping = input.skip_gates && policy.any_enabled();
     let initial_report: Option<Value> = if skipping {
@@ -1117,6 +1136,8 @@ struct GetPRGateConfigIn {
     #[serde(default)]
     persona: String,
     #[serde(default)]
+    space: String,
+    #[serde(default)]
     repository: String,
 }
 
@@ -1149,10 +1170,41 @@ async fn get_pr_gate_config_tool(ctx: ToolContext, args: Value) -> Result<Value,
         None
     };
 
-    let (policy, persona_name, persona_id) = match persona {
+    let (persona_policy, persona_name, persona_id) = match persona {
         Some(p) => (parse_policy(&p.pr_gates), p.name, Some(p.id)),
         None => (preset_policy(PRESET_OFF), "Assistant".to_owned(), None),
     };
+
+    let want_space = input.space.trim();
+    let space = if !want_space.is_empty() {
+        let by_id = Uuid::parse_str(want_space).ok();
+        let found = if let Some(sid) = by_id {
+            get_chat_space(&ctx.deps.pool, sid, ws, scope.user_id).await?
+        } else {
+            let spaces = list_chat_spaces(&ctx.deps.pool, ws, scope.user_id).await?;
+            spaces
+                .into_iter()
+                .find(|s| equal_fold(s.name.trim(), want_space))
+        };
+        if found.is_none() {
+            return Err(AppError::invalid(
+                "space",
+                format!("no Space named {}", go_quote(want_space)),
+            )
+            .into());
+        }
+        found
+    } else if let Some(sid) = chat.space_id {
+        get_chat_space(&ctx.deps.pool, sid, ws, scope.user_id).await?
+    } else {
+        None
+    };
+
+    let (space_policy, space_name, space_id) = match space {
+        Some(sp) => (parse_policy(&sp.pr_gates), Some(sp.name), Some(sp.id)),
+        None => (preset_policy(PRESET_OFF), None, None),
+    };
+    let effective_policy = Policy::merge_floor(&space_policy, &persona_policy);
 
     let repos = chat_repositories(&ctx.deps.pool, scope.chat_id).await?;
     let mut want_repo = input.repository.trim().to_owned();
@@ -1202,9 +1254,13 @@ async fn get_pr_gate_config_tool(ctx: ToolContext, args: Value) -> Result<Value,
     Ok(json!({
         "persona_id": persona_id,
         "persona_name": persona_name,
-        "persona_pr_gates": policy,
-        "enabled_gate_ids": policy.enabled_gate_ids(),
-        "enabled_count": policy.enabled_count(),
+        "persona_pr_gates": persona_policy,
+        "space_id": space_id,
+        "space_name": space_name,
+        "space_pr_gates": space_id.map(|_| &space_policy),
+        "effective_pr_gates": effective_policy,
+        "enabled_gate_ids": effective_policy.enabled_gate_ids(),
+        "enabled_count": effective_policy.enabled_count(),
         "total_gates": TOTAL_GATES,
         "repository_policy": repo_policy_out,
         "catalog": pr_gates_catalog(),
@@ -1391,7 +1447,7 @@ async fn run_pr_gates_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
     let scope = require_chat(&ctx.deps, &ctx.caller).await?;
     let repo = resolve_coding_chat_repo(&ctx.deps, &ctx.caller, &input.repository).await?;
 
-    let mut policy = preset_policy(PRESET_OFF);
+    let mut persona_policy = preset_policy(PRESET_OFF);
     let mut persona_name = "Assistant".to_owned();
     if let Some(pid) = scope.persona_id
         && let Ok(Some(p)) = get_persona(
@@ -1402,9 +1458,25 @@ async fn run_pr_gates_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
         )
         .await
     {
-        policy = parse_policy(&p.pr_gates);
+        persona_policy = parse_policy(&p.pr_gates);
         persona_name = p.name;
     }
+
+    let mut space_policy = preset_policy(PRESET_OFF);
+    if let Ok(Some(chat)) =
+        get_chat_session(&ctx.deps.pool, scope.chat_id, ctx.caller.agent.workspace_id).await
+        && let Some(sid) = chat.space_id
+        && let Ok(Some(sp)) = get_chat_space(
+            &ctx.deps.pool,
+            sid,
+            ctx.caller.agent.workspace_id,
+            scope.user_id,
+        )
+        .await
+    {
+        space_policy = parse_policy(&sp.pr_gates);
+    }
+    let mut policy = Policy::merge_floor(&space_policy, &persona_policy);
 
     if let Some(mut p) = input.policy {
         p.normalize()?;
@@ -1447,6 +1519,10 @@ async fn run_pr_gates_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
 #[derive(Deserialize)]
 struct ProposePRGateSettingsIn {
     #[serde(default)]
+    space: String,
+    #[serde(default)]
+    space_pr_gates: Option<Policy>,
+    #[serde(default)]
     persona: String,
     #[serde(default)]
     pr_gates: Option<Policy>,
@@ -1471,7 +1547,7 @@ async fn propose_pr_gate_settings_tool(ctx: ToolContext, args: Value) -> Result<
     let run_id = ctx.caller.run_id.ok_or_else(|| {
         McpError::conflict("propose_pr_gate_settings only works in a chat with a person")
     })?;
-    let (prop, target) = ctx
+    let (prop, target, target_space) = ctx
         .deps
         .runs
         .propose_pr_gate_settings(
@@ -1480,6 +1556,8 @@ async fn propose_pr_gate_settings_tool(ctx: ToolContext, args: Value) -> Result<
             PrGateProposalInput {
                 persona_name: input.persona,
                 pr_gates: input.pr_gates,
+                space_name: input.space,
+                space_pr_gates: input.space_pr_gates,
                 repository: input.repository,
                 repo_config: input.repo_config,
                 gate_storage: input.gate_storage,
@@ -1489,6 +1567,9 @@ async fn propose_pr_gate_settings_tool(ctx: ToolContext, args: Value) -> Result<
         .await?;
 
     let mut target_desc = Vec::new();
+    if let Some(ref sp) = target_space {
+        target_desc.push(format!("Space {}", sp.name));
+    }
     if let Some(ref t) = target {
         target_desc.push(format!("persona {}", t.name));
     }
@@ -1505,6 +1586,9 @@ async fn propose_pr_gate_settings_tool(ctx: ToolContext, args: Value) -> Result<
     out.insert("proposal_id".to_owned(), json!(prop.id));
     out.insert("state".to_owned(), json!(prop.state));
     out.insert("tell_the_person".to_owned(), json!(tell));
+    if let Some(sp) = target_space {
+        out.insert("target_space".to_owned(), json!(sp.name));
+    }
     if let Some(t) = target {
         out.insert("target_persona".to_owned(), json!(t.name));
     }

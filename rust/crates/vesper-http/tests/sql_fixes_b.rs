@@ -348,3 +348,105 @@ async fn browser_extension_config_and_shares_use_real_columns() {
     let (_, v) = call(&app, Method::GET, &share_path, &cookie, None).await;
     assert!(v["share"]["stopped_at"].is_string(), "{v}");
 }
+
+#[tokio::test]
+async fn space_pr_gates_round_trip() {
+    let Some(f) = fixture().await else { return };
+    let app = router(f.state.clone());
+    let cookie = sign_in(&app, &f).await;
+
+    let (st, created) = call(
+        &app,
+        Method::POST,
+        "/api/v1/chat-spaces",
+        &cookie,
+        Some(json!({
+            "name": "Gated Project",
+            "pr_gates": { "preset": "fast" }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    assert_eq!(created["pr_gates"]["preset"], "fast");
+    assert_eq!(created["pr_gates"]["pr_contract"], true);
+    let sid = created["id"].as_str().unwrap().to_owned();
+
+    let (st, updated) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/chat-spaces/{sid}"),
+        &cookie,
+        Some(json!({
+            "pr_gates": { "preset": "standard" }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{updated}");
+    assert_eq!(updated["pr_gates"]["preset"], "standard");
+    assert_eq!(updated["pr_gates"]["build"], true);
+    assert_eq!(updated["pr_gates"]["lint"], true);
+    assert_eq!(updated["pr_gates"]["tests"], true);
+
+    // Space PR gate proposal HTTP list + approve round-trip.
+    let chat = make_chat(&app, &cookie, &f).await;
+    let space_uuid: uuid::Uuid = sid.parse().unwrap();
+    let (ws_id, user_id): (Uuid, Uuid) =
+        sqlx::query_as("SELECT workspace_id, user_id FROM chat_spaces WHERE id = $1")
+            .bind(space_uuid)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    let prop_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO pr_gate_proposals
+           (workspace_id, user_id, chat_id, target_space_id, proposed_space_pr_gates, summary)
+         VALUES ($1, $2, $3, $4, $5, 'Upgrade Space to strict gates')
+         RETURNING id",
+    )
+    .bind(ws_id)
+    .bind(user_id)
+    .bind(chat)
+    .bind(space_uuid)
+    .bind(json!({ "preset": "strict", "pr_contract": true, "clean_worktree": true, "diff_budget": true, "test_paired": true, "no_secrets_and_patterns": true, "build": true, "lint": true, "tests": true, "codegen_sync": true, "no_unwired_exports": true }))
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+
+    let (st, listed) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/chats/{chat}/pr-gate-proposals"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{listed}");
+    let prop = &listed["proposals"][0];
+    assert_eq!(prop["id"], prop_id.to_string());
+    assert_eq!(prop["target_space"]["id"], sid);
+    assert_eq!(prop["target_space"]["name"], "Gated Project");
+    assert_eq!(prop["proposed_space_pr_gates"]["preset"], "strict");
+
+    let (st, decided) = call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/chats/{chat}/pr-gate-proposals/{prop_id}"),
+        &cookie,
+        Some(json!({ "decision": "approve" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{decided}");
+    assert_eq!(decided["state"], "approved");
+    assert_eq!(decided["target_space"]["name"], "Gated Project");
+
+    let (st, after) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/chat-spaces/{sid}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{after}");
+    assert_eq!(after["pr_gates"]["preset"], "strict");
+    assert_eq!(after["pr_gates"]["no_unwired_exports"], true);
+}

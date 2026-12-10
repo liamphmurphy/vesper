@@ -20,6 +20,7 @@ use uuid::Uuid;
 use vesper_core::blob::BlobError;
 use vesper_core::secrets::SecretBox;
 use vesper_proto::error::ErrorCode;
+use vesper_runner::personas::prgates_policy::{Policy as PrGatesPolicy, parse_policy};
 use vesper_runner::repositories;
 use vesper_runner::runs::TERMINAL;
 use vesper_runner::runs::attachments::{
@@ -3062,6 +3063,7 @@ struct ChatSpaceDto {
     coordinator_thread_budget_tokens: Option<i64>,
     coordinator_max_parallel: i32,
     vm_deps: vmdeps::SpaceConfig,
+    pr_gates: PrGatesPolicy,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -3198,6 +3200,7 @@ async fn to_spaces(
         let last_activity_at = st.map_or(sp.updated_at, |s| s.last_activity_at);
         let vm_deps_bytes = serde_json::to_vec(&sp.vm_deps).unwrap_or_default();
         let vm_deps = vmdeps::parse_space_config(&vm_deps_bytes);
+        let pr_gates = parse_policy(&sp.pr_gates);
 
         out.push(ChatSpaceDto {
             id: sp.id,
@@ -3224,6 +3227,7 @@ async fn to_spaces(
             coordinator_thread_budget_tokens: sp.coordinator_thread_budget_tokens,
             coordinator_max_parallel: sp.coordinator_max_parallel,
             vm_deps,
+            pr_gates,
             created_at: sp.created_at,
             updated_at: sp.updated_at,
         });
@@ -3269,6 +3273,23 @@ struct CreateChatSpaceRequest {
     space_memory: Option<bool>,
     #[serde(default)]
     vm_deps: Option<vmdeps::SpaceConfig>,
+    #[serde(default)]
+    pr_gates: Option<Value>,
+}
+
+fn parse_space_pr_gates_input(raw: Option<Value>) -> Result<Option<Value>, ApiError> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    let policy: PrGatesPolicy = serde_json::from_value(val).map_err(|e| {
+        ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            format!("invalid PR gate settings: {e}"),
+            "pr_gates",
+        )
+    })?;
+    Ok(Some(policy.marshal_json_value()?))
 }
 
 async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
@@ -3313,6 +3334,7 @@ async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body:
         }
         None => None,
     };
+    let pr_gates_val = parse_space_pr_gates_input(req.pr_gates)?;
     let sp = q_spaces::create_chat_space(
         &state.pool,
         &q_spaces::CreateChatSpaceParams {
@@ -3326,6 +3348,7 @@ async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body:
             connector_ids: req.connector_ids.unwrap_or_default(),
             space_memory: req.space_memory.unwrap_or(true),
             vm_deps: vm_deps_val,
+            pr_gates: pr_gates_val,
         },
     )
     .await
@@ -3364,6 +3387,8 @@ struct UpdateChatSpaceRequest {
     space_memory: Option<bool>,
     #[serde(default)]
     vm_deps: Option<vmdeps::SpaceConfig>,
+    #[serde(default)]
+    pr_gates: Option<Value>,
 }
 
 async fn update_chat_space(
@@ -3441,6 +3466,7 @@ async fn update_chat_space(
         }
         None => None,
     };
+    let pr_gates_val = parse_space_pr_gates_input(req.pr_gates)?;
     let sp = q_spaces::update_chat_space(
         &state.pool,
         &q_spaces::UpdateChatSpaceParams {
@@ -3456,6 +3482,7 @@ async fn update_chat_space(
             connector_ids: req.connector_ids,
             space_memory: req.space_memory,
             vm_deps: vm_deps_val,
+            pr_gates: pr_gates_val,
         },
     )
     .await

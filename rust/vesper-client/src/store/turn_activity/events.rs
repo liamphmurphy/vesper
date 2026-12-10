@@ -653,7 +653,8 @@ pub fn target_of_tool(raw_tool: &str, input: &Value) -> Option<String> {
             .or_else(|| val_str(input, "branch"))
             .or_else(|| val_str(input, "preset"))
             .and_then(|t| trimmed_single_line(t, 48)),
-        "propose_pr_gate_settings" => val_str(input, "persona")
+        "propose_pr_gate_settings" => val_str(input, "space")
+            .or_else(|| val_str(input, "persona"))
             .or_else(|| val_str(input, "repository"))
             .and_then(|t| trimmed_single_line(t, 48)),
         "validate_gates_yaml" => Some(".vesper/gates.yaml".to_string()),
