@@ -651,6 +651,8 @@ async fn copy_guest_file_to_host_enforces_mode_and_limits() {
     .await
     .expect_err("oversized file should fail");
     assert!(err.to_string().contains("larger than"), "{err}");
+    // The checkpoint treats this kind as permanent (CHECKPOINT_TOO_LARGE).
+    assert_eq!(err.kind(), std::io::ErrorKind::FileTooLarge);
     assert!(!dst_over.exists());
 
     // Missing file returns NotFound.

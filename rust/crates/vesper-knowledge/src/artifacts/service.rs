@@ -77,7 +77,7 @@ pub struct File {
     pub name: String,
     pub content_type: String,
     pub size: i64,
-    pub body: Box<dyn AsyncRead + Send + Unpin>,
+    pub body: Box<dyn AsyncRead + Send + Sync + Unpin>,
 }
 
 /// Exactly one of a markdown body or a file.

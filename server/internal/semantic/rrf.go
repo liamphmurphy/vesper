@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -163,7 +164,10 @@ func ChunkMarkdown(title, body string, maxChars, overlap int) []Chunk {
 
 		// Split oversized sections on paragraph/line boundaries with overlap.
 		for start := 0; start < len(text); {
-			end := min(start+maxChars, len(text))
+			end := floorRuneBoundary(text, min(start+maxChars, len(text)))
+			if end <= start {
+				end = ceilRuneBoundary(text, start+1)
+			}
 			if end < len(text) {
 				if br := strings.LastIndex(text[start:end], "\n\n"); br > maxChars/2 {
 					end = start + br
@@ -188,7 +192,7 @@ func ChunkMarkdown(title, body string, maxChars, overlap int) []Chunk {
 			if end >= len(text) {
 				break
 			}
-			next := end - overlap
+			next := floorRuneBoundary(text, end-overlap)
 			if next <= start {
 				next = end
 			}
@@ -299,9 +303,30 @@ func clipSnippet(s string, maxLen int) string {
 	if len(collapsed) <= maxLen {
 		return collapsed
 	}
-	cut := collapsed[:maxLen]
+	cut := collapsed[:floorRuneBoundary(collapsed, maxLen)]
 	if sp := strings.LastIndexByte(cut, ' '); sp > maxLen/2 {
 		cut = cut[:sp]
 	}
 	return strings.TrimSpace(cut) + "…"
+}
+
+// floorRuneBoundary is the largest index <= i (clamped to len(s)) that starts
+// a rune, so s[:i] never splits a multi-byte character. Postgres rejects the
+// resulting invalid UTF-8 (e.g. a lone 0x94 from a cut "—").
+func floorRuneBoundary(s string, i int) int {
+	i = max(0, min(i, len(s)))
+	for i > 0 && i < len(s) && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return i
+}
+
+// ceilRuneBoundary is the smallest index >= i (clamped to len(s)) that starts
+// a rune.
+func ceilRuneBoundary(s string, i int) int {
+	i = max(0, min(i, len(s)))
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return i
 }

@@ -1569,7 +1569,7 @@ struct WorkflowProposalDto {
 }
 
 #[derive(Debug, Serialize)]
-struct WorkflowDto {
+pub(crate) struct WorkflowDto {
     id: Uuid,
     name: String,
     description: String,
@@ -1699,7 +1699,7 @@ struct WorkflowRunImageRow {
     blob_key: String,
 }
 
-async fn to_workflow(pool: &PgPool, w: &Workflow) -> Result<WorkflowDto, ApiError> {
+pub(crate) async fn to_workflow(pool: &PgPool, w: &Workflow) -> Result<WorkflowDto, ApiError> {
     let parsed = parse_workflow_graph(&w.draft)?;
     let issues = validate_workflow(&parsed)
         .into_iter()

@@ -202,7 +202,7 @@ fn media_service(state: &AppState) -> Result<MediaService, ApiError> {
     ))
 }
 
-fn music_runner(state: &AppState) -> Result<MusicRunner, ApiError> {
+pub(crate) fn music_runner(state: &AppState) -> Result<MusicRunner, ApiError> {
     let svc = media_service(state)?;
     Ok(MusicRunner::new(
         svc,

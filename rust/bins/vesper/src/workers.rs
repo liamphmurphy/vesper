@@ -56,6 +56,8 @@ pub struct AppWorkers {
     tasks: Vec<(&'static str, JoinHandle<()>)>,
     wiki_thread: Option<std::thread::JoinHandle<()>>,
     semantic: Option<Arc<vesper_knowledge::semantic::Service>>,
+    msg_bridge: Option<Arc<vesper_comms::msgbridge::Service>>,
+    folder_sync: Option<Arc<vesper_knowledge::wiki::FolderSyncService>>,
 }
 
 impl AppWorkers {
@@ -71,7 +73,7 @@ impl AppWorkers {
         // `Box<dyn AsyncRead>` across an `.await`, so their futures are `!Send`.
         // Run both concurrently on a dedicated lightweight current-thread Tokio
         // runtime so they execute cleanly alongside the multi-threaded runtime.
-        let wiki_thread = {
+        let (wiki_thread, folder_sync) = {
             let vault_artifacts = vesper_knowledge::artifacts::Service {
                 pool: deps.pool.clone(),
                 blobs: Some(Arc::clone(&deps.blobs)),
@@ -86,11 +88,14 @@ impl AppWorkers {
                 bucket: deps.artifact_bucket.clone(),
             };
             let sync_wiki = vesper_knowledge::wiki::Service::new(deps.pool.clone(), sync_artifacts);
-            let folder_sync = vesper_knowledge::wiki::FolderSyncService::new(sync_wiki);
+            // Shared with the MCP tools (Go hands one folder-sync service to
+            // both the loop and `agentapi.Deps.FolderSync`).
+            let folder_sync = Arc::new(vesper_knowledge::wiki::FolderSyncService::new(sync_wiki));
+            let loop_sync = Arc::clone(&folder_sync);
 
             let vault_cancel = cancel.clone();
             let sync_cancel = cancel.clone();
-            match std::thread::Builder::new()
+            let handle = match std::thread::Builder::new()
                 .name("vesper-wiki-workers".to_owned())
                 .spawn(move || {
                     match tokio::runtime::Builder::new_current_thread()
@@ -100,7 +105,7 @@ impl AppWorkers {
                         Ok(rt) => rt.block_on(async move {
                             tokio::join!(
                                 vault_wiki.run_vault_worker(vault_cancel),
-                                folder_sync.run_loop(sync_cancel),
+                                loop_sync.run_loop(sync_cancel),
                             );
                         }),
                         Err(err) => {
@@ -113,7 +118,8 @@ impl AppWorkers {
                     tracing::warn!(err = %err, "failed to spawn wiki workers thread");
                     None
                 }
-            }
+            };
+            (handle, folder_sync)
         };
 
         // 3. Mail Butler background poller.
@@ -132,16 +138,19 @@ impl AppWorkers {
         }
 
         // 4. Messaging bridge sync loop.
+        let msg_bridge_shared;
         {
             let msg_bridge = Arc::new(vesper_comms::msgbridge::Service::new(
                 Some(deps.pool.clone()),
                 Vec::new(),
             ));
             let rx = shutdown_rx.clone();
+            let sync_bridge = Arc::clone(&msg_bridge);
+            msg_bridge_shared = Some(msg_bridge);
             tasks.push((
                 "msgbridge",
                 tokio::spawn(async move {
-                    msg_bridge.start(rx).await;
+                    sync_bridge.start(rx).await;
                 }),
             ));
         }
@@ -256,7 +265,24 @@ impl AppWorkers {
             tasks,
             wiki_thread,
             semantic: Some(semantic),
+            msg_bridge: msg_bridge_shared,
+            folder_sync: Some(folder_sync),
         }
+    }
+
+    /// The semantic index the indexer loops feed; the MCP search tools share it.
+    pub fn semantic(&self) -> Option<Arc<vesper_knowledge::semantic::Service>> {
+        self.semantic.clone()
+    }
+
+    /// The messaging bridge whose sync loop runs here (Go `Server.MsgBridge`).
+    pub fn msg_bridge(&self) -> Option<Arc<vesper_comms::msgbridge::Service>> {
+        self.msg_bridge.clone()
+    }
+
+    /// The folder-sync service whose loop runs here (Go `Server.FolderSync`).
+    pub fn folder_sync(&self) -> Option<Arc<vesper_knowledge::wiki::FolderSyncService>> {
+        self.folder_sync.clone()
     }
 
     /// Signals all workers to stop, waits up to 2 seconds for them to join
@@ -385,6 +411,8 @@ mod tests {
             tasks: vec![("token-worker", t1), ("watch-worker", t2)],
             wiki_thread: Some(vault_thread),
             semantic: None,
+            msg_bridge: None,
+            folder_sync: None,
         };
 
         let started = Instant::now();
@@ -414,6 +442,8 @@ mod tests {
             tasks: vec![("stalled-worker", stalled)],
             wiki_thread: None,
             semantic: None,
+            msg_bridge: None,
+            folder_sync: None,
         };
 
         let started = Instant::now();

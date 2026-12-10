@@ -520,7 +520,7 @@ async fn list_secrets(State(state): State<AppState>, ext: Extensions) -> Handled
     .map_err(|e| ApiError::internal("list secrets", e))?;
 
     let live: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM runners WHERE backend <> 'fake' AND last_seen_at > now() - interval '2 minutes')",
+        "SELECT EXISTS (SELECT 1 FROM runners WHERE backend IN ('docker', 'microvm') AND heartbeat_at > now() - interval '45 seconds')",
     )
     .fetch_one(&state.pool)
     .await
@@ -1417,12 +1417,11 @@ async fn to_course(state: &AppState, c: &LearningCourse) -> Result<CourseDto, Ap
 async fn list_courses(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
     let rows: Vec<LearningCourse> = sqlx::query_as(
-        "SELECT id, workspace_id, user_id, topic, goal, level, minutes_budget, state, error, \
-                outline, research_job_id, chat_id, persona_id, harness, model, effort, \
-                max_sources, max_minutes, max_cost_usd, round, part, current_lesson_key, \
-                created_at, updated_at, ready_at \
+        "SELECT id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, \
+                minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, \
+                outline, current_lesson, created_at, ready_at, part \
          FROM learning_courses WHERE workspace_id = $1 AND user_id = $2 \
-         ORDER BY created_at DESC",
+         ORDER BY created_at DESC, id DESC LIMIT 100",
     )
     .bind(user.workspace_id)
     .bind(user.id)
@@ -2422,7 +2421,7 @@ async fn save_library_diagram(
             .map_err(|e| ApiError::internal("get chat message", e))?;
     let msg = msg.ok_or_else(not_found)?;
     let chat_title: Option<String> = sqlx::query_scalar(
-        "SELECT title FROM chat_sessions WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+        "SELECT title FROM chat_sessions WHERE id = $1 AND workspace_id = $2 AND created_by = $3",
     )
     .bind(msg.session_id)
     .bind(user.workspace_id)
@@ -2720,7 +2719,7 @@ async fn save_library_link(State(state): State<AppState>, ext: Extensions, body:
     .map_err(|e| ApiError::internal("get chat message", e))?;
     let msg = msg.ok_or_else(not_found)?;
     let owns: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM chat_sessions WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+        "SELECT id FROM chat_sessions WHERE id = $1 AND workspace_id = $2 AND created_by = $3",
     )
     .bind(msg.session_id)
     .bind(user.workspace_id)
@@ -2829,7 +2828,7 @@ async fn save_library_link_summary(
     struct MsgRow {
         id: Uuid,
         session_id: Uuid,
-        seq: i32,
+        seq: i64,
         role: String,
         body_md: String,
         persona_id: Option<Uuid>,
@@ -2843,7 +2842,7 @@ async fn save_library_link_summary(
     .map_err(|e| ApiError::internal("get chat message", e))?;
     let msg = msg.ok_or_else(not_found)?;
     let owns: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM chat_sessions WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+        "SELECT id FROM chat_sessions WHERE id = $1 AND workspace_id = $2 AND created_by = $3",
     )
     .bind(msg.session_id)
     .bind(user.workspace_id)
@@ -3234,9 +3233,10 @@ async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body:
             "keep the description to 300 characters",
         ));
     }
-    let color = req.color.unwrap_or_else(|| "slate".to_owned());
+    // Go `CreateSpace`: a new space without a color gets the first one.
+    let color = req.color.unwrap_or_else(|| SPACE_COLORS[0].to_owned());
     if !SPACE_COLORS.contains(&color.as_str()) {
-        return Err(invalid("color", "unknown color"));
+        return Err(invalid("color", space_color_message()));
     }
     let instructions = req.instructions.unwrap_or_default().trim().to_owned();
     if instructions.chars().count() > MAX_SPACE_INSTRUCTIONS {
@@ -3348,7 +3348,7 @@ async fn update_chat_space(
     let color = match req.color {
         Some(c) => {
             if !SPACE_COLORS.contains(&c.as_str()) {
-                return Err(invalid("color", "unknown color"));
+                return Err(invalid("color", space_color_message()));
             }
             Some(c)
         }
@@ -4298,7 +4298,7 @@ async fn update_chat_space_task(
         && !clear_chat
     {
         let owns: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM chat_sessions WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+            "SELECT id FROM chat_sessions WHERE id = $1 AND workspace_id = $2 AND created_by = $3",
         )
         .bind(cid)
         .bind(user.workspace_id)
@@ -4737,6 +4737,11 @@ async fn list_my_canvases(State(state): State<AppState>, ext: Extensions) -> Han
         StatusCode::OK,
         &json!({ "canvases": canvases }),
     ))
+}
+
+/// Go's `apperr.Invalid("color", "must be one of %s", ...)`.
+fn space_color_message() -> String {
+    format!("must be one of {}", SPACE_COLORS.join(", "))
 }
 
 #[cfg(test)]
