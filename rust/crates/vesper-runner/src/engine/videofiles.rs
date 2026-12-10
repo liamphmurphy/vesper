@@ -190,10 +190,10 @@ impl Fake {
             return Err(io::Error::other(format!("{rel} isn't a regular file")));
         }
         if md.size() > limit {
-            return Err(io::Error::other(format!(
-                "{rel} is larger than {} MiB",
-                limit >> 20
-            )));
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("{rel} is larger than {} MiB", limit >> 20),
+            ));
         }
         let f = root.open_file(rel.as_ref())?;
         Ok((Box::new(tokio::fs::File::from_std(f)), md.size()))
@@ -556,10 +556,10 @@ pub async fn open_workspace_file_exec(
         Err(_) => return Err(io::Error::other(format!("{rel} couldn't be read"))),
     };
     if size > limit {
-        return Err(io::Error::other(format!(
-            "{rel} is larger than {} MiB",
-            limit >> 20
-        )));
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("{rel} is larger than {} MiB", limit >> 20),
+        ));
     }
     Ok((Box::new(f), size))
 }

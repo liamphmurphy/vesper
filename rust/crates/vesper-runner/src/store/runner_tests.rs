@@ -417,6 +417,34 @@ async fn holds_and_run_bookkeeping() {
             .unwrap()
             .is_empty()
     );
+
+    // A checkpoint too large to save isn't retried until the chat has another
+    // turn: the same work would fail the same way every sweep.
+    set_run_checkpoint_error(
+        db,
+        Some("checkpoint too large: the unsaved work is over 256 MiB"),
+        run,
+    )
+    .await
+    .unwrap();
+    crate::store::runs::add_run_event(
+        db,
+        run,
+        "lifecycle",
+        &json!({"state": "checkpoint_failed", "reason": "checkpoint too large: …"}),
+    )
+    .await
+    .unwrap();
+    assert!(ended_runs_with_workspace(db, &[]).await.unwrap().is_empty());
+    crate::store::runs::start_turn(db, run, "comment", "carry on", None)
+        .await
+        .unwrap();
+    assert_eq!(ended_runs_with_workspace(db, &[]).await.unwrap(), [run]);
+    // Other checkpoint failures keep being retried.
+    set_run_checkpoint_error(db, Some("push failed"), run)
+        .await
+        .unwrap();
+    assert_eq!(ended_runs_with_workspace(db, &[]).await.unwrap(), [run]);
 }
 
 #[tokio::test]

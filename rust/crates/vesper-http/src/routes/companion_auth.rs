@@ -3083,10 +3083,10 @@ struct InboxItemIdReq {
 }
 
 #[derive(Deserialize, Default)]
-struct ReadAllInboxReq {
-    ids: Option<Vec<String>>,
-    scope: Option<String>,
-    space_id: Option<Uuid>,
+pub(crate) struct ReadAllInboxReq {
+    pub(crate) ids: Option<Vec<String>>,
+    pub(crate) scope: Option<String>,
+    pub(crate) space_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -3368,7 +3368,20 @@ async fn handle_read_all_inbox_items(
     let req: ReadAllInboxReq = read_optional_json_body(body, 256 * 1024)
         .await?
         .unwrap_or_default();
+    let ids = read_all_inbox(&state, user, &req).await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "cleared_count": ids.len(), "cleared_ids": ids }),
+    ))
+}
 
+/// Marks the given (or all matching) inbox items read and returns their ids
+/// (Go `ReadAllInboxItems`); shared with Mission clear.
+pub(crate) async fn read_all_inbox(
+    state: &AppState,
+    user: &User,
+    req: &ReadAllInboxReq,
+) -> Result<Vec<String>, ApiError> {
     let ids = if let Some(explicit) = req.ids.as_deref() {
         validate_inbox_ids(explicit)?
     } else {
@@ -3412,11 +3425,7 @@ async fn handle_read_all_inbox_items(
         .await
         .map_err(|e| ApiError::internal("read all inbox items", e))?;
     }
-
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "cleared_count": ids.len(), "cleared_ids": ids }),
-    ))
+    Ok(ids)
 }
 
 async fn handle_unread_all_inbox_items(

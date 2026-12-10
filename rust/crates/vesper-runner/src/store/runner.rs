@@ -169,6 +169,13 @@ WHERE r.workspace_volume IS NOT NULL
   AND (r.state = 'completed' OR (r.purpose IN ('chat', 'space_coordinator') AND r.state IN ('failed', 'cancelled')))
   AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status = 'running')
   AND r.id <> ALL($1::uuid[]) -- workspaces on another backend
+  -- Work too big to checkpoint fails the same way until it changes: wait for
+  -- a turn after the last failure (engine::checkpoint::CHECKPOINT_TOO_LARGE).
+  AND NOT (strpos(coalesce(r.checkpoint_error, ''), 'checkpoint too large:') > 0
+    AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.started_at > coalesce(
+      (SELECT max(e.at) FROM run_events e
+        WHERE e.run_id = r.id AND e.type = 'lifecycle' AND e.payload->>'state' = 'checkpoint_failed'),
+      '-infinity')))
 ORDER BY r.checkpoint_error IS NOT NULL -- a stuck checkpoint must not starve the rest
 LIMIT 20
 "#,

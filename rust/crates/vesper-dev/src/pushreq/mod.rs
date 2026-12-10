@@ -18,7 +18,8 @@ pub use github::{
 };
 pub use refs::{CHECKPOINT_REF_PREFIX, LEGACY_CHECKPOINT_PREFIX, checkpoint_refs};
 pub use ship::{
-    Commit, STAGING_PREFIX, ShipResult, discard, ensure_draft_pr, finish, ship, staging_branch,
+    Commit, INTERRUPTED_ERROR, STAGING_PREFIX, ShipResult, discard, ensure_draft_pr,
+    fail_interrupted, finish, ship, staging_branch,
 };
 
 #[cfg(test)]
@@ -245,5 +246,90 @@ mod tests {
                 .await
                 .expect("l3")
         );
+    }
+
+    #[tokio::test]
+    async fn fail_interrupted_fails_only_stale_pushing_requests() {
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("testdb: {e}"),
+        };
+        let ws_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO workspaces (slug, name) VALUES ('pr-int', 'PR Int') RETURNING id",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .expect("ws");
+        let user_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (workspace_id, name, email, initials, password_hash) VALUES ($1, 'A', 'a@example.com', 'A', 'x') RETURNING id",
+        )
+        .bind(ws_id)
+        .fetch_one(&db.pool)
+        .await
+        .expect("user");
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agents (workspace_id, name, handle) VALUES ($1, 'Bot', 'bot') RETURNING id",
+        )
+        .bind(ws_id)
+        .fetch_one(&db.pool)
+        .await
+        .expect("agent");
+        let chat_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, effort) VALUES ($1, 'Chat', $2, $3, 'codex', 'm', 'high') RETURNING id",
+        )
+        .bind(ws_id)
+        .bind(user_id)
+        .bind(agent_id)
+        .fetch_one(&db.pool)
+        .await
+        .expect("chat");
+        let insert = |state: &'static str, age: &'static str| {
+            let pool = db.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, repo_url, branch, base_branch, head_sha, title, body, state, decided_at) \
+                     VALUES ($1, $2, $3, $4, 'https://github.com/acme/app.git', 'feat/x', 'main', 'abc1234', 't', 'b', $5, now() - $6::interval) RETURNING id",
+                )
+                .bind(ws_id)
+                .bind(user_id)
+                .bind(chat_id)
+                .bind(agent_id)
+                .bind(state)
+                .bind(age)
+                .fetch_one(&pool)
+                .await
+                .expect("insert push_request")
+            }
+        };
+        let stale = insert("pushing", "10 minutes").await;
+        let fresh = insert("pushing", "5 seconds").await;
+        let pushed = insert("pushed", "10 minutes").await;
+
+        assert_eq!(
+            fail_interrupted(&db.pool).await.expect("fail_interrupted"),
+            1
+        );
+
+        let state_of = |id: Uuid| {
+            let pool = db.pool.clone();
+            async move {
+                sqlx::query_as::<_, (String, Option<String>)>(
+                    "SELECT state, error FROM push_requests WHERE id = $1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .expect("select")
+            }
+        };
+        assert_eq!(
+            state_of(stale).await,
+            ("failed".to_owned(), Some(INTERRUPTED_ERROR.to_owned()))
+        );
+        assert_eq!(state_of(fresh).await.0, "pushing");
+        assert_eq!(state_of(pushed).await.0, "pushed");
+
+        db.close().await;
     }
 }

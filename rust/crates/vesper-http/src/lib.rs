@@ -12,12 +12,15 @@
 //!   `companion_auth`, `dev_infra`, `library_spaces`)
 //! - [`router_with_domains`] so Phase 3b domain crates plug in cleanly.
 
+pub mod chat_ports;
 pub mod error;
 mod events;
 mod health;
+mod mcp_extensions;
 mod middleware;
 mod owner;
 pub mod routes;
+pub mod runs_seams;
 pub mod session;
 mod signin;
 pub mod store;
@@ -66,7 +69,27 @@ pub struct AppState {
     /// desktop app runs the companion listener. CLI/TUI device tokens work
     /// either way.
     pub companion_enabled: bool,
+    /// The design worker's `(url, token)` when the app supervisor started it
+    /// (Go `Server.DesignWorker`); `None` reads `DESIGN_WORKER_URL`/`_TOKEN`.
+    pub design_worker: Option<(Arc<str>, Arc<str>)>,
     logins: Arc<owner::LoginLimiter>,
+}
+
+/// The runs service the API, MCP and a runner share: canvas refs and the
+/// ported domains' seams are set, then `configure` adjusts it (e.g. to hand
+/// it the workspace secrets). Without an [`AppState`], so a standalone runner
+/// builds the same service (Go's `runs.Service` literal in `app.go`/`main.go`).
+pub fn runs_service(
+    pool: PgPool,
+    blobs: Arc<blob::Store>,
+    configure: impl FnOnce(&mut RunsService),
+) -> RunsService {
+    let mut runs = RunsService::new(pool.clone());
+    // Go resolves canvas refs through the canvas package directly.
+    runs.chat_refs = chat_ports::canvas_chat_refs();
+    runs_seams::install_runs_seams(&mut runs, pool, blobs);
+    configure(&mut runs);
+    runs
 }
 
 impl AppState {
@@ -78,8 +101,21 @@ impl AppState {
         blobs: Arc<blob::Store>,
         version: impl Into<Arc<str>>,
     ) -> Self {
+        Self::with_runs(pool, hub, blobs, version, |_| {})
+    }
+
+    /// [`AppState::new`] with the runs service adjusted before the API and
+    /// MCP share it, e.g. to hand it the workspace secrets and plan-login
+    /// listings its chat model catalog needs (Go sets them on `runs.Service`).
+    pub fn with_runs(
+        pool: PgPool,
+        hub: Hub,
+        blobs: Arc<blob::Store>,
+        version: impl Into<Arc<str>>,
+        configure: impl FnOnce(&mut RunsService),
+    ) -> Self {
         let version: Arc<str> = version.into();
-        let runs = Arc::new(RunsService::new(pool.clone()));
+        let runs = Arc::new(runs_service(pool.clone(), Arc::clone(&blobs), configure));
         let mcp_deps = vesper_mcp::Deps::new(pool.clone(), Arc::clone(&runs), hub.clone())
             .with_blobs(Arc::clone(&blobs))
             .with_version(Arc::clone(&version));
@@ -101,6 +137,7 @@ impl AppState {
             checks: checks.into(),
             anonymous_api: false,
             companion_enabled: false,
+            design_worker: None,
             logins: Arc::default(),
         }
     }
@@ -113,6 +150,17 @@ impl AppState {
     ) -> Self {
         self.public_url = public_url.into();
         self.web_url = web_url.into();
+        self
+    }
+
+    /// Hands the API the design worker `vesper app` supervises.
+    #[must_use]
+    pub fn with_design_worker(
+        mut self,
+        url: impl Into<Arc<str>>,
+        token: impl Into<Arc<str>>,
+    ) -> Self {
+        self.design_worker = Some((url.into(), token.into()));
         self
     }
 
@@ -149,7 +197,12 @@ pub fn router(state: AppState) -> Router {
 /// Root handler plus optional Phase 3b domain routers merged before the
 /// middleware stack wraps the mux.
 pub fn router_with_domains(state: AppState, extra_domains: Vec<Router>) -> Router {
-    let mcp = vesper_mcp::router(state.mcp_deps.clone());
+    // Registered here, not in `AppState` setup, so builder settings such as
+    // `with_design_worker` are already applied.
+    let mcp = vesper_mcp::router(mcp_extensions::install_mcp_extensions(
+        &state,
+        state.mcp_deps.clone(),
+    ));
     let mut app = Router::new()
         .route(HEALTH_PATH, get(health::health))
         .route(SIGN_IN_PATH, get(signin::sign_in))

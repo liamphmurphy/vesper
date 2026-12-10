@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::approvals::AUTHORED_SEARCH_QUERY;
 use super::ci_merge::{PRCISummary, PRCommitStatus, summarize_ci};
+use super::null_default;
 use super::review_requests::{GitHubPrError, SEARCH_QUERY, Service, path_escape};
 
 const MAX_CHECK_LOG_BYTES: usize = 32 * 1024;
@@ -381,164 +382,172 @@ fn group_comments_into_threads(comments: &[PRReviewCommentItem]) -> Vec<PRReview
 
 #[derive(Deserialize, Default)]
 struct GqlWbNode {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     number: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     state: String,
-    #[serde(default, rename = "isDraft")]
+    #[serde(default, deserialize_with = "null_default", rename = "isDraft")]
     is_draft: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     additions: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     deletions: i32,
-    #[serde(default, rename = "changedFiles")]
+    #[serde(default, deserialize_with = "null_default", rename = "changedFiles")]
     changed_files: i32,
-    #[serde(default, rename = "reviewDecision")]
+    #[serde(default, deserialize_with = "null_default", rename = "reviewDecision")]
     review_decision: String,
-    #[serde(default, rename = "headRefName")]
+    #[serde(default, deserialize_with = "null_default", rename = "headRefName")]
     head_ref_name: String,
-    #[serde(default, rename = "baseRefName")]
+    #[serde(default, deserialize_with = "null_default", rename = "baseRefName")]
     base_ref_name: String,
-    #[serde(default, rename = "headRefOid")]
+    #[serde(default, deserialize_with = "null_default", rename = "headRefOid")]
     head_ref_oid: String,
-    #[serde(default, rename = "createdAt")]
+    #[serde(default, deserialize_with = "null_default", rename = "createdAt")]
     created_at: DateTime<Utc>,
-    #[serde(default, rename = "updatedAt")]
+    #[serde(default, deserialize_with = "null_default", rename = "updatedAt")]
     updated_at: DateTime<Utc>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     repository: GqlWbRepo,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     author: Option<GqlWbAuthor>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     comments: GqlTotal,
-    #[serde(default, rename = "reviewThreads")]
+    #[serde(default, deserialize_with = "null_default", rename = "reviewThreads")]
     review_threads: GqlWbThreads,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     commits: GqlWbCommits,
-    #[serde(default, rename = "reviewRequests")]
+    #[serde(default, deserialize_with = "null_default", rename = "reviewRequests")]
     review_requests: GqlWbReviewReqs,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbRepo {
-    #[serde(default, rename = "nameWithOwner")]
+    #[serde(default, deserialize_with = "null_default", rename = "nameWithOwner")]
     name_with_owner: String,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbAuthor {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     login: String,
-    #[serde(default, rename = "avatarUrl")]
+    #[serde(default, deserialize_with = "null_default", rename = "avatarUrl")]
     avatar_url: String,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlTotal {
-    #[serde(default, rename = "totalCount")]
+    #[serde(default, deserialize_with = "null_default", rename = "totalCount")]
     total_count: i32,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbThreads {
-    #[serde(default, rename = "totalCount")]
+    #[serde(default, deserialize_with = "null_default", rename = "totalCount")]
     total_count: i32,
-    #[serde(default)]
-    nodes: Vec<GqlWbThreadNode>,
+    #[serde(default, deserialize_with = "null_default")]
+    nodes: Vec<Option<GqlWbThreadNode>>,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbThreadNode {
-    #[serde(default, rename = "isResolved")]
+    #[serde(default, deserialize_with = "null_default", rename = "isResolved")]
     is_resolved: bool,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbCommits {
-    #[serde(default)]
-    nodes: Vec<GqlWbCommitNode>,
+    #[serde(default, deserialize_with = "null_default")]
+    nodes: Vec<Option<GqlWbCommitNode>>,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbCommitNode {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     commit: GqlWbCommitInner,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbCommitInner {
-    #[serde(default, rename = "statusCheckRollup")]
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        rename = "statusCheckRollup"
+    )]
     status_check_rollup: Option<GqlWbRollup>,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbRollup {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     state: String,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbReviewReqs {
-    #[serde(default)]
-    nodes: Vec<GqlWbRevReqNode>,
+    #[serde(default, deserialize_with = "null_default")]
+    nodes: Vec<Option<GqlWbRevReqNode>>,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbRevReqNode {
-    #[serde(default, rename = "requestedReviewer")]
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        rename = "requestedReviewer"
+    )]
     requested_reviewer: Option<GqlWbReviewer>,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbReviewer {
-    #[serde(default, rename = "__typename")]
+    #[serde(default, deserialize_with = "null_default", rename = "__typename")]
     type_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     login: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     slug: String,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbResp {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     data: GqlWbData,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     errors: Vec<GqlWbErr>,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbErr {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     message: String,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbData {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     viewer: GqlWbViewer,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     search: GqlWbSearch,
-    #[serde(default, rename = "reviewRequested")]
+    #[serde(default, deserialize_with = "null_default", rename = "reviewRequested")]
     review_requested: GqlWbSearch,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     authored: GqlWbSearch,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbViewer {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     login: String,
 }
 
 #[derive(Deserialize, Default)]
 struct GqlWbSearch {
-    #[serde(default)]
-    nodes: Vec<GqlWbNode>,
+    #[serde(default, deserialize_with = "null_default")]
+    nodes: Vec<Option<GqlWbNode>>,
 }
 
 fn convert_workbench_node(
@@ -563,7 +572,7 @@ fn convert_workbench_node(
     let mut team = false;
     let mut teams = Vec::new();
     let mut seen_team = HashSet::new();
-    for rr in n.review_requests.nodes {
+    for rr in n.review_requests.nodes.into_iter().flatten() {
         let Some(rev) = rr.requested_reviewer else {
             continue;
         };
@@ -592,6 +601,7 @@ fn convert_workbench_node(
         n.review_threads
             .nodes
             .iter()
+            .flatten()
             .filter(|th| !th.is_resolved)
             .count(),
     )
@@ -600,7 +610,9 @@ fn convert_workbench_node(
     let ci_state = n
         .commits
         .nodes
-        .first()
+        .iter()
+        .flatten()
+        .next()
         .and_then(|c| c.commit.status_check_rollup.as_ref())
         .map_or("unknown", |r| map_rollup_state(&r.state))
         .to_owned();
@@ -733,20 +745,20 @@ impl Service {
 
         match scope {
             "review_requested" => {
-                for n in resp.data.search.nodes {
+                for n in resp.data.search.nodes.into_iter().flatten() {
                     merge(n, false, true);
                 }
             }
             "authored" => {
-                for n in resp.data.search.nodes {
+                for n in resp.data.search.nodes.into_iter().flatten() {
                     merge(n, true, false);
                 }
             }
             _ => {
-                for n in resp.data.review_requested.nodes {
+                for n in resp.data.review_requested.nodes.into_iter().flatten() {
                     merge(n, false, true);
                 }
-                for n in resp.data.authored.nodes {
+                for n in resp.data.authored.nodes.into_iter().flatten() {
                     merge(n, true, false);
                 }
             }
@@ -1291,63 +1303,65 @@ impl Service {
 
         #[derive(Deserialize)]
         struct Author {
-            #[serde(default)]
+            #[serde(default, deserialize_with = "null_default")]
             login: String,
         }
         #[derive(Deserialize)]
         struct CommentNode {
-            #[serde(default, rename = "databaseId")]
+            #[serde(default, deserialize_with = "null_default", rename = "databaseId")]
             database_id: i64,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "null_default")]
             id: String,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "null_default")]
             body: String,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "null_default")]
             url: String,
-            #[serde(default, rename = "diffHunk")]
+            #[serde(default, deserialize_with = "null_default", rename = "diffHunk")]
             diff_hunk: String,
-            #[serde(default, rename = "createdAt")]
+            #[serde(default, deserialize_with = "null_default", rename = "createdAt")]
             created_at: DateTime<Utc>,
-            #[serde(default, rename = "updatedAt")]
+            #[serde(default, deserialize_with = "null_default", rename = "updatedAt")]
             updated_at: DateTime<Utc>,
+            #[serde(default, deserialize_with = "null_default")]
             author: Option<Author>,
         }
         #[derive(Deserialize, Default)]
         struct CommentConn {
-            #[serde(default)]
-            nodes: Vec<CommentNode>,
+            #[serde(default, deserialize_with = "null_default")]
+            nodes: Vec<Option<CommentNode>>,
         }
         #[derive(Deserialize)]
         struct ThreadNode {
-            #[serde(default)]
+            #[serde(default, deserialize_with = "null_default")]
             id: String,
-            #[serde(default, rename = "isResolved")]
+            #[serde(default, deserialize_with = "null_default", rename = "isResolved")]
             is_resolved: bool,
-            #[serde(default, rename = "isOutdated")]
+            #[serde(default, deserialize_with = "null_default", rename = "isOutdated")]
             is_outdated: bool,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "null_default")]
             path: String,
+            #[serde(default, deserialize_with = "null_default")]
             line: Option<i32>,
-            #[serde(rename = "originalLine")]
+            #[serde(default, deserialize_with = "null_default", rename = "originalLine")]
             original_line: Option<i32>,
-            #[serde(default, rename = "diffSide")]
+            #[serde(default, deserialize_with = "null_default", rename = "diffSide")]
             diff_side: String,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "null_default")]
             comments: CommentConn,
         }
         #[derive(Deserialize, Default)]
         struct ThreadConn {
-            #[serde(default)]
-            nodes: Vec<ThreadNode>,
+            #[serde(default, deserialize_with = "null_default")]
+            nodes: Vec<Option<ThreadNode>>,
         }
         #[derive(Deserialize)]
         struct PrNode {
-            #[serde(default, rename = "reviewThreads")]
+            #[serde(default, deserialize_with = "null_default", rename = "reviewThreads")]
             review_threads: ThreadConn,
         }
         #[derive(Deserialize)]
         struct RepoNode {
-            #[serde(rename = "pullRequest")]
+            #[serde(default, rename = "pullRequest")]
             pull_request: Option<PrNode>,
         }
         #[derive(Deserialize)]
@@ -1363,6 +1377,7 @@ impl Service {
         let nodes = resp.data?.repository?.pull_request?.review_threads.nodes;
         let out = nodes
             .into_iter()
+            .flatten()
             .map(|n| {
                 let line = n
                     .line
@@ -1374,11 +1389,18 @@ impl Service {
                 } else {
                     n.diff_side
                 };
-                let root_id = n.comments.nodes.first().map_or(0, |c| c.database_id);
+                let root_id = n
+                    .comments
+                    .nodes
+                    .iter()
+                    .flatten()
+                    .next()
+                    .map_or(0, |c| c.database_id);
                 let comments = n
                     .comments
                     .nodes
                     .into_iter()
+                    .flatten()
                     .map(|c| PRReviewCommentItem {
                         id: c.database_id,
                         node_id: c.id,
@@ -1750,12 +1772,12 @@ impl Service {
             .await?;
         #[derive(Deserialize)]
         struct ErrItem {
-            #[serde(default)]
+            #[serde(default, deserialize_with = "null_default")]
             message: String,
         }
         #[derive(Deserialize, Default)]
         struct Resp {
-            #[serde(default)]
+            #[serde(default, deserialize_with = "null_default")]
             errors: Vec<ErrItem>,
         }
         let resp: Resp = serde_json::from_slice(&raw)
@@ -1767,5 +1789,99 @@ impl Service {
             )));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    // GitHub returns `null` for search nodes the token can't see and for
+    // nullable objects; Go's decoder treats them as zero values.
+    #[test]
+    fn workbench_response_tolerates_null_nodes_and_objects() {
+        let raw = r#"{"data":{"viewer":null,
+          "search":{"nodes":[null]},
+          "reviewRequested":{"nodes":[null,
+            {"number":5,"title":null,"url":"https://github.com/o/r/pull/5","state":null,
+             "isDraft":null,"additions":null,"reviewDecision":null,"createdAt":null,
+             "repository":null,"author":null,"comments":null,
+             "reviewThreads":{"totalCount":null,"nodes":[null,{"isResolved":null},{"isResolved":true}]},
+             "commits":{"nodes":[null,{"commit":null},
+               {"commit":{"statusCheckRollup":null}}]},
+             "reviewRequests":{"nodes":[null,{"requestedReviewer":null}]}},
+            {"number":6,"url":"u","reviewThreads":null,"commits":null,"reviewRequests":null}
+          ]},
+          "authored":null},"errors":null}"#;
+        let resp: GqlWbResp = serde_json::from_str(raw).unwrap();
+        assert_eq!(resp.data.viewer.login, "");
+        assert!(resp.data.authored.nodes.is_empty());
+        assert!(resp.errors.is_empty());
+        let nodes: Vec<GqlWbNode> = resp
+            .data
+            .review_requested
+            .nodes
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].repository.name_with_owner, "");
+        assert!(nodes[0].author.is_none());
+        assert_eq!(nodes[0].comments.total_count, 0);
+        assert_eq!(nodes[0].review_threads.nodes.iter().flatten().count(), 2);
+        assert!(nodes[1].commits.nodes.is_empty());
+
+        let item = convert_workbench_node(nodes.into_iter().next().unwrap(), "me", false, true);
+        assert_eq!(item.author_login, "ghost");
+        assert_eq!(item.unresolved_thread_count, 1);
+        assert_eq!(item.ci_state, "unknown");
+    }
+
+    #[tokio::test]
+    async fn detail_threads_tolerate_null_nodes_and_objects() {
+        let body = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+            null,
+            {"id":"T1","isResolved":null,"isOutdated":null,"path":null,"line":null,
+             "originalLine":null,"diffSide":null,
+             "comments":{"nodes":[null,
+               {"databaseId":9,"id":"C1","body":null,"url":null,"diffHunk":null,
+                "createdAt":null,"updatedAt":null,"author":null}]}},
+            {"id":"T2","comments":null}
+        ]}}}}}"#;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = Arc::new(body.to_owned());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let body = Arc::clone(&body);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32768];
+                    let _ = stream.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let svc = Service::new(format!("http://{addr}"));
+        let threads = svc
+            .fetch_detail_threads_graphql("tok", "o", "r", 1)
+            .await
+            .expect("threads decode");
+        assert_eq!(threads.len(), 2);
+        assert_eq!(threads[0].thread_node_id, "T1");
+        assert_eq!(threads[0].root_id, 9);
+        assert_eq!(threads[0].comments.len(), 1);
+        assert_eq!(threads[0].comments[0].author_login, "ghost");
+        assert!(threads[1].comments.is_empty());
     }
 }

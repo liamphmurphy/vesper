@@ -87,6 +87,7 @@ pub(crate) struct RepoMergeSettings {
 
 /// Payload for [`Service::merge_pr`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MergeInput {
     pub method: String,
     pub expected_head_sha: String,

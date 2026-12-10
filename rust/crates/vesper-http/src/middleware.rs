@@ -155,8 +155,11 @@ pub(crate) async fn local_user(
     }
     match vesper_db::identity::get_local_user(&s.pool).await {
         Ok(Some(user)) => {
+            // Go's auth.WithUser also makes the user the knowledge viewer
+            // (pageview.Person), so their private pages are visible to them.
+            let id = user.id;
             req.extensions_mut().insert(user);
-            next.run(req).await
+            vesper_core::pageview::person(id, next.run(req)).await
         }
         Ok(None) => ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
