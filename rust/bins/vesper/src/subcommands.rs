@@ -536,6 +536,10 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     runner.blobs = Some(Arc::clone(&blob_adapter) as _);
     runner.attachments = Some(blob_adapter as _);
     runner.secret_box = secret_box;
+    crate::wiring::wire_runner_collaborators(
+        &mut runner,
+        &crate::wiring::github_api_url_from_env(),
+    );
     configure_runner(&mut runner, &harness_secrets);
     // Go builds `Scheduled` and `Workflows` the way `serve` builds its API's
     // service, so scheduled tasks start and workflows advance here too.
@@ -1059,6 +1063,7 @@ async fn run_app_with_db(
     vesper_db::seed::run(&pool, &seed_opts, hash_password)
         .await
         .context("seed")?;
+    crate::serve::recover_interrupted_pushes(&pool).await;
 
     // Seal onboarding claim immediately BEFORE opening the HTTP listener so
     // unauthenticated requests cannot claim the workspace.
@@ -1267,6 +1272,10 @@ async fn run_app_with_db(
             runner.attachments = Some(blob_adapter as _);
             runner.events = Some(Arc::new(hub.clone()));
             runner.secret_box = secret_box;
+            crate::wiring::wire_runner_collaborators(
+                &mut runner,
+                &crate::wiring::github_api_url_from_env(),
+            );
             configure_runner(&mut runner, &harness_secrets);
             configure_runner_runs(&mut runner, &runner_runs);
             let runner = Arc::new(runner);
@@ -1342,6 +1351,10 @@ async fn run_app_with_db(
                 runner.attachments = Some(blob_adapter as _);
                 runner.events = Some(Arc::new(hub_clone));
                 runner.secret_box = secret_box;
+                crate::wiring::wire_runner_collaborators(
+                    &mut runner,
+                    &crate::wiring::github_api_url_from_env(),
+                );
                 configure_runner(&mut runner, &harness_secrets);
                 configure_runner_runs(&mut runner, &runner_runs);
                 let runner = Arc::new(runner);

@@ -304,3 +304,24 @@ pub async fn finish(
         }
     }
 }
+
+/// The error a push interrupted by a server restart is left with.
+pub const INTERRUPTED_ERROR: &str = "Interrupted by server restart; request the push again.";
+
+/// Fails requests a crashed or restarted server left in `pushing`: shipping
+/// runs inside the request that claimed it, so nothing else will finish
+/// them. Only requests claimed over five minutes ago are touched (a ship is
+/// at most a handful of GitHub calls with 30s timeouts each), so a push
+/// another live process is shipping right now is left alone. Should one
+/// still be caught, its `finish` overwrites this with the real outcome.
+/// Returns how many were failed.
+pub async fn fail_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE push_requests SET state = 'failed', error = $1 \
+         WHERE state = 'pushing' AND decided_at < now() - interval '5 minutes'",
+    )
+    .bind(INTERRUPTED_ERROR)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
