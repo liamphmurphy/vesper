@@ -10,7 +10,8 @@ use vesper_core::error::AppError;
 use vesper_db::models::HomeCard;
 
 use super::ports::{
-    CalendarProposal, CalendarProvider, CustomAppsProvider, HomeFeedCard, MailProvider,
+    CalendarEvent, CalendarFocusState, CalendarProposal, CalendarProvider, CalendarReminder,
+    CustomAppsProvider, HomeFeedCard, MailProvider,
 };
 
 pub const LENS_ALL: &str = "all";
@@ -664,8 +665,101 @@ impl Service {
             home_apps: vec![],
         };
 
+        let offset = *now.offset();
+        let day_start = offset
+            .from_local_datetime(&now.date_naive().and_time(chrono::NaiveTime::MIN))
+            .single()
+            .unwrap_or(now)
+            .with_timezone(&Utc);
+        let day_end = day_start + Duration::hours(24);
+        let now_utc = now.with_timezone(&Utc);
+
+        let chats_fut = self.load_chats(ws, user_id);
+        let pushes_fut = async {
+            sqlx::query(
+                "SELECT p.id, p.chat_id, p.branch, p.title, p.draft, p.pr_number, p.pr_url, p.created_at, c.title AS chat_title
+FROM push_requests p
+JOIN chat_sessions c ON c.id = p.chat_id
+WHERE p.workspace_id = $1 AND p.user_id = $2 AND p.state IN ('staging', 'pending', 'pushing')
+ORDER BY p.created_at DESC, p.id DESC
+LIMIT 100",
+            )
+            .bind(ws)
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(internal)
+        };
+        let inbox_fut = async {
+            sqlx::query(LIST_INBOX_SQL)
+                .bind(user_id)
+                .bind(Option::<String>::None)
+                .bind(Option::<Uuid>::None)
+                .bind(ws)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(internal)
+        };
+        let reviews_fut = async {
+            sqlx::query(
+                "SELECT v.id, v.artifact_id, v.note, a.title AS page_title
+FROM artifact_versions v
+JOIN artifacts a ON a.id = v.artifact_id
+WHERE a.workspace_id = $1
+  AND a.type = 'note'
+  AND a.audience <> 'agent'
+  AND artifact_visible(a.audience, a.owner_user_id, $2::uuid)
+  AND (v.state = 'suggested' OR (v.created_by_type = 'agent' AND v.review_state = 'pending'))
+ORDER BY v.created_at DESC, v.id DESC
+LIMIT 100",
+            )
+            .bind(ws)
+            .bind(Some(user_id))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(internal)
+        };
+        let mail_fut = async {
+            if let Some(mail) = &self.mail {
+                mail.list_due_followups(ws, user_id, 20).await.map(Some)
+            } else {
+                Ok(None)
+            }
+        };
+        let calendar_fut = async {
+            if let Some(calendar) = &self.calendar {
+                let (events, reminders, proposals, focus) = tokio::try_join!(
+                    calendar.list_events(ws, user_id, day_start, day_end, 30),
+                    calendar.list_open_reminders(ws, user_id, 50),
+                    calendar.list_proposals(ws, user_id, "pending", 20),
+                    calendar.get_focus_state(ws, user_id),
+                )?;
+                Ok(Some((events, reminders, proposals, focus)))
+            } else {
+                Ok(None)
+            }
+        };
+        let cards_fut = self.list_cards(ws, user_id, lens);
+
+        let (
+            (active_runs, recent_chats),
+            pushes,
+            inbox_rows,
+            reviews,
+            mail_followups,
+            calendar_data,
+            (cards, home_apps),
+        ) = tokio::try_join!(
+            chats_fut,
+            pushes_fut,
+            inbox_fut,
+            reviews_fut,
+            mail_fut,
+            calendar_fut,
+            cards_fut,
+        )?;
+
         // 1. Active runs + recent coding chats
-        let (active_runs, recent_chats) = self.load_chats(ws, user_id).await?;
         out.counts.active_runs = active_runs.len() as i32;
         if lens != LENS_PERSONAL {
             out.active_runs = active_runs;
@@ -673,19 +767,6 @@ impl Service {
         }
 
         // 2. Pending PR push requests
-        let pushes = sqlx::query(
-            "SELECT p.id, p.chat_id, p.branch, p.title, p.draft, p.pr_number, p.pr_url, p.created_at, c.title AS chat_title
-FROM push_requests p
-JOIN chat_sessions c ON c.id = p.chat_id
-WHERE p.workspace_id = $1 AND p.user_id = $2 AND p.state IN ('staging', 'pending', 'pushing')
-ORDER BY p.created_at DESC, p.id DESC
-LIMIT 100",
-        )
-        .bind(ws)
-        .bind(user_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(internal)?;
         out.counts.pending_pushes = pushes.len() as i32;
         if lens != LENS_PERSONAL {
             for row in &pushes {
@@ -717,14 +798,6 @@ LIMIT 100",
         }
 
         // 3. Open Inbox items (approvals, failures, coordinator pauses, mentions)
-        let inbox_rows = sqlx::query(LIST_INBOX_SQL)
-            .bind(user_id)
-            .bind(Option::<String>::None)
-            .bind(Option::<Uuid>::None)
-            .bind(ws)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(internal)?;
         for row in &inbox_rows {
             let resolved: bool = row.try_get("resolved").map_err(internal)?;
             let read: bool = row.try_get("read").map_err(internal)?;
@@ -761,23 +834,6 @@ LIMIT 100",
         out.counts.approvals += pushes.len() as i32;
 
         // 4. Pending Knowledge reviews
-        let reviews = sqlx::query(
-            "SELECT v.id, v.artifact_id, v.note, a.title AS page_title
-FROM artifact_versions v
-JOIN artifacts a ON a.id = v.artifact_id
-WHERE a.workspace_id = $1
-  AND a.type = 'note'
-  AND a.audience <> 'agent'
-  AND artifact_visible(a.audience, a.owner_user_id, $2::uuid)
-  AND (v.state = 'suggested' OR (v.created_by_type = 'agent' AND v.review_state = 'pending'))
-ORDER BY v.created_at DESC, v.id DESC
-LIMIT 100",
-        )
-        .bind(ws)
-        .bind(Some(user_id))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(internal)?;
         out.counts.knowledge_reviews = reviews.len() as i32;
         for rv in &reviews {
             if !category_matches_lens("general", lens) {
@@ -810,8 +866,7 @@ LIMIT 100",
         }
 
         // 5. Due Mail follow-ups
-        if let Some(mail) = &self.mail {
-            let followups = mail.list_due_followups(ws, user_id, 20).await?;
+        if let Some(followups) = mail_followups {
             out.counts.mail_followups = followups.len() as i32;
             if lens != LENS_ENGINEERING {
                 for fu in followups {
@@ -836,9 +891,10 @@ LIMIT 100",
         }
 
         // 6. Calendar: Today's events, Reminders, Proposals, and Focus state
-        if let Some(calendar) = &self.calendar {
-            self.calendar_section(calendar.as_ref(), ws, user_id, lens, now, &mut out)
-                .await?;
+        if let Some((events, reminders, proposals, focus)) = calendar_data {
+            apply_calendar_section(
+                events, reminders, proposals, focus, day_start, day_end, now_utc, lens, &mut out,
+            );
         }
 
         // Cap waiting items for glanceable Home (full list lives in Mission Control)
@@ -846,127 +902,12 @@ LIMIT 100",
         out.waiting_items.truncate(8);
 
         // 7. Native cards (stored persona/custom_app cards + live-evaluated Custom App home_feed)
-        let (cards, home_apps) = self.list_cards(ws, user_id, lens).await?;
         out.cards = cards;
         out.home_apps = home_apps;
 
         // 8. Instant deterministic editorial greeting
         out.greeting = build_greeting(user_name, now, lens, out.next_event.as_ref(), &out.counts);
         Ok(out)
-    }
-
-    async fn calendar_section(
-        &self,
-        calendar: &dyn CalendarProvider,
-        ws: Uuid,
-        user_id: Uuid,
-        lens: &str,
-        now: DateTime<FixedOffset>,
-        out: &mut Summary,
-    ) -> Result<(), AppError> {
-        let offset = *now.offset();
-        let day_start = offset
-            .from_local_datetime(&now.date_naive().and_time(chrono::NaiveTime::MIN))
-            .single()
-            .unwrap_or(now)
-            .with_timezone(&Utc);
-        let day_end = day_start + Duration::hours(24);
-        let now_utc = now.with_timezone(&Utc);
-
-        let events = calendar
-            .list_events(ws, user_id, day_start, day_end, 30)
-            .await?;
-        let next_idx = events
-            .iter()
-            .position(|ev| !ev.all_day && ev.end_at > now_utc);
-        for (i, ev) in events.into_iter().enumerate() {
-            let es = EventSummary {
-                id: ev.id,
-                title: ev.title,
-                start_at: ev.start_at,
-                end_at: ev.end_at,
-                all_day: ev.all_day,
-                location: ev.location,
-                calendar_name: ev.calendar_name,
-                calendar_color: ev.calendar_color,
-                is_next: Some(i) == next_idx,
-            };
-            if es.is_next {
-                out.next_event = Some(es.clone());
-            }
-            out.today_events.push(es);
-        }
-
-        let reminders = calendar.list_open_reminders(ws, user_id, 50).await?;
-        for rem in reminders {
-            let overdue = rem.due_at.is_some_and(|d| d < day_start);
-            let due_today = rem.due_at.is_some_and(|d| d >= day_start && d < day_end);
-            if overdue {
-                out.counts.overdue_reminders += 1;
-            }
-            if due_today {
-                out.counts.today_reminders += 1;
-            }
-            if overdue || due_today || rem.due_at.is_none() {
-                out.today_reminders.push(ReminderSummary {
-                    id: rem.id,
-                    title: rem.title.clone(),
-                    due_at: rem.due_at,
-                    overdue,
-                    list_name: rem.list_name.clone(),
-                    priority: rem.priority,
-                });
-            }
-            if (overdue || due_today) && lens != LENS_ENGINEERING {
-                let (mut sub, tone) = if overdue {
-                    ("Reminder · Overdue".to_string(), "danger")
-                } else {
-                    ("Reminder · Due today".to_string(), "warning")
-                };
-                if !rem.list_name.is_empty() {
-                    sub.push_str(" · ");
-                    sub.push_str(&rem.list_name);
-                }
-                out.waiting_items.push(WaitingItem {
-                    id: format!("reminder:{}", rem.id),
-                    kind: "reminder".into(),
-                    category: "personal".into(),
-                    title: rem.title,
-                    subtitle: sub,
-                    tone: tone.into(),
-                    href: "/calendar".into(),
-                    action_label: "Done".into(),
-                    action_kind: "complete_reminder".into(),
-                    target_id: rem.id.to_string(),
-                });
-            }
-        }
-
-        let proposals = calendar.list_proposals(ws, user_id, "pending", 20).await?;
-        out.counts.calendar_proposals = proposals.len() as i32;
-        if lens != LENS_ENGINEERING {
-            for prop in &proposals {
-                out.waiting_items.push(WaitingItem {
-                    id: format!("calprop:{}", prop.id),
-                    kind: "calendar_proposal".into(),
-                    category: "personal".into(),
-                    title: proposal_title(prop),
-                    subtitle: "Calendar proposal".into(),
-                    tone: "info".into(),
-                    href: "/calendar".into(),
-                    action_label: "Review".into(),
-                    action_kind: "open".into(),
-                    target_id: prop.id.to_string(),
-                });
-            }
-        }
-
-        let focus = calendar.get_focus_state(ws, user_id).await?;
-        out.focus = FocusSummary {
-            active: focus.active,
-            name: focus.mode,
-        };
-        Ok(())
     }
 
     async fn list_stored_cards(&self, ws: Uuid, user_id: Uuid) -> Result<Vec<Card>, AppError> {
@@ -1136,6 +1077,107 @@ pub fn category_matches_lens(category: &str, lens: &str) -> bool {
 
 /// Crafts the calm 2-line editorial headline deterministically from local
 /// Postgres state (zero LLM latency on Home paint).
+#[allow(clippy::too_many_arguments)]
+fn apply_calendar_section(
+    events: Vec<CalendarEvent>,
+    reminders: Vec<CalendarReminder>,
+    proposals: Vec<CalendarProposal>,
+    focus: CalendarFocusState,
+    day_start: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    now_utc: DateTime<Utc>,
+    lens: &str,
+    out: &mut Summary,
+) {
+    let next_idx = events
+        .iter()
+        .position(|ev| !ev.all_day && ev.end_at > now_utc);
+    for (i, ev) in events.into_iter().enumerate() {
+        let es = EventSummary {
+            id: ev.id,
+            title: ev.title,
+            start_at: ev.start_at,
+            end_at: ev.end_at,
+            all_day: ev.all_day,
+            location: ev.location,
+            calendar_name: ev.calendar_name,
+            calendar_color: ev.calendar_color,
+            is_next: Some(i) == next_idx,
+        };
+        if es.is_next {
+            out.next_event = Some(es.clone());
+        }
+        out.today_events.push(es);
+    }
+
+    for rem in reminders {
+        let overdue = rem.due_at.is_some_and(|d| d < day_start);
+        let due_today = rem.due_at.is_some_and(|d| d >= day_start && d < day_end);
+        if overdue {
+            out.counts.overdue_reminders += 1;
+        }
+        if due_today {
+            out.counts.today_reminders += 1;
+        }
+        if overdue || due_today || rem.due_at.is_none() {
+            out.today_reminders.push(ReminderSummary {
+                id: rem.id,
+                title: rem.title.clone(),
+                due_at: rem.due_at,
+                overdue,
+                list_name: rem.list_name.clone(),
+                priority: rem.priority,
+            });
+        }
+        if (overdue || due_today) && lens != LENS_ENGINEERING {
+            let (mut sub, tone) = if overdue {
+                ("Reminder · Overdue".to_string(), "danger")
+            } else {
+                ("Reminder · Due today".to_string(), "warning")
+            };
+            if !rem.list_name.is_empty() {
+                sub.push_str(" · ");
+                sub.push_str(&rem.list_name);
+            }
+            out.waiting_items.push(WaitingItem {
+                id: format!("reminder:{}", rem.id),
+                kind: "reminder".into(),
+                category: "personal".into(),
+                title: rem.title,
+                subtitle: sub,
+                tone: tone.into(),
+                href: "/calendar".into(),
+                action_label: "Done".into(),
+                action_kind: "complete_reminder".into(),
+                target_id: rem.id.to_string(),
+            });
+        }
+    }
+
+    out.counts.calendar_proposals = proposals.len() as i32;
+    if lens != LENS_ENGINEERING {
+        for prop in &proposals {
+            out.waiting_items.push(WaitingItem {
+                id: format!("calprop:{}", prop.id),
+                kind: "calendar_proposal".into(),
+                category: "personal".into(),
+                title: proposal_title(prop),
+                subtitle: "Calendar proposal".into(),
+                tone: "info".into(),
+                href: "/calendar".into(),
+                action_label: "Review".into(),
+                action_kind: "open".into(),
+                target_id: prop.id.to_string(),
+            });
+        }
+    }
+
+    out.focus = FocusSummary {
+        active: focus.active,
+        name: focus.mode,
+    };
+}
+
 pub fn build_greeting(
     user_name: &str,
     now: DateTime<FixedOffset>,

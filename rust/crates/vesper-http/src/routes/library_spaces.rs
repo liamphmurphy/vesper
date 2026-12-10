@@ -3076,26 +3076,6 @@ async fn to_spaces(
         return Ok(Vec::new());
     }
     let ids: Vec<Uuid> = spaces.iter().map(|s| s.id).collect();
-    let stats = q_spaces::chat_space_stats(&state.pool, &ids)
-        .await
-        .map_err(|e| ApiError::internal("chat space stats", e))?;
-    let stats_by_id: HashMap<Uuid, _> = stats.into_iter().map(|s| (s.id, s)).collect();
-
-    let repo_rows = q_spaces::list_chat_space_repositories_by_space_ids(&state.pool, &ids)
-        .await
-        .map_err(|e| ApiError::internal("list space repos", e))?;
-    let mut repos_by_space: HashMap<Uuid, Vec<ChatSpaceRepository>> = HashMap::new();
-    for r in repo_rows {
-        repos_by_space.entry(r.space_id).or_default().push(r);
-    }
-
-    let link_rows = q_spaces::list_chat_space_knowledge_links_by_space_ids(&state.pool, &ids)
-        .await
-        .map_err(|e| ApiError::internal("list space knowledge links", e))?;
-    let mut links_by_space: HashMap<Uuid, Vec<ChatSpaceKnowledgeLink>> = HashMap::new();
-    for l in link_rows {
-        links_by_space.entry(l.space_id).or_default().push(l);
-    }
 
     #[derive(sqlx::FromRow)]
     struct PersonaBrief {
@@ -3104,22 +3084,77 @@ async fn to_spaces(
         color: String,
         avatar_key: Option<String>,
     }
-    let personas: Vec<PersonaBrief> = sqlx::query_as(
-        "SELECT id, name, color, avatar_key FROM personas WHERE workspace_id = $1 AND (user_id = $2 OR user_id IS NULL)",
-    )
-    .bind(ws)
-    .bind(user_id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("list personas for spaces", e))?;
+
+    let stats_fut = async {
+        q_spaces::chat_space_stats(&state.pool, &ids)
+            .await
+            .map_err(|e| ApiError::internal("chat space stats", e))
+    };
+    let repos_fut = async {
+        q_spaces::list_chat_space_repositories_by_space_ids(&state.pool, &ids)
+            .await
+            .map_err(|e| ApiError::internal("list space repos", e))
+    };
+    let links_fut = async {
+        q_spaces::list_chat_space_knowledge_links_by_space_ids(&state.pool, &ids)
+            .await
+            .map_err(|e| ApiError::internal("list space knowledge links", e))
+    };
+    let sources_fut = async {
+        q_spaces::list_chat_space_sources_by_space_ids(&state.pool, &ids)
+            .await
+            .map_err(|e| ApiError::internal("list space sources", e))
+    };
+    let personas_fut = async {
+        sqlx::query_as::<_, PersonaBrief>(
+            "SELECT id, name, color, avatar_key FROM personas WHERE workspace_id = $1 AND (user_id = $2 OR user_id IS NULL)",
+        )
+        .bind(ws)
+        .bind(user_id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("list personas for spaces", e))
+    };
+
+    let (stats, repo_rows, link_rows, source_rows, personas) =
+        tokio::try_join!(stats_fut, repos_fut, links_fut, sources_fut, personas_fut)?;
+
+    let stats_by_id: HashMap<Uuid, _> = stats.into_iter().map(|s| (s.id, s)).collect();
+
+    let mut repos_by_space: HashMap<Uuid, Vec<ChatSpaceRepository>> = HashMap::new();
+    for r in repo_rows {
+        repos_by_space.entry(r.space_id).or_default().push(r);
+    }
+
+    let folder_paths: Vec<String> = link_rows
+        .iter()
+        .filter(|l| l.kind == "folder")
+        .map(|l| l.path.clone())
+        .collect();
+    let folder_counts = if folder_paths.is_empty() {
+        HashMap::new()
+    } else {
+        q_spaces::count_notes_in_folder_prefixes(&state.pool, ws, Some(user_id), &folder_paths)
+            .await
+            .map_err(|e| ApiError::internal("count notes in folders", e))?
+    };
+
+    let mut links_by_space: HashMap<Uuid, Vec<ChatSpaceKnowledgeLink>> = HashMap::new();
+    for l in link_rows {
+        links_by_space.entry(l.space_id).or_default().push(l);
+    }
+
+    let mut sources_by_space: HashMap<Uuid, Vec<ChatSpaceSource>> = HashMap::new();
+    for src in source_rows {
+        sources_by_space.entry(src.space_id).or_default().push(src);
+    }
+
     let personas_by_id: HashMap<Uuid, PersonaBrief> =
         personas.into_iter().map(|p| (p.id, p)).collect();
 
     let mut out = Vec::with_capacity(spaces.len());
     for sp in spaces {
-        let sources = q_spaces::list_chat_space_sources(&state.pool, sp.id)
-            .await
-            .map_err(|e| ApiError::internal("list space sources", e))?;
+        let sources = sources_by_space.remove(&sp.id).unwrap_or_default();
         let st = stats_by_id.get(&sp.id);
         let repositories = repos_by_space
             .remove(&sp.id)
@@ -3127,10 +3162,27 @@ async fn to_spaces(
             .into_iter()
             .map(to_space_repo)
             .collect();
-        let mut knowledge_links = Vec::new();
-        for l in links_by_space.remove(&sp.id).unwrap_or_default() {
-            knowledge_links.push(to_space_knowledge_link(state, ws, user_id, l).await?);
-        }
+        let knowledge_links = links_by_space
+            .remove(&sp.id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|l| {
+                let page_count = if l.kind == "folder" {
+                    folder_counts.get(&l.path).copied().unwrap_or(0)
+                } else {
+                    1
+                };
+                SpaceKnowledgeLinkDto {
+                    id: l.id,
+                    kind: l.kind,
+                    path: l.path,
+                    is_default_target: l.is_default_target,
+                    pinned: l.pinned,
+                    page_count,
+                    created_at: l.created_at,
+                }
+            })
+            .collect();
         let persona = sp.persona_id.and_then(|pid| {
             personas_by_id.get(&pid).map(|p| SpacePersonaRefDto {
                 id: p.id,

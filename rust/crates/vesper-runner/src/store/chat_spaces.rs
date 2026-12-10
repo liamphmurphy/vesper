@@ -303,6 +303,43 @@ WHERE a.workspace_id = $1
     .await
 }
 
+/// Batched version of [`count_notes_in_folder_prefix`] for multiple folder paths.
+pub async fn count_notes_in_folder_prefixes<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    user_id: Option<Uuid>,
+    folders: &[String],
+) -> sqlx::Result<std::collections::HashMap<String, i64>> {
+    let mut unique: Vec<String> = Vec::with_capacity(folders.len());
+    let mut seen: std::collections::HashSet<&str> =
+        std::collections::HashSet::with_capacity(folders.len());
+    for f in folders {
+        if seen.insert(f.as_str()) {
+            unique.push(f.clone());
+        }
+    }
+    if unique.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT p.folder, count(a.id)::bigint
+FROM unnest($3::text[]) AS p(folder)
+LEFT JOIN artifacts a
+  ON a.workspace_id = $1
+ AND a.type = 'note'
+ AND a.path IS NOT NULL
+ AND artifact_visible(a.audience, a.owner_user_id, $2::uuid)
+ AND (a.path = p.folder OR a.path LIKE p.folder || '/%')
+GROUP BY p.folder",
+    )
+    .bind(workspace_id)
+    .bind(user_id)
+    .bind(&unique)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Go's `store.CreateAppSpaceParams`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateAppSpaceParams {
@@ -841,6 +878,22 @@ pub async fn list_chat_space_sources<'e>(
         "SELECT id, space_id, kind, title, url, body, filename, content_type, size_bytes, blob_key, tokens, created_at, research_job_id, chat_id FROM chat_space_sources WHERE space_id = $1 ORDER BY created_at, id",
     )
     .bind(space_id)
+    .fetch_all(db)
+    .await
+}
+
+/// Batched version of [`list_chat_space_sources`] across multiple spaces.
+pub async fn list_chat_space_sources_by_space_ids<'e>(
+    db: impl PgExecutor<'e>,
+    space_ids: &[Uuid],
+) -> sqlx::Result<Vec<ChatSpaceSource>> {
+    if space_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        "SELECT id, space_id, kind, title, url, body, filename, content_type, size_bytes, blob_key, tokens, created_at, research_job_id, chat_id FROM chat_space_sources WHERE space_id = ANY($1::uuid[]) ORDER BY space_id, created_at, id",
+    )
+    .bind(space_ids)
     .fetch_all(db)
     .await
 }
