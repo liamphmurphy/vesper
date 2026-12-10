@@ -237,8 +237,9 @@ fn parse_term_dimensions(query: Option<&str>) -> (i32, i32) {
 }
 
 /// Factory callback opening a live `PORT_DISPLAY` byte stream for Step Into Run GUI.
-pub(crate) type OpenDisplayFn =
-    Arc<dyn Fn(CancellationToken) -> BoxFuture<'static, io::Result<Box<dyn ByteStream>>> + Send + Sync>;
+pub(crate) type OpenDisplayFn = Arc<
+    dyn Fn(CancellationToken) -> BoxFuture<'static, io::Result<Box<dyn ByteStream>>> + Send + Sync,
+>;
 
 /// Builds the `/ws` HTTP router shared by dev workspaces and Step Into Run
 /// terminal sessions, enforcing allowed `Origin` headers and session cookies
@@ -283,9 +284,7 @@ pub(crate) fn terminal_router_with_display(
                 let origins = Arc::clone(&origins);
                 let auth = auth.clone();
                 let open_display = Arc::clone(&open_display);
-                async move {
-                    handle_display_ws(req, &origins, auth.as_deref(), open_display).await
-                }
+                async move { handle_display_ws(req, &origins, auth.as_deref(), open_display).await }
             }),
         );
     }

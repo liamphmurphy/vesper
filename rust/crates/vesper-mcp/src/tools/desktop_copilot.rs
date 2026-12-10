@@ -394,10 +394,10 @@ fn map_desktop_tool_err(err: String) -> McpError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     use bytes::Bytes;
     use chrono::Utc;
     use sqlx::postgres::PgPoolOptions;
+    use std::time::Duration;
     use tokio::sync::Mutex;
     use vesper_guest_proto::display::{
         CAP_RAW_BGRA, DISPLAY_PROTO_VERSION, DisplayClientMsg, DisplayServerMsg, FrameTiles,
@@ -681,17 +681,13 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         let log = fake.received_inputs.lock().await;
         assert!(
-            log.iter().any(|m| matches!(
-                m,
-                DisplayClientMsg::PointerMove { x: 2, y: 3, .. }
-            )),
+            log.iter()
+                .any(|m| matches!(m, DisplayClientMsg::PointerMove { x: 2, y: 3, .. })),
             "expected PointerMove, got {log:?}"
         );
         assert!(
-            log.iter().any(|m| matches!(
-                m,
-                DisplayClientMsg::PointerButton { pressed: true, .. }
-            )),
+            log.iter()
+                .any(|m| matches!(m, DisplayClientMsg::PointerButton { pressed: true, .. })),
             "expected PointerButton down, got {log:?}"
         );
     }

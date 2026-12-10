@@ -344,8 +344,7 @@ impl DtDesktopDecoder {
                             let rgba = img.as_raw();
                             let row_pixels = tw as usize;
                             for row in 0..(th as usize) {
-                                let dst_off =
-                                    ((ty as usize) + row) * fb_stride + (tx as usize) * 4;
+                                let dst_off = ((ty as usize) + row) * fb_stride + (tx as usize) * 4;
                                 let src_off = row * row_pixels * 4;
                                 for px in 0..row_pixels {
                                     let s = src_off + px * 4;
@@ -1023,10 +1022,19 @@ mod tests {
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
 
         // JPEG tile
-        let rgb = vec![0x80, 0x40, 0x20, 0x80, 0x40, 0x20, 0x90, 0x30, 0x10, 0x90, 0x30, 0x10];
+        let rgb = vec![
+            0x80, 0x40, 0x20, 0x80, 0x40, 0x20, 0x90, 0x30, 0x10, 0x90, 0x30, 0x10,
+        ];
         let mut jpg_buf = IoCursor::new(Vec::new());
-        image::write_buffer_with_format(&mut jpg_buf, &rgb, 2, 2, ColorType::Rgb8, ImageFormat::Jpeg)
-            .unwrap();
+        image::write_buffer_with_format(
+            &mut jpg_buf,
+            &rgb,
+            2,
+            2,
+            ColorType::Rgb8,
+            ImageFormat::Jpeg,
+        )
+        .unwrap();
         dec.apply_server_frame(make_frame(2, 0, &jpg_buf.into_inner()))
             .unwrap();
 

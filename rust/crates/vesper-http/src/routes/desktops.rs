@@ -337,9 +337,9 @@ async fn send_frame_to_chat(
     let (png_bytes, width, height) = if let Some(b64) = req.png_base64.as_deref()
         && !b64.trim().is_empty()
     {
-        let decoded = BASE64
-            .decode(b64.trim())
-            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::Invalid, e.to_string()))?;
+        let decoded = BASE64.decode(b64.trim()).map_err(|e| {
+            ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::Invalid, e.to_string())
+        })?;
         (decoded, info.width, info.height)
     } else {
         let cap = backend
