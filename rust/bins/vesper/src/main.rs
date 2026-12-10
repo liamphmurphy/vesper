@@ -19,10 +19,12 @@
 mod commands;
 mod companion_tls;
 mod design_worker;
+mod harness_creds;
 mod logging;
 mod serve;
 mod subcommands;
 mod vz;
+mod wiring;
 mod workers;
 
 use std::process::ExitCode;

@@ -343,7 +343,7 @@ func clipExtracted(s string) string {
 		if total+len(norm)+1 > maxExtractedTextBytes {
 			rem := maxExtractedTextBytes - total
 			if rem > 32 {
-				cleaned = append(cleaned, norm[:rem])
+				cleaned = append(cleaned, norm[:floorRuneBoundary(norm, rem)])
 			}
 			break
 		}

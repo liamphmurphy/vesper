@@ -408,13 +408,13 @@ impl Aes256Gcm {
 
     fn encrypt_block(&self, mut s: [u8; 16]) -> [u8; 16] {
         xor_block(&mut s, &self.rk[0]);
-        for round in 1..14 {
+        for rk in &self.rk[1..14] {
             for b in &mut s {
                 *b = SBOX[*b as usize];
             }
             shift_rows(&mut s);
             mix_columns(&mut s);
-            xor_block(&mut s, &self.rk[round]);
+            xor_block(&mut s, rk);
         }
         for b in &mut s {
             *b = SBOX[*b as usize];

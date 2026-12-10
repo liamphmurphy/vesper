@@ -12,13 +12,14 @@ use sqlx::PgPool;
 use tokio::net::TcpListener;
 use vesper_core::auth::{SIGN_IN_CODE_TTL, hash_password};
 use vesper_core::blob;
-use vesper_core::config::Config;
+use vesper_core::config::{Config, isolates_backend};
 use vesper_core::secrets::SecretBox;
 use vesper_db::identity;
 use vesper_http::{AppState, router, session};
 use vesper_realtime::hub::Hub;
 
 use crate::commands::{Shutdown, connect, go_duration, sign_in_link};
+use crate::harness_creds::{WorkspaceSecrets, configure_runs};
 
 /// Go's `hs.Shutdown` budget once a signal arrives.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -30,6 +31,17 @@ pub async fn serve(shutdown: Shutdown) -> anyhow::Result<()> {
     let result = run(&cfg, pool.clone(), shutdown).await;
     pool.close().await;
     result
+}
+
+/// Fails push requests a previous process left in `pushing` (it crashed or
+/// restarted mid-ship), so their cards offer a retry instead of spinning
+/// forever. Best effort: a failure here must not stop the server.
+pub(crate) async fn recover_interrupted_pushes(pool: &PgPool) {
+    match vesper_dev::pushreq::fail_interrupted(pool).await {
+        Ok(0) => {}
+        Ok(n) => tracing::warn!(count = n, "failed push requests interrupted by a restart"),
+        Err(err) => tracing::warn!(err = %err, "recover interrupted push requests"),
+    }
 }
 
 async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<()> {
@@ -49,12 +61,15 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
     if created {
         tracing::info!(demo = cfg.seed, "seeded first workspace");
     }
+    recover_interrupted_pushes(&pool).await;
 
     // Nothing in Phase 0 stores secrets, but a bad SECRETS_KEY must still
     // stop the server, as it does Go's.
-    if SecretBox::new(&cfg.secrets_key)?.is_none() {
+    let secret_box = SecretBox::new(&cfg.secrets_key)?.map(Arc::new);
+    if secret_box.is_none() {
         tracing::warn!("SECRETS_KEY is not set: storing secrets is disabled");
     }
+    let harness_secrets = WorkspaceSecrets::new(pool.clone(), secret_box);
 
     let hub = Hub::new();
     let hub_task = tokio::spawn({
@@ -66,9 +81,22 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
             "VESPER_NO_SIGNIN is on: the API serves anyone who reaches it as the local user, without signing in"
         );
     }
-    let mut state = AppState::new(pool.clone(), hub.clone(), blobs, cfg.version.as_str())
-        .with_urls(cfg.public_url.as_str(), cfg.web_url.as_str());
+    let isolated = isolates_backend(&cfg.runner.backend);
+    let mut state = AppState::with_runs(
+        pool.clone(),
+        hub.clone(),
+        blobs,
+        cfg.version.as_str(),
+        |runs| configure_runs(runs, &harness_secrets, &pool, isolated),
+    )
+    .with_urls(cfg.public_url.as_str(), cfg.web_url.as_str());
     state.anonymous_api = cfg.no_sign_in;
+    if !cfg.design_worker_token.is_empty() {
+        state = state.with_design_worker(
+            cfg.design_worker_url.as_str(),
+            cfg.design_worker_token.as_str(),
+        );
+    }
 
     let listener = bind(&cfg.addr).await?;
     tracing::info!(addr = %cfg.addr, version = %cfg.version, "listening");

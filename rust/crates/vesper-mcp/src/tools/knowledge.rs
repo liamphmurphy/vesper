@@ -2781,14 +2781,15 @@ async fn is_local_caller_run(deps: &Deps, caller: &Caller) -> bool {
 // Direct SQL helpers for tables whose vesper-knowledge queries are pub(crate)
 // ---------------------------------------------------------------------------
 
-const ARTIFACT_COLS: &str = "id, workspace_id, type, number, title, path, current_version_id, \
-    created_by_type, created_by_id, created_at, updated_at, audience, owner_id, \
-    persona_direct, persona_paused, chat_id, canvas_id, sheet_workbook_id";
+const ARTIFACT_COLS: &str = "id, workspace_id, type, title, number, summary, author_type, \
+    author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, \
+    owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id";
 
-const ARTIFACT_VERSION_COLS: &str = "id, artifact_id, seq, label, body_md, content_type, \
-    blob_key, size_bytes, note, created_by_type, created_by_id, created_at, \
-    state, decided_by, decided_at, review_state, review_note, reviewed_by, reviewed_at, \
-    base_version_id, properties, changes, review_snapshot_key, review_snapshot_hash";
+const ARTIFACT_VERSION_COLS: &str = "id, artifact_id, seq, label, body_md, blob_key, filename, \
+    content_type, size_bytes, note, created_by_type, created_by_id, created_at, state, \
+    based_on_version_id, decided_by_id, decided_at, review_state, reviewed_by_user_id, \
+    reviewed_at, review_note, review_pins, properties, changes, source_canvas_version_id, \
+    review_snapshot_key, review_snapshot_renderer, review_snapshot_sha256, word_count";
 
 const IMPORT_COLS: &str = "id, workspace_id, user_id, blob_key, folder, policy, state, plan, \
     report, error, files_done, lease_id, lease_until, created_at, updated_at, archive_deleted";
@@ -2802,7 +2803,7 @@ async fn fetch_artifact(
     let row = sqlx::query_as::<_, Artifact>(&format!(
         "SELECT {ARTIFACT_COLS} FROM artifacts \
          WHERE id = $1 AND workspace_id = $2 \
-           AND (audience <> 'private' OR owner_id = $3)"
+           AND (audience <> 'private' OR owner_user_id = $3)"
     ))
     .bind(id)
     .bind(ws)
@@ -2821,7 +2822,7 @@ async fn fetch_adr_by_number(
     let row = sqlx::query_as::<_, Artifact>(&format!(
         "SELECT {ARTIFACT_COLS} FROM artifacts \
          WHERE workspace_id = $1 AND type = 'adr' AND number = $2 \
-           AND (audience <> 'private' OR owner_id = $3) \
+           AND (audience <> 'private' OR owner_user_id = $3) \
          LIMIT 1"
     ))
     .bind(ws)
@@ -2840,15 +2841,10 @@ async fn fetch_artifact_version(
     viewer: Option<Uuid>,
 ) -> Result<Option<ArtifactVersion>, McpError> {
     let row = sqlx::query_as::<_, ArtifactVersion>(
-        "SELECT av.id, av.artifact_id, av.seq, av.label, av.body_md, av.content_type, \
-                av.blob_key, av.size_bytes, av.note, av.created_by_type, av.created_by_id, \
-                av.created_at, av.state, av.decided_by, av.decided_at, av.review_state, \
-                av.review_note, av.reviewed_by, av.reviewed_at, av.base_version_id, \
-                av.properties, av.changes, av.review_snapshot_key, av.review_snapshot_hash \
-         FROM artifact_versions av \
+        "SELECT av.* FROM artifact_versions av \
          JOIN artifacts a ON a.id = av.artifact_id \
          WHERE av.id = $1 AND av.artifact_id = $2 AND a.workspace_id = $3 \
-           AND (a.audience <> 'private' OR a.owner_id = $4)",
+           AND (a.audience <> 'private' OR a.owner_user_id = $4)",
     )
     .bind(version_id)
     .bind(artifact_id)
@@ -2886,15 +2882,10 @@ async fn fetch_page_reviews(
     viewer: Option<Uuid>,
 ) -> Result<Vec<ArtifactVersion>, McpError> {
     let rows = sqlx::query_as::<_, ArtifactVersion>(
-        "SELECT av.id, av.artifact_id, av.seq, av.label, av.body_md, av.content_type, \
-                av.blob_key, av.size_bytes, av.note, av.created_by_type, av.created_by_id, \
-                av.created_at, av.state, av.decided_by, av.decided_at, av.review_state, \
-                av.review_note, av.reviewed_by, av.reviewed_at, av.base_version_id, \
-                av.properties, av.changes, av.review_snapshot_key, av.review_snapshot_hash \
-         FROM artifact_versions av \
+        "SELECT av.* FROM artifact_versions av \
          JOIN artifacts a ON a.id = av.artifact_id \
          WHERE a.id = $1 AND a.workspace_id = $2 \
-           AND (a.audience <> 'private' OR a.owner_id = $3) \
+           AND (a.audience <> 'private' OR a.owner_user_id = $3) \
            AND (av.state = 'suggested' \
                 OR (av.state = 'published' AND av.review_state = 'pending')) \
          ORDER BY av.created_at DESC",
@@ -2953,9 +2944,9 @@ async fn set_page_chat(
     chat_id: Uuid,
 ) -> Result<(), McpError> {
     sqlx::query(
-        "UPDATE artifacts SET chat_id = $4, updated_at = now() \
+        "UPDATE artifacts SET chat_session_id = $4, updated_at = now() \
          WHERE id = $1 AND workspace_id = $2 \
-           AND (audience <> 'private' OR owner_id = $3)",
+           AND (audience <> 'private' OR owner_user_id = $3)",
     )
     .bind(artifact_id)
     .bind(ws)
@@ -4335,7 +4326,7 @@ async fn list_page_versions(ctx: ToolContext, args: Value) -> Result<Value, McpE
         "SELECT av.{cols} FROM artifact_versions av \
          JOIN artifacts a ON a.id = av.artifact_id \
          WHERE av.artifact_id = $1 AND av.state = 'published' \
-           AND (a.audience <> 'private' OR a.owner_id = $2) \
+           AND (a.audience <> 'private' OR a.owner_user_id = $2) \
          ORDER BY av.seq DESC",
         cols = ARTIFACT_VERSION_COLS.replace(", ", ", av.")
     ))
@@ -4629,7 +4620,7 @@ async fn set_page_controls(ctx: ToolContext, args: Value) -> Result<Value, McpEr
     let row = sqlx::query(
         "UPDATE artifacts SET persona_direct = $4, persona_paused = $5, updated_at = now() \
          WHERE id = $1 AND workspace_id = $2 \
-           AND (audience <> 'private' OR owner_id = $3) \
+           AND (audience <> 'private' OR owner_user_id = $3) \
          RETURNING id, persona_direct, persona_paused",
     )
     .bind(a.id)
@@ -4702,7 +4693,7 @@ async fn knowledge_graph(ctx: ToolContext, args: Value) -> Result<Value, McpErro
     let nodes = sqlx::query(
         "SELECT id, title, path FROM artifacts \
          WHERE workspace_id = $1 AND type = 'note' AND current_version_id IS NOT NULL \
-           AND (audience <> 'private' OR owner_id = $2) \
+           AND (audience <> 'private' OR owner_user_id = $2) \
          ORDER BY updated_at DESC",
     )
     .bind(ws)
@@ -4714,7 +4705,7 @@ async fn knowledge_graph(ctx: ToolContext, args: Value) -> Result<Value, McpErro
          FROM knowledge_links kl \
          JOIN artifacts a ON a.id = kl.source_id \
          WHERE a.workspace_id = $1 AND kl.source_kind = 'artifact' \
-           AND (a.audience <> 'private' OR a.owner_id = $2)",
+           AND (a.audience <> 'private' OR a.owner_user_id = $2)",
     )
     .bind(ws)
     .bind(scope.user_id)
@@ -5203,10 +5194,11 @@ async fn update_base_properties(ctx: ToolContext, args: Value) -> Result<Value, 
 // Canvases (canvas.go)
 // ---------------------------------------------------------------------------
 
+// The columns of vesper_db's `ChatCanvase` / `ChatCanvasVersion` models.
 const CANVAS_COLS: &str =
-    "id, session_id, kind, title, created_by_type, created_by_id, created_at, updated_at";
+    "id, session_id, kind, title, created_at, updated_at, promoted_artifact_id, reviewed_seq";
 const CANVAS_VERSION_COLS: &str =
-    "id, canvas_id, seq, body, note, created_by_type, created_by_id, created_at";
+    "id, canvas_id, seq, body, note, author_type, author_id, created_at";
 
 async fn fetch_chat_canvas(
     pool: &sqlx::PgPool,
@@ -8122,8 +8114,8 @@ async fn fetch_url_authorized(
     is_template: bool,
 ) -> Result<bool, McpError> {
     let msgs: Vec<String> = sqlx::query_scalar(
-        "SELECT body FROM chat_messages \
-         WHERE session_id = $1 AND role = 'user' AND strpos(body, $2) > 0",
+        "SELECT body_md FROM chat_messages \
+         WHERE session_id = $1 AND role = 'user' AND strpos(body_md, $2) > 0",
     )
     .bind(scope.chat_id)
     .bind(raw_template)

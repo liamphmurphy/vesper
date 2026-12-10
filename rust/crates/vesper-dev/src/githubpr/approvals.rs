@@ -10,6 +10,7 @@ use serde::Deserialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::null_default;
 use super::review_requests::{GitHubPrError, Service};
 
 pub(crate) const AUTHORED_SEARCH_QUERY: &str = "is:pr is:open author:@me sort:updated-desc";
@@ -49,71 +50,75 @@ const AUTHORED_GRAPHQL: &str = r#"query Authored($q: String!) {
 
 #[derive(Deserialize, Default)]
 struct AuthoredResp {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     data: AuthoredData,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     errors: Vec<AuthoredErr>,
 }
 
 #[derive(Deserialize, Default)]
 struct AuthoredErr {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     message: String,
 }
 
 #[derive(Deserialize, Default)]
 struct AuthoredData {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     search: AuthoredSearch,
 }
 
 #[derive(Deserialize, Default)]
 struct AuthoredSearch {
-    #[serde(default)]
-    nodes: Vec<AuthoredNode>,
+    #[serde(default, deserialize_with = "null_default")]
+    nodes: Vec<Option<AuthoredNode>>,
 }
 
 #[derive(Deserialize, Default)]
 struct AuthoredNode {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     number: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     url: String,
-    #[serde(default, rename = "isDraft")]
+    #[serde(default, deserialize_with = "null_default", rename = "isDraft")]
     is_draft: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     repository: AuthoredRepo,
-    #[serde(default, rename = "latestOpinionatedReviews")]
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        rename = "latestOpinionatedReviews"
+    )]
     reviews: AuthoredReviews,
 }
 
 #[derive(Deserialize, Default)]
 struct AuthoredRepo {
-    #[serde(default, rename = "nameWithOwner")]
+    #[serde(default, deserialize_with = "null_default", rename = "nameWithOwner")]
     name_with_owner: String,
 }
 
 #[derive(Deserialize, Default)]
 struct AuthoredReviews {
-    #[serde(default)]
-    nodes: Vec<AuthoredReview>,
+    #[serde(default, deserialize_with = "null_default")]
+    nodes: Vec<Option<AuthoredReview>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct AuthoredReview {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     state: String,
-    #[serde(default, rename = "submittedAt")]
+    #[serde(default, deserialize_with = "null_default", rename = "submittedAt")]
     submitted_at: Option<DateTime<Utc>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     author: Option<AuthoredReviewAuthor>,
 }
 
 #[derive(Deserialize, Default)]
 struct AuthoredReviewAuthor {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     login: String,
 }
 
@@ -139,14 +144,14 @@ impl Service {
         }
 
         let mut out = Vec::new();
-        for n in resp.data.search.nodes {
+        for n in resp.data.search.nodes.into_iter().flatten() {
             if n.number == 0 || n.url.is_empty() || n.is_draft {
                 continue;
             }
             let mut latest_at: Option<DateTime<Utc>> = None;
             let mut approver = String::new();
             let mut changes = false;
-            for r in n.reviews.nodes {
+            for r in n.reviews.nodes.into_iter().flatten() {
                 match r.state.as_str() {
                     "CHANGES_REQUESTED" => changes = true,
                     "APPROVED" => {
@@ -250,5 +255,38 @@ impl ApprovalSyncer {
             .await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    // GitHub returns `null` for search nodes the token can't see and for
+    // nullable objects; Go's decoder treats them as zero values.
+    #[test]
+    fn authored_response_tolerates_null_nodes_and_objects() {
+        let raw = r#"{"data":{"search":{"nodes":[
+            null,
+            {"number":7,"title":"T","url":"https://github.com/o/r/pull/7","isDraft":false,
+             "repository":null,
+             "latestOpinionatedReviews":{"nodes":[null,
+               {"state":"APPROVED","submittedAt":"2026-12-01T00:00:00Z","author":null}]}},
+            {"number":8,"title":null,"url":"u","isDraft":null,"repository":{"nameWithOwner":"o/r"},
+             "latestOpinionatedReviews":null}
+        ]}},"errors":null}"#;
+        let resp: AuthoredResp = serde_json::from_str(raw).unwrap();
+        let nodes: Vec<AuthoredNode> = resp.data.search.nodes.into_iter().flatten().collect();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].number, 7);
+        assert_eq!(nodes[0].repository.name_with_owner, "");
+        let reviews: Vec<&AuthoredReview> = nodes[0].reviews.nodes.iter().flatten().collect();
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0].state, "APPROVED");
+        assert!(reviews[0].author.is_none());
+        assert_eq!(nodes[1].title, "");
+        assert!(nodes[1].reviews.nodes.is_empty());
     }
 }
