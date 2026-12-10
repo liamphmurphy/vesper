@@ -170,7 +170,7 @@ final class PersonaCharacterAnimatorTests: XCTestCase {
         XCTAssertNil(PersonaCharacterRig(svg: "", color: "#000000"))
     }
 
-    /// The example character the assistant prompt seeds (`server/internal/agents/assistant.go`)
+    /// The example character the assistant prompt seeds (`rust/crates/vesper-runner/src/agents/assistant.rs`)
     /// and one element per motion, drawn in every state across two loops of the slowest motion.
     func testEveryMotionAndSeededCharacterAnimatesInEveryState() throws {
         let perMotion = CharacterMotion.allCases.filter { $0 != .none }.enumerated().map { i, m in

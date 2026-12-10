@@ -1,6 +1,6 @@
 // Validates a design body: the JSON Schema (structure) plus the semantic rules
 // in ADR-designs.md §3.1 that JSON Schema can't express. The production
-// validators (server/internal/design in Go, web/lib/designs/schema.ts) implement
+// validators (rust/crates/vesper-knowledge/src/design in Rust) implement
 // the same rules and share invalid-body test cases.
 //   node validate.mjs <design.json> [...]
 import Ajv2020 from "ajv/dist/2020.js";

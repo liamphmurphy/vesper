@@ -137,7 +137,7 @@ public struct StackLaunch: Sendable {
         return env
     }
 
-    /// The Node binary to hand to the Go server: the bundled one, else VESPER_NODE_BIN, else `node` on PATH.
+    /// The Node binary to hand to the Rust server: the bundled one, else VESPER_NODE_BIN, else `node` on PATH.
     public static func resolveNode(resources: BundledResources, environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
         if let bundled = resources.nodeBin { return bundled.path }
         if let own = environment["VESPER_NODE_BIN"]?.trimmingCharacters(in: .whitespaces), !own.isEmpty { return own }

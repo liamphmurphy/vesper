@@ -3,7 +3,7 @@ import VesperClient
 
 // MARK: - Code Mode scripts (`run_script`)
 
-/// How a `run_script` call ended (`codemode.Status` in `server/internal/codemode`), or
+/// How a `run_script` call ended (`codemode` in `rust/crates/vesper-runner/src/codemode.rs`), or
 /// `running` until its finished event arrives.
 public typealias ChatScriptStatus = TaScriptStatus
 
@@ -39,7 +39,7 @@ extension ChatScriptCall {
     }
 }
 
-/// A `run_script` call as the server reported it (`server/internal/agentapi/codemode.go`).
+/// A `run_script` call as the server reported it (`rust/crates/vesper-mcp/src/tools/codemode.rs`).
 /// Harnesses never see the calls inside a script, so these events are the only record of
 /// them on every harness.
 public struct ChatScriptRun: Sendable, Equatable, Identifiable {

@@ -1,6 +1,6 @@
 import Foundation
 
-/// One render, as the Go server sends it on stdin (server/internal/pdfrender). The server has
+/// One render, as the Rust server sends it on stdin (rust/crates/vesper-comms/src/pdfrender). The server has
 /// already validated the request, applied landscape, converted lengths to PDF points and wrapped
 /// the HTML with the bundled-font CSS, so this side only renders.
 struct RenderRequest: Decodable, Sendable {

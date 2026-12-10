@@ -2,7 +2,7 @@ import Foundation
 import os
 import VesperClient
 
-// MARK: - Designs Schema (parity with server/internal/design/schema.go & web/lib/designs/schema.ts)
+// MARK: - Designs Schema (parity with rust/crates/vesper-knowledge/src/design/schema.rs)
 
 
 extension DesignNodeType {

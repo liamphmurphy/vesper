@@ -8,7 +8,7 @@ extension CcChatDockedStarter: Identifiable {}
 /// Pure formatting, context-marker, and starter helpers for native Companion Chat
 /// (`app:work`) and Knowledge Chat (`app:knowledge` / `page:<id>`).
 public enum WorkCompanionLogic {
-    /// Server cuts message text at this marker (`server/internal/runs/chat_personas.go`).
+    /// Server cuts message text at this marker (`rust/crates/vesper-runner/src/runs/chat_personas.rs`).
     public static let knowledgeContextMarker = "\n\n<!-- vesper:knowledge-context -->\n"
     public static let mapsContextMarker = "\n\n<!-- vesper:maps-context -->\n"
 

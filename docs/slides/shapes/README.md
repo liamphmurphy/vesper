@@ -15,7 +15,7 @@ into the PPTX, so the shape stays native and editable there.
 thumbnails and PDF from PowerPoint's `presetShapeDefinitions.xml` formulas at
 their default adjust values, and gives each its text rectangle (the inner box
 of a triangle, star or callout), so text wraps where PowerPoint wraps it. The
-server's list is `Shapes` in `server/internal/deck/deck.go`; a web test fails
+server's list is in `rust/crates/vesper-knowledge/src/deck`; tests fail
 if the two drift. The v1 shapes keep their own drawing and full-frame text box,
 so v1 decks render unchanged.
 

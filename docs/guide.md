@@ -399,7 +399,7 @@ vesper import vesper.zip
   again), runner registrations, live playgrounds, provider usage caches, and
   downloaded custom-app media (`custom_app_media` and `custom-app-media/`). Each
   excluded table and blob prefix and its reason is in
-  `server/internal/transfer/schema.go`.
+  `rust/crates/vesper-dev/src/transfer/schema.rs`.
 - **Tables and buckets are discovered, not listed.** Export reads the Postgres
   catalog and the blob directory's buckets (one subdirectory each), so a table or
   bucket added later is included without touching the exporter.
@@ -411,18 +411,18 @@ vesper import vesper.zip
 
 ## Develop
 
-Requires Go 1.26+ and Node 24+. On macOS, `make dev-infra` runs a local Postgres
+Requires Rust (stable toolchain) and Node 24+. On macOS, `make dev-infra` runs a local Postgres
 17 from the relocatable bundle the app embeds (`macos/staged/postgres` if
 staged, else built into `.dev/` with `scripts/bundle-postgres-darwin.sh`, which
 needs nix), with data in `.dev/pgdata`.
 
 ```sh
-make dev     # local Postgres; API on :8000 and Next on :3000 run on the host
-make runner  # optional: a runner on the host (RUNNER_BACKEND=microvm, or fake for tests)
-make gen     # after editing api/openapi.yaml or server/internal/store/queries (needs sqlc)
-make test
-make mac-app # auto-rebuild stale VM images, build Vesper.app, install to /Applications
-make help    # everything else
+make dev               # local Postgres + Rust API on :8000 on the host
+make runner            # optional: a runner on the host (RUNNER_BACKEND=microvm, or fake for tests)
+make build-rust-server # build release Rust server binaries (vesper, fake-harness)
+make test-rust         # run Rust workspace tests
+make mac-app           # auto-rebuild stale VM images, build Vesper.app, install to /Applications
+make help              # everything else
 ```
 
 Blobs live under `BLOB_DIR` (default `.lazyagents/blobs`, one subdirectory per
@@ -497,7 +497,7 @@ container runs), within two minutes; a service that fails to start fails the
 run with its last log lines. The fake backend (below) skips services, the
 Docker proxy and Nix, and says so.
 
-Database-backed Go tests skip without `TEST_DATABASE_URL` when you run them,
+Database-backed Rust tests skip without `TEST_DATABASE_URL` when you run them locally,
 but fail inside a Vesper run (`LAZYAGENTS_RUN_ID`) or on CI, so "tests pass"
 from an agent means they reached a database.
 
@@ -528,7 +528,7 @@ workspace is kept, and files with nowhere to push stay on disk.
 
 `RUNNER_BACKEND=fake` is for tests and disposable instances only (the e2e
 stack, playgrounds): turns run on the host with no isolation, every harness is
-a stand-in binary (`server/cmd/fake-harness`), and the runner and API refuse to
+a stand-in binary (`rust/bins/fake-harness`), and the runner and API refuse to
 start unless `RUNNER_CLAUDE_BIN` and `RUNNER_CODEX_BIN` both name one (`RUNNER_ANTIGRAVITY_BIN`
 is optional: without it Antigravity is simply unavailable; name a symlink called `agy`, which
 is how the fake knows to speak agy). It needs
@@ -540,10 +540,10 @@ See the
 before replacing existing runners with active work. `make dev` replaces API/web
 listeners; use it only during a coordinated maintenance window.
 
-Go integration tests need a Postgres they can create databases on:
+Rust integration tests need a Postgres they can create databases on:
 
 ```sh
-TEST_DATABASE_URL=postgres://lazyagents:lazyagents@localhost:5432/lazyagents?sslmode=disable make test
+TEST_DATABASE_URL=postgres://lazyagents:lazyagents@localhost:5432/lazyagents?sslmode=disable make test-rust
 ```
 
 ### Playgrounds
@@ -586,14 +586,14 @@ trade-offs.
 
 | Path | What |
 |---|---|
-| `api/openapi.yaml` | REST contract. Go server interfaces and the Swift client are generated from it. |
-| `server/` | Go module: the `vesper` binary (`serve`, `runner`, `migrate`) |
-| `server/internal/harness/` | Claude Code, Codex and Antigravity adapters: invocation and stream parsing |
-| `server/internal/runner/` | Queue, workspaces (microVM or fake), turns, guards |
+| `api/openapi.yaml` | REST contract. The Swift `VesperAPI` client is generated from it and Rust contract tests verify `rust/crates/vesper-http` against it. |
+| `rust/bins/vesper/` | Rust server binary (`serve`, `runner`, `migrate`, `app`, `export`, `import`) |
+| `rust/crates/vesper-harness/` | Claude Code, Codex and Antigravity adapters: invocation and stream parsing |
+| `rust/crates/vesper-runner/` | Queue, workspaces (microVM or fake), turns, guards |
 | `deploy/agent-base/` | The image managed runs execute in |
-| `server/migrations/` | goose SQL, embedded and applied on boot |
-| `server/internal/store/queries/` | SQL for sqlc. `internal/store` is generated. |
-| `server/internal/tracker/` | Ticket domain service; every change writes its activity event in the same transaction |
+| `migrations/` | SQL migrations, embedded in `rust/crates/vesper-db` and applied on boot |
+| `rust/crates/vesper-db/` | Postgres pool, migrations, seeding, identity and query helpers |
+| `rust/crates/vesper-http/` | Axum REST API, SSE events, auth and middleware |
 | `macos/` | Native Swift/AppKit/SwiftUI macOS app (`Vesper.app`), shared `VesperCore`, and offline Swift helpers (`vesper-pdf`, `vesper-embed`, `vesper-matte`) |
 | `ios/` | Native SwiftUI iPhone Companion app (`VesperCompanion`), Share Extension, and Widgets |
 | `design-worker/` | Headless Node rendering worker for the Design surface (`@resvg/resvg-js` + bundled fonts) |

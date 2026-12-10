@@ -59,7 +59,7 @@ A first-class, native-feeling Mac app that keeps every existing feature. Layout 
   Slides review), while Companion Chat, Knowledge Chat/Calendar, and Chat Thread/Code inspectors
   render natively in SwiftUI.
 
-The Go backend is unchanged in role: the shell launches the bundled `vesper app` as a child
+The Rust backend is unchanged in role: the shell launches the bundled `vesper app` as a child
 process and supervises it.
 
 ## Processes and files
@@ -67,8 +67,8 @@ process and supervises it.
 ```
 Vesper.app/Contents/
   MacOS/Vesper                    Swift app (macos/)
-  Resources/bin/vesper            Go binary, signed with deploy/microvm/vz.entitlements
-  Resources/bin/vesper-pdf        offline WebKit + PDFKit renderer behind render_pdf (server/internal/pdfrender)
+  Resources/bin/vesper            Rust binary (rust/bins/vesper), signed with deploy/microvm/vz.entitlements
+  Resources/bin/vesper-pdf        offline WebKit + PDFKit renderer behind render_pdf (rust/crates/vesper-comms/src/pdfrender)
   Resources/bin/vesper-embed      Apple Silicon NaturalLanguage local embedding helper
   Resources/bin/vesper-matte      Apple Silicon Vision background-matting helper
   Resources/postgres/             relocatable Postgres 17 (scripts/bundle-postgres-darwin.sh)
@@ -118,7 +118,7 @@ newest 50 files from the last 30 days.
 
 `render_pdf` renders with `vesper-pdf` (`macos/Sources/VesperPDF`), which `vesper app` runs once
 per render: JSON on stdin, `document.pdf` and `page-N.png` previews in a temp directory, a JSON
-summary on stdout, exit 2 for a rejected request. The Go side (`server/internal/pdfrender`)
+summary on stdout, exit 2 for a rejected request. The Rust side (`rust/crates/vesper-comms/src/pdfrender`)
 validates the request and assembles the document, so that part is tested on Linux too.
 
 - WebKit paginates through `NSPrintOperation` with page scripts off, a non-persistent data store,
@@ -133,7 +133,7 @@ validates the request and assembles the document, so that part is tested on Linu
 
 ## Contracts
 
-### Shell ↔ Go (`server/cmd/vesper/app.go`)
+### Shell ↔ Rust (`rust/bins/vesper/src/app_wiring.rs`)
 
 - Command: `<Resources>/bin/vesper app -data-dir <dataDir> -addr 127.0.0.1:<port>` (port 8080).
 - Env: inherit, then set `SECRETS_KEY`, `VESPER_APP_DATA_DIR`, `VESPER_APP_ADDR`,
@@ -353,7 +353,7 @@ Native screens (epic "Native Swift screens") talk to the API through generated S
   (re-exported by `VesperCore` alongside `VesperAPIRuntime`). Because `api/openapi.yaml` is part of
   the build stamp, the generated Swift stays in sync automatically with no committed generated files
   and no SwiftPM network dependencies.
-- Decoding is strict for required scalars and lenient where Go is loose: a required array or map
+- Decoding is strict for required scalars and lenient where server JSON is loose: a required array or map
   decodes `null` as empty, and string enums are open (`APIStringEnum`), so a newer server's value
   still decodes. A nullable optional member is `APINullable<T>?`: nil omits it, `.null` clears it.
 - `QueryStore` (one per app, `AppModel.system.store`) is the React Query counterpart: entries keyed by

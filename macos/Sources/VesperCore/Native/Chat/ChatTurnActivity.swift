@@ -506,7 +506,7 @@ public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
         return durationMs
     }
 
-    /// Compact inline sub-command timing breakdown (e.g. `Go server build 8s · macOS Swift build 48s`).
+    /// Compact inline sub-command timing breakdown (e.g. `Rust server build 8s · macOS Swift build 48s`).
     public var compactSubcommandBreakdown: String? {
         taCompactSubcommandBreakdown(subcommands: subcommands.map(\.ta))
     }
@@ -763,7 +763,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
     }
 
     /// Parses a mid-turn assistant narration line, extracting `"New approach:"` / `"Surprise:"` tags
-    /// promised in `AssistantInstructions` (`server/internal/agents/assistant.go`).
+    /// promised in `AssistantInstructions` (`rust/crates/vesper-runner/src/agents/assistant.rs`).
     public static func parseNarration(_ rawText: String) -> (tag: ChatIntentTag?, text: String)? {
         guard let parsed = taParseNarration(rawText: rawText) else { return nil }
         return (parsed.tag, parsed.text)

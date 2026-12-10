@@ -10,8 +10,8 @@ remain expectations to verify against the OrbStack baseline during Slices 1–3.
 
 ## Context
 
-The runner's only isolating backend today is Docker (`RUNNER_BACKEND=docker`,
-`server/internal/config/config.go:160`). On a Mac that means Docker Desktop or
+The runner's isolating backend is configured via `RUNNER_BACKEND`
+(`rust/crates/vesper-core/src/config.rs`). Before microVMs, Docker on a Mac meant Docker Desktop or
 OrbStack, and both create three problems for Vesper:
 
 - **Licensing.** Docker Desktop requires a paid subscription in organisations
@@ -24,13 +24,13 @@ OrbStack, and both create three problems for Vesper:
 - **Isolation.** Every turn container, `StartServices` database, and
   Testcontainer shares one Linux VM kernel and one root-equivalent `dockerd`
   (`docs/dev/plan.md:292`). Hardening is therefore spread across the runner:
-  `CapDrop ALL` and `no-new-privileges` on turns (`runner/docker.go:443`), an
-  849-line proxy that rebuilds every `HostConfig` body an agent sends
-  (`runner/docker_proxy.go`, ADR [test-environments.md](test-environments.md)),
-  a separate `agents` network, a shared read-write `/cache` volume
-  (`runner/docker.go:517`), and a gap where containers still reach the host's
+  `CapDrop ALL` and `no-new-privileges` on turns, an
+  849-line proxy that rebuilt every `HostConfig` body an agent sent
+  (ADR [test-environments.md](test-environments.md)),
+  a separate `agents` network, a shared read-write `/cache` volume,
+  and a gap where containers still reached the host's
   loopback, LAN, and tailnet via `host.docker.internal`
-  (`docs/guide.md:406`, `server/internal/agentapi/transport.go:342`).
+  (`docs/guide.md`, `rust/crates/vesper-mcp/src/transport.rs`).
 - **Rejected previously for platform reasons, not design reasons.** The
   test-environments ADR called Sysbox (Docker inside the turn) "the cleanest
   isolation" and rejected it only because Docker Desktop and OrbStack on macOS
@@ -68,9 +68,9 @@ A run gets one lightweight Linux VM for its whole lifetime. Each turn is a
 process tree started by a guest agent inside a dedicated cgroup v2 and killed
 atomically via `cgroup.kill` when the turn ends, so a turn still cannot leave
 background daemons behind for the next one (preserving the invariant of
-today's container-per-turn model, `runner/docker.go:205`). Meanwhile, the
-frequent helper calls to `Backend.Start` (`prepare.go`, `git_batch.go`,
-`repomap.go`, `codechanges.go`, `checkpoint.go`) execute over `vsock` in ~1–3 ms
+the earlier container-per-turn model). Meanwhile, the
+frequent helper calls to `Backend::start` (workspace prep, git batching,
+repomap, code changes, checkpoints) execute over `vsock` in ~1–3 ms
 without rebooting.
 
 Per-turn VMs were considered and rejected: booting a VM on every `Backend.Start`
@@ -80,10 +80,10 @@ run's persistent workspace disk already carries state from turn to turn.
 | Workload | VM ownership & isolation |
 |---|---|
 | Agent turns (incl. delegated worktree runs) | The run's Linux microVM (dedicated `cgroup` per turn) |
-| Dev workspace (`docker_dev_workspace.go`) | One long-lived Linux VM per workspace; persistent disks (`workspace.ext4`, `home.ext4`, plus `nix.ext4` holding a writable `/nix` served by an in-guest nix-daemon) + balloon |
-| Playground (`playgrounds.go`) | One Linux VM per playground; services and spec processes run inside it; **no `home.ext4` mounted** so playgrounds never see harness logins (`docs/dev/playgrounds.md:28`) |
+| Dev workspace (`rust/crates/vesper-runner/src/engine/microvm_dev_workspace.rs`) | One long-lived Linux VM per workspace; persistent disks (`workspace.ext4`, `home.ext4`, plus `nix.ext4` holding a writable `/nix` served by an in-guest nix-daemon) + balloon |
+| Playground (`rust/crates/vesper-runner/src/engine/microvm_playground.rs`) | One Linux VM per playground; services and spec processes run inside it; **no `home.ext4` mounted** so playgrounds never see harness logins (`docs/dev/playgrounds.md:28`) |
 | Sign-ins, model listings, usage probes | A shared short-lived utility VM (or warm pool of tiny VMs; latency-sensitive) |
-| Host-authenticated git push/fetch (`push_staging.go`) | Isolated bare repository on the host (or a clean utility VM); **`git:pat` never enters a run VM** |
+| Host-authenticated git push/fetch (`rust/crates/vesper-runner/src/engine/microvm_git.rs`) | Isolated bare repository on the host (or a clean utility VM); **`git:pat` never enters a run VM** |
 | Cache generation compaction & image builds | Host pull-through proxy + trusted builder/compactor VM (never untrusted run VMs) |
 
 #### Memory lifecycle: cold-boot over `saveMachineStateTo`
@@ -106,7 +106,7 @@ Instead, v1 uses a simpler two-tier memory policy:
    and inflates `virtio_balloon` (`VZVirtioTraditionalMemoryBalloonDevice` with
    `CONFIG_MEMORY_BALLOON=y` and `VIRTIO_BALLOON_F_FREE_PAGE_HINT`). Without
    active reclamation, 4–8 concurrent VMs configured with `RUNNER_MEMORY_MB=8192`
-   (`config.go:196`) would retain tens of gigabytes of dead Linux page cache.
+   (`rust/crates/vesper-core/src/config.rs`) would retain tens of gigabytes of dead Linux page cache.
 2. **Idle chats (past warm window) & app quit:** Cleanly shut down the Linux VM
    while keeping `workspace.ext4` and `home.ext4` on disk, and cold-boot in
    ~200–300 ms on the next message. Host RAM drops to zero with no `.vzvmsave`
@@ -125,69 +125,28 @@ Instead, v1 uses a simpler two-tier memory policy:
 
 ### 2. Backend surface, `Backend.Isolates()`, `Driver` interface & future seams
 
-`microvm` implements `Backend` (`runner/backend.go:43`) and all capability
-interfaces the Docker backend implements today: `ServiceBackend`,
-`PlaygroundBackend`, `ProxyBackend`, `DevWorkspaceBackend` (`DevPTY`),
-`LoginStarter` (`LoginProcess`), `ModelLister`, `UsageProber`, `HostFolders`,
-`CacheBackend`, and `NixManifestProcess` (`runner/testenv.go:148`).
+`microvm` (`rust/crates/vesper-runner/src/engine/microvm_backend.rs`) implements the runner backend
+and all capability interfaces: services, playgrounds, proxy/egress, dev workspaces (`DevPTY`),
+utility logins/models/usage probes, host folders, cache backend, and Nix manifest readback.
 
-#### Prerequisite: eliminate hardcoded `== "docker"` isolation checks
+#### Backend isolation checks (`config::isolates_backend`)
 
-Currently nine sites across the server, OpenAPI schema, and web UI treat any
-backend other than `"docker"` as unisolated host `fake` mode. Before `microvm`
-runs real turns, replace those checks with `config.IsolatesBackend(name)` /
-`Backend.Isolates() bool`:
+All isolation checks use `isolates_backend` rather than hardcoded backend-name comparisons:
 
-- `server/internal/config/config.go:180-195`: accept `"microvm"` in
-  `RUNNER_BACKEND` validation and default `RUNNER_MCP_URL` appropriately.
-- `server/cmd/vesper/main.go:186, 201, 410, 415, 424, 459`: `RequireHarnessKey`,
-  `srv.Usage.Queued`, `workflows.Catalog.RequireKey`, and `planModels()`.
-- `server/internal/runner/runner.go:1618`, `chat_images.go:219`,
-  `chat_suggestions.go:140`: `ContainerSandbox`.
-- `server/internal/runner/push_staging.go:95`: `isolatesGit()`.
-- `api/openapi.yaml:8101` (`RunnerInfo.backend` enum `[docker, microvm, fake]`),
-  regenerated via `make gen` into `server/internal/api/api.gen.go` and
-  `web/lib/api/schema.d.ts`.
-- `web/components/domain/dispatch-dialog.tsx:244, 248`: check isolating
-  backends rather than `backend === "docker"`.
+- `rust/crates/vesper-core/src/config.rs`: accepts `"microvm"` in `RUNNER_BACKEND` validation and
+  defaults `RUNNER_MCP_URL` appropriately.
+- `rust/bins/vesper/src/`: wires harness-key requirements, usage probes, and workflow catalog checks
+  through `isolates_backend`.
+- `rust/crates/vesper-runner/src/`: gates sandboxed runs and git isolation (`microvm_git.rs`).
+- `api/openapi.yaml` (`RunnerInfo.backend` enum `[microvm, fake]`): verified by
+  `rust/crates/vesper-http/tests/openapi_contract.rs` and generated into Swift `VesperAPI`.
 
-#### `Driver` & `VM` interface
+#### `Driver` & `VM` interface (`rust/crates/vesper-runner/src/microvm/driver.rs`)
 
-```go
-// Driver is the hypervisor-specific layer.
-type Driver interface {
-    Boot(ctx context.Context, spec VMSpec) (VM, error)
-}
-
-type VMSpec struct {
-    RunID     string
-    Boot      BootConfig // union: LinuxBoot (v1) or MacOSBoot (Phase 2)
-    Disks     []DiskAttachment
-    Shares    []VirtioFSShare
-    CPUs      int
-    MemoryMB  int64
-    VsockPort uint32
-}
-
-type LinuxBoot struct {
-    KernelPath string
-    Cmdline    string
-    InitrdPath string // optional; direct rootfs mount avoids initramfs overhead
-}
-
-type VM interface {
-    Dial(port uint32) (net.Conn, error)       // host -> guest over vsock
-    Listen(port uint32) (net.Listener, error) // guest -> host over vsock
-    SetMemoryTarget(bytes uint64) error       // virtio balloon
-    Stop(ctx context.Context) error
-}
-```
-
-- **macOS (`darwin/arm64`):** `driver_darwin.go` (`//go:build darwin`) wraps
-  Apple's `Virtualization.framework` via [Code-Hex/vz](https://github.com/Code-Hex/vz)
-  (MIT, Go bindings also used by Lima), keeping the entire runner in Go with
-  no separate Swift daemon. Provides `VZVirtioSocketDevice`, `VZVirtioBlockDevice`,
-  `VZVirtioFileSystemDevice` (`virtiofs`), and `VZVirtioTraditionalMemoryBalloonDevice`.
+- **macOS (`darwin/arm64`):** `rust/crates/vesper-runner/src/microvm/vz_client.rs` communicates with
+  the Swift `VesperVZ` helper (`macos/Sources/VesperVZ`), which wraps Apple's
+  `Virtualization.framework` directly (`VZVirtioSocketDevice`, `VZVirtioBlockDevice`,
+  `VZVirtioFileSystemDevice` / `virtiofs`, and `VZVirtioTraditionalMemoryBalloonDevice`).
 - **Tests everywhere:** Everything above `Driver` (guest agent, vsock protocol,
   egress, synthetic DNS, cache manager, lifecycle) stays OS-neutral and tests
   against an in-memory `Driver` on Linux CI and macOS alike.
@@ -195,8 +154,8 @@ type VM interface {
 #### Future seams kept clean (not built in v1)
 
 1. **Linux server parity (`Cloud Hypervisor`):** Keeping the vsock protocol and
-   Linux guest image independent of `vz` means a `driver_linux.go` driving
-   `cloud-hypervisor` (hybrid vsock over Unix socket, `virtiofs`, balloon)
+   Linux guest image independent of `VesperVZ` means a Linux `Driver` implementation
+   driving `cloud-hypervisor` (hybrid vsock over Unix socket, `virtiofs`, balloon)
    drops in later with zero changes to `microvm` or the guest image.
 2. **Headless macOS guest VMs:** built; see [macOS guest VMs (`mac`)](#macos-guest-vms-mac)
    below.
@@ -235,8 +194,8 @@ in the Linux VM; the macOS VM only receives files and runs commands.
   had and this one doesn't are deleted; ignored files (build output) are never
   touched on either side. Changes made in the macOS VM come back only with
   `mac --pull PATH`.
-- **API** (`guestproto/mac.go`, client in `internal/macclient`, CLI
-  `cmd/vesper-mac` installed as `/usr/local/bin/mac` in the rootfs):
+- **API** (`rust/crates/vesper-guest-proto/src/mac.rs`, CLI
+  `rust/bins/vesper-mac` installed as `/usr/local/bin/mac` in the rootfs):
   `POST /v1/start` (NDJSON status), `/v1/sync/plan`, `/v1/sync/upload`,
   `/v1/exec` and `/v1/pull` (guestproto stdout/stderr/exit frames). Hanging up
   an exec kills its process group in the guest. `/v1/agent-log` (`mac
@@ -248,8 +207,8 @@ in the Linux VM; the macOS VM only receives files and runs commands.
   its error, read before the VM is stopped (or, if that command
   took the agent down, as read when the VM booted, which holds what earlier
   boots of the run's disk wrote).
-- **Guest agent.** `vesper-guest-agent` cross-compiles to `darwin/arm64`
-  (`CGO_ENABLED=0`) and runs as the LaunchDaemon `dev.vesper.guest-agent`: no
+- **Guest agent.** `vesper-guest-agent` (`rust/bins/vesper-guest-agent`) cross-compiles to `aarch64-apple-darwin`
+  and runs as the LaunchDaemon `dev.vesper.guest-agent`: no
   init, cgroups, networking, Docker or Nix; a process group is the unit of
   cleanup. It accepts vsock connections from the host (CID 2) only, so a build
   command can't reach the root-run agent. Every command runs as the image's
@@ -261,14 +220,14 @@ in the Linux VM; the macOS VM only receives files and runs commands.
   restarts it instead of leaving a live process that refuses the host.
 - **Screenshots.** Both VMs can save a PNG of a UI, so an agent can look at
   what it changed. In the Linux VM, `screenshot URL -o shot.png`
-  (`cmd/vesper-screenshot`, `/usr/local/bin/screenshot`) renders a page in the
+  (`rust/bins/vesper-screenshot`, `/usr/local/bin/screenshot`) renders a page in the
   headless Chromium the image ships in `/opt/vesper/browsers`; an image built
   before that downloads the same build once per run. `mac --screenshot PATH`
   captures the macOS VM's display (1280×800) and copies the PNG back. The
   guest agent is a LaunchDaemon outside the login session, so the capture is
   started inside that session with `launchctl asuser`, and its first use in a
   VM records the agent's screen-recording grant in TCC and dismisses the
-  one-time alert macOS raises (`cmd/vesper-mac/screenshot.sh`). That relies on
+  one-time alert macOS raises (`rust/bins/vesper-mac`). That relies on
   the golden image running without SIP and with passwordless `sudo`, as the
   Cirrus Labs images do.
 - **Trust.** The macOS VM has no NIC and no egress listeners: no network, no
@@ -290,12 +249,12 @@ in the Linux VM; the macOS VM only receives files and runs commands.
 
 ### 3. Guest agent (`vesper-guest-agent`)
 
-A small static Go binary (`CGO_ENABLED=0 GOOS=linux GOARCH=arm64`) serves as the
+A small static Rust binary (`rust/bins/vesper-guest-agent`, `aarch64-unknown-linux-musl`) serves as the
 Linux guest's `/sbin/init` (PID 1), with Linux-specific mounts, cgroups, and
-iptables behind `//go:build linux`. Owning the agent keeps drivers portable and
+iptables behind `#[cfg(target_os = "linux")]`. Owning the agent keeps drivers portable and
 avoids coupling to Apple's macOS-only Swift Containerization protocol.
 
-At boot (~50–100 ms in Go PID 1), the agent:
+At boot (~50–100 ms in PID 1), the agent:
 1. Mounts `proc`, `sysfs`, `devtmpfs`, `devpts`, `cgroup2`, immutable `EROFS` `/`
    with an ephemeral scratch upper layer, `workspace.ext4` at `/workspace`,
    `home.ext4` at `/home/node`, shared `EROFS` cache bases + scratch overlays,
@@ -313,11 +272,10 @@ Vsock RPC surface covers:
   atomic write of `ExecSpec.Files` owned by `uid 1000`, multiplexed stdout/stderr
   streaming, optional PTY + `TIOCSWINSZ` resize (dev workspaces and interactive
   logins), `SIGINT` / `SIGKILL`, exit code + cgroup `memory.events` `oom_kill`
-  inspection (matching `runner/docker.go:759`), and `cgroup.kill` teardown.
+  inspection, and `cgroup.kill` teardown.
 - **File operations:** `ReadOutbox`, `RemoveOutbox`, `ReadVideoFiles`,
-  `OpenWorkspaceFile`, plus post-turn OAuth rotation readback (`keepRefreshedLogins`
-  parity, `docker.go:772`) and `~/.nix-profile/manifest.json` readback
-  (`readNixManifest`, `docker.go:795`).
+  `OpenWorkspaceFile`, plus post-turn OAuth rotation readback
+  and `~/.nix-profile/manifest.json` readback.
 - **Maintenance:** service/container status & log tails, `drop_caches` trigger.
 
 ### 4. In-guest container engine (`dockerd`) & turn-to-turn integrity
@@ -328,8 +286,8 @@ guest boots `dockerd` + `containerd` + `runc` + `BuildKit` (Apache-2.0) and sets
 `DOCKER_HOST` to the guest's own socket:
 
 - **The VM is the host boundary.** Escaping requires a hypervisor bug, not a
-  container or proxy bug. The host no longer needs the 849-line `HostConfig`
-  rewriter in `runner/docker_proxy.go:440-495` to protect the Mac.
+  container or proxy bug. The host no longer needs a `HostConfig`
+  rewriter on a host Docker daemon to protect the Mac.
 - **Same Docker API as the Docker backend:** turns get the guard's allowlist
   (below), so classic builds (`DOCKER_BUILDKIT=0`) and no Ryuk
   (`TESTCONTAINERS_RYUK_DISABLED`), as before. Unlocking BuildKit means
@@ -344,8 +302,8 @@ guest boots `dockerd` + `containerd` + `runc` + `BuildKit` (Apache-2.0) and sets
 Giving `uid 1000` raw access to `/var/run/docker.sock` makes `uid 1000`
 equivalent to `root` inside that VM (`docker run -v /:/host ...`). That cannot
 escape to macOS, **but** Vesper runs trusted post-turn scripts in the same run
-(`git` bundling in `push_staging.go`, `git_batch.go`, `checkpoint.go`, plus
-reading back OAuth credentials in `docker.go:772`) and runs subsequent turns in
+(`git` bundling in `rust/crates/vesper-runner/src/engine/microvm_git.rs` and checkpoints, plus
+reading back OAuth credentials) and runs subsequent turns in
 the same VM. Three controls preserve turn-to-turn integrity from day 1:
 
 1. **Locked-down guest kernel:** Built with `CONFIG_MODULES=n`, `CONFIG_KEXEC=n`,
@@ -356,8 +314,8 @@ the same VM. Three controls preserve turn-to-turn integrity from day 1:
    per-turn/resettable layer), and `/var/lib/docker` lives on its own scratch
    block device. Turns never see `dockerd`'s socket: each turn gets its own
    guard socket (`/run/vesper-docker/<key>.sock`,
-   `cmd/vesper-guest-agent/docker_guard.go`) that ports the Docker backend's
-   turn proxy: an allowlist of Engine endpoints, container creates rebuilt
+   implemented in `rust/bins/vesper-guest-agent`) that enforces the turn Docker guard:
+   an allowlist of Engine endpoints, container creates rebuilt
    without privileges, host namespaces, devices or SecurityOpt beyond
    `no-new-privileges`, binds only from `/workspace` or the turn's own files
    under `/tmp` (resolved through symlinks), and calls scoped to objects
@@ -380,14 +338,7 @@ the same VM. Three controls preserve turn-to-turn integrity from day 1:
 
 The guest has **no virtual NIC** (`VZVirtioNetworkDeviceConfiguration` is
 omitted). Every outbound TCP stream leaves the VM over `vsock` to host
-`Egress.Dial`:
-
-```go
-// Egress runs on the host; every outbound guest connection arrives here.
-type Egress interface {
-    Dial(ctx context.Context, runID string, network, addr string) (net.Conn, error)
-}
-```
+`Egress` (`rust/crates/vesper-runner/src/microvm/egress.rs`).
 
 #### Solving the `dockerd`, DNS, and CDN traps
 
@@ -435,13 +386,11 @@ are part of the v1 design:
 
    `RUNNER_MCP_URL` (`http://api.vesper.internal/mcp`) resolves to a reserved
    synthetic IP that host `Egress` pipes directly to Vesper's in-process
-   `MCPHandler` over `vsock` without dialing host loopback — allowing
-   `DisableLocalhostProtection: true` (`agentapi/transport.go:342`) to be
-   retired once Docker host-gateway support is no longer required.
+   `MCPHandler` over `vsock` without dialing host loopback (`rust/crates/vesper-mcp/src/transport.rs`).
 5. **Inbound vsock:** Playground gateway traffic and dev-workspace PTYs run in
    reverse (host → guest over `vsock`). The runner serves playgrounds on
-   `127.0.0.1:8090–8094` (`playgrounds.go:78`), no longer joins a playground's
-   Docker network (`runner/docker_playground.go:134`, `selfID`), and `$PLAYGROUND_URL`
+   `127.0.0.1:8090–8094` (`rust/crates/vesper-runner/src/engine/microvm_playground.rs`),
+   and `$PLAYGROUND_URL`
    inside a chat turn routes through `Egress` into the host's playground gateway
    so probe injection, routes, and `PLAYGROUND_TOKEN` behave identically to
    [playgrounds.md](playgrounds.md).
@@ -538,7 +487,7 @@ a trust domain (user, project, run), and every crossing passes an explicit gate:
 |---|---|
 | **Network** | NIC-less VM → guest `iptables` + `10.255.255.1:53` DNS → `198.18.0.0/15` synthetic IP + TLS SNI check → host `Egress` blocking loopback, RFC1918 LAN, IMDS (`169.254/16`), Tailscale (`100.64/10`), ULA, multicast; `/mcp` routed in-process |
 | **Caches** | Strictly downward `EROFS` generations built only from host pull-through verified stores; disposable per-VM overlays deleted on exit; `GOCACHE` scoped per project |
-| **Git credentials (`git:pat`, `git:ssh`)** | **Never enter the run VM.** Fetches of `https://github.com/` and `git@github.com:` remotes go through the host's read-only proxy with the PAT (an SSH key alone reaches public repositories only). `BundleScript` (`runner/push_staging.go:45`) runs unauthenticated inside the VM; `.lazyagents/push/<id>.bundle` streams out over `vsock`; `PushBundleScript` (`push_staging.go:65`) runs with `$GH_TOKEN` in a clean bare repository on the host (or utility VM) |
+| **Git credentials (`git:pat`, `git:ssh`)** | **Never enter the run VM.** Fetches of `https://github.com/` and `git@github.com:` remotes go through the host's read-only proxy with the PAT (an SSH key alone reaches public repositories only). `BundleScript` (`rust/crates/vesper-runner/src/engine/microvm_git.rs`) runs unauthenticated inside the VM; `.lazyagents/push/<id>.bundle` streams out over `vsock`; `PushBundleScript` runs with `$GH_TOKEN` in a clean bare repository on the host (or utility VM) |
 | **Provider logins / API keys** | v1: injected into `$HOME` right before turn start, rotated tokens read back at exit, and files **unlinked immediately** before turn cleanup finishes. Phase 2: per-run CA + TLS termination in host `Egress` swaps dummy placeholders in the VM for real credentials kept in Keychain/host memory |
 | **Host files (`HostFolders`)** | Opt-in per workspace, `virtiofs` scoped to that checkout only, hook protections + UI warning |
 
@@ -565,27 +514,22 @@ opens Vesper, already signed in.
 | **Mac shell** | Window, native tabs, notifications, menu bar tray (`macos/`; was Electron, see native-mac-app.md) | Thin client only |
 | **Next standalone server** | `web` built with `output: "standalone"` + `.next/static` + `public`, run via `ELECTRON_RUN_AS_NODE=1` (or utility process), preserving arm64 `@resvg/resvg-js` and `./public/fonts/designs/*.ttf` (`web/next.config.ts:8-10`); `API_INTERNAL_URL` pointed at `vesper app`'s loopback port | The `web` container |
 | **`vesper app` (`darwin/arm64`)** | Combined mode running `serve`, `runner`, `microvm` (`vz`) driver, Postgres supervisor, and single-origin HTTP mux in one process | `api`, `runner`, `Caddyfile` |
-| **Postgres 17 binaries (`darwin/arm64`)** | Relocatable `initdb` + `postgres` + `contrib` (`pg_trgm` is the sole extension in `server/migrations/00040_baseline.sql:19`), listening **only on a Unix domain socket** (`-k <userData>/postgres/run -h ""`) to avoid `:5432` conflicts and TCP SSRF | The `postgres` container |
+| **Postgres 17 binaries (`darwin/arm64`)** | Relocatable `initdb` + `postgres` + `contrib` (`pg_trgm` is the sole extension in `migrations/00040_baseline.sql`), listening **only on a Unix domain socket** (`-k <userData>/postgres/run -h ""`) to avoid `:5432` conflicts and TCP SSRF | The `postgres` container |
 | **Linux `arm64` guest kernel** | Minimal custom `Image` (`CONFIG_MODULES=n`, `EROFS`, `overlayfs`, `virtio_*`, `cgroup2`, `iptables`, `userns`), versioned with the app | — |
 
 - **Not in the DMG: `agent-base.erofs`.** Kept out of the DMG so harness CLI
   updates (`claude`, `codex`, `agy`) ship without rebuilding the app bundle;
   downloaded to `images/` on first launch with progress and checksum
   verification.
-- **Single origin without Caddy:** `deploy/Caddyfile` routes `/api/*`, `/mcp`,
-  `/mcp/*`, and `/events` to Go, returns `404` for external `/internal/*`, and
-  proxies the rest to the web container. `vesper app` serves `/api/*`, `/mcp*`,
+- **Single origin without Caddy:** `vesper app` (`rust/bins/vesper`) serves `/api/*`, `/mcp*`,
   `/events` **in-process** (zero extra loopback proxy hop or SSE/MCP buffering),
-  rejects external `/internal/*` with `404`, serves the UI's static build itself
-  (a real file, else `index.html`, so client routes load; `server/cmd/vesper/static.go`),
-  and points `DESIGN_WORKER_URL` at the design worker, a node process it starts
-  on `127.0.0.1:<port>/internal/designs` (`web/design-worker`).
-- **Blobs without SeaweedFS:** `blob.Store` (`server/internal/blob/blob.go:26`)
-  gains a local-directory backend (`BLOB_DIR=<userData>/blobs`). I verified
-  `server/` uses **zero** presigned URLs, so storing `<bucket>/<key>` with
-  atomic temp-file rename + content-type sidecars and implementing `ListBuckets`
+  rejects external `/internal/*` with `404`, and points `DESIGN_WORKER_URL` at the design worker
+  on `127.0.0.1:<port>/internal/designs`.
+- **Blobs without SeaweedFS:** `blob::Store` (`rust/crates/vesper-core/src/blob.rs`)
+  uses a local-directory backend (`BLOB_DIR=<userData>/blobs`). Storing `<bucket>/<key>` with
+  atomic temp-file rename + content-type sidecars and listing buckets
   over top-level directories satisfies `vesper export` / `vesper import`
-  (`TestEveryTableIsExportedOrExcluded` in `server/internal/transfer`) with no
+  (`rust/crates/vesper-dev/src/transfer`) with no
   S3 server running.
 
 #### Where data lives (`~/Library/Application Support/Vesper/`)
@@ -608,10 +552,10 @@ logs/                       vesper, Postgres, Next, guest serial consoles
 #### Signing in & local security
 
 - **Never `VESPER_NO_SIGNIN=1`:** that lets any local process act as the owner.
-  Instead, Electron invokes `vesper sign-in-link -code` (`server/cmd/vesper/main.go:290`)
-  when its `persist:vesper` session lacks a cookie and redeems it automatically.
-- All local HTTP listeners (`vesper app`, Next internal server, playground
-  gateway `playgrounds.go:78`) bind strictly to `127.0.0.1`, and `PUBLIC_URL`
+  Instead, the app invokes `vesper sign-in-link -code` (`rust/bins/vesper/src/commands.rs`)
+  when its session lacks a cookie and redeems it automatically.
+- All local HTTP listeners (`vesper app`, playground
+  gateway `rust/crates/vesper-dev/src/playground/gateway.rs`) bind strictly to `127.0.0.1`, and `PUBLIC_URL`
   stays a loopback address.
 
 #### Desktop lifecycle & signing
@@ -652,14 +596,14 @@ logs/                       vesper, Postgres, Next, guest serial consoles
 | Feature | Docker backend today | MicroVM backend (`darwin/arm64`) |
 |---|---|---|
 | Agent turns, outbox, video files | Container per turn on run volumes | Process tree in dedicated cgroup v2 in run VM; `cgroup.kill` + `drop_caches` on exit |
-| Dev workspace (`docker_dev_workspace.go`) | Long-lived container, tmux + LazyVim PTY | Long-lived VM, PTY over `vsock`; persistent `nix.ext4` + in-guest nix-daemon; balloon reclaims idle memory |
+| Dev workspace (`microvm_dev_workspace.rs`) | Long-lived container, tmux + LazyVim PTY | Long-lived VM, PTY over `vsock`; persistent `nix.ext4` + in-guest nix-daemon; balloon reclaims idle memory |
 | Sign-ins, model listings, usage probes | Throwaway containers with saved login | Shared short-lived utility VM or warm pool |
 | Design renderer, images, video, audio | Processes inside turn containers | Same, inside run VM; streamed out over `vsock` |
-| Turn services (`docker_services.go`) | Sibling containers on turn network | Containers via in-guest `dockerd` + loopback-excluded bridge |
-| Turn Docker API (`docker_proxy.go`) | 849-line rewriting proxy on host engine | Real `dockerd` in run VM behind a per-turn guard with the same rules |
-| Playgrounds (`docker_playground.go`) | Own network; runner joins via `selfID` | Dedicated VM (no `home.ext4`); gateway forwards HTTP over `vsock` |
-| Nix (`docker_nix.go`) | Shared RW store volume + `nix-daemon` | Read-only `EROFS` base + disposable overlay + host Nix substituter proxy |
-| Dependency caches (`dependencies.go`) | Shared RW `/cache` volume | Read-only `EROFS` bases + host `GOPROXY`/npm/OCI pull-through + per-project `GOCACHE` |
+| Turn services (`microvm_docker.rs`) | Sibling containers on turn network | Containers via in-guest `dockerd` + loopback-excluded bridge |
+| Turn Docker API (`vesper-guest-agent`) | 849-line rewriting proxy on host engine | Real `dockerd` in run VM behind a per-turn guard with the same rules |
+| Playgrounds (`microvm_playground.rs`) | Own network; runner joins via `selfID` | Dedicated VM (no `home.ext4`); gateway forwards HTTP over `vsock` |
+| Nix (`vesper-guest-agent/src/nix.rs`) | Shared RW store volume + `nix-daemon` | Read-only `EROFS` base + disposable overlay + host Nix substituter proxy |
+| Dependency caches (`microvm/cache.rs`) | Shared RW `/cache` volume | Read-only `EROFS` bases + host pull-through + per-project caches |
 | Host folders (`HostFolders`) | Docker bind mount | `virtiofs` share (`VZVirtioFileSystemDeviceConfiguration`) + hook safeguards |
 | Image builds / updates | Engine `/build` | CI-built `agent-base.erofs` (downloaded on first launch) or builder VM |
 | Recovery (`Cleanup`) | Containers/volumes by `RUNNER_STACK` | State directory scan + stale VM teardown |
@@ -732,12 +676,12 @@ exact same suite:
 
 Build and verify sequentially on Apple Silicon using bare-metal `agy` against
 this branch (build + sign helper on macOS:
-`go build -o bin/vesper ./server/cmd/vesper && codesign --sign - --force --entitlements deploy/microvm/vz.entitlements bin/vesper`).
+`make build-rust-server && codesign --sign - --force --entitlements deploy/microvm/vz.entitlements rust/target/release/vesper`).
 
-- **Slice 0 — Backend isolation seam & local `blob.Store`:**
-  Implement `Backend.Isolates()` / `config.IsolatesBackend` across all 9
-  hardcoded `"docker"` checks, add `microvm` to `config.go` + `api/openapi.yaml`
-  (`make gen`), and add `BLOB_DIR` local-directory support to `blob.Store` with
+- **Slice 0 — Backend isolation seam & local `blob::Store`:**
+  Implement `isolates_backend` across all backend checks,
+  add `microvm` to `rust/crates/vesper-core/src/config.rs` + `api/openapi.yaml`,
+  and add `BLOB_DIR` local-directory support to `blob::Store` with
   `transfer` export/import round-trip tests.
 - **Slice 1 — Kernel, `EROFS` rootfs, PID 1 guest agent & `vz` boot:**
   Record the OrbStack baseline numbers. Build minimal `linux/arm64` kernel

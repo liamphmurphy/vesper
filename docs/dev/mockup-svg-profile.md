@@ -3,7 +3,7 @@
 A mockup is reviewed by a person before agents build from it, so its SVG must
 mean exactly one picture. Profile v1 is the subset of SVG 1.1/2 that the Mac
 app's native renderer (`macos/Sources/VesperCore/Native/MockupSVG/`) draws
-completely. The server (`server/internal/artifacts/mockup_profile.go`) and the
+completely. The server (`rust/crates/vesper-knowledge/src/artifacts/mockup_profile.rs`) and the
 app (`MockupSVGProfile`) enforce the same rules; the shared corpus in
 `testdata/mockup-svg/` keeps them in step. Change this file, both validators
 and the corpus together.

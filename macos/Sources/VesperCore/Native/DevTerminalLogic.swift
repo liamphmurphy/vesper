@@ -32,7 +32,7 @@ public enum DevTerminalLogic {
         )
     }
 
-    /// The control message that resizes the PTY (server/internal/runner/dev_workspace.go). Sent as a text
+    /// The control message that resizes the PTY (`rust/crates/vesper-runner/src/engine/dev_workspace.rs`). Sent as a text
     /// frame; keystrokes go as binary frames so any byte reaches the shell.
     public static func resizeMessage(cols: Int, rows: Int) -> String {
         enTlTermResizeMessage(cols: Int64(cols), rows: Int64(rows))
