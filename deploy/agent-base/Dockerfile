@@ -91,6 +91,25 @@ RUN PLAYWRIGHT_BROWSERS_PATH=/opt/vesper/browsers \
     npx --yes playwright@${PLAYWRIGHT_VERSION} install chromium-headless-shell \
  && chmod -R a+rX /opt/vesper/browsers
 
+# Pinned sccache binary (musl static, verified with SHA-256) so Rust builds
+# share per-repo compiled artifacts through http://cache.vesper.internal/build/rust/.
+ARG SCCACHE_VERSION=v0.20.1
+ARG SCCACHE_SHA256_AMD64=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
+ARG SCCACHE_SHA256_ARM64=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
+RUN set -eu; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) target="x86_64-unknown-linux-musl"; want="$SCCACHE_SHA256_AMD64" ;; \
+      arm64) target="aarch64-unknown-linux-musl"; want="$SCCACHE_SHA256_ARM64" ;; \
+      *) echo "no sccache checksum pinned for $arch" >&2; exit 1 ;; \
+    esac; \
+    tarball="sccache-${SCCACHE_VERSION}-${target}.tar.gz"; \
+    curl -fsSL -o /tmp/sccache.tgz "https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/${tarball}"; \
+    echo "${want}  /tmp/sccache.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/sccache.tgz -C /tmp "sccache-${SCCACHE_VERSION}-${target}/sccache"; \
+    install -m 0755 "/tmp/sccache-${SCCACHE_VERSION}-${target}/sccache" /usr/local/bin/sccache; \
+    rm -rf /tmp/sccache.tgz "/tmp/sccache-${SCCACHE_VERSION}-${target}"
+
 # The node user (uid 1000) runs turns. A new named volume copies /workspace's
 # ownership from the image, so the agent can write to it.
 RUN mkdir -p /cache /workspace && chown node:node /cache /workspace

@@ -118,6 +118,15 @@ pub struct RunnerConfig {
     /// Soft physical disk cap on `StateDir/runs/` in GiB (`RUNNER_MAX_RUNS_DISK_GB`,
     /// default 100; 0 = unlimited).
     pub max_runs_disk_gb: u64,
+    /// Cap on the shared `crates.io` pull-through cache in GiB
+    /// (`RUNNER_CRATES_CACHE_MAX_GB`, default 8; 0 = unlimited).
+    pub crates_cache_max_gb: u64,
+    /// Cap on the per-repo compiled Rust build cache (`sccache`) in GiB
+    /// (`RUNNER_BUILD_CACHE_MAX_GB`, default 12; 0 = unlimited).
+    pub build_cache_max_gb: u64,
+    /// Max age for unreferenced build cache artifacts in days
+    /// (`RUNNER_BUILD_CACHE_MAX_AGE_DAYS`, default 14; 0 = unlimited).
+    pub build_cache_max_age_days: u64,
     pub macos: MacOsGuests,
 }
 
@@ -265,6 +274,9 @@ impl RunnerConfig {
             failed_workspace_ttl: Duration::ZERO,
             checkpoint_retry_ttl: Duration::ZERO,
             max_runs_disk_gb: 0,
+            crates_cache_max_gb: 0,
+            build_cache_max_gb: 0,
+            build_cache_max_age_days: 0,
             macos: MacOsGuests {
                 mode: String::new(),
                 image_dir: String::new(),
@@ -399,6 +411,23 @@ impl RunnerConfig {
             return Err(err("config: RUNNER_MAX_RUNS_DISK_GB can't be negative"));
         }
         self.max_runs_disk_gb = u64::try_from(max_runs_gb).unwrap_or(0);
+        let crates_max_gb = env.int("RUNNER_CRATES_CACHE_MAX_GB", 8)?;
+        if crates_max_gb < 0 {
+            return Err(err("config: RUNNER_CRATES_CACHE_MAX_GB can't be negative"));
+        }
+        self.crates_cache_max_gb = u64::try_from(crates_max_gb).unwrap_or(0);
+        let build_max_gb = env.int("RUNNER_BUILD_CACHE_MAX_GB", 12)?;
+        if build_max_gb < 0 {
+            return Err(err("config: RUNNER_BUILD_CACHE_MAX_GB can't be negative"));
+        }
+        self.build_cache_max_gb = u64::try_from(build_max_gb).unwrap_or(0);
+        let build_max_age_days = env.int("RUNNER_BUILD_CACHE_MAX_AGE_DAYS", 14)?;
+        if build_max_age_days < 0 {
+            return Err(err(
+                "config: RUNNER_BUILD_CACHE_MAX_AGE_DAYS can't be negative",
+            ));
+        }
+        self.build_cache_max_age_days = u64::try_from(build_max_age_days).unwrap_or(0);
         Ok(())
     }
 }

@@ -8,7 +8,10 @@ pub mod egress;
 pub mod macos_image;
 pub mod vz_client;
 
-pub use cache::{CacheBucketStats, CacheOfflineOnly, CacheStats, CacheStore, CacheStoreConfig};
+pub use cache::{
+    BuildCacheScope, CACHE_KIND_BUILD, CACHE_KIND_CRATES, CacheBucketStats, CacheOfflineOnly,
+    CacheStats, CacheStore, CacheStoreConfig, build_cache_repo_hash,
+};
 pub use driver::{
     BoxFuture, ByteStream, DriveSpec, Driver, MacOsBoot, MemDriver, MemVm, VSockHandler,
     VirtioFsSpec, Vm, VmConfig, VmDialer,

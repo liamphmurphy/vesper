@@ -22,7 +22,9 @@ use super::execution::{Ctx, cancellable, control, db};
 use super::process::CONTROL_TIMEOUT;
 use super::runner_lifecycle::{Runner, short_id};
 use crate::microvm::cache::{
-    CACHE_KIND_NIX, DEFAULT_NIX_CACHE_MAX_AGE, DEFAULT_NIX_CACHE_MAX_BYTES,
+    CACHE_KIND_CRATES, CACHE_KIND_NIX, DEFAULT_BUILD_CACHE_MAX_AGE, DEFAULT_BUILD_CACHE_MAX_BYTES,
+    DEFAULT_BUILD_CACHE_PER_REPO_MAX_BYTES, DEFAULT_CRATES_CACHE_MAX_BYTES,
+    DEFAULT_NIX_CACHE_MAX_AGE, DEFAULT_NIX_CACHE_MAX_BYTES,
 };
 use crate::personas::store::get_persona;
 use crate::runs::PURPOSE_CHAT;
@@ -907,26 +909,90 @@ impl Runner {
         let max_bytes = self
             .nix_cache_max_bytes
             .unwrap_or(DEFAULT_NIX_CACHE_MAX_BYTES);
-        if max_age.is_zero() && max_bytes == 0 {
-            return;
-        }
-        let pruned = tokio::task::spawn_blocking(move || {
-            lru.prune_cache_lru(CACHE_KIND_NIX, max_age, max_bytes)
-        })
-        .await
-        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
-        match pruned {
-            Ok((freed, removed)) => {
-                if removed > 0 {
+        let crates_max_bytes = self
+            .cfg
+            .crates_cache_max_bytes
+            .unwrap_or(DEFAULT_CRATES_CACHE_MAX_BYTES);
+        let build_max_bytes = self
+            .cfg
+            .build_cache_max_bytes
+            .unwrap_or(DEFAULT_BUILD_CACHE_MAX_BYTES);
+        let build_max_age = self
+            .cfg
+            .build_cache_max_age
+            .unwrap_or(DEFAULT_BUILD_CACHE_MAX_AGE);
+
+        let mut any_removed = false;
+
+        if !max_age.is_zero() || max_bytes > 0 {
+            let lru_nix = Arc::clone(&lru);
+            let pruned = tokio::task::spawn_blocking(move || {
+                lru_nix.prune_cache_lru(CACHE_KIND_NIX, max_age, max_bytes)
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            match pruned {
+                Ok((freed, removed)) if removed > 0 => {
                     tracing::info!(
                         removed,
                         freed_bytes = freed,
                         "pruned stale host nix cache entries"
                     );
-                    self.heartbeat(ctx).await;
+                    any_removed = true;
                 }
+                Ok(_) => {}
+                Err(err) => tracing::warn!(%err, "prune nix cache LRU"),
             }
-            Err(err) => tracing::warn!(%err, "prune nix cache LRU"),
+        }
+
+        if crates_max_bytes > 0 {
+            let lru_crates = Arc::clone(&lru);
+            let pruned = tokio::task::spawn_blocking(move || {
+                lru_crates.prune_cache_lru(CACHE_KIND_CRATES, Duration::ZERO, crates_max_bytes)
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            match pruned {
+                Ok((freed, removed)) if removed > 0 => {
+                    tracing::info!(
+                        removed,
+                        freed_bytes = freed,
+                        "pruned host crates.io cache entries"
+                    );
+                    any_removed = true;
+                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!(%err, "prune crates cache LRU"),
+            }
+        }
+
+        if !build_max_age.is_zero() || build_max_bytes > 0 {
+            let lru_build = Arc::clone(&lru);
+            let pruned = tokio::task::spawn_blocking(move || {
+                lru_build.prune_build_cache_lru(
+                    build_max_age,
+                    build_max_bytes,
+                    DEFAULT_BUILD_CACHE_PER_REPO_MAX_BYTES,
+                )
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            match pruned {
+                Ok((freed, removed)) if removed > 0 => {
+                    tracing::info!(
+                        removed,
+                        freed_bytes = freed,
+                        "pruned stale host rust build cache entries"
+                    );
+                    any_removed = true;
+                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!(%err, "prune build cache LRU"),
+            }
+        }
+
+        if any_removed {
+            self.heartbeat(ctx).await;
         }
     }
 }

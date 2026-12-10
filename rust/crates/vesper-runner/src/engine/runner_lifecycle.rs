@@ -162,6 +162,12 @@ pub struct Config {
     /// Physical disk budget cap for `StateDir/runs/` in bytes
     /// (`RUNNER_MAX_RUNS_DISK_GB`; `None` uses 100 GiB, `Some(0)` is unlimited).
     pub max_runs_disk_bytes: Option<u64>,
+    /// Cap on the `crates.io` pull-through cache in bytes (`RUNNER_CRATES_CACHE_MAX_GB`).
+    pub crates_cache_max_bytes: Option<u64>,
+    /// Cap on the per-repo Rust build cache in bytes (`RUNNER_BUILD_CACHE_MAX_GB`).
+    pub build_cache_max_bytes: Option<u64>,
+    /// Max age for unreferenced Rust build cache objects (`RUNNER_BUILD_CACHE_MAX_AGE_DAYS`).
+    pub build_cache_max_age: Option<Duration>,
 }
 
 impl Config {

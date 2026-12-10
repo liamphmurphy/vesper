@@ -562,6 +562,13 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
         failed_workspace_ttl: Some(cfg.runner.failed_workspace_ttl),
         checkpoint_retry_ttl: Some(cfg.runner.checkpoint_retry_ttl),
         max_runs_disk_bytes: Some(cfg.runner.max_runs_disk_gb.saturating_mul(1 << 30)),
+        crates_cache_max_bytes: Some(cfg.runner.crates_cache_max_gb.saturating_mul(1 << 30)),
+        build_cache_max_bytes: Some(cfg.runner.build_cache_max_gb.saturating_mul(1 << 30)),
+        build_cache_max_age: Some(Duration::from_secs(
+            cfg.runner
+                .build_cache_max_age_days
+                .saturating_mul(24 * 3600),
+        )),
         ..RunnerConfig::default()
     };
 
@@ -1344,6 +1351,13 @@ async fn run_app_with_db(
             failed_workspace_ttl: Some(cfg.runner.failed_workspace_ttl),
             checkpoint_retry_ttl: Some(cfg.runner.checkpoint_retry_ttl),
             max_runs_disk_bytes: Some(cfg.runner.max_runs_disk_gb.saturating_mul(1 << 30)),
+            crates_cache_max_bytes: Some(cfg.runner.crates_cache_max_gb.saturating_mul(1 << 30)),
+            build_cache_max_bytes: Some(cfg.runner.build_cache_max_gb.saturating_mul(1 << 30)),
+            build_cache_max_age: Some(Duration::from_secs(
+                cfg.runner
+                    .build_cache_max_age_days
+                    .saturating_mul(24 * 3600),
+            )),
             ..RunnerConfig::default()
         };
 

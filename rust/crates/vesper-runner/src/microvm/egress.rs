@@ -27,7 +27,7 @@ use tower::ServiceExt as _;
 use tracing::{debug, warn};
 use vesper_guest_proto::{read_dns_frame, read_egress_tcp_header, write_dns_frame};
 
-use super::cache::CacheOfflineOnly;
+use super::cache::{BuildCacheScope, CacheOfflineOnly};
 
 /// Reserved internal service hostnames mapped into `198.18.0.0/15`.
 pub const INTERNAL_API_HOST: &str = "api.vesper.internal";
@@ -448,6 +448,7 @@ impl Default for EgressConfig {
 
 struct DynamicState {
     cache_handler: Option<Router>,
+    build_cache_scope: Option<BuildCacheScope>,
     git_handler: Option<Router>,
     playground_handler: Option<Router>,
     mac_handler: Option<Router>,
@@ -503,6 +504,7 @@ impl Egress {
             dns_limiter,
             dyn_state: Arc::new(RwLock::new(DynamicState {
                 cache_handler: cfg.cache_handler,
+                build_cache_scope: None,
                 git_handler: cfg.git_handler,
                 playground_handler: cfg.playground_handler,
                 mac_handler: cfg.mac_handler,
@@ -544,6 +546,13 @@ impl Egress {
     pub fn set_cache_handler(&self, handler: Option<Router>) {
         let mut st = self.dyn_state.write().unwrap_or_else(|e| e.into_inner());
         st.cache_handler = handler;
+    }
+
+    /// Sets the host-enforced repository scope for `/build/rust/` WebDAV cache
+    /// requests on `cache.vesper.internal`. Guest VMs cannot modify or spoof it.
+    pub fn set_build_cache_scope(&self, scope: Option<BuildCacheScope>) {
+        let mut st = self.dyn_state.write().unwrap_or_else(|e| e.into_inner());
+        st.build_cache_scope = scope;
     }
 
     pub fn set_git_handler(&self, handler: Option<Router>) {
@@ -870,16 +879,23 @@ impl Egress {
                         }
                     }
                     INTERNAL_CACHE_IP => {
-                        let (handler, offline_only) = {
+                        let (handler, offline_only, build_scope) = {
                             let st = dyn_state.read().unwrap_or_else(|e| e.into_inner());
                             let pub_ok = st.allow_public.as_ref().is_none_or(|f| f());
                             let cache_up_ok = st.allow_cache_upstream.as_ref().is_some_and(|f| f());
-                            (st.cache_handler.clone(), !pub_ok && !cache_up_ok)
+                            (
+                                st.cache_handler.clone(),
+                                !pub_ok && !cache_up_ok,
+                                st.build_cache_scope.clone(),
+                            )
                         };
                         match handler {
                             Some(router) => {
                                 if offline_only {
                                     req.extensions_mut().insert(CacheOfflineOnly(true));
+                                }
+                                if let Some(scope) = build_scope {
+                                    req.extensions_mut().insert(scope);
                                 }
                                 router.oneshot(req).await.unwrap_or_else(|_| {
                                     StatusCode::INTERNAL_SERVER_ERROR.into_response()

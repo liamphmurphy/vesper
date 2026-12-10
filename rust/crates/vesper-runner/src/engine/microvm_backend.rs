@@ -1023,6 +1023,7 @@ impl MicroVm {
         let mut nix_files = Vec::new();
         nix_files.extend(self.nix_conf_file_write());
         nix_files.extend(self.nix_registry_file_write());
+        nix_files.extend(self.cargo_config_file_write());
         if !nix_files.is_empty() {
             let _ = client.write_files(nix_files).await;
         }
@@ -1360,6 +1361,7 @@ impl MicroVm {
 
         writes.extend(self.nix_conf_file_write());
         writes.extend(self.nix_registry_file_write());
+        writes.extend(self.cargo_config_file_write());
 
         let mut env: HashMap<String, String> = HashMap::new();
         for (k, v) in [
@@ -1417,6 +1419,25 @@ impl MicroVm {
             .get(HOST_REPO_KEY_ENV)
             .map(|s| s.trim())
             .filter(|s| !s.is_empty());
+        // Scope per-repo Rust build cache (sccache WebDAV) strictly on the host
+        // via http::Extensions so guest VMs can never cross repo boundaries.
+        if let Some(eg) = &eg {
+            if self.cache_handler().is_some()
+                && let Some(rk) = repo_key
+            {
+                eg.set_build_cache_scope(Some(crate::microvm::BuildCacheScope {
+                    repo_key: crate::microvm::build_cache_repo_hash(rk),
+                }));
+                env.entry("RUSTC_WRAPPER".to_string())
+                    .or_insert_with(|| "/usr/local/bin/sccache".to_string());
+                env.entry("SCCACHE_WEBDAV_ENDPOINT".to_string())
+                    .or_insert_with(|| format!("http://{INTERNAL_CACHE_HOST}/build/rust/"));
+                env.entry("SCCACHE_IDLE_TIMEOUT".to_string())
+                    .or_insert_with(|| "0".to_string());
+            } else {
+                eg.set_build_cache_scope(None);
+            }
+        }
         let allow_host_mac_sandbox = spec
             .env
             .get(HOST_ALLOW_MAC_SANDBOX_ENV)
@@ -1729,6 +1750,22 @@ impl MicroVm {
         })
     }
 
+    pub(crate) fn cargo_config_file_write(&self) -> Option<FileWrite> {
+        if self.cache_handler().is_none() {
+            return None;
+        }
+        let body = format!(
+            "[source.crates-io]\nreplace-with = \"vesper\"\n\n[source.vesper]\nregistry = \"sparse+http://{INTERNAL_CACHE_HOST}/crates/index/\"\n"
+        );
+        Some(FileWrite {
+            path: format!("{HOME_PATH}/.cargo/config.toml"),
+            data: body.into_bytes(),
+            mode: 0o644,
+            uid: 1000,
+            gid: 1000,
+        })
+    }
+
     pub(crate) fn apply_cache_env(&self, env: &mut HashMap<String, String>) {
         if self.cache_handler().is_some() {
             env.insert(
@@ -1738,6 +1775,10 @@ impl MicroVm {
             env.insert(
                 "npm_config_registry".to_string(),
                 format!("http://{INTERNAL_CACHE_HOST}/npm"),
+            );
+            env.insert(
+                "CARGO_REGISTRIES_CRATES_IO_PROTOCOL".to_string(),
+                "sparse".to_string(),
             );
         }
     }

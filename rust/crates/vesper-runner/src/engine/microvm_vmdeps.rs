@@ -107,6 +107,16 @@ pub trait CacheLruBackend: Send + Sync {
         max_age: Duration,
         max_bytes: u64,
     ) -> io::Result<(i64, usize)>;
+
+    /// Evicts stale and over-budget per-repo Rust build cache artifacts.
+    fn prune_build_cache_lru(
+        &self,
+        max_age: Duration,
+        max_total_bytes: u64,
+        _max_per_repo_bytes: u64,
+    ) -> io::Result<(i64, usize)> {
+        self.prune_cache_lru(crate::microvm::CACHE_KIND_BUILD, max_age, max_total_bytes)
+    }
 }
 
 /// `^[A-Za-z0-9][A-Za-z0-9._+/:-]*#[A-Za-z0-9._+-]+$` (Go's `installableRe`).
@@ -576,6 +586,22 @@ impl MicroVm {
         }
     }
 
+    /// Evicts stale and over-budget compiled Rust build cache artifacts with
+    /// both per-repo and total caps.
+    pub fn prune_build_cache_lru(
+        &self,
+        max_age: Duration,
+        max_total_bytes: u64,
+        max_per_repo_bytes: u64,
+    ) -> io::Result<(i64, usize)> {
+        match &self.cfg.cache_store {
+            None => Ok((0, 0)),
+            Some(c) => c
+                .prune_build_cache_lru(max_age, max_total_bytes, max_per_repo_bytes)
+                .map_err(io::Error::other),
+        }
+    }
+
     fn nix_cache_counts(&self) -> (i64, i64) {
         let Some(c) = &self.cfg.cache_store else {
             return (0, 0);
@@ -666,6 +692,15 @@ impl CacheLruBackend for MicroVm {
         max_bytes: u64,
     ) -> io::Result<(i64, usize)> {
         MicroVm::prune_cache_lru(self, kind, max_age, max_bytes)
+    }
+
+    fn prune_build_cache_lru(
+        &self,
+        max_age: Duration,
+        max_total_bytes: u64,
+        max_per_repo_bytes: u64,
+    ) -> io::Result<(i64, usize)> {
+        MicroVm::prune_build_cache_lru(self, max_age, max_total_bytes, max_per_repo_bytes)
     }
 }
 
