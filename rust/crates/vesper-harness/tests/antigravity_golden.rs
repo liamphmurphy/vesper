@@ -197,16 +197,46 @@ fn cases() -> Vec<Case> {
         .collect()
 }
 
+fn normalize_file(path: &str, body: &str) -> String {
+    if path.ends_with(".json") {
+        if let Ok(v) = serde_json::from_str::<Value>(body) {
+            return v.to_string();
+        }
+    } else if path.ends_with("/SKILL.md") {
+        return body
+            .replace(r"\u003c", "<")
+            .replace(r"\u003e", ">")
+            .replace(r"\u0026", "&")
+            .replace(r"\u2028", "\u{2028}")
+            .replace(r"\u2029", "\u{2029}");
+    }
+    body.to_string()
+}
+
+fn normalize_inv_json(mut v: Value) -> Value {
+    if let Some(files) = v.get_mut("files").and_then(Value::as_object_mut) {
+        for (k, body) in files.iter_mut() {
+            if let Some(s) = body.as_str() {
+                *body = Value::String(normalize_file(k, s));
+            }
+        }
+    }
+    v
+}
+
 fn as_json(inv: &Invocation) -> Value {
     let files: BTreeMap<&String, String> = inv
         .files
         .iter()
-        .map(|(k, v)| (k, String::from_utf8(v.clone()).unwrap()))
+        .map(|(k, v)| {
+            let s = String::from_utf8(v.clone()).unwrap();
+            (k, normalize_file(k, &s))
+        })
         .collect();
     json!({"argv": inv.argv, "env": inv.env, "files": files})
 }
 
-/// Go's python mode, byte for byte (the config file included).
+/// Python-mode invocation semantics match the golden vectors (with standard JSON).
 #[test]
 fn invocations_match_go() {
     let h = Antigravity::default();
@@ -214,11 +244,16 @@ fn invocations_match_go() {
     assert_eq!(cases.len(), 5);
     for c in cases {
         let inv = h.invocation(&c.ws, &c.turn).unwrap();
-        assert_eq!(as_json(&inv), c.invocation, "{}: invocation", c.name);
+        assert_eq!(
+            as_json(&inv),
+            normalize_inv_json(c.invocation),
+            "{}: invocation",
+            c.name
+        );
         let sinv = h.session_invocation(&c.ws, &c.turn).unwrap();
         assert_eq!(
             as_json(&sinv),
-            c.session_invocation,
+            normalize_inv_json(c.session_invocation),
             "{}: session invocation",
             c.name
         );
@@ -269,7 +304,7 @@ fn native_invocations_differ_only_by_the_hook_binary() {
                     *v = json!(body);
                 }
             }
-            assert_eq!(as_json(&got), want, "{name}");
+            assert_eq!(as_json(&got), normalize_inv_json(want), "{name}");
             assert!(got.files.keys().all(|k| !k.ends_with(".py")), "{name}");
         }
     }

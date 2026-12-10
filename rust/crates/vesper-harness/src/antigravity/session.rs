@@ -20,13 +20,13 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AgyParser, Antigravity, OValue, antigravity_tool_serde, model_and_effort, note_images,
+    AgyParser, Antigravity, antigravity_tool, model_and_effort, note_images,
     option_on, prompt_text, raw_text, uses_stream_json,
 };
 use crate::agentdef::{HARNESS_ANTIGRAVITY, OPTION_NO_TOOLS};
@@ -151,25 +151,25 @@ pub(super) struct RpcError {
     #[serde(default, deserialize_with = "null_default")]
     pub message: String,
     #[serde(default)]
-    pub data: OValue,
+    pub data: Value,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct RpcMessage {
     #[serde(default)]
-    id: OValue,
+    id: Value,
     #[serde(default, deserialize_with = "null_default")]
     method: String,
     #[serde(default)]
-    params: OValue,
+    params: Value,
     #[serde(default)]
-    result: OValue,
+    result: Value,
     #[serde(default)]
     error: Option<RpcError>,
 }
 
 struct RpcResponse {
-    result: OValue,
+    result: Value,
     error: Option<RpcError>,
 }
 
@@ -280,11 +280,8 @@ impl Conn {
     }
 }
 
-fn rpc_id(id: &OValue) -> Option<i64> {
-    match id {
-        OValue::Number(n) => n.as_i64(),
-        _ => None,
-    }
+fn rpc_id(id: &Value) -> Option<i64> {
+    id.as_i64()
 }
 
 // ---------------------------------------------------------------- handshake
@@ -344,7 +341,7 @@ async fn open(
         .result
         .as_object()
         .and_then(|m| m.get("sessionId"))
-        .and_then(OValue::as_str)
+        .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or(&t.session_id)
         .to_string();
@@ -470,7 +467,7 @@ async fn read_turn(
                     conn.w.clone(),
                     cb.check_tool.clone(),
                     no_tools,
-                    msg.id.to_serde(),
+                    msg.id,
                     msg.method,
                     msg.params,
                     cancel.clone(),
@@ -536,7 +533,7 @@ async fn answer_request(
     no_tools: bool,
     id: Value,
     method: String,
-    params: OValue,
+    params: Value,
     cancel: CancellationToken,
 ) {
     // Write failures mean agy is gone; the turn's reader sees that.
@@ -555,7 +552,7 @@ async fn answer_request(
     let p = if params.is_null() {
         Ok(PermissionParams::default())
     } else {
-        serde_json::from_value::<PermissionParams>(params.to_serde())
+        serde_json::from_value::<PermissionParams>(params)
     };
     let Ok(p) = p else {
         let _ = w.write_json(&cancelled).await;
@@ -567,7 +564,7 @@ async fn answer_request(
         p.tool_call.name
     };
     let args = p.tool_call.args.or(p.tool_call.raw_input);
-    let (tool, canon) = antigravity_tool_serde(&name, args.as_ref());
+    let (tool, canon) = antigravity_tool(&name, args.as_ref());
     let decision = tokio::select! {
         d = check_policy(policy.as_ref(), no_tools, &tool, canon) => d,
         _ = cancel.cancelled() => PolicyDecision::Deny("cancelled".into()),
@@ -610,7 +607,7 @@ struct Update {
     /// An object on message/thought chunks and an array on completed
     /// tool_call_update events, so it is read per event type.
     #[serde(default)]
-    content: OValue,
+    content: Value,
     #[serde(default, deserialize_with = "null_default", rename = "toolCallId")]
     tool_call_id: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -618,30 +615,30 @@ struct Update {
     #[serde(default, deserialize_with = "null_default")]
     title: String,
     #[serde(default)]
-    args: Option<serde_json::Map<String, Value>>,
+    args: Option<Map<String, Value>>,
     #[serde(default, rename = "rawInput")]
-    raw_input: Option<serde_json::Map<String, Value>>,
+    raw_input: Option<Map<String, Value>>,
     #[serde(default, deserialize_with = "null_default")]
     status: String,
     #[serde(default, rename = "rawOutput")]
-    raw_output: OValue,
+    raw_output: Value,
     #[serde(default, deserialize_with = "null_default")]
     used: i64,
 }
 
 /// Go's typed decode of a string field: missing or null reads as "", any
 /// other type fails the decode.
-fn go_str<'a>(m: &'a super::OMap, key: &str) -> Option<&'a str> {
+fn go_str<'a>(m: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     match m.get(key) {
-        None | Some(OValue::Null) => Some(""),
-        Some(OValue::String(s)) => Some(s),
+        None | Some(Value::Null) => Some(""),
+        Some(Value::String(s)) => Some(s),
         Some(_) => None,
     }
 }
 
 /// A chunk's text: `{type, text}`; anything else reads as "".
-fn text_content(content: &OValue) -> String {
-    let OValue::Object(m) = content else {
+fn text_content(content: &Value) -> String {
+    let Value::Object(m) = content else {
         return String::new();
     };
     match (go_str(m, "type"), go_str(m, "text")) {
@@ -652,23 +649,23 @@ fn text_content(content: &OValue) -> String {
 
 /// The text parts of a completed tool_call_update's content array, or None
 /// when the content doesn't decode as one.
-fn content_parts(content: &OValue) -> Option<Vec<String>> {
+fn content_parts(content: &Value) -> Option<Vec<String>> {
     let items = match content {
-        OValue::Null => return Some(Vec::new()),
-        OValue::Array(a) => a,
+        Value::Null => return Some(Vec::new()),
+        Value::Array(a) => a,
         _ => return None,
     };
     let mut parts = Vec::new();
     for item in items {
         let m = match item {
-            OValue::Null => continue,
-            OValue::Object(m) => m,
+            Value::Null => continue,
+            Value::Object(m) => m,
             _ => return None,
         };
         go_str(m, "type")?;
         let inner = match m.get("content") {
-            None | Some(OValue::Null) => continue,
-            Some(OValue::Object(inner)) => inner,
+            None | Some(Value::Null) => continue,
+            Some(Value::Object(inner)) => inner,
             Some(_) => return None,
         };
         go_str(inner, "type")?;
@@ -683,13 +680,13 @@ fn content_parts(content: &OValue) -> Option<Vec<String>> {
 /// A finished tool call's output and whether it failed: rawOutput as a
 /// string or an `{output, error, exit_code}` object, else the content
 /// array's text, else rawOutput as JSON.
-fn tool_output(raw: &OValue, content: &OValue) -> (String, bool) {
+fn tool_output(raw: &Value, content: &Value) -> (String, bool) {
     match raw {
-        OValue::String(s) => return (s.clone(), false),
-        OValue::Object(m) => {
+        Value::String(s) => return (s.clone(), false),
+        Value::Object(m) => {
             let exit_code = match m.get("exit_code") {
-                None | Some(OValue::Null) => Some(None),
-                Some(OValue::Number(n)) => n.as_i64().map(Some),
+                None | Some(Value::Null) => Some(None),
+                Some(Value::Number(n)) => n.as_i64().map(Some),
                 Some(_) => None,
             };
             if let (Some(output), Some(error), Some(exit_code)) =
@@ -875,7 +872,7 @@ impl SessionState {
                 let mut tool = self.tool_names.get(&id).cloned().unwrap_or_default();
                 let mut canon = None;
                 if !name.is_empty() {
-                    let (t, c) = antigravity_tool_serde(&name, args.as_ref());
+                    let (t, c) = antigravity_tool(&name, args.as_ref());
                     tool = agy_vesper_tool_name(&t).to_string();
                     canon = c;
                     self.tool_names.insert(id.clone(), tool.clone());
@@ -920,19 +917,19 @@ impl SessionState {
     }
 
     /// The session/prompt response: the turn's usage, or its error.
-    pub(super) fn finish_prompt(&mut self, result: &OValue, rpc_err: Option<&RpcError>) {
+    pub(super) fn finish_prompt(&mut self, result: &Value, rpc_err: Option<&RpcError>) {
         self.flush_thinking();
         self.flush_text();
         if let Some(e) = rpc_err {
             let msg = if e.data.is_null() {
                 e.message.clone()
             } else {
-                format!("{}: {}", e.message, e.data.go_compact())
+                format!("{}: {}", e.message, e.data)
             };
             self.fail(&msg);
             return;
         }
-        let parsed = serde_json::from_value::<PromptResult>(result.to_serde());
+        let parsed = serde_json::from_value::<PromptResult>(result.clone());
         if let Ok(PromptResult { usage: Some(u) }) = parsed {
             let ev = super::parser::usage_event(
                 &mut self.res,

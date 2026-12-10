@@ -34,7 +34,9 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::{OMap, OValue};
+use serde_json::{Map, Value, json};
+
+use super::{json_truthy, json_type_name};
 
 /// Why the launcher couldn't start the program; the message is what the
 /// Python launcher printed after "Vesper Antigravity setup: ".
@@ -104,7 +106,7 @@ fn key_error(key: &str) -> LaunchError {
     LaunchError(py_repr(key))
 }
 
-fn get<'a>(cfg: &'a OMap, key: &str) -> Result<&'a OValue, LaunchError> {
+fn get<'a>(cfg: &'a Map<String, Value>, key: &str) -> Result<&'a Value, LaunchError> {
     cfg.get(key).ok_or_else(|| key_error(key))
 }
 
@@ -148,12 +150,12 @@ fn random_suffix() -> String {
 /// How many names tempfile tries before giving up (`os.TMP_MAX`).
 const TMP_MAX: usize = 238_328;
 
-/// `json.dump(data, f, indent=2)` into `path` through an owner-only temp
+/// Writes `data` as pretty JSON into `path` through an owner-only temp
 /// file in the same directory, replaced atomically.
-fn write(path: &Path, data: &OValue) -> Result<(), LaunchError> {
+fn write(path: &Path, data: &Value) -> Result<(), LaunchError> {
     let dir = path.parent().unwrap_or(Path::new(""));
     makedirs(dir, 0o700)?;
-    let body = data.py_dumps_indent();
+    let body = serde_json::to_string_pretty(data).map_err(|e| LaunchError(e.to_string()))?;
     for _ in 0..TMP_MAX {
         let tmp = join(dir, &format!("tmp{}", random_suffix()));
         let mut f = match fs::OpenOptions::new()
@@ -180,13 +182,13 @@ fn write(path: &Path, data: &OValue) -> Result<(), LaunchError> {
     ))
 }
 
-/// Python's `load`: the JSON object at `path`, or {} for anything else.
-fn load(path: &Path) -> OMap {
+/// Loads the JSON object at `path`, or `{}` for anything else.
+fn load(path: &Path) -> Map<String, Value> {
     fs::read(path)
         .ok()
-        .and_then(|b| serde_json::from_slice::<OValue>(&b).ok())
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| match v {
-            OValue::Object(m) => Some(m),
+            Value::Object(m) => Some(m),
             _ => None,
         })
         .unwrap_or_default()
@@ -292,14 +294,14 @@ fn expand_home() -> PathBuf {
     PathBuf::from(std::ffi::OsStr::from_bytes(&bytes[..end]))
 }
 
-fn install(cfg: &OMap, home: &Path, base_home: &Path) -> Result<(), LaunchError> {
+fn install(cfg: &Map<String, Value>, home: &Path, base_home: &Path) -> Result<(), LaunchError> {
     let token_env = get(cfg, "token_env")?;
     let token = match token_env {
-        OValue::String(k) => std::env::var(k).unwrap_or_default(),
+        Value::String(k) => std::env::var(k).unwrap_or_default(),
         other => {
             return Err(LaunchError(format!(
                 "str expected, not {}",
-                other.py_type()
+                json_type_name(other)
             )));
         }
     };
@@ -310,59 +312,54 @@ fn install(cfg: &OMap, home: &Path, base_home: &Path) -> Result<(), LaunchError>
     let mut settings = load(&join(&cli(base_home), "settings.json"));
     settings.remove("modelProvider");
     match get(cfg, "settings")? {
-        OValue::Object(ours) => settings.update(ours),
+        Value::Object(ours) => {
+            for (k, v) in ours {
+                settings.insert(k.clone(), v.clone());
+            }
+        }
         other => {
             return Err(LaunchError(format!(
                 "'{}' object is not iterable",
-                other.py_type()
+                json_type_name(other)
             )));
         }
     }
     write(
         &join(&cli(home), "settings.json"),
-        &OValue::Object(settings),
+        &Value::Object(settings),
     )?;
 
-    // The token is substituted into the serialized servers, as Python did.
+    // The token is substituted into the serialized servers.
     let servers_json = get(cfg, "mcp_servers")?
-        .py_dumps()
+        .to_string()
         .replace("{{token}}", &token);
-    let servers: OValue =
+    let servers: Value =
         serde_json::from_str(&servers_json).map_err(|e| LaunchError(e.to_string()))?;
     write(
         &join(&config(home), "mcp_config.json"),
-        &OValue::Object(OMap::from([("mcpServers", servers)])),
+        &json!({"mcpServers": servers}),
     )?;
 
     let mut hooks = load(&join(&config(base_home), "hooks.json"));
     let command = get(cfg, "hook_command")?.clone();
-    let hook = |timeout: u32| {
-        OValue::Object(OMap::from([
-            ("command", command.clone()),
-            ("timeout", OValue::Number(timeout.into())),
-        ]))
-    };
-    let mut policy_hook = OMap::from([
-        ("enabled", OValue::Bool(true)),
-        (
-            "PreToolUse",
-            OValue::Array(vec![OValue::Object(OMap::from([
-                ("matcher", OValue::from("*")),
-                ("hooks", OValue::Array(vec![hook(20)])),
-            ]))]),
-        ),
-    ]);
+    let hook = |timeout: u32| json!({"command": command, "timeout": timeout});
+    let mut policy_hook = Map::new();
+    policy_hook.insert("enabled".into(), Value::Bool(true));
+    policy_hook.insert(
+        "PreToolUse".into(),
+        json!([{"matcher": "*", "hooks": [hook(20)]}]),
+    );
     // In ACP mode agy resolves session/prompt as soon as the model yields
     // even while a background run_command is still running; the Stop hook
     // holds the turn open until it finishes. PreInvocation and
     // PostInvocation claim pending mid-turn steers.
     if std::env::var("VESPER_AGY_ACP").as_deref() == Ok("1") {
-        policy_hook.insert("PreInvocation", OValue::Array(vec![hook(10)]));
-        policy_hook.insert("PostInvocation", OValue::Array(vec![hook(10)]));
-        policy_hook.insert("Stop", OValue::Array(vec![hook(300)]));
+        policy_hook.insert("PreInvocation".into(), json!([hook(10)]));
+        policy_hook.insert("PostInvocation".into(), json!([hook(10)]));
+        policy_hook.insert("Stop".into(), json!([hook(300)]));
     }
-    hooks.insert("vesper-policy", OValue::Object(policy_hook));
-    write(&join(&config(home), "hooks.json"), &OValue::Object(hooks))
+    hooks.insert("vesper-policy".into(), Value::Object(policy_hook));
+    write(&join(&config(home), "hooks.json"), &Value::Object(hooks))
 }
 
 /// `shutil.which(program)`: the path that would run, if any.
@@ -427,17 +424,17 @@ pub fn prepare_launch(args: &[String], cwd: &Path) -> Result<Launch, LaunchError
         ));
     };
     let raw = fs::read(&cfg_path).map_err(|e| os_error(&e, Some(&cfg_path), None))?;
-    let cfg: OValue = serde_json::from_slice(&raw).map_err(|e| LaunchError(e.to_string()))?;
-    let OValue::Object(cfg) = cfg else {
+    let cfg: Value = serde_json::from_slice(&raw).map_err(|e| LaunchError(e.to_string()))?;
+    let Value::Object(cfg) = cfg else {
         return Err(LaunchError(format!(
             "'{}' object has no attribute 'get'",
-            cfg.py_type()
+            json_type_name(&cfg)
         )));
     };
     let mut home = None;
-    if cfg.get("install").is_some_and(OValue::truthy) {
+    if cfg.get("install").is_some_and(json_truthy) {
         let real_home = expand_home();
-        let isolated = cfg.get("isolated_home").is_some_and(OValue::truthy);
+        let isolated = cfg.get("isolated_home").is_some_and(json_truthy);
         let target = if isolated {
             isolate_home(&real_home)?
         } else {
@@ -500,17 +497,14 @@ pub fn agy_launch_main(args: &[String]) -> ExitCode {
 
 fn fail(err: &LaunchError) -> ExitCode {
     let message = format!("Vesper Antigravity setup: {err}");
-    let line = OValue::Object(OMap::from([
-        ("event", OValue::from("result")),
-        (
-            "result",
-            OValue::Object(OMap::from([
-                ("status", OValue::from("ERROR")),
-                ("error", OValue::String(message.clone())),
-            ])),
-        ),
-    ]))
-    .py_dumps();
+    let line = json!({
+        "event": "result",
+        "result": {
+            "status": "ERROR",
+            "error": message,
+        }
+    })
+    .to_string();
     // Nothing can be reported if stdout or stderr is gone; the exit code
     // still fails the turn.
     let mut out = std::io::stdout().lock();

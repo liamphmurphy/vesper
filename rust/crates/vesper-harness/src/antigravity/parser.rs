@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{OValue, antigravity_tool, note_images, raw_text};
+use super::{antigravity_tool, note_images, raw_text};
 use crate::agentdef::HARNESS_ANTIGRAVITY;
 use crate::core::{
     ActivityPhase, ActivityTracker, Event, EventType, Parser, PriceTable, ReplyScanner, TurnResult,
@@ -37,9 +37,9 @@ struct ToolInfo {
     #[serde(default, deserialize_with = "null_default")]
     name: String,
     #[serde(default)]
-    parameters: OValue,
+    parameters: Value,
     #[serde(default)]
-    output: OValue,
+    output: Value,
     #[serde(default)]
     error: Option<ToolError>,
 }
@@ -254,11 +254,11 @@ impl AgyParser {
                         ..ToolInfo::default()
                     };
                     if let Some(a) = s.subagent_info.as_ref().and_then(|si| si.subagents.first()) {
-                        info.parameters = OValue::Object(super::OMap::from([
-                            ("TypeName", OValue::from(a.type_name.as_str())),
-                            ("Role", OValue::from(a.role.as_str())),
-                            ("Prompt", OValue::from(a.initial_prompt.as_str())),
-                        ]));
+                        info.parameters = json!({
+                            "TypeName": a.type_name,
+                            "Role": a.role,
+                            "Prompt": a.initial_prompt,
+                        });
                     }
                     if s.state == "ERROR" {
                         info.error = Some(ToolError {
@@ -280,7 +280,7 @@ impl AgyParser {
                     self.called.insert(s.step_index, true);
                     self.activity.reset();
                     self.res.usage.tool_calls += 1;
-                    let input = canon.map_or(Value::Null, |m| Value::Object(m.to_serde()));
+                    let input = canon.map_or(Value::Null, Value::Object);
                     out.push(Event::new(
                         EventType::ToolCall,
                         payload(json!({"id": id, "tool": tool, "input": input})),

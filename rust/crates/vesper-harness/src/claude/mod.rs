@@ -6,7 +6,6 @@
 //! answer the CLI's `hook_callback` / `can_use_tool` control requests
 //! in-process (see `session`).
 
-mod gojson;
 mod session;
 
 use std::collections::BTreeMap;
@@ -212,7 +211,7 @@ fn build_config(
     let input_file = config_path(&t.config_tag, "claude-input.jsonl");
 
     let mut files = skill_files_for(&spec.skills, HARNESS_CLAUDE_CODE);
-    files.insert(mcp_file.clone(), mcp_config(&servers).into_bytes());
+    files.insert(mcp_file.clone(), mcp_config(&servers)?);
     if command_hook {
         files.extend(hook_files(ws, TOOL_HOOK_PATH, PolicyHook::Check));
         let command = env
@@ -223,7 +222,7 @@ fn build_config(
         ]}]}});
         files.insert(
             settings_file.clone(),
-            gojson::marshal(&settings).into_bytes(),
+            serde_json::to_vec(&settings)?,
         );
     } else {
         files.insert(settings_file.clone(), b"{}".to_vec());
@@ -241,34 +240,20 @@ fn build_config(
     })
 }
 
-/// The `--mcp-config` document exactly as Go's `json.MarshalIndent` writes
-/// it: servers sorted by name, each entry's fields in struct order (type,
-/// url, headers), Go's HTML-safe string escaping.
-fn mcp_config(servers: &BTreeMap<String, McpEntry>) -> String {
-    if servers.is_empty() {
-        return "{\n  \"mcpServers\": {}\n}".to_string();
+/// The `--mcp-config` document: servers sorted by name with each server's
+/// HTTP endpoint and optional bearer header.
+fn mcp_config(servers: &BTreeMap<String, McpEntry>) -> Result<Vec<u8>, HarnessError> {
+    let mut entries = serde_json::Map::new();
+    for (name, e) in servers {
+        let mut obj = serde_json::Map::new();
+        obj.insert("type".into(), Value::from("http"));
+        obj.insert("url".into(), Value::from(e.url.as_str()));
+        if let Some(bearer) = &e.bearer {
+            obj.insert("headers".into(), json!({"Authorization": bearer}));
+        }
+        entries.insert(name.clone(), Value::Object(obj));
     }
-    let q = crate::gocompat::go_json_string;
-    let entries: Vec<String> = servers
-        .iter()
-        .map(|(name, e)| {
-            let mut fields = vec![
-                "      \"type\": \"http\"".to_string(),
-                format!("      \"url\": {}", q(&e.url)),
-            ];
-            if let Some(bearer) = &e.bearer {
-                fields.push(format!(
-                    "      \"headers\": {{\n        \"Authorization\": {}\n      }}",
-                    q(bearer)
-                ));
-            }
-            format!("    {}: {{\n{}\n    }}", q(name), fields.join(",\n"))
-        })
-        .collect();
-    format!(
-        "{{\n  \"mcpServers\": {{\n{}\n  }}\n}}",
-        entries.join(",\n")
-    )
+    Ok(serde_json::to_vec_pretty(&json!({"mcpServers": entries}))?)
 }
 
 /// The flags both invocations end with: tool rules, partial messages, resume,
@@ -369,9 +354,9 @@ impl Harness for ClaudeCode {
         argv.extend(args(&["--setting-sources", "project,local"]));
         append_common_flags(&mut argv, &c, t);
         if !t.inline_images.is_empty() {
-            let mut input = gojson::marshal(&user_message(&t.prompt, &t.inline_images));
-            input.push('\n');
-            c.files.insert(c.input_file.clone(), input.into_bytes());
+            let mut input = serde_json::to_vec(&user_message(&t.prompt, &t.inline_images))?;
+            input.push(b'\n');
+            c.files.insert(c.input_file.clone(), input);
             // Images need the stream-json message form, read from stdin
             // (checked against claude 2.1.311), so the prompt moves out of
             // the arguments.

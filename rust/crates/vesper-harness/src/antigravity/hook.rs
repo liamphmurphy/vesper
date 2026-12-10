@@ -22,9 +22,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use super::{OMap, OValue, antigravity_tool};
+use super::{antigravity_tool, json_truthy};
 
 /// How long the PreToolUse hook waits for Vesper before denying.
 const POLICY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -99,20 +100,20 @@ where
 {
     let mut raw = Vec::new();
     let event = match stdin.read_to_end(&mut raw).await {
-        Ok(_) => serde_json::from_slice::<OValue>(&raw).ok(),
+        Ok(_) => serde_json::from_slice::<Value>(&raw).ok(),
         Err(_) => None,
     };
     let answer = match event {
-        Some(OValue::Object(e)) if e.get("hookEventName") == Some(&OValue::from("Stop")) => {
+        Some(Value::Object(e)) if e.get("hookEventName") == Some(&Value::from("Stop")) => {
             handle_stop(env, &e).await
         }
-        Some(OValue::Object(e))
+        Some(Value::Object(e))
             if matches!(
-                e.get("hookEventName").and_then(OValue::as_str),
+                e.get("hookEventName").and_then(Value::as_str),
                 Some("PreInvocation" | "PostInvocation")
             ) =>
         {
-            let post = e.get("hookEventName") == Some(&OValue::from("PostInvocation"));
+            let post = e.get("hookEventName") == Some(&Value::from("PostInvocation"));
             handle_invocation(env, post).await
         }
         event => pre_tool_use(env, event).await,
@@ -122,15 +123,16 @@ where
     stdout.flush().await
 }
 
-fn decision(d: &str, reason: Option<OValue>) -> String {
-    let mut m = OMap::from([("decision", OValue::from(d))]);
+fn decision(d: &str, reason: Option<Value>) -> String {
+    let mut m = Map::new();
+    m.insert("decision".into(), Value::from(d));
     if let Some(r) = reason {
-        m.insert("reason", r);
+        m.insert("reason".into(), r);
     }
-    OValue::Object(m).py_dumps()
+    Value::Object(m).to_string()
 }
 
-async fn pre_tool_use(env: &AgyHookEnv, event: Option<OValue>) -> String {
+async fn pre_tool_use(env: &AgyHookEnv, event: Option<Value>) -> String {
     match ask_policy(env, event).await {
         Ok(None) => {
             // In ACP mode answer "allow" (not "auto_approve") so agy still
@@ -142,14 +144,14 @@ async fn pre_tool_use(env: &AgyHookEnv, event: Option<OValue>) -> String {
         Ok(Some(reason)) => decision("deny", Some(reason)),
         Err(e) => {
             tracing::debug!(error = %e, "agy tool policy unavailable");
-            decision("deny", Some(OValue::from(UNAVAILABLE)))
+            decision("deny", Some(Value::from(UNAVAILABLE)))
         }
     }
 }
 
 /// `None` to allow, `Some(reason)` to deny with whatever reason the server
 /// sent; `Err` for anything that left no decision.
-async fn ask_policy(env: &AgyHookEnv, event: Option<OValue>) -> Result<Option<OValue>, String> {
+async fn ask_policy(env: &AgyHookEnv, event: Option<Value>) -> Result<Option<Value>, String> {
     let event = event.ok_or("hook event is not JSON")?;
     let call = event
         .as_object()
@@ -157,10 +159,10 @@ async fn ask_policy(env: &AgyHookEnv, event: Option<OValue>) -> Result<Option<OV
         .ok_or("no toolCall")?
         .as_object()
         .ok_or("toolCall is not an object")?;
-    let empty = OMap::new();
+    let empty = Map::new();
     let args = call
         .get("args")
-        .and_then(OValue::as_object)
+        .and_then(Value::as_object)
         .unwrap_or(&empty);
     let name = call
         .get("name")
@@ -176,25 +178,25 @@ async fn ask_policy(env: &AgyHookEnv, event: Option<OValue>) -> Result<Option<OV
         .policy_url
         .as_deref()
         .ok_or("missing VESPER_POLICY_URL")?;
-    let body = OValue::Object(OMap::from([
-        ("tool", OValue::String(tool)),
-        ("input", input.map_or(OValue::Null, OValue::Object)),
-    ]))
-    .py_dumps();
+    let body = json!({
+        "tool": tool,
+        "input": input.map_or(Value::Null, Value::Object),
+    })
+    .to_string();
     let mut extra = Vec::new();
     if let Some(job) = env.subagent_job.as_deref().filter(|j| !j.is_empty()) {
         extra.push(("X-Vesper-Subagent-Job", job));
     }
     let answer = post_json(url, token, body, &extra, env.policy_timeout).await?;
     let answer = answer.as_object().ok_or("decision is not an object")?;
-    if answer.get("decision") == Some(&OValue::from("allow")) {
+    if answer.get("decision") == Some(&Value::from("allow")) {
         return Ok(None);
     }
     Ok(Some(
         answer
             .get("reason")
             .cloned()
-            .unwrap_or_else(|| OValue::from("Vesper denied the tool")),
+            .unwrap_or_else(|| Value::from("Vesper denied the tool")),
     ))
 }
 
@@ -207,7 +209,7 @@ async fn post_json(
     body: String,
     extra: &[(&str, &str)],
     timeout: Duration,
-) -> Result<OValue, String> {
+) -> Result<Value, String> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
@@ -242,7 +244,7 @@ async fn claim_steers(env: &AgyHookEnv) -> String {
         return String::new();
     };
     match body.as_object().and_then(|b| b.get("combined")) {
-        Some(OValue::String(s)) => py_strip(s).to_string(),
+        Some(Value::String(s)) => py_strip(s).to_string(),
         _ => String::new(),
     }
 }
@@ -252,12 +254,12 @@ async fn handle_invocation(env: &AgyHookEnv, post: bool) -> String {
     if steers.is_empty() {
         return "{}".into();
     }
-    let step = OMap::from([("userMessage", OValue::String(steers))]);
-    let mut out = OMap::from([("injectSteps", OValue::Array(vec![OValue::Object(step)]))]);
+    let mut out = Map::new();
+    out.insert("injectSteps".into(), json!([{"userMessage": steers}]));
     if post {
-        out.insert("terminationBehavior", OValue::from("force_continue"));
+        out.insert("terminationBehavior".into(), Value::from("force_continue"));
     }
-    OValue::Object(out).py_dumps()
+    Value::Object(out).to_string()
 }
 
 /// Python's `float()` of a string: surrounding white space, `inf`/`nan` and
@@ -288,17 +290,17 @@ fn list_undelivered(dir: &Path) -> HashSet<OsString> {
     }
 }
 
-async fn handle_stop(env: &AgyHookEnv, event: &OMap) -> String {
+async fn handle_stop(env: &AgyHookEnv, event: &Map<String, Value>) -> String {
     let allow = || decision("allow", None);
-    let cont = |reason: String| decision("continue", Some(OValue::String(reason)));
-    let no_tool_call = event.get("terminationReason") == Some(&OValue::from("NO_TOOL_CALL"));
+    let cont = |reason: String| decision("continue", Some(Value::String(reason)));
+    let no_tool_call = event.get("terminationReason") == Some(&Value::from("NO_TOOL_CALL"));
     if no_tool_call {
         let steers = claim_steers(env).await;
         if !steers.is_empty() {
             return cont(format!("{LATE_STEER}{steers}"));
         }
     }
-    let fully_idle = event.get("fullyIdle").is_none_or(OValue::truthy);
+    let fully_idle = event.get("fullyIdle").is_none_or(json_truthy);
     if fully_idle || !no_tool_call {
         return allow();
     }
@@ -313,7 +315,7 @@ async fn handle_stop(env: &AgyHookEnv, event: &OMap) -> String {
         max_wait = 0.0;
     }
     let undelivered: Option<PathBuf> = match event.get("artifactDirectoryPath") {
-        Some(v) if v.truthy() => match v.as_str() {
+        Some(v) if json_truthy(v) => match v.as_str() {
             Some(dir) => Some(
                 Path::new(dir)
                     .join(".system_generated")
@@ -325,7 +327,7 @@ async fn handle_stop(env: &AgyHookEnv, event: &OMap) -> String {
         },
         _ => None,
     };
-    let first_execution = !event.get("executionNum").is_some_and(OValue::truthy);
+    let first_execution = !event.get("executionNum").is_some_and(json_truthy);
     let initial = undelivered
         .as_deref()
         .map(list_undelivered)

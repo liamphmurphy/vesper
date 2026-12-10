@@ -176,6 +176,31 @@ fn cases() -> Vec<Case> {
         .collect()
 }
 
+fn normalize_file_body(path: &str, bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    if path.ends_with(".json") {
+        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+            return v.to_string();
+        }
+    } else if path.ends_with(".jsonl") {
+        let lines: Result<Vec<String>, _> = text
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).map(|v| v.to_string()))
+            .collect();
+        if let Ok(lines) = lines {
+            return lines.join("\n");
+        }
+    } else if path.ends_with("/SKILL.md") {
+        return text
+            .replace(r"\u003c", "<")
+            .replace(r"\u003e", ">")
+            .replace(r"\u0026", "&")
+            .replace(r"\u2028", "\u{2028}")
+            .replace(r"\u2029", "\u{2029}");
+    }
+    text.into_owned()
+}
+
 fn check_invocation(name: &str, got: &vesper_harness::core::Invocation, want: &Value) {
     let argv: Vec<String> = serde_json::from_value(want["argv"].clone()).unwrap();
     assert_eq!(got.argv, argv, "{name}: argv");
@@ -192,11 +217,10 @@ fn check_invocation(name: &str, got: &vesper_harness::core::Invocation, want: &V
         "{name}: file names"
     );
     for (path, body) in &files {
-        assert!(
-            got.files[path] == *body,
-            "{name}: {path} differs:\n got {}\nwant {}",
-            String::from_utf8_lossy(&got.files[path]),
-            String::from_utf8_lossy(body)
+        assert_eq!(
+            normalize_file_body(path, &got.files[path]),
+            normalize_file_body(path, body),
+            "{name}: {path} differs"
         );
     }
 }

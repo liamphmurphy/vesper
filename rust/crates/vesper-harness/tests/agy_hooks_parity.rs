@@ -12,7 +12,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -166,8 +166,25 @@ fn envs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+fn parse_json(s: &str) -> Value {
+    serde_json::from_str(s).unwrap_or_else(|e| panic!("invalid json ({e}): {s:?}"))
+}
+
+fn norm_requests(reqs: &[Request]) -> Vec<(String, String, BTreeMap<String, String>, Value)> {
+    reqs.iter()
+        .map(|r| {
+            let mut headers = r.headers.clone();
+            if let Some(len) = headers.remove("content-length") {
+                assert_eq!(len, r.body.len().to_string(), "content-length matches body");
+            }
+            (r.method.clone(), r.path.clone(), headers, parse_json(&r.body))
+        })
+        .collect()
+}
+
 /// Runs the Python hook and the native one on the same event and checks
-/// they print the same bytes, exit alike and send the same requests.
+/// they produce semantically identical JSON answers, exit alike and send
+/// identical JSON requests.
 async fn same_hook(
     python: &str,
     script: &Path,
@@ -192,9 +209,17 @@ async fn same_hook(
     )
     .await;
     let native_requests = stub.take();
-    assert_eq!(native.stdout, py.stdout, "stdout for {event}");
+    assert_eq!(
+        parse_json(&native.stdout),
+        parse_json(&py.stdout),
+        "stdout for {event}"
+    );
     assert_eq!((native.code, py.code), (0, 0), "exit codes for {event}");
-    assert_eq!(native_requests, py_requests, "requests for {event}");
+    assert_eq!(
+        norm_requests(&native_requests),
+        norm_requests(&py_requests),
+        "requests for {event}"
+    );
     stub.seen.lock().unwrap().extend(native_requests);
     native.stdout
 }
@@ -244,16 +269,15 @@ async fn policy_hook_matches_python() {
     for call in &calls {
         let event = json!({"toolCall": call}).to_string();
         let out = same_hook(python, &script, &stub, &env, &event).await;
-        assert_eq!(out, "{\"decision\": \"auto_approve\"}\n");
+        assert_eq!(parse_json(&out), json!({"decision": "auto_approve"}));
         assert_eq!(stub.take().len(), 1, "{event} asked the policy once");
     }
-    // The body is Python's json.dumps, member order included.
     let event = json!({"toolCall": calls[15]}).to_string();
     same_hook(python, &script, &stub, &env, &event).await;
     let req = stub.take().pop().unwrap();
     assert_eq!(
-        req.body,
-        r#"{"tool": "Grep", "input": {"pattern": "TODO", "path": "/workspace"}}"#
+        parse_json(&req.body),
+        json!({"tool": "Grep", "input": {"pattern": "TODO", "path": "/workspace"}})
     );
     assert_eq!(req.headers["authorization"], "Bearer la_tok");
     assert_eq!(
@@ -270,8 +294,8 @@ async fn policy_hook_matches_python() {
     acp.push(("VESPER_SUBAGENT_JOB_ID".into(), "job-7".into()));
     let event = json!({"toolCall": calls[0]}).to_string();
     assert_eq!(
-        same_hook(python, &script, &stub, &acp, &event).await,
-        "{\"decision\": \"allow\"}\n"
+        parse_json(&same_hook(python, &script, &stub, &acp, &event).await),
+        json!({"decision": "allow"})
     );
 
     // Denials, and everything that leaves no decision.
@@ -290,8 +314,9 @@ async fn policy_hook_matches_python() {
     ] {
         stub.answer(status, body);
         let out = same_hook(python, &script, &stub, &env, &event).await;
-        assert!(
-            out.starts_with("{\"decision\": \"deny\""),
+        assert_eq!(
+            parse_json(&out)["decision"],
+            "deny",
             "{status} {body}: {out}"
         );
     }
@@ -549,7 +574,15 @@ fn snapshot(root: &Path, dir: &Path, tree: &mut BTreeMap<String, String>) {
             snapshot(root, &p, tree);
         } else {
             let body = std::fs::read_to_string(&p).unwrap_or_default();
-            tree.insert(rel, format!("file {mode:o}\n{}", normalize(&body, root)));
+            let norm = normalize(&body, root);
+            let canonical = if rel.ends_with(".json") {
+                serde_json::from_str::<Value>(&norm)
+                    .map(|v| v.to_string())
+                    .unwrap_or(norm)
+            } else {
+                norm
+            };
+            tree.insert(rel, format!("file {mode:o}\n{canonical}"));
         }
     }
 }
@@ -625,10 +658,21 @@ async fn launch(native: bool, sc: &Scenario) -> Launched {
     Launched { out, tree }
 }
 
+fn same_stdout(native: &str, py: &str) {
+    if let (Ok(nv), Ok(pv)) = (
+        serde_json::from_str::<Value>(native),
+        serde_json::from_str::<Value>(py),
+    ) {
+        assert_eq!(nv, pv, "stdout json");
+    } else {
+        assert_eq!(native, py, "stdout");
+    }
+}
+
 async fn same_launch(sc: &Scenario) -> Launched {
     let py = launch(false, sc).await;
     let native = launch(true, sc).await;
-    assert_eq!(native.out.stdout, py.out.stdout, "stdout");
+    same_stdout(&native.out.stdout, &py.out.stdout);
     assert_eq!(native.out.stderr, py.out.stderr, "stderr");
     assert_eq!(native.out.code, py.out.code, "exit code");
     assert_eq!(native.tree, py.tree, "files");
@@ -836,7 +880,16 @@ async fn launcher_matches_python() {
     for f in &failures {
         let l = same_launch(f).await;
         assert_eq!(l.out.code, 1);
-        assert!(l.out.stdout.starts_with("{\"event\": \"result\", \"result\": {\"status\": \"ERROR\", \"error\": \"Vesper Antigravity setup: "), "{}", l.out.stdout);
+        let v = parse_json(&l.out.stdout);
+        assert_eq!(v["event"], "result");
+        assert_eq!(v["result"]["status"], "ERROR");
+        assert!(
+            v["result"]["error"]
+                .as_str()
+                .is_some_and(|e| e.starts_with("Vesper Antigravity setup: ")),
+            "{}",
+            l.out.stdout
+        );
     }
     let missing = Scenario {
         agy_on_path: false,
@@ -872,8 +925,22 @@ async fn invalid_config_json_fails_in_both_with_its_own_message() {
     let py = launch(false, &sc).await;
     let native = launch(true, &sc).await;
     assert_eq!((py.out.code, native.out.code), (1, 1));
-    let prefix = "{\"event\": \"result\", \"result\": {\"status\": \"ERROR\", \"error\": \"Vesper Antigravity setup: ";
-    assert!(py.out.stdout.starts_with(prefix) && native.out.stdout.starts_with(prefix));
+    let py_v = parse_json(&py.out.stdout);
+    let native_v = parse_json(&native.out.stdout);
+    assert_eq!(py_v["event"], "result");
+    assert_eq!(py_v["result"]["status"], "ERROR");
+    assert_eq!(native_v["event"], "result");
+    assert_eq!(native_v["result"]["status"], "ERROR");
+    assert!(
+        py_v["result"]["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("Vesper Antigravity setup: "))
+    );
+    assert!(
+        native_v["result"]["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("Vesper Antigravity setup: "))
+    );
     assert!(py.out.stdout.contains("Expecting property name"));
     assert!(
         native.out.stdout.contains("key must be a string"),
