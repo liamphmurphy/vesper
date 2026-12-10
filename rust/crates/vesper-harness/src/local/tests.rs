@@ -16,8 +16,8 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::core::EventType;
 use crate::agentdef::Resolved;
+use crate::core::EventType;
 
 // ---- a minimal HTTP/1.1 stub -------------------------------------------
 
@@ -982,9 +982,7 @@ impl ToolExecutor for StubExecutor {
 
 #[tokio::test]
 async fn persistent_local_session_keeps_history_gates_tools_and_steers() {
-    use crate::session::{
-        PolicyDecision, SessionCallbacks, SessionControl, SessionIo,
-    };
+    use crate::session::{PolicyDecision, SessionCallbacks, SessionControl, SessionIo};
 
     let seen_requests: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let req_log = Arc::clone(&seen_requests);
@@ -1107,7 +1105,13 @@ async fn persistent_local_session_keeps_history_gates_tools_and_steers() {
     };
 
     let mut sess = h
-        .open_session(CancellationToken::new(), io, &ws, &make_turn("first"), cb.clone())
+        .open_session(
+            CancellationToken::new(),
+            io,
+            &ws,
+            &make_turn("first"),
+            cb.clone(),
+        )
         .await
         .unwrap();
     assert!(sess.alive());

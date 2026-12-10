@@ -20,7 +20,11 @@ pub const SKILLS_EXCLUDE_FILE: &str = ".vesper-run/skills-exclude.txt";
 pub fn render_skill(s: &Skill) -> Vec<u8> {
     let name = serde_json::to_string(&s.name).unwrap_or_else(|_| "\"\"".to_string());
     let description = serde_json::to_string(&s.description).unwrap_or_else(|_| "\"\"".to_string());
-    format!("---\nname: {name}\ndescription: {description}\n---\n\n{}\n", s.body).into_bytes()
+    format!(
+        "---\nname: {name}\ndescription: {description}\n---\n\n{}\n",
+        s.body
+    )
+    .into_bytes()
 }
 
 /// The workspace files for a resolved definition's skills, in Claude Code's

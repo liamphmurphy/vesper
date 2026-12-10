@@ -324,10 +324,7 @@ fn install(cfg: &Map<String, Value>, home: &Path, base_home: &Path) -> Result<()
             )));
         }
     }
-    write(
-        &join(&cli(home), "settings.json"),
-        &Value::Object(settings),
-    )?;
+    write(&join(&cli(home), "settings.json"), &Value::Object(settings))?;
 
     // The token is substituted into the serialized servers.
     let servers_json = get(cfg, "mcp_servers")?

@@ -980,7 +980,10 @@ impl SessionHarness for Codex {
                 handlers: &mut handlers,
             };
             let out = run
-                .drive(&cancel, LineReader::with_capacity(CODEX_READ_BUF_CAPACITY, io.stdout))
+                .drive(
+                    &cancel,
+                    LineReader::with_capacity(CODEX_READ_BUF_CAPACITY, io.stdout),
+                )
                 .await;
             ctrl.close_all();
             let _ = w.close().await;

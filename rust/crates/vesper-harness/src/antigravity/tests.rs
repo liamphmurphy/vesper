@@ -80,8 +80,7 @@ fn acp_updates_match_go() {
             let raw = u.as_str().unwrap();
             st.handle_update(updates(&[raw]).pop().flatten());
         }
-        let finish: Value =
-            serde_json::from_str(g["finish"].as_str().unwrap()).unwrap_or_default();
+        let finish: Value = serde_json::from_str(g["finish"].as_str().unwrap()).unwrap_or_default();
         let rpc_err = (!g["rpc_error"].is_null()).then(|| RpcError {
             code: g["rpc_error"]["code"].as_i64().unwrap(),
             message: g["rpc_error"]["message"].as_str().unwrap().into(),

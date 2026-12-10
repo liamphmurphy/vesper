@@ -177,7 +177,12 @@ fn norm_requests(reqs: &[Request]) -> Vec<(String, String, BTreeMap<String, Stri
             if let Some(len) = headers.remove("content-length") {
                 assert_eq!(len, r.body.len().to_string(), "content-length matches body");
             }
-            (r.method.clone(), r.path.clone(), headers, parse_json(&r.body))
+            (
+                r.method.clone(),
+                r.path.clone(),
+                headers,
+                parse_json(&r.body),
+            )
         })
         .collect()
 }

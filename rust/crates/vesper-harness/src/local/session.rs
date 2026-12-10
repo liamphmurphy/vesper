@@ -394,10 +394,7 @@ impl ToolExecutor for StdioPolicyExecutor {
         args_json: &'a str,
     ) -> BoxFuture<'a, Result<String, HarnessError>> {
         Box::pin(async move {
-            let id = format!(
-                "perm-{}",
-                self.next_id.fetch_add(1, Ordering::Relaxed) + 1
-            );
+            let id = format!("perm-{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
             let input = serde_json::from_str::<Value>(args_json)
                 .ok()
                 .and_then(|v| v.as_object().cloned())
@@ -728,7 +725,9 @@ where
             }
         };
 
-        let res = client.run_agent_loop(&req, &mut on_event, &turn_cancel).await;
+        let res = client
+            .run_agent_loop(&req, &mut on_event, &turn_cancel)
+            .await;
         {
             let mut guard = active_cancel.lock().unwrap_or_else(|e| e.into_inner());
             *guard = None;

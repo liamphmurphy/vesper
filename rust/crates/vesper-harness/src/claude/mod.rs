@@ -220,10 +220,7 @@ fn build_config(
         let settings = json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
             {"type": "command", "command": command, "timeout": 20}
         ]}]}});
-        files.insert(
-            settings_file.clone(),
-            serde_json::to_vec(&settings)?,
-        );
+        files.insert(settings_file.clone(), serde_json::to_vec(&settings)?);
     } else {
         files.insert(settings_file.clone(), b"{}".to_vec());
     }

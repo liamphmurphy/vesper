@@ -26,8 +26,8 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AgyParser, Antigravity, antigravity_tool, model_and_effort, note_images,
-    option_on, prompt_text, raw_text, uses_stream_json,
+    AgyParser, Antigravity, antigravity_tool, model_and_effort, note_images, option_on,
+    prompt_text, raw_text, uses_stream_json,
 };
 use crate::agentdef::{HARNESS_ANTIGRAVITY, OPTION_NO_TOOLS};
 use crate::core::{
