@@ -121,12 +121,27 @@ async fn coding_chat_turn_changes_since_its_base() {
 }
 
 // Filters the repository config defines are listed to be neutralized, never
-// run.
+// run, and host/global gitconfig filters (such as CI's git-lfs config) must
+// not leak in or duplicate keys.
 #[tokio::test]
 async fn repo_filters_are_neutralized() {
     let Some(e) = setup().await else { return };
     let (c, ws) = coding_chat(&e).await;
-    git(&ws, &["config", "filter.lfs.clean", "touch /tmp/pwned"]);
+    let ambient_global = e.dir.path().join("ambient.gitconfig");
+    std::fs::write(
+        &ambient_global,
+        "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n",
+    )
+    .unwrap();
+    e.setenv("GIT_CONFIG_GLOBAL", &ambient_global.to_string_lossy());
+    git(
+        &ws,
+        &["config", "--add", "filter.lfs.clean", "touch /tmp/pwned"],
+    );
+    git(
+        &ws,
+        &["config", "--add", "filter.lfs.clean", "touch /tmp/pwned2"],
+    );
     git(&ws, &["config", "filter.lfs.required", "true"]);
     let env = e
         .runner

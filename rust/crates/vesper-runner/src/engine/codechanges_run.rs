@@ -10,7 +10,7 @@
 //! set by `inRepository`); here it is the `git_dir` argument ("" is the
 //! workspace root), as in `git_batch.rs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -122,6 +122,8 @@ impl Runner {
         let mut e = HashMap::from([
             ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
             ("GIT_OPTIONAL_LOCKS".to_string(), "0".to_string()),
+            ("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string()),
+            ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
         ]);
         if let Some(env) = env {
             e.extend(env.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -192,6 +194,7 @@ impl Runner {
             return Err(format!("git config --list: exit {code}: {err}"));
         }
         let mut keys = Vec::new();
+        let mut seen = HashSet::new();
         for rec in out.split(|b| *b == 0) {
             let rec = String::from_utf8_lossy(rec);
             let key = rec.split('\n').next().unwrap_or("");
@@ -199,6 +202,7 @@ impl Runner {
                 && (key.ends_with(".clean")
                     || key.ends_with(".process")
                     || key.ends_with(".smudge"))
+                && seen.insert(key.to_string())
             {
                 keys.push(key.to_string());
             }
