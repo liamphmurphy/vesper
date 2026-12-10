@@ -247,10 +247,56 @@ pub struct CommandSpec {
 static LANE_NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9._-]{0,39}$").expect("static lane regex"));
 
+/// Returns whether a lowercased shell command and working directory invoke
+/// Rust compilation/check tooling (`cargo`, `rustc`, Rust Makefile targets, or
+/// Apple Rust FFI cross-compilation scripts).
+fn is_rust_command(lower: &str, dir: &str) -> bool {
+    if dir == "rust" || dir.starts_with("rust/") {
+        return true;
+    }
+    if lower.contains("mac-rust-ffi")
+        || lower.contains("build-rust")
+        || lower.contains("test-rust")
+        || lower.contains("lint-rust")
+        || lower.contains("rust-ffi")
+    {
+        return true;
+    }
+    ["cargo", "rustc"]
+        .iter()
+        .any(|word| has_shell_command(lower, word))
+}
+
+fn has_shell_command(lower: &str, word: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let wlen = word.len();
+    let mut start = 0;
+    while let Some(rel) = lower[start..].find(word) {
+        let idx = start + rel;
+        let end = idx + wlen;
+        let before_ok = idx == 0
+            || matches!(
+                bytes[idx - 1],
+                b' ' | b'\t' | b'\n' | b'\r' | b';' | b'&' | b'|' | b'(' | b'/'
+            );
+        let after_ok = end == bytes.len()
+            || matches!(
+                bytes[end],
+                b' ' | b'\t' | b'\n' | b'\r' | b';' | b'&' | b'|' | b')'
+            );
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 /// The resource/concurrency lane for a verification command. Commands in
 /// different lanes may run concurrently; commands in the same lane
 /// serialize to avoid lock contention (such as SwiftPM's build lock between
-/// `swift build` and `swift test`).
+/// `swift build` and `swift test`) and memory spikes (such as concurrent
+/// `cargo`/`rustc` builds inside a single microVM).
 pub fn effective_lane(cmd: &CommandSpec) -> String {
     let l = cmd.lane.trim().to_lowercase();
     if !l.is_empty() {
@@ -258,7 +304,9 @@ pub fn effective_lane(cmd: &CommandSpec) -> String {
     }
     let lower = cmd.run.trim().to_lowercase();
     let dir = cmd.dir.trim().to_lowercase();
-    if lower.contains("build-ios") || lower.contains("xcodebuild") {
+    if is_rust_command(&lower, &dir) {
+        "rust".into()
+    } else if lower.contains("build-ios") || lower.contains("xcodebuild") {
         "ios".into()
     } else if lower.starts_with("mac ")
         || lower.contains(" mac ")

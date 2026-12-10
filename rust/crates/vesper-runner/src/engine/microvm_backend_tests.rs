@@ -1094,3 +1094,175 @@ async fn start_wires_cargo_pull_through_and_scoped_sccache_env() {
 
     b.close().await.expect("close");
 }
+
+#[derive(Default)]
+struct RecordingMacBackend {
+    calls: StdMutex<Vec<(String, Option<String>, bool)>>,
+}
+
+impl crate::engine::mac_backend::MacBackend for RecordingMacBackend {
+    fn handler(&self, run_id: &str, repo_key: Option<&str>, allow_host_sandbox: bool) -> Router {
+        lock(&self.calls).push((
+            run_id.to_owned(),
+            repo_key.map(str::to_owned),
+            allow_host_sandbox,
+        ));
+        Router::new()
+    }
+
+    fn stop<'a>(&'a self, _run_id: &'a str) -> crate::microvm::driver::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn remove_run<'a>(&'a self, _run_id: &'a str) -> crate::microvm::driver::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn stop_all<'a>(&'a self) -> crate::microvm::driver::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn close<'a>(&'a self) -> crate::microvm::driver::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn mode_name(&self) -> &'static str {
+        "recording"
+    }
+}
+
+#[tokio::test]
+async fn unscoped_helper_exec_preserves_mac_handler_policy() {
+    let reqs = Arc::new(StdMutex::new(Vec::<ExecReq>::new()));
+    let r2 = reqs.clone();
+    let drv = Arc::new(scripted_driver(move |op, payload| {
+        if op == OP_EXEC_START
+            && let Ok(req) = serde_json::from_str::<ExecReq>(payload)
+        {
+            lock(&r2).push(req);
+        }
+        GuestReply::ok()
+    }));
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mac = Arc::new(RecordingMacBackend::default());
+    let mut cfg = test_cfg(drv, tmp.path());
+    cfg.macos = Some(mac.clone());
+    let b = MicroVm::new(cfg);
+    let ctx = CancellationToken::new();
+
+    // 1. Scoped turn configures mac handler with repo key + untrusted sandbox policy.
+    let mut scoped_env = HashMap::new();
+    scoped_env.insert(
+        HOST_REPO_KEY_ENV.to_string(),
+        "https://github.com/acme/alpha.git".to_string(),
+    );
+    scoped_env.insert(HOST_ALLOW_MAC_SANDBOX_ENV.to_string(), "0".to_string());
+    let p1 = b
+        .start_process(
+            &ctx,
+            "r-mac-scope",
+            ExecSpec {
+                argv: vec!["true".into()],
+                env: scoped_env,
+                ..ExecSpec::default()
+            },
+        )
+        .await
+        .expect("start scoped");
+    drain(&*p1);
+    assert_eq!(p1.wait().await.expect("wait scoped"), 0);
+    assert_eq!(
+        *lock(&mac.calls),
+        vec![(
+            "r-mac-scope".to_string(),
+            Some("https://github.com/acme/alpha.git".to_string()),
+            false,
+        )]
+    );
+
+    // 2. Unscoped helper exec (git status, PR gate scan) in the SAME VM must not
+    // overwrite the active mac handler with (repo_key=None, allow_host_sandbox=true).
+    run_true(&b, "r-mac-scope").await;
+    let calls = lock(&mac.calls).clone();
+    assert_eq!(
+        calls.len(),
+        1,
+        "unscoped helper exec must preserve active mac handler policy: {calls:?}"
+    );
+
+    // 3. Explicit MACOS_ENV=0 disables mac handler, and a subsequent unscoped
+    // helper exec must not re-enable it or expose VESPER_MACOS=1.
+    let mut opt_out = HashMap::new();
+    opt_out.insert(MACOS_ENV.to_string(), "0".to_string());
+    let p3 = b
+        .start_process(
+            &ctx,
+            "r-mac-scope",
+            ExecSpec {
+                argv: vec!["true".into()],
+                env: opt_out,
+                ..ExecSpec::default()
+            },
+        )
+        .await
+        .expect("start opt-out");
+    drain(&*p3);
+    assert_eq!(p3.wait().await.expect("wait opt-out"), 0);
+
+    run_true(&b, "r-mac-scope").await;
+    let calls = lock(&mac.calls).clone();
+    assert_eq!(
+        calls.len(),
+        1,
+        "unscoped helper exec must not re-enable opted-out mac handler: {calls:?}"
+    );
+    let captured = lock(&reqs).clone();
+    assert_eq!(captured.len(), 4);
+    assert!(
+        !captured[2].env.contains_key(MACOS_ENV),
+        "opt-out exec must not expose {MACOS_ENV}"
+    );
+    assert!(
+        !captured[3].env.contains_key(MACOS_ENV),
+        "helper exec after opt-out must not expose {MACOS_ENV}"
+    );
+
+    // 4. An explicit new turn with MACOS_ENV=1 and a new repo reconfigures the handler.
+    let mut next_turn = HashMap::new();
+    next_turn.insert(MACOS_ENV.to_string(), "1".to_string());
+    next_turn.insert(
+        HOST_REPO_KEY_ENV.to_string(),
+        "https://github.com/acme/beta.git".to_string(),
+    );
+    let p5 = b
+        .start_process(
+            &ctx,
+            "r-mac-scope",
+            ExecSpec {
+                argv: vec!["true".into()],
+                env: next_turn,
+                ..ExecSpec::default()
+            },
+        )
+        .await
+        .expect("start next turn");
+    drain(&*p5);
+    assert_eq!(p5.wait().await.expect("wait next turn"), 0);
+    assert_eq!(
+        *lock(&mac.calls),
+        vec![
+            (
+                "r-mac-scope".to_string(),
+                Some("https://github.com/acme/alpha.git".to_string()),
+                false,
+            ),
+            (
+                "r-mac-scope".to_string(),
+                Some("https://github.com/acme/beta.git".to_string()),
+                true,
+            ),
+        ]
+    );
+
+    b.close().await.expect("close");
+}
