@@ -157,7 +157,7 @@ To connect providers with API keys or subscription sign-ins later, open **Settin
 
 ### Build from source
 
-Building `Vesper.app` locally requires Xcode 16+ / Swift 6, Go 1.26+, Node 24+, Docker (only when the guest kernel or rootfs needs rebuilding), and Nix (for the embedded Postgres 17 bundle):
+Building `Vesper.app` locally requires Xcode 16+ / Swift 6, Rust, Node 24+, Docker (only when the guest kernel or rootfs needs rebuilding), and Nix (for the embedded Postgres 17 bundle):
 
 ```sh
 git clone https://github.com/liamphmurphy/Vesper.git
@@ -169,7 +169,7 @@ make mac-golden # optional: set up headless macOS guest VM for `mac` builds
 
 Use `VESPER_CODESIGN_IDENTITY` with a local self-signed certificate so Keychain and macOS privacy grants survive rebuilds ([`macos/README.md`](macos/README.md)). Releases are built and published from version tags via [`.github/workflows/mac-release.yml`](.github/workflows/mac-release.yml) ([updates](docs/dev/mac-updates.md)).
 
-Developing Vesper's Go server headless? `make dev` starts a local Postgres (`make dev-infra`) and the Go API with hot reload (`SEED=true` opts into the Northwind Labs demo dataset), and you can run the native Swift app against it with `make mac-app` or `swift run` in `macos/`. See **[Develop](docs/guide.md#develop)**.
+Developing Vesper's Rust server headless? `make dev` starts a local Postgres (`make dev-infra`) and the Rust API (`rust/`, with `migrations/`), and you can run the native Swift app against it with `make mac-app` or `swift run` in `macos/`. Run `make test-rust` and `make lint-rust` to test and lint the Rust workspace. See **[Develop](docs/guide.md#develop)**.
 
 ### Terminal client (`vesper-tui`)
 

@@ -4,25 +4,37 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
+use axum::extract::ws::{
+    CloseFrame as AxumCloseFrame, Message as AxumWsMessage, WebSocket, WebSocketUpgrade,
+};
 use axum::extract::{Path, Query, State};
-use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
+use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message as TungMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame as TungCloseFrame, WebSocketConfig};
+use tower::ServiceExt as _;
 use uuid::Uuid;
 use vesper_core::error::AppError;
+use vesper_core::httpclient::{blocked_addr, is_local};
 use vesper_customapps::customapps::{
     Capabilities, CreateInput, HlsRelay, Manifest, McpCallContext, Media, MediaBlobs, Mounts, Nix,
     Service as CustomAppsService, SqlStatement, UpdateInput, classify_sql, classify_sql_batch,
-    mode_for,
+    mode_for, valid_capability_key,
 };
 use vesper_customapps::dbstudio::{
     CreateConnectionInput, QueryRequest, SaveQueryInput, Service as DbStudioService,
 };
+use vesper_db::identity::User;
 use vesper_harness::agentdef::Mode;
 use vesper_proto::error::ErrorCode;
 
@@ -238,15 +250,22 @@ pub(crate) fn custom_apps_service(state: &AppState) -> CustomAppsService {
     svc.media = Some(Media::new(
         state.pool.clone(),
         Arc::clone(&state.blobs) as Arc<dyn MediaBlobs>,
-        ARTIFACT_BUCKET,
+        state.artifact_bucket.as_ref(),
     ));
     svc.hls_relay = Some(HlsRelay::new());
-    svc.nix = Some(Nix::new(state.pool.clone()));
+    let mut nix = Nix::new(state.pool.clone());
+    nix.scratch_dir = state.custom_app_nix_scratch_dir.clone();
+    svc.nix = Some(nix);
+    if let Ok(vm_guard) = state.custom_app_vm.try_read()
+        && let Some(vm) = vm_guard.as_ref()
+    {
+        svc.set_vm(Some(Arc::clone(vm)));
+    }
     svc
 }
 
 pub(crate) fn db_studio_service(state: &AppState) -> DbStudioService {
-    DbStudioService::new(state.pool.clone(), None)
+    DbStudioService::new(state.pool.clone(), state.secret_box.clone())
 }
 
 fn no_store_json<T: Serialize + ?Sized>(status: StatusCode, value: &T) -> Response {
@@ -475,6 +494,12 @@ struct InvokeCustomAppBody {
     #[serde(default)]
     statements: Vec<InvokeStatementBody>,
     #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    body: Option<Value>,
+    #[serde(default)]
     connector: Option<String>,
     #[serde(default)]
     tool: Option<String>,
@@ -482,6 +507,220 @@ struct InvokeCustomAppBody {
     arguments: Value,
     #[serde(default)]
     approved: bool,
+    #[serde(default)]
+    always_allow: bool,
+}
+
+const CUSTOM_APP_ALLOWED_API_PREFIXES: &[&str] = &[
+    "/api/v1/projects",
+    "/api/v1/tickets",
+    "/api/v1/ticket-changes",
+    "/api/v1/epics",
+    "/api/v1/epic-criteria",
+    "/api/v1/criteria",
+    "/api/v1/knowledge",
+    "/api/v1/wiki",
+    "/api/v1/docs",
+    "/api/v1/canvases",
+    "/api/v1/designs",
+    "/api/v1/slides",
+    "/api/v1/slide-themes",
+    "/api/v1/slide-starters",
+    "/api/v1/library",
+    "/api/v1/highlights",
+    "/api/v1/inbox",
+    "/api/v1/saved-views",
+    "/api/v1/search",
+    "/api/v1/learn",
+    "/api/v1/dashboard",
+    "/api/v1/costs",
+    "/api/v1/artifacts",
+    "/api/v1/memories",
+    "/api/v1/health",
+];
+
+const CUSTOM_APP_DENIED_API_PREFIXES: &[&str] = &[
+    "/api/v1/knowledge/folder-syncs",
+    "/api/v1/knowledge/imports",
+];
+
+fn clean_posix_path(raw: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in raw.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    if parts.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{}", parts.join("/"))
+    }
+}
+
+fn validate_custom_app_api_request(
+    method: &str,
+    raw_url: &str,
+) -> Result<(String, bool), ApiError> {
+    let is_read = match method {
+        "GET" | "HEAD" => true,
+        "POST" | "PUT" | "PATCH" | "DELETE" => false,
+        _ => {
+            return Err(ApiError::with_field(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Invalid,
+                format!("unsupported HTTP method {method:?}"),
+                "method",
+            ));
+        }
+    };
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty()
+        || !trimmed.starts_with('/')
+        || trimmed.starts_with("//")
+        || trimmed.contains('\\')
+        || trimmed.contains("://")
+    {
+        return Err(ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            "must be a relative path under /api/v1/",
+            "path",
+        ));
+    }
+    let (raw_path, raw_query) = match trimmed.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (trimmed, None),
+    };
+    let clean_path = clean_posix_path(raw_path);
+    if !clean_path.starts_with("/api/v1/") && clean_path != "/api/v1" {
+        return Err(ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            "path must start with /api/v1/",
+            "path",
+        ));
+    }
+    let lower_clean = clean_path.to_ascii_lowercase();
+    for denied in CUSTOM_APP_DENIED_API_PREFIXES {
+        if lower_clean == *denied || lower_clean.starts_with(&format!("{denied}/")) {
+            return Err(ApiError::with_field(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Invalid,
+                format!("access to {clean_path} from custom apps is restricted"),
+                "path",
+            ));
+        }
+    }
+    let allowed = CUSTOM_APP_ALLOWED_API_PREFIXES
+        .iter()
+        .any(|prefix| clean_path == *prefix || clean_path.starts_with(&format!("{prefix}/")));
+    if !allowed {
+        return Err(ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            format!("access to {clean_path} from custom apps is restricted"),
+            "path",
+        ));
+    }
+    let target = match raw_query {
+        Some(q) if !q.is_empty() => format!("{clean_path}?{q}"),
+        _ => clean_path,
+    };
+    Ok((target, is_read))
+}
+
+async fn dispatch_custom_app_api(
+    state: &AppState,
+    user: &User,
+    method: &str,
+    target: &str,
+    body: Option<Value>,
+) -> Result<Value, ApiError> {
+    let http_method = Method::from_bytes(method.as_bytes()).map_err(|_| {
+        ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            format!("unsupported HTTP method {method:?}"),
+            "method",
+        )
+    })?;
+    let mut builder = axum::http::Request::builder()
+        .method(http_method)
+        .uri(target);
+    let req_body = if let Some(val) = body {
+        let raw = serde_json::to_vec(&val).map_err(|_| {
+            ApiError::with_field(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                "invalid JSON body",
+                "body",
+            )
+        })?;
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        Body::from(raw)
+    } else {
+        Body::empty()
+    };
+    let mut req = builder.body(req_body).map_err(|e| {
+        ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            format!("invalid request: {e}"),
+            "path",
+        )
+    })?;
+    req.extensions_mut().insert(user.clone());
+
+    let app = crate::routes::router().with_state(state.clone());
+    let resp = app
+        .oneshot(req)
+        .await
+        .map_err(|e| ApiError::internal("dispatch custom app API", e))?;
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 16 << 20)
+        .await
+        .map_err(|e| ApiError::internal("read custom app API response", e))?;
+    let parsed: Value = if bytes.iter().all(u8::is_ascii_whitespace) {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    if status.as_u16() >= 400 {
+        let msg = parsed
+            .as_object()
+            .and_then(|m| m.get("message"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| {
+                format!(
+                    "Vesper API {method} {target} returned HTTP {}",
+                    status.as_u16()
+                )
+            });
+        return match status {
+            StatusCode::NOT_FOUND => Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                msg,
+            )),
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => Err(
+                ApiError::with_field(status, ErrorCode::Invalid, msg, "path"),
+            ),
+            _ => Err(ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                msg,
+            )),
+        };
+    }
+    Ok(parsed)
 }
 
 async fn invoke_custom_app(
@@ -497,6 +736,10 @@ async fn invoke_custom_app(
         .await
         .map_err(ApiError::from)?;
     let b = body.0;
+
+    let mut api_method = String::new();
+    let mut api_path = String::new();
+    let mut is_own_mcp = false;
 
     let (cap_key, summary) = match b.kind.as_str() {
         "sql" => {
@@ -560,6 +803,25 @@ async fn invoke_custom_app(
                 )
             }
         }
+        "api" => {
+            let method = b
+                .method
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_uppercase)
+                .unwrap_or_else(|| "GET".to_owned());
+            let raw_path = b.path.as_deref().unwrap_or("");
+            let (cleaned, is_read) = validate_custom_app_api_request(&method, raw_path)?;
+            api_method = method;
+            api_path = cleaned;
+            let cap = if is_read {
+                "vesper.api:read"
+            } else {
+                "vesper.api:write"
+            };
+            (cap.to_owned(), format!("{api_method} {api_path}"))
+        }
         "mcp" => {
             let conn = b.connector.as_deref().unwrap_or("").trim();
             let tool = b.tool.as_deref().unwrap_or("").trim();
@@ -571,24 +833,11 @@ async fn invoke_custom_app(
                     "connector",
                 ));
             }
-            if conn == format!("app:{slug}") || conn == slug {
-                (
-                    "app.mcp:call".to_owned(),
-                    format!("Call MCP tool {tool} on {}", app.summary.name),
-                )
-            } else {
-                (
-                    format!("mcp.{conn}:call"),
-                    format!("Call MCP tool {conn}.{tool}"),
-                )
-            }
-        }
-        "api" => {
-            return Err(ApiError::new(
-                StatusCode::NOT_IMPLEMENTED,
-                ErrorCode::Invalid,
-                "in-process API invoke dispatch is not yet wired on the Rust server",
-            ));
+            is_own_mcp = conn == "self" || conn == format!("app:{slug}") || conn == slug;
+            let cap_slug = if is_own_mcp { "self" } else { conn };
+            let cap = format!("mcp:{cap_slug}:{tool}");
+            valid_capability_key(&cap).map_err(ApiError::from)?;
+            (cap, format!("Call MCP tool {conn}.{tool}"))
         }
         _ => {
             return Err(ApiError::with_field(
@@ -600,7 +849,15 @@ async fn invoke_custom_app(
         }
     };
 
-    let mode = mode_for(&app.summary.capabilities, &cap_key);
+    let mut mode = mode_for(&app.summary.capabilities, &cap_key);
+    if is_own_mcp {
+        mode = app
+            .summary
+            .capabilities
+            .get(&cap_key)
+            .cloned()
+            .unwrap_or(Mode::Allowed);
+    }
     if mode == MODE_DENIED {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -611,15 +868,24 @@ async fn invoke_custom_app(
             ),
         ));
     }
-    if mode == MODE_REQUIRES_APPROVAL && !b.approved {
-        return Ok(json_response(
-            StatusCode::OK,
-            &json!({
-                "status": "approval_required",
-                "capability": cap_key,
-                "summary": summary,
-            }),
-        ));
+    if mode == MODE_REQUIRES_APPROVAL {
+        if !b.approved {
+            return Ok(json_response(
+                StatusCode::OK,
+                &json!({
+                    "status": "approval_required",
+                    "capability": cap_key,
+                    "summary": summary,
+                }),
+            ));
+        }
+        if b.always_allow {
+            let mut next_caps = app.summary.capabilities.clone();
+            next_caps.insert(cap_key.clone(), Mode::Allowed);
+            svc.set_capabilities(u.workspace_id, u.id, &app.summary.slug, next_caps)
+                .await
+                .map_err(ApiError::from)?;
+        }
     }
 
     match b.kind.as_str() {
@@ -631,7 +897,7 @@ async fn invoke_custom_app(
                 .map_err(ApiError::from)?;
             Ok(json_response(
                 StatusCode::OK,
-                &json!({ "status": "ok", "sql": res }),
+                &json!({ "status": "ok", "capability": cap_key, "result": res, "sql": res }),
             ))
         }
         "sql_batch" => {
@@ -649,29 +915,86 @@ async fn invoke_custom_app(
                 .map_err(ApiError::from)?;
             Ok(json_response(
                 StatusCode::OK,
-                &json!({ "status": "ok", "sql_batch": res }),
+                &json!({ "status": "ok", "capability": cap_key, "result": res, "sql_batch": res }),
+            ))
+        }
+        "api" => {
+            let out = dispatch_custom_app_api(&state, u, &api_method, &api_path, b.body).await?;
+            Ok(json_response(
+                StatusCode::OK,
+                &json!({ "status": "ok", "capability": cap_key, "result": out }),
             ))
         }
         "mcp" => {
-            let tool = b.tool.unwrap_or_default();
-            let args = match b.arguments {
-                Value::Object(m) => m,
-                _ => serde_json::Map::new(),
-            };
-            let mcp_app = svc
-                .get_mcp_server(u.workspace_id, u.id, &slug)
-                .await
+            let tool = b.tool.as_deref().unwrap_or("").trim().to_owned();
+            if is_own_mcp {
+                let args = match b.arguments {
+                    Value::Object(m) => m,
+                    _ => serde_json::Map::new(),
+                };
+                let mcp_app = svc
+                    .get_mcp_server(u.workspace_id, u.id, &slug)
+                    .await
+                    .map_err(ApiError::from)?;
+                let res = svc
+                    .call_mcp_tool(
+                        &mcp_app,
+                        &tool,
+                        args,
+                        McpCallContext {
+                            interactive: true,
+                            approved: b.approved,
+                            always_allow: b.always_allow,
+                            ..McpCallContext::default()
+                        },
+                    )
+                    .await
+                    .map_err(ApiError::from)?;
+                Ok(json_response(
+                    StatusCode::OK,
+                    &json!({ "status": "ok", "capability": cap_key, "result": res, "data": res }),
+                ))
+            } else {
+                let conn_slug = b.connector.as_deref().unwrap_or("").trim();
+                let conn_svc = vesper_comms::connectors::Service::new(
+                    state.pool.clone(),
+                    state.secret_box.clone(),
+                    state.public_url.as_ref(),
+                )
                 .map_err(ApiError::from)?;
-            let res = svc
-                .call_mcp_tool(&mcp_app, &tool, args, McpCallContext::default())
-                .await
-                .map_err(ApiError::from)?;
-            Ok(json_response(
-                StatusCode::OK,
-                &json!({ "status": "ok", "data": res }),
-            ))
+                let connector = conn_svc
+                    .get_connector_by_slug(conn_slug, u.workspace_id, u.id)
+                    .await
+                    .map_err(ApiError::from)?
+                    .ok_or_else(|| {
+                        ApiError::new(
+                            StatusCode::NOT_FOUND,
+                            ErrorCode::NotFound,
+                            "connector not found",
+                        )
+                    })?;
+                let args_val = match b.arguments {
+                    Value::Null => json!({}),
+                    other => other,
+                };
+                let res = conn_svc
+                    .call(&connector, &tool, args_val)
+                    .await
+                    .map_err(|e| {
+                        ApiError::new(StatusCode::CONFLICT, ErrorCode::Conflict, e.to_string())
+                    })?;
+                Ok(json_response(
+                    StatusCode::OK,
+                    &json!({ "status": "ok", "capability": cap_key, "result": res }),
+                ))
+            }
         }
-        _ => unreachable!(),
+        _ => Err(ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "unsupported invoke kind",
+            "kind",
+        )),
     }
 }
 
@@ -1002,12 +1325,52 @@ async fn sync_custom_app_nix_profile(
     Ok(json_response(StatusCode::OK, &st))
 }
 
+const MAX_CUSTOM_APP_WS_MESSAGE_BYTES: usize = 1 << 20; // 1 MiB per frame
+const CUSTOM_APP_WS_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+const CUSTOM_APP_WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_CUSTOM_APP_WS_PROTOCOLS: usize = 4;
+
 #[derive(Debug, Deserialize)]
 struct CustomAppWsQuery {
     #[serde(default)]
     url: String,
     #[serde(default)]
     approved: bool,
+    #[serde(default)]
+    protocols: String,
+}
+
+fn parse_custom_app_ws_protocols(raw: &str) -> Result<Vec<String>, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parts: Vec<&str> = trimmed.split(',').collect();
+    if parts.len() > MAX_CUSTOM_APP_WS_PROTOCOLS {
+        return Err(ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            format!("at most {MAX_CUSTOM_APP_WS_PROTOCOLS} subprotocols allowed"),
+            "protocols",
+        ));
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if p.len() > 64 || p.contains([' ', '\t', '\r', '\n', ',', ';']) {
+            return Err(ApiError::with_field(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                format!("invalid subprotocol {p:?}"),
+                "protocols",
+            ));
+        }
+        out.push(p.to_owned());
+    }
+    Ok(out)
 }
 
 async fn custom_app_ws(
@@ -1015,6 +1378,7 @@ async fn custom_app_ws(
     ext: Extensions,
     Path(slug): Path<String>,
     Query(q): Query<CustomAppWsQuery>,
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Handled {
     let u = acting_user(&ext)?;
     let app = custom_apps_service(&state)
@@ -1053,10 +1417,11 @@ async fn custom_app_ws(
             "url",
         )
     })?;
+    let host = parsed.host_str().unwrap_or("");
     if raw_url.is_empty()
         || raw_url.len() > 2048
         || parsed.scheme() != "wss"
-        || parsed.host_str().is_none()
+        || host.is_empty()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
     {
@@ -1068,11 +1433,200 @@ async fn custom_app_ws(
         ));
     }
 
-    Err(ApiError::new(
-        StatusCode::UPGRADE_REQUIRED,
-        ErrorCode::Invalid,
-        "WebSocket upgrade required",
-    ))
+    let protocols = parse_custom_app_ws_protocols(&q.protocols)?;
+
+    // SSRF guard: reject localhost, private, loopback, link-local, and metadata IPs.
+    if is_local(host) {
+        return Err(ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "blocked private or loopback host",
+            "url",
+        ));
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let resolved = tokio::time::timeout(
+        CUSTOM_APP_WS_DIAL_TIMEOUT,
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            "upstream DNS lookup timed out",
+        )
+    })?
+    .map_err(|e| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            format!("failed to resolve upstream host: {e}"),
+        )
+    })?;
+    let mut saw_addr = false;
+    for addr in resolved {
+        saw_addr = true;
+        if blocked_addr(addr.ip()) {
+            return Err(ApiError::with_field(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                "blocked private or non-public IP address",
+                "url",
+            ));
+        }
+    }
+    if !saw_addr {
+        return Err(ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            "upstream host resolved to no addresses",
+        ));
+    }
+
+    let Ok(ws) = ws else {
+        return Err(ApiError::new(
+            StatusCode::UPGRADE_REQUIRED,
+            ErrorCode::Invalid,
+            "WebSocket upgrade required",
+        ));
+    };
+
+    let mut upstream_req = parsed.as_str().into_client_request().map_err(|_| {
+        ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "url must be a valid wss URL",
+            "url",
+        )
+    })?;
+    upstream_req
+        .headers_mut()
+        .insert(header::USER_AGENT, HeaderValue::from_static("Vesper"));
+    if !protocols.is_empty()
+        && let Ok(hv) = HeaderValue::from_str(&protocols.join(", "))
+    {
+        upstream_req
+            .headers_mut()
+            .insert(header::SEC_WEBSOCKET_PROTOCOL, hv);
+    }
+
+    let mut ws_cfg = WebSocketConfig::default();
+    ws_cfg.max_message_size = Some(MAX_CUSTOM_APP_WS_MESSAGE_BYTES);
+
+    let (upstream, upstream_resp) = tokio::time::timeout(
+        CUSTOM_APP_WS_DIAL_TIMEOUT,
+        tokio_tungstenite::connect_async_with_config(upstream_req, Some(ws_cfg), false),
+    )
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            "upstream WebSocket dial timed out",
+        )
+    })?
+    .map_err(|e| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            format!("failed to connect upstream: {e}"),
+        )
+    })?;
+
+    let negotiated_proto = upstream_resp
+        .headers()
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+
+    let mut upgrade = ws.max_message_size(MAX_CUSTOM_APP_WS_MESSAGE_BYTES);
+    if let Some(proto) = negotiated_proto {
+        upgrade = upgrade.protocols([proto]);
+    }
+    Ok(upgrade.on_upgrade(move |client| pump_custom_app_ws(client, upstream)))
+}
+
+async fn pump_custom_app_ws(
+    client: WebSocket,
+    upstream: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) {
+    let (mut client_tx, mut client_rx) = client.split();
+    let (mut upstream_tx, mut upstream_rx) = upstream.split();
+
+    let c2u = async {
+        while let Some(msg) = client_rx.next().await {
+            let Ok(msg) = msg else {
+                break;
+            };
+            let out = match msg {
+                AxumWsMessage::Text(t) => TungMessage::Text(t.as_str().to_owned().into()),
+                AxumWsMessage::Binary(b) => TungMessage::Binary(b),
+                AxumWsMessage::Ping(p) => TungMessage::Ping(p),
+                AxumWsMessage::Pong(p) => TungMessage::Pong(p),
+                AxumWsMessage::Close(cf) => {
+                    let close = cf.map(|f| TungCloseFrame {
+                        code: CloseCode::from(f.code),
+                        reason: f.reason.as_str().to_owned().into(),
+                    });
+                    let _ = tokio::time::timeout(
+                        CUSTOM_APP_WS_WRITE_TIMEOUT,
+                        upstream_tx.send(TungMessage::Close(close)),
+                    )
+                    .await;
+                    break;
+                }
+            };
+            if tokio::time::timeout(CUSTOM_APP_WS_WRITE_TIMEOUT, upstream_tx.send(out))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        let _ = upstream_tx.close().await;
+    };
+
+    let u2c = async {
+        while let Some(msg) = upstream_rx.next().await {
+            let Ok(msg) = msg else {
+                break;
+            };
+            let out = match msg {
+                TungMessage::Text(t) => AxumWsMessage::Text(t.as_str().to_owned().into()),
+                TungMessage::Binary(b) => AxumWsMessage::Binary(b),
+                TungMessage::Ping(p) => AxumWsMessage::Ping(p),
+                TungMessage::Pong(p) => AxumWsMessage::Pong(p),
+                TungMessage::Close(cf) => {
+                    let close = cf.map(|f| AxumCloseFrame {
+                        code: f.code.into(),
+                        reason: f.reason.as_str().to_owned().into(),
+                    });
+                    let _ = tokio::time::timeout(
+                        CUSTOM_APP_WS_WRITE_TIMEOUT,
+                        client_tx.send(AxumWsMessage::Close(close)),
+                    )
+                    .await;
+                    break;
+                }
+                TungMessage::Frame(_) => continue,
+            };
+            if tokio::time::timeout(CUSTOM_APP_WS_WRITE_TIMEOUT, client_tx.send(out))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        let _ = client_tx.close().await;
+    };
+
+    tokio::select! {
+        () = c2u => {}
+        () = u2c => {}
+    }
 }
 
 async fn get_custom_app_vm(

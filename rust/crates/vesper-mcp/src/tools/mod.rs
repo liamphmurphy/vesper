@@ -11,6 +11,7 @@ pub mod customapps;
 pub mod dev_phase2;
 pub mod dev_tools;
 pub mod knowledge;
+pub mod parity;
 pub mod runs_coord;
 
 use std::collections::{BTreeMap, HashMap};
@@ -988,6 +989,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     comms::register(reg);
     customapps::register(reg);
     dev_phase2::register(reg);
+    parity::register(reg);
 }
 
 #[cfg(test)]

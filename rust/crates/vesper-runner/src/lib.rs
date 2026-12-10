@@ -9,7 +9,9 @@
 pub mod agents;
 pub mod capprofile;
 pub mod chatmodels;
+pub mod codegraph;
 pub mod codemode;
+pub mod doctor;
 pub mod engine;
 pub mod heartbeat;
 pub mod ingestguard;

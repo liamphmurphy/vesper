@@ -263,7 +263,7 @@ async fn sign_in_link_sets_go_cookie_and_works_once() {
     );
     assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
     let page = body_text(resp).await;
-    let go_page = include_str!("../../../../server/internal/httpapi/signin_page.html");
+    let go_page = include_str!("../assets/signin_page.html");
     assert_eq!(page, go_page);
     assert!(page.contains("Sign in to Vesper") && page.contains(r#"name="login""#));
     let resp = get(&app, "/sign-in?error=invalid", None).await;

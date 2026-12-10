@@ -14,6 +14,7 @@ pub mod github_prs;
 pub mod knowledge;
 pub mod knowledge_wiki;
 pub mod library_spaces;
+pub mod local_models;
 pub mod local_runner;
 pub mod media_voice;
 pub mod memory_search;
@@ -44,6 +45,7 @@ pub fn router() -> Router<AppState> {
         .merge(secrets_backup::router())
         .merge(media_voice::router())
         .merge(sessions_research::router())
+        .merge(local_models::router())
         .merge(canvas_actions::router())
         .merge(knowledge_wiki::router())
         .merge(sheets_ext::router())

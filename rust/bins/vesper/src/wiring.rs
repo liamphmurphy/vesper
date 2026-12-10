@@ -3,6 +3,9 @@
 //! builds a [`Runner`] (`vesper runner`, `vesper app`'s fake and microVM
 //! backends) calls [`wire_runner_collaborators`] so they cannot drift.
 
+#[allow(unused_imports)]
+pub use crate::app_wiring::*;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

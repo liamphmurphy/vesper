@@ -34,6 +34,8 @@ serde_yaml.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
+tower.workspace = true
 tracing.workspace = true
 url.workspace = true
 zip.workspace = true
@@ -41,6 +43,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 vesper-db = { workspace = true, features = ["testdb"] }
-tokio-tungstenite.workspace = true
 tempfile.workspace = true
-tower.workspace = true

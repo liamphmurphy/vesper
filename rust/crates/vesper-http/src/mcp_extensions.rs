@@ -80,17 +80,46 @@ pub(crate) fn install_mcp_extensions(state: &AppState, deps: Deps) -> Deps {
     deps = add(deps, || {
         Arc::new(crate::chat_ports::designs_renderer(state))
     });
-    deps = add(deps, || Arc::new(dev_phase2::folder_sync_service(state)));
+    if let Some(semantic) = &state.semantic {
+        deps = add(deps, || Arc::clone(semantic));
+    }
+    if let Some(fs_svc) = &state.folder_sync {
+        deps = add(deps, || Arc::clone(fs_svc));
+    } else {
+        deps = add(deps, || Arc::new(dev_phase2::folder_sync_service(state)));
+    }
+
+    // Secrets service (used by MCP secrets proxy & connectors).
+    deps = add(deps, || {
+        Arc::new(vesper_db::secrets::Service::new(
+            pool.clone(),
+            state.secret_box.clone(),
+        ))
+    });
 
     // Comms (Go `Mail`, `Calendar`, `Recordings`, `MsgBridge`, `Music`, `PDF`).
-    deps = add_fallible(deps, "mail", || comms::mail_service(state));
+    if let Some(mail) = &state.mail {
+        deps = add(deps, || Arc::clone(mail));
+    } else {
+        deps = add_fallible(deps, "mail", || comms::mail_service(state));
+    }
     deps = add_fallible(deps, "calendar", || comms::calendar_service(state));
     deps = add_fallible(deps, "recordings", || comms::recordings_service(state));
-    deps = add(deps, || Arc::new(comms::msgbridge_service(state)));
+    if let Some(bridge) = &state.msg_bridge {
+        deps = add(deps, || Arc::clone(bridge));
+    } else {
+        deps = add(deps, || Arc::new(comms::msgbridge_service(state)));
+    }
     deps = add_fallible(deps, "music", || media_voice::music_runner(state));
     // Go main.go's `&pdfrender.Native{}`; the app registers one with the
     // design worker's fonts directory first (Go app.go).
-    deps = add(deps, || Arc::new(vesper_comms::pdfrender::Native::new()));
+    deps = add(deps, || {
+        let mut pdf = vesper_comms::pdfrender::Native::new();
+        if let Some(dir) = &state.pdf_fonts_dir {
+            pdf.fonts_dir = dir.to_string_lossy().into_owned();
+        }
+        Arc::new(pdf)
+    });
 
     // Custom apps (Go `CustomApps`, `DBStudio`).
     deps = add(deps, || Arc::new(customapps::custom_apps_service(state)));
@@ -114,13 +143,22 @@ pub(crate) fn install_mcp_extensions(state: &AppState, deps: Deps) -> Deps {
         ))
     });
 
+    // CodeGraph MCP provider backed by `vesper_runner::codegraph::Explorer`.
+    deps = deps.with_codegraph_provider(Arc::new(crate::ExplorerMcpAdapter {
+        explorer: state.codegraph_explorer(),
+    }));
+
     // Go `LocalModels: s.localModelsService()` (pool plus the secrets box).
     if deps.local_models.is_none() {
         let mut svc = LocalModelService::new(pool.clone());
-        match comms::secret_box_from_env() {
-            Ok(b) => svc.secret_box = b.map(Arc::new),
-            Err(err) => {
-                tracing::warn!(err = ?err.body.message, "local models: no secrets box");
+        if let Some(sb) = &state.secret_box {
+            svc.secret_box = Some(Arc::clone(sb));
+        } else {
+            match comms::secret_box_from_env() {
+                Ok(b) => svc.secret_box = b.map(Arc::new),
+                Err(err) => {
+                    tracing::warn!(err = ?err.body.message, "local models: no secrets box");
+                }
             }
         }
         deps = deps.with_local_models(Arc::new(svc));

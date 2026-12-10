@@ -6,7 +6,7 @@ on:
   pull_request:
     paths:
       - deploy/agent-base/Dockerfile
-      - server/internal/harness/**
+      - rust/crates/vesper-harness/**
       - .github/workflows/harness-probes.yml
   schedule:
     - cron: "15 7 * * 1"
@@ -22,10 +22,10 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          workspaces: rust
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -50,4 +50,4 @@ jobs:
           AGY_CLI_DISABLE_AUTO_UPDATE: "1"
         run: |
           CLAUDE_BIN="$(command -v claude)" CODEX_BIN="$(command -v codex)" \
-            go -C server test -v -timeout 15m ./internal/harness -run 'Test(Claude|Codex|Agy)Probe'
+            cargo test --manifest-path rust/Cargo.toml -p vesper-harness

@@ -17,12 +17,10 @@ use super::{HarnessError, Workspace};
 /// The shared hook's workspace path in Go's python mode.
 pub const TOOL_HOOK_PATH: &str = ".vesper-run/tool-policy.py";
 
-/// Go's python policy bridge (fails closed). Only written in python mode.
-pub const TOOL_HOOK_SCRIPT: &[u8] =
-    include_bytes!("../../../../../server/internal/harness/tool_hook.py");
-/// Go's python hook for a turn with no tools. Only written in python mode.
-pub const NO_TOOLS_HOOK_SCRIPT: &[u8] =
-    include_bytes!("../../../../../server/internal/harness/no_tools_hook.py");
+/// Python policy bridge (fails closed). Only written in python mode.
+pub const TOOL_HOOK_SCRIPT: &[u8] = include_bytes!("../../assets/tool_hook.py");
+/// Python hook for a turn with no tools. Only written in python mode.
+pub const NO_TOOLS_HOOK_SCRIPT: &[u8] = include_bytes!("../../assets/no_tools_hook.py");
 
 /// Which hook a turn runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

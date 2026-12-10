@@ -1,13 +1,15 @@
-//! Differential tests: every case runs the Go fake and this port with the
-//! same argv, environment, stdin script and working directory, and must
-//! produce the same exit code, stdout, stderr, files and MCP requests.
+//! Integration tests for `fake-harness`: exercises every mode and protocol
+//! (Claude one-shot and stream-json session, Codex exec and app-server, agy
+//! one-shot and ACP) against a recording MCP stub, asserting exit status,
+//! JSONL stdout framing, interactive handshakes, and key protocol invariants.
 
+#![recursion_limit = "256"]
 // The harness asserts by panicking, like every test.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
 
-use support::{Case, Proto, Step, check, codex_exec};
+use support::{Case, Proto, Step, check, check_err, codex_exec};
 
 fn send(s: &str) -> Step {
     Step::Send(s.into())
@@ -20,13 +22,20 @@ fn wait(s: &str) -> Step {
 const GIT_REPO: &str = "git init -q -b main . && git config user.email t@example.com && git config user.name T && git commit -q --allow-empty -m init";
 
 macro_rules! cases {
-    ($($name:ident => $case:expr;)*) => {
-        $(
-            #[test]
-            fn $name() {
-                check($case);
-            }
-        )*
+    () => {};
+    (err $name:ident => $case:expr; $($rest:tt)*) => {
+        #[test]
+        fn $name() {
+            check_err($case);
+        }
+        cases!($($rest)*);
+    };
+    ($name:ident => $case:expr; $($rest:tt)*) => {
+        #[test]
+        fn $name() {
+            check($case);
+        }
+        cases!($($rest)*);
     };
 }
 
@@ -130,14 +139,14 @@ cases! {
     claude_complete => Case::claude("complete", "Ship it");
     claude_complete_context_tokens => Case::claude("complete", "Ship it").env("FAKE_HARNESS_CONTEXT_TOKENS", "12345");
     claude_idle => Case::claude("idle", "Look around");
-    claude_crash => Case::claude("crash", "Crash please");
+    err claude_crash => Case::claude("crash", "Crash please");
     claude_suggestions => Case::claude("suggestions", "Suggest").mcp(None);
     claude_chat => Case::claude("chat", "hello there").mcp(None);
     claude_chat_first_message_note => Case::claude("chat", "hi\n\n(Vesper: this is the first message of the chat)\nafter").mcp(None);
     claude_chat_stream_deltas => Case::claude("chat", "split these words up").env("FAKE_HARNESS_STREAM_DELTAS", "1").mcp(None);
     claude_chat_shell => Case::claude("chat", "sh: echo out; echo err >&2; exit 3\nignored").mcp(None);
     claude_chat_shell_latest => Case::claude("chat", "old\nNew message from the user (answer this one):\nsh: printf '<a&b>'").mcp(None);
-    claude_chat_quota => Case::claude("chat", "quota").mcp(None);
+    err claude_chat_quota => Case::claude("chat", "quota").mcp(None);
     claude_chat_resumed => {
         let mut c = Case::claude("chat", "again").mcp(None).env("FAKE_HARNESS_RESUME", "");
         c.args.extend(["--resume".into(), "sess-1".into(), "--model".into(), "opus".into(), "--effort".into(), "high".into()]);
@@ -156,8 +165,8 @@ cases! {
     claude_chat_image => Case::claude("chat-image", "image: a red fox\n\n(Vesper: note)").env("FAKE_IMAGE_REFERENCES", "a.png,b.png");
     claude_chat_image_followup => Case::claude("chat-image", "(Vesper: this is an automatic follow-up) see `.vesper-run/attachments/generated/x.png` and `.vesper-run/attachments/generated/missing.png`")
         .file(".vesper-run/attachments/generated/x.png", "png");
-    claude_chat_image_followup_fails => Case::claude("chat-image", "(Vesper: this is an automatic follow-up)").env("FAKE_HARNESS_FAIL_FOLLOWUP", "1");
-    claude_chat_image_fail_after => Case::claude("chat-image", "image: x").env("FAKE_HARNESS_FAIL_AFTER_IMAGE", "1");
+    err claude_chat_image_followup_fails => Case::claude("chat-image", "(Vesper: this is an automatic follow-up)").env("FAKE_HARNESS_FAIL_FOLLOWUP", "1");
+    err claude_chat_image_fail_after => Case::claude("chat-image", "image: x").env("FAKE_HARNESS_FAIL_AFTER_IMAGE", "1");
     claude_chat_image_persona => Case::claude("chat-image", "persona: Nova | a portrait\n\n(Vesper: x)");
     claude_chat_image_plain => Case::claude("chat-image", "hello");
     claude_chat_video_ok => Case::claude("chat-video", "video: Cat in rain\n\n(Vesper: x)");
@@ -190,27 +199,27 @@ cases! {
         .env("FAKE_SUBAGENT_CALLS", r#"[{"type":"explorer","role":"A","prompt":"a"},{"type":"helper","role":"B","prompt":"b"}]"#);
     claude_subagent_parallel_one => Case::claude("subagent", "Go").env("FAKE_SUBAGENT_PARALLEL", "1");
     claude_subagent_hold_after => Case::claude("subagent", "Go").env("FAKE_SUBAGENT_HOLD_AFTER", "{ROOT}/work/after").setup("touch after");
-    claude_subagent_bad_syntax => Case::claude("subagent", "Go").env("FAKE_SUBAGENT_CALLS", "not json");
-    claude_subagent_bad_truncated => Case::claude("subagent", "Go").env("FAKE_SUBAGENT_CALLS", "[{\"type\":");
+    err claude_subagent_bad_syntax => Case::claude("subagent", "Go").env("FAKE_SUBAGENT_CALLS", "not json");
+    err claude_subagent_bad_truncated => Case::claude("subagent", "Go").env("FAKE_SUBAGENT_CALLS", "[{\"type\":");
     claude_subagent_null => Case::claude("subagent", "Go").env("FAKE_SUBAGENT_CALLS", "null").env("VESPER_TICKET", "");
     claude_codegraph => Case::claude("codegraph", "Map it").env(
         "FAKE_CODEGRAPH_STEPS",
         r#"[{"tool":"write_file","path":"pkg/a.go","content":"package a\n"},{"tool":"codegraph_blast_radius","args":{"files":["pkg/a.go"],"depth":2.0}},{"tool":"no_structured"}]"#,
     );
-    claude_codegraph_write_fails => Case::claude("codegraph", "Map it").env("FAKE_CODEGRAPH_STEPS", r#"[{"tool":"write_file","path":"pkg","content":"x"}]"#).setup("mkdir pkg");
-    claude_tool_approval_live_ticket => Case::claude("tool-approval-live", "Approve");
-    claude_tool_approval_live_chat => Case::claude("tool-approval-live", "Approve").env("VESPER_TICKET", "").mcp(None);
+    err claude_codegraph_write_fails => Case::claude("codegraph", "Map it").env("FAKE_CODEGRAPH_STEPS", r#"[{"tool":"write_file","path":"pkg","content":"x"}]"#).setup("mkdir pkg");
+    err claude_tool_approval_live_ticket => Case::claude("tool-approval-live", "Approve");
+    err claude_tool_approval_live_chat => Case::claude("tool-approval-live", "Approve").env("VESPER_TICKET", "").mcp(None);
     claude_policy_allow => Case::claude("policy", "Run tests")
         .file(".vesper-run/tool-policy.py", "import sys\nsys.stdin.read()\nprint('{\"decision\": \"allow\"}')\n");
     claude_policy_deny => Case::claude("policy", "Run tests")
         .file(".vesper-run/tool-policy.py", "import sys\nsys.stdin.read()\nprint('{\"permissionDecision\": \"deny\"}')\n");
-    claude_policy_hook_fails => Case::claude("policy", "Run tests").file(".vesper-run/tool-policy.py", "import sys\nsys.exit(4)\n");
+    err claude_policy_hook_fails => Case::claude("policy", "Run tests").file(".vesper-run/tool-policy.py", "import sys\nsys.exit(4)\n");
     claude_resume_idle => {
         let mut c = Case::claude("approval", "Carry on").env("FAKE_HARNESS_RESUME", "idle");
         c.args.extend(["--resume".into(), "sess-1".into()]);
         c
     };
-    claude_resume_gone => {
+    err claude_resume_gone => {
         let mut c = Case::claude("approval", "Carry on").env("FAKE_HARNESS_RESUME", "gone");
         c.args.extend(["--resume".into(), "sess-1".into()]);
         c
@@ -272,8 +281,8 @@ cases! {
         .env("FAKE_HARNESS_SYNC_N", "0x1").setup("mkdir ../sync");
     claude_delegated_run_nothing => Case::claude("delegate", "Your delegated part of the work. FILE=-");
     claude_delegated_run_uncommitted => Case::claude("delegate", "Your delegated part of the work.").env("FAKE_HARNESS_CHILD_UNCOMMITTED", "1");
-    claude_delegated_run_git_fails => Case::claude("delegate", "Your delegated part of the work.");
-    claude_delegated_run_reject_resume => {
+    err claude_delegated_run_git_fails => Case::claude("delegate", "Your delegated part of the work.");
+    err claude_delegated_run_reject_resume => {
         let mut c = Case::claude("delegate", "Your delegated part of the work.").env("FAKE_HARNESS_REJECT_RESUME", "1");
         c.args.extend(["--resume".into(), "sess-1".into()]);
         c
@@ -281,21 +290,21 @@ cases! {
     claude_delegate_checked => Case::claude("delegate", "The server checked your work and found problems")
         .setup(GIT_REPO).setup("echo fix > fix.txt");
     claude_plan_rollover => Case::claude("plan_rollover", "Plan and go");
-    claude_quota => Case::claude("quota", "Work").env("FAKE_HARNESS_QUOTA_SLEEP", "10ms").env("FAKE_HARNESS_QUOTA_MESSAGE", "Limit reached; resets 9pm");
-    claude_quota_resumed => {
+    err claude_quota => Case::claude("quota", "Work").env("FAKE_HARNESS_QUOTA_SLEEP", "10ms").env("FAKE_HARNESS_QUOTA_MESSAGE", "Limit reached; resets 9pm");
+    err claude_quota_resumed => {
         let mut c = Case::claude("quota", "Work");
         c.args.extend(["--resume".into(), "sess-1".into()]);
         c
     };
-    claude_slow_sigint => Case::claude("slow", "Take your time").steps(vec![
+    err claude_slow_sigint => Case::claude("slow", "Take your time").steps(vec![
         wait(r#""tool_use_id":"toolu_01""#),
         Step::Sleep(300),
         Step::Signal(libc::SIGINT),
     ]);
-    claude_no_mcp_config => Case::claude("complete", "x").file("cfg.json", r#"{"mcpServers":{"other":{"url":"http://x"}}}"#);
-    claude_bad_mcp_config => Case::claude("complete", "x").file("cfg.json", r#"{"mcpServers":{"vesper":{"url":5}}}"#);
-    claude_mcp_unreachable => Case::claude("complete", "x").file("cfg.json", r#"{"mcpServers":{"vesper":{"url":"http://127.0.0.1:1/mcp"}}}"#);
-    claude_delegated_run_linger => Case::claude("delegate", "Your delegated part of the work. FILE=-x").env("FAKE_HARNESS_LINGER", "{ROOT}/work/linger")
+    err claude_no_mcp_config => Case::claude("complete", "x").file("cfg.json", r#"{"mcpServers":{"other":{"url":"http://x"}}}"#);
+    err claude_bad_mcp_config => Case::claude("complete", "x").file("cfg.json", r#"{"mcpServers":{"vesper":{"url":5}}}"#);
+    err claude_mcp_unreachable => Case::claude("complete", "x").file("cfg.json", r#"{"mcpServers":{"vesper":{"url":"http://127.0.0.1:1/mcp"}}}"#);
+    err claude_delegated_run_linger => Case::claude("delegate", "Your delegated part of the work. FILE=-x").env("FAKE_HARNESS_LINGER", "{ROOT}/work/linger")
         .env("FAKE_HARNESS_HOLD", "{ROOT}/work/hold").setup("touch linger hold").setup(GIT_REPO);
     claude_delegate_script_parent_hold => Case::claude("delegate_script", "Do it").env("FAKE_HARNESS_PARENT_HOLD", "{ROOT}/work/ph").setup("touch ph");
     claude_lazyagents_server => Case::claude("complete", "x").file("cfg.json", r#"{"mcpServers":{"lazyagents":{"url":"{MCP}","headers":{"Authorization":"Bearer old"}}}}"#);
@@ -334,7 +343,7 @@ cases! {
         wait("tool_allowed"),
         Step::Close,
     ]);
-    claude_session_interrupt => claude_session("slow").steps(vec![
+    err claude_session_interrupt => claude_session("slow").steps(vec![
         send(&user_line("Slowly")),
         wait(r#""tool_use_id":"toolu_01""#),
         send(r#"{"type":"control_request","request_id":"int","request":{"subtype":"interrupt"}}"#),
@@ -344,7 +353,7 @@ cases! {
         wait(r#""type":"result""#),
         Step::Close,
     ]);
-    claude_session_resume_gone => {
+    err claude_session_resume_gone => {
         let mut c = claude_session("complete").env("FAKE_HARNESS_RESUME", "gone");
         c.args.extend(["--resume".into(), "sess-1".into()]);
         c
@@ -358,17 +367,17 @@ cases! {
     codex_chat => Case::codex("chat", "hi").mcp(None);
     codex_resume => Case::new("codex", &codex_exec(&["--add-dir", "/tmp", "resume", "sess-9"], "Approved: go"))
         .env("FAKE_HARNESS_MODE", "approval").env("VESPER_TICKET", "T-1").env("VESPER_TOKEN", "tok");
-    codex_approval_never => {
+    err codex_approval_never => {
         let mut c = Case::codex("complete", "x");
         c.args = c.args.into_iter().map(|a| a.replace("\"approve\"", "never")).collect();
         c
     };
-    codex_quota => Case::codex("quota", "Work");
-    codex_quota_forced => Case::codex("quota", "Work").env("FAKE_HARNESS_CODEX_QUOTA", "1");
+    err codex_quota => Case::codex("quota", "Work");
+    err codex_quota_forced => Case::codex("quota", "Work").env("FAKE_HARNESS_CODEX_QUOTA", "1");
     codex_subagent_job => Case::codex("approval", "subtask").env("VESPER_SUBAGENT_JOB_ID", "job-2").mcp(None);
     codex_image_ok => Case::codex("chat-image", "Generate exactly one image of a fox").mcp(None);
     codex_image_empty => Case::codex("chat-image", "Generate exactly one image").env("FAKE_IMAGE_STEP", "empty").mcp(None);
-    codex_image_fail => Case::codex("chat-image", "Generate exactly one image").env("FAKE_IMAGE_STEP", "fail").mcp(None);
+    err codex_image_fail => Case::codex("chat-image", "Generate exactly one image").env("FAKE_IMAGE_STEP", "fail").mcp(None);
     codex_image_moderation => Case::codex("chat-image", "Generate exactly one image").env("FAKE_IMAGE_STEP", "moderation").mcp(None);
     codex_image_saved => Case::codex("chat-image", "Generate exactly one image").env("FAKE_IMAGE_STEP", "saved").mcp(None);
     codex_image_saved_copied => Case::codex("chat-image", "Generate exactly one image").env("FAKE_IMAGE_STEP", "saved-copied")
@@ -384,7 +393,7 @@ cases! {
     agy_complete => Case::agy("complete", "Ship it");
     agy_approval => Case::agy("approval", "Fix it");
     agy_chat => Case::agy("chat", "hello").mcp(None).env("FAKE_HARNESS_LOG", "{ROOT}/work/log.jsonl");
-    agy_crash => Case::agy("crash", "x");
+    err agy_crash => Case::agy("crash", "x");
     agy_models => Case::new("agy", &["models"]).mcp(None);
     agy_usage => Case::new("agy", &["-p", "/usage"]).mcp(None);
     agy_resume_idle => {
@@ -394,10 +403,10 @@ cases! {
     };
     agy_image_ok => Case::agy("chat-image", "Generate exactly one image").mcp(None);
     agy_image_moderation => Case::agy("chat-image", "Generate exactly one image").env("FAKE_IMAGE_STEP", "moderation").mcp(None);
-    agy_image_fail => Case::agy("chat-image", "Generate exactly one image").env("FAKE_IMAGE_STEP", "fail").mcp(None);
+    err agy_image_fail => Case::agy("chat-image", "Generate exactly one image").env("FAKE_IMAGE_STEP", "fail").mcp(None);
     agy_workflow_image => Case::agy("workflow-image", "Generate the image with your image generation tool").env("FAKE_IMAGE_CONTENT", "m");
     agy_subagent_job => Case::agy("approval", "sub").env("VESPER_SUBAGENT_JOB_ID", "job-3").mcp(None);
-    agy_no_config => Case::agy("complete", "x").file(".vesper-run/agy-config.json", "{");
+    err agy_no_config => Case::agy("complete", "x").file(".vesper-run/agy-config.json", "{");
 
     // ----- codex app-server -----
     codex_app_server_steer => codex_app_server("steer-live").steps({
@@ -438,7 +447,7 @@ cases! {
         ]);
         s
     });
-    codex_app_server_interrupt => codex_app_server("slow").steps({
+    err codex_app_server_interrupt => codex_app_server("slow").steps({
         let mut s = codex_turn("Slowly");
         s.extend([wait(r#""status":"completed","tool":"claim_ticket""#), send(r#"{"jsonrpc":"2.0","id":9,"method":"turn/interrupt"}"#)]);
         s
@@ -468,7 +477,7 @@ cases! {
         s.extend([wait("stopReason"), Step::Close]);
         s
     });
-    agy_acp_crash => agy_acp("crash").steps(acp_turn("x"));
+    err agy_acp_crash => agy_acp("crash").steps(acp_turn("x"));
     agy_acp_null_prompt_id => agy_acp("chat-read").steps(vec![
         send(r#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{}}"#),
         wait("sessionId"),
@@ -491,7 +500,7 @@ cases! {
         s.extend([wait("stopReason"), Step::Close]);
         s
     });
-    agy_acp_cancel => agy_acp("slow").steps({
+    err agy_acp_cancel => agy_acp("slow").steps({
         let mut s = acp_turn("Slowly");
         s.extend([wait(r#""sessionUpdate":"usage_update""#), send(r#"{"jsonrpc":"2.0","method":"session/cancel","params":{}}"#)]);
         s
@@ -501,4 +510,38 @@ cases! {
         wait("No conversation found"),
         Step::Close,
     ]);
+}
+
+#[test]
+fn protocol_invariants_claude_approval_and_mcp() {
+    let out = check(Case::claude("approval", "Fix the ledger"));
+    assert!(out.stdout.contains(r#""type":"result""#));
+    assert!(
+        out.requests
+            .iter()
+            .any(|r| r.body.contains("request_approval")),
+        "expected request_approval MCP call, got: {:?}",
+        out.requests
+    );
+}
+
+#[test]
+fn protocol_invariants_claude_log_file_written() {
+    let out = check(
+        Case::claude("chat", "Request: draw a fox\nline two")
+            .env("FAKE_HARNESS_LOG", "{ROOT}/work/log.jsonl")
+            .mcp(None),
+    );
+    assert!(
+        out.files.contains_key("work/log.jsonl"),
+        "expected work/log.jsonl to be written"
+    );
+}
+
+#[test]
+fn protocol_invariants_agy_models_and_usage() {
+    let models = check(Case::new("agy", &["models"]).mcp(None));
+    assert!(!models.stdout.trim().is_empty());
+    let usage = check(Case::new("agy", &["-p", "/usage"]).mcp(None));
+    assert!(!usage.stdout.trim().is_empty());
 }

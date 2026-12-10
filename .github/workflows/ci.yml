@@ -1,15 +1,15 @@
 name: ci
 
 # Backend, design-worker and Mac app tests, as independent jobs. Every job calls
-# the shared Makefile targets (`make lint-server`, `make lint-macos`,
-# `make gen-check`, `make test-server-shard`, `make test-worker`,
-# `make test-mac`), which `.vesper/gates.yaml` and personas also invoke so a red
-# CI job reproduces locally with one command.
+# the shared Makefile targets (`make lint-macos`, `make lint-vendor-agnostic`,
+# `make lint-rust`, `make test-rust`, `make test-worker`, `make test-mac`),
+# which `.vesper/gates.yaml` and personas also invoke so a red CI job
+# reproduces locally with one command.
 #
 # Runner: ubuntu-24.04-arm is the largest free GitHub-hosted runner (4 vCPU,
 # 16 GB on public repositories, the same as ubuntu-latest). Its vCPUs are
 # physical Cobalt 100 cores rather than hyperthreads, which helps the CPU-bound
-# Go suite. Larger runners are billed even for public repositories.
+# Rust suite. Larger runners are billed even for public repositories.
 
 on:
   push:
@@ -26,45 +26,25 @@ concurrency:
 
 jobs:
   lint:
-    name: server vet, gofmt, and codegen check
+    name: swift entrypoint and vendor-agnostic lint
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Go vet, gofmt, Swift entrypoint, and vendor-agnostic lint
+      - name: Swift entrypoint and vendor-agnostic lint
         env:
           VESPER_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           VESPER_HEAD_SHA: ${{ github.sha }}
-        run: make lint-server lint-macos lint-vendor-agnostic
-      - name: Cache sqlc v1.31.1
-        id: cache-sqlc
-        uses: actions/cache@v4
-        with:
-          path: /tmp/sqlc-bin
-          key: sqlc-v1.31.1-${{ runner.os }}-${{ runner.arch }}
-      - name: Build sqlc v1.31.1
-        if: steps.cache-sqlc.outputs.cache-hit != 'true'
-        run: |
-          git clone --depth 1 --branch v1.31.1 https://github.com/sqlc-dev/sqlc.git /tmp/sqlc-src
-          mkdir -p /tmp/sqlc-bin
-          (cd /tmp/sqlc-src && go build -o /tmp/sqlc-bin/sqlc ./cmd/sqlc)
-      - name: Verify generated API, sqlc, and Swift code
-        run: |
-          export PATH="/tmp/sqlc-bin:$PATH"
-          make gen-check
+        run: make lint-macos lint-vendor-agnostic
 
   rust:
     name: rust workspace (fmt, clippy, test)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
-    # The Rust server crates (vesper-db, vesper-realtime, vesper-http) test
-    # against Postgres like the Go server suite does.
+    # The Rust server crates (vesper-db, vesper-realtime, vesper-http, vesper-runner)
+    # test against Postgres.
     services:
       postgres:
         image: postgres:17-alpine
@@ -85,53 +65,11 @@ jobs:
           components: rustfmt, clippy
       - uses: rui314/setup-mold@v1
       - uses: taiki-e/install-action@nextest
-      # The guest agent and fake-harness tests build the Go binaries and
-      # compare them with the Rust ports; they fail on CI without Go.
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
       - name: Lint and test the Rust workspace
         run: make lint-rust test-rust
-
-  server:
-    name: server tests (${{ matrix.shard }})
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [httpapi-1, httpapi-2, runner-1, runner-2, other]
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: vesper
-          POSTGRES_PASSWORD: vesper
-          POSTGRES_DB: vesper
-        ports: ["5432:5432"]
-        options: >-
-          --tmpfs /var/lib/postgresql/data:rw,size=2g
-          --health-cmd "pg_isready -U vesper" --health-interval 2s --health-retries 30
-    env:
-      TEST_DATABASE_URL: postgres://vesper:vesper@localhost:5432/vesper?sslmode=disable
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-      - name: Build Rust sidecars for server tests
-        run: cargo build --manifest-path rust/Cargo.toml --bins
-      - name: Run server tests (${{ matrix.shard }})
-        run: make test-server-shard SHARD=${{ matrix.shard }}
 
   design-worker:
     name: design-worker tests
@@ -144,15 +82,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: design-worker/package-lock.json
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
       - run: make test-worker
-      - name: Go ↔ design-worker live HTTP E2E
-        env:
-          VESPER_REQUIRE_DESIGN_WORKER_E2E: "1"
-        run: go -C server test -v ./internal/designs -run TestWorkerLiveDesignWorkerE2E
 
   # The native Mac app's logic (macos/Sources/VesperCore) and its AppKit target. No stack is needed:
   # the integration test that starts the real stack only runs with VESPER_STACK_IT=1. macOS runners
@@ -182,10 +112,6 @@ jobs:
         run: make test-mac
       - name: Build iOS companion (Simulator)
         run: make build-ios
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
       - name: Build Rust sidecars for live stack E2E
         run: cargo build --manifest-path rust/Cargo.toml --bins
       - name: Swift VesperCore ↔ live Rust stack + fake-harness E2E

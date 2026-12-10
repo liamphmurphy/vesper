@@ -10,6 +10,7 @@ import VesperCore
 struct SpaceScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
+    @Environment(\.vesperWindowVisible) private var windowVisible
 
     /// The board keeps at least this width; below it the Context panel floats instead of docking.
     private static let minBoardWidth: CGFloat = 640
@@ -48,10 +49,14 @@ struct SpaceScreen: View {
     @State private var deleting = false
     @State private var watchedKeys: [QueryKey] = []
     @State private var coordinatorWatchedKeys: [QueryKey] = []
+    @State private var lastDockFetch = Date()
 
     private static let personasRequest = API.listPersonas()
     private static let modelsRequest = API.listChatModels()
     private static let spacesRequest = API.listChatSpaces()
+    private static let dockRequest = API.getPersonaDock()
+    private static let dockPollInterval: Duration = .seconds(180)
+    private static let dockStaleAfter: TimeInterval = 60
 
     private var spaceId: String {
         context.match.params["id"] ?? ""
@@ -115,6 +120,7 @@ struct SpaceScreen: View {
         let personasList = context.store.entry(Self.personasRequest).data
         let personas = personasList?.personas ?? []
         let models = context.store.entry(Self.modelsRequest).data ?? []
+        let harnesses = context.store.entry(Self.dockRequest).data?.harnesses ?? []
         let spaces = context.store.entry(Self.spacesRequest).data?.spaces ?? []
         let spaceChats = chatsEntry.data?.chats ?? []
         let allSpaceChats = context.store.entry(SpacesLogic.allSpaceChatsRequest).data?.chats ?? []
@@ -170,6 +176,7 @@ struct SpaceScreen: View {
                                         personas: personas,
                                         defaultPersonaId: personasList?.defaultPersonaId,
                                         models: models,
+                                        harnesses: harnesses,
                                         repos: repos,
                                         knowledgeLinks: knowledgeLinks,
                                         p: p
@@ -248,6 +255,19 @@ struct SpaceScreen: View {
         }
         .task(id: "\(spaceId)|\(space?.coordinatorChatId ?? "")") {
             syncCoordinatorWatches(enabled: hasCoordinator)
+        }
+        .task(id: windowVisible && AppPowerState.shared.isActive) {
+            guard windowVisible && AppPowerState.shared.isActive else { return }
+            if Date().timeIntervalSince(lastDockFetch) >= Self.dockStaleAfter {
+                lastDockFetch = Date()
+                _ = await context.store.refetch(Self.dockRequest)
+            }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.dockPollInterval)
+                guard !Task.isCancelled else { return }
+                lastDockFetch = Date()
+                _ = await context.store.refetch(Self.dockRequest)
+            }
         }
         .onChange(of: findTexts, initial: true) { _, next in
             context.find.texts = next
@@ -431,6 +451,7 @@ struct SpaceScreen: View {
         personas: [API.Persona],
         defaultPersonaId: String?,
         models: [API.ChatHarnessModels],
+        harnesses: [API.HarnessActivity],
         repos: [API.ChatSpaceRepository],
         knowledgeLinks: [API.ChatSpaceKnowledgeLink],
         p: NativePalette
@@ -447,7 +468,7 @@ struct SpaceScreen: View {
                 personas: personas,
                 activePersona: activePersona,
                 harnessModels: models,
-                harnesses: [],
+                harnesses: harnesses,
                 workflows: [],
                 repositories: [],
                 selectedHarness: $pickedHarness,
@@ -894,6 +915,7 @@ struct SpaceScreen: View {
         watch(Self.personasRequest)
         watch(Self.modelsRequest)
         watch(Self.spacesRequest)
+        watch(Self.dockRequest)
         watch(SpacesLogic.allSpaceChatsRequest)
     }
 

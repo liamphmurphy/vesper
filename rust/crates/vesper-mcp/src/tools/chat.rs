@@ -1,7 +1,6 @@
 //! Chat, history, schedules, local models, and step-into-run tools —
 //! `agentapi/{chat,chat_access,chat_create,chat_history,chat_schedules,local_models,step_into_run}.go`
-//! plus `set_chat_title` (`agentapi/memory.go`) and `send_channel_notification`
-//! (`agentapi/messaging_bridge.go`).
+//! plus `set_chat_title` (`agentapi/memory.go`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -497,31 +496,6 @@ pub fn register(reg: &mut ToolRegistry) {
         }),
         true,
         sync_workspace_edits,
-    ));
-
-    reg.register(ToolDef::new(
-        "send_channel_notification",
-        "Send a rate-limited, secret-scrubbed notification to the person's allowlisted Messaging Bridge channel (respects quiet hours unless urgent).",
-        json!({
-            "type": "object",
-            "properties": {
-                "title": {
-                    "type": "string",
-                    "description": "Short notification title"
-                },
-                "body": {
-                    "type": "string",
-                    "description": "Plain-text notification body (secrets are automatically scrubbed)"
-                },
-                "bypass_quiet_hours": {
-                    "type": "boolean",
-                    "description": "Set true only for urgent alerts that should bypass quiet hours"
-                }
-            },
-            "required": ["body"]
-        }),
-        false,
-        send_channel_notification,
     ));
 }
 
@@ -1995,14 +1969,4 @@ async fn sync_workspace_edits(ctx: ToolContext, _args: Value) -> Result<Value, M
         out.insert("last_handoff_at".to_owned(), json!(at));
     }
     Ok(Value::Object(out))
-}
-
-// ---------------------------------------------------------------------------
-// send_channel_notification (messaging_bridge.go — Phase 3b vesper-comms)
-// ---------------------------------------------------------------------------
-
-async fn send_channel_notification(_ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
-    Err(McpError::conflict(
-        "Messaging bridge is not configured on this server.",
-    ))
 }

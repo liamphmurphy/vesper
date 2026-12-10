@@ -1,8 +1,7 @@
-//! Differential harness: runs the Go fake (`server/cmd/fake-harness`) and
-//! this crate's binary on the same case and compares everything observable:
-//! exit code, stdout, stderr, the files left behind and every request the
-//! fake sent to a recording MCP stub. UUIDs, temp paths, ports and clock
-//! values are normalized first.
+//! Integration test harness for the `fake-harness` binary: runs the binary
+//! against a recording MCP stub and captures exit code, stdout, stderr, files
+//! left behind, and every MCP request sent. UUIDs, temp paths, ports and clock
+//! values are normalized for deterministic assertions.
 
 #![allow(dead_code)]
 
@@ -11,52 +10,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-
-/// The Go fake, built once per source change; `None` when `go` is missing.
-pub fn go_binary() -> Option<PathBuf> {
-    static BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let go = ["go", "/usr/local/go/bin/go"].into_iter().find(|g| {
-            Command::new(g)
-                .arg("version")
-                .output()
-                .is_ok_and(|o| o.status.success())
-        })?;
-        let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../server");
-        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("go-fake-harness");
-        let newest_src = std::fs::read_dir(server.join("cmd/fake-harness"))
-            .ok()?
-            .filter_map(|e| e.ok()?.metadata().ok()?.modified().ok())
-            .chain(
-                std::fs::metadata(server.join("go.sum"))
-                    .ok()?
-                    .modified()
-                    .ok(),
-            )
-            .max()?;
-        let fresh = std::fs::metadata(&out)
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t >= newest_src);
-        if !fresh {
-            // Build beside it and rename, so parallel test processes never
-            // see a half-written binary.
-            let tmp = out.with_extension(format!("tmp{}", std::process::id()));
-            let status = Command::new(go)
-                .args(["build", "-o"])
-                .arg(&tmp)
-                .arg("./cmd/fake-harness")
-                .current_dir(&server)
-                .status()
-                .expect("go build");
-            assert!(status.success(), "go build ./cmd/fake-harness failed");
-            std::fs::rename(&tmp, &out).expect("rename go binary");
-        }
-        Some(out)
-    })
-    .clone()
-}
 
 pub fn rust_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_fake-harness"))
@@ -684,49 +639,59 @@ impl Normalizer {
     }
 }
 
-/// Runs `case` on both binaries and asserts they behave the same.
-pub fn check(case: Case) {
-    let Some(go) = go_binary() else {
-        // On CI a skip would pass without comparing anything.
+/// Runs `case` on the Rust `fake-harness` binary and returns the captured outcome.
+pub fn run(case: Case) -> Outcome {
+    run_one(&rust_binary(), &case)
+}
+
+/// Asserts that every non-empty line of `stdout` is framed as a JSON object.
+pub fn assert_jsonl(stdout: &str) {
+    for (i, line) in stdout.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
         assert!(
-            std::env::var_os("CI").is_none(),
-            "`go` is required on CI for the differential test"
-        );
-        eprintln!(
-            "SKIP: `go` is not installed, so the Go fake-harness can't be built for the differential test"
-        );
-        return;
-    };
-    let want = run_one(&go, &case);
-    let got = run_one(&rust_binary(), &case);
-    assert_eq!(
-        got.code, want.code,
-        "exit code\ngo stdout:\n{}\ngo stderr:\n{}\nrust stderr:\n{}",
-        want.stdout, want.stderr, got.stderr
-    );
-    assert_eq!(got.signal, want.signal, "signal");
-    assert_eq!(got.stdout, want.stdout, "stdout");
-    assert_eq!(got.stderr, want.stderr, "stderr");
-    let names = |o: &Outcome| o.files.keys().cloned().collect::<Vec<_>>();
-    assert_eq!(names(&got), names(&want), "files written");
-    for (k, v) in &want.files {
-        assert!(
-            got.files.get(k) == Some(v),
-            "file {k} differs:\n go: {:?}\nrust: {:?}",
-            String::from_utf8_lossy(v),
-            got.files
-                .get(k)
-                .map(|b| String::from_utf8_lossy(b).into_owned())
+            trimmed.starts_with('{') && trimmed.ends_with('}'),
+            "stdout line {} is not a JSON object: {trimmed:?}",
+            i + 1
         );
     }
+}
+
+/// Runs `case` and asserts clean exit (code 0, no signal) and JSONL stdout
+/// framing (for JSON-speaking modes).
+pub fn check(case: Case) -> Outcome {
+    let expects_plain_text = case.argv0 == "agy"
+        && (case.args.first().map(String::as_str) == Some("models")
+            || case.args.iter().any(|a| a == "/usage"));
+    let out = run(case);
     assert_eq!(
-        got.requests.len(),
-        want.requests.len(),
-        "MCP request count\ngo: {:#?}\nrust: {:#?}",
-        want.requests,
-        got.requests
+        out.code,
+        Some(0),
+        "expected exit code 0, got code={:?} signal={:?}\nstdout:\n{}\nstderr:\n{}",
+        out.code,
+        out.signal,
+        out.stdout,
+        out.stderr
     );
-    for (g, w) in got.requests.iter().zip(&want.requests) {
-        assert_eq!(g, w, "MCP request");
+    assert_eq!(out.signal, None, "unexpected signal");
+    if !expects_plain_text {
+        assert_jsonl(&out.stdout);
     }
+    out
+}
+
+/// Runs `case` and asserts a non-zero exit code (or signal termination).
+pub fn check_err(case: Case) -> Outcome {
+    let out = run(case);
+    assert!(
+        out.code != Some(0) || out.signal.is_some(),
+        "expected non-zero exit or signal, got code={:?} signal={:?}\nstdout:\n{}\nstderr:\n{}",
+        out.code,
+        out.signal,
+        out.stdout,
+        out.stderr
+    );
+    out
 }

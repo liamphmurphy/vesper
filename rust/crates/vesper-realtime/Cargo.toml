@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+vesper-core.workspace = true
 vesper-proto.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
@@ -36,3 +37,4 @@ uuid.workspace = true
 # Paused clock for the 45s SSE heartbeat test.
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
+vesper-db = { path = "../vesper-db", features = ["testdb"] }

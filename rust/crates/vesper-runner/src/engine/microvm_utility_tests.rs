@@ -218,3 +218,56 @@ async fn list_models_failure_carries_the_cli_stderr() {
         "{err}"
     );
 }
+
+#[tokio::test]
+async fn microvm_implements_usage_prober_and_model_lister_traits() {
+    use super::super::execution::Ctx;
+    use super::super::model_listings::ModelLister;
+    use super::super::usage_checks::UsageProber;
+
+    let usage_line = concat!(
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":"#,
+        r#"{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":42.5,"resets_at":"2026-12-10T00:00:00Z"}}}}}"#,
+        "\n"
+    );
+    let drv = Arc::new(scripted_driver(move |op, _| {
+        let mut r = GuestReply::ok();
+        if op == OP_EXEC_START {
+            r.stdout = usage_line.as_bytes().to_vec();
+        }
+        r
+    }));
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let b = MicroVm::new(test_cfg(drv.clone(), tmp.path()));
+    let prober: &dyn UsageProber = &b;
+    let ctx = Ctx::default();
+    let snap = prober
+        .probe_usage(&ctx, "claim-1", HARNESS_CLAUDE_CODE, "", "scope")
+        .await
+        .expect("probe_usage via trait");
+    assert!(snap.available);
+    assert_eq!(snap.plan, "max");
+    assert_eq!(snap.windows.len(), 1);
+    assert_eq!(snap.windows[0].id, "five_hour");
+    assert_eq!(snap.windows[0].used_percent, 42.5);
+    assert!(drv.vms()[0].stopped());
+
+    // Also verify ModelLister trait dispatch.
+    let drv2 = Arc::new(scripted_driver(|op, _| {
+        let mut r = GuestReply::ok();
+        if op == OP_EXEC_START {
+            r.stdout = b"gemini-4-carbon Gemini 4 Carbon\n".to_vec();
+        }
+        r
+    }));
+    let tmp2 = tempfile::tempdir().expect("tempdir");
+    let b2 = MicroVm::new(test_cfg(drv2.clone(), tmp2.path()));
+    let lister: &dyn ModelLister = &b2;
+    let models = lister
+        .list_models(&ctx, "claim-2", HARNESS_ANTIGRAVITY, "", "scope")
+        .await
+        .expect("list_models via trait");
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "gemini-4-carbon");
+    assert!(drv2.vms()[0].stopped());
+}

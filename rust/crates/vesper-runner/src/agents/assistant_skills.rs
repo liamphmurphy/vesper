@@ -22,11 +22,8 @@ use super::assistant::{
 
 /// Specifies every rich reply block (run, estimate, statblock, …). The
 /// macOS parser tests read the same file and parse each of its examples, so
-/// the playbook and the app can't drift apart. Go embeds it with
-/// `//go:embed`; this includes the very same file from the Go tree, the
-/// single source of truth until the Go server is deleted.
-pub const RICH_BLOCKS_PLAYBOOK: &str =
-    include_str!("../../../../../server/internal/agents/rich_blocks_skill.md");
+/// the playbook and the app can't drift apart.
+pub const RICH_BLOCKS_PLAYBOOK: &str = include_str!("../../../../../protocol/rich_blocks_skill.md");
 
 /// A playbook as a skill. The body keeps its section heading.
 fn assistant_skill(name: &str, description: &str, section: &str) -> Skill {

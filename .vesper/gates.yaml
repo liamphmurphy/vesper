@@ -10,12 +10,13 @@ version: 1
 
 commands:
   build:
-    - name: Go server build
-      run: make build-server
+    - name: Rust server build
+      run: make build-rust-server
       when_changed:
-        - "server/**"
+        - "rust/**"
+        - "migrations/**"
         - "api/openapi.yaml"
-      timeout_seconds: 300
+      timeout_seconds: 600
     - name: Design worker typecheck
       run: make lint-worker
       when_changed:
@@ -52,11 +53,6 @@ commands:
       timeout_seconds: 900
 
   lint:
-    - name: Go vet & gofmt
-      run: make lint-server
-      when_changed:
-        - "server/**"
-      timeout_seconds: 180
     - name: Swift entrypoint lint
       run: make lint-macos
       when_changed:
@@ -71,24 +67,21 @@ commands:
     - name: Vendor-agnostic tooling lint
       run: make lint-vendor-agnostic
       when_changed:
-        - "server/internal/**"
+        - "rust/crates/**"
+        - "rust/bins/**"
         - "macos/Sources/**"
         - "ios/**"
         - "scripts/lint-vendor-agnostic.sh"
       timeout_seconds: 60
 
   tests:
-    - name: Changed Go server tests
-      run: make test-server-changed
-      when_changed:
-        - "server/**"
-        - "api/openapi.yaml"
-      timeout_seconds: 1200
     - name: Rust tests
       run: make test-rust
       when_changed:
         - "rust/**"
+        - "migrations/**"
         - "protocol/markdown/**"
+        - "api/openapi.yaml"
       timeout_seconds: 900
     - name: Design worker tests
       run: make test-worker
@@ -110,36 +103,7 @@ commands:
         - "scripts/build-rust-apple.sh"
       timeout_seconds: 900
 
-  codegen:
-    - name: OpenAPI and sqlc codegen sync
-      run: make gen-check
-      when_changed:
-        - "api/openapi.yaml"
-        - "server/migrations/**"
-        - "server/internal/store/queries/**"
-        - "server/sqlc.yaml"
-        - "server/internal/api/**"
-      timeout_seconds: 300
-
 forbidden_patterns:
-  - id: no-swallowed-sql-errors
-    name: No swallowed SQL errors
-    pattern: '_\s*=\s*[A-Za-z0-9_.]+\.(QueryRow|Query|Exec)\('
-    paths:
-      - "server/**/*.go"
-    exclude_paths:
-      - "**/*_test.go"
-    message: Handle or return SQL QueryRow/Query/Exec errors explicitly instead of discarding them with '_ ='.
-
-  - id: no-silent-httpapi-query-skip
-    name: No silent HTTP query error skipping
-    pattern: 'if\s+rows,\s*err\s*:=\s*[^;]+\.Query\([^;]+;\s*err\s*==\s*nil'
-    paths:
-      - "server/internal/httpapi/**/*.go"
-    exclude_paths:
-      - "**/*_test.go"
-    message: Do not silently treat SQL query failures as empty lists in HTTP handlers; propagate errors cleanly.
-
   - id: no-at-main-in-main-swift
     name: No @main inside main.swift
     pattern: '^\s*@main([^A-Za-z0-9_]|$)'
@@ -147,60 +111,6 @@ forbidden_patterns:
       - "macos/**/main.swift"
       - "ios/**/main.swift"
     message: Do not place @main in a file named main.swift (breaks Xcode 26 / Swift 6.2 swift build). Name the entrypoint file CLI.swift or App.swift instead.
-
-  - id: no-vendor-harness-branch-in-vesper-tooling
-    name: No single-vendor harness branching in Vesper tooling
-    pattern: '^\s*([^/\s]|/[^/*]).*(\b(agentdef\.)?Harness(ClaudeCode|Codex|Antigravity)\b|\bharness\.(ClaudeCode|Codex|Antigravity)\b|(==|!=|case\s+|Harness\s*[:=])\s*"(claude-code|codex|antigravity)")'
-    paths:
-      - "server/internal/**/*.go"
-    exclude_paths:
-      - "**/*_test.go"
-      - "server/internal/harness/**"
-      - "server/internal/agentdef/**"
-      - "server/internal/chatmodels/**"
-      - "server/internal/usage/**"
-      - "server/internal/seed/**"
-      - "server/internal/runner/prepare.go"
-      - "server/internal/runner/signin.go"
-      - "server/internal/runner/sandbox_shared.go"
-      - "server/internal/runner/microvm_utility.go"
-      - "server/internal/runner/model_listings.go"
-      - "server/internal/runner/usage_checks.go"
-      - "server/internal/httpapi/agents.go"
-      - "server/internal/httpapi/harness_activity.go"
-      - "server/internal/httpapi/onboarding.go"
-    message: Do not branch on or hardcode a specific vendor harness (claude-code, codex, antigravity) in Vesper tooling or feature code. Implement Vesper features vendor-agnostically via MCP tools, runner services, or all-harness capabilities.
-
-  - id: no-vendor-native-tool-reliance
-    name: No reliance on vendor-specific harness tools or paths
-    pattern: '^\s*([^/\s]|/[^/*]).*(\b(TodoWrite|ToolSearch|TaskCreate|TaskUpdate|TaskList|TaskGet|update_plan|invoke_subagent|define_subagent|manage_subagents|update_steps|ask_question)\b|mcp_(?:lazyagents|vesper)_|anthropic/alwaysLoad|\.claude/(skills|settings)|\.codex/|\.gemini/(antigravity|config)|\b(CLAUDE_CODE_[A-Z0-9_]+|CODEX_HOME|ANTIGRAVITY_[A-Z0-9_]+)\b)'
-    paths:
-      - "server/internal/**/*.go"
-      - "server/internal/**/*.md"
-    exclude_paths:
-      - "**/*_test.go"
-      - "server/internal/harness/**"
-      - "server/internal/chatmodels/**"
-      - "server/internal/usage/**"
-      - "server/internal/runs/toolpolicy.go"
-      - "server/internal/runner/prepare.go"
-      - "server/internal/runner/signin.go"
-      - "server/internal/runner/sandbox_shared.go"
-      - "server/internal/runner/microvm_utility.go"
-      - "server/internal/httpapi/onboarding.go"
-      - "server/internal/agentapi/transport.go"
-    message: Do not rely on single-vendor built-in harness tools, private config directories, or vendor env vars in Vesper tooling or instructions. Expose capabilities through vendor-agnostic Vesper MCP tools and runner services instead.
-
-  - id: no-single-harness-capability-coupling
-    name: No new coupling to legacy single-harness capability flags
-    pattern: '^\s*([^/\s]|/[^/*]).*\b(ChatInlineImageGen|CollectsGeneratedImages|NativePlanHarnesses)\b'
-    paths:
-      - "server/internal/**/*.go"
-    exclude_paths:
-      - "**/*_test.go"
-      - "server/internal/agentdef/enforce.go"
-      - "server/internal/agentdef/spec.go"
-    message: Do not build new Vesper features on legacy single- or partial-harness capability flags (ChatInlineImageGen, CollectsGeneratedImages, NativePlanHarnesses). Implement features vendor-agnostically across all harnesses.
 
   - id: no-vendor-harness-gate-in-swift
     name: No vendor-harness feature gating in Swift UI
@@ -219,14 +129,8 @@ forbidden_patterns:
     message: Do not gate Vesper UI features on a specific vendor harness (.claudeCode, .codex, .antigravity). Drive UI behavior from vendor-agnostic server capabilities instead.
 
 test_globs:
-  - "server/**/*_test.go"
   - "rust/**/tests.rs"
+  - "rust/**/*_tests.rs"
+  - "rust/**/tests/**/*.rs"
   - "macos/Tests/**/*.swift"
   - "design-worker/lib/*.test.mjs"
-
-ignore_globs:
-  - "server/internal/api/*.gen.go"
-  - "server/internal/store/*.sql.go"
-  - "server/internal/store/models.go"
-  - "server/internal/store/db.go"
-  - "server/internal/store/querier.go"

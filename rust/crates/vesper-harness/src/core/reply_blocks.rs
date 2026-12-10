@@ -122,8 +122,7 @@ mod tests {
 
     /// The playbook every persona follows; each of its fences must get its own
     /// live status rather than a generic "working on it".
-    const PLAYBOOK: &str =
-        include_str!("../../../../../server/internal/agents/rich_blocks_skill.md");
+    const PLAYBOOK: &str = include_str!("../../../../../protocol/rich_blocks_skill.md");
 
     #[test]
     fn recognizes_every_playbook_block() {

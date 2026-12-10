@@ -18,7 +18,7 @@ use vesper_harness::session::{
     SessionHarness, SessionIo,
 };
 
-const TURN: &str = include_str!("../../../../server/internal/harness/testdata/claude-turn.jsonl");
+const TURN: &str = include_str!("../testdata/claude-turn.jsonl");
 
 /// The CLI's side of the pipes.
 struct FakeCli {
