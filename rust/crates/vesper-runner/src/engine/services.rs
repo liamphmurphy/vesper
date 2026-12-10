@@ -219,6 +219,7 @@ impl Runner {
         env: &mut HashMap<String, String>,
     ) -> (Vec<String>, StopFn) {
         let vm_deps = self.resolve_chat_vm_deps(ctx, &c.run).await;
+        self.ensure_chat_nix_packages(ctx, &c.run, &vm_deps).await;
         if vm_deps.has_capability(CAP_UNFREE) {
             env.insert("NIXPKGS_ALLOW_UNFREE".into(), "1".into());
         }

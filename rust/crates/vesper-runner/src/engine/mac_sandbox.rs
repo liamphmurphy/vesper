@@ -96,7 +96,216 @@ pub struct SeatbeltPaths {
     pub tmp_dir: PathBuf,
     pub fake_home_dir: PathBuf,
     pub host_home_dir: Option<PathBuf>,
+    /// Host `DARWIN_USER_TEMP_DIR` (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), used
+    /// solely to allow `xcrun` to read/write its `xcrun_db*` lookup cache files
+    /// without exposing any other files in `/var/folders`.
+    pub darwin_user_temp_dir: Option<PathBuf>,
 }
+
+/// Public, non-sensitive Xcode EULA acceptance keys stored in
+/// `com.apple.dt.Xcode.plist`.
+#[cfg(any(target_os = "macos", test))]
+const XCODE_LICENSE_KEYS: &[&str] = &[
+    "IDELastGMLicenseAgreedTo",
+    "IDEXcodeVersionForAgreedToGMLicense",
+    "IDELastBetaLicenseAgreedTo",
+    "IDEXcodeVersionForAgreedToBetaLicense",
+];
+
+#[cfg(target_os = "macos")]
+fn host_darwin_user_temp_dir() -> Option<PathBuf> {
+    static CACHED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            if let Ok(out) = std::process::Command::new("/usr/bin/getconf")
+                .arg("DARWIN_USER_TEMP_DIR")
+                .output()
+                && out.status.success()
+                && let Ok(s) = std::str::from_utf8(&out.stdout)
+            {
+                let trimmed = s.trim().trim_end_matches('/');
+                if !trimmed.is_empty() && trimmed.starts_with('/') {
+                    return Some(PathBuf::from(trimmed));
+                }
+            }
+            std::env::var_os("TMPDIR")
+                .and_then(|v| v.into_string().ok())
+                .map(|s| s.trim_end_matches('/').to_owned())
+                .filter(|s| !s.is_empty() && s.starts_with('/'))
+                .map(PathBuf::from)
+        })
+        .clone()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn host_darwin_user_temp_dir() -> Option<PathBuf> {
+    None
+}
+
+/// Escapes POSIX Extended Regular Expression metacharacters for a Seatbelt
+/// `(regex #"...")` literal prefix.
+fn escape_seatbelt_regex(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(
+            ch,
+            '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '\\'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn escape_xml_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Extracts ONLY the 4 public Xcode EULA acceptance keys from an XML1
+/// `com.apple.dt.Xcode.plist`, returning a minimal XML plist containing no
+/// personal or IDE state (no Apple IDs, tokens, or recent workspace paths).
+#[cfg(any(target_os = "macos", test))]
+fn extract_xcode_license_xml(xml: &str) -> Option<String> {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+
+    let mut reader = Reader::from_str(xml);
+    let mut dict_depth: usize = 0;
+    let mut in_key = false;
+    let mut in_string = false;
+    let mut pending_license_key: Option<String> = None;
+    let mut cur_text = String::new();
+    let mut found: Vec<(String, String)> = Vec::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = e.name();
+                let tag = name.as_ref();
+                if tag == "dict" {
+                    dict_depth += 1;
+                    pending_license_key = None;
+                } else if dict_depth == 1 && tag == "key" {
+                    in_key = true;
+                    cur_text.clear();
+                } else if dict_depth == 1 && tag == "string" && pending_license_key.is_some() {
+                    in_string = true;
+                    cur_text.clear();
+                } else if dict_depth == 1 {
+                    // Non-string value for a top-level key: drop any pending license key.
+                    pending_license_key = None;
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = e.name();
+                let tag = name.as_ref();
+                if tag == "dict" {
+                    dict_depth = dict_depth.saturating_sub(1);
+                } else if tag == "key" && in_key {
+                    in_key = false;
+                    let k = cur_text.trim().to_owned();
+                    if XCODE_LICENSE_KEYS.contains(&k.as_str()) {
+                        pending_license_key = Some(k);
+                    } else {
+                        pending_license_key = None;
+                    }
+                } else if tag == "string" && in_string {
+                    in_string = false;
+                    if let Some(k) = pending_license_key.take() {
+                        let v = cur_text.trim().to_owned();
+                        if !v.is_empty() && !found.iter().any(|(ek, _)| ek == &k) {
+                            found.push((k, v));
+                        }
+                    }
+                }
+            }
+            Ok(Event::Text(e)) => {
+                if in_key || in_string {
+                    cur_text.push_str(e.as_ref());
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                if dict_depth == 1 && e.name().as_ref() != "key" {
+                    pending_license_key = None;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+
+    if found.is_empty() {
+        return None;
+    }
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n",
+    );
+    for (k, v) in found {
+        out.push_str(&format!(
+            "\t<key>{}</key>\n\t<string>{}</string>\n",
+            escape_xml_text(&k),
+            escape_xml_text(&v),
+        ));
+    }
+    out.push_str("</dict>\n</plist>\n");
+    Some(out)
+}
+
+/// Copies ONLY the 4 public Xcode EULA acceptance keys from the host user's
+/// `~/Library/Preferences/com.apple.dt.Xcode.plist` into `fake_home` when the
+/// user accepted the license via Xcode.app GUI rather than system-wide `sudo
+/// xcodebuild -license accept`.
+#[cfg(target_os = "macos")]
+fn sync_xcode_license_plist(host_home: Option<&Path>, fake_home: &Path) {
+    let dst = fake_home.join("Library/Preferences/com.apple.dt.Xcode.plist");
+    if dst.exists() {
+        return;
+    }
+    let Some(host_home) = host_home else { return };
+    let src = host_home.join("Library/Preferences/com.apple.dt.Xcode.plist");
+    if !src.is_file() {
+        return;
+    }
+    let Ok(out) = std::process::Command::new("/usr/bin/plutil")
+        .args(["-convert", "xml1", "-o", "-"])
+        .arg(&src)
+        .output()
+    else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    let Ok(xml) = std::str::from_utf8(&out.stdout) else {
+        return;
+    };
+    let Some(filtered) = extract_xcode_license_xml(xml) else {
+        return;
+    };
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(dst, filtered);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sync_xcode_license_plist(_host_home: Option<&Path>, _fake_home: &Path) {}
 
 fn validate_sb_path(path: &Path) -> io::Result<String> {
     let s = path
@@ -185,6 +394,26 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
         ancestor_meta_lines.push_str(&format!("  (literal \"{ancestor}\")\n"));
     }
 
+    let mut xcrun_cache_block = String::new();
+    if let Some(darwin_tmp_raw) = &paths.darwin_user_temp_dir {
+        let canon = canonical_or_clean(darwin_tmp_raw)?;
+        let clean = validate_sb_path(&canon)?;
+        let trimmed = clean.trim_end_matches('/');
+        if !trimmed.is_empty() {
+            let escaped = escape_seatbelt_regex(trimmed);
+            xcrun_cache_block = format!(
+                ";; xcrun ignores $TMPDIR and writes its lookup cache (xcrun_db + atomic\n\
+                 ;; xcrun_db-XXXXXX temp files) in confstr(_CS_DARWIN_USER_TEMP_DIR).\n\
+                 ;; Scope read/write strictly to xcrun_db* in that single directory so no\n\
+                 ;; other host temp files are exposed.\n\
+                 (allow file-read* file-write*\n\
+                   (literal \"{trimmed}/xcrun_db\")\n\
+                   (regex #\"^{escaped}/xcrun_db[.-][A-Za-z0-9._-]+$\")\n\
+                 )\n"
+            );
+        }
+    }
+
     // Minimal documented mach-lookup set empirically required by swiftc, clang,
     // ld, xcodebuild, xctest, and codesign on macOS.
     let profile = format!(
@@ -208,11 +437,13 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
   (global-name "com.apple.CoreSimulator.CoreSimulatorService")
   (global-name "com.apple.trustd.agent")
   (global-name "com.apple.bsd.dirhelper")
+  (global-name "com.apple.cfprefsd.daemon")
 )
 
-;; Restricted read access: system/developer toolchains and macOS symlink/select
-;; roots (/var/select/developer_dir, /private/var/select/sh) needed by /bin/sh
-;; and xcrun/xcode-select/make/swift. Blanket $HOME is never granted.
+;; Restricted read access: system/developer toolchains, Xcode EULA preference
+;; plists, and macOS symlink/select roots (/var/select/developer_dir,
+;; /private/var/select/sh) needed by /bin/sh and xcrun/xcode-select/make/swift.
+;; Blanket $HOME and blanket /Library/Preferences are never granted.
 (allow file-read-metadata)
 (allow file-read*
   (literal "/")
@@ -226,6 +457,9 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
   (subpath "/sbin")
   (subpath "/Library/Developer")
   (subpath "/Library/Apple")
+  (literal "/Library/Preferences/com.apple.dt.Xcode.plist")
+  (literal "/Library/Preferences/com.apple.dt.xcodebuild.plist")
+  (literal "/Library/Preferences/.GlobalPreferences.plist")
   (subpath "/Applications")
   (subpath "/opt/homebrew")
   (subpath "/private/var/db")
@@ -265,7 +499,7 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
   (literal "/dev/null")
   (literal "/dev/dtracehelper")
 )
-"#,
+{xcrun_cache_block}"#,
         ws = ws,
         cache = cache,
         tmp = tmp,
@@ -279,7 +513,8 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
             String::new()
         } else {
             format!("(allow file-read-metadata\n{ancestor_meta_lines})\n")
-        }
+        },
+        xcrun_cache_block = xcrun_cache_block
     );
     Ok(profile)
 }
@@ -658,12 +893,14 @@ impl HostSandboxMac {
             );
         }
 
+        sync_xcode_license_plist(self.cfg.host_home.as_deref(), &fake_home);
         let profile_text = match generate_seatbelt_profile(&SeatbeltPaths {
             workspace_dir: ws.clone(),
             repo_cache_dir: repo_cache.clone(),
             tmp_dir: tmp_dir.clone(),
             fake_home_dir: fake_home.clone(),
             host_home_dir: self.cfg.host_home.clone(),
+            darwin_user_temp_dir: host_darwin_user_temp_dir(),
         }) {
             Ok(p) => p,
             Err(e) => {
@@ -1225,6 +1462,7 @@ mod tests {
             tmp_dir: exec_tmp.clone(),
             fake_home_dir: fake_home.clone(),
             host_home_dir: Some(PathBuf::from("/Users/alice")),
+            darwin_user_temp_dir: Some(PathBuf::from("/private/var/folders/qx/abc123/T/")),
         })
         .expect("generate profile");
 
@@ -1234,6 +1472,13 @@ mod tests {
         assert!(profile.contains("(literal \"/var\")"));
         assert!(profile.contains("(subpath \"/private/var/select\")"));
         assert!(profile.contains("(subpath \"/var/select\")"));
+        assert!(profile.contains("(global-name \"com.apple.cfprefsd.daemon\")"));
+        assert!(!profile.contains("com.apple.cfprefsd.agent"));
+        assert!(profile.contains("(literal \"/Library/Preferences/com.apple.dt.Xcode.plist\")"));
+        assert!(profile.contains("(literal \"/private/var/folders/qx/abc123/T/xcrun_db\")"));
+        assert!(profile.contains(
+            "(regex #\"^/private/var/folders/qx/abc123/T/xcrun_db[.-][A-Za-z0-9._-]+$\")"
+        ));
         assert!(profile.contains("/Users/alice/.ssh"));
         assert!(profile.contains("/Users/alice/.aws"));
         assert!(profile.contains("/Users/alice/Library/Keychains"));
@@ -1264,6 +1509,7 @@ mod tests {
             tmp_dir: prod_tmp,
             fake_home_dir: prod_home,
             host_home_dir: Some(PathBuf::from("/Users/alice")),
+            darwin_user_temp_dir: None,
         })
         .expect("generate production-layout profile");
 
@@ -1284,12 +1530,62 @@ mod tests {
         // Path with quote or newline must be rejected to prevent S-expression injection.
         let bad = generate_seatbelt_profile(&SeatbeltPaths {
             workspace_dir: PathBuf::from("/tmp/evil\") (allow network*"),
+            repo_cache_dir: cache.clone(),
+            tmp_dir: exec_tmp.clone(),
+            fake_home_dir: fake_home.clone(),
+            host_home_dir: None,
+            darwin_user_temp_dir: None,
+        });
+        assert!(bad.is_err(), "quotes in sandbox path must be rejected");
+
+        let bad_darwin_tmp = generate_seatbelt_profile(&SeatbeltPaths {
+            workspace_dir: ws,
             repo_cache_dir: cache,
             tmp_dir: exec_tmp,
             fake_home_dir: fake_home,
             host_home_dir: None,
+            darwin_user_temp_dir: Some(PathBuf::from("/var/folders/x\") (allow network*")),
         });
-        assert!(bad.is_err(), "quotes in sandbox path must be rejected");
+        assert!(
+            bad_darwin_tmp.is_err(),
+            "quotes in darwin_user_temp_dir must be rejected"
+        );
+    }
+
+    #[test]
+    fn extract_xcode_license_xml_keeps_only_public_license_keys() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>DVTDeveloperAccountEmail</key>
+  <string>alice@example.com</string>
+  <key>IDELastGMLicenseAgreedTo</key>
+  <string>EA1972</string>
+  <key>IDEXcodeVersionForAgreedToGMLicense</key>
+  <string>16.4</string>
+  <key>NestedDict</key>
+  <dict>
+    <key>IDELastBetaLicenseAgreedTo</key>
+    <string>SHOULD_NOT_LEAK_NESTED</string>
+  </dict>
+  <key>IDERecentWorkspacePaths</key>
+  <array><string>/Users/alice/secret-project</string></array>
+</dict>
+</plist>"#;
+        let filtered = extract_xcode_license_xml(xml).expect("license keys extracted");
+        assert!(filtered.contains("<key>IDELastGMLicenseAgreedTo</key>"));
+        assert!(filtered.contains("<string>EA1972</string>"));
+        assert!(filtered.contains("<key>IDEXcodeVersionForAgreedToGMLicense</key>"));
+        assert!(filtered.contains("<string>16.4</string>"));
+        assert!(!filtered.contains("alice@example.com"));
+        assert!(!filtered.contains("secret-project"));
+        assert!(!filtered.contains("SHOULD_NOT_LEAK_NESTED"));
+        assert!(
+            extract_xcode_license_xml(
+                "<plist><dict><key>Other</key><string>x</string></dict></plist>"
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1675,6 +1971,13 @@ mod tests {
                 "xcode-select must resolve /var/select/developer_dir inside Seatbelt sandbox"
             );
         }
+        if Path::new("/usr/bin/swift").is_file() {
+            assert_eq!(
+                run_exec("swift --version >/dev/null").await,
+                0,
+                "swift must pass Xcode license check and xcrun_db lookup inside Seatbelt sandbox"
+            );
+        }
 
         // Negative 1: outbound network must fail.
         assert_ne!(
@@ -1699,5 +2002,13 @@ mod tests {
             0,
             "writing outside staging/cache/TMPDIR must be denied"
         );
+        if let Some(darwin_tmp) = host_darwin_user_temp_dir() {
+            let probe = darwin_tmp.join("vesper-seatbelt-non-xcrun-probe");
+            assert_ne!(
+                run_exec(&format!("touch {:?}", probe)).await,
+                0,
+                "writing non-xcrun_db files inside DARWIN_USER_TEMP_DIR must stay denied"
+            );
+        }
     }
 }

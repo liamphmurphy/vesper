@@ -97,6 +97,8 @@ GIT_BASE = [
 BASE_ENV = dict(os.environ)
 BASE_ENV["GIT_TERMINAL_PROMPT"] = "0"
 BASE_ENV["GIT_OPTIONAL_LOCKS"] = "0"
+BASE_ENV["GIT_CONFIG_GLOBAL"] = "/dev/null"
+BASE_ENV["GIT_CONFIG_NOSYSTEM"] = "1"
 COMMIT_RE = re.compile(rb"^[0-9a-f]{40,64}$")
 
 def emit(key, code, cut, data):
@@ -143,10 +145,14 @@ def filter_env(cwd):
     if code != 0:
         return None, code
     keys = []
+    seen = set()
     for rec in out.split(b"\x00"):
         key, _, _ = rec.partition(b"\n")
         if key.startswith(b"filter.") and (key.endswith(b".clean") or key.endswith(b".process") or key.endswith(b".smudge")):
-            keys.append(key.decode("utf-8", "surrogateescape"))
+            name = key.decode("utf-8", "surrogateescape")
+            if name not in seen:
+                seen.add(name)
+                keys.append(name)
     env = dict(BASE_ENV)
     env["GIT_CONFIG_COUNT"] = str(len(keys))
     for i, k in enumerate(keys):
