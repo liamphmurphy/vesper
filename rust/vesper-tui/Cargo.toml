@@ -17,6 +17,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+vesper-app-core.workspace = true
 vesper-client = { path = "../vesper-client" }
 vesper-harness.workspace = true
 vesper-proto.workspace = true

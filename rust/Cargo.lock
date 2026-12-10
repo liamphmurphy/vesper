@@ -6301,6 +6301,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "vesper-app-core",
  "vesper-client",
  "vesper-harness",
  "vesper-proto",
