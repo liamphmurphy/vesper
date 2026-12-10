@@ -1405,6 +1405,7 @@ async fn run_app_with_db(
     let local_leases = Arc::clone(&state.local_leases);
     let runner_starting = Arc::clone(&state.runner_starting);
     let custom_app_vm = Arc::clone(&state.custom_app_vm);
+    let desktop_vm = Arc::clone(&state.desktop_vm);
     let nixpkgs_rev_hook = Arc::clone(&state.nixpkgs_rev_hook);
     let companion_info = Arc::clone(&state.companion_info);
     // The runner starts scheduled tasks and advances workflows through the
@@ -1660,6 +1661,12 @@ async fn run_app_with_db(
                     *vm_guard = Some(Arc::new(wiring::MicroVmCustomAppAdapter(Arc::clone(&mv))));
                 }
                 {
+                    let mut dt_guard = desktop_vm.write().await;
+                    *dt_guard = mv
+                        .desktop_vm_manager()
+                        .map(|m| m as Arc<dyn vesper_runner::engine::desktop_vm::DesktopVmBackend>);
+                }
+                {
                     let mv_for_hook = Arc::clone(&mv);
                     if let Ok(mut hook_guard) = nixpkgs_rev_hook.write() {
                         *hook_guard = Some(Arc::new(move |rev: String| {
@@ -1708,6 +1715,10 @@ async fn run_app_with_db(
                 {
                     let mut vm_guard = custom_app_vm.write().await;
                     *vm_guard = None;
+                }
+                {
+                    let mut dt_guard = desktop_vm.write().await;
+                    *dt_guard = None;
                 }
                 starting_done.store(false, Ordering::SeqCst);
                 let _ = mv.close().await;

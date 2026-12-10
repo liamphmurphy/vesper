@@ -650,3 +650,113 @@ fn test_mac_changed_triggers_full_suite_for_rust_ffi_paths() {
         );
     }
 }
+
+#[test]
+fn effective_lane_serializes_rust_and_apple_ffi_commands() {
+    let cmd = |dir: &str, run: &str, lane: &str| CommandSpec {
+        dir: dir.into(),
+        run: run.into(),
+        lane: lane.into(),
+        ..CommandSpec::default()
+    };
+
+    for (desc, spec, want) in [
+        (
+            "rust server build",
+            cmd("", "make build-rust-server", ""),
+            "rust",
+        ),
+        ("rust lint", cmd("", "make lint-rust", ""), "rust"),
+        ("rust tests", cmd("", "make test-rust", ""), "rust"),
+        (
+            "cargo clippy",
+            cmd("", "cargo clippy --all-targets", ""),
+            "rust",
+        ),
+        (
+            "cargo with env prefix",
+            cmd("", "RUSTFLAGS=-Dwarnings cargo nextest run", ""),
+            "rust",
+        ),
+        (
+            "macOS Swift build with rust FFI",
+            cmd(
+                "",
+                "if [ \"${VESPER_MACOS:-}\" = \"1\" ]; then\n  scripts/mac-rust-ffi.sh && mac make -C macos build\nfi",
+                "",
+            ),
+            "rust",
+        ),
+        (
+            "iOS build with rust FFI",
+            cmd("", "scripts/mac-rust-ffi.sh && mac make build-ios", ""),
+            "rust",
+        ),
+        (
+            "macOS tests with rust FFI",
+            cmd(
+                "",
+                "scripts/mac-rust-ffi.sh && mac make test-mac-changed",
+                "",
+            ),
+            "rust",
+        ),
+        ("rust dir command", cmd("rust", "make check", ""), "rust"),
+        (
+            "pure macOS build",
+            cmd("", "mac make -C macos build", ""),
+            "macos",
+        ),
+        ("pure iOS build", cmd("", "mac make build-ios", ""), "ios"),
+        (
+            "swift entrypoint lint",
+            cmd("", "make lint-macos", ""),
+            "default",
+        ),
+        (
+            "vendor agnostic lint",
+            cmd("", "make lint-vendor-agnostic", ""),
+            "default",
+        ),
+        (
+            "non-command cargo filename",
+            cmd("", "cat Cargo.toml", ""),
+            "default",
+        ),
+        (
+            "explicit lane override",
+            cmd("", "cargo test", "custom"),
+            "custom",
+        ),
+    ] {
+        assert_eq!(effective_lane(&spec), want, "{desc}");
+    }
+
+    // Verify Vesper's checked-in .vesper/gates.yaml puts every Rust / FFI
+    // command into the shared "rust" lane so none overlap inside one microVM.
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("repo root");
+    let raw = std::fs::read(repo_root.join(".vesper/gates.yaml")).expect("read .vesper/gates.yaml");
+    let cfg = parse_yaml(&raw).expect("parse .vesper/gates.yaml");
+    for spec in cfg
+        .commands
+        .build
+        .iter()
+        .chain(&cfg.commands.lint)
+        .chain(&cfg.commands.tests)
+    {
+        let expect_rust = spec.run.contains("rust") || spec.run.contains("cargo");
+        if expect_rust {
+            assert_eq!(
+                effective_lane(spec),
+                "rust",
+                "expected {:?} ({:?}) in rust lane",
+                spec.name,
+                spec.run
+            );
+        }
+    }
+}

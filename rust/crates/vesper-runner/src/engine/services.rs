@@ -225,6 +225,8 @@ impl Runner {
         }
         if !vm_deps.has_capability(CAP_MAC) {
             env.insert(MACOS_ENV.into(), "0".into());
+        } else if self.backend.isolates() {
+            env.insert(MACOS_ENV.into(), "1".into());
         }
         // Propagate host-only repository scope & macOS host-sandbox trust policy
         // to isolating backends (stripped by `host_only_env` so guest VMs can

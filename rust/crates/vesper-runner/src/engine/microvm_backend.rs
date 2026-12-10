@@ -297,6 +297,24 @@ pub struct MicroVm {
     pub(crate) st: Arc<State>,
 }
 
+impl MicroVm {
+    /// Builds a [`crate::engine::desktop_vm::DesktopVmManager`] sharing this
+    /// backend's microVM driver, kernel, and state directory.
+    pub fn desktop_vm_manager(&self) -> Option<Arc<crate::engine::desktop_vm::DesktopVmManager>> {
+        let driver = self.cfg.driver.as_ref()?.clone();
+        let desktop_rootfs_path =
+            crate::engine::desktop_vm::resolve_desktop_rootfs_path(&self.cfg.rootfs_path);
+        Some(Arc::new(crate::engine::desktop_vm::DesktopVmManager::new(
+            crate::engine::desktop_vm::DesktopVmManagerConfig {
+                driver,
+                state_dir: self.cfg.state_dir.clone(),
+                kernel_path: self.cfg.kernel_path.clone(),
+                desktop_rootfs_path,
+            },
+        )))
+    }
+}
+
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -1451,12 +1469,15 @@ impl MicroVm {
                 eg.set_build_cache_scope(None);
             }
         }
-        let allow_host_mac_sandbox = spec
-            .env
-            .get(HOST_ALLOW_MAC_SANDBOX_ENV)
+        let explicit_allow_mac_sandbox = spec.env.get(HOST_ALLOW_MAC_SANDBOX_ENV);
+        let explicit_macos_env = spec.env.get(MACOS_ENV);
+        let explicit_mac_policy = explicit_repo_key.is_some()
+            || explicit_allow_mac_sandbox.is_some()
+            || explicit_macos_env.is_some();
+        let allow_host_mac_sandbox = explicit_allow_mac_sandbox
             .map(|s| s.trim() != "0" && !s.eq_ignore_ascii_case("false"))
             .unwrap_or(true);
-        if spec.env.get(MACOS_ENV).is_some_and(|v| v == "0") {
+        if explicit_macos_env.is_some_and(|v| v == "0") {
             // A caller that opts out (a persona without `mac`) gets neither
             // the variable nor the handler.
             env.remove(MACOS_ENV);
@@ -1464,8 +1485,22 @@ impl MicroVm {
                 eg.set_mac_handler(None);
             }
         } else if let (Some(m), Some(eg)) = (&self.cfg.macos, &eg) {
-            eg.set_mac_handler(Some(m.handler(run_id, repo_key, allow_host_mac_sandbox)));
-            env.insert(MACOS_ENV.to_string(), "1".to_string());
+            match eg.mac_handler_state() {
+                // Preserve an already-configured VM macOS handler (its repo
+                // cache key, host-sandbox trust policy, or MACOS_ENV=0 opt-out)
+                // across unscoped internal helper execs (git status, PR gate
+                // scans, etc.) that omit host-only policy env vars.
+                Some(false) if !explicit_mac_policy => {
+                    env.remove(MACOS_ENV);
+                }
+                Some(true) if !explicit_mac_policy => {
+                    env.insert(MACOS_ENV.to_string(), "1".to_string());
+                }
+                _ => {
+                    eg.set_mac_handler(Some(m.handler(run_id, repo_key, allow_host_mac_sandbox)));
+                    env.insert(MACOS_ENV.to_string(), "1".to_string());
+                }
+            }
         }
 
         // Hold the logins before writing them: a process exiting meanwhile

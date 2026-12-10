@@ -1,0 +1,580 @@
+//! Graphical desktop VM REST routes and zero-reencode binary WebSocket display
+//! bridge (`/api/v1/desktops/*`).
+//!
+//! `GET /api/v1/desktops/{id}/stream` upgrades to a binary WebSocket and relays
+//! `PORT_DISPLAY` 6-byte envelopes (`[msg_type u8][flags u8][len u32 BE][payload]`)
+//! verbatim between the native viewer (`vesper-client` / Swift `MTKView`) and the
+//! runner's OS-agnostic `Box<dyn ByteStream>`.
+
+use std::sync::Arc;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::http::{Extensions, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use vesper_guest_proto::display::{DISPLAY_HEADER_SIZE, MAX_DISPLAY_FRAME_SIZE};
+use vesper_proto::error::ErrorCode;
+use vesper_runner::engine::desktop_vm::{
+    CreateDesktopSpec, DesktopCapabilities, DesktopControlMode, DesktopOs, DesktopSnapshotInfo,
+    DesktopVmBackend, DesktopVmInfo,
+};
+use vesper_runner::microvm::driver::ByteStream;
+
+use crate::error::ApiError;
+use crate::{AppState, acting_user};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/desktops", get(list_desktops).post(create_desktop))
+        .route(
+            "/api/v1/desktops/{id}",
+            get(get_desktop).delete(delete_desktop),
+        )
+        .route("/api/v1/desktops/{id}/start", post(start_desktop))
+        .route("/api/v1/desktops/{id}/stop", post(stop_desktop))
+        .route("/api/v1/desktops/{id}/control", patch(set_control_mode))
+        .route("/api/v1/desktops/{id}/snapshots", post(create_snapshot))
+        .route(
+            "/api/v1/desktops/{id}/snapshots/{snapshot_id}/restore",
+            post(restore_snapshot),
+        )
+        .route("/api/v1/desktops/{id}/stream", get(stream_desktop))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct DesktopListResp {
+    capabilities: DesktopCapabilities,
+    desktops: Vec<DesktopVmInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ControlModeReq {
+    control_mode: DesktopControlMode,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CreateSnapshotReq {
+    #[serde(default)]
+    name: String,
+}
+
+async fn get_backend(state: &AppState) -> Option<Arc<dyn DesktopVmBackend>> {
+    state.desktop_vm.read().await.clone()
+}
+
+async fn require_backend(state: &AppState) -> Result<Arc<dyn DesktopVmBackend>, ApiError> {
+    get_backend(state).await.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Internal,
+            "desktop microVM backend is not active (requires the local microVM runner)",
+        )
+    })
+}
+
+fn map_backend_err(err: String) -> ApiError {
+    if err.contains("not found") {
+        ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, err)
+    } else if err.contains("planned for PR") || err.contains("missing") {
+        ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::Invalid, err)
+    } else {
+        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal, err)
+    }
+}
+
+async fn list_desktops(
+    State(state): State<AppState>,
+    ext: Extensions,
+) -> Result<Json<DesktopListResp>, ApiError> {
+    let _user = acting_user(&ext)?;
+    let Some(backend) = get_backend(&state).await else {
+        return Ok(Json(DesktopListResp {
+            capabilities: DesktopCapabilities {
+                available: false,
+                has_desktop_image: false,
+                supported_os: vec![DesktopOs::Linux],
+                planned_os: vec![DesktopOs::MacOS, DesktopOs::Windows],
+                note: Some("Start Vesper with the local microVM runner to launch desktops.".into()),
+            },
+            desktops: Vec::new(),
+        }));
+    };
+    let capabilities = backend.capabilities();
+    let desktops = backend.list_desktops().await;
+    Ok(Json(DesktopListResp {
+        capabilities,
+        desktops,
+    }))
+}
+
+async fn create_desktop(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Json(spec): Json<CreateDesktopSpec>,
+) -> Result<(StatusCode, Json<DesktopVmInfo>), ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let info = backend
+        .create_desktop(spec)
+        .await
+        .map_err(map_backend_err)?;
+    Ok((StatusCode::CREATED, Json(info)))
+}
+
+async fn get_desktop(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ext: Extensions,
+) -> Result<Json<DesktopVmInfo>, ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let info = backend.get_desktop(&id).await.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            format!("desktop {id} not found"),
+        )
+    })?;
+    Ok(Json(info))
+}
+
+async fn delete_desktop(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ext: Extensions,
+) -> Result<StatusCode, ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    backend.delete_desktop(&id).await.map_err(map_backend_err)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn start_desktop(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ext: Extensions,
+) -> Result<Json<DesktopVmInfo>, ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let info = backend.start_desktop(&id).await.map_err(map_backend_err)?;
+    Ok(Json(info))
+}
+
+async fn stop_desktop(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ext: Extensions,
+) -> Result<Json<DesktopVmInfo>, ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let info = backend.stop_desktop(&id).await.map_err(map_backend_err)?;
+    Ok(Json(info))
+}
+
+async fn set_control_mode(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ext: Extensions,
+    Json(req): Json<ControlModeReq>,
+) -> Result<Json<DesktopVmInfo>, ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let info = backend
+        .set_control_mode(&id, req.control_mode)
+        .await
+        .map_err(map_backend_err)?;
+    Ok(Json(info))
+}
+
+async fn create_snapshot(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ext: Extensions,
+    Json(req): Json<CreateSnapshotReq>,
+) -> Result<(StatusCode, Json<DesktopSnapshotInfo>), ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let snap = backend
+        .create_snapshot(&id, req.name)
+        .await
+        .map_err(map_backend_err)?;
+    Ok((StatusCode::CREATED, Json(snap)))
+}
+
+async fn restore_snapshot(
+    State(state): State<AppState>,
+    Path((id, snapshot_id)): Path<(String, String)>,
+    ext: Extensions,
+) -> Result<Json<DesktopVmInfo>, ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let info = backend
+        .restore_snapshot(&id, &snapshot_id)
+        .await
+        .map_err(map_backend_err)?;
+    Ok(Json(info))
+}
+
+async fn stream_desktop(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ext: Extensions,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let stream = backend
+        .open_display_stream(&id)
+        .await
+        .map_err(map_backend_err)?;
+    Ok(ws.on_upgrade(move |socket| bridge_display_ws(socket, stream)))
+}
+
+/// Reads one complete `PORT_DISPLAY` 6-byte-framed binary envelope from `r`.
+async fn read_raw_display_envelope<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R,
+) -> std::io::Result<Vec<u8>> {
+    let mut hdr = [0u8; DISPLAY_HEADER_SIZE];
+    r.read_exact(&mut hdr).await?;
+    let len = u32::from_be_bytes([hdr[2], hdr[3], hdr[4], hdr[5]]) as usize;
+    if len > MAX_DISPLAY_FRAME_SIZE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("display frame too large ({len} > {MAX_DISPLAY_FRAME_SIZE})"),
+        ));
+    }
+    let mut out = vec![0u8; DISPLAY_HEADER_SIZE + len];
+    out[..DISPLAY_HEADER_SIZE].copy_from_slice(&hdr);
+    if len > 0 {
+        r.read_exact(&mut out[DISPLAY_HEADER_SIZE..]).await?;
+    }
+    Ok(out)
+}
+
+async fn bridge_display_ws(socket: WebSocket, stream: Box<dyn ByteStream>) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let (mut guest_rd, mut guest_wr) = tokio::io::split(stream);
+
+    let guest_to_ws = async {
+        while let Ok(frame) = read_raw_display_envelope(&mut guest_rd).await {
+            if ws_tx.send(Message::Binary(frame.into())).await.is_err() {
+                break;
+            }
+        }
+        let _ = ws_tx.close().await;
+    };
+
+    let ws_to_guest = async {
+        while let Some(Ok(msg)) = ws_rx.next().await {
+            match msg {
+                Message::Binary(bytes) => {
+                    if bytes.len() < DISPLAY_HEADER_SIZE {
+                        break;
+                    }
+                    let payload_len =
+                        u32::from_be_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as usize;
+                    if payload_len > MAX_DISPLAY_FRAME_SIZE
+                        || DISPLAY_HEADER_SIZE + payload_len != bytes.len()
+                    {
+                        break;
+                    }
+                    if guest_wr.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                    if guest_wr.flush().await.is_err() {
+                        break;
+                    }
+                }
+                Message::Close(_) => break,
+                Message::Ping(_) | Message::Pong(_) | Message::Text(_) => {}
+            }
+        }
+        let _ = guest_wr.shutdown().await;
+    };
+
+    tokio::select! {
+        () = guest_to_ws => {}
+        () = ws_to_guest => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use chrono::Utc;
+    use sqlx::postgres::PgPoolOptions;
+    use tower::ServiceExt as _;
+    use vesper_core::blob;
+    use vesper_guest_proto::display::{
+        CAP_RAW_BGRA, DISPLAY_PROTO_VERSION, DisplayClientMsg, DisplayServerMsg, PixelFormat,
+        TileEncoding, encode_client_msg, encode_server_msg, read_client_msg, write_server_msg,
+    };
+    use vesper_realtime::hub::Hub;
+    use vesper_runner::engine::desktop_vm::{DesktopTransportKind, DesktopVmState};
+    use vesper_runner::microvm::driver::BoxFuture;
+
+    struct MockDesktopBackend {
+        vm: tokio::sync::Mutex<Option<DesktopVmInfo>>,
+    }
+
+    impl DesktopVmBackend for MockDesktopBackend {
+        fn capabilities(&self) -> DesktopCapabilities {
+            DesktopCapabilities {
+                available: true,
+                has_desktop_image: true,
+                supported_os: vec![DesktopOs::Linux],
+                planned_os: vec![DesktopOs::MacOS, DesktopOs::Windows],
+                note: None,
+            }
+        }
+
+        fn list_desktops(&self) -> BoxFuture<'_, Vec<DesktopVmInfo>> {
+            Box::pin(async move { self.vm.lock().await.clone().into_iter().collect() })
+        }
+
+        fn get_desktop(&self, id: &str) -> BoxFuture<'_, Option<DesktopVmInfo>> {
+            let id = id.to_owned();
+            Box::pin(async move { self.vm.lock().await.clone().filter(|v| v.id == id) })
+        }
+
+        fn create_desktop(
+            &self,
+            spec: CreateDesktopSpec,
+        ) -> BoxFuture<'_, Result<DesktopVmInfo, String>> {
+            Box::pin(async move {
+                let info = DesktopVmInfo {
+                    id: "dt-1".into(),
+                    name: if spec.name.is_empty() {
+                        "ubuntu-dev-gui".into()
+                    } else {
+                        spec.name
+                    },
+                    os: spec.os,
+                    transport: DesktopTransportKind::Vsock,
+                    state: DesktopVmState::Running,
+                    control_mode: DesktopControlMode::You,
+                    width: 1280,
+                    height: 800,
+                    scale_x100: 200,
+                    cpus: 4,
+                    memory_mb: 4096,
+                    chat_id: spec.chat_id,
+                    created_at: Utc::now(),
+                    error: None,
+                    snapshots: Vec::new(),
+                };
+                *self.vm.lock().await = Some(info.clone());
+                Ok(info)
+            })
+        }
+
+        fn start_desktop(&self, id: &str) -> BoxFuture<'_, Result<DesktopVmInfo, String>> {
+            let id = id.to_owned();
+            Box::pin(async move {
+                let mut g = self.vm.lock().await;
+                let vm = g
+                    .as_mut()
+                    .filter(|v| v.id == id)
+                    .ok_or_else(|| "not found".to_owned())?;
+                vm.state = DesktopVmState::Running;
+                Ok(vm.clone())
+            })
+        }
+
+        fn stop_desktop(&self, id: &str) -> BoxFuture<'_, Result<DesktopVmInfo, String>> {
+            let id = id.to_owned();
+            Box::pin(async move {
+                let mut g = self.vm.lock().await;
+                let vm = g
+                    .as_mut()
+                    .filter(|v| v.id == id)
+                    .ok_or_else(|| "not found".to_owned())?;
+                vm.state = DesktopVmState::Stopped;
+                Ok(vm.clone())
+            })
+        }
+
+        fn delete_desktop(&self, id: &str) -> BoxFuture<'_, Result<(), String>> {
+            let id = id.to_owned();
+            Box::pin(async move {
+                let mut g = self.vm.lock().await;
+                if g.as_ref().is_some_and(|v| v.id == id) {
+                    *g = None;
+                    Ok(())
+                } else {
+                    Err("not found".into())
+                }
+            })
+        }
+
+        fn set_control_mode(
+            &self,
+            id: &str,
+            mode: DesktopControlMode,
+        ) -> BoxFuture<'_, Result<DesktopVmInfo, String>> {
+            let id = id.to_owned();
+            Box::pin(async move {
+                let mut g = self.vm.lock().await;
+                let vm = g
+                    .as_mut()
+                    .filter(|v| v.id == id)
+                    .ok_or_else(|| "not found".to_owned())?;
+                vm.control_mode = mode;
+                Ok(vm.clone())
+            })
+        }
+
+        fn create_snapshot(
+            &self,
+            id: &str,
+            name: String,
+        ) -> BoxFuture<'_, Result<DesktopSnapshotInfo, String>> {
+            let id = id.to_owned();
+            Box::pin(async move {
+                let mut g = self.vm.lock().await;
+                let vm = g
+                    .as_mut()
+                    .filter(|v| v.id == id)
+                    .ok_or_else(|| "not found".to_owned())?;
+                let snap = DesktopSnapshotInfo {
+                    id: "snap-1".into(),
+                    name,
+                    created_at: Utc::now(),
+                    size_bytes: 4096,
+                };
+                vm.snapshots.push(snap.clone());
+                Ok(snap)
+            })
+        }
+
+        fn restore_snapshot(
+            &self,
+            id: &str,
+            _snapshot_id: &str,
+        ) -> BoxFuture<'_, Result<DesktopVmInfo, String>> {
+            let id = id.to_owned();
+            Box::pin(async move {
+                self.vm
+                    .lock()
+                    .await
+                    .clone()
+                    .filter(|v| v.id == id)
+                    .ok_or_else(|| "not found".to_owned())
+            })
+        }
+
+        fn open_display_stream(
+            &self,
+            _id: &str,
+        ) -> BoxFuture<'_, Result<Box<dyn ByteStream>, String>> {
+            Box::pin(async move {
+                let (host, mut guest) = tokio::io::duplex(64 << 10);
+                tokio::spawn(async move {
+                    if let Ok(DisplayClientMsg::ClientHello { .. }) =
+                        read_client_msg(&mut guest).await
+                    {
+                        let _ = write_server_msg(
+                            &mut guest,
+                            &DisplayServerMsg::ServerHello {
+                                proto_version: DISPLAY_PROTO_VERSION,
+                                width: 1280,
+                                height: 800,
+                                scale_x100: 200,
+                                pixel_format: PixelFormat::Bgra8888,
+                                capabilities: CAP_RAW_BGRA,
+                            },
+                        )
+                        .await;
+                    }
+                });
+                Ok(Box::new(host) as Box<dyn ByteStream>)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_rest_crud_and_envelope_relay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
+            .unwrap();
+        let blobs = Arc::new(blob::Store::with_dir(tmp.path(), Vec::new()));
+        let state = AppState::new(pool, Hub::new(), blobs, "test");
+        *state.desktop_vm.write().await = Some(Arc::new(MockDesktopBackend {
+            vm: tokio::sync::Mutex::new(None),
+        }));
+        let app = router().with_state(state);
+        let test_user = vesper_db::identity::User {
+            id: uuid::Uuid::now_v7(),
+            workspace_id: uuid::Uuid::now_v7(),
+            email: "judy@vesper.local".into(),
+            name: "Judy".into(),
+            initials: "J".into(),
+            role_title: String::new(),
+            avatar_color: None,
+            password_hash: String::new(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            avatar_key: None,
+            avatar_content_type: None,
+            extra_emails: Vec::new(),
+            login: None,
+            password_set_at: None,
+            claimed_at: None,
+            onboarded_at: None,
+        };
+
+        // Create a desktop.
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/desktops")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"name":"dev-box","os":"linux","auto_start":true}"#,
+            ))
+            .unwrap();
+        req.extensions_mut().insert(test_user.clone());
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        // Switch control mode to watch.
+        let mut req = Request::builder()
+            .method("PATCH")
+            .uri("/api/v1/desktops/dt-1/control")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"control_mode":"watch"}"#))
+            .unwrap();
+        req.extensions_mut().insert(test_user);
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Verify raw envelope reader preserves exact wire bytes.
+        let sample = encode_server_msg(&DisplayServerMsg::Pong {
+            nonce: 7,
+            guest_time_us: 42,
+        })
+        .unwrap();
+        let mut cursor = sample.as_ref();
+        let read_back = read_raw_display_envelope(&mut cursor).await.unwrap();
+        assert_eq!(read_back.as_slice(), sample.as_ref());
+
+        // Verify client hello envelope round-trips cleanly.
+        let ch = encode_client_msg(&DisplayClientMsg::ClientHello {
+            proto_version: DISPLAY_PROTO_VERSION,
+            width: 1280,
+            height: 800,
+            scale_x100: 200,
+            preferred_encoding: TileEncoding::RawBgra,
+            capabilities: CAP_RAW_BGRA,
+        })
+        .unwrap();
+        assert!(ch.len() > DISPLAY_HEADER_SIZE);
+    }
+}

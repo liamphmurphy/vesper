@@ -8,6 +8,7 @@ pub mod chats_runs;
 pub mod comms;
 pub mod companion_auth;
 pub mod customapps;
+pub mod desktops;
 pub mod dev_infra;
 pub mod dev_phase2;
 pub mod github_prs;
@@ -40,6 +41,7 @@ pub fn router() -> Router<AppState> {
         .merge(knowledge::router())
         .merge(comms::router())
         .merge(customapps::router())
+        .merge(desktops::router())
         .merge(dev_phase2::router())
         .merge(local_runner::router())
         .merge(secrets_backup::router())
