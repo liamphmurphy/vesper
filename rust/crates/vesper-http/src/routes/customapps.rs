@@ -693,10 +693,9 @@ async fn dispatch_custom_app_api(
     req.extensions_mut().insert(user.clone());
 
     let app = crate::routes::router().with_state(state.clone());
-    let resp = app
-        .oneshot(req)
-        .await
-        .map_err(|e| ApiError::internal("dispatch custom app API", e))?;
+    // `Router::oneshot` has error type `Infallible`, so unwrap irrefutably
+    // instead of `.map_err(...)` (which triggers `-D unreachable-code` on newer rustc).
+    let Ok(resp) = app.oneshot(req).await;
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 16 << 20)
         .await
