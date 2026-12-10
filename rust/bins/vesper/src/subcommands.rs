@@ -124,6 +124,9 @@ pub struct DoctorArgs {
     /// Output diagnostic report as JSON.
     #[arg(long = "json")]
     pub json: bool,
+    /// Inspect runner physical vs apparent disk usage (runs, mac-sandbox, caches, VM images).
+    #[arg(long = "storage")]
+    pub storage: bool,
     /// Optional safe repair action (reseed_defaults|sync_needs_you|run_heartbeat|refresh_network).
     #[arg(long = "repair", value_name = "ACTION")]
     pub repair: Option<String>,
@@ -340,6 +343,7 @@ fn microvm_caps(mv: &Arc<MicroVm>) -> BackendCaps {
         playground: Some(Arc::clone(mv) as _),
         dev_workspace: Some(Arc::clone(mv) as _),
         run_pty: Some(Arc::clone(mv) as _),
+        storage: Some(Arc::clone(mv) as _),
         ..BackendCaps::default()
     }
 }
@@ -411,7 +415,7 @@ async fn build_microvm_backend_with_rootfs(
     .map(Arc::new);
     let extra_ca_certs =
         wiring::load_extra_ca_certs_list(&cfg.runner.extra_ca_files, ignore_extra_ca_errors)?;
-    let macos = wiring::build_macos_guests(&cfg.runner.macos, vm_dir, Arc::clone(&driver));
+    let macos = wiring::build_macos_backend(&cfg.runner.macos, vm_dir, Arc::clone(&driver));
 
     let mut mv_cfg = MicroVmConfig {
         driver: Some(driver),
@@ -555,6 +559,20 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
             idle_ttl: cfg.runner.playground_idle_ttl,
             origins: wiring::origins(&[&cfg.web_url, &cfg.public_url]),
         },
+        failed_workspace_ttl: Some(cfg.runner.failed_workspace_ttl),
+        checkpoint_retry_ttl: Some(cfg.runner.checkpoint_retry_ttl),
+        max_runs_disk_bytes: Some(cfg.runner.max_runs_disk_gb.saturating_mul(1 << 30)),
+        crates_cache_max_bytes: Some(cfg.runner.crates_cache_max_gb.saturating_mul(1 << 30)),
+        build_cache_max_bytes: Some(cfg.runner.build_cache_max_gb.saturating_mul(1 << 30)),
+        build_cache_max_age: Some(Duration::from_secs(
+            cfg.runner
+                .build_cache_max_age_days
+                .saturating_mul(24 * 3600),
+        )),
+        git_cache_max_bytes: Some(cfg.runner.git_cache_max_gb.saturating_mul(1 << 30)),
+        git_cache_max_age: Some(Duration::from_secs(
+            cfg.runner.git_cache_max_age_days.saturating_mul(24 * 3600),
+        )),
         ..RunnerConfig::default()
     };
 
@@ -817,6 +835,39 @@ pub fn run_pack(args: PackArgs) -> anyhow::Result<()> {
 // ---------------------------------------------------------------------------
 
 pub async fn run_doctor(args: DoctorArgs, shutdown: Shutdown) -> anyhow::Result<()> {
+    if args.storage {
+        let state_dir = std::env::var("RUNNER_VM_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var("VESPER_APP_DATA_DIR")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|d| PathBuf::from(d).join("vm"))
+                    .unwrap_or_else(|| PathBuf::from(".vesper-run/vm"))
+            });
+        let max_runs_gb: u64 = std::env::var("RUNNER_MAX_RUNS_DISK_GB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(100);
+        let report = vesper_runner::engine::storage::inspect_state_dir_storage(
+            &state_dir,
+            None,
+            Some(&state_dir),
+            max_runs_gb.saturating_mul(1 << 30),
+        );
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            print!(
+                "{}",
+                vesper_runner::engine::storage::format_storage_report(&report)
+            );
+        }
+        return Ok(());
+    }
+
     let mut pool = None;
     let mut ws_id = Uuid::nil();
 
@@ -1301,6 +1352,20 @@ async fn run_app_with_db(
                 idle_ttl: cfg.runner.playground_idle_ttl,
                 origins: wiring::origins(&[&base_url, &local_origin]),
             },
+            failed_workspace_ttl: Some(cfg.runner.failed_workspace_ttl),
+            checkpoint_retry_ttl: Some(cfg.runner.checkpoint_retry_ttl),
+            max_runs_disk_bytes: Some(cfg.runner.max_runs_disk_gb.saturating_mul(1 << 30)),
+            crates_cache_max_bytes: Some(cfg.runner.crates_cache_max_gb.saturating_mul(1 << 30)),
+            build_cache_max_bytes: Some(cfg.runner.build_cache_max_gb.saturating_mul(1 << 30)),
+            build_cache_max_age: Some(Duration::from_secs(
+                cfg.runner
+                    .build_cache_max_age_days
+                    .saturating_mul(24 * 3600),
+            )),
+            git_cache_max_bytes: Some(cfg.runner.git_cache_max_gb.saturating_mul(1 << 30)),
+            git_cache_max_age: Some(Duration::from_secs(
+                cfg.runner.git_cache_max_age_days.saturating_mul(24 * 3600),
+            )),
             ..RunnerConfig::default()
         };
 

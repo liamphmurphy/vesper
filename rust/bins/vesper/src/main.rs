@@ -302,6 +302,17 @@ mod tests {
             Some(Command::Doctor(DoctorArgs {
                 json: true,
                 repair: Some("reseed_defaults".to_string()),
+                storage: false,
+            }))
+        );
+
+        let cli = Cli::try_parse_from(["vesper", "doctor", "--storage"]).expect("doctor --storage");
+        assert_eq!(
+            cli.command,
+            Some(Command::Doctor(DoctorArgs {
+                json: false,
+                repair: None,
+                storage: true,
             }))
         );
 

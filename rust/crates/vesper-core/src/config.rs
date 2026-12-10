@@ -108,12 +108,40 @@ pub struct RunnerConfig {
     pub playground_ports: Vec<u16>,
     /// Stops a playground unused this long.
     pub playground_idle_ttl: Duration,
+    /// How long failed/cancelled non-chat run workspaces stay on disk before
+    /// automatic cleanup (`RUNNER_FAILED_WORKSPACE_TTL_H`, default 72h; 0 = keep).
+    pub failed_workspace_ttl: Duration,
+    /// How long a run with repeated checkpoint errors retries before abandoning
+    /// its checkpoint so its workspace can be reclaimed (`RUNNER_CHECKPOINT_RETRY_TTL_H`,
+    /// default 24h; 0 = unlimited).
+    pub checkpoint_retry_ttl: Duration,
+    /// Soft physical disk cap on `StateDir/runs/` in GiB (`RUNNER_MAX_RUNS_DISK_GB`,
+    /// default 100; 0 = unlimited).
+    pub max_runs_disk_gb: u64,
+    /// Cap on the shared `crates.io` pull-through cache in GiB
+    /// (`RUNNER_CRATES_CACHE_MAX_GB`, default 8; 0 = unlimited).
+    pub crates_cache_max_gb: u64,
+    /// Cap on the per-repo compiled Rust build cache (`sccache`) in GiB
+    /// (`RUNNER_BUILD_CACHE_MAX_GB`, default 12; 0 = unlimited).
+    pub build_cache_max_gb: u64,
+    /// Max age for unreferenced build cache artifacts in days
+    /// (`RUNNER_BUILD_CACHE_MAX_AGE_DAYS`, default 14; 0 = unlimited).
+    pub build_cache_max_age_days: u64,
+    /// Cap on the host bare git mirror cache in GiB
+    /// (`RUNNER_GIT_CACHE_MAX_GB`, default 10; 0 = unlimited).
+    pub git_cache_max_gb: u64,
+    /// Max age for unreferenced bare git mirrors in days
+    /// (`RUNNER_GIT_CACHE_MAX_AGE_DAYS`, default 30; 0 = unlimited).
+    pub git_cache_max_age_days: u64,
     pub macos: MacOsGuests,
 }
 
-/// Configures the macOS guest VMs runs reach with `mac`.
+/// Configures the macOS build backend (`mac`): host `sandbox-exec` or guest VMs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacOsGuests {
+    /// `sandbox`, `vm`, `auto`, or `off` (`RUNNER_MACOS_MODE`).
+    /// Default is `sandbox` on macOS (falls back cleanly when unavailable in `auto`).
+    pub mode: String,
     /// Golden image directory; empty means `macos-golden` in the VM dir.
     pub image_dir: String,
     /// How many may run at once (0–2; Apple allows 2 per Mac). 0 = off.
@@ -249,7 +277,16 @@ impl RunnerConfig {
             extra_ca_files: Vec::new(),
             playground_ports: Vec::new(),
             playground_idle_ttl: Duration::ZERO,
+            failed_workspace_ttl: Duration::ZERO,
+            checkpoint_retry_ttl: Duration::ZERO,
+            max_runs_disk_gb: 0,
+            crates_cache_max_gb: 0,
+            build_cache_max_gb: 0,
+            build_cache_max_age_days: 0,
+            git_cache_max_gb: 0,
+            git_cache_max_age_days: 0,
             macos: MacOsGuests {
+                mode: String::new(),
                 image_dir: String::new(),
                 max_vms: 0,
                 idle_ttl: Duration::ZERO,
@@ -363,11 +400,67 @@ impl RunnerConfig {
             return Err(err("config: RUNNER_MAX_HOLD_ATTEMPTS must be at least 1"));
         }
         self.repo_map = env.bool("RUNNER_REPO_MAP", false)?;
+        let failed_ttl_h = env.int("RUNNER_FAILED_WORKSPACE_TTL_H", 72)?;
+        if failed_ttl_h < 0 {
+            return Err(err(
+                "config: RUNNER_FAILED_WORKSPACE_TTL_H can't be negative",
+            ));
+        }
+        self.failed_workspace_ttl = secs(failed_ttl_h.saturating_mul(3600));
+        let ckpt_retry_h = env.int("RUNNER_CHECKPOINT_RETRY_TTL_H", 24)?;
+        if ckpt_retry_h < 0 {
+            return Err(err(
+                "config: RUNNER_CHECKPOINT_RETRY_TTL_H can't be negative",
+            ));
+        }
+        self.checkpoint_retry_ttl = secs(ckpt_retry_h.saturating_mul(3600));
+        let max_runs_gb = env.int("RUNNER_MAX_RUNS_DISK_GB", 100)?;
+        if max_runs_gb < 0 {
+            return Err(err("config: RUNNER_MAX_RUNS_DISK_GB can't be negative"));
+        }
+        self.max_runs_disk_gb = u64::try_from(max_runs_gb).unwrap_or(0);
+        let crates_max_gb = env.int("RUNNER_CRATES_CACHE_MAX_GB", 8)?;
+        if crates_max_gb < 0 {
+            return Err(err("config: RUNNER_CRATES_CACHE_MAX_GB can't be negative"));
+        }
+        self.crates_cache_max_gb = u64::try_from(crates_max_gb).unwrap_or(0);
+        let build_max_gb = env.int("RUNNER_BUILD_CACHE_MAX_GB", 12)?;
+        if build_max_gb < 0 {
+            return Err(err("config: RUNNER_BUILD_CACHE_MAX_GB can't be negative"));
+        }
+        self.build_cache_max_gb = u64::try_from(build_max_gb).unwrap_or(0);
+        let build_max_age_days = env.int("RUNNER_BUILD_CACHE_MAX_AGE_DAYS", 14)?;
+        if build_max_age_days < 0 {
+            return Err(err(
+                "config: RUNNER_BUILD_CACHE_MAX_AGE_DAYS can't be negative",
+            ));
+        }
+        self.build_cache_max_age_days = u64::try_from(build_max_age_days).unwrap_or(0);
+        let git_max_gb = env.int("RUNNER_GIT_CACHE_MAX_GB", 10)?;
+        if git_max_gb < 0 {
+            return Err(err("config: RUNNER_GIT_CACHE_MAX_GB can't be negative"));
+        }
+        self.git_cache_max_gb = u64::try_from(git_max_gb).unwrap_or(0);
+        let git_max_age_days = env.int("RUNNER_GIT_CACHE_MAX_AGE_DAYS", 30)?;
+        if git_max_age_days < 0 {
+            return Err(err(
+                "config: RUNNER_GIT_CACHE_MAX_AGE_DAYS can't be negative",
+            ));
+        }
+        self.git_cache_max_age_days = u64::try_from(git_max_age_days).unwrap_or(0);
         Ok(())
     }
 }
 
 fn load_macos_guests(env: &Env<'_>, host_cpus: usize) -> Result<MacOsGuests, ConfigError> {
+    let raw_mode = env.str("RUNNER_MACOS_MODE", "sandbox");
+    let mode = raw_mode.trim().to_ascii_lowercase();
+    if !matches!(mode.as_str(), "sandbox" | "vm" | "auto" | "off") {
+        return Err(err(format!(
+            "config: RUNNER_MACOS_MODE={} must be sandbox, vm, auto, or off",
+            go_quote(&raw_mode)
+        )));
+    }
     let image_dir = env.str("RUNNER_MACOS_IMAGE_DIR", "");
     let user = env.str("RUNNER_MACOS_USER", "admin");
     if !image_dir.is_empty() && !Path::new(&image_dir).is_absolute() {
@@ -395,6 +488,7 @@ fn load_macos_guests(env: &Env<'_>, host_cpus: usize) -> Result<MacOsGuests, Con
         return Err(err("config: RUNNER_MACOS_MEMORY_MB must be at least 4096"));
     }
     Ok(MacOsGuests {
+        mode,
         image_dir,
         max_vms,
         idle_ttl: secs(idle),
@@ -806,6 +900,7 @@ mod tests {
         assert_eq!(
             m,
             MacOsGuests {
+                mode: "sandbox".into(),
                 image_dir: String::new(),
                 max_vms: 2,
                 idle_ttl: Duration::from_secs(600),
@@ -824,6 +919,7 @@ mod tests {
         );
         for (key, bad) in [
             ("RUNNER_MACOS_VMS", "3"),
+            ("RUNNER_MACOS_MODE", "invalid"),
             ("RUNNER_MACOS_IDLE_TTL_S", "5"),
             ("RUNNER_MACOS_MEMORY_MB", "1024"),
             ("RUNNER_MACOS_IMAGE_DIR", "golden"),

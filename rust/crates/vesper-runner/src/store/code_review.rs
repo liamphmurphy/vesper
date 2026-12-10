@@ -123,7 +123,7 @@ ON CONFLICT (user_id, repo_url) DO UPDATE SET
   gate_config = COALESCE($4::jsonb, repository_push_policies.gate_config),
   gate_storage = COALESCE($5::text, repository_push_policies.gate_storage),
   updated_at = now()
-RETURNING workspace_id, user_id, repo_url, auto_push, updated_at, gate_config, gate_storage"#,
+RETURNING workspace_id, user_id, repo_url, auto_push, updated_at, gate_config, gate_storage, allow_host_mac_sandbox"#,
     )
         .bind(p.workspace_id)
         .bind(p.user_id)
@@ -270,7 +270,7 @@ pub async fn get_repository_push_policy<'e>(
     repo_url: &str,
 ) -> sqlx::Result<Option<super::models::RepositoryPushPolicy>> {
     sqlx::query_as(
-        "SELECT workspace_id, user_id, repo_url, auto_push, updated_at, gate_config, gate_storage FROM repository_push_policies WHERE user_id = $1 AND repo_url = $2",
+        "SELECT workspace_id, user_id, repo_url, auto_push, updated_at, gate_config, gate_storage, allow_host_mac_sandbox FROM repository_push_policies WHERE user_id = $1 AND repo_url = $2",
     )
     .bind(user_id)
     .bind(repo_url)

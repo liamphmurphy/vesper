@@ -62,7 +62,7 @@ pub const CHAT_TOOLS: &[&str] = &[
     "get_pr_gate_config", "infer_repo_gates", "validate_gates_yaml", "run_pr_gates",
     "propose_pr_gate_settings", "run_script", "search_tools", "request_packages",
     "list_installed_packages", "propose_space_packages", "sync_workspace_edits", "list_home_feed",
-    "post_home_card", "dismiss_home_card",
+    "post_home_card", "dismiss_home_card", "get_runner_storage", "prune_runner_storage",
 ];
 
 /// The MCP surface of a chat run with `spec`: [`CHAT_TOOLS`], less Code

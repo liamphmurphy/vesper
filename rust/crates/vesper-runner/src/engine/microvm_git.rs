@@ -22,7 +22,9 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::Router;
 use axum::body::Body;
@@ -30,10 +32,12 @@ use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use http::header::HeaderValue;
-use http::{Method, StatusCode};
+use http::{HeaderMap, Method, StatusCode};
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
@@ -49,6 +53,7 @@ use super::checkpoint::{
 use super::code_review::{Commit, is_commit, parse_commit_list};
 use super::codechanges::{CodeChange, parse_code_changes};
 use super::codechanges_run::CODE_DIFF_READ_LIMIT;
+use super::disk::disk_usage;
 use super::execution::{Ctx, cancellable, db};
 use super::microvm_backend::{GitProxy, MicroVm, path_clean, path_join, proxy_client};
 use super::pr_gates::{PR_GATE_MAX_FILE_BYTES, PushGateBase, split_non_empty_lines};
@@ -60,7 +65,7 @@ use super::push_staging::{
 };
 use super::runner_lifecycle::{RunCtx, Runner, redact};
 use super::subagent_worktree::last_lines;
-use crate::microvm::INTERNAL_GIT_HOST;
+use crate::microvm::{CACHE_KIND_GIT, CacheBucketStats, INTERNAL_GIT_HOST};
 use crate::store::code_review::{SetPushRequestStagedParams, set_push_request_staged};
 use crate::store::models::PushRequest;
 
@@ -83,14 +88,23 @@ impl HostGitBackend for MicroVm {
     }
 }
 
-/// Concrete [`GitProxy`] implementation backed by [`new_git_upload_proxy`] and
-/// [`rewrite_git_instead_of_env`].
-#[derive(Debug, Clone, Copy, Default)]
-pub struct GitUploadProxy;
+/// Concrete [`GitProxy`] implementation backed by [`new_git_upload_proxy_with_mirror`]
+/// and [`rewrite_git_instead_of_env`].
+#[derive(Clone, Default)]
+pub struct GitUploadProxy {
+    mirror: Option<Arc<GitMirrorStore>>,
+}
+
+impl GitUploadProxy {
+    /// Creates a proxy backed by a shared host bare [`GitMirrorStore`].
+    pub fn with_mirror(mirror: Option<Arc<GitMirrorStore>>) -> Self {
+        Self { mirror }
+    }
+}
 
 impl GitProxy for GitUploadProxy {
     fn upload_proxy(&self, upstream_base: &str, pat: &str) -> Router {
-        new_git_upload_proxy(upstream_base, pat)
+        new_git_upload_proxy_with_mirror(upstream_base, pat, self.mirror.clone())
     }
 
     fn rewrite_instead_of_env(&self, env: &mut HashMap<String, String>, from: &str) {
@@ -177,6 +191,703 @@ impl HostGitPusher for MicroVm {
     }
 }
 
+/// Default freshness window for coalescing upstream ref checks for identical
+/// `(repo, auth_fingerprint)` callers (e.g., parallel subagents sharing a token).
+pub const DEFAULT_GIT_MIRROR_FRESHNESS: Duration = Duration::from_secs(10);
+
+/// Number of mirror fetches between periodic `git gc --auto --quiet` runs.
+const GIT_MIRROR_GC_INTERVAL: u32 = 16;
+
+/// Marker file inside each bare mirror directory touched on cache hits/fetches
+/// for LRU eviction.
+const GIT_MIRROR_ACCESS_FILE: &str = ".vesper-last-access";
+
+/// Maximum body read for an upstream `/info/refs` probe (16 MiB).
+const MAX_INFO_REFS_PROBE_BYTES: usize = 16 << 20;
+
+type SingleflightLocks = StdMutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>;
+
+/// Host-side bare git mirror store backing `http://git.vesper.internal/github/...`.
+///
+/// Layout: `<root>/<host-hash-16hex>/<owner>/<repo>.git`.
+///
+/// Security invariants:
+/// - Credentials are never written into `.git/config` or remote URLs; fetches
+///   receive auth solely via transient `-c http.extraheader=Authorization: ...`.
+/// - Freshness and singleflight coalescing are keyed by
+///   `(mirror_key, auth_fingerprint)` where `auth_fingerprint = SHA-256(auth_header)`
+///   (or `"anon"`). A caller with a different token (or no token) never rides
+///   another caller's freshness window and must pass an upstream auth check
+///   before any refs or packfiles are served from the mirror.
+pub struct GitMirrorStore {
+    root: PathBuf,
+    freshness: Duration,
+    hits: AtomicI64,
+    misses: AtomicI64,
+    /// Serializes mutating operations (`clone`/`fetch`/`gc`/removal) per mirror.
+    repo_locks: StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Coalesces concurrent upstream probes/fetches per `(mirror_key, auth_fp)`.
+    singleflight: SingleflightLocks,
+    /// Last time `(mirror_key, auth_fp)` passed an upstream auth+ref check.
+    auth_fresh: StdMutex<HashMap<(String, String), Instant>>,
+    /// SHA-256 of the last verified upstream v1 `info/refs` body per mirror.
+    refs_hashes: StdMutex<HashMap<String, [u8; 32]>>,
+    /// Counter per mirror for periodic `git gc --auto --quiet`.
+    fetches_since_gc: StdMutex<HashMap<String, u32>>,
+}
+
+impl GitMirrorStore {
+    /// Creates a bare git mirror store rooted at `root` with the default 10 s
+    /// per-`(repo, auth)` freshness window.
+    pub fn new(root: PathBuf) -> Arc<Self> {
+        Self::with_freshness(root, DEFAULT_GIT_MIRROR_FRESHNESS)
+    }
+
+    /// Creates a bare git mirror store with a custom freshness window (useful
+    /// in tests).
+    pub fn with_freshness(root: PathBuf, freshness: Duration) -> Arc<Self> {
+        let _ = std::fs::create_dir_all(&root);
+        Arc::new(Self {
+            root,
+            freshness,
+            hits: AtomicI64::new(0),
+            misses: AtomicI64::new(0),
+            repo_locks: StdMutex::new(HashMap::new()),
+            singleflight: StdMutex::new(HashMap::new()),
+            auth_fresh: StdMutex::new(HashMap::new()),
+            refs_hashes: StdMutex::new(HashMap::new()),
+            fetches_since_gc: StdMutex::new(HashMap::new()),
+        })
+    }
+
+    /// Returns the store's root directory (`<cache_dir>/git`).
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn repo_lock(&self, mirror_key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self.repo_locks.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            guard
+                .entry(mirror_key.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
+    fn singleflight_lock(&self, mirror_key: &str, auth_fp: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self.singleflight.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            guard
+                .entry((mirror_key.to_string(), auth_fp.to_string()))
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
+    fn is_fresh(&self, mirror_key: &str, auth_fp: &str, mirror_dir: &Path) -> bool {
+        if self.freshness.is_zero() || !mirror_dir.join("HEAD").is_file() {
+            return false;
+        }
+        let guard = self.auth_fresh.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(&(mirror_key.to_string(), auth_fp.to_string()))
+            .is_some_and(|t| t.elapsed() < self.freshness)
+    }
+
+    fn mark_fresh(&self, mirror_key: &str, auth_fp: &str) {
+        let mut guard = self.auth_fresh.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(
+            (mirror_key.to_string(), auth_fp.to_string()),
+            Instant::now(),
+        );
+    }
+
+    fn invalidate_mirror_state(&self, mirror_key: &str) {
+        self.auth_fresh
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(mk, _), _| mk != mirror_key);
+        self.refs_hashes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(mirror_key);
+        self.fetches_since_gc
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(mirror_key);
+    }
+
+    /// Resolves `(mirror_key, on_disk_path)` for `(upstream_base, owner, repo)`.
+    /// Returns `None` if `owner` or `repo` fails strict character validation.
+    pub fn resolve_mirror(
+        &self,
+        upstream_base: &Url,
+        owner: &str,
+        repo: &str,
+    ) -> Option<(String, PathBuf)> {
+        let clean_owner = validate_git_segment(owner)?;
+        let bare_repo = repo.strip_suffix(".git").unwrap_or(repo);
+        let clean_repo = validate_git_segment(bare_repo)?;
+        let host_hash = upstream_host_hash(upstream_base);
+        let mirror_key = format!("{host_hash}/{clean_owner}/{clean_repo}.git");
+        let dir = self
+            .root
+            .join(&host_hash)
+            .join(clean_owner)
+            .join(format!("{clean_repo}.git"));
+        Some((mirror_key, dir))
+    }
+
+    /// Computes live disk usage and hit/miss counters for the git mirror bucket.
+    pub fn stats(&self) -> CacheBucketStats {
+        let mirrors = self.list_mirrors();
+        let mut bytes: i64 = 0;
+        for m in &mirrors {
+            bytes = bytes.saturating_add(i64::try_from(m.allocated_bytes).unwrap_or(i64::MAX));
+        }
+        let hits = self.hits.load(Ordering::Relaxed);
+        let misses = self.misses.load(Ordering::Relaxed);
+        let total = hits.saturating_add(misses);
+        let hit_rate = if total > 0 {
+            hits as f64 / total as f64
+        } else {
+            0.0
+        };
+        CacheBucketStats {
+            kind: CACHE_KIND_GIT.to_string(),
+            bytes,
+            objects: mirrors.len(),
+            hits,
+            misses,
+            hit_rate,
+            route_path: format!("http://{INTERNAL_GIT_HOST}/github/"),
+        }
+    }
+
+    /// Deletes every bare mirror under `self.root`, returning `(freed_bytes, removed_mirrors)`.
+    pub fn prune_all(&self) -> io::Result<(i64, usize)> {
+        let mirrors = self.list_mirrors();
+        let mut freed: i64 = 0;
+        let mut removed: usize = 0;
+        for m in mirrors {
+            let lock = self.repo_lock(&m.key);
+            let Ok(_guard) = lock.try_lock() else {
+                continue;
+            };
+            if std::fs::remove_dir_all(&m.path).is_ok() {
+                freed = freed.saturating_add(i64::try_from(m.allocated_bytes).unwrap_or(i64::MAX));
+                removed += 1;
+                self.invalidate_mirror_state(&m.key);
+            }
+        }
+        prune_empty_parents(&self.root);
+        Ok((freed, removed))
+    }
+
+    /// Evicts mirrors older than `max_age` (when non-zero), then oldest-accessed
+    /// mirrors until total physical bytes are at or below `max_bytes` (when non-zero).
+    pub fn prune_lru(&self, max_age: Duration, max_bytes: u64) -> io::Result<(i64, usize)> {
+        if max_age.is_zero() && max_bytes == 0 {
+            return Ok((0, 0));
+        }
+        let now = SystemTime::now();
+        let mirrors = self.list_mirrors();
+        let mut freed: i64 = 0;
+        let mut removed: usize = 0;
+        let mut remaining: Vec<MirrorDiskEntry> = Vec::with_capacity(mirrors.len());
+        let mut remaining_bytes: u64 = 0;
+
+        for m in mirrors {
+            let age = now.duration_since(m.last_access).unwrap_or(Duration::ZERO);
+            if !max_age.is_zero() && age > max_age {
+                let lock = self.repo_lock(&m.key);
+                if let Ok(_guard) = lock.try_lock()
+                    && std::fs::remove_dir_all(&m.path).is_ok()
+                {
+                    freed =
+                        freed.saturating_add(i64::try_from(m.allocated_bytes).unwrap_or(i64::MAX));
+                    removed += 1;
+                    self.invalidate_mirror_state(&m.key);
+                    continue;
+                }
+            }
+            remaining_bytes = remaining_bytes.saturating_add(m.allocated_bytes);
+            remaining.push(m);
+        }
+
+        if max_bytes > 0 && remaining_bytes > max_bytes {
+            remaining.sort_by(|a, b| a.last_access.cmp(&b.last_access).then(a.key.cmp(&b.key)));
+            for m in remaining {
+                if remaining_bytes <= max_bytes {
+                    break;
+                }
+                let lock = self.repo_lock(&m.key);
+                let Ok(_guard) = lock.try_lock() else {
+                    continue;
+                };
+                if std::fs::remove_dir_all(&m.path).is_ok() {
+                    freed =
+                        freed.saturating_add(i64::try_from(m.allocated_bytes).unwrap_or(i64::MAX));
+                    remaining_bytes = remaining_bytes.saturating_sub(m.allocated_bytes);
+                    removed += 1;
+                    self.invalidate_mirror_state(&m.key);
+                }
+            }
+        }
+        prune_empty_parents(&self.root);
+        Ok((freed, removed))
+    }
+
+    fn list_mirrors(&self) -> Vec<MirrorDiskEntry> {
+        let mut out = Vec::new();
+        let Ok(hosts) = std::fs::read_dir(&self.root) else {
+            return out;
+        };
+        for host_ent in hosts.flatten() {
+            let host_path = host_ent.path();
+            if !host_path.is_dir() {
+                continue;
+            }
+            let host_name = host_ent.file_name().to_string_lossy().into_owned();
+            let Ok(owners) = std::fs::read_dir(&host_path) else {
+                continue;
+            };
+            for owner_ent in owners.flatten() {
+                let owner_path = owner_ent.path();
+                if !owner_path.is_dir() {
+                    continue;
+                }
+                let owner_name = owner_ent.file_name().to_string_lossy().into_owned();
+                let Ok(repos) = std::fs::read_dir(&owner_path) else {
+                    continue;
+                };
+                for repo_ent in repos.flatten() {
+                    let repo_path = repo_ent.path();
+                    if !repo_path.is_dir() {
+                        continue;
+                    }
+                    let repo_name = repo_ent.file_name().to_string_lossy().into_owned();
+                    if !repo_name.ends_with(".git") {
+                        continue;
+                    }
+                    let usage = disk_usage(&repo_path).unwrap_or_default();
+                    let access_path = repo_path.join(GIT_MIRROR_ACCESS_FILE);
+                    let last_access = std::fs::metadata(&access_path)
+                        .or_else(|_| std::fs::metadata(&repo_path))
+                        .and_then(|m| m.modified())
+                        .unwrap_or(SystemTime::UNIX_EPOCH);
+                    out.push(MirrorDiskEntry {
+                        key: format!("{host_name}/{owner_name}/{repo_name}"),
+                        path: repo_path,
+                        allocated_bytes: usage.allocated_bytes,
+                        last_access,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Ensures the bare mirror for `(owner, repo)` is authorized for the
+    /// caller's token and up to date within `self.freshness`.
+    async fn ensure_mirror_for_caller(
+        &self,
+        state: &UploadProxyState,
+        owner: &str,
+        repo_path_seg: &str,
+    ) -> MirrorPrepOutcome {
+        let Some((mirror_key, mirror_dir)) =
+            self.resolve_mirror(&state.target, owner, repo_path_seg)
+        else {
+            return MirrorPrepOutcome::FallbackToProxy;
+        };
+        let auth_fp = auth_fingerprint(state.auth_header.as_ref());
+
+        // Fast path: this exact `(mirror_key, auth_fp)` passed upstream check recently.
+        if self.is_fresh(&mirror_key, &auth_fp, &mirror_dir) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            touch_mirror_access(&mirror_dir);
+            return MirrorPrepOutcome::Ready(mirror_dir);
+        }
+
+        // Coalesce concurrent requests sharing the SAME `(mirror_key, auth_fp)`.
+        let sf_lock = self.singleflight_lock(&mirror_key, &auth_fp);
+        let _sf_guard = sf_lock.lock().await;
+
+        // Re-check after acquiring singleflight: another task with the same
+        // token may have just verified and refreshed the mirror.
+        if self.is_fresh(&mirror_key, &auth_fp, &mirror_dir) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            touch_mirror_access(&mirror_dir);
+            return MirrorPrepOutcome::Ready(mirror_dir);
+        }
+
+        // Always verify upstream auth (and fetch current ref advertisement) with
+        // this caller's credentials before touching or serving the mirror.
+        let upstream_repo_url = build_upstream_repo_url(&state.target, owner, repo_path_seg);
+        let mut probe_url = upstream_repo_url.clone();
+        let repo_path = probe_url.path().trim_end_matches('/').to_string();
+        probe_url.set_path(&format!("{repo_path}/info/refs"));
+        probe_url.set_query(Some("service=git-upload-pack"));
+
+        let mut rb = state
+            .client
+            .get(probe_url)
+            .header(http::header::HOST, state.target_host.clone());
+        if let Some(auth) = &state.auth_header {
+            rb = rb.header(http::header::AUTHORIZATION, auth.clone());
+        }
+        let probe_resp = match rb.send().await {
+            Ok(r) => r,
+            Err(_) => {
+                return MirrorPrepOutcome::UpstreamError(proxy_error(
+                    StatusCode::BAD_GATEWAY,
+                    "vesper git proxy: upstream error",
+                ));
+            }
+        };
+        let status = probe_resp.status();
+        if status != StatusCode::OK {
+            // Propagate 401/403/404/5xx verbatim: never leak cached data on
+            // auth failure or missing repository.
+            let mut out = Response::builder().status(status);
+            for (k, v) in probe_resp.headers() {
+                if matches!(
+                    k.as_str(),
+                    "connection" | "keep-alive" | "transfer-encoding"
+                ) {
+                    continue;
+                }
+                out = out.header(k, v);
+            }
+            let body_bytes = probe_resp.bytes().await.unwrap_or_default();
+            let resp = out
+                .body(Body::from(body_bytes))
+                .unwrap_or_else(|_| status.into_response());
+            return MirrorPrepOutcome::UpstreamError(resp);
+        }
+        let probe_bytes = match probe_resp.bytes().await {
+            Ok(b) if b.len() <= MAX_INFO_REFS_PROBE_BYTES => b,
+            _ => return MirrorPrepOutcome::FallbackToProxy,
+        };
+        let refs_hash: [u8; 32] = Sha256::digest(&probe_bytes).into();
+
+        // Serialize writers per mirror while checking whether upstream refs changed.
+        let repo_lock = self.repo_lock(&mirror_key);
+        let _repo_guard = repo_lock.lock().await;
+
+        let already_synced = mirror_dir.join("HEAD").is_file()
+            && self
+                .refs_hashes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&mirror_key)
+                .is_some_and(|h| *h == refs_hash);
+
+        if already_synced {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            touch_mirror_access(&mirror_dir);
+            self.mark_fresh(&mirror_key, &auth_fp);
+            return MirrorPrepOutcome::Ready(mirror_dir);
+        }
+
+        // Populate or incrementally update the bare mirror using transient
+        // `-c http.extraheader` (never written into `.git/config`).
+        let auth_str = state.auth_header.as_ref().and_then(|v| v.to_str().ok());
+        let sync_res = sync_bare_mirror(&mirror_dir, upstream_repo_url.as_str(), auth_str).await;
+        match sync_res {
+            Ok(()) => {
+                self.refs_hashes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(mirror_key.clone(), refs_hash);
+                touch_mirror_access(&mirror_dir);
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                self.mark_fresh(&mirror_key, &auth_fp);
+                let run_gc = {
+                    let mut counts = self
+                        .fetches_since_gc
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let c = counts.entry(mirror_key.clone()).or_insert(0);
+                    *c += 1;
+                    if *c >= GIT_MIRROR_GC_INTERVAL {
+                        *c = 0;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if run_gc {
+                    let _ = run_mirror_git_gc(&mirror_dir).await;
+                }
+                MirrorPrepOutcome::Ready(mirror_dir)
+            }
+            Err(err) => {
+                tracing::debug!(mirror = %mirror_key, %err, "bare git mirror sync failed; falling back to upstream proxy");
+                MirrorPrepOutcome::FallbackToProxy
+            }
+        }
+    }
+}
+
+enum MirrorPrepOutcome {
+    Ready(PathBuf),
+    UpstreamError(Response),
+    FallbackToProxy,
+}
+
+struct MirrorDiskEntry {
+    key: String,
+    path: PathBuf,
+    allocated_bytes: u64,
+    last_access: SystemTime,
+}
+
+fn validate_git_segment(seg: &str) -> Option<&str> {
+    if seg.is_empty()
+        || seg == "."
+        || seg == ".."
+        || seg.starts_with('-')
+        || seg.len() > 200
+        || !seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    Some(seg)
+}
+
+fn upstream_host_hash(url: &Url) -> String {
+    let normalized = url.as_str().trim_end_matches('/').to_ascii_lowercase();
+    let digest = Sha256::digest(normalized.as_bytes());
+    hex::encode(&digest[..8])
+}
+
+fn auth_fingerprint(auth: Option<&HeaderValue>) -> String {
+    match auth {
+        Some(v) => hex::encode(Sha256::digest(v.as_bytes())),
+        None => "anon".to_string(),
+    }
+}
+
+fn parse_github_repo_path<'a>(decoded_path: &'a str, suffix: &str) -> Option<(&'a str, &'a str)> {
+    let rest = decoded_path
+        .strip_prefix("/github/")?
+        .strip_suffix(suffix)?;
+    let (owner, repo) = rest.split_once('/')?;
+    if repo.contains('/') {
+        return None;
+    }
+    validate_git_segment(owner)?;
+    let bare_repo = repo.strip_suffix(".git").unwrap_or(repo);
+    validate_git_segment(bare_repo)?;
+    Some((owner, repo))
+}
+
+fn build_upstream_repo_url(target: &Url, owner: &str, repo: &str) -> Url {
+    let mut u = target.clone();
+    let base = u.path().trim_end_matches('/').to_string();
+    u.set_path(&format!("{base}/{owner}/{repo}"));
+    u.set_query(None);
+    u
+}
+
+fn touch_mirror_access(mirror_dir: &Path) {
+    let marker = mirror_dir.join(GIT_MIRROR_ACCESS_FILE);
+    let _ = std::fs::write(&marker, b"1");
+}
+
+fn prune_empty_parents(root: &Path) {
+    let Ok(hosts) = std::fs::read_dir(root) else {
+        return;
+    };
+    for host_ent in hosts.flatten() {
+        let host_path = host_ent.path();
+        if !host_path.is_dir() {
+            continue;
+        }
+        if let Ok(owners) = std::fs::read_dir(&host_path) {
+            for owner_ent in owners.flatten() {
+                let owner_path = owner_ent.path();
+                if owner_path.is_dir() {
+                    let _ = std::fs::remove_dir(&owner_path);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(&host_path);
+    }
+}
+
+fn clean_git_command() -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "credential.helper="])
+        .kill_on_drop(true);
+    cmd
+}
+
+async fn sync_bare_mirror(
+    mirror_dir: &Path,
+    upstream_url: &str,
+    auth_header: Option<&str>,
+) -> io::Result<()> {
+    if let Some(parent) = mirror_dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if mirror_dir.join("HEAD").is_file() {
+        let mut cmd = clean_git_command();
+        cmd.arg("-C").arg(mirror_dir);
+        if let Some(auth) = auth_header {
+            cmd.args(["-c", &format!("http.extraheader=Authorization: {auth}")]);
+        }
+        cmd.args([
+            "fetch",
+            "--prune",
+            "--quiet",
+            upstream_url,
+            "+refs/*:refs/*",
+        ]);
+        let out = cmd.output().await?;
+        if !out.status.success() {
+            return Err(io::Error::other(format!(
+                "git mirror fetch exited with {:?}",
+                out.status.code()
+            )));
+        }
+        return Ok(());
+    }
+
+    // Clone into a sibling temp dir first, then atomically rename into place so
+    // concurrent readers never observe a half-initialized bare repository.
+    let tmp_name = format!(
+        ".tmp-{}-{}",
+        mirror_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("repo.git"),
+        Uuid::new_v4().simple()
+    );
+    let tmp_dir = mirror_dir
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(tmp_name);
+    let mut cmd = clean_git_command();
+    if let Some(auth) = auth_header {
+        cmd.args(["-c", &format!("http.extraheader=Authorization: {auth}")]);
+    }
+    cmd.args(["clone", "--mirror", "--quiet", upstream_url])
+        .arg(&tmp_dir);
+    let out = cmd.output().await?;
+    if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(io::Error::other(format!(
+            "git mirror clone exited with {:?}",
+            out.status.code()
+        )));
+    }
+    // Remove remote.origin.url (redundant and guarantees no URL/config drift).
+    let mut cfg_clean = clean_git_command();
+    let _ = cfg_clean
+        .arg("-C")
+        .arg(&tmp_dir)
+        .args(["config", "--unset-all", "http.extraheader"])
+        .output()
+        .await;
+
+    if mirror_dir.exists() {
+        let _ = std::fs::remove_dir_all(mirror_dir);
+    }
+    if let Err(err) = std::fs::rename(&tmp_dir, mirror_dir) {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(err);
+    }
+    Ok(())
+}
+
+async fn run_mirror_git_gc(mirror_dir: &Path) -> io::Result<()> {
+    let mut cmd = clean_git_command();
+    cmd.arg("-C")
+        .arg(mirror_dir)
+        .args(["gc", "--auto", "--quiet"]);
+    let _ = cmd.output().await?;
+    Ok(())
+}
+
+async fn serve_mirror_info_refs(
+    mirror_dir: &Path,
+    git_protocol: Option<&str>,
+) -> io::Result<Response> {
+    let mut cmd = clean_git_command();
+    if let Some(proto) = git_protocol
+        && !proto.is_empty()
+    {
+        cmd.env("GIT_PROTOCOL", proto);
+    }
+    cmd.args(["upload-pack", "--stateless-rpc", "--advertise-refs"])
+        .arg(mirror_dir);
+    let out = cmd.output().await?;
+    if !out.status.success() {
+        return Err(io::Error::other("git upload-pack --advertise-refs failed"));
+    }
+    let preamble = b"001e# service=git-upload-pack\n0000";
+    let mut body = Vec::with_capacity(preamble.len() + out.stdout.len());
+    body.extend_from_slice(preamble);
+    body.extend_from_slice(&out.stdout);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            http::header::CONTENT_TYPE,
+            "application/x-git-upload-pack-advertisement",
+        )
+        .header(http::header::CACHE_CONTROL, "no-cache")
+        .body(Body::from(body))
+        .map_err(io::Error::other)
+}
+
+async fn serve_mirror_upload_pack(
+    mirror_dir: &Path,
+    git_protocol: Option<&str>,
+    req_body: &[u8],
+) -> io::Result<Option<Response>> {
+    let mut cmd = clean_git_command();
+    if let Some(proto) = git_protocol
+        && !proto.is_empty()
+    {
+        cmd.env("GIT_PROTOCOL", proto);
+    }
+    cmd.args(["upload-pack", "--stateless-rpc"])
+        .arg(mirror_dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(req_body).await?;
+        let _ = stdin.shutdown().await;
+    }
+    let out = child.wait_with_output().await?;
+    if !out.status.success() {
+        // E.g. rare unadvertised SHA request not present in the bare mirror:
+        // signal caller to fall back transparently to upstream proxy.
+        return Ok(None);
+    }
+    let resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            http::header::CONTENT_TYPE,
+            "application/x-git-upload-pack-result",
+        )
+        .header(http::header::CACHE_CONTROL, "no-cache")
+        .body(Body::from(out.stdout))
+        .map_err(io::Error::other)?;
+    Ok(Some(resp))
+}
+
 /// Internal state for [`new_git_upload_proxy`]. Intentionally does not derive
 /// `Debug` so the injected auth header can never be accidentally logged.
 struct UploadProxyState {
@@ -184,6 +895,7 @@ struct UploadProxyState {
     target: Url,
     target_host: HeaderValue,
     auth_header: Option<HeaderValue>,
+    mirror: Option<Arc<GitMirrorStore>>,
 }
 
 fn proxy_error(status: StatusCode, msg: &'static str) -> Response {
@@ -210,6 +922,17 @@ fn bad_gateway_router() -> Router {
 ///
 /// Port of Go's `newGitUploadProxy`.
 pub fn new_git_upload_proxy(github_base_url: &str, token: &str) -> Router {
+    new_git_upload_proxy_with_mirror(github_base_url, token, None)
+}
+
+/// Like [`new_git_upload_proxy`], optionally backed by a shared host bare
+/// [`GitMirrorStore`] so repeated clones and parallel subagent fetches serve
+/// objects locally with auth-safe refresh coalescing.
+pub fn new_git_upload_proxy_with_mirror(
+    github_base_url: &str,
+    token: &str,
+    mirror: Option<Arc<GitMirrorStore>>,
+) -> Router {
     let base = if github_base_url.is_empty() {
         "https://github.com"
     } else {
@@ -244,6 +967,7 @@ pub fn new_git_upload_proxy(github_base_url: &str, token: &str) -> Router {
         target,
         target_host,
         auth_header,
+        mirror,
     });
     Router::new().fallback(move |req: Request| {
         let state = Arc::clone(&state);
@@ -314,6 +1038,26 @@ async fn handle_git_upload_proxy(state: Arc<UploadProxyState>, req: Request) -> 
             );
         }
         let decoded_path = p.to_owned();
+        if let Some(mirror) = &state.mirror
+            && let Some((owner, repo)) = parse_github_repo_path(&decoded_path, "/info/refs")
+        {
+            let git_protocol = req
+                .headers()
+                .get("git-protocol")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            match mirror.ensure_mirror_for_caller(&state, owner, repo).await {
+                MirrorPrepOutcome::Ready(mirror_dir) => {
+                    if let Ok(resp) =
+                        serve_mirror_info_refs(&mirror_dir, git_protocol.as_deref()).await
+                    {
+                        return resp;
+                    }
+                }
+                MirrorPrepOutcome::UpstreamError(resp) => return resp,
+                MirrorPrepOutcome::FallbackToProxy => {}
+            }
+        }
         return forward_git_upload_request(&state, req, &decoded_path).await;
     }
 
@@ -331,6 +1075,51 @@ async fn handle_git_upload_proxy(state: Arc<UploadProxyState>, req: Request) -> 
             );
         }
         let decoded_path = p.to_owned();
+        if let Some(mirror) = &state.mirror
+            && let Some((owner, repo)) = parse_github_repo_path(&decoded_path, "/git-upload-pack")
+        {
+            let (parts, body) = req.into_parts();
+            let Ok(bytes) = axum::body::to_bytes(body, MAX_UPLOAD_PACK_REQUEST_BYTES).await else {
+                return proxy_error(
+                    StatusCode::BAD_GATEWAY,
+                    "vesper git proxy: invalid request body",
+                );
+            };
+            let git_protocol = parts
+                .headers
+                .get("git-protocol")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            match mirror.ensure_mirror_for_caller(&state, owner, repo).await {
+                MirrorPrepOutcome::Ready(mirror_dir) => {
+                    if let Ok(Some(resp)) =
+                        serve_mirror_upload_pack(&mirror_dir, git_protocol.as_deref(), &bytes).await
+                    {
+                        return resp;
+                    }
+                    // Rare-SHA fallback: forward to upstream after caller auth succeeded.
+                    return forward_git_upload_parts(
+                        &state,
+                        parts.method,
+                        &parts.headers,
+                        bytes,
+                        &decoded_path,
+                    )
+                    .await;
+                }
+                MirrorPrepOutcome::UpstreamError(resp) => return resp,
+                MirrorPrepOutcome::FallbackToProxy => {
+                    return forward_git_upload_parts(
+                        &state,
+                        parts.method,
+                        &parts.headers,
+                        bytes,
+                        &decoded_path,
+                    )
+                    .await;
+                }
+            }
+        }
         return forward_git_upload_request(&state, req, &decoded_path).await;
     }
 
@@ -345,6 +1134,23 @@ async fn forward_git_upload_request(
     req: Request,
     decoded_path: &str,
 ) -> Response {
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_UPLOAD_PACK_REQUEST_BYTES).await else {
+        return proxy_error(
+            StatusCode::BAD_GATEWAY,
+            "vesper git proxy: invalid request body",
+        );
+    };
+    forward_git_upload_parts(state, parts.method, &parts.headers, bytes, decoded_path).await
+}
+
+async fn forward_git_upload_parts(
+    state: &UploadProxyState,
+    method: Method,
+    headers: &HeaderMap,
+    bytes: Bytes,
+    decoded_path: &str,
+) -> Response {
     let cleaned = path_clean(decoded_path);
     let clean_path = cleaned.strip_prefix("/github").unwrap_or(&cleaned);
     let mut upstream_url = state.target.clone();
@@ -356,16 +1162,8 @@ async fn forward_git_upload_request(
         upstream_url.set_query(None);
     }
 
-    let (parts, body) = req.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_UPLOAD_PACK_REQUEST_BYTES).await else {
-        return proxy_error(
-            StatusCode::BAD_GATEWAY,
-            "vesper git proxy: invalid request body",
-        );
-    };
-
-    let mut rb = state.client.request(parts.method, upstream_url).body(bytes);
-    for (k, v) in &parts.headers {
+    let mut rb = state.client.request(method, upstream_url).body(bytes);
+    for (k, v) in headers {
         // Strip Host, any guest-supplied Authorization, and hop-by-hop headers.
         if matches!(
             k.as_str(),

@@ -245,6 +245,13 @@ impl MacOsGuests {
         Ok(self.cfg.state_dir.join("runs").join(key).join("macos"))
     }
 
+    /// Removes a run's `runs/<key>/macos` guest disk directory if present.
+    pub fn remove_run_dir(&self, run_id: &str) {
+        if let Ok(dir) = self.run_dir(run_id) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     fn notify(&self) {
         self.changed.send_modify(|n| *n += 1);
     }

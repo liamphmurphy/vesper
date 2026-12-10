@@ -38,10 +38,20 @@ use super::backend::{
     CLAUDE_AUTH_SCOPE_ENV, CODEX_AUTH_ENV, CODEX_AUTH_SCOPE_ENV, ExecSpec, HostFolders, Process,
     ProcessReader, ProcessWriter,
 };
+use super::mac_backend::MacBackend;
 use super::microvm_hostfolders::{
     ensure_host_workspace, ensure_safe_host_git_config, host_workspace_path, run_dir,
 };
 use super::microvm_macos::MACOS_ENV;
+
+/// Host-only env carrying the attached repository URL/key for per-repo caches
+/// (macOS sandbox cache and Rust build cache). Never forwarded into guest VMs.
+pub const HOST_REPO_KEY_ENV: &str = "VESPER_HOST_REPO_KEY";
+
+/// Host-only env controlling whether host `sandbox-exec` macOS builds are
+/// permitted for the current run's repository (`"0"` = untrusted, VM fallback
+/// or refuse; `"1"`/unset = trusted). Never forwarded into guest VMs.
+pub const HOST_ALLOW_MAC_SANDBOX_ENV: &str = "VESPER_HOST_ALLOW_MAC_SANDBOX";
 use super::microvm_spare::{
     PausedAt, SPARE_BOOT_TIMEOUT, SpareVm, SpareWarmer, discard_spare, idle_memory_mb, spares_dir,
     take_spare,
@@ -152,6 +162,7 @@ pub struct MicroVmConfig {
     /// `http(s)://host:port` used when `api_handler` is unset.
     pub api_upstream: String,
     pub cache_store: Option<Arc<CacheStore>>,
+    pub git_mirror: Option<Arc<super::microvm_git::GitMirrorStore>>,
     pub cache_handler: Option<Router>,
     pub git_handler: Option<Router>,
     /// Defaults to `https://github.com`.
@@ -200,8 +211,9 @@ pub struct MicroVmConfig {
     pub custom_app_max_vms: usize,
     pub custom_app_idle_pause_delay: Duration,
     pub custom_app_idle_stop_ttl: Duration,
-    /// Gives `mac` a macOS guest in each run's processes; nil leaves it off.
-    pub macos: Option<Arc<super::microvm_macos::MacOsGuests>>,
+    /// Gives `mac` a macOS backend (host `sandbox-exec` or guest VM) in each
+    /// run's processes; `None` leaves it off.
+    pub macos: Option<Arc<dyn MacBackend>>,
 }
 
 /// A run's VM and the timers that wind it down.
@@ -274,6 +286,8 @@ pub(crate) struct State {
     /// Coordinates single-flight OAuth refresh and live cross-VM credential
     /// distribution per `(scope, harness)`.
     pub(crate) auth_sync: AuthCoordinator,
+    /// Shared host bare git mirror backing `http://git.vesper.internal`.
+    pub(crate) git_mirror: Option<Arc<super::microvm_git::GitMirrorStore>>,
 }
 
 /// Runs each Vesper run in an isolated NIC-less Linux microVM.
@@ -422,6 +436,8 @@ pub fn host_only_env(k: &str) -> bool {
             | "GITHUB_TOKEN"
             | "GIT_PAT"
             | SSH_KEY_ENV
+            | HOST_REPO_KEY_ENV
+            | HOST_ALLOW_MAC_SANDBOX_ENV
     )
 }
 
@@ -507,6 +523,11 @@ pub(crate) fn release_holds(
 impl MicroVm {
     pub fn new(cfg: MicroVmConfig) -> MicroVm {
         let rev = cfg.nixpkgs_rev.trim().to_string();
+        let git_mirror = cfg.git_mirror.clone().or_else(|| {
+            cfg.cache_store
+                .as_ref()
+                .map(|c| super::microvm_git::GitMirrorStore::new(c.dir().join("git")))
+        });
         MicroVm {
             cfg: Arc::new(cfg),
             st: Arc::new(State {
@@ -525,6 +546,7 @@ impl MicroVm {
                     crate::engine::microvm_utility::MAX_CONCURRENT_USAGE_CHECKS,
                 ),
                 auth_sync: AuthCoordinator::new(),
+                git_mirror,
             }),
         }
     }
@@ -675,7 +697,7 @@ impl MicroVm {
 
         self.stop_run_vm(ctx, run_id).await;
         if let Some(m) = &self.cfg.macos {
-            m.stop(run_id).await;
+            m.remove_run(run_id).await;
         }
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -1010,6 +1032,7 @@ impl MicroVm {
         let mut nix_files = Vec::new();
         nix_files.extend(self.nix_conf_file_write());
         nix_files.extend(self.nix_registry_file_write());
+        nix_files.extend(self.cargo_config_file_write());
         if !nix_files.is_empty() {
             let _ = client.write_files(nix_files).await;
         }
@@ -1181,6 +1204,8 @@ impl MicroVm {
         }
         stop_timer(&mut st.idle_timer);
         let (rvm2, ttl) = (rvm.clone(), self.cfg.warm_ttl);
+        let macos = self.cfg.macos.clone();
+        let state_dir = self.cfg.state_dir.clone();
         st.idle_timer = Some(tokio::spawn(async move {
             tokio::time::sleep(ttl).await;
             let mut st = rvm2.st.lock().await;
@@ -1194,6 +1219,18 @@ impl MicroVm {
             st.egress = None;
             st.paused_at = None;
             st.idle_timer = None;
+            drop(st);
+            // Reclaim any legacy per-run macOS guest disk immediately on idle
+            // eviction rather than waiting for full workspace teardown.
+            if let Some(m) = macos {
+                m.stop(&rvm2.run_id).await;
+            }
+            if let Ok(run_dir) = run_dir(&state_dir, &rvm2.run_id) {
+                let macos_dir = run_dir.join("macos");
+                if macos_dir.exists() {
+                    let _ = std::fs::remove_dir_all(&macos_dir);
+                }
+            }
         }));
     }
 
@@ -1333,6 +1370,7 @@ impl MicroVm {
 
         writes.extend(self.nix_conf_file_write());
         writes.extend(self.nix_registry_file_write());
+        writes.extend(self.cargo_config_file_write());
 
         let mut env: HashMap<String, String> = HashMap::new();
         for (k, v) in [
@@ -1376,7 +1414,8 @@ impl MicroVm {
             || !env_of(SSH_KEY_ENV).is_empty()
             || !self.cfg.git_upstream_base.is_empty()
         {
-            let default_proxy = super::microvm_git::GitUploadProxy;
+            let default_proxy =
+                super::microvm_git::GitUploadProxy::with_mirror(self.st.git_mirror.clone());
             let gp: &dyn GitProxy = self.cfg.git_proxy.as_deref().unwrap_or(&default_proxy);
             if let Some(eg) = &eg {
                 eg.set_git_handler(Some(gp.upload_proxy(&self.cfg.git_upstream_base, &git_pat)));
@@ -1385,6 +1424,35 @@ impl MicroVm {
             gp.rewrite_instead_of_env(&mut env, &self.cfg.git_rewrite_from);
         }
         let pg_proxy_set = self.attach_playground_proxy(&spec, &mut env, eg.as_ref());
+        let repo_key = spec
+            .env
+            .get(HOST_REPO_KEY_ENV)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        // Scope per-repo Rust build cache (sccache WebDAV) strictly on the host
+        // via http::Extensions so guest VMs can never cross repo boundaries.
+        if let Some(eg) = &eg {
+            if self.cache_handler().is_some()
+                && let Some(rk) = repo_key
+            {
+                eg.set_build_cache_scope(Some(crate::microvm::BuildCacheScope {
+                    repo_key: crate::microvm::build_cache_repo_hash(rk),
+                }));
+                env.entry("RUSTC_WRAPPER".to_string())
+                    .or_insert_with(|| "/usr/local/bin/sccache".to_string());
+                env.entry("SCCACHE_WEBDAV_ENDPOINT".to_string())
+                    .or_insert_with(|| format!("http://{INTERNAL_CACHE_HOST}/build/rust/"));
+                env.entry("SCCACHE_IDLE_TIMEOUT".to_string())
+                    .or_insert_with(|| "0".to_string());
+            } else {
+                eg.set_build_cache_scope(None);
+            }
+        }
+        let allow_host_mac_sandbox = spec
+            .env
+            .get(HOST_ALLOW_MAC_SANDBOX_ENV)
+            .map(|s| s.trim() != "0" && !s.eq_ignore_ascii_case("false"))
+            .unwrap_or(true);
         if spec.env.get(MACOS_ENV).is_some_and(|v| v == "0") {
             // A caller that opts out (a persona without `mac`) gets neither
             // the variable nor the handler.
@@ -1393,7 +1461,7 @@ impl MicroVm {
                 eg.set_mac_handler(None);
             }
         } else if let (Some(m), Some(eg)) = (&self.cfg.macos, &eg) {
-            eg.set_mac_handler(Some(m.handler(run_id)));
+            eg.set_mac_handler(Some(m.handler(run_id, repo_key, allow_host_mac_sandbox)));
             env.insert(MACOS_ENV.to_string(), "1".to_string());
         }
 
@@ -1692,6 +1760,20 @@ impl MicroVm {
         })
     }
 
+    pub(crate) fn cargo_config_file_write(&self) -> Option<FileWrite> {
+        let _ = self.cache_handler()?;
+        let body = format!(
+            "[source.crates-io]\nreplace-with = \"vesper\"\n\n[source.vesper]\nregistry = \"sparse+http://{INTERNAL_CACHE_HOST}/crates/index/\"\n"
+        );
+        Some(FileWrite {
+            path: format!("{HOME_PATH}/.cargo/config.toml"),
+            data: body.into_bytes(),
+            mode: 0o644,
+            uid: 1000,
+            gid: 1000,
+        })
+    }
+
     pub(crate) fn apply_cache_env(&self, env: &mut HashMap<String, String>) {
         if self.cache_handler().is_some() {
             env.insert(
@@ -1701,6 +1783,10 @@ impl MicroVm {
             env.insert(
                 "npm_config_registry".to_string(),
                 format!("http://{INTERNAL_CACHE_HOST}/npm"),
+            );
+            env.insert(
+                "CARGO_REGISTRIES_CRATES_IO_PROTOCOL".to_string(),
+                "sparse".to_string(),
             );
         }
     }
@@ -2386,6 +2472,193 @@ impl HostFolders for MicroVm {
 impl SpareWarmer for MicroVm {
     fn warm_spares(&self) {
         MicroVm::warm_spares(self);
+    }
+}
+
+impl MicroVm {
+    fn is_run_active_sync(&self, run_id: &str) -> bool {
+        let Some(rvm) = lock(&self.st.runs).vms.get(run_id).cloned() else {
+            return false;
+        };
+        match rvm.st.try_lock() {
+            Ok(st) => st.active_turns > 0 || st.vm.is_some(),
+            // Contended lock means a turn or lifecycle op is currently active.
+            Err(_) => true,
+        }
+    }
+}
+
+impl super::storage::RunnerStorageBackend for MicroVm {
+    fn list_run_dirs(&self) -> io::Result<Vec<super::storage::RunDirEntry>> {
+        super::storage::scan_run_dirs(&self.cfg.state_dir, |id| self.is_run_active_sync(id))
+    }
+
+    fn remove_orphan_run_dir(&self, name: &str) -> io::Result<u64> {
+        if self.is_run_active_sync(name) {
+            return Ok(0);
+        }
+        let dir = run_dir(&self.cfg.state_dir, name)?;
+        let freed = super::disk::allocated_bytes(&dir).unwrap_or(0);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(freed),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn remove_legacy_macos_dir(&self, run_id: &str) -> io::Result<u64> {
+        if self.is_run_active_sync(run_id) {
+            return Ok(0);
+        }
+        let dir = run_dir(&self.cfg.state_dir, run_id)?.join("macos");
+        let freed = super::disk::allocated_bytes(&dir).unwrap_or(0);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(freed),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn list_mac_sandbox_run_dirs(&self) -> io::Result<Vec<super::storage::MacSandboxRunDirEntry>> {
+        super::storage::scan_mac_sandbox_run_dirs(&self.cfg.state_dir, |id| {
+            self.is_run_active_sync(id)
+        })
+    }
+
+    fn remove_mac_sandbox_run_dir(&self, name: &str) -> io::Result<u64> {
+        if self.is_run_active_sync(name) {
+            return Ok(0);
+        }
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid mac-sandbox run directory name",
+            ));
+        }
+        let dir = self
+            .cfg
+            .state_dir
+            .join("mac-sandbox")
+            .join("runs")
+            .join(name);
+        let freed = super::disk::allocated_bytes(&dir).unwrap_or(0);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(freed),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn reap_stale_spares(&self, grace: Duration) -> io::Result<(u64, usize)> {
+        let dir = spares_dir(&self.cfg.state_dir);
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
+            Err(e) => return Err(e),
+        };
+        let owned: std::collections::HashSet<PathBuf> = {
+            let pool = lock(&self.st.spare);
+            if pool.booting > 0 {
+                // Skip reaping while a spare is mid-boot to avoid racing on its
+                // newly created directory.
+                return Ok((0, 0));
+            }
+            pool.spares.iter().map(|s| s.dir.clone()).collect()
+        };
+        let now = std::time::SystemTime::now();
+        let mut freed = 0u64;
+        let mut removed = 0usize;
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if owned.contains(&path) {
+                continue;
+            }
+            let modified = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+            if age < grace {
+                continue;
+            }
+            let bytes = super::disk::allocated_bytes(&path).unwrap_or(0);
+            if std::fs::remove_dir_all(&path).is_ok() {
+                freed = freed.saturating_add(bytes);
+                removed += 1;
+            }
+        }
+        Ok((freed, removed))
+    }
+
+    fn storage_breakdown(&self, runs_budget_bytes: u64) -> super::storage::RunnerStorageReport {
+        let cache_dir = self.cfg.cache_store.as_ref().map(|c| c.dir().to_path_buf());
+        let vm_dir = self.cfg.rootfs_path.parent().map(Path::to_path_buf);
+        super::storage::inspect_state_dir_storage(
+            &self.cfg.state_dir,
+            cache_dir.as_deref(),
+            vm_dir.as_deref(),
+            runs_budget_bytes,
+        )
+    }
+
+    fn prune_storage(&self, target: &str) -> io::Result<super::storage::StoragePruneResult> {
+        let mut freed_bytes = 0u64;
+        let mut removed_items = 0usize;
+        match target {
+            "legacy_macos" => {
+                for entry in self.list_run_dirs()? {
+                    if !entry.active && entry.has_legacy_macos_dir {
+                        let f = self.remove_legacy_macos_dir(&entry.name)?;
+                        freed_bytes = freed_bytes.saturating_add(f);
+                        removed_items += 1;
+                    }
+                }
+            }
+            "mac_sandbox" => {
+                for entry in self.list_mac_sandbox_run_dirs()? {
+                    if !entry.active {
+                        let f = self.remove_mac_sandbox_run_dir(&entry.name)?;
+                        freed_bytes = freed_bytes.saturating_add(f);
+                        removed_items += 1;
+                    }
+                }
+            }
+            "idle_vm_disks" | "orphans" | "all" => {
+                for entry in self.list_run_dirs()? {
+                    if !entry.active && entry.has_legacy_macos_dir {
+                        let f = self.remove_legacy_macos_dir(&entry.name)?;
+                        freed_bytes = freed_bytes.saturating_add(f);
+                        removed_items += 1;
+                    }
+                }
+                for entry in self.list_mac_sandbox_run_dirs()? {
+                    if !entry.active {
+                        let f = self.remove_mac_sandbox_run_dir(&entry.name)?;
+                        freed_bytes = freed_bytes.saturating_add(f);
+                        removed_items += 1;
+                    }
+                }
+                if let Ok((sf, sr)) = self.reap_stale_spares(Duration::ZERO) {
+                    freed_bytes = freed_bytes.saturating_add(sf);
+                    removed_items += sr;
+                }
+            }
+            other => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unknown storage prune target {other:?}"),
+                ));
+            }
+        }
+        Ok(super::storage::StoragePruneResult {
+            target: target.to_string(),
+            freed_bytes,
+            removed_items,
+        })
     }
 }
 

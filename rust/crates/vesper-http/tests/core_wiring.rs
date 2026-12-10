@@ -175,6 +175,72 @@ async fn prune_vm_deps_cache_queues_job_with_202() {
 }
 
 #[tokio::test]
+async fn runner_storage_endpoints_report_and_queue_prune_job() {
+    let Some(fx) = fixture().await else {
+        return;
+    };
+    let app = fx.app();
+
+    // Seed a live runner heartbeat carrying storage breakdown inside cache_stats.
+    sqlx::query(
+        "INSERT INTO runners (id, backend, max_concurrent, running, version, host_workspaces_dir, cache_stats, heartbeat_at) \
+         VALUES ($1, 'microvm', 2, 0, 'test', '', $2, now())",
+    )
+    .bind("runner-storage-test")
+    .bind(json!({
+        "total_bytes": 1024,
+        "nix_closures": 1,
+        "buckets": [],
+        "storage": {
+            "total_physical_bytes": 4096,
+            "total_apparent_bytes": 65536,
+            "runs_budget_bytes": 107374182400u64,
+            "runs_over_budget": false,
+            "categories": [
+                {
+                    "category": "runs",
+                    "path": "/tmp/runs",
+                    "physical_bytes": 4096,
+                    "apparent_bytes": 65536,
+                    "item_count": 1
+                }
+            ]
+        }
+    }))
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+
+    let resp = send_json(&app, Method::GET, "/api/v1/runner/storage", None).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert_eq!(body["total_physical_bytes"].as_u64(), Some(4096));
+    assert_eq!(body["total_apparent_bytes"].as_u64(), Some(65536));
+    assert_eq!(body["categories"].as_array().map(|a| a.len()), Some(1));
+
+    let prune_resp = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/runner/storage/prune",
+        Some(json!({ "target": "idle_vm_disks" })),
+    )
+    .await;
+    assert_eq!(prune_resp.status(), StatusCode::ACCEPTED);
+    let job = body_json(prune_resp).await;
+    assert_eq!(job["op"].as_str(), Some("prune_storage"));
+    assert_eq!(job["target"].as_str(), Some("idle_vm_disks"));
+
+    let bad = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/runner/storage/prune",
+        Some(json!({ "target": "not_a_target" })),
+    )
+    .await;
+    assert_eq!(bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
 async fn codegraph_packages_indexes_temp_repo() {
     let Some(mut fx) = fixture().await else {
         return;

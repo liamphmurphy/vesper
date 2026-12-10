@@ -35,6 +35,10 @@ use vesper_runner::engine::chat_images::{
     MediaImageRequest,
 };
 use vesper_runner::engine::dev_workspace::TerminalAuth;
+use vesper_runner::engine::mac_backend::{MacBackend, MacBackendRouter, MacOsMode};
+use vesper_runner::engine::mac_sandbox::{
+    HostSandboxMac, HostSandboxMacConfig, host_macos_toolchain_available,
+};
 use vesper_runner::engine::microvm_backend::MicroVm;
 use vesper_runner::engine::microvm_customapp::{
     VmAppSpec as RunnerVmAppSpec, VmExecRequest as RunnerVmExecRequest,
@@ -629,6 +633,47 @@ pub fn build_usage_service(
         svc.probe = Some(vesper_runner::usage::Service::host_probe());
     }
     Arc::new(svc)
+}
+
+/// Builds the macOS build backend behind `mac` according to `RUNNER_MACOS_MODE`
+/// (`sandbox` | `vm` | `auto` | `off`), preferring host `sandbox-exec` on macOS
+/// when Xcode/CLI tools are available and keeping [`MacOsGuests`] as an opt-in
+/// VM fallback.
+pub fn build_macos_backend(
+    cfg: &ConfigMacOsGuests,
+    vm_dir: &Path,
+    driver: Arc<dyn Driver>,
+) -> Option<Arc<dyn MacBackend>> {
+    let mode = MacOsMode::parse(&cfg.mode);
+    if mode == MacOsMode::Off {
+        tracing::info!("macOS backend off (RUNNER_MACOS_MODE=off)");
+        return None;
+    }
+
+    let sandbox = if matches!(mode, MacOsMode::Sandbox | MacOsMode::Auto)
+        && host_macos_toolchain_available()
+    {
+        tracing::info!(
+            state_dir = %vm_dir.display(),
+            mode = mode.as_str(),
+            "macOS host sandbox-exec backend on"
+        );
+        Some(HostSandboxMac::new(HostSandboxMacConfig {
+            state_dir: vm_dir.to_path_buf(),
+            ..HostSandboxMacConfig::default()
+        }))
+    } else {
+        if mode == MacOsMode::Sandbox {
+            tracing::info!("macOS host sandbox-exec unavailable on this host");
+        }
+        None
+    };
+
+    let vm = build_macos_guests(cfg, vm_dir, driver);
+    if sandbox.is_none() && vm.is_none() {
+        return None;
+    }
+    Some(MacBackendRouter::new(mode, sandbox, vm))
 }
 
 /// Builds the macOS guest broker behind `mac`, or returns `None` when macOS

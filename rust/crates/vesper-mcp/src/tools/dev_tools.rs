@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
-use sqlx::FromRow;
+use sqlx::{FromRow, Row};
 use uuid::Uuid;
 use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
@@ -393,6 +393,43 @@ pub fn register(reg: &mut ToolRegistry) {
         }),
         false,
         propose_space_packages_tool,
+    ));
+    reg.register(ToolDef::new(
+        "get_runner_storage",
+        "Inspect live microVM runner physical vs apparent disk usage across runs/, mac-sandbox/, pull-through caches (nix, gomod, npm, oci, crates), per-repo build cache, git mirror cache, and VM images, plus configured runs/ budget cap.",
+        json!({
+            "type": "object",
+            "properties": {}
+        }),
+        true,
+        get_runner_storage_tool,
+    ));
+    reg.register(ToolDef::new(
+        "prune_runner_storage",
+        "Queue a safe storage or cache prune job on the active runner (reclaiming orphaned run dirs, legacy macOS VM disks, idle mac-sandbox staging dirs, or build/crates/git/nix caches). Never removes active running workspaces.",
+        json!({
+            "type": "object",
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "enum": [
+                        "idle_vm_disks",
+                        "legacy_macos",
+                        "mac_sandbox",
+                        "orphans",
+                        "cache_crates",
+                        "cache_build",
+                        "cache_git",
+                        "cache_nix",
+                        "cache_all",
+                        "all"
+                    ],
+                    "description": "What to prune. Defaults to \"idle_vm_disks\" (orphans, legacy macOS VM disks, idle mac-sandbox dirs, and stale spares)."
+                }
+            }
+        }),
+        false,
+        prune_runner_storage_tool,
     ));
 
     // CodeGraph
@@ -2196,6 +2233,117 @@ async fn propose_space_packages_tool(ctx: ToolContext, args: Value) -> Result<Va
             "Proposed Space Nix package changes for {}. The person sees an interactive approval card in chat with Save to space and Decline; nothing changes until they approve.",
             target_space.name
         ),
+    }))
+}
+
+async fn get_runner_storage_tool(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
+    let rows = sqlx::query(
+        "SELECT id, backend, heartbeat_at, cache_stats \
+         FROM runners \
+         WHERE heartbeat_at > now() - interval '45 seconds' \
+         ORDER BY heartbeat_at DESC",
+    )
+    .fetch_all(&ctx.deps.pool)
+    .await
+    .map_err(McpError::from)?;
+
+    let mut runners_out = Vec::new();
+    let mut primary_storage: Option<Value> = None;
+    for row in rows {
+        let id: String = row.try_get("id").unwrap_or_default();
+        let backend: String = row.try_get("backend").unwrap_or_default();
+        let heartbeat_at: DateTime<Utc> =
+            row.try_get("heartbeat_at").unwrap_or_else(|_| Utc::now());
+        let cache_stats: Value = row.try_get("cache_stats").unwrap_or_else(|_| json!({}));
+        let storage = cache_stats.get("storage").cloned();
+        if primary_storage.is_none()
+            && let Some(st) = &storage
+        {
+            primary_storage = Some(st.clone());
+        }
+        runners_out.push(json!({
+            "id": id,
+            "backend": backend,
+            "heartbeat_at": heartbeat_at,
+            "storage": storage,
+        }));
+    }
+
+    let summary = primary_storage.unwrap_or_else(|| {
+        json!({
+            "total_physical_bytes": 0,
+            "total_apparent_bytes": 0,
+            "runs_budget_bytes": 0,
+            "runs_over_budget": false,
+            "categories": [],
+        })
+    });
+
+    Ok(json!({
+        "online_runners": runners_out.len(),
+        "total_physical_bytes": summary.get("total_physical_bytes").cloned().unwrap_or(json!(0)),
+        "total_apparent_bytes": summary.get("total_apparent_bytes").cloned().unwrap_or(json!(0)),
+        "runs_budget_bytes": summary.get("runs_budget_bytes").cloned().unwrap_or(json!(0)),
+        "runs_over_budget": summary.get("runs_over_budget").cloned().unwrap_or(json!(false)),
+        "categories": summary.get("categories").cloned().unwrap_or(json!([])),
+        "runners": runners_out,
+    }))
+}
+
+#[derive(Deserialize, Default)]
+struct PruneRunnerStorageInput {
+    #[serde(default)]
+    target: String,
+}
+
+async fn prune_runner_storage_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+    let ws = ctx.caller.agent.workspace_id;
+    let input: PruneRunnerStorageInput = if args.is_null() {
+        PruneRunnerStorageInput::default()
+    } else {
+        serde_json::from_value(args)
+            .map_err(|e| AppError::invalid("args", format!("invalid arguments: {e}")))?
+    };
+    let target = match input.target.trim().to_ascii_lowercase().as_str() {
+        "" => "idle_vm_disks".to_owned(),
+        t @ ("idle_vm_disks" | "legacy_macos" | "mac_sandbox" | "orphans" | "cache_crates"
+        | "cache_build" | "cache_git" | "cache_nix" | "cache_all" | "all") => t.to_owned(),
+        other => {
+            return Err(AppError::invalid(
+                "target",
+                format!(
+                    "unsupported prune target {}; expected idle_vm_disks, legacy_macos, mac_sandbox, orphans, cache_crates, cache_build, cache_git, cache_nix, cache_all, or all",
+                    go_quote(other)
+                ),
+            )
+            .into());
+        }
+    };
+
+    let row = sqlx::query(
+        "INSERT INTO runner_cache_jobs (workspace_id, op, target, flake_ref) \
+         VALUES ($1, $2, $3, $4) \
+         RETURNING id, op, target, status, created_at",
+    )
+    .bind(ws)
+    .bind("prune_storage")
+    .bind(&target)
+    .bind("")
+    .fetch_one(&ctx.deps.pool)
+    .await
+    .map_err(McpError::from)?;
+
+    let job_id: Uuid = row.try_get("id").unwrap_or_default();
+    let status: String = row.try_get("status").unwrap_or_default();
+    let created_at: DateTime<Utc> = row.try_get("created_at").unwrap_or_else(|_| Utc::now());
+
+    Ok(json!({
+        "job_id": job_id,
+        "op": "prune_storage",
+        "target": target,
+        "status": status,
+        "created_at": created_at,
+        "note": "Queued storage prune job on the active runner. Call get_runner_storage shortly to observe updated disk totals.",
     }))
 }
 

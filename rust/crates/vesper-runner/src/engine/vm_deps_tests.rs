@@ -53,6 +53,7 @@ struct StubDepState {
     batched_prewarms: Vec<Vec<String>>,
     pruned: Vec<String>,
     lru_prune_calls: usize,
+    lru_prune_kinds: Vec<String>,
     lru_max_age: Duration,
     lru_max_bytes: u64,
     docker_proxies: Vec<String>,
@@ -216,14 +217,17 @@ impl BatchPrewarmBackend for StubDepBackend {
 impl CacheLruBackend for StubDepBackend {
     fn prune_cache_lru(
         &self,
-        _kind: &str,
+        kind: &str,
         max_age: Duration,
         max_bytes: u64,
     ) -> io::Result<(i64, usize)> {
         let mut s = self.state.lock().unwrap();
-        s.lru_prune_calls += 1;
-        s.lru_max_age = max_age;
-        s.lru_max_bytes = max_bytes;
+        s.lru_prune_kinds.push(kind.to_owned());
+        if kind == CACHE_KIND_NIX {
+            s.lru_prune_calls += 1;
+            s.lru_max_age = max_age;
+            s.lru_max_bytes = max_bytes;
+        }
         Ok((1024, 2))
     }
 }
@@ -664,6 +668,7 @@ async fn nix_cache_lru_sweep_throttled_hourly() {
     {
         let s = stub.state.lock().unwrap();
         assert_eq!(s.lru_prune_calls, 1);
+        assert_eq!(s.lru_prune_kinds, vec!["nix", "crates", "build", "git"]);
         assert_eq!(s.lru_max_age, DEFAULT_NIX_CACHE_MAX_AGE);
         assert_eq!(s.lru_max_bytes, DEFAULT_NIX_CACHE_MAX_BYTES);
     }
@@ -672,11 +677,13 @@ async fn nix_cache_lru_sweep_throttled_hourly() {
     *clock.lock().unwrap() += chrono::Duration::minutes(20);
     e.runner.prune_nix_cache_lru(&e.ctx).await;
     assert_eq!(stub.state.lock().unwrap().lru_prune_calls, 1);
+    assert_eq!(stub.state.lock().unwrap().lru_prune_kinds.len(), 4);
 
     // Calling after 1 hour runs again.
     *clock.lock().unwrap() += chrono::Duration::minutes(45);
     e.runner.prune_nix_cache_lru(&e.ctx).await;
     assert_eq!(stub.state.lock().unwrap().lru_prune_calls, 2);
+    assert_eq!(stub.state.lock().unwrap().lru_prune_kinds.len(), 8);
 
     e.finish().await;
 }
