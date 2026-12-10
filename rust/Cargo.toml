@@ -5,6 +5,7 @@ members = [
     "vesper-codegraph",
     "vesper-client",
     "vesper-transport",
+    "vesper-app-core",
     "vesper-tui",
     # Backend server crates and binaries.
     "crates/vesper-design",
@@ -36,6 +37,7 @@ default-members = [
     "vesper-codegraph",
     "vesper-client",
     "vesper-transport",
+    "vesper-app-core",
     "vesper-tui",
 ]
 
@@ -56,6 +58,7 @@ await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
 
 [workspace.dependencies]
+vesper-app-core = { path = "vesper-app-core" }
 vesper-codegraph = { path = "vesper-codegraph" }
 vesper-design = { path = "crates/vesper-design" }
 vesper-proto = { path = "crates/vesper-proto" }

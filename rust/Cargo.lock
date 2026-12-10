@@ -5737,6 +5737,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vesper-app-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "vesper-client",
+ "vesper-proto",
+ "vesper-transport",
+]
+
+[[package]]
 name = "vesper-client"
 version = "0.1.0"
 dependencies = [
