@@ -129,6 +129,9 @@ fi
 if [[ -f "${img_cache}/agent-base.erofs.sha256" ]]; then
   cp -f "${img_cache}/agent-base.erofs.sha256" "${res_dir}/images/agent-base.erofs.sha256"
 fi
+if [[ -f "${img_cache}/desktop-base.erofs.sha256" ]]; then
+  cp -f "${img_cache}/desktop-base.erofs.sha256" "${res_dir}/images/desktop-base.erofs.sha256"
+fi
 
 echo "Staged macOS app resources:"
 du -sh "${res_dir}/bin" "${res_dir}/postgres" "${res_dir}/images" "${res_dir}/fonts"

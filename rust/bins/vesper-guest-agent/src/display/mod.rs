@@ -46,6 +46,7 @@ impl DesktopRuntimeInfo {
 struct RunningDesktop {
     info: DesktopRuntimeInfo,
     compositor: Option<Child>,
+    audio_daemons: Vec<Child>,
     session_child: Option<Child>,
 }
 
@@ -96,6 +97,7 @@ impl DesktopManager {
         *guard = Some(RunningDesktop {
             info,
             compositor: None,
+            audio_daemons: Vec::new(),
             session_child: None,
         });
     }
@@ -196,16 +198,21 @@ impl DesktopManager {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
 
-        let session_child = if req.session_cmd.trim().is_empty() {
-            None
+        let audio_daemons = spawn_audio_daemons(&info);
+
+        let default_cmd = "if command -v foot >/dev/null 2>&1; then exec foot; fi";
+        let session_script = if req.session_cmd.trim().is_empty() {
+            default_cmd
         } else {
-            Some(spawn_session_cmd(&req.session_cmd, &info)?)
+            req.session_cmd.as_str()
         };
+        let session_child = spawn_session_cmd(session_script, &info).ok();
 
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(RunningDesktop {
             info: info.clone(),
             compositor: Some(compositor),
+            audio_daemons,
             session_child,
         });
 
@@ -228,6 +235,10 @@ impl DesktopManager {
             if let Some(mut child) = running.session_child.take() {
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            }
+            for mut daemon in running.audio_daemons.drain(..) {
+                let _ = daemon.start_kill();
+                let _ = tokio::time::timeout(Duration::from_secs(1), daemon.wait()).await;
             }
             if let Some(mut child) = running.compositor.take() {
                 let _ = child.start_kill();
@@ -349,6 +360,29 @@ fn spawn_labwc(bin: &str, info: &DesktopRuntimeInfo) -> Result<Child, String> {
 
     cmd.spawn()
         .map_err(|e| format!("spawn compositor {bin}: {e}"))
+}
+
+fn spawn_audio_daemons(info: &DesktopRuntimeInfo) -> Vec<Child> {
+    let mut children = Vec::new();
+    for bin in ["pipewire", "wireplumber", "pipewire-pulse"] {
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.env("XDG_RUNTIME_DIR", &info.runtime_dir)
+            .env("HOME", "/home/node")
+            .env("USER", "node")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(target_os = "linux")]
+        {
+            if unsafe { libc::geteuid() } == 0 {
+                cmd.uid(1000).gid(1000);
+            }
+        }
+        if let Ok(child) = cmd.spawn() {
+            children.push(child);
+        }
+    }
+    children
 }
 
 fn spawn_session_cmd(script: &str, info: &DesktopRuntimeInfo) -> Result<Child, String> {

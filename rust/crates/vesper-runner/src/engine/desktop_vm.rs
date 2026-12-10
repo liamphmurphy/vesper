@@ -1217,18 +1217,37 @@ fn build_dev_overlay_script(req: &DesktopDevOverlayReq) -> String {
     lines.join("\n")
 }
 
-/// Resolves the default `desktop-base.erofs` image path adjacent to `agent-base.erofs`
-/// (or overridden via `VESPER_DESKTOP_ROOTFS_PATH`).
+/// Resolves the `desktop-base.erofs` image path:
+/// 1. Explicit `VESPER_DESKTOP_ROOTFS_PATH` env var override
+/// 2. Sibling `desktop-base.erofs` adjacent to `agent-base.erofs` (if present)
+/// 3. `~/.cache/vesper/images/desktop-base.erofs` built by `make mac-app` / `build-images.sh`
+/// 4. Fallback sibling path adjacent to `agent-base.erofs`
 pub fn resolve_desktop_rootfs_path(agent_rootfs_path: &Path) -> PathBuf {
     if let Ok(override_path) = std::env::var("VESPER_DESKTOP_ROOTFS_PATH")
         && !override_path.trim().is_empty()
     {
         return PathBuf::from(override_path.trim());
     }
-    agent_rootfs_path.parent().map_or_else(
+    let sibling = agent_rootfs_path.parent().map_or_else(
         || PathBuf::from("desktop-base.erofs"),
         |p| p.join("desktop-base.erofs"),
-    )
+    );
+    if sibling.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return sibling;
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        let cached = PathBuf::from(home.trim())
+            .join(".cache")
+            .join("vesper")
+            .join("images")
+            .join("desktop-base.erofs");
+        if cached.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+            return cached;
+        }
+    }
+    sibling
 }
 
 const EVDEV_BTN_LEFT: u32 = 0x110;
