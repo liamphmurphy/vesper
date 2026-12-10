@@ -252,6 +252,7 @@ struct NativeScreenRoot: View {
         case .scenesDebug: ScenesDebugScreen()
         case .embedsDebug: ChatEmbedsDebugScreen()
         case .dev: DevScreen()
+        case .desktops, .desktopDetail: DesktopScreen()
         case .http: HttpScreen()
         case .learn: LearnScreen()
         case .learnCourse: CourseScreen()

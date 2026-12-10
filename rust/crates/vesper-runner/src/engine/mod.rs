@@ -8,6 +8,7 @@ pub mod backend;
 pub mod bwrap;
 pub mod codechanges;
 pub mod dependencies;
+pub mod desktop_vm;
 pub mod disk;
 pub mod git_batch;
 pub mod microvm_hostfolders;

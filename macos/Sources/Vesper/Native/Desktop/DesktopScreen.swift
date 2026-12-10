@@ -1,0 +1,759 @@
+import AppKit
+import SwiftUI
+import VesperCore
+
+/// Native `/desktops` (Fleet Deck) and `/desktops/:id` (Solo-First Full-Canvas
+/// Desktop + On-Demand Co-Pilot Workbench) screen implementing approved Option 2 v2.
+struct DesktopScreen: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+
+    @State private var fleet = DesktopListDTO()
+    @State private var loading = false
+    @State private var errorMessage: String?
+    @State private var filter = "all"
+    @State private var showNewSheet = false
+    @State private var actionPending = false
+    @State private var connection = DesktopConnection()
+    @State private var connectedDesktopId: String?
+    @State private var popoutWindow: NSWindow?
+
+    private var selectedId: String? {
+        context.match.params["id"]
+    }
+
+    private var selectedDesktop: DesktopVmDTO? {
+        guard let id = selectedId else { return nil }
+        return fleet.desktops.first(where: { $0.id == id })
+    }
+
+    var body: some View {
+        Group {
+            if let desktop = selectedDesktop {
+                soloDesktopWorkspace(desktop)
+            } else if selectedId != nil && loading {
+                ProgressView("Loading desktop...")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                fleetDeckView
+            }
+        }
+        .background(theme.palette.background)
+        .task(id: context.match.path) {
+            await refreshFleet()
+            syncConnectionForSelection()
+        }
+        .onAppear {
+            updateChromeAndSidebar()
+        }
+        .onChange(of: fleet) { _, _ in
+            updateChromeAndSidebar()
+            syncConnectionForSelection()
+        }
+        .onChange(of: selectedId) { _, _ in
+            updateChromeAndSidebar()
+            syncConnectionForSelection()
+        }
+        .onDisappear {
+            connection.close()
+            connectedDesktopId = nil
+        }
+        .sheet(isPresented: $showNewSheet) {
+            NewDesktopSheet(capabilities: fleet.capabilities) { name, os, cpus, memMb, autoStart in
+                Task { await createDesktop(name: name, os: os, cpus: cpus, memMb: memMb, autoStart: autoStart) }
+            }
+        }
+    }
+
+    // MARK: - Solo-First Full-Canvas Workspace (/desktops/:id)
+
+    private func soloDesktopWorkspace(_ desktop: DesktopVmDTO) -> some View {
+        let p = theme.palette
+        let isRunning = desktop.state == "running"
+        let isInteractive = desktop.controlMode != "watch"
+
+        return VStack(spacing: 0) {
+            // Top Control Bar (Option 2 v2)
+            HStack(spacing: 10) {
+                // GUI | Terminal switcher
+                HStack(spacing: 2) {
+                    Text("GUI")
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(p.selected, in: RoundedRectangle(cornerRadius: 5))
+                        .foregroundStyle(p.text)
+                    Button("Terminal") {
+                        context.navigate("/dev")
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.secondaryText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                }
+                .padding(2)
+                .background(p.background, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+
+                Text(desktop.name)
+                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                    .lineLimit(1)
+
+                Text(transportSummary(desktop))
+                    .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                    .foregroundStyle(p.tertiaryText)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                // Explicit 3-state control pill: You | Watch | Co-Pilot
+                controlModePicker(desktop)
+
+                Button("Checkpoint") {
+                    Task { await createSnapshot(desktop) }
+                }
+                .disabled(actionPending)
+
+                Button("+ Split Chat") {
+                    context.openInNewTab("/chat")
+                }
+
+                Button("Pop Out ↗") {
+                    openPopoutWindow(desktop)
+                }
+                .disabled(!isRunning)
+
+                if isRunning {
+                    Button("Stop") {
+                        Task { await stopDesktop(desktop.id) }
+                    }
+                    .disabled(actionPending)
+                } else {
+                    Button("Start") {
+                        Task { await startDesktop(desktop.id) }
+                    }
+                    .buttonStyle(.vesper(.primary))
+                    .disabled(actionPending)
+                }
+            }
+            .buttonStyle(.vesper())
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(p.surface)
+            .overlay(alignment: .bottom) { Rectangle().fill(p.border).frame(height: 1) }
+
+            if let err = desktop.error ?? connection.lastError ?? errorMessage, !err.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(err)
+                        .font(.system(size: theme.pointSize(.small)))
+                        .lineLimit(2)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.12))
+                .overlay(alignment: .bottom) { Rectangle().fill(p.border).frame(height: 1) }
+            }
+
+            // Live Metal Viewport (or Stopped State)
+            if isRunning {
+                DesktopCanvasView(
+                    connection: connection,
+                    interactive: isInteractive,
+                    onTakeOver: {
+                        Task { await setControlMode(desktop.id, mode: "you") }
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: osSymbol(desktop.os))
+                        .font(.system(size: 36))
+                        .foregroundStyle(p.secondaryText)
+                    Text("\(desktop.name) is \(desktop.state)")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("\(desktop.os.uppercased()) · \(desktop.cpus) vCPU · \(memoryLabel(desktop.memoryMb)) RAM · \(desktop.transport)")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(p.secondaryText)
+                    Button("Start Desktop") {
+                        Task { await startDesktop(desktop.id) }
+                    }
+                    .buttonStyle(.vesper(.primary))
+                    .disabled(actionPending)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black.opacity(0.25))
+            }
+
+            // Slim Bottom APFS Snapshot & Telemetry Footer
+            HStack(spacing: 8) {
+                Text("APFS:")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(p.secondaryText)
+                if desktop.snapshots.isEmpty {
+                    Text("No checkpoints yet")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.tertiaryText)
+                } else {
+                    ForEach(desktop.snapshots.suffix(3)) { snap in
+                        Button(snap.name) {
+                            Task { await restoreSnapshot(desktop.id, snapshotId: snap.id) }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(p.surface, in: RoundedRectangle(cornerRadius: 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(p.border, lineWidth: 1))
+                        .help("Click to roll back overlay disk to snapshot \(snap.name)")
+                    }
+                }
+                Spacer()
+                Text(footerTelemetry(desktop))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(p.secondaryText)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(p.surface)
+            .overlay(alignment: .top) { Rectangle().fill(p.border).frame(height: 1) }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(desktop.controlMode == "co_pilot" ? Color.orange.opacity(0.65) : p.border, lineWidth: 1)
+        )
+        .padding(12)
+    }
+
+    private func controlModePicker(_ desktop: DesktopVmDTO) -> some View {
+        let p = theme.palette
+        let modes: [(id: String, label: String, color: Color)] = [
+            ("you", "You", .green),
+            ("watch", "Watch", p.accent),
+            ("co_pilot", "Co-Pilot", .orange),
+        ]
+        return HStack(spacing: 2) {
+            ForEach(modes, id: \.id) { mode in
+                let active = desktop.controlMode == mode.id
+                Button(mode.label) {
+                    Task { await setControlMode(desktop.id, mode: mode.id) }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? mode.color : p.secondaryText)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(active ? mode.color.opacity(0.18) : Color.clear)
+                )
+            }
+        }
+        .padding(2)
+        .background(p.background, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+        .help("You: private solo control · Watch: read-only agent view · Co-Pilot: shared drive")
+    }
+
+    // MARK: - Fleet Deck Overview (/desktops)
+
+    private var fleetDeckView: some View {
+        let p = theme.palette
+        let filtered = fleet.desktops.filter { vm in
+            switch filter {
+            case "running": return vm.state == "running"
+            case "linux", "macos", "windows": return vm.os == filter
+            default: return true
+            }
+        }
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Desktops")
+                            .font(.system(size: 20, weight: .bold))
+                        Text("Solo-first native Linux microVMs with on-demand Co-Pilot and APFS checkpoints")
+                            .font(.system(size: theme.pointSize(.small)))
+                            .foregroundStyle(p.secondaryText)
+                    }
+                    Spacer()
+                    Button("+ New Desktop") { showNewSheet = true }
+                        .buttonStyle(.vesper(.primary))
+                        .disabled(!fleet.capabilities.available)
+                }
+
+                // Capability & OS Readiness Strip
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(fleet.capabilities.available ? Color.green : Color.orange)
+                        .frame(width: 8, height: 8)
+                    Text(fleet.capabilities.available ? "Local Runner Active" : "Runner Offline")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("·")
+                        .foregroundStyle(p.tertiaryText)
+                    Text("Supported: \(fleet.capabilities.supportedOs.joined(separator: ", ").uppercased())")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.secondaryText)
+                    if !fleet.capabilities.plannedOs.isEmpty {
+                        Text("·")
+                            .foregroundStyle(p.tertiaryText)
+                        Text("Planned: \(fleet.capabilities.plannedOs.joined(separator: ", ").uppercased())")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(p.tertiaryText)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
+
+                if let note = fleet.capabilities.note, !note.isEmpty {
+                    Text(note)
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.secondaryText)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.35), lineWidth: 1))
+                }
+
+                // Filter Chips
+                HStack(spacing: 8) {
+                    ForEach(["all", "running", "linux", "macos", "windows"], id: \.self) { chip in
+                        let selected = filter == chip
+                        Button(chip.capitalized) { filter = chip }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(selected ? p.accent.opacity(0.18) : p.surface, in: Capsule())
+                            .overlay(Capsule().stroke(selected ? p.accent.opacity(0.55) : p.border, lineWidth: 1))
+                            .foregroundStyle(selected ? p.accent : p.secondaryText)
+                    }
+                }
+
+                // 2-Column Fleet Grid
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
+                    ForEach(filtered) { vm in
+                        fleetCard(vm)
+                    }
+                    quickLaunchCard
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private func fleetCard(_ vm: DesktopVmDTO) -> some View {
+        let p = theme.palette
+        let isRunning = vm.state == "running"
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Circle()
+                    .fill(isRunning ? Color.green : Color.gray)
+                    .frame(width: 8, height: 8)
+                Text(vm.name)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .lineLimit(1)
+                Spacer()
+                Text(vm.controlMode == "you" ? "You" : vm.controlMode == "watch" ? "Watch" : "Co-Pilot")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background((vm.controlMode == "you" ? Color.green : Color.orange).opacity(0.16), in: Capsule())
+                    .foregroundStyle(vm.controlMode == "you" ? Color.green : Color.orange)
+            }
+
+            Text("\(vm.os.uppercased()) · \(vm.transport) · \(vm.cpus) vCPU · \(memoryLabel(vm.memoryMb)) · \(vm.snapshots.count) snaps")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(p.secondaryText)
+
+            HStack(spacing: 8) {
+                Button(isRunning ? "Focus" : "Open") {
+                    context.navigate("/desktops/\(vm.id)")
+                }
+                .buttonStyle(.vesper(.primary))
+
+                if isRunning {
+                    Button("Stop") { Task { await stopDesktop(vm.id) } }
+                } else {
+                    Button("Start") { Task { await startDesktop(vm.id) } }
+                }
+                Spacer()
+                Button("Delete") { Task { await deleteDesktop(vm.id) } }
+                    .foregroundStyle(.red)
+            }
+            .buttonStyle(.vesper())
+        }
+        .padding(14)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+    }
+
+    private var quickLaunchCard: some View {
+        let p = theme.palette
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("+ Quick Launch")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(p.secondaryText)
+            Text("Spin up a clean Linux Wayland desktop (labwc + Chromium + foot) with instant APFS copy-on-write checkpoints.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(p.tertiaryText)
+            Button("New Linux Desktop") { showNewSheet = true }
+                .buttonStyle(.vesper())
+                .disabled(!fleet.capabilities.available)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(p.surface.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(p.border, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+        )
+    }
+
+    // MARK: - Chrome, Sidebar & Pop-Out
+
+    private func updateChromeAndSidebar() {
+        context.chrome = NativeChrome(title: selectedDesktop?.name ?? "Desktops")
+        context.sidebarView = AnyView(
+            DesktopSidebarView(
+                desktops: fleet.desktops,
+                selectedId: selectedId,
+                onSelect: { id in context.navigate("/desktops/\(id)") },
+                onFleet: { context.navigate("/desktops") },
+                onNew: { showNewSheet = true }
+            )
+        )
+    }
+
+    private func openPopoutWindow(_ desktop: DesktopVmDTO) {
+        let view = DesktopCanvasView(
+            connection: connection,
+            interactive: desktop.controlMode != "watch",
+            onTakeOver: { Task { await setControlMode(desktop.id, mode: "you") } }
+        )
+        let host = NSHostingController(rootView: view)
+        let win = NSWindow(contentViewController: host)
+        win.title = "\(desktop.name) — Vesper Desktop"
+        win.setContentSize(NSSize(width: max(800, desktop.width / 2), height: max(540, desktop.height / 2)))
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+        popoutWindow = win
+    }
+
+    private func transportSummary(_ desktop: DesktopVmDTO) -> String {
+        let scale = String(format: "%.0fx", Double(desktop.scaleX100) / 100.0)
+        if let ms = connection.latencyMs {
+            return "\(desktop.transport):2001 · \(ms)ms · \(scale) Retina"
+        }
+        return "\(desktop.transport):2001 · \(scale) Retina"
+    }
+
+    private func footerTelemetry(_ desktop: DesktopVmDTO) -> String {
+        let mode = desktop.controlMode == "you" ? "Solo Control" : desktop.controlMode == "watch" ? "Agent Watching" : "Co-Pilot Active"
+        let fpsPart = connection.fps > 0 ? "\(Int(connection.fps)) fps · " : ""
+        return "\(fpsPart)\(desktop.cpus) vCPU · \(memoryLabel(desktop.memoryMb)) · \(mode) · Clipboard ON"
+    }
+
+    private func memoryLabel(_ mb: Int64) -> String {
+        mb >= 1024 ? "\(mb / 1024) GB" : "\(mb) MB"
+    }
+
+    private func osSymbol(_ os: String) -> String {
+        switch os {
+        case "macos": return "laptopcomputer"
+        case "windows": return "square.grid.2x2"
+        default: return "desktopcomputer"
+        }
+    }
+
+    // MARK: - Connection & API Actions
+
+    private func syncConnectionForSelection() {
+        guard let desktop = selectedDesktop,
+              desktop.state == "running",
+              let client = context.store.client else {
+            if connectedDesktopId != nil {
+                connection.close()
+                connectedDesktopId = nil
+            }
+            return
+        }
+        if connectedDesktopId == desktop.id && connection.state != .disconnected { return }
+        connectedDesktopId = desktop.id
+        connection.connect(
+            base: client.baseURL,
+            desktopId: desktop.id,
+            width: desktop.width,
+            height: desktop.height,
+            scaleX100: desktop.scaleX100,
+            client: client
+        )
+    }
+
+    private func refreshFleet() async {
+        guard let client = context.store.client else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            fleet = try await client.get("/api/v1/desktops", as: DesktopListDTO.self)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func createDesktop(name: String, os: String, cpus: Int, memMb: Int64, autoStart: Bool) async {
+        guard let client = context.store.client else { return }
+        actionPending = true
+        defer { actionPending = false }
+        let payload: [String: Any] = [
+            "name": name,
+            "os": os,
+            "cpus": cpus,
+            "memory_mb": memMb,
+            "auto_start": autoStart,
+        ]
+        do {
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            let data = try await client.request("POST", "/api/v1/desktops", body: body)
+            let created = try JSONDecoder().decode(DesktopVmDTO.self, from: data)
+            await refreshFleet()
+            context.navigate("/desktops/\(created.id)")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func startDesktop(_ id: String) async {
+        guard let client = context.store.client else { return }
+        actionPending = true
+        defer { actionPending = false }
+        do {
+            _ = try await client.request("POST", "/api/v1/desktops/\(id)/start", timeout: 30)
+            await refreshFleet()
+            syncConnectionForSelection()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func stopDesktop(_ id: String) async {
+        guard let client = context.store.client else { return }
+        actionPending = true
+        defer { actionPending = false }
+        connection.close()
+        connectedDesktopId = nil
+        do {
+            _ = try await client.request("POST", "/api/v1/desktops/\(id)/stop")
+            await refreshFleet()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func deleteDesktop(_ id: String) async {
+        guard let client = context.store.client else { return }
+        actionPending = true
+        defer { actionPending = false }
+        if connectedDesktopId == id {
+            connection.close()
+            connectedDesktopId = nil
+        }
+        do {
+            _ = try await client.request("DELETE", "/api/v1/desktops/\(id)")
+            await refreshFleet()
+            if selectedId == id { context.navigate("/desktops") }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func setControlMode(_ id: String, mode: String) async {
+        guard let client = context.store.client else { return }
+        do {
+            let body = try JSONSerialization.data(withJSONObject: ["control_mode": mode])
+            _ = try await client.request("PATCH", "/api/v1/desktops/\(id)/control", body: body)
+            await refreshFleet()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func createSnapshot(_ desktop: DesktopVmDTO) async {
+        guard let client = context.store.client else { return }
+        actionPending = true
+        defer { actionPending = false }
+        do {
+            let body = try JSONSerialization.data(withJSONObject: ["name": "checkpoint-\(desktop.snapshots.count + 1)"])
+            _ = try await client.request("POST", "/api/v1/desktops/\(desktop.id)/snapshots", body: body)
+            await refreshFleet()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func restoreSnapshot(_ id: String, snapshotId: String) async {
+        guard let client = context.store.client else { return }
+        actionPending = true
+        defer { actionPending = false }
+        if connectedDesktopId == id {
+            connection.close()
+            connectedDesktopId = nil
+        }
+        do {
+            _ = try await client.request("POST", "/api/v1/desktops/\(id)/snapshots/\(snapshotId)/restore", timeout: 30)
+            await refreshFleet()
+            syncConnectionForSelection()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct DesktopSidebarView: View {
+    @Environment(\.vesperTheme) private var theme
+    let desktops: [DesktopVmDTO]
+    let selectedId: String?
+    let onSelect: (String) -> Void
+    let onFleet: () -> Void
+    let onNew: () -> Void
+
+    var body: some View {
+        let p = theme.palette
+        let running = desktops.filter { $0.state == "running" }
+        let stopped = desktops.filter { $0.state != "running" }
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Desktops")
+                    .font(.system(size: 13.5, weight: .semibold))
+                Spacer()
+                Button("Fleet", action: onFleet)
+                    .buttonStyle(.vesper())
+                Button("+ VM", action: onNew)
+                    .buttonStyle(.vesper(.primary))
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !running.isEmpty {
+                        sectionHeader("RUNNING (\(running.count))")
+                        ForEach(running) { vm in row(vm) }
+                    }
+                    if !stopped.isEmpty {
+                        sectionHeader("STOPPED (\(stopped.count))")
+                        ForEach(stopped) { vm in row(vm) }
+                    }
+                    if desktops.isEmpty {
+                        Text("No desktops yet. Click + VM to launch a Linux desktop.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.tertiaryText)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(theme.palette.tertiaryText)
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+    }
+
+    private func row(_ vm: DesktopVmDTO) -> some View {
+        let p = theme.palette
+        let active = selectedId == vm.id
+        return Button { onSelect(vm.id) } label: {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(vm.state == "running" ? Color.green : Color.gray)
+                    .frame(width: 7, height: 7)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(vm.name)
+                        .font(.system(size: 12, weight: active ? .semibold : .regular))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                    Text("\(vm.os) · \(vm.controlMode == "you" ? "Solo" : vm.controlMode)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(p.secondaryText)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(active ? p.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+    }
+}
+
+private struct NewDesktopSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let capabilities: DesktopCapabilitiesDTO
+    let onCreate: (String, String, Int, Int64, Bool) -> Void
+
+    @State private var name = "ubuntu-dev-gui"
+    @State private var os = "linux"
+    @State private var cpus = 4
+    @State private var memoryGb = 4
+    @State private var autoStart = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("New Desktop MicroVM")
+                .font(.system(size: 16, weight: .semibold))
+
+            TextField("Name", text: $name)
+                .textFieldStyle(.roundedBorder)
+
+            Picker("Guest OS", selection: $os) {
+                Text("Linux (Wayland · labwc)").tag("linux")
+                Text("macOS (Planned · PR 4)").tag("macos")
+                Text("Windows 11 ARM64 (Planned · PR 5)").tag("windows")
+            }
+
+            HStack {
+                Stepper("vCPUs: \(cpus)", value: $cpus, in: 1...12)
+                Spacer()
+                Stepper("RAM: \(memoryGb) GB", value: $memoryGb, in: 2...16, step: 2)
+            }
+
+            Toggle("Start immediately (Solo mode)", isOn: $autoStart)
+
+            if os == "linux" && !capabilities.hasDesktopImage {
+                Text("desktop-base.erofs not found yet — uncheck Start immediately or run deploy/microvm/build-images.sh --desktop-rootfs.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Create") {
+                    onCreate(name, os, cpus, Int64(memoryGb) * 1024, autoStart)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(os != "linux")
+            }
+        }
+        .padding(20)
+        .frame(width: 400)
+    }
+}

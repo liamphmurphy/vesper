@@ -53,6 +53,9 @@ public struct NativeRouteRegistry: Sendable {
         // The Dev workspace terminal (SwiftTerm on the workspace's PTY socket or Step Into Run chat microVM).
         NativeRoute("/dev/chat/:chatId", .dev),
         NativeRoute("/dev", .dev),
+        // Native graphical microVM Fleet Deck & Solo-First Desktop Metal viewer.
+        NativeRoute("/desktops/:id", .desktopDetail),
+        NativeRoute("/desktops", .desktops),
         // Native HTTP client workbench.
         NativeRoute("/http", .http),
         // Local Meeting Recorder and Agent Eval Studio.
