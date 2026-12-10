@@ -149,6 +149,17 @@ impl<D: Dial> Client<D> {
         self.call_unit(OP_START_NIX_DAEMON, Some(&Empty {})).await
     }
 
+    /// Starts (or ensures) the headless Wayland desktop compositor inside the
+    /// guest and returns the active display geometry and vsock port.
+    pub async fn start_desktop(&self, req: &StartDesktopReq) -> Result<StartDesktopResp> {
+        self.call(OP_START_DESKTOP, Some(req)).await
+    }
+
+    /// Stops the headless Wayland desktop compositor inside the guest.
+    pub async fn stop_desktop(&self) -> Result<()> {
+        self.call_unit(OP_STOP_DESKTOP, Some(&Empty {})).await
+    }
+
     pub async fn start_dockerd(&self, registry_mirror: &str) -> Result<()> {
         let req = StartDockerdReq {
             registry_mirror: registry_mirror.to_owned(),

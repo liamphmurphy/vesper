@@ -12,6 +12,7 @@ auto=false
 check_only=false
 build_kernel=false
 build_rootfs=false
+build_desktop_rootfs=false
 
 for arg in "$@"; do
   case "$arg" in
@@ -20,11 +21,12 @@ for arg in "$@"; do
     --check) check_only=true ;;
     --kernel) build_kernel=true ;;
     --rootfs) build_rootfs=true ;;
+    --desktop-rootfs) build_desktop_rootfs=true ;;
     *) echo "unknown flag: $arg" >&2; exit 2 ;;
   esac
 done
 
-if [[ "$build_kernel" = false && "$build_rootfs" = false ]]; then
+if [[ "$build_kernel" = false && "$build_rootfs" = false && "$build_desktop_rootfs" = false ]]; then
   build_kernel=true
   build_rootfs=true
 fi
@@ -121,13 +123,27 @@ EOF
   } | sha256_stdin
 }
 
+compute_desktop_rootfs_inputs_hash() {
+  local rootfs_hash="$1"
+  {
+    printf 'format=desktop-rootfs-inputs-v1\n'
+    printf 'rootfs_inputs=%s\n' "${rootfs_hash}"
+    for rel in deploy/microvm/desktop-rootfs.Dockerfile deploy/microvm/labwc-rc.xml; do
+      printf '%s  %s\n' "$(sha256_file "${repo_root}/${rel}")" "${rel}"
+    done
+  } | sha256_stdin
+}
+
 kernel_inputs_hash=""
 base_inputs_hash=""
 rootfs_inputs_hash=""
+desktop_rootfs_inputs_hash=""
 need_kernel=false
 need_rootfs=false
+need_desktop_rootfs=false
 kernel_reason="up-to-date"
 rootfs_reason="up-to-date"
+desktop_rootfs_reason="up-to-date"
 
 if [[ "${build_kernel}" = true ]]; then
   kernel_inputs_hash="$(compute_kernel_inputs_hash)"
@@ -148,9 +164,12 @@ if [[ "${build_kernel}" = true ]]; then
   fi
 fi
 
-if [[ "${build_rootfs}" = true ]]; then
+if [[ "${build_rootfs}" = true || "${build_desktop_rootfs}" = true ]]; then
   base_inputs_hash="$(compute_base_inputs_hash)"
   rootfs_inputs_hash="$(compute_rootfs_inputs_hash "${base_inputs_hash}")"
+fi
+
+if [[ "${build_rootfs}" = true ]]; then
   if [[ "${force}" = true ]]; then
     need_rootfs=true
     rootfs_reason="forced"
@@ -166,6 +185,26 @@ if [[ "${build_rootfs}" = true ]]; then
   elif [[ "$(read_trimmed_file "${out_dir}/agent-base.erofs.inputs.sha256")" != "${rootfs_inputs_hash}" ]]; then
     need_rootfs=true
     rootfs_reason="rootfs inputs changed"
+  fi
+fi
+
+if [[ "${build_desktop_rootfs}" = true ]]; then
+  desktop_rootfs_inputs_hash="$(compute_desktop_rootfs_inputs_hash "${rootfs_inputs_hash}")"
+  if [[ "${force}" = true ]]; then
+    need_desktop_rootfs=true
+    desktop_rootfs_reason="forced"
+  elif [[ "${auto}" = false ]]; then
+    need_desktop_rootfs=true
+    desktop_rootfs_reason="requested"
+  elif [[ ! -s "${out_dir}/desktop-base.erofs" ]]; then
+    need_desktop_rootfs=true
+    desktop_rootfs_reason="desktop-base.erofs missing"
+  elif [[ ! -s "${out_dir}/desktop-base.erofs.sha256" ]]; then
+    need_desktop_rootfs=true
+    desktop_rootfs_reason="desktop-base.erofs.sha256 missing"
+  elif [[ "$(read_trimmed_file "${out_dir}/desktop-base.erofs.inputs.sha256")" != "${desktop_rootfs_inputs_hash}" ]]; then
+    need_desktop_rootfs=true
+    desktop_rootfs_reason="desktop rootfs inputs changed"
   fi
 fi
 
@@ -185,21 +224,31 @@ if [[ "${check_only}" = true ]]; then
     fi
     printf 'base_image_inputs=%s\n' "${base_inputs_hash}"
   fi
+  if [[ "${build_desktop_rootfs}" = true ]]; then
+    if [[ "${need_desktop_rootfs}" = true ]]; then
+      printf 'desktop-rootfs: rebuild (%s) [inputs=%s]\n' "${desktop_rootfs_reason}" "${desktop_rootfs_inputs_hash}"
+    else
+      printf 'desktop-rootfs: up-to-date [inputs=%s]\n' "${desktop_rootfs_inputs_hash}"
+    fi
+  fi
   exit 0
 fi
 
-if [[ "${need_kernel}" = false && "${need_rootfs}" = false ]]; then
+if [[ "${need_kernel}" = false && "${need_rootfs}" = false && "${need_desktop_rootfs}" = false ]]; then
   if [[ "${build_kernel}" = true ]]; then
     echo "Kernel up to date at ${out_dir}/vmlinux."
   fi
   if [[ "${build_rootfs}" = true ]]; then
     echo "Rootfs up to date at ${out_dir}/agent-base.erofs."
   fi
+  if [[ "${build_desktop_rootfs}" = true ]]; then
+    echo "Desktop rootfs up to date at ${out_dir}/desktop-base.erofs."
+  fi
   exit 0
 fi
 
 if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-  echo "error: Docker is required to rebuild microVM images (kernel=${need_kernel}, rootfs=${need_rootfs}), but the Docker daemon is not reachable." >&2
+  echo "error: Docker is required to rebuild microVM images (kernel=${need_kernel}, rootfs=${need_rootfs}, desktop_rootfs=${need_desktop_rootfs}), but the Docker daemon is not reachable." >&2
   exit 1
 fi
 
@@ -217,8 +266,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Only the rootfs is built from the base image; a kernel-only build skips it.
-if [[ "${need_rootfs}" = true ]]; then
+# Only the rootfs / desktop-rootfs need the base image; a kernel-only build skips it.
+if [[ "${need_rootfs}" = true || "${need_desktop_rootfs}" = true ]]; then
   need_base_image=false
   if ! docker image inspect "${base_image}" >/dev/null 2>&1; then
     need_base_image=true
@@ -252,8 +301,8 @@ elif [[ "${build_kernel}" = true ]]; then
   echo "Kernel already up to date at ${out_dir}/vmlinux (pass --force --kernel to rebuild)."
 fi
 
-if [[ "${need_rootfs}" = true ]]; then
-  echo "Cross-compiling Rust guest binaries (vesper-guest-agent, mac, screenshot; static linux/arm64 musl) (${rootfs_reason})..."
+if [[ "${need_rootfs}" = true || "${need_desktop_rootfs}" = true ]]; then
+  echo "Cross-compiling Rust guest binaries (vesper-guest-agent, mac, screenshot; static linux/arm64 musl)..."
   "${repo_root}/scripts/build-rust-guest-agent.sh" --out-dir "${tmpdir}" >/dev/null
 
   echo "Building rootfs stage image..."
@@ -263,8 +312,10 @@ if [[ "${need_rootfs}" = true ]]; then
     -f "${script_dir}/rootfs.Dockerfile" \
     -t vesper/agent-rootfs:dev \
     "${tmpdir}"
+fi
 
-  echo "Packing agent-base.erofs -> ${out_dir}/agent-base.erofs ..."
+if [[ "${need_rootfs}" = true ]]; then
+  echo "Packing agent-base.erofs -> ${out_dir}/agent-base.erofs (${rootfs_reason})..."
   rootfs_cid="$(docker create --platform linux/arm64 vesper/agent-rootfs:dev)"
   docker volume create "${erofs_vol}" >/dev/null
   docker export "${rootfs_cid}" | docker run --rm -i --platform linux/arm64 \
@@ -282,10 +333,50 @@ if [[ "${need_rootfs}" = true ]]; then
       mv -f /out/agent-base.erofs.tmp /out/agent-base.erofs
       rm -rf /work/rootfs
     '
+  docker rm -f "${rootfs_cid}" >/dev/null 2>&1 || true
+  rootfs_cid=""
   write_sha256_sidecar "${out_dir}/agent-base.erofs"
   write_file_atomic "${out_dir}/agent-base.erofs.inputs.sha256" "${rootfs_inputs_hash}"
 elif [[ "${build_rootfs}" = true ]]; then
   echo "Rootfs already up to date at ${out_dir}/agent-base.erofs (pass --force --rootfs to rebuild)."
+fi
+
+if [[ "${need_desktop_rootfs}" = true ]]; then
+  echo "Building desktop rootfs stage image (${desktop_rootfs_reason})..."
+  cp "${script_dir}/labwc-rc.xml" "${tmpdir}/labwc-rc.xml"
+  docker build \
+    --platform linux/arm64 \
+    --build-arg "ROOTFS_IMAGE=vesper/agent-rootfs:dev" \
+    -f "${script_dir}/desktop-rootfs.Dockerfile" \
+    -t vesper/desktop-rootfs:dev \
+    "${tmpdir}"
+
+  echo "Packing desktop-base.erofs -> ${out_dir}/desktop-base.erofs ..."
+  rootfs_cid="$(docker create --platform linux/arm64 vesper/desktop-rootfs:dev)"
+  docker volume create "${erofs_vol}" >/dev/null 2>&1 || true
+  docker export "${rootfs_cid}" | docker run --rm -i --platform linux/arm64 \
+    -v "${erofs_vol}:/work" \
+    -v "${out_dir}:/out" \
+    alpine:3.24 sh -euxc '
+      apk add --no-cache erofs-utils tar >/dev/null
+      rm -rf /work/rootfs
+      mkdir -p /work/rootfs
+      tar --numeric-owner -xf - -C /work/rootfs
+      rm -f /work/rootfs/.dockerenv
+      mkdir -p /work/rootfs/dev /work/rootfs/proc /work/rootfs/sys /work/rootfs/tmp /work/rootfs/run /work/rootfs/mnt /work/rootfs/run/user/1000
+      chmod 1777 /work/rootfs/tmp
+      chmod 0700 /work/rootfs/run/user/1000
+      chown 1000:1000 /work/rootfs/run/user/1000
+      mkfs.erofs -zlz4hc /out/desktop-base.erofs.tmp /work/rootfs
+      mv -f /out/desktop-base.erofs.tmp /out/desktop-base.erofs
+      rm -rf /work/rootfs
+    '
+  docker rm -f "${rootfs_cid}" >/dev/null 2>&1 || true
+  rootfs_cid=""
+  write_sha256_sidecar "${out_dir}/desktop-base.erofs"
+  write_file_atomic "${out_dir}/desktop-base.erofs.inputs.sha256" "${desktop_rootfs_inputs_hash}"
+elif [[ "${build_desktop_rootfs}" = true ]]; then
+  echo "Desktop rootfs already up to date at ${out_dir}/desktop-base.erofs (pass --force --desktop-rootfs to rebuild)."
 fi
 
 ls -lh "${out_dir}"
