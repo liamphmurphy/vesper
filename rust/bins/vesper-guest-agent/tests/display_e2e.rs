@@ -1,0 +1,663 @@
+//! End-to-end tests for the guest display stack:
+//! 1. `start_desktop` / `stop_desktop` RPCs + full `PORT_DISPLAY` binary
+//!    session (handshake, damage tiles, resize, pointer/key/scroll, clipboard, ping/pong).
+//! 2. Pure-Rust `WaylandBackend` wired against an in-process mock wlroots
+//!    compositor speaking real Wayland wire messages + `SCM_RIGHTS` memfd buffers.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{self, Seek, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use tokio::io::DuplexStream;
+use tokio_util::sync::CancellationToken;
+use vesper_guest_agent::agent::AgentServer;
+use vesper_guest_agent::display::DesktopManager;
+use vesper_guest_agent::display::wayland::{
+    CapturedFrame, DisplayBackend, DisplayGeometry, WaylandBackend,
+};
+use vesper_guest_agent::display::wl_wire::{WlBuilder, WlConn, WlReader};
+use vesper_guest_proto::display::{
+    CAP_CLIPBOARD, CAP_RAW_BGRA, CAP_RESIZE, DISPLAY_PROTO_VERSION, DisplayClientMsg,
+    DisplayServerMsg, PixelFormat, ScrollAxis, Tile, TileEncoding, read_server_msg,
+    write_client_msg,
+};
+use vesper_guest_proto::{Client, Dial, PORT_DISPLAY, StartDesktopReq};
+
+#[derive(Debug, Default)]
+struct RecordedInputs {
+    resizes: Vec<(u32, u32, u16)>,
+    moves: Vec<(u32, u32, u32, u32)>,
+    buttons: Vec<(u32, bool)>,
+    scrolls: Vec<(ScrollAxis, i32)>,
+    keys: Vec<(u32, bool)>,
+    modifiers: Vec<(u32, u32, u32, u32)>,
+    host_clipboard: Vec<(String, Bytes)>,
+    guest_clipboard_queue: Vec<(String, Bytes)>,
+}
+
+struct FakeBackend {
+    geom: DisplayGeometry,
+    recorded: Arc<Mutex<RecordedInputs>>,
+    sent_initial: bool,
+}
+
+impl DisplayBackend for FakeBackend {
+    fn geometry(&self) -> DisplayGeometry {
+        self.geom
+    }
+
+    fn capabilities(&self) -> u32 {
+        CAP_RAW_BGRA | CAP_RESIZE | CAP_CLIPBOARD
+    }
+
+    fn capture_frame(&mut self, full_keyframe: bool) -> Result<Option<CapturedFrame>, String> {
+        if !full_keyframe && self.sent_initial {
+            return Ok(None);
+        }
+        self.sent_initial = true;
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+            stride: 8,
+            encoding: TileEncoding::RawBgra,
+            data: Bytes::from(vec![
+                0x11, 0x22, 0x33, 0xFF, 0x44, 0x55, 0x66, 0xFF, 0, 0, 0, 0xFF, 1, 2, 3, 0xFF,
+            ]),
+        };
+        Ok(Some(CapturedFrame {
+            timestamp_us: 123_456,
+            width: self.geom.width,
+            height: self.geom.height,
+            scale_x100: self.geom.scale_x100,
+            tiles: vec![tile],
+        }))
+    }
+
+    fn resize(
+        &mut self,
+        width: u32,
+        height: u32,
+        scale_x100: u16,
+    ) -> Result<DisplayGeometry, String> {
+        self.geom = DisplayGeometry {
+            width,
+            height,
+            scale_x100,
+        };
+        self.recorded
+            .lock()
+            .unwrap()
+            .resizes
+            .push((width, height, scale_x100));
+        self.sent_initial = false;
+        Ok(self.geom)
+    }
+
+    fn pointer_move(&mut self, x: u32, y: u32, extent_w: u32, extent_h: u32) -> Result<(), String> {
+        self.recorded
+            .lock()
+            .unwrap()
+            .moves
+            .push((x, y, extent_w, extent_h));
+        Ok(())
+    }
+
+    fn pointer_button(&mut self, button: u32, pressed: bool) -> Result<(), String> {
+        self.recorded
+            .lock()
+            .unwrap()
+            .buttons
+            .push((button, pressed));
+        Ok(())
+    }
+
+    fn pointer_scroll(&mut self, axis: ScrollAxis, delta_120: i32) -> Result<(), String> {
+        self.recorded
+            .lock()
+            .unwrap()
+            .scrolls
+            .push((axis, delta_120));
+        Ok(())
+    }
+
+    fn key_event(&mut self, evdev_keycode: u32, pressed: bool) -> Result<(), String> {
+        self.recorded
+            .lock()
+            .unwrap()
+            .keys
+            .push((evdev_keycode, pressed));
+        Ok(())
+    }
+
+    fn modifiers(
+        &mut self,
+        depressed: u32,
+        latched: u32,
+        locked: u32,
+        group: u32,
+    ) -> Result<(), String> {
+        self.recorded
+            .lock()
+            .unwrap()
+            .modifiers
+            .push((depressed, latched, locked, group));
+        Ok(())
+    }
+
+    fn set_clipboard(&mut self, mime_type: String, data: Bytes) -> Result<(), String> {
+        self.recorded
+            .lock()
+            .unwrap()
+            .host_clipboard
+            .push((mime_type, data));
+        Ok(())
+    }
+
+    fn poll_clipboard(&mut self) -> Result<Option<(String, Bytes)>, String> {
+        Ok(self.recorded.lock().unwrap().guest_clipboard_queue.pop())
+    }
+}
+
+fn rpc_client(srv: Arc<AgentServer>) -> Client<impl Dial<Conn = DuplexStream>> {
+    Client::new(move || {
+        let srv = Arc::clone(&srv);
+        async move {
+            let (host, guest) = tokio::io::duplex(256 << 10);
+            tokio::spawn(async move { srv.handle_conn(guest).await });
+            Ok::<_, io::Error>(host)
+        }
+    })
+}
+
+#[tokio::test]
+async fn start_desktop_rpc_and_display_session_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorded = Arc::new(Mutex::new(RecordedInputs {
+        guest_clipboard_queue: vec![(
+            "text/plain;charset=utf-8".into(),
+            Bytes::from_static(b"copied-in-linux"),
+        )],
+        ..Default::default()
+    }));
+    let rec_factory = Arc::clone(&recorded);
+    let mgr = Arc::new(DesktopManager::with_backend_factory(
+        dir.path().to_path_buf(),
+        Arc::new(move |info| {
+            Ok(Box::new(FakeBackend {
+                geom: info.geometry,
+                recorded: Arc::clone(&rec_factory),
+                sent_initial: false,
+            }))
+        }),
+    ));
+
+    let cancel = CancellationToken::new();
+    let srv = Arc::new(AgentServer::new(cancel.clone()).with_desktop_manager(Arc::clone(&mgr)));
+    let rpc = rpc_client(Arc::clone(&srv));
+
+    // Start desktop via PORT_RPC.
+    let started = rpc
+        .start_desktop(&StartDesktopReq {
+            width: 1280,
+            height: 800,
+            scale_x100: 200,
+            session_cmd: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(started.port, PORT_DISPLAY);
+    assert_eq!(
+        (started.width, started.height, started.scale_x100),
+        (1280, 800, 200)
+    );
+
+    // Bind a Unix socket acting as PORT_DISPLAY.
+    let disp_sock = dir.path().join("display.sock");
+    let mut ln = tokio::net::UnixListener::bind(&disp_sock).unwrap();
+    let ln_mgr = Arc::clone(&mgr);
+    let ln_cancel = cancel.clone();
+    let ln_task = tokio::spawn(async move { ln_mgr.serve_listener(&mut ln, ln_cancel).await });
+
+    let mut conn = tokio::net::UnixStream::connect(&disp_sock).await.unwrap();
+    write_client_msg(
+        &mut conn,
+        &DisplayClientMsg::ClientHello {
+            proto_version: DISPLAY_PROTO_VERSION,
+            width: 1440,
+            height: 900,
+            scale_x100: 200,
+            preferred_encoding: TileEncoding::RawBgra,
+            capabilities: CAP_RAW_BGRA | CAP_RESIZE | CAP_CLIPBOARD,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Expect ServerHello with negotiated geometry.
+    let hello = read_server_msg(&mut conn).await.unwrap();
+    assert_eq!(
+        hello,
+        DisplayServerMsg::ServerHello {
+            proto_version: DISPLAY_PROTO_VERSION,
+            width: 1440,
+            height: 900,
+            scale_x100: 200,
+            pixel_format: PixelFormat::Bgra8888,
+            capabilities: CAP_RAW_BGRA | CAP_RESIZE | CAP_CLIPBOARD,
+        }
+    );
+
+    // Send input events + clipboard + ping.
+    write_client_msg(&mut conn, &DisplayClientMsg::Ping { nonce: 99 })
+        .await
+        .unwrap();
+    write_client_msg(
+        &mut conn,
+        &DisplayClientMsg::PointerMove {
+            x: 300,
+            y: 200,
+            extent_w: 1440,
+            extent_h: 900,
+        },
+    )
+    .await
+    .unwrap();
+    write_client_msg(
+        &mut conn,
+        &DisplayClientMsg::PointerButton {
+            button: 0x110,
+            pressed: true,
+        },
+    )
+    .await
+    .unwrap();
+    write_client_msg(
+        &mut conn,
+        &DisplayClientMsg::PointerScroll {
+            axis: ScrollAxis::Vertical,
+            delta_120: -120,
+        },
+    )
+    .await
+    .unwrap();
+    write_client_msg(
+        &mut conn,
+        &DisplayClientMsg::KeyEvent {
+            evdev_keycode: 30,
+            pressed: true,
+        },
+    )
+    .await
+    .unwrap();
+    write_client_msg(
+        &mut conn,
+        &DisplayClientMsg::Modifiers {
+            depressed: 1,
+            latched: 0,
+            locked: 0,
+            group: 0,
+        },
+    )
+    .await
+    .unwrap();
+    write_client_msg(
+        &mut conn,
+        &DisplayClientMsg::ClipboardSet {
+            mime_type: "text/plain;charset=utf-8".into(),
+            data: Bytes::from_static(b"from-macos"),
+        },
+    )
+    .await
+    .unwrap();
+    write_client_msg(
+        &mut conn,
+        &DisplayClientMsg::Resize {
+            width: 1920,
+            height: 1080,
+            scale_x100: 200,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Collect Pong, ClipboardData, and resized FrameTiles.
+    let mut got_pong = false;
+    let mut got_clip = false;
+    let mut got_resized_frame = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while !(got_pong && got_clip && got_resized_frame) {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(rem, read_server_msg(&mut conn))
+            .await
+            .unwrap()
+            .unwrap();
+        match msg {
+            DisplayServerMsg::Pong { nonce: 99, .. } => got_pong = true,
+            DisplayServerMsg::ClipboardData { mime_type, data } => {
+                assert_eq!(mime_type, "text/plain;charset=utf-8");
+                assert_eq!(data.as_ref(), b"copied-in-linux");
+                got_clip = true;
+            }
+            DisplayServerMsg::FrameTiles(ft) => {
+                assert!(!ft.tiles.is_empty());
+                if (ft.width, ft.height) == (1920, 1080) {
+                    got_resized_frame = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    {
+        let rec = recorded.lock().unwrap();
+        assert_eq!(rec.moves, vec![(300, 200, 1440, 900)]);
+        assert_eq!(rec.buttons, vec![(0x110, true)]);
+        assert_eq!(rec.scrolls, vec![(ScrollAxis::Vertical, -120)]);
+        assert_eq!(rec.keys, vec![(30, true)]);
+        assert_eq!(rec.modifiers, vec![(1, 0, 0, 0)]);
+        assert_eq!(
+            rec.host_clipboard,
+            vec![(
+                "text/plain;charset=utf-8".into(),
+                Bytes::from_static(b"from-macos")
+            )]
+        );
+        assert!(rec.resizes.contains(&(1920, 1080, 200)));
+    }
+
+    drop(conn);
+    rpc.stop_desktop().await.unwrap();
+    cancel.cancel();
+    let _ = ln_task.await;
+}
+
+/// Exercises the pure-Rust `WaylandBackend` against a real in-process mock
+/// wlroots compositor over `UnixStream::pair()` with real `SCM_RIGHTS` SHM FDs.
+#[test]
+fn wayland_backend_speaks_wlroots_wire_protocol_with_shm_capture_and_input() {
+    let (client_sock, server_sock) = UnixStream::pair().unwrap();
+
+    #[derive(Default)]
+    struct MockLog {
+        custom_mode: Option<(i32, i32, i32)>,
+        scale_fixed: Option<i32>,
+        pointer_moves: Vec<(u32, u32, u32, u32)>,
+        key_events: Vec<(u32, u32)>,
+        keymap_bytes: usize,
+    }
+    let log = Arc::new(Mutex::new(MockLog::default()));
+    let srv_log = Arc::clone(&log);
+
+    // Spawn mock wlroots compositor speaking binary Wayland wire protocol.
+    let server_thread = std::thread::spawn(move || {
+        let mut srv = WlConn::from_stream(server_sock).unwrap();
+        let mut registry_id = 0u32;
+        let mut shm_id = 0u32;
+        let mut screencopy_mgr_id = 0u32;
+        let mut output_mgr_id = 0u32;
+        let mut vptr_mgr_id = 0u32;
+        let mut vkbd_mgr_id = 0u32;
+        let mut vptr_id = 0u32;
+        let mut vkbd_id = 0u32;
+        let mut shm_file: Option<std::fs::File> = None;
+        let mut cfg_id = 0u32;
+        let mut cfg_head_id = 0u32;
+        let mut out_w: u32 = 4;
+        let mut out_h: u32 = 4;
+
+        while let Ok(mut msg) = srv.recv() {
+            match (msg.object_id, msg.opcode) {
+                // wl_display::sync(callback_id)
+                (1, 0) => {
+                    let mut rd = WlReader::new(&mut msg);
+                    let cb = rd.u32().unwrap();
+                    srv.send(&WlBuilder::new().put_u32(0).finish(cb, 0))
+                        .unwrap();
+                }
+                // wl_display::get_registry(registry_id)
+                (1, 1) => {
+                    let mut rd = WlReader::new(&mut msg);
+                    registry_id = rd.u32().unwrap();
+                    let globals = [
+                        (1u32, "wl_shm", 1u32),
+                        (2, "wl_seat", 7),
+                        (3, "wl_output", 4),
+                        (4, "zwlr_screencopy_manager_v1", 3),
+                        (5, "zwlr_output_manager_v1", 4),
+                        (6, "zwlr_virtual_pointer_manager_v1", 2),
+                        (7, "zwp_virtual_keyboard_manager_v1", 1),
+                    ];
+                    for (name, iface, ver) in globals {
+                        srv.send(
+                            &WlBuilder::new()
+                                .put_u32(name)
+                                .put_str(iface)
+                                .put_u32(ver)
+                                .finish(registry_id, 0),
+                        )
+                        .unwrap();
+                    }
+                }
+                // wl_registry::bind(name, iface, version, id)
+                (id, 0) if id == registry_id => {
+                    let mut rd = WlReader::new(&mut msg);
+                    let _name = rd.u32().unwrap();
+                    let iface = rd.str().unwrap();
+                    let _ver = rd.u32().unwrap();
+                    let new_id = rd.u32().unwrap();
+                    match iface.as_str() {
+                        "wl_shm" => shm_id = new_id,
+                        "zwlr_screencopy_manager_v1" => screencopy_mgr_id = new_id,
+                        "zwlr_output_manager_v1" => {
+                            output_mgr_id = new_id;
+                            // Announce headless head (server-allocated id 0xFF00_0001) + done(serial=7)
+                            srv.send(
+                                &WlBuilder::new()
+                                    .put_u32(0xFF00_0001)
+                                    .finish(output_mgr_id, 0),
+                            )
+                            .unwrap();
+                            srv.send(&WlBuilder::new().put_u32(7).finish(output_mgr_id, 1))
+                                .unwrap();
+                        }
+                        "zwlr_virtual_pointer_manager_v1" => vptr_mgr_id = new_id,
+                        "zwp_virtual_keyboard_manager_v1" => vkbd_mgr_id = new_id,
+                        _ => {}
+                    }
+                }
+                // wl_shm::create_pool(pool_id, fd, size)
+                (id, 0) if id == shm_id => {
+                    let mut rd = WlReader::new(&mut msg);
+                    let _pool_id = rd.u32().unwrap();
+                    let _size = rd.i32().unwrap();
+                    let fd = rd.take_fd().unwrap();
+                    shm_file = Some(std::fs::File::from(fd));
+                }
+                // zwlr_virtual_pointer_manager_v1::create_virtual_pointer(seat, id)
+                (id, 0) if id == vptr_mgr_id => {
+                    let mut rd = WlReader::new(&mut msg);
+                    let _seat = rd.u32().unwrap();
+                    vptr_id = rd.u32().unwrap();
+                }
+                // zwp_virtual_keyboard_manager_v1::create_virtual_keyboard(seat, id)
+                (id, 0) if id == vkbd_mgr_id => {
+                    let mut rd = WlReader::new(&mut msg);
+                    let _seat = rd.u32().unwrap();
+                    vkbd_id = rd.u32().unwrap();
+                }
+                // zwp_virtual_keyboard_v1::keymap(fmt, fd, size)
+                (id, 0) if id == vkbd_id => {
+                    let mut rd = WlReader::new(&mut msg);
+                    let _fmt = rd.u32().unwrap();
+                    let size = rd.u32().unwrap() as usize;
+                    let _fd = rd.take_fd().unwrap();
+                    srv_log.lock().unwrap().keymap_bytes = size;
+                }
+                // zwp_virtual_keyboard_v1::key(time, key, state)
+                (id, 1) if id == vkbd_id => {
+                    let mut rd = WlReader::new(&mut msg);
+                    let _time = rd.u32().unwrap();
+                    let key = rd.u32().unwrap();
+                    let state = rd.u32().unwrap();
+                    srv_log.lock().unwrap().key_events.push((key, state));
+                }
+                // zwlr_virtual_pointer_v1::motion_absolute(time, x, y, x_ext, y_ext)
+                (id, 1) if id == vptr_id => {
+                    let mut rd = WlReader::new(&mut msg);
+                    let _time = rd.u32().unwrap();
+                    let x = rd.u32().unwrap();
+                    let y = rd.u32().unwrap();
+                    let x_ext = rd.u32().unwrap();
+                    let y_ext = rd.u32().unwrap();
+                    srv_log
+                        .lock()
+                        .unwrap()
+                        .pointer_moves
+                        .push((x, y, x_ext, y_ext));
+                }
+                // zwlr_screencopy_manager_v1::capture_output(frame_id, overlay_cursor, output)
+                (id, 0) if id == screencopy_mgr_id => {
+                    let mut rd = WlReader::new(&mut msg);
+                    let frame_id = rd.u32().unwrap();
+                    // Send buffer(ARGB8888=0, out_w, out_h, out_w*4) + buffer_done
+                    srv.send(
+                        &WlBuilder::new()
+                            .put_u32(0)
+                            .put_u32(out_w)
+                            .put_u32(out_h)
+                            .put_u32(out_w * 4)
+                            .finish(frame_id, 0),
+                    )
+                    .unwrap();
+                    srv.send(&WlBuilder::new().finish(frame_id, 6)).unwrap();
+                }
+                // zwlr_screencopy_frame_v1::copy (0) or copy_with_damage (2)
+                (frame_id, op)
+                    if (op == 0 || op == 2)
+                        && frame_id != cfg_id
+                        && frame_id != cfg_head_id
+                        && frame_id != output_mgr_id
+                        && frame_id != vptr_id
+                        && frame_id != vkbd_id =>
+                {
+                    // Paint a recognizable BGRA pattern into the client's shared memfd!
+                    if let Some(f) = shm_file.as_mut() {
+                        let _ = f.seek(std::io::SeekFrom::Start(0));
+                        let total = (out_w * out_h) as usize;
+                        let mut pixels = Vec::with_capacity(total * 4);
+                        for _ in 0..total {
+                            pixels.extend_from_slice(&[0x10, 0x20, 0x30, 0xFF]);
+                        }
+                        let _ = f.write_all(&pixels);
+                        let _ = f.flush();
+                    }
+                    // Emit flags(0), damage(0, 0, 2, 2), ready(0, 0, 0)
+                    srv.send(&WlBuilder::new().put_u32(0).finish(frame_id, 1))
+                        .unwrap();
+                    srv.send(
+                        &WlBuilder::new()
+                            .put_u32(0)
+                            .put_u32(0)
+                            .put_u32(2)
+                            .put_u32(2)
+                            .finish(frame_id, 4),
+                    )
+                    .unwrap();
+                    srv.send(
+                        &WlBuilder::new()
+                            .put_u32(0)
+                            .put_u32(0)
+                            .put_u32(0)
+                            .finish(frame_id, 2),
+                    )
+                    .unwrap();
+                }
+                // zwlr_output_manager_v1::create_configuration(cfg_id, serial)
+                (id, 0) if id == output_mgr_id => {
+                    let mut rd = WlReader::new(&mut msg);
+                    cfg_id = rd.u32().unwrap();
+                }
+                // zwlr_output_configuration_v1::enable_head(head_cfg_id, head)
+                (id, 0) if id == cfg_id => {
+                    let mut rd = WlReader::new(&mut msg);
+                    cfg_head_id = rd.u32().unwrap();
+                }
+                // zwlr_output_configuration_head_v1::set_custom_mode(w, h, refresh)
+                (id, 1) if id == cfg_head_id => {
+                    let mut rd = WlReader::new(&mut msg);
+                    let w = rd.i32().unwrap();
+                    let h = rd.i32().unwrap();
+                    let r = rd.i32().unwrap();
+                    out_w = w as u32;
+                    out_h = h as u32;
+                    srv_log.lock().unwrap().custom_mode = Some((w, h, r));
+                }
+                // zwlr_output_configuration_head_v1::set_scale(fixed)
+                (id, 4) if id == cfg_head_id => {
+                    let mut rd = WlReader::new(&mut msg);
+                    srv_log.lock().unwrap().scale_fixed = Some(rd.i32().unwrap());
+                }
+                // zwlr_output_configuration_v1::apply()
+                (id, 2) if id == cfg_id => {
+                    // succeeded (opcode 0)
+                    srv.send(&WlBuilder::new().finish(cfg_id, 0)).unwrap();
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let conn = WlConn::from_stream(client_sock).unwrap();
+    let mut backend = WaylandBackend::from_conn(
+        conn,
+        DisplayGeometry {
+            width: 4,
+            height: 4,
+            scale_x100: 200,
+        },
+    )
+    .unwrap();
+
+    // 1. Capture damaged 2x2 tile from memfd SHM painted by mock compositor.
+    let frame = backend.capture_frame(false).unwrap().unwrap();
+    assert_eq!((frame.width, frame.height), (4, 4));
+    assert_eq!(frame.tiles.len(), 1);
+    assert_eq!(
+        (
+            frame.tiles[0].x,
+            frame.tiles[0].y,
+            frame.tiles[0].width,
+            frame.tiles[0].height
+        ),
+        (0, 0, 2, 2)
+    );
+    assert_eq!(&frame.tiles[0].data[0..4], &[0x10, 0x20, 0x30, 0xFF]);
+
+    // 2. Dynamic Retina resize via zwlr_output_manager_v1.
+    let resized = backend.resize(8, 6, 200).unwrap();
+    assert_eq!(
+        (resized.width, resized.height, resized.scale_x100),
+        (8, 6, 200)
+    );
+
+    // 3. Inject virtual pointer & keyboard events.
+    backend.pointer_move(4, 3, 8, 6).unwrap();
+    backend.key_event(30, true).unwrap();
+
+    // Trigger clean EOF on mock server so thread exits and releases assertions.
+    drop(backend);
+    server_thread.join().unwrap();
+
+    let rec = log.lock().unwrap();
+    assert!(rec.keymap_bytes > 500, "expected uploaded XKB keymap");
+    assert_eq!(rec.custom_mode, Some((8, 6, 60_000)));
+    assert_eq!(rec.scale_fixed, Some(512)); // 2.0 * 256
+    assert_eq!(rec.pointer_moves, vec![(4, 3, 8, 6)]);
+    assert_eq!(rec.key_events, vec![(30, 1)]);
+}

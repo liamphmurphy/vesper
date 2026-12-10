@@ -17,6 +17,9 @@ struct Args {
     /// optional Unix socket path instead of AF_VSOCK (for host testing)
     #[arg(long = "listen-unix", default_value = "")]
     listen_unix: String,
+    /// optional Unix socket path for PORT_DISPLAY instead of AF_VSOCK (for host testing)
+    #[arg(long = "display-unix", default_value = "")]
+    display_unix: String,
 }
 
 fn is_linux_pid1() -> bool {
@@ -89,8 +92,22 @@ async fn run(args: Args) -> ExitCode {
         init::start_orphan_reaper(&cancel, srv.execs());
     }
 
+    if !args.display_unix.is_empty() {
+        match tokio::net::UnixListener::bind(&args.display_unix) {
+            Ok(mut dln) => {
+                let desktop = Arc::clone(srv.desktop());
+                let dcancel = cancel.clone();
+                tokio::spawn(async move { desktop.serve_listener(&mut dln, dcancel).await });
+            }
+            Err(e) => {
+                tracing::error!(err = %e, "listen display unix failed");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
     let served = if args.listen_unix.is_empty() {
-        serve_vsock(&srv).await
+        serve_vsock(&srv, cancel.clone()).await
     } else {
         match tokio::net::UnixListener::bind(&args.listen_unix) {
             Ok(mut ln) => {
@@ -122,7 +139,7 @@ fn log_ready() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn serve_vsock(srv: &Arc<AgentServer>) -> Result<(), String> {
+async fn serve_vsock(srv: &Arc<AgentServer>, cancel: CancellationToken) -> Result<(), String> {
     let mut ln = match vsock::listen_vsock(vesper_guest_proto::PORT_RPC) {
         Ok(ln) => ln,
         Err(e) => {
@@ -130,6 +147,18 @@ async fn serve_vsock(srv: &Arc<AgentServer>) -> Result<(), String> {
             std::process::exit(1);
         }
     };
+    #[cfg(target_os = "linux")]
+    match vsock::listen_vsock(vesper_guest_proto::PORT_DISPLAY) {
+        Ok(mut display_ln) => {
+            let desktop = Arc::clone(srv.desktop());
+            tokio::spawn(async move { desktop.serve_listener(&mut display_ln, cancel).await });
+        }
+        Err(e) => {
+            tracing::warn!(err = %e, "listen display vsock failed; graphical desktop disabled");
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cancel;
     // Tell the host (CID 2) on PORT_READY that PORT_RPC is listening.
     tokio::spawn(vsock::notify_host_ready());
     log_ready();
@@ -137,7 +166,7 @@ async fn serve_vsock(srv: &Arc<AgentServer>) -> Result<(), String> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-async fn serve_vsock(_srv: &Arc<AgentServer>) -> Result<(), String> {
+async fn serve_vsock(_srv: &Arc<AgentServer>, _cancel: CancellationToken) -> Result<(), String> {
     match vsock::listen_vsock(vesper_guest_proto::PORT_RPC) {
         Ok(never) => match never {},
         Err(e) => {

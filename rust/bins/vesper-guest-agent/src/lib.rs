@@ -10,6 +10,7 @@
 //! `--listen-unix` for tests.
 
 pub mod agent; // agent.go: RPC dispatch, file ops, exec
+pub mod display; // headless Wayland (labwc) supervisor & PORT_DISPLAY streaming
 pub mod docker; // docker_guard.go, docker_linux.go, docker_bind_*.go
 pub mod exec_tracker; // agent.go's execTracker, shared with docker
 pub mod fileops; // fileops_unix.go

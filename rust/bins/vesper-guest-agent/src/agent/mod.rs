@@ -22,11 +22,12 @@ use tokio_util::sync::CancellationToken;
 use vesper_guest_proto::{
     CheckTcpPortReq, CheckTcpPortResp, DirEntry, DockerGuardReq, EnsureBridgeAliasesReq, ExecReq,
     FRAME_FILE_CHUNK, FRAME_FILE_EOF, FRAME_FILE_ERROR, FRAME_REQ, Frame, OpenDockerGuardResp,
-    PingResp, ReadFileReq, Request, StartDockerdReq, StatReq, UnlinkPathsReq, WalkDirReq,
-    WriteFilesReq, read_frame, write_error_response, write_frame, write_response,
+    PingResp, ReadFileReq, Request, StartDesktopReq, StartDockerdReq, StatReq, UnlinkPathsReq,
+    WalkDirReq, WriteFilesReq, read_frame, write_error_response, write_frame, write_response,
 };
 
 use crate::AGENT_VERSION;
+use crate::display::DesktopManager;
 use crate::exec_tracker::ExecTracker;
 use crate::fileops::goerr::{OsError, quote};
 use crate::fileops::{self, GUEST_WRITABLE_ROOTS, gopath, sys};
@@ -63,6 +64,7 @@ pub struct AgentServer {
     boot_ns: i64,
     execs: Arc<ExecTracker>,
     dns_stub: Arc<DnsStubConfig>,
+    desktop: Arc<DesktopManager>,
     req_seq: AtomicU64,
     shutdown: AtomicBool,
     /// Go's server context: cancelled on SIGTERM/SIGINT.
@@ -88,6 +90,7 @@ impl AgentServer {
             boot_ns,
             execs: Arc::new(ExecTracker::new()),
             dns_stub: Arc::new(DnsStubConfig::default()),
+            desktop: Arc::new(DesktopManager::new()),
             req_seq: AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
             cancel,
@@ -104,6 +107,16 @@ impl AgentServer {
     pub fn with_writable_roots(mut self, roots: Vec<String>) -> AgentServer {
         self.writable_roots = roots;
         self
+    }
+
+    /// Replaces the desktop manager (tests inject an in-memory backend).
+    pub fn with_desktop_manager(mut self, desktop: Arc<DesktopManager>) -> AgentServer {
+        self.desktop = desktop;
+        self
+    }
+
+    pub fn desktop(&self) -> &Arc<DesktopManager> {
+        &self.desktop
     }
 
     pub fn execs(&self) -> &Arc<ExecTracker> {
@@ -296,8 +309,24 @@ impl AgentServer {
                     listening: net::check_local_tcp_port(input.port).await,
                 }),
             },
+            gp::OP_START_DESKTOP => {
+                let input = req
+                    .v
+                    .as_ref()
+                    .and_then(|v| serde_json::from_str::<StartDesktopReq>(v.get()).ok())
+                    .unwrap_or_default();
+                match self.desktop.start_desktop(input).await {
+                    Ok(resp) => Reply::ok(&resp),
+                    Err(e) => Reply::Err(e),
+                }
+            }
+            gp::OP_STOP_DESKTOP => match self.desktop.stop_desktop().await {
+                Ok(()) => Reply::Empty,
+                Err(e) => Reply::Err(e),
+            },
             gp::OP_SHUTDOWN => {
                 self.shutdown.store(true, Ordering::SeqCst);
+                let _ = self.desktop.stop_desktop().await;
                 let _ = blocking(init::sync_and_drop_caches).await;
                 let ok = BTreeMap::from([("ok", true)]);
                 let _ = write_response(&mut conn, id, Some(&ok)).await;
