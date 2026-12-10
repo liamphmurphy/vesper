@@ -864,3 +864,116 @@ fn lru_cache_eviction_and_promotion() {
     assert!(cache.get("k2").is_none());
     assert!(cache.get("k3").is_some());
 }
+
+#[tokio::test]
+async fn resolve_code_graph_caches_dirty_overlay_until_contents_change() {
+    struct DynamicDirtyFetcher {
+        base_files: Vec<FileEntry>,
+        dirty_content: std::sync::Mutex<Vec<u8>>,
+    }
+    impl CodeGraphFetcher for DynamicDirtyFetcher {
+        fn read_all<'a>(&'a self, _ctx: &'a Ctx) -> BoxFuture<'a, Result<Vec<FileEntry>, String>> {
+            let files = self.base_files.clone();
+            Box::pin(async move { Ok(files) })
+        }
+        fn has_read_files(&self) -> bool {
+            true
+        }
+        fn read_files<'a>(
+            &'a self,
+            _ctx: &'a Ctx,
+            paths: &'a [String],
+        ) -> BoxFuture<'a, Result<Vec<FileEntry>, String>> {
+            let content = self.dirty_content.lock().unwrap().clone();
+            let out: Vec<FileEntry> = paths
+                .iter()
+                .map(|p| FileEntry {
+                    path: p.clone(),
+                    content: content.clone(),
+                })
+                .collect();
+            Box::pin(async move { Ok(out) })
+        }
+    }
+
+    let ctx = Ctx::new(CancellationToken::new());
+    let engine = TestCodeGraphEngine;
+    let cache = CodeGraphCache::new(4);
+    let fetcher = DynamicDirtyFetcher {
+        base_files: vec![FileEntry {
+            path: "a.go".to_string(),
+            content: b"package p\nfunc Base() {}\n".to_vec(),
+        }],
+        dirty_content: std::sync::Mutex::new(b"package p\nfunc DirtyV1() {}\n".to_vec()),
+    };
+
+    // Prime clean base commit in cache.
+    let (_, hit0) = resolve_code_graph_with_fetchers(
+        &ctx,
+        &engine,
+        &cache,
+        "r1:",
+        "sha-overlay",
+        &[],
+        &[],
+        &fetcher,
+    )
+    .await
+    .expect("prime base");
+    assert!(!hit0);
+
+    // First dirty query builds and caches the overlay.
+    let dirty_paths = vec!["a.go".to_string()];
+    let (idx1, hit1) = resolve_code_graph_with_fetchers(
+        &ctx,
+        &engine,
+        &cache,
+        "r1:",
+        "sha-overlay",
+        &dirty_paths,
+        &[],
+        &fetcher,
+    )
+    .await
+    .expect("first dirty overlay");
+    assert!(hit1);
+
+    // Second dirty query with unchanged contents must reuse the exact same Arc.
+    let (idx2, hit2) = resolve_code_graph_with_fetchers(
+        &ctx,
+        &engine,
+        &cache,
+        "r1:",
+        "sha-overlay",
+        &dirty_paths,
+        &[],
+        &fetcher,
+    )
+    .await
+    .expect("cached dirty overlay");
+    assert!(hit2);
+    assert!(
+        Arc::ptr_eq(&idx1, &idx2),
+        "expected dirty overlay cache hit to reuse the exact Arc<dyn CodeGraphIndex>"
+    );
+
+    // Changing dirty content invalidates the cached overlay immediately.
+    *fetcher.dirty_content.lock().unwrap() = b"package p\nfunc DirtyV2() {}\n".to_vec();
+    let (idx3, hit3) = resolve_code_graph_with_fetchers(
+        &ctx,
+        &engine,
+        &cache,
+        "r1:",
+        "sha-overlay",
+        &dirty_paths,
+        &[],
+        &fetcher,
+    )
+    .await
+    .expect("updated dirty overlay");
+    assert!(hit3);
+    assert!(
+        !Arc::ptr_eq(&idx1, &idx3),
+        "expected updated dirty file content to rebuild the overlay"
+    );
+}
