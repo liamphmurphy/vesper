@@ -69,6 +69,12 @@ pub enum Error {
         stage: &'static str,
         source: Box<Error>,
     },
+    #[error("display: frame too large ({len} > {max})")]
+    DisplayFrameTooLarge { len: usize, max: usize },
+    #[error("display: unknown message type 0x{0:02x}")]
+    DisplayUnknownMsgType(u8),
+    #[error("display: invalid message: {0}")]
+    DisplayInvalidMessage(&'static str),
 }
 
 impl From<io::Error> for Error {

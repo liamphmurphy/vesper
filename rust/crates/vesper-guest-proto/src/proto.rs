@@ -48,6 +48,8 @@ pub const PORT_READY: u32 = 1027;
 pub const PORT_DOCKER: u32 = 1028;
 /// host -> guest localhost port forwarder
 pub const PORT_PLAYGROUND: u32 = 2000;
+/// host -> guest graphical Wayland display/input/clipboard/audio binary stream
+pub const PORT_DISPLAY: u32 = 2001;
 
 /// Largest frame payload either side accepts (16 MiB).
 pub const MAX_FRAME_SIZE: usize = 16 << 20;
@@ -93,6 +95,8 @@ pub const OP_CLOSE_DOCKER_GUARD: &str = "close_docker_guard";
 pub const OP_START_NIX_DAEMON: &str = "start_nix_daemon";
 pub const OP_ENSURE_BRIDGE_ALIASES: &str = "ensure_bridge_aliases";
 pub const OP_CHECK_TCP_PORT: &str = "check_tcp_port";
+pub const OP_START_DESKTOP: &str = "start_desktop";
+pub const OP_STOP_DESKTOP: &str = "stop_desktop";
 pub const OP_SHUTDOWN: &str = "shutdown";
 
 /// Marks everything a turn creates through its Docker guard; its value is the
@@ -294,6 +298,34 @@ pub struct CheckTcpPortReq {
 #[serde(default)]
 pub struct CheckTcpPortResp {
     pub listening: bool,
+}
+
+/// Request to start (or ensure) the headless Wayland desktop compositor inside
+/// the guest. Zero width/height/scale_x100 fall back to sensible defaults
+/// (`1280x800 @ 200` = 2× Retina).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartDesktopReq {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub width: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub height: u32,
+    /// Scale factor in hundredths (e.g. `200` for 2.0× Retina, `100` for 1.0×).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub scale_x100: u16,
+    /// Optional command launched inside the Wayland session after compositor boot.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub session_cmd: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartDesktopResp {
+    pub wayland_display: String,
+    pub width: u32,
+    pub height: u32,
+    pub scale_x100: u16,
+    pub port: u32,
 }
 
 /// An empty JSON object payload (`{}`), which Go sends as `struct{}{}`.

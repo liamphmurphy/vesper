@@ -1890,6 +1890,10 @@ impl Runner {
         let mut verify_dir = input.dir.clone();
         let p = &input.policy;
         let need_tier2 = p.build || p.lint || p.tests || p.codegen_sync || p.no_unwired_exports;
+        if need_tier2 {
+            let vm_deps = self.resolve_chat_vm_deps(ctx, &c.run).await;
+            self.ensure_chat_nix_packages(ctx, &c.run, &vm_deps).await;
+        }
 
         // Back committed work up as a draft PR BEFORE slow Tier 2 checks on
         // auto-push repos (never if secrets failed, gates.yaml was modified

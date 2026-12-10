@@ -274,7 +274,7 @@ impl Runner {
                     if !preinstall.is_empty() {
                         recipe = recipe.add_nix_packages(&preinstall).0;
                     }
-                    nix_script = recipe.nix_install_script();
+                    nix_script = recipe.nix_install_script_ordered(&preinstall);
                 }
                 let infer = if found {
                     String::new()

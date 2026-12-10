@@ -70,6 +70,71 @@ impl ResolvedChatVmDeps {
         }
         self.persona.capability_mode_for(cap_name) == vmdeps::CAP_MODE_ALLOW
     }
+
+    /// Ordered, deduplicated nixpkgs attribute names expected in the chat's
+    /// live `/home/node/.nix-profile`: Space packages first, then persona
+    /// preinstalled packages, then chat-level `nix_package` grants (sorted for
+    /// determinism). Returns empty when Nix is disabled for the persona.
+    pub fn expected_nix_packages(&self) -> Vec<String> {
+        if !self.has_chat || self.persona.nix_policy == vmdeps::NIX_POLICY_DISABLED {
+            return Vec::new();
+        }
+        let mut granted: Vec<&str> = self
+            .grants
+            .iter()
+            .filter_map(|g| g.strip_prefix("nix_package:"))
+            .collect();
+        granted.sort_unstable();
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for pkg in self
+            .space
+            .nix_packages
+            .iter()
+            .map(String::as_str)
+            .chain(
+                self.persona
+                    .preinstalled_packages
+                    .iter()
+                    .map(String::as_str),
+            )
+            .chain(granted)
+        {
+            let attr = nix_attr_name(pkg);
+            if !attr.is_empty() && seen.insert(attr.to_owned()) {
+                out.push(attr.to_owned());
+            }
+        }
+        out
+    }
+}
+
+/// Extracts the bare nixpkgs attribute name from either `pkg` or `flake#pkg`.
+fn nix_attr_name(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed
+        .rsplit_once('#')
+        .map_or(trimmed, |(_, attr)| attr.trim())
+}
+
+/// Returns the packages in `expected` (preserving priority order) that are not
+/// yet present in `installed_manifest` (which contains flake installables such
+/// as `nixpkgs#cargo` or `github:NixOS/nixpkgs/<rev>#cargo`).
+pub fn missing_nix_packages(expected: &[String], installed_manifest: &[String]) -> Vec<String> {
+    let installed: HashSet<&str> = installed_manifest
+        .iter()
+        .map(|s| nix_attr_name(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut missing = Vec::new();
+    for pkg in expected {
+        let attr = nix_attr_name(pkg);
+        if !attr.is_empty() && !installed.contains(attr) && seen.insert(attr.to_owned()) {
+            missing.push(attr.to_owned());
+        }
+    }
+    missing
 }
 
 /// Bytes of a JSONB value for `vmdeps`' parsers, which take raw JSON.
@@ -168,6 +233,90 @@ impl Runner {
                 .collect();
         }
         out
+    }
+
+    /// Reconciles the run VM's live `/home/node/.nix-profile` against the
+    /// chat's Space packages, persona preinstalled packages, and granted Nix
+    /// packages. Fast no-op when every expected package is already present in
+    /// `/home/node/.nix-profile/manifest.json`; heals empty/rolled-back
+    /// profiles or newly added Space packages before a turn or Tier 2 PR gate
+    /// runs.
+    pub async fn ensure_chat_nix_packages(
+        &self,
+        ctx: &Ctx,
+        run: &Run,
+        vm_deps: &ResolvedChatVmDeps,
+    ) {
+        let Some(d) = &self.caps.run_deps else {
+            return;
+        };
+        let expected = vm_deps.expected_nix_packages();
+        if expected.is_empty() {
+            return;
+        }
+        let run_id = run.id.to_string();
+        let installed = match d.list_run_nix_packages(&ctx.cancel, &run_id).await {
+            Ok(pkgs) => pkgs,
+            Err(err) => {
+                if !ctx.is_cancelled() {
+                    tracing::debug!(run = %run.id, %err, "list run nix packages before reconcile");
+                }
+                Vec::new()
+            }
+        };
+        let missing = missing_nix_packages(&expected, &installed);
+        if missing.is_empty() {
+            return;
+        }
+        let flake_ref = vm_deps.workspace.flake_ref();
+        let allow_unfree = vm_deps.has_capability(vmdeps::CAP_UNFREE);
+        tracing::info!(
+            run = %run.id,
+            count = missing.len(),
+            packages = ?missing,
+            "reconciling missing Nix packages into live microVM profile"
+        );
+        for chunk in missing.chunks(vmdeps::MAX_REQUEST_PACKAGES) {
+            if let Err(err) = d
+                .install_nix_packages(&ctx.cancel, &run_id, &flake_ref, chunk, allow_unfree)
+                .await
+            {
+                if ctx.is_cancelled() {
+                    return;
+                }
+                tracing::warn!(
+                    run = %run.id,
+                    packages = ?chunk,
+                    err = %err.error,
+                    "reconcile missing Nix packages chunk; retrying individually"
+                );
+                if chunk.len() > 1 {
+                    for pkg in chunk {
+                        if ctx.is_cancelled() {
+                            return;
+                        }
+                        if let Err(per_err) = d
+                            .install_nix_packages(
+                                &ctx.cancel,
+                                &run_id,
+                                &flake_ref,
+                                std::slice::from_ref(pkg),
+                                allow_unfree,
+                            )
+                            .await
+                            && !ctx.is_cancelled()
+                        {
+                            tracing::warn!(
+                                run = %run.id,
+                                pkg = %pkg,
+                                err = %per_err.error,
+                                "reconcile missing Nix package"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Claims approved `vm_dependency_requests` and materializes Nix packages
@@ -326,14 +475,41 @@ impl Runner {
 
                 let prog = match (&self.caps.run_deps, req.run_id) {
                     (Some(d), Some(run_id)) => {
-                        d.install_nix_packages(
-                            &ctx.cancel,
-                            &run_id.to_string(),
-                            &req.flake_ref,
-                            &req.packages,
-                            allow_unfree,
-                        )
-                        .await
+                        let run_key = run_id.to_string();
+                        let installed = d
+                            .list_run_nix_packages(&ctx.cancel, &run_key)
+                            .await
+                            .unwrap_or_default();
+                        let missing = missing_nix_packages(&req.packages, &installed);
+                        if missing.is_empty() {
+                            Ok(RequestProgress {
+                                packages: req
+                                    .packages
+                                    .iter()
+                                    .map(|p| PackageProgress {
+                                        name: p.clone(),
+                                        status: "installed".into(),
+                                        cache_state: "hit".into(),
+                                        ..Default::default()
+                                    })
+                                    .collect(),
+                                duration_ms: ms(started),
+                                message: format!(
+                                    "{} package(s) already present in /home/node/.nix-profile",
+                                    req.packages.len()
+                                ),
+                                ..Default::default()
+                            })
+                        } else {
+                            d.install_nix_packages(
+                                &ctx.cancel,
+                                &run_key,
+                                &req.flake_ref,
+                                &missing,
+                                allow_unfree,
+                            )
+                            .await
+                        }
                     }
                     // Non-isolating backends (e.g., the fake backend in tests)
                     // record the approved packages cleanly without booting a
