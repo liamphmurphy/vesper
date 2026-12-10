@@ -226,13 +226,16 @@ impl Runner {
             env.insert(MACOS_ENV.into(), "0".into());
         }
         // Propagate host-only repository scope & macOS host-sandbox trust policy
-        // (stripped by `host_only_env` so guest VMs can neither read nor spoof them).
-        if let Some(repo_url) = c
-            .repo_url
-            .as_deref()
-            .or(c.chat_repo_at_start.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        // to isolating backends (stripped by `host_only_env` so guest VMs can
+        // neither read nor spoof them). Skip on non-isolating backends (e.g.
+        // Fake) that do not strip host-only keys.
+        if self.backend.isolates()
+            && let Some(repo_url) = c
+                .repo_url
+                .as_deref()
+                .or(c.chat_repo_at_start.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
         {
             env.insert(HOST_REPO_KEY_ENV.into(), repo_url.to_owned());
             if let Some(user_id) = c.run.dispatched_by_user_id
