@@ -1761,9 +1761,7 @@ impl MicroVm {
     }
 
     pub(crate) fn cargo_config_file_write(&self) -> Option<FileWrite> {
-        if self.cache_handler().is_none() {
-            return None;
-        }
+        let _ = self.cache_handler()?;
         let body = format!(
             "[source.crates-io]\nreplace-with = \"vesper\"\n\n[source.vesper]\nregistry = \"sparse+http://{INTERNAL_CACHE_HOST}/crates/index/\"\n"
         );

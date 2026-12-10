@@ -205,6 +205,8 @@ const GIT_MIRROR_ACCESS_FILE: &str = ".vesper-last-access";
 /// Maximum body read for an upstream `/info/refs` probe (16 MiB).
 const MAX_INFO_REFS_PROBE_BYTES: usize = 16 << 20;
 
+type SingleflightLocks = StdMutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>;
+
 /// Host-side bare git mirror store backing `http://git.vesper.internal/github/...`.
 ///
 /// Layout: `<root>/<host-hash-16hex>/<owner>/<repo>.git`.
@@ -225,7 +227,7 @@ pub struct GitMirrorStore {
     /// Serializes mutating operations (`clone`/`fetch`/`gc`/removal) per mirror.
     repo_locks: StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Coalesces concurrent upstream probes/fetches per `(mirror_key, auth_fp)`.
-    singleflight: StdMutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>,
+    singleflight: SingleflightLocks,
     /// Last time `(mirror_key, auth_fp)` passed an upstream auth+ref check.
     auth_fresh: StdMutex<HashMap<(String, String), Instant>>,
     /// SHA-256 of the last verified upstream v1 `info/refs` body per mirror.

@@ -122,7 +122,7 @@ fn count_direct_entries(path: &Path) -> u64 {
 }
 
 fn category_usage(name: &str, path: &Path, item_count: Option<u64>) -> StorageCategoryUsage {
-    let usage = disk_usage(path).unwrap_or(DiskUsage::default());
+    let usage = disk_usage(path).unwrap_or_default();
     StorageCategoryUsage {
         category: name.to_string(),
         path: path.display().to_string(),

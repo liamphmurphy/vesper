@@ -230,23 +230,24 @@ async fn orphan_run_dirs_reap_missing_rows_and_null_volumes_respecting_grace_and
         .sweep_orphan_run_dirs_with_grace(&env.ctx, Duration::from_secs(15 * 60))
         .await;
 
-    let st = storage.state.lock().unwrap();
-    assert!(st.removed_orphans.contains(&missing_old.to_string()));
-    assert!(st.removed_orphans.contains(&terminal_null_vol.to_string()));
-    assert!(
-        !st.removed_orphans.contains(&missing_fresh.to_string()),
-        "fresh unknown dir must respect grace window"
-    );
-    assert!(
-        !st.removed_orphans.contains(&active_run.to_string()),
-        "active run dir must never be reaped"
-    );
-    assert!(
-        !st.removed_orphans.contains(&live_waiting.to_string()),
-        "waiting run with workspace_volume must not be reaped as orphan"
-    );
-    assert_eq!(st.reap_spares_calls, 1);
-    drop(st);
+    {
+        let st = storage.state.lock().unwrap();
+        assert!(st.removed_orphans.contains(&missing_old.to_string()));
+        assert!(st.removed_orphans.contains(&terminal_null_vol.to_string()));
+        assert!(
+            !st.removed_orphans.contains(&missing_fresh.to_string()),
+            "fresh unknown dir must respect grace window"
+        );
+        assert!(
+            !st.removed_orphans.contains(&active_run.to_string()),
+            "active run dir must never be reaped"
+        );
+        assert!(
+            !st.removed_orphans.contains(&live_waiting.to_string()),
+            "waiting run with workspace_volume must not be reaped as orphan"
+        );
+        assert_eq!(st.reap_spares_calls, 1);
+    }
     env.finish().await;
 }
 
@@ -409,16 +410,17 @@ async fn disk_budget_evicts_in_priority_order_without_touching_active_runs() {
 
     env.runner.enforce_runs_disk_budget(&env.ctx).await;
 
-    let st = storage.state.lock().unwrap();
-    assert_eq!(
-        st.eviction_log,
-        vec![
-            format!("legacy_macos:{idle_chat_old}"),
-            "mac_sandbox:sb-idle".to_string(),
-        ],
-        "priority 1 (legacy macOS) must run before priority 2 (mac-sandbox)"
-    );
-    drop(st);
+    {
+        let st = storage.state.lock().unwrap();
+        assert_eq!(
+            st.eviction_log,
+            vec![
+                format!("legacy_macos:{idle_chat_old}"),
+                "mac_sandbox:sb-idle".to_string(),
+            ],
+            "priority 1 (legacy macOS) must run before priority 2 (mac-sandbox)"
+        );
+    }
 
     // Priority 3: idle_chat_old workspace was removed and its segment marked completed.
     assert!(
