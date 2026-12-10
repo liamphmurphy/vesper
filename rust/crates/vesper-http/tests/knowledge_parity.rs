@@ -647,7 +647,7 @@ async fn design_render_uses_the_worker_the_app_supervisor_handed_over() {
             Method::POST,
             "/api/v1/designs",
             &cookie,
-            Some(json!({"title": "Poster"})),
+            Some(json!({"title": "Poster", "starter": "diagram"})),
         )
         .await;
         assert_eq!(st, StatusCode::CREATED, "{out}");

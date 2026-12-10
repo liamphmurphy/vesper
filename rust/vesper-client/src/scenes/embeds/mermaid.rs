@@ -471,7 +471,9 @@ pub fn em_mermaid_layout_graph(
 
     // Children keep their declaration order (nodes and clusters interleaved), which ELK's
     // model-order strategy then respects.
-    let mut kids: HashMap<&str, Vec<(i64, Option<usize>, Option<usize>)>> = HashMap::new();
+    type ChildEntry = (i64, Option<usize>, Option<usize>);
+    type ChildMap<'a> = HashMap<&'a str, Vec<ChildEntry>>;
+    let mut kids: ChildMap<'_> = HashMap::new();
     for (i, n) in input.nodes.iter().enumerate() {
         kids.entry(n.parent.as_deref().unwrap_or(""))
             .or_default()
@@ -486,7 +488,7 @@ pub fn em_mermaid_layout_graph(
     fn build_children<'a>(
         parent: &'a str,
         input: &'a EmGraphInput,
-        kids: &HashMap<&'a str, Vec<(i64, Option<usize>, Option<usize>)>>,
+        kids: &ChildMap<'a>,
         visiting: &mut HashSet<&'a str>,
     ) -> Vec<ElkNode> {
         if !visiting.insert(parent) {

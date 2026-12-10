@@ -70,20 +70,19 @@ pub struct PeTimelineEntry {
 
 #[uniffi::export]
 pub fn pe_diarizer_clamp_settings(mut settings: PeDiarizationSettings) -> PeDiarizationSettings {
-    settings.similarity_threshold = settings.similarity_threshold.max(0.15).min(0.90);
-    settings.window_duration_sec = settings.window_duration_sec.max(0.75).min(3.0);
+    settings.similarity_threshold = settings.similarity_threshold.clamp(0.15, 0.90);
+    settings.window_duration_sec = settings.window_duration_sec.clamp(0.75, 3.0);
     settings.hop_duration_sec = settings
         .hop_duration_sec
-        .max(0.35)
-        .min(1.5)
+        .clamp(0.35, 1.5)
         .min(settings.window_duration_sec);
     settings.new_cluster_confirmation_windows =
         settings.new_cluster_confirmation_windows.clamp(1, 4);
     settings.hysteresis_windows = settings.hysteresis_windows.clamp(1, 4);
     settings.voice_activity_rms_threshold =
-        settings.voice_activity_rms_threshold.max(0.002).min(0.050);
+        settings.voice_activity_rms_threshold.clamp(0.002, 0.050);
     settings.max_speakers = settings.max_speakers.clamp(1, 12);
-    settings.overlap_threshold = settings.overlap_threshold.max(0.15).min(0.75);
+    settings.overlap_threshold = settings.overlap_threshold.clamp(0.15, 0.75);
     settings
 }
 
@@ -307,7 +306,7 @@ pub fn pe_diarizer_is_likely_two_speaker_mixture(
 
     let p1 = dot_product(&vector, u1);
     let p2 = dot_product(&vector, &u2);
-    let explained_energy = (p1 * p1 + p2 * p2).max(0.0).min(1.0);
+    let explained_energy = (p1 * p1 + p2 * p2).clamp(0.0, 1.0);
     PeMixtureResult {
         is_mixture: explained_energy >= 0.65,
         explained_energy,

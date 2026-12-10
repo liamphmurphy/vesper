@@ -516,7 +516,14 @@ async fn design_render_validates_and_reports_an_unavailable_worker() {
     let Some(f) = fixture().await else { return };
     let app = router(f.state.clone());
     let cookie = sign_in(&app, &f).await;
-    let (_, cv) = make_canvas(&f, f.user, "design", "Landing", &design_body()).await;
+    let (_, cv) = make_canvas(
+        &f,
+        f.user,
+        "design",
+        "Landing",
+        &vesper_knowledge::design::starter("diagram").unwrap(),
+    )
+    .await;
     let base = format!("/api/v1/designs/{cv}/render");
 
     let (st, e) = call(
