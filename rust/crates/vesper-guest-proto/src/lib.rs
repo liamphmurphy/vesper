@@ -12,12 +12,17 @@
 //! bytes on the wire equal the Go implementation's.
 
 pub mod client;
+pub mod display;
 mod error;
 mod json;
 pub mod mac;
 pub mod proto;
 
 pub use client::{Client, Dial, KILL_GRACE, RemoteFile, RemoteProcess, RemoteStdin};
+pub use display::{
+    AudioCodec, DISPLAY_HEADER_SIZE, DISPLAY_PROTO_VERSION, DisplayClientMsg, DisplayServerMsg,
+    FrameTiles, MAX_DISPLAY_FRAME_SIZE, PixelFormat, ScrollAxis, Tile, TileEncoding,
+};
 pub use error::{Error, Result};
 pub use mac::*;
 pub use proto::*;
