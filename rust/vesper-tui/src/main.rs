@@ -288,7 +288,11 @@ async fn bootstrap_app(api: &TuiApi, app: &mut App) {
         app.chats = chats;
         if let Some(first) = app.chats.first().cloned() {
             let msgs = api.list_messages(&first.id).await.unwrap_or_default();
+            let first_id = first.id.clone();
             app.set_active_chat(first, msgs);
+            if let Ok(pushes) = api.list_push_requests(&first_id).await {
+                app.pending_push_requests = pushes;
+            }
         }
     }
 }
@@ -328,8 +332,10 @@ async fn event_loop(
             }
             _ = tokio::time::sleep(Duration::from_millis(25)) => {
                 while event::poll(Duration::from_millis(0))? {
-                    if let Event::Key(key) = event::read()? {
-                        effects.extend(app.handle_key(key));
+                    match event::read()? {
+                        Event::Key(key) => effects.extend(app.handle_key(key)),
+                        Event::Mouse(mouse) => effects.extend(app.handle_mouse(mouse)),
+                        _ => {}
                     }
                 }
             }
