@@ -39,7 +39,7 @@ pub const BLOB_SWEEP_DELAY: Duration = Duration::from_secs(3600);
 /// Bounds checking and deleting one blob.
 const BLOB_SWEEP_KEY_TIMEOUT: Duration = Duration::from_secs(30);
 
-const SPACE_COLUMNS: &str = "id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps";
+const SPACE_COLUMNS: &str = "id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates";
 const VERSION_COLUMNS: &str = "id, canvas_id, seq, body, note, author_type, author_id, created_at";
 const ASSET_COLUMNS: &str =
     "canvas_id, id, workspace_id, user_id, blob_key, mime, width, height, size_bytes, created_at";

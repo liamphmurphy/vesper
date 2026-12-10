@@ -711,6 +711,7 @@ async fn chat_test_environment_script_includes_space_packages_without_repo() {
             connector_ids: Vec::new(),
             space_memory: true,
             vm_deps: Some(space_cfg),
+            pr_gates: None,
         },
     )
     .await
@@ -794,6 +795,7 @@ async fn ensure_chat_nix_packages_reconciles_missing_live_profile_packages() {
             connector_ids: vec![],
             space_memory: true,
             vm_deps: Some(json!({ "nix_packages": ["cargo", "rustc"] })),
+            pr_gates: None,
         },
     )
     .await

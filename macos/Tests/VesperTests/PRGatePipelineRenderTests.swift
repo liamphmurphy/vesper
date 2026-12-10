@@ -115,6 +115,51 @@ struct PRGatePipelineRenderTests {
         }
     }
 
+    @Test("Space PR gate proposal card renders Space badge, preset pill, and gate chips")
+    func rendersSpaceProposalCard() throws {
+        let proposal = API.PRGateProposal(
+            chatId: "chat-1",
+            createdAt: "2026-12-10T16:00:00Z",
+            id: "prop-space-1",
+            proposedSpacePrGates: PRGateConfigDisplay.presetPolicy(.standard),
+            state: .pending,
+            summary: "Enforce Standard PR quality gates as a floor across every persona in Vesper.",
+            targetSpace: API.PRGateSpaceSummary(color: .blue, id: "space-1", name: "Vesper")
+        )
+        let theme = ThemeTokens(mode: .dark)
+        let store = QueryStore(client: nil)
+        let ctx = NativeScreenContext(
+            match: NativeRouteMatch(screen: .chatDetail, path: "/chat/chat-1", params: ["id": "chat-1"]),
+            store: store
+        ) { _, _ in }
+        let size = NSSize(width: 580, height: 280)
+        let host = NSHostingView(rootView: ChatPRGateProposalCardView(chatId: "chat-1", proposal: proposal)
+            .padding(16)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .background(theme.palette.background)
+            .foregroundStyle(theme.palette.text)
+            .tint(theme.palette.accent)
+            .environment(ctx)
+            .environment(\.vesperTheme, theme)
+            .environment(\.colorScheme, .dark))
+        host.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        #expect(Self.distinctColors(in: rep) > 8, "the space proposal card is blank")
+
+        if let dir = ProcessInfo.processInfo.environment["VESPER_UI_SNAPSHOT_DIR"], !dir.isEmpty {
+            let url = URL(fileURLWithPath: dir, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: url.appendingPathComponent("pr-gate-space-proposal.png"))
+        }
+    }
+
     private static func distinctColors(in rep: NSBitmapImageRep) -> Int {
         var seen = Set<String>()
         for xi in 0..<40 {

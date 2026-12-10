@@ -32,6 +32,29 @@ struct SpaceContextInspectorView: View {
     @State private var packageError: String?
     @State private var detectingPackages = false
 
+    @State private var editingPRGates = false
+    @State private var settingUpPRGates = false
+    @State private var gatePRContract = false
+    @State private var gateRequiredSectionsText = "Problem, Change, Verification, Risk"
+    @State private var gateMaxTitleLength = 72
+    @State private var gateCleanWorktree = false
+    @State private var gateDiffBudget = false
+    @State private var gateMaxChangedLines = 600
+    @State private var gateMaxChangedFiles = 15
+    @State private var gateDraftExempt = true
+    @State private var gateTestPaired = false
+    @State private var gateNoSecretsAndPatterns = false
+    @State private var gateBuild = false
+    @State private var gateLint = false
+    @State private var gateTests = false
+    @State private var gateCodegenSync = false
+    @State private var gateNoUnwiredExports = false
+    @State private var gateBlockAutoPush = true
+    @State private var gateRequireOverride = true
+    @State private var gateAskBeforeRunning = false
+    @State private var gateAutoRemediate = true
+    @State private var gateMaxRemediationAttempts = PRGateConfigDisplay.defaultMaxRemediationAttempts
+
     @State private var addingKnowledge = false
     @State private var newKnowledgeKind: API.ChatSpaceKnowledgeLinkKind = .folder
     @State private var newKnowledgePath = ""
@@ -89,6 +112,8 @@ struct SpaceContextInspectorView: View {
                         Divider()
                         if let space {
                             vmPackagesSection(space: space, repos: repos, p: p)
+                            Divider()
+                            prGatesSection(space: space, repos: repos, p: p)
                             Divider()
                         }
                         knowledgeSection(links: links, p: p)
@@ -191,6 +216,13 @@ struct SpaceContextInspectorView: View {
                 vmPackagesAccessory(p: p)
             } content: {
                 vmPackagesBody(space: space, repos: repos, p: p)
+            }
+
+            let spaceGatesCount = space.prGates.map { PRGateConfigDisplay.enabledGateLabels($0).count } ?? 0
+            panelSection("pr-gates", title: "PR Quality Gates", count: spaceGatesCount, p: p) {
+                prGatesAccessory(space: space, p: p)
+            } content: {
+                prGatesBody(space: space, repos: repos, p: p)
             }
 
             panelSection("memory", title: "Memory", count: space.memoryCount + proposals.count, p: p) {
@@ -867,6 +899,187 @@ struct SpaceContextInspectorView: View {
         }
     }
 
+    // MARK: - Space PR Quality Gates
+
+    private func prGatesSection(space: API.ChatSpace, repos: [API.ChatSpaceRepository], p: NativePalette) -> some View {
+        let count = space.prGates.map { PRGateConfigDisplay.enabledGateLabels($0).count } ?? 0
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("PR QUALITY GATES")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(p.tertiaryText)
+                if count > 0 {
+                    Text("\(count)/10")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                Spacer()
+                prGatesAccessory(space: space, p: p)
+            }
+            prGatesBody(space: space, repos: repos, p: p)
+        }
+    }
+
+    private func prGatesAccessory(space: API.ChatSpace, p: NativePalette) -> some View {
+        Button {
+            if !editingPRGates {
+                loadPRGatesDraft(from: space.prGates)
+                expandedSections.insert("pr-gates")
+            }
+            editingPRGates.toggle()
+        } label: {
+            Text(editingPRGates ? "Done" : "Customize")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(p.accent)
+        }
+        .buttonStyle(.plain)
+        .help("Customize individual PR quality gate checkboxes and limits for this Space")
+    }
+
+    private func prGatesBody(space: API.ChatSpace, repos: [API.ChatSpaceRepository], p: NativePalette) -> some View {
+        let policy = space.prGates ?? PRGateConfigDisplay.presetPolicy(.off)
+        let preset = PRGateConfigDisplay.detectedPreset(for: policy)
+        let enabled = PRGateConfigDisplay.enabledGateLabels(policy)
+        return VStack(alignment: .leading, spacing: 8) {
+            Picker("Preset", selection: Binding(
+                get: { preset },
+                set: { applySpaceGatePreset($0) }
+            )) {
+                Text("Off").tag(API.PRGatePreset.off)
+                Text("Fast").tag(API.PRGatePreset.fast)
+                Text("Standard").tag(API.PRGatePreset.standard)
+                Text("Strict").tag(API.PRGatePreset.strict)
+                if preset == .custom {
+                    Text("Custom").tag(API.PRGatePreset.custom)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+
+            if enabled.isEmpty {
+                Text("Minimum PR quality gates enforced across every persona in \(space.name). Personas can tighten them, never weaken them.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.tertiaryText)
+            } else {
+                Text("Floor for every persona in \(space.name) (\(enabled.count)/10 active):")
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.secondaryText)
+                FlowLayout(spacing: 5) {
+                    ForEach(enabled, id: \.self) { label in
+                        Text(label)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(p.text)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(p.surface, in: Capsule())
+                            .overlay(Capsule().stroke(p.border))
+                    }
+                }
+            }
+
+            if editingPRGates {
+                prGatesEditor(p: p)
+            }
+
+            Button {
+                startSetupPRGatesChat(space: space, repos: repos)
+            } label: {
+                HStack(spacing: 5) {
+                    if settingUpPRGates {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "checkmark.shield")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(p.accent)
+                    }
+                    Text(settingUpPRGates ? "Starting persona\u{2026}" : "Set up with persona")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(p.text)
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.7), lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .disabled(settingUpPRGates)
+            .help("Open a chat with a persona to audit CI and propose Space-level PR quality gates")
+        }
+    }
+
+    private func prGatesEditor(p: NativePalette) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Tier 1 — Structure & Security")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(p.secondaryText)
+            Toggle("PR contract (title & required sections)", isOn: $gatePRContract)
+            if gatePRContract {
+                Stepper("Max title: \(gateMaxTitleLength) chars", value: $gateMaxTitleLength, in: 20...200, step: 4)
+                    .padding(.leading, 14)
+                TextField("Problem, Change, Verification, Risk", text: $gateRequiredSectionsText)
+                    .textFieldStyle(.roundedBorder)
+                    .padding(.leading, 14)
+            }
+            Toggle("Clean worktree", isOn: $gateCleanWorktree)
+            Toggle("Diff size budget", isOn: $gateDiffBudget)
+            if gateDiffBudget {
+                Stepper("Max lines: \(gateMaxChangedLines)", value: $gateMaxChangedLines, in: 20...20000, step: 50)
+                    .padding(.leading, 14)
+                Stepper("Max files: \(gateMaxChangedFiles)", value: $gateMaxChangedFiles, in: 1...500, step: 1)
+                    .padding(.leading, 14)
+            }
+            Toggle("Test-paired code changes", isOn: $gateTestPaired)
+            Toggle("No secrets or forbidden patterns", isOn: $gateNoSecretsAndPatterns)
+
+            Divider()
+            Text("Tier 2 — Independent Runner Verification")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(p.secondaryText)
+            Toggle("Build / typecheck passes", isOn: $gateBuild)
+            Toggle("Lint & format clean", isOn: $gateLint)
+            Toggle("Tests pass", isOn: $gateTests)
+            Toggle("Codegen & lockfiles in sync", isOn: $gateCodegenSync)
+            Toggle("No dead / unwired exports", isOn: $gateNoUnwiredExports)
+
+            Divider()
+            Text("Enforcement")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(p.secondaryText)
+            Toggle("Exempt draft PRs from body/budget/tests", isOn: $gateDraftExempt)
+            Toggle("Block auto-push when gates fail", isOn: $gateBlockAutoPush)
+            Toggle("Require human override on failure", isOn: $gateRequireOverride)
+            Toggle("Ask before running PR gates", isOn: $gateAskBeforeRunning)
+            Toggle("Auto-remediate failed gates", isOn: $gateAutoRemediate)
+            if gateAutoRemediate {
+                Stepper("Max attempts: \(gateMaxRemediationAttempts)", value: $gateMaxRemediationAttempts, in: 1...5, step: 1)
+                    .padding(.leading, 14)
+            }
+
+            HStack {
+                Spacer()
+                Button("Save Space Gates") {
+                    patchSpace(API.ChatSpacePatch(prGates: currentDraftPRGates()))
+                    editingPRGates = false
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(.top, 2)
+        }
+        .toggleStyle(.checkbox)
+        .font(.system(size: 11))
+        .padding(8)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
+    }
+
     // MARK: - Knowledge Links
 
     private func knowledgeSection(links: [API.ChatSpaceKnowledgeLink], p: NativePalette) -> some View {
@@ -1518,6 +1731,124 @@ struct SpaceContextInspectorView: View {
                 ))
             }
         }
+    }
+
+    private func startSetupPRGatesChat(space: API.ChatSpace, repos: [API.ChatSpaceRepository]) {
+        guard !settingUpPRGates else { return }
+        settingUpPRGates = true
+        let prompt = PRGateConfigDisplay.spaceSetupPrompt(
+            spaceName: space.name,
+            repoUrls: repos.map(\.repoUrl),
+            currentPolicy: space.prGates
+        )
+        Task {
+            defer { settingUpPRGates = false }
+            do {
+                let created = try await context.store.mutate(
+                    API.createChat(body: API.NewChat(
+                        personaId: space.personaId,
+                        repoUrl: repos.first?.repoUrl,
+                        spaceId: space.id
+                    )),
+                    invalidating: QueryInvalidation(resources: ["chats", "spaces"])
+                )
+                _ = try await context.store.mutate(
+                    API.postChatMessage(
+                        id: created.id,
+                        body: API.NewChatMessage(body: prompt)
+                    ),
+                    invalidating: QueryInvalidation(resources: ["chats", "spaces"])
+                )
+                context.navigate("/chat/\(created.id)")
+            } catch {
+                context.showToast(ToastItemModel(
+                    id: "space.prgates.setup",
+                    title: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
+            }
+        }
+    }
+
+    private func applySpaceGatePreset(_ preset: API.PRGatePreset) {
+        guard preset != .custom else { return }
+        let policy = PRGateConfigDisplay.presetPolicy(preset)
+        loadPRGatesDraft(from: policy)
+        patchSpace(API.ChatSpacePatch(prGates: policy))
+    }
+
+    private func loadPRGatesDraft(from raw: API.PersonaPRGates?) {
+        let g = raw ?? PRGateConfigDisplay.presetPolicy(.off)
+        gatePRContract = g.prContract == true
+        gateRequiredSectionsText = PRGateConfigDisplay.formatRequiredSections(g.requiredSections)
+        gateMaxTitleLength = g.maxTitleLength ?? 72
+        gateCleanWorktree = g.cleanWorktree == true
+        gateDiffBudget = g.diffBudget == true
+        gateMaxChangedLines = g.maxChangedLines ?? 600
+        gateMaxChangedFiles = g.maxChangedFiles ?? 15
+        gateDraftExempt = g.draftExempt ?? true
+        gateTestPaired = g.testPaired == true
+        gateNoSecretsAndPatterns = g.noSecretsAndPatterns == true
+        gateBuild = g.build == true
+        gateLint = g.lint == true
+        gateTests = g.tests == true
+        gateCodegenSync = g.codegenSync == true
+        gateNoUnwiredExports = g.noUnwiredExports == true
+        gateBlockAutoPush = g.blockAutoPush ?? true
+        gateRequireOverride = g.requireOverride ?? true
+        gateAskBeforeRunning = g.runMode == .ask
+        gateAutoRemediate = g.autoRemediate ?? true
+        gateMaxRemediationAttempts = g.maxRemediationAttempts ?? PRGateConfigDisplay.defaultMaxRemediationAttempts
+    }
+
+    private func currentDraftPRGates() -> API.PersonaPRGates {
+        let base = API.PersonaPRGates(
+            autoRemediate: gateAutoRemediate,
+            blockAutoPush: gateBlockAutoPush,
+            build: gateBuild,
+            cleanWorktree: gateCleanWorktree,
+            codegenSync: gateCodegenSync,
+            diffBudget: gateDiffBudget,
+            draftExempt: gateDraftExempt,
+            lint: gateLint,
+            maxChangedFiles: gateMaxChangedFiles,
+            maxChangedLines: gateMaxChangedLines,
+            maxRemediationAttempts: gateMaxRemediationAttempts,
+            maxTitleLength: gateMaxTitleLength,
+            noSecretsAndPatterns: gateNoSecretsAndPatterns,
+            noUnwiredExports: gateNoUnwiredExports,
+            prContract: gatePRContract,
+            preset: nil,
+            requireOverride: gateRequireOverride,
+            requiredSections: PRGateConfigDisplay.parseRequiredSections(gateRequiredSectionsText),
+            runMode: gateAskBeforeRunning ? .ask : .always,
+            testPaired: gateTestPaired,
+            tests: gateTests
+        )
+        let detected = PRGateConfigDisplay.detectedPreset(for: base)
+        return API.PersonaPRGates(
+            autoRemediate: base.autoRemediate,
+            blockAutoPush: base.blockAutoPush,
+            build: base.build,
+            cleanWorktree: base.cleanWorktree,
+            codegenSync: base.codegenSync,
+            diffBudget: base.diffBudget,
+            draftExempt: base.draftExempt,
+            lint: base.lint,
+            maxChangedFiles: base.maxChangedFiles,
+            maxChangedLines: base.maxChangedLines,
+            maxRemediationAttempts: base.maxRemediationAttempts,
+            maxTitleLength: base.maxTitleLength,
+            noSecretsAndPatterns: base.noSecretsAndPatterns,
+            noUnwiredExports: base.noUnwiredExports,
+            prContract: base.prContract,
+            preset: detected,
+            requireOverride: base.requireOverride,
+            requiredSections: base.requiredSections,
+            runMode: base.runMode,
+            testPaired: base.testPaired,
+            tests: base.tests
+        )
     }
 
     private func addRepo() {

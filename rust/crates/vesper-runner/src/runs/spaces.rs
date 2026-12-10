@@ -19,6 +19,7 @@ use vesper_harness::gocompat::go_quote;
 use super::Service;
 use super::chat::{ChatInput, one};
 use super::coordinator::{MAX_COORDINATOR_MAX_PARALLEL, normalize_coordinator_tier};
+use crate::personas::prgates_policy::{Policy as PrGatesPolicy, parse_policy};
 use crate::personas::store::get_persona;
 use crate::store::chat_spaces::{
     CreateChatSpaceParams, UpdateChatSpaceParams, create_chat_space, list_chat_spaces,
@@ -172,6 +173,7 @@ pub struct SpaceInput {
     pub clear_coordinator_thread_budget: bool,
     pub coordinator_max_parallel: Option<i32>,
     pub vm_deps: Option<vmdeps::SpaceConfig>,
+    pub pr_gates: Option<PrGatesPolicy>,
     pub then: Option<SpaceThenFn>,
 }
 
@@ -185,6 +187,7 @@ struct SpaceFields {
     persona: Option<Uuid>,
     connectors: Option<Vec<Uuid>>,
     vm_deps: Option<serde_json::Value>,
+    pr_gates: Option<serde_json::Value>,
 }
 
 fn db(e: sqlx::Error) -> AppError {
@@ -301,6 +304,9 @@ async fn check_space(
         let clean = vmdeps::normalize_space_config(deps.clone())?;
         f.vm_deps = Some(serde_json::to_value(clean).map_err(AppError::internal)?);
     }
+    if let Some(gates) = &input.pr_gates {
+        f.pr_gates = Some(gates.marshal_json_value()?);
+    }
     Ok(f)
 }
 
@@ -335,6 +341,7 @@ impl Service {
             connector_ids: f.connectors.unwrap_or_default(),
             space_memory: input.space_memory.unwrap_or(true),
             vm_deps: f.vm_deps,
+            pr_gates: f.pr_gates,
         };
         if let Some(d) = f.description {
             arg.description = d;
@@ -379,6 +386,7 @@ impl Service {
                 connector_ids: f.connectors,
                 space_memory: input.space_memory,
                 vm_deps: f.vm_deps,
+                pr_gates: f.pr_gates,
                 id,
                 workspace_id: ws,
                 user_id: user,
@@ -563,6 +571,18 @@ pub fn space_section_with_context(
             b,
             "Every microVM in this space pre-installs these pinned Nix packages: `{}`. Use `propose_space_packages` if the space needs additional or updated toolchain packages.\n\n",
             packages.join("`, `")
+        );
+    }
+    let space_gates = parse_policy(&sp.pr_gates);
+    if space_gates.any_enabled() {
+        b.push_str("### Space PR quality gates\n\n");
+        let _ = write!(
+            b,
+            "This space enforces PR quality gates as a floor across every persona (`{}` preset, {}/{} gates active: `{}`). Individual personas can tighten these gates, never weaken them. Use `propose_pr_gate_settings` with `space_pr_gates` if the space's PR gates need adjustment.\n\n",
+            space_gates.preset,
+            space_gates.enabled_count(),
+            crate::personas::prgates_policy::TOTAL_GATES,
+            space_gates.enabled_gate_ids().join("`, `")
         );
     }
     if !live.knowledge_links.is_empty() {

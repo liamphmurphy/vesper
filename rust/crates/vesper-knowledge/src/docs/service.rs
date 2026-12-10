@@ -29,7 +29,7 @@ pub const UNTITLED_TITLE: &str = "Untitled document";
 /// How a document saved to the Library is stored.
 pub const LIBRARY_CONTENT_TYPE: &str = "text/markdown; charset=utf-8";
 
-const SPACE_COLUMNS: &str = "id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps";
+const SPACE_COLUMNS: &str = "id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates";
 
 pub struct Service {
     pub pool: PgPool,

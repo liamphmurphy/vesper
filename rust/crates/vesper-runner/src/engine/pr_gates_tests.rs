@@ -1065,6 +1065,102 @@ async fn tests_gate_runs_the_inferred_command() {
     e.finish().await;
 }
 
+// Even when the speaking persona has PR gates turned off, a Space's floor
+// policy still enforces staging gates and drives bounded auto-remediation.
+#[tokio::test]
+async fn space_pr_gates_enforce_floor_when_persona_gates_are_off() {
+    let Some(e) = setup().await else { return };
+    let (c, ws, base, head) = gated_repo(&e).await;
+    let space_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_spaces (workspace_id, user_id, name, color, pr_gates)
+         VALUES ($1, $2, 'Gated Space', 'blue', $3) RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(json!({"preset": "fast"}))
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let persona_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO personas (workspace_id, user_id, name, pr_gates)
+         VALUES ($1, $2, 'Iris', '{}'::jsonb) RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let chat: ChatSession = sqlx::query_as(
+        "UPDATE chat_sessions SET space_id = $1, persona_id = $2 WHERE current_run_id = $3 RETURNING *",
+    )
+    .bind(space_id)
+    .bind(persona_id)
+    .bind(c.run.id)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+
+    let pr_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, persona_id, repo_url, branch, title, body, state)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'Fix it', 'no sections', 'staging') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(chat.id)
+    .bind(c.run.agent_id)
+    .bind(persona_id)
+    .bind(REPO)
+    .bind(BRANCH)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let req = get_push_request(&e.pool, pr_id, e.ws, e.me)
+        .await
+        .unwrap()
+        .unwrap();
+    let gb = GitBase {
+        ws,
+        base: base.clone(),
+    };
+    let code = [CodeChange {
+        path: "app.go".into(),
+        status: "modified".into(),
+        ..CodeChange::default()
+    }];
+    let raw = e
+        .runner
+        .evaluate_push_gates(
+            &e.ctx, &c, &req, ".", "main", &base, &head, "", &code, false, &gb,
+        )
+        .await
+        .expect("Space floor must evaluate gates even when persona gates are off");
+    let rep: Report = serde_json::from_value(raw).unwrap();
+    assert_eq!(rep.preset, "fast");
+    assert_eq!(
+        rep.status, STATUS_FAILED,
+        "missing PR body sections should fail fast gate"
+    );
+
+    let mut pending_pr = req;
+    pending_pr.state = "pending".into();
+    pending_pr.gate_report = Some(serde_json::to_value(&rep).unwrap());
+    let mut conn = e.pool.acquire().await.unwrap();
+    let turn = start_turn(&mut *conn, c.run.id, "comment", "hi", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let plan = plan_pr_gate_remediation(
+        &mut conn,
+        &chat,
+        &c.run,
+        &turn,
+        std::slice::from_ref(&pending_pr),
+    )
+    .await
+    .unwrap()
+    .expect("Space floor auto-remediation must run when persona gates are off");
+    assert_eq!((plan.attempt, plan.max_attempts), (1, 2));
+    drop(conn);
 // Rust commands across build (server + macOS/iOS FFI), lint, and tests must
 // never overlap in the same microVM, while build still completes before tests.
 #[tokio::test]

@@ -747,7 +747,7 @@ private struct PersonaDetailView: View {
     @ViewBuilder private var prGatesCard: some View {
         SettingsCard(
             "PR Quality Gates",
-            subtitle: "Check-listable hard gates enforced for \(persona.name) on request_push and independently in a credential-free runner workspace. Stack commands resolve from repo overrides → base-branch .vesper/gates.yaml → auto-inference."
+            subtitle: "Check-listable hard gates enforced for \(persona.name) on request_push and independently in a credential-free runner workspace. Spaces can also set a Space-level floor that personas can tighten, never weaken. Stack commands resolve from repo overrides → base-branch .vesper/gates.yaml → auto-inference."
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {

@@ -384,6 +384,71 @@ forbidden_patterns:
 }
 
 #[tokio::test]
+async fn get_pr_gate_config_merges_space_floor_policy() {
+    let Some(env) = setup_env().await else {
+        return;
+    };
+    let space = create_chat_space(
+        &env.deps.pool,
+        &CreateChatSpaceParams {
+            workspace_id: env.ws,
+            user_id: env.user,
+            name: "Gated Space".into(),
+            description: String::new(),
+            color: "blue".into(),
+            instructions: String::new(),
+            persona_id: None,
+            connector_ids: vec![],
+            space_memory: false,
+            vm_deps: None,
+            pr_gates: Some(json!({ "preset": "standard", "build": true, "lint": true, "tests": true, "pr_contract": true, "clean_worktree": true, "diff_budget": true, "test_paired": true, "no_secrets_and_patterns": true })),
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    // Persona has PR gates off, yet Space floor enforces Standard (8/10).
+    let (_chat, caller) = env.create_coding_chat(true, Some(space.id)).await;
+    let cfg = env
+        .call(&caller, "get_pr_gate_config", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(cfg["space_id"], space.id.to_string());
+    assert_eq!(cfg["space_name"], "Gated Space");
+    assert_eq!(cfg["space_pr_gates"]["preset"], "standard");
+    assert_eq!(cfg["persona_pr_gates"]["preset"], "off");
+    assert_eq!(cfg["effective_pr_gates"]["preset"], "standard");
+    assert_eq!(cfg["effective_pr_gates"]["build"], true);
+    assert_eq!(cfg["enabled_count"], 8);
+
+    // request_push enforces the Space floor's pr_contract even when persona gates are off.
+    env.call(
+        &caller,
+        "use_repository",
+        json!({ "repository": "acme/alpha" }),
+    )
+    .await
+    .unwrap();
+    let err = env
+        .call(
+            &caller,
+            "request_push",
+            json!({
+                "branch": "feat/space-gate-check",
+                "title": "Add Space PR gate test",
+                "body": "missing required sections"
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("PR quality gate failed"),
+        "expected Space floor pr_contract failure, got: {err:?}"
+    );
+}
+
+#[tokio::test]
 async fn list_installed_packages_and_request_packages_round_trip() {
     let Some(env) = setup_env().await else {
         return;
@@ -403,6 +468,7 @@ async fn list_installed_packages_and_request_packages_round_trip() {
             connector_ids: vec![],
             space_memory: false,
             vm_deps: Some(json!({ "nix_packages": ["ripgrep"] })),
+            pr_gates: None,
         },
     )
     .await

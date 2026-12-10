@@ -61,6 +61,7 @@ impl Env {
                 connector_ids: vec![],
                 space_memory: true,
                 vm_deps: None,
+                pr_gates: None,
             },
         )
         .await
@@ -162,6 +163,7 @@ async fn spaces_crud_and_stats() {
             connector_ids: Some(vec![connector]),
             space_memory: Some(false),
             vm_deps: Some(json!({"apt": ["jq"]})),
+            pr_gates: Some(json!({"preset": "standard"})),
             id: a.id,
             workspace_id: e.ws,
             user_id: e.me,
@@ -175,12 +177,19 @@ async fn spaces_crud_and_stats() {
     assert_eq!(up.connector_ids, vec![connector]);
     assert!(!up.space_memory);
     assert_eq!(up.vm_deps, json!({"apt": ["jq"]}));
+    assert_eq!(up.pr_gates, json!({"preset": "standard"}));
 
     let vm = set_chat_space_vm_deps(p, &json!({"pip": ["x"]}), a.id, e.ws, e.me)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(vm.vm_deps, json!({"pip": ["x"]}));
+
+    let pg = set_chat_space_pr_gates(p, &json!({"preset": "strict"}), a.id, e.ws, e.me)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pg.pr_gates, json!({"preset": "strict"}));
 
     // A chat in the space, with an assistant reply.
     let chat = e.chat("Chat A", None).await;

@@ -667,54 +667,22 @@ struct ChatPRGateProposalCardView: View {
                 TonePill(label: badge.label, tone: badge.tone.pillTone)
             }
 
+            if let spaceGates = proposal.proposedSpacePrGates {
+                policySummaryBox(
+                    gates: spaceGates,
+                    scopeLabel: proposal.targetSpace.map { "Space: \($0.name)" } ?? "Space PR gates",
+                    scopeFootnote: "Applies as a floor to every persona in this Space",
+                    p: p
+                )
+            }
+
             if let gates = proposal.proposedPrGates {
-                let enabledChips = enabledGateLabels(gates)
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        if let target = proposal.targetPersona {
-                            Text("Persona: \(target.name)")
-                                .font(.system(size: theme.pointSize(.micro), weight: .semibold))
-                                .foregroundStyle(p.secondaryText)
-                        }
-                        if let preset = gates.preset {
-                            Text("Preset: \(preset.rawValue.capitalized)")
-                                .font(.system(size: theme.pointSize(.micro), weight: .semibold))
-                                .foregroundStyle(p.accent)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(p.accent.opacity(0.14), in: Capsule())
-                        }
-                        if gates.diffBudget == true {
-                            let maxL = gates.maxChangedLines ?? 600
-                            let maxF = gates.maxChangedFiles ?? 15
-                            Text("≤ \(maxL) lines · ≤ \(maxF) files")
-                                .font(.system(size: theme.pointSize(.micro), design: .monospaced))
-                                .foregroundStyle(p.tertiaryText)
-                        }
-                    }
-                    if enabledChips.isEmpty {
-                        Text("All PR quality gates turned off")
-                            .font(.system(size: theme.pointSize(.small)))
-                            .foregroundStyle(p.tertiaryText)
-                    } else {
-                        FlowChipWrap(labels: enabledChips)
-                    }
-                    if gates.prContract == true, let sections = gates.requiredSections, !sections.isEmpty {
-                        Text("Sections: \(sections.joined(separator: ", ")) · Title ≤ \(gates.maxTitleLength ?? 72) chars")
-                            .font(.system(size: theme.pointSize(.micro), design: .monospaced))
-                            .foregroundStyle(p.tertiaryText)
-                    }
-                    if !enabledChips.isEmpty {
-                        let autoRem = gates.autoRemediate ?? true
-                        let cap = gates.maxRemediationAttempts ?? PRGateConfigDisplay.defaultMaxRemediationAttempts
-                        Text(autoRem ? "Auto-remediation: up to \(cap) attempt\(cap == 1 ? "" : "s")" : "Auto-remediation: off")
-                            .font(.system(size: theme.pointSize(.micro), design: .monospaced))
-                            .foregroundStyle(p.tertiaryText)
-                    }
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(p.background, in: RoundedRectangle(cornerRadius: 7))
+                policySummaryBox(
+                    gates: gates,
+                    scopeLabel: proposal.targetPersona.map { "Persona: \($0.name)" },
+                    scopeFootnote: nil,
+                    p: p
+                )
             }
 
             if let repo = proposal.repository, !repo.isEmpty,
@@ -783,12 +751,84 @@ struct ChatPRGateProposalCardView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
     }
 
+    @ViewBuilder
+    private func policySummaryBox(
+        gates: API.PersonaPRGates,
+        scopeLabel: String?,
+        scopeFootnote: String?,
+        p: NativePalette
+    ) -> some View {
+        let enabledChips = PRGateConfigDisplay.enabledGateLabels(gates)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                if let scopeLabel {
+                    Text(scopeLabel)
+                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                        .foregroundStyle(p.secondaryText)
+                }
+                if let preset = gates.preset {
+                    Text("Preset: \(preset.rawValue.capitalized)")
+                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                        .foregroundStyle(p.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(p.accent.opacity(0.14), in: Capsule())
+                }
+                if gates.diffBudget == true {
+                    let maxL = gates.maxChangedLines ?? 600
+                    let maxF = gates.maxChangedFiles ?? 15
+                    Text("≤ \(maxL) lines · ≤ \(maxF) files")
+                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                        .foregroundStyle(p.tertiaryText)
+                }
+            }
+            if let scopeFootnote {
+                Text(scopeFootnote)
+                    .font(.system(size: theme.pointSize(.micro)))
+                    .foregroundStyle(p.tertiaryText)
+            }
+            if enabledChips.isEmpty {
+                Text("All PR quality gates turned off")
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(p.tertiaryText)
+            } else {
+                FlowChipWrap(labels: enabledChips)
+            }
+            if gates.prContract == true, let sections = gates.requiredSections, !sections.isEmpty {
+                Text("Sections: \(sections.joined(separator: ", ")) · Title ≤ \(gates.maxTitleLength ?? 72) chars")
+                    .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                    .foregroundStyle(p.tertiaryText)
+            }
+            if !enabledChips.isEmpty {
+                let autoRem = gates.autoRemediate ?? true
+                let cap = gates.maxRemediationAttempts ?? PRGateConfigDisplay.defaultMaxRemediationAttempts
+                Text(autoRem ? "Auto-remediation: up to \(cap) attempt\(cap == 1 ? "" : "s")" : "Auto-remediation: off")
+                    .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                    .foregroundStyle(p.tertiaryText)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.background, in: RoundedRectangle(cornerRadius: 7))
+    }
+
     private var cardTitle: String {
-        if let target = proposal.targetPersona, let repo = proposal.repository, !repo.isEmpty {
+        let hasRepo = proposal.repository?.isEmpty == false
+            && (proposal.proposedRepoConfig != nil || proposal.proposedGateStorage != nil)
+        if let space = proposal.targetSpace {
+            var targets = ["Space \(space.name)"]
+            if let target = proposal.targetPersona { targets.append(target.name) }
+            if hasRepo { targets.append("repo") }
+            return "PR Quality Gates for \(targets.joined(separator: " & "))"
+        }
+        if let target = proposal.targetPersona, hasRepo {
             return "PR Quality Gates for \(target.name) & repo"
         }
         if let target = proposal.targetPersona {
             return "PR Quality Gates for \(target.name)"
+        }
+        if proposal.proposedSpacePrGates != nil {
+            return hasRepo ? "Space & Repository PR Gates" : "Space PR Quality Gates"
         }
         if proposal.proposedGateStorage == .`internal` {
             return "Internal Repository PR Gates"
@@ -834,28 +874,13 @@ struct ChatPRGateProposalCardView: View {
                         proposalId: proposal.id,
                         body: API.DecidePRGateProposalBody(decision: decision)
                     ),
-                    invalidating: QueryInvalidation(resources: ["chats", "personas", "repositories", "repository-push-policies"])
+                    invalidating: QueryInvalidation(resources: ["chats", "personas", "spaces", "repositories", "repository-push-policies"])
                 )
             } catch {
                 errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
             }
             busy = false
         }
-    }
-
-    private func enabledGateLabels(_ g: API.PersonaPRGates) -> [String] {
-        var out: [String] = []
-        if g.prContract == true { out.append("PR contract") }
-        if g.cleanWorktree == true { out.append("Clean worktree") }
-        if g.diffBudget == true { out.append("Diff budget") }
-        if g.testPaired == true { out.append("Test-paired") }
-        if g.noSecretsAndPatterns == true { out.append("Secrets & patterns") }
-        if g.build == true { out.append("Build") }
-        if g.lint == true { out.append("Lint") }
-        if g.tests == true { out.append("Tests") }
-        if g.codegenSync == true { out.append("Codegen sync") }
-        if g.noUnwiredExports == true { out.append("No unwired exports") }
-        return out
     }
 
     private func repoConfigHighlights(_ cfg: API.RepositoryGateConfig) -> [String] {

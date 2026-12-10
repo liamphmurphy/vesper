@@ -23,10 +23,12 @@ use super::execution::{Ctx, cancellable, db};
 use super::prepare::ChatContextSources;
 use super::runner_lifecycle::{RunCtx, Runner};
 use super::testenv::test_files_script;
+use crate::personas::prgates_policy::{PRESET_OFF, Policy, parse_policy, preset_policy};
 use crate::personas::store::get_persona;
 use crate::repositories::store::list_repository_sources;
 use crate::runs::PURPOSE_CHAT;
 use crate::runs::chat_personas::chat_speaker_id;
+use crate::runs::spaces::chat_space_of;
 use crate::store::chat as qc;
 use crate::store::chat_spaces::get_chat_space_by_id;
 use crate::store::models::{ChatRepository, ChatSession, PushRequest};
@@ -81,16 +83,43 @@ pub async fn chat_repository_note(
         b.push_str("No repository selected yet. You can use_repository now.\n");
     }
     b.push_str("Pushing waits for the person: your turn has no credential that can push, so git push and gh writes fail. Commit on a work branch, then call request_push; the person approves the push and pull request on a card. A private repository attached during a turn is cloned for you when the next message starts.\n");
-    if let (Some(speaker), Some(sources)) = (chat_speaker_id(chat), sources)
-        && let Ok(Some(persona)) =
-            get_persona(&mut *conn, speaker, chat.workspace_id, chat.created_by).await
-    {
-        let repo_url = chat.repo_url.as_deref().filter(|u| !u.is_empty());
-        b.push_str(
-            &sources
-                .pr_gates_prompt(&persona.name, &persona.pr_gates, repo_url, chat.created_by)
-                .await?,
-        );
+    if let Some(sources) = sources {
+        let persona = match chat_speaker_id(chat) {
+            Some(speaker) => get_persona(&mut *conn, speaker, chat.workspace_id, chat.created_by)
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        let space = chat_space_of(conn, chat).await?;
+        let persona_policy = persona
+            .as_ref()
+            .map(|p| parse_policy(&p.pr_gates))
+            .unwrap_or_else(|| preset_policy(PRESET_OFF));
+        let space_policy = space
+            .as_ref()
+            .map(|sp| parse_policy(&sp.pr_gates))
+            .unwrap_or_else(|| preset_policy(PRESET_OFF));
+        let effective = Policy::merge_floor(&space_policy, &persona_policy);
+        if effective.any_enabled() || persona.is_some() {
+            let label = match (&persona, &space) {
+                (Some(p), Some(sp)) if space_policy.any_enabled() => {
+                    format!("{} + Space {}", p.name, sp.name)
+                }
+                (Some(p), _) => p.name.clone(),
+                (None, Some(sp)) => format!("Space {}", sp.name),
+                (None, None) => String::new(),
+            };
+            let effective_val = effective
+                .marshal_json_value()
+                .unwrap_or_else(|_| Value::Object(Default::default()));
+            let repo_url = chat.repo_url.as_deref().filter(|u| !u.is_empty());
+            b.push_str(
+                &sources
+                    .pr_gates_prompt(&label, &effective_val, repo_url, chat.created_by)
+                    .await?,
+            );
+        }
     }
     let pushes = qcr::chat_push_requests(&mut *conn, chat.id)
         .await

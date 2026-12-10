@@ -227,7 +227,7 @@ async fn propose_list_and_decide_persona_gates() {
     );
 
     // The chat's own persona is the default target.
-    let (first, target) = e
+    let (first, target, target_space) = e
         .svc
         .propose_pr_gate_settings(
             e.ws,
@@ -241,6 +241,7 @@ async fn propose_list_and_decide_persona_gates() {
         .await
         .unwrap();
     let target = target.unwrap();
+    assert!(target_space.is_none());
     assert_eq!(Some(target.id), chat.persona_id);
     assert_eq!(first.state, "pending");
     assert_eq!(first.summary, "go fast");
@@ -248,7 +249,7 @@ async fn propose_list_and_decide_persona_gates() {
     assert_eq!(first.proposed_pr_gates.as_ref().unwrap()["preset"], "fast");
 
     // Re-proposing for the same persona supersedes the pending one.
-    let (second, _) = e
+    let (second, _, _) = e
         .svc
         .propose_pr_gate_settings(
             e.ws,
@@ -319,7 +320,7 @@ async fn propose_list_and_decide_persona_gates() {
     assert!(matches!(err, AppError::NotFound), "{err:?}");
 
     // Declining changes nothing.
-    let (third, _) = e
+    let (third, _, _) = e
         .svc
         .propose_pr_gate_settings(
             e.ws,
@@ -380,7 +381,7 @@ async fn propose_and_decide_repository_settings() {
         .unwrap_err();
     assert!(matches!(err, AppError::Invalid { .. }), "{err:?}");
 
-    let (prop, target) = e
+    let (prop, target, target_space) = e
         .svc
         .propose_pr_gate_settings(
             e.ws,
@@ -395,6 +396,7 @@ async fn propose_and_decide_repository_settings() {
         .await
         .unwrap();
     assert!(target.is_none());
+    assert!(target_space.is_none());
     assert_eq!(prop.repository.as_deref(), Some(REPO));
     assert_eq!(prop.proposed_gate_storage.as_deref(), Some("repo"));
     assert_eq!(
@@ -420,7 +422,7 @@ async fn propose_and_decide_repository_settings() {
     assert_eq!(storage, "repo");
 
     // Storage alone leaves the stored config alone.
-    let (prop, _) = e
+    let (prop, _, _) = e
         .svc
         .propose_pr_gate_settings(
             e.ws,
@@ -501,6 +503,117 @@ async fn propose_checks_the_run() {
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::Conflict { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn propose_and_decide_space_pr_gates() {
+    let Some(e) = env().await else { return };
+    let (chat, run) = e.running_chat().await;
+
+    // Outside a Space, omitting `space` fails clearly.
+    let err = e
+        .svc
+        .propose_pr_gate_settings(
+            e.ws,
+            run,
+            PrGateProposalInput {
+                space_pr_gates: Some(fast()),
+                ..PrGateProposalInput::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::Invalid { field, .. } if field == "space"),
+        "{err:?}"
+    );
+
+    // Create a Space and attach the chat to it.
+    let space_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_spaces (workspace_id, user_id, name, color)
+         VALUES ($1, $2, 'Vesper Core', 'blue') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.user)
+    .fetch_one(&e.svc.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE chat_sessions SET space_id = $1 WHERE id = $2")
+        .bind(space_id)
+        .bind(chat.id)
+        .execute(&e.svc.pool)
+        .await
+        .unwrap();
+
+    // Proposing Space PR gates defaults to the chat's Space.
+    let (first, target_persona, target_space) = e
+        .svc
+        .propose_pr_gate_settings(
+            e.ws,
+            run,
+            PrGateProposalInput {
+                space_pr_gates: Some(fast()),
+                summary: "Enforce fast gates for Vesper Core".into(),
+                ..PrGateProposalInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(target_persona.is_none());
+    let sp = target_space.unwrap();
+    assert_eq!(sp.id, space_id);
+    assert_eq!(first.target_space_id, Some(space_id));
+    assert_eq!(
+        first.proposed_space_pr_gates.as_ref().unwrap()["preset"],
+        "fast"
+    );
+
+    // Re-proposing for the same Space by case-insensitive name supersedes the pending proposal.
+    let std = crate::personas::prgates_policy::preset_policy(
+        crate::personas::prgates_policy::PRESET_STANDARD,
+    );
+    let (second, _, _) = e
+        .svc
+        .propose_pr_gate_settings(
+            e.ws,
+            run,
+            PrGateProposalInput {
+                space_name: "vesper core".into(),
+                space_pr_gates: Some(std),
+                summary: "Upgrade Vesper Core to Standard gates".into(),
+                ..PrGateProposalInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    let listed = e
+        .svc
+        .list_pr_gate_proposals(e.ws, e.user, chat.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|p| (p.id, p.state.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(first.id, "superseded"), (second.id, "pending")]
+    );
+
+    // Approving writes chat_spaces.pr_gates.
+    let decided = e
+        .svc
+        .decide_pr_gate_proposal(e.ws, e.user, chat.id, second.id, true)
+        .await
+        .unwrap();
+    assert_eq!(decided.proposal.state, "approved");
+    assert_eq!(decided.target_space.unwrap().pr_gates["preset"], "standard");
+    let stored: Value = sqlx::query_scalar("SELECT pr_gates FROM chat_spaces WHERE id = $1")
+        .bind(space_id)
+        .fetch_one(&e.svc.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored["preset"], "standard");
+    assert_eq!(stored["build"], true);
 }
 
 #[tokio::test]

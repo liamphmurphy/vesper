@@ -21,10 +21,12 @@ use vesper_runner::chatmodels::{
     SubagentTierModels, SubagentTierRules, decode_subagent_tier_rules,
     normalize_subagent_tier_rules,
 };
+use vesper_runner::personas::store::list_personas;
 use vesper_runner::prgates::config::{RepoConfig, normalize_gate_storage, parse_repo_config_json};
 use vesper_runner::repositories::Owner as RepoOwner;
 use vesper_runner::runs::chat_compact::effective_workspace_auto_rollover;
 use vesper_runner::runs::subagents::clamp_concurrent_subagents;
+use vesper_runner::store::chat_spaces::chat_spaces_by_ids;
 use vesper_runner::testenv::{Recipe, repo_key};
 use vesper_runner::vmdeps::{
     HydraChannelResolver, MAX_TOOLBOX_PACKAGES, RequestProgress, WorkspaceConfig,
@@ -934,10 +936,54 @@ struct DecidePRGateProposalBody {
     decision: String,
 }
 
-fn pr_gate_proposal_to_json(p: &vesper_runner::store::models::PrGateProposal) -> Value {
+fn persona_brief_json(p: &vesper_runner::personas::store::Persona) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("id".into(), json!(p.id));
+    m.insert("name".into(), json!(p.name));
+    m.insert("color".into(), json!(p.color));
+    if p.avatar_key.as_deref().is_some_and(|k| !k.is_empty()) {
+        m.insert(
+            "avatar_url".into(),
+            json!(format!("/api/v1/personas/{}/avatar?v={}", p.id, p.revision)),
+        );
+    }
+    if p.character_svg.as_deref().is_some_and(|s| !s.is_empty()) {
+        m.insert("has_character".into(), json!(true));
+    }
+    Value::Object(m)
+}
+
+fn space_brief_json(sp: &vesper_runner::store::models::ChatSpace) -> Value {
+    json!({
+        "id": sp.id,
+        "name": sp.name,
+        "color": sp.color,
+    })
+}
+
+fn pr_gate_proposal_to_json(
+    p: &vesper_runner::store::models::PrGateProposal,
+    personas_by_id: &HashMap<Uuid, vesper_runner::personas::store::Persona>,
+    spaces_by_id: &HashMap<Uuid, vesper_runner::store::models::ChatSpace>,
+) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("id".into(), json!(p.id));
     obj.insert("chat_id".into(), json!(p.chat_id));
+    if let Some(pid) = p.proposed_by
+        && let Some(persona) = personas_by_id.get(&pid)
+    {
+        obj.insert("proposed_by".into(), persona_brief_json(persona));
+    }
+    if let Some(pid) = p.target_persona_id
+        && let Some(persona) = personas_by_id.get(&pid)
+    {
+        obj.insert("target_persona".into(), persona_brief_json(persona));
+    }
+    if let Some(sid) = p.target_space_id
+        && let Some(sp) = spaces_by_id.get(&sid)
+    {
+        obj.insert("target_space".into(), space_brief_json(sp));
+    }
     obj.insert("repository".into(), json!(p.repository));
     obj.insert("summary".into(), json!(p.summary));
     obj.insert("state".into(), json!(p.state));
@@ -949,6 +995,11 @@ fn pr_gate_proposal_to_json(p: &vesper_runner::store::models::PrGateProposal) ->
         && !raw.is_null()
     {
         obj.insert("proposed_pr_gates".into(), raw.clone());
+    }
+    if let Some(raw) = &p.proposed_space_pr_gates
+        && !raw.is_null()
+    {
+        obj.insert("proposed_space_pr_gates".into(), raw.clone());
     }
     if let Some(raw) = &p.proposed_repo_cfg {
         let cfg = parse_repo_config_json(raw);
@@ -967,6 +1018,47 @@ fn pr_gate_proposal_to_json(p: &vesper_runner::store::models::PrGateProposal) ->
     Value::Object(obj)
 }
 
+async fn pr_gate_proposal_refs(
+    state: &AppState,
+    ws: Uuid,
+    user_id: Uuid,
+    rows: &[vesper_runner::store::models::PrGateProposal],
+) -> Result<
+    (
+        HashMap<Uuid, vesper_runner::personas::store::Persona>,
+        HashMap<Uuid, vesper_runner::store::models::ChatSpace>,
+    ),
+    ApiError,
+> {
+    let need_personas = rows
+        .iter()
+        .any(|p| p.proposed_by.is_some() || p.target_persona_id.is_some());
+    let personas_by_id = if need_personas {
+        list_personas(&state.pool, ws, user_id)
+            .await
+            .map_err(|e| ApiError::internal("list personas for pr gate proposals", e))?
+            .into_iter()
+            .map(|p| (p.id, p))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let mut space_ids: Vec<Uuid> = rows.iter().filter_map(|p| p.target_space_id).collect();
+    space_ids.sort();
+    space_ids.dedup();
+    let spaces_by_id = if !space_ids.is_empty() {
+        chat_spaces_by_ids(&state.pool, &space_ids, ws, user_id)
+            .await
+            .map_err(|e| ApiError::internal("list spaces for pr gate proposals", e))?
+            .into_iter()
+            .map(|sp| (sp.id, sp))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    Ok((personas_by_id, spaces_by_id))
+}
+
 async fn list_pr_gate_proposals(
     State(state): State<AppState>,
     ext: Extensions,
@@ -978,7 +1070,12 @@ async fn list_pr_gate_proposals(
         .runs
         .list_pr_gate_proposals(u.workspace_id, u.id, chat_id)
         .await?;
-    let proposals: Vec<Value> = rows.iter().map(pr_gate_proposal_to_json).collect();
+    let (personas_by_id, spaces_by_id) =
+        pr_gate_proposal_refs(&state, u.workspace_id, u.id, &rows).await?;
+    let proposals: Vec<Value> = rows
+        .iter()
+        .map(|p| pr_gate_proposal_to_json(p, &personas_by_id, &spaces_by_id))
+        .collect();
     Ok(json_response(
         StatusCode::OK,
         &json!({ "proposals": proposals }),
@@ -1011,9 +1108,16 @@ async fn decide_pr_gate_proposal(
         .runs
         .decide_pr_gate_proposal(u.workspace_id, u.id, chat_id, prop_id, approve)
         .await?;
+    let (personas_by_id, spaces_by_id) = pr_gate_proposal_refs(
+        &state,
+        u.workspace_id,
+        u.id,
+        std::slice::from_ref(&decision.proposal),
+    )
+    .await?;
     Ok(json_response(
         StatusCode::OK,
-        &pr_gate_proposal_to_json(&decision.proposal),
+        &pr_gate_proposal_to_json(&decision.proposal, &personas_by_id, &spaces_by_id),
     ))
 }
 

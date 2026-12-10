@@ -850,6 +850,7 @@ mod db {
                 connector_ids: vec![],
                 space_memory: false,
                 vm_deps: None,
+                pr_gates: None,
             },
         )
         .await
