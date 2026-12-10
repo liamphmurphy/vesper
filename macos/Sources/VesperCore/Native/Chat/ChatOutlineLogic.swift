@@ -186,6 +186,19 @@ public enum ChatOutlineLogic {
                             href: u
                         ))
                     }
+                case .richBlock(.briefing(let spec), _, _):
+                    for entry in spec.items {
+                        guard let u = entry.url, seenLinks.insert(u).inserted else { continue }
+                        items.append(ChatOutlineItem(
+                            id: "link:\(m.id):\(u)",
+                            category: .links,
+                            messageId: m.id,
+                            title: entry.headline,
+                            subtitle: [entry.sourceLabel, entry.meta].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
+                            badge: entry.tag ?? "Briefing",
+                            href: u
+                        ))
+                    }
                 case .markdown(let text):
                     let extracted = ccChatOutlineExtractMarkdown(
                         md: text,

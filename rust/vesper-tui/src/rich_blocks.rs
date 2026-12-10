@@ -1,7 +1,7 @@
 //! Terminal-native renderers for engineering rich blocks (`diff`, `run`, `changeset`, `logs`),
 //! actionable cards (`choices`, `ask`, `workflow-run`), and Tier 3 graphical fallback stubs.
 
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use vesper_client::rich_blocks::cards::{parse_rb_choices, parse_rb_workflow_run};
 use vesper_client::rich_blocks::comparisons::{RbDiffLineKind, parse_rb_diff};
@@ -9,6 +9,8 @@ use vesper_client::rich_blocks::engineering::{
     RbChangeStatus, RbLogLevel, parse_rb_changeset, parse_rb_logs, parse_rb_run,
 };
 use vesper_client::rich_blocks::interactive::ask::parse_rb_ask;
+
+use crate::theme;
 
 const FALLBACK_KINDS: &[&str] = &[
     "chart",
@@ -73,35 +75,58 @@ fn render_diff(info: &str, code: &str, indent: &str) -> Vec<Line<'static>> {
         Span::styled(
             format!("{indent}┌─ diff: {title} "),
             Style::default()
-                .fg(Color::Cyan)
+                .bg(theme::BG_CODE_HEADER)
+                .fg(theme::SKY)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             format!("+{}", spec.additions),
-            Style::default().fg(Color::Green),
+            Style::default()
+                .bg(theme::BG_CODE_HEADER)
+                .fg(theme::SUCCESS)
+                .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(" "),
+        Span::styled(" ", Style::default().bg(theme::BG_CODE_HEADER)),
         Span::styled(
-            format!("-{}", spec.deletions),
-            Style::default().fg(Color::Red),
+            format!("-{} ", spec.deletions),
+            Style::default()
+                .bg(theme::BG_CODE_HEADER)
+                .fg(theme::DANGER)
+                .add_modifier(Modifier::BOLD),
         ),
     ])];
 
     for line in &spec.lines {
         let (prefix, style) = match line.kind {
-            RbDiffLineKind::Added => ("+", Style::default().fg(Color::Green)),
-            RbDiffLineKind::Removed => ("-", Style::default().fg(Color::Red)),
-            RbDiffLineKind::HunkHeader => ("@", Style::default().fg(Color::Cyan)),
-            RbDiffLineKind::Context => (" ", Style::default().fg(Color::Gray)),
+            RbDiffLineKind::Added => (
+                "+",
+                Style::default()
+                    .bg(theme::BG_DIFF_ADD)
+                    .fg(theme::SUCCESS_SOFT),
+            ),
+            RbDiffLineKind::Removed => (
+                "-",
+                Style::default()
+                    .bg(theme::BG_DIFF_DEL)
+                    .fg(theme::DANGER_SOFT),
+            ),
+            RbDiffLineKind::HunkHeader => ("@", Style::default().bg(theme::BG_CODE).fg(theme::SKY)),
+            RbDiffLineKind::Context => (
+                " ",
+                Style::default().bg(theme::BG_CODE).fg(theme::INK_SECONDARY),
+            ),
         };
         out.push(Line::from(vec![
-            Span::styled(format!("{indent}│ "), Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!("{indent}│ "),
+                Style::default().bg(theme::BG_CODE).fg(theme::BORDER_SUBTLE),
+            ),
             Span::styled(format!("{prefix}{}", line.text), style),
         ]));
     }
     out.push(Line::from(Span::styled(
         format!("{indent}└─"),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::BORDER_SUBTLE),
     )));
     out
 }
@@ -112,17 +137,18 @@ fn render_run(code: &str, indent: &str) -> Vec<Line<'static>> {
     };
     let title = run.title.unwrap_or_else(|| "command run".to_string());
     let mut out = vec![Line::from(Span::styled(
-        format!("{indent}┌─ run: {title}"),
+        format!("{indent}┌─ run: {title} "),
         Style::default()
-            .fg(Color::Cyan)
+            .bg(theme::BG_CODE_HEADER)
+            .fg(theme::SKY)
             .add_modifier(Modifier::BOLD),
     ))];
 
     for entry in &run.runs {
-        let (badge, color) = match entry.exit_code {
-            Some(0) => ("PASS", Color::Green),
-            Some(_) => ("FAIL", Color::Red),
-            None => ("RUN", Color::Yellow),
+        let (badge, fg, bg) = match entry.exit_code {
+            Some(0) => ("PASS", theme::SUCCESS, theme::SUCCESS_BG),
+            Some(_) => ("FAIL", theme::DANGER_SOFT, theme::DANGER_BG),
+            None => ("RUN", theme::AMBER, theme::AMBER_BG),
         };
         let label = entry
             .label
@@ -130,49 +156,58 @@ fn render_run(code: &str, indent: &str) -> Vec<Line<'static>> {
             .map(|l| format!("[{l}] "))
             .unwrap_or_default();
         out.push(Line::from(vec![
-            Span::styled(format!("{indent}│ "), Style::default().fg(Color::DarkGray)),
             Span::styled(
-                format!("[{badge}] "),
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
+                format!("{indent}│ "),
+                Style::default().fg(theme::BORDER_SUBTLE),
             ),
-            Span::styled(format!("{label}$ {}", entry.command), Style::default()),
+            Span::styled(
+                format!("[{badge}]"),
+                Style::default().bg(bg).fg(fg).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {label}$ {}", entry.command),
+                Style::default().fg(theme::INK_BODY),
+            ),
         ]));
         if let Some(sum) = entry.summary {
             out.push(Line::from(vec![
                 Span::styled(
                     format!("{indent}│   "),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme::BORDER_SUBTLE),
                 ),
                 Span::styled(
                     format!("{} passed", sum.passed),
-                    Style::default().fg(Color::Green),
+                    Style::default().fg(theme::SUCCESS),
                 ),
-                Span::raw(" · "),
+                Span::styled(" · ", Style::default().fg(theme::INK_MUTED)),
                 Span::styled(
                     format!("{} failed", sum.failed),
                     Style::default().fg(if sum.failed > 0 {
-                        Color::Red
+                        theme::DANGER
                     } else {
-                        Color::DarkGray
+                        theme::INK_MUTED
                     }),
                 ),
-                Span::raw(" · "),
+                Span::styled(" · ", Style::default().fg(theme::INK_MUTED)),
                 Span::styled(
                     format!("{} skipped", sum.skipped),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme::INK_MUTED),
                 ),
             ]));
         }
         for fail in &entry.failures {
             out.push(Line::from(vec![
-                Span::styled(format!("{indent}│   ✗ "), Style::default().fg(Color::Red)),
-                Span::raw(fail.name.clone()),
+                Span::styled(
+                    format!("{indent}│   ✗ "),
+                    Style::default().fg(theme::DANGER),
+                ),
+                Span::styled(fail.name.clone(), Style::default().fg(theme::INK_BODY)),
             ]));
         }
     }
     out.push(Line::from(Span::styled(
         format!("{indent}└─"),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::BORDER_SUBTLE),
     )));
     out
 }
@@ -183,49 +218,53 @@ fn render_changeset(code: &str, indent: &str) -> Vec<Line<'static>> {
     };
     let title = cs.title.unwrap_or_else(|| "changeset".to_string());
     let mut out = vec![Line::from(Span::styled(
-        format!("{indent}┌─ changeset: {title} ({} files)", cs.files.len()),
+        format!("{indent}┌─ changeset: {title} ({} files) ", cs.files.len()),
         Style::default()
-            .fg(Color::Cyan)
+            .bg(theme::BG_CODE_HEADER)
+            .fg(theme::SKY)
             .add_modifier(Modifier::BOLD),
     ))];
     for f in &cs.files {
         let (letter, color) = match f.status {
-            RbChangeStatus::Added => ("A", Color::Green),
-            RbChangeStatus::Modified => ("M", Color::Yellow),
-            RbChangeStatus::Deleted => ("D", Color::Red),
-            RbChangeStatus::Renamed => ("R", Color::Blue),
+            RbChangeStatus::Added => ("A", theme::SUCCESS),
+            RbChangeStatus::Modified => ("M", theme::AMBER),
+            RbChangeStatus::Deleted => ("D", theme::DANGER),
+            RbChangeStatus::Renamed => ("R", theme::SKY),
         };
         let mut spans = vec![
-            Span::styled(format!("{indent}│ "), Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!("{indent}│ "),
+                Style::default().fg(theme::BORDER_SUBTLE),
+            ),
             Span::styled(
                 format!("{letter} "),
                 Style::default().fg(color).add_modifier(Modifier::BOLD),
             ),
-            Span::raw(f.path.clone()),
+            Span::styled(f.path.clone(), Style::default().fg(theme::INK_BODY)),
         ];
         if let Some(a) = f.additions {
             spans.push(Span::styled(
                 format!(" +{a}"),
-                Style::default().fg(Color::Green),
+                Style::default().fg(theme::SUCCESS),
             ));
         }
         if let Some(d) = f.deletions {
             spans.push(Span::styled(
                 format!(" -{d}"),
-                Style::default().fg(Color::Red),
+                Style::default().fg(theme::DANGER),
             ));
         }
         if let Some(note) = &f.note {
             spans.push(Span::styled(
                 format!(" — {note}"),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::INK_MUTED),
             ));
         }
         out.push(Line::from(spans));
     }
     out.push(Line::from(Span::styled(
         format!("{indent}└─"),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::BORDER_SUBTLE),
     )));
     out
 }
@@ -236,20 +275,21 @@ fn render_logs(code: &str, indent: &str) -> Vec<Line<'static>> {
     };
     let title = logs.title.unwrap_or_else(|| "logs".to_string());
     let mut out = vec![Line::from(Span::styled(
-        format!("{indent}┌─ logs: {title}"),
+        format!("{indent}┌─ logs: {title} "),
         Style::default()
-            .fg(Color::Cyan)
+            .bg(theme::BG_CODE_HEADER)
+            .fg(theme::SKY)
             .add_modifier(Modifier::BOLD),
     ))];
     for line in &logs.lines {
         let (lvl_text, color) = match line.level {
-            Some(RbLogLevel::Fatal) => ("FATAL", Color::Red),
-            Some(RbLogLevel::Error) => ("ERROR", Color::Red),
-            Some(RbLogLevel::Warn) => ("WARN ", Color::Yellow),
-            Some(RbLogLevel::Info) => ("INFO ", Color::Cyan),
-            Some(RbLogLevel::Debug) => ("DEBUG", Color::DarkGray),
-            Some(RbLogLevel::Trace) => ("TRACE", Color::DarkGray),
-            None => ("     ", Color::Gray),
+            Some(RbLogLevel::Fatal) => ("FATAL", theme::DANGER),
+            Some(RbLogLevel::Error) => ("ERROR", theme::DANGER),
+            Some(RbLogLevel::Warn) => ("WARN ", theme::AMBER),
+            Some(RbLogLevel::Info) => ("INFO ", theme::SKY),
+            Some(RbLogLevel::Debug) => ("DEBUG", theme::INK_MUTED),
+            Some(RbLogLevel::Trace) => ("TRACE", theme::INK_MUTED),
+            None => ("     ", theme::INK_SECONDARY),
         };
         let time = line
             .time
@@ -257,18 +297,21 @@ fn render_logs(code: &str, indent: &str) -> Vec<Line<'static>> {
             .map(|t| format!("{t} "))
             .unwrap_or_default();
         out.push(Line::from(vec![
-            Span::styled(format!("{indent}│ "), Style::default().fg(Color::DarkGray)),
-            Span::styled(time, Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!("{indent}│ "),
+                Style::default().fg(theme::BORDER_SUBTLE),
+            ),
+            Span::styled(time, Style::default().fg(theme::INK_MUTED)),
             Span::styled(
                 format!("{lvl_text} "),
                 Style::default().fg(color).add_modifier(Modifier::BOLD),
             ),
-            Span::raw(line.message.clone()),
+            Span::styled(line.message.clone(), Style::default().fg(theme::INK_BODY)),
         ]));
     }
     out.push(Line::from(Span::styled(
         format!("{indent}└─"),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::BORDER_SUBTLE),
     )));
     out
 }
@@ -278,9 +321,12 @@ fn render_choices_preview(code: &str, indent: &str) -> Vec<Line<'static>> {
         return render_fallback_stub("choices", code, indent);
     };
     let mut out = vec![Line::from(Span::styled(
-        format!("{indent}┌─ choices: {} (Ctrl-A to pick)", card.question),
+        format!(
+            "{indent}┌─ choices: {} (Click card below or ^A)",
+            card.question
+        ),
         Style::default()
-            .fg(Color::Magenta)
+            .fg(theme::ACCENT_BRIGHT)
             .add_modifier(Modifier::BOLD),
     ))];
     for (idx, opt) in card.options.iter().enumerate() {
@@ -292,15 +338,15 @@ fn render_choices_preview(code: &str, indent: &str) -> Vec<Line<'static>> {
         out.push(Line::from(vec![
             Span::styled(
                 format!("{indent}│ {}. ", idx + 1),
-                Style::default().fg(Color::Cyan),
+                Style::default().fg(theme::SKY),
             ),
-            Span::raw(opt.label.clone()),
-            Span::styled(detail, Style::default().fg(Color::DarkGray)),
+            Span::styled(opt.label.clone(), Style::default().fg(theme::INK_BODY)),
+            Span::styled(detail, Style::default().fg(theme::INK_MUTED)),
         ]));
     }
     out.push(Line::from(Span::styled(
         format!("{indent}└─"),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::BORDER_SUBTLE),
     )));
     out
 }
@@ -312,22 +358,22 @@ fn render_ask_preview(code: &str, indent: &str) -> Vec<Line<'static>> {
     let title = ask.title.unwrap_or_else(|| "Questions".to_string());
     let mut out = vec![Line::from(Span::styled(
         format!(
-            "{indent}┌─ ask: {title} ({} fields · Ctrl-A to answer)",
+            "{indent}┌─ ask: {title} ({} fields · Click card below or ^A)",
             ask.fields.len()
         ),
         Style::default()
-            .fg(Color::Magenta)
+            .fg(theme::ACCENT_BRIGHT)
             .add_modifier(Modifier::BOLD),
     ))];
     for f in &ask.fields {
         out.push(Line::from(vec![
-            Span::styled(format!("{indent}│ • "), Style::default().fg(Color::Cyan)),
-            Span::raw(f.label.clone()),
+            Span::styled(format!("{indent}│ • "), Style::default().fg(theme::SKY)),
+            Span::styled(f.label.clone(), Style::default().fg(theme::INK_BODY)),
         ]));
     }
     out.push(Line::from(Span::styled(
         format!("{indent}└─"),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::BORDER_SUBTLE),
     )));
     out
 }
@@ -339,20 +385,23 @@ fn render_workflow_run_preview(code: &str, indent: &str) -> Vec<Line<'static>> {
     vec![
         Line::from(Span::styled(
             format!(
-                "{indent}┌─ workflow-run: {} (Ctrl-A to confirm)",
+                "{indent}┌─ workflow-run: {} (Click card below or ^A)",
                 wf.workflow_id
             ),
             Style::default()
-                .fg(Color::Magenta)
+                .fg(theme::ACCENT_BRIGHT)
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(vec![
-            Span::styled(format!("{indent}│ "), Style::default().fg(Color::DarkGray)),
-            Span::raw(wf.input),
+            Span::styled(
+                format!("{indent}│ "),
+                Style::default().fg(theme::BORDER_SUBTLE),
+            ),
+            Span::styled(wf.input, Style::default().fg(theme::INK_BODY)),
         ]),
         Line::from(Span::styled(
             format!("{indent}└─"),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::BORDER_SUBTLE),
         )),
     ]
 }
@@ -364,6 +413,6 @@ fn render_fallback_stub(kind: &str, code: &str, indent: &str) -> Vec<Line<'stati
         .unwrap_or_else(|| "view in Vesper.app".to_string());
     vec![Line::from(Span::styled(
         format!("{indent}[ {kind}: {title} — view in Vesper.app ]"),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::INK_MUTED),
     ))]
 }

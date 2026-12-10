@@ -27,49 +27,43 @@ github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAA
 const DEFAULT_FILES: &[(&str, &[u8])] = &[
     (
         "defaults/bashrc",
-        include_bytes!("../../../../../server/internal/devworkspace/defaults/bashrc"),
+        include_bytes!("../../assets/defaults/bashrc"),
     ),
     (
         "defaults/flake.nix",
-        include_bytes!("../../../../../server/internal/devworkspace/defaults/flake.nix"),
+        include_bytes!("../../assets/defaults/flake.nix"),
     ),
     (
         "defaults/nvim/init.lua",
-        include_bytes!("../../../../../server/internal/devworkspace/defaults/nvim/init.lua"),
+        include_bytes!("../../assets/defaults/nvim/init.lua"),
     ),
     (
         "defaults/nvim/lua/config/lazy.lua",
-        include_bytes!(
-            "../../../../../server/internal/devworkspace/defaults/nvim/lua/config/lazy.lua"
-        ),
+        include_bytes!("../../assets/defaults/nvim/lua/config/lazy.lua"),
     ),
     (
         "defaults/nvim/lua/config/options.lua",
-        include_bytes!(
-            "../../../../../server/internal/devworkspace/defaults/nvim/lua/config/options.lua"
-        ),
+        include_bytes!("../../assets/defaults/nvim/lua/config/options.lua"),
     ),
     (
         "defaults/nvim/lua/plugins/init.lua",
-        include_bytes!(
-            "../../../../../server/internal/devworkspace/defaults/nvim/lua/plugins/init.lua"
-        ),
+        include_bytes!("../../assets/defaults/nvim/lua/plugins/init.lua"),
     ),
     (
         "defaults/profile",
-        include_bytes!("../../../../../server/internal/devworkspace/defaults/profile"),
+        include_bytes!("../../assets/defaults/profile"),
     ),
     (
         "defaults/tmux.conf",
-        include_bytes!("../../../../../server/internal/devworkspace/defaults/tmux.conf"),
+        include_bytes!("../../assets/defaults/tmux.conf"),
     ),
     (
         "defaults/zshenv",
-        include_bytes!("../../../../../server/internal/devworkspace/defaults/zshenv"),
+        include_bytes!("../../assets/defaults/zshenv"),
     ),
     (
         "defaults/zshrc",
-        include_bytes!("../../../../../server/internal/devworkspace/defaults/zshrc"),
+        include_bytes!("../../assets/defaults/zshrc"),
     ),
 ];
 

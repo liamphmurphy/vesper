@@ -1,6 +1,6 @@
 [package]
 name = "vesper-db"
-description = "Layer 1: sqlx Postgres pool, goose-compatible migrator over server/migrations, template-DB test helper and identity queries."
+description = "Layer 1: sqlx Postgres pool, goose-compatible migrator over migrations/, template-DB test helper and identity queries."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,6 +20,7 @@ chrono.workspace = true
 hex.workspace = true
 rand.workspace = true
 regex.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true

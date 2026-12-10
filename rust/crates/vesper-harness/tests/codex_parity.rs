@@ -68,11 +68,8 @@ fn fixture(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-fn go_testdata(name: &str) -> String {
-    let path = format!(
-        "{}/../../../server/internal/harness/testdata/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    );
+fn testdata(name: &str) -> String {
+    let path = format!("{}/testdata/{name}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(path).unwrap()
 }
 
@@ -89,7 +86,7 @@ fn codex_exec_parser_matches_go() {
         ("codex-auth-error.jsonl", "codex_auth_error.json"),
     ] {
         let want = fixture(golden);
-        let src = go_testdata(jsonl);
+        let src = testdata(jsonl);
         let lines: Vec<&str> = src.trim_end_matches('\n').split('\n').collect();
         let (evs, res) = parse(&Codex::default(), want["model"].as_str().unwrap(), &lines);
         let got: Vec<Value> = evs.iter().map(|e| events_json(e)).collect();
@@ -100,7 +97,7 @@ fn codex_exec_parser_matches_go() {
 
 #[test]
 fn codex_exec_turn_shape() {
-    let src = go_testdata("codex-turn.jsonl");
+    let src = testdata("codex-turn.jsonl");
     let lines: Vec<&str> = src.lines().collect();
     let (evs, res) = parse(&Codex::default(), "gpt-5-codex", &lines);
     let kinds: Vec<&str> = evs.iter().flatten().map(|e| e.kind.as_str()).collect();

@@ -155,6 +155,34 @@ ORDER BY hold_until LIMIT 50",
     .await
 }
 
+/// An ended run whose workspace is eligible for cleanup.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct EndedRunWorkspace {
+    pub id: Uuid,
+    /// True when checkpoint retries have exceeded the configured TTL and the
+    /// runner should emit `checkpoint_abandoned` and reclaim the workspace.
+    pub checkpoint_abandoned: bool,
+}
+
+/// Minimal run state needed by the orphan directory reconciler in `sweep_gc`.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct RunDiskState {
+    pub id: Uuid,
+    pub state: String,
+    pub workspace_volume: Option<String>,
+    pub has_running_turn: bool,
+}
+
+/// An idle chat or failed/cancelled run whose workspace may be evicted under a
+/// `RUNNER_MAX_RUNS_DISK_GB` disk budget cap.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct BudgetEvictableRun {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub purpose: String,
+    pub state: String,
+}
+
 /// EndedRunsWithWorkspace: workspaces of runs that completed while no turn
 /// was running; the runner removes them. Failed and cancelled runs keep
 /// theirs (unpushed work), except chat runs: their scratch workspace never
@@ -163,15 +191,105 @@ pub async fn ended_runs_with_workspace<'e>(
     db: impl PgExecutor<'e>,
     skip: &[Uuid],
 ) -> sqlx::Result<Vec<Uuid>> {
-    sqlx::query_scalar(
-        r#"SELECT id FROM runs r
+    let rows = ended_runs_with_workspace_policy(db, skip, None, None).await?;
+    Ok(rows.into_iter().map(|r| r.id).collect())
+}
+
+/// Like [`ended_runs_with_workspace`], plus optional bounded retention for
+/// failed/cancelled non-chat runs (`failed_before`) and a retry cap for stuck
+/// checkpoints (`checkpoint_abandon_before`).
+pub async fn ended_runs_with_workspace_policy<'e>(
+    db: impl PgExecutor<'e>,
+    skip: &[Uuid],
+    failed_before: Option<DateTime<Utc>>,
+    checkpoint_abandon_before: Option<DateTime<Utc>>,
+) -> sqlx::Result<Vec<EndedRunWorkspace>> {
+    sqlx::query_as(
+        r#"SELECT r.id,
+  ($3::timestamptz IS NOT NULL
+    AND r.checkpoint_error IS NOT NULL
+    AND coalesce(
+      (SELECT min(e.at) FROM run_events e
+        WHERE e.run_id = r.id AND e.type = 'lifecycle' AND e.payload->>'state' = 'checkpoint_failed'
+          AND e.at > coalesce((SELECT max(t.started_at) FROM run_turns t WHERE t.run_id = r.id), '-infinity')),
+      'infinity') <= $3::timestamptz) AS checkpoint_abandoned
+FROM runs r
 WHERE r.workspace_volume IS NOT NULL
-  AND (r.state = 'completed' OR (r.purpose IN ('chat', 'space_coordinator') AND r.state IN ('failed', 'cancelled')))
+  AND (
+    r.state = 'completed'
+    OR (r.purpose IN ('chat', 'space_coordinator') AND r.state IN ('failed', 'cancelled'))
+    OR ($2::timestamptz IS NOT NULL
+        AND r.state IN ('failed', 'cancelled')
+        AND coalesce(r.ended_at, r.updated_at, r.created_at) <= $2::timestamptz)
+  )
   AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status = 'running')
   AND r.id <> ALL($1::uuid[]) -- workspaces on another backend
+  -- Work too big to checkpoint fails the same way until it changes: wait for
+  -- a turn after the last failure (engine::checkpoint::CHECKPOINT_TOO_LARGE),
+  -- unless the stuck-checkpoint retry cap has elapsed.
+  AND NOT (strpos(coalesce(r.checkpoint_error, ''), 'checkpoint too large:') > 0
+    AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.started_at > coalesce(
+      (SELECT max(e.at) FROM run_events e
+        WHERE e.run_id = r.id AND e.type = 'lifecycle' AND e.payload->>'state' = 'checkpoint_failed'),
+      '-infinity'))
+    AND NOT ($3::timestamptz IS NOT NULL
+      AND coalesce(
+        (SELECT min(e.at) FROM run_events e
+          WHERE e.run_id = r.id AND e.type = 'lifecycle' AND e.payload->>'state' = 'checkpoint_failed'
+            AND e.at > coalesce((SELECT max(t.started_at) FROM run_turns t WHERE t.run_id = r.id), '-infinity')),
+        'infinity') <= $3::timestamptz))
 ORDER BY r.checkpoint_error IS NOT NULL -- a stuck checkpoint must not starve the rest
 LIMIT 20
 "#,
+    )
+    .bind(skip)
+    .bind(failed_before)
+    .bind(checkpoint_abandon_before)
+    .fetch_all(db)
+    .await
+}
+
+/// Batch-fetches DB state for a list of run UUIDs observed on disk under
+/// `StateDir/runs/`, used by `sweep_gc`'s orphan reconciler.
+pub async fn get_run_disk_states<'e>(
+    db: impl PgExecutor<'e>,
+    ids: &[Uuid],
+) -> sqlx::Result<Vec<RunDiskState>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        r#"SELECT r.id, r.state, r.workspace_volume,
+  EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status = 'running') AS has_running_turn
+FROM runs r
+WHERE r.id = ANY($1::uuid[])"#,
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await
+}
+
+/// Lists workspaces eligible for physical disk-budget eviction: oldest idle
+/// chat segments first, followed by oldest failed/cancelled non-chat runs.
+/// Runs with an active turn are never returned.
+pub async fn list_budget_evictable_runs<'e>(
+    db: impl PgExecutor<'e>,
+    skip: &[Uuid],
+) -> sqlx::Result<Vec<BudgetEvictableRun>> {
+    sqlx::query_as(
+        r#"SELECT r.id, r.workspace_id, r.purpose, r.state
+FROM runs r
+WHERE r.workspace_volume IS NOT NULL
+  AND r.id <> ALL($1::uuid[])
+  AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status = 'running')
+  AND (
+    (r.purpose IN ('chat', 'space_coordinator') AND r.state = 'waiting')
+    OR r.state IN ('failed', 'cancelled')
+  )
+ORDER BY
+  CASE WHEN r.purpose IN ('chat', 'space_coordinator') AND r.state = 'waiting' THEN 0 ELSE 1 END,
+  coalesce(r.ended_at, r.updated_at, r.created_at) ASC
+LIMIT 100"#,
     )
     .bind(skip)
     .fetch_all(db)

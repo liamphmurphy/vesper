@@ -2624,6 +2624,7 @@ pub struct RepositoryPushPolicy {
     pub updated_at: DateTime<Utc>,
     pub gate_config: serde_json::Value,
     pub gate_storage: String,
+    pub allow_host_mac_sandbox: bool,
 }
 
 /// A `repository_sources` row (Go `store.RepositorySource`).
@@ -3725,7 +3726,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("reader_annotations", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("source_kind", "text", false), ("source_id", "text", false), ("source_title", "text", false), ("source_url", "text", false), ("quote", "text", false), ("note", "text", false), ("color", "text", false), ("locator", "jsonb", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("reader_progress", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("source_kind", "text", false), ("source_id", "text", false), ("position", "jsonb", false), ("percent", "float8", false), ("updated_at", "timestamptz", false)]),
     ("reminders", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("source_id", "uuid", true), ("external_id", "text", false), ("list_name", "text", false), ("title", "text", false), ("notes", "text", false), ("due_at", "timestamptz", true), ("priority", "int4", false), ("completed", "bool", false), ("completed_at", "timestamptz", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
-    ("repository_push_policies", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("repo_url", "text", false), ("auto_push", "bool", false), ("updated_at", "timestamptz", false), ("gate_config", "jsonb", false), ("gate_storage", "text", false)]),
+    ("repository_push_policies", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("repo_url", "text", false), ("auto_push", "bool", false), ("updated_at", "timestamptz", false), ("gate_config", "jsonb", false), ("gate_storage", "text", false), ("allow_host_mac_sandbox", "bool", false)]),
     ("repository_sources", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("kind", "text", false), ("name", "text", false)]),
     ("research_jobs", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("chat_id", "uuid", false), ("user_id", "uuid", false), ("message_id", "uuid", true), ("title", "text", false), ("state", "text", false), ("max_sources", "int4", false), ("max_minutes", "int4", false), ("max_cost_micros", "int8", true), ("stop_reason", "text", false), ("error", "text", false), ("report_artifact_id", "uuid", true), ("report", "jsonb", true), ("created_at", "timestamptz", false), ("finished_at", "timestamptz", true), ("kind", "text", false), ("report_length", "text", false), ("report_tone", "text", false)]),
     ("research_tasks", &[("id", "uuid", false), ("job_id", "uuid", false), ("run_id", "uuid", false), ("seq", "int4", false), ("label", "text", false), ("question", "text", false), ("findings", "jsonb", false)]),

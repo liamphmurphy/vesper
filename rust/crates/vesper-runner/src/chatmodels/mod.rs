@@ -45,13 +45,18 @@ pub use subscription::{
     encode_antigravity_auth_bundle, parse_antigravity_auth, parse_claude_auth, parse_codex_auth,
 };
 
+/// Secret name for Claude OAuth/API credentials.
+pub const SECRET_CLAUDE_AUTH: &str = "harness:anthropic";
+/// Secret name for Codex OAuth/API credentials.
+pub const SECRET_CODEX_AUTH: &str = "harness:openai";
+
 /// The API-key secret each harness authenticates with headless (Go
 /// `KeySecret`); the runner injects the same secrets. Antigravity's is a
 /// native login bundle from `agy acp --login`. Empty for other harnesses.
 pub fn key_secret(harness: &str) -> &'static str {
     match harness {
-        HARNESS_CLAUDE_CODE => "harness:anthropic",
-        HARNESS_CODEX => "harness:openai",
+        HARNESS_CLAUDE_CODE => SECRET_CLAUDE_AUTH,
+        HARNESS_CODEX => SECRET_CODEX_AUTH,
         HARNESS_ANTIGRAVITY => "harness:google",
         _ => "",
     }

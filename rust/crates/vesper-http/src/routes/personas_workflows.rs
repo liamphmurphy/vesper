@@ -1351,6 +1351,14 @@ fn build_space_chats(
     out
 }
 
+fn usage_window_kind_str(kind: vesper_runner::usage::Kind) -> String {
+    match kind {
+        vesper_runner::usage::Kind::Session => "session".to_owned(),
+        vesper_runner::usage::Kind::Weekly => "weekly".to_owned(),
+        vesper_runner::usage::Kind::Other => "other".to_owned(),
+    }
+}
+
 async fn harness_activity(state: &AppState, ws: Uuid) -> Result<Vec<HarnessActivityDto>, ApiError> {
     const ORB_HARNESSES: [(&str, &str); 3] = [
         (HARNESS_CLAUDE_CODE, "Claude"),
@@ -1377,6 +1385,15 @@ async fn harness_activity(state: &AppState, ws: Uuid) -> Result<Vec<HarnessActiv
     .await
     .map_err(|e| db_err("active provider limits", e))?;
 
+    let mut readings: std::collections::HashMap<String, vesper_runner::usage::Snapshot> =
+        std::collections::HashMap::new();
+    let mut checking: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    if let Some(usage) = &state.usage {
+        readings = usage.readings(ws).await.map_err(ApiError::from)?;
+        usage.refresh(ws, &readings).await;
+        checking = usage.checking(ws).await.map_err(ApiError::from)?;
+    }
+
     let mut out = Vec::with_capacity(ORB_HARNESSES.len());
     for (h, label) in ORB_HARNESSES {
         let connected = if !state.runs.require_harness_key {
@@ -1397,17 +1414,37 @@ async fn harness_activity(state: &AppState, ws: Uuid) -> Result<Vec<HarnessActiv
             .find(|r| r.harness == h)
             .map_or(0, |r| r.runs);
         let limited_until = limits.iter().find(|l| l.harness == h).map(|l| l.until);
+        let usage_checking = checking.get(h).copied().unwrap_or(false);
+        let (plan, usage_available, usage_checked_at, windows) = if let Some(snap) = readings.get(h)
+        {
+            let plan = (!snap.plan.is_empty()).then(|| snap.plan.clone());
+            let usage_available = snap.available && !snap.windows.is_empty();
+            let windows = snap
+                .windows
+                .iter()
+                .map(|w| UsageWindowDto {
+                    id: w.id.clone(),
+                    kind: usage_window_kind_str(w.kind),
+                    label: w.label.clone(),
+                    used_percent: ((w.used_percent * 10.0).round() / 10.0) as f32,
+                    resets_at: w.resets_at,
+                })
+                .collect();
+            (plan, usage_available, Some(snap.observed_at), windows)
+        } else {
+            (None, false, None, Vec::new())
+        };
         out.push(HarnessActivityDto {
             harness: h.to_owned(),
             label: label.to_owned(),
             connected,
             running: run_count,
             limited_until,
-            plan: None,
-            usage_available: false,
-            usage_checked_at: None,
-            usage_checking: false,
-            windows: Vec::new(),
+            plan,
+            usage_available,
+            usage_checked_at,
+            usage_checking,
+            windows,
         });
     }
     Ok(out)
@@ -1569,7 +1606,7 @@ struct WorkflowProposalDto {
 }
 
 #[derive(Debug, Serialize)]
-struct WorkflowDto {
+pub(crate) struct WorkflowDto {
     id: Uuid,
     name: String,
     description: String,
@@ -1699,7 +1736,7 @@ struct WorkflowRunImageRow {
     blob_key: String,
 }
 
-async fn to_workflow(pool: &PgPool, w: &Workflow) -> Result<WorkflowDto, ApiError> {
+pub(crate) async fn to_workflow(pool: &PgPool, w: &Workflow) -> Result<WorkflowDto, ApiError> {
     let parsed = parse_workflow_graph(&w.draft)?;
     let issues = validate_workflow(&parsed)
         .into_iter()

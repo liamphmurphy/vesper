@@ -44,7 +44,7 @@ const RICH_FENCE_LANGUAGES: &[&str] = &[
     "base",
     "sheet-range",
     "sheet-chart",
-    // ChatRichBlockKind (all 23 tags)
+    // ChatRichBlockKind (all 24 tags + hero alias)
     "run",
     "stacktrace",
     "changeset",
@@ -64,6 +64,8 @@ const RICH_FENCE_LANGUAGES: &[&str] = &[
     "workout",
     "recipe",
     "itinerary",
+    "briefing",
+    "hero",
     "statblock",
     "initiative",
     "handout",
@@ -119,8 +121,8 @@ pub struct RbStreamingMarkdownDisplay {
     pub pending_rich_block: Option<RbStreamingPendingRichBlock>,
 }
 
-/// Every rich-block fence language tag recognized during streaming, including all 23
-/// `ChatRichBlockKind` tags.
+/// Every rich-block fence language tag recognized during streaming, including all 24
+/// `ChatRichBlockKind` tags (plus the `hero` alias for `briefing`).
 #[uniffi::export]
 pub fn rb_streaming_rich_fence_languages() -> Vec<String> {
     RICH_FENCE_LANGUAGES
@@ -353,6 +355,7 @@ pub fn rb_streaming_placeholder_label(kind: String) -> String {
         "svg-image" | "svg-steps" => "Drawing illustration…".to_string(),
         "choices" => "Preparing options…".to_string(),
         "gallery" | "product" => "Preparing cards…".to_string(),
+        "briefing" => "Composing briefing…".to_string(),
         "mockup" => "Rendering mockup…".to_string(),
         "math" => "Typesetting math…".to_string(),
         _ => match kind.to_lowercase().as_str() {
@@ -443,6 +446,7 @@ fn canonical_kind_str(kind: &str) -> String {
         "data-table" => "datatable".to_string(),
         "waterfall" => "timeline".to_string(),
         "html-app" => "app".to_string(),
+        "hero" => "briefing".to_string(),
         _ => lower,
     }
 }
@@ -459,7 +463,7 @@ fn visual_category_str(kind: &str) -> RbStreamingVisualCategory {
         "timeline" | "cron" | "week" | "itinerary" => RbStreamingVisualCategory::Timeline,
         "map" => RbStreamingVisualCategory::Map,
         "gallery" | "product" | "compare-images" | "recommend" | "pdf" | "mockup" | "palette"
-        | "annotate" => RbStreamingVisualCategory::Media,
+        | "annotate" | "briefing" => RbStreamingVisualCategory::Media,
         "diff" | "code-group" | "app" | "math" | "run" | "stacktrace" | "changeset" | "logs"
         | "code-tour" => RbStreamingVisualCategory::Code,
         _ => RbStreamingVisualCategory::Generic,
@@ -529,6 +533,12 @@ fn extract_title(body: &str, canonical_kind: &str) -> Option<String> {
         && !json_title.is_empty()
     {
         return Some(json_title);
+    }
+    if canonical_kind == "briefing"
+        && let Some(headline) = extract_json_string_value("headline", body)
+        && !headline.is_empty()
+    {
+        return Some(headline);
     }
     if canonical_kind == "details"
         && let Some(summary) = extract_json_string_value("summary", body)
@@ -807,6 +817,29 @@ fn build_chips(
                 ),
                 chip("styles", "styles", lower.contains("<style")),
                 chip("script", "script", lower.contains("<script")),
+            ]
+        }
+        "briefing" => {
+            let has_items = contains_json_key("items", body)
+                || contains_json_key("stories", body)
+                || contains_json_key("headline", body);
+            let story_count = count_occurrences("\"headline\"", body);
+            vec![
+                chip("title", "title", title.is_some()),
+                chip(
+                    "items",
+                    if story_count > 0 {
+                        format!("stories ({story_count})")
+                    } else {
+                        "stories".to_string()
+                    },
+                    has_items,
+                ),
+                chip(
+                    "links",
+                    "links",
+                    contains_json_key("url", body) || contains_json_key("image", body),
+                ),
             ]
         }
         "svg-image" | "svg-steps" => {
@@ -1088,9 +1121,9 @@ mod tests {
     }
 
     #[test]
-    fn rich_fence_languages_includes_all_23_rich_block_kinds_and_aliases() {
+    fn rich_fence_languages_includes_all_24_rich_block_kinds_and_aliases() {
         let langs = rb_streaming_rich_fence_languages();
-        assert_eq!(langs.len(), 60);
+        assert_eq!(langs.len(), 62);
         for kind in [
             "run",
             "stacktrace",
@@ -1111,6 +1144,8 @@ mod tests {
             "workout",
             "recipe",
             "itinerary",
+            "briefing",
+            "hero",
             "statblock",
             "initiative",
             "handout",
@@ -1462,5 +1497,25 @@ mod tests {
             generic_body.chips,
             vec![chip("title", "title", true), chip("spec", "2 lines", true)]
         );
+
+        let hero = inspect(
+            "hero",
+            r#"{"headline":"Top headline","url":"https://example.com"}"#,
+        );
+        assert_eq!(hero.title.as_deref(), Some("Top headline"));
+        assert_eq!(
+            rb_streaming_canonical_kind("hero".into()),
+            "briefing".to_string()
+        );
+        assert_eq!(
+            rb_streaming_placeholder_label("hero".into()),
+            "Composing briefing…"
+        );
+        assert_eq!(
+            rb_streaming_visual_category("briefing".into()),
+            RbStreamingVisualCategory::Media
+        );
+        assert_eq!(hero.chips[1], chip("items", "stories (1)", true));
+        assert_eq!(hero.chips[2], chip("links", "links", true));
     }
 }

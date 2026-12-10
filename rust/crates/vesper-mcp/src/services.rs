@@ -135,6 +135,7 @@ pub struct ApplicationServices {
     pub memory: Arc<MemoryService>,
     pub semantic: Arc<SemanticService>,
     pub home: Arc<HomeService>,
+    pub link_preview_fetcher: Arc<LinkPreviewFetcher>,
     pub retention: Arc<RetentionService>,
     pub folder_sync: Arc<FolderSyncService>,
 
@@ -153,6 +154,7 @@ pub struct ApplicationServices {
 
     // Custom Apps & DB Studio domain
     pub custom_apps: Arc<CustomAppsService>,
+    pub hls_relay: HlsRelay,
     pub db_studio: Arc<DbStudioService>,
 
     // Dev domain
@@ -213,8 +215,12 @@ impl ApplicationServices {
         let semantic = Arc::new(SemanticService::new(pool.clone(), Some(embedder)));
         let home = Arc::new(HomeService::new(pool.clone()));
 
-        let fetcher = Arc::new(LinkPreviewFetcher::new()?);
-        let retention = Arc::new(RetentionService::new(pool.clone(), fetcher, None));
+        let link_preview_fetcher = Arc::new(LinkPreviewFetcher::new()?);
+        let retention = Arc::new(RetentionService::new(
+            pool.clone(),
+            Arc::clone(&link_preview_fetcher),
+            None,
+        ));
         let folder_sync = Arc::new(FolderSyncService::new(wiki_val));
 
         // Secrets & Comms services
@@ -266,11 +272,12 @@ impl ApplicationServices {
                 cfg.artifact_bucket.clone(),
             ));
         }
-        custom_apps_val.hls_relay = Some(HlsRelay::new());
+        let hls_relay = HlsRelay::new();
+        custom_apps_val.hls_relay = Some(hls_relay.clone());
         custom_apps_val.nix = Some(Nix::new(pool.clone()));
         let custom_apps = Arc::new(custom_apps_val);
 
-        let db_studio = Arc::new(DbStudioService::new(pool.clone(), None));
+        let db_studio = Arc::new(DbStudioService::new(pool.clone(), cfg.secrets_key.clone()));
 
         // Dev domain services
         let github_pr = Arc::new(GitHubPrService::default());
@@ -292,6 +299,7 @@ impl ApplicationServices {
             memory,
             semantic,
             home,
+            link_preview_fetcher,
             retention,
             folder_sync,
             secrets_key: cfg.secrets_key.clone(),
@@ -306,6 +314,7 @@ impl ApplicationServices {
             pdf_renderer,
             youtube,
             custom_apps,
+            hls_relay,
             db_studio,
             github_pr,
             war_room,

@@ -9,10 +9,29 @@ final class ChatRichBlockContractTests: XCTestCase {
             XCTAssertEqual(ChatRichBlockKind.classify(info: kind.rawValue), kind)
             XCTAssertEqual(ChatRichBlockKind.classify(info: "  \(kind.rawValue.uppercased()) title=x"), kind)
         }
+        XCTAssertEqual(ChatRichBlockKind.classify(info: "hero"), .briefing)
+        XCTAssertEqual(ChatRichBlockKind.classify(info: "  HERO "), .briefing)
         // Tags people already use for plain code stay code.
         for tag in ["item", "log", "spell", "bash", "go", "", "runner"] {
             XCTAssertNil(ChatRichBlockKind.classify(info: tag), tag)
         }
+    }
+
+    func testHeroAliasParsesIntoBriefingSegment() throws {
+        let body = """
+        ```hero
+        {"headline":"Lead story","summary":"Brief recap.","url":"https://example.com/lead"}
+        ```
+        """
+        let segments = ChatTranscriptLogic.parseSegments(body)
+        XCTAssertEqual(segments.count, 1)
+        guard case .richBlock(.briefing(let spec), _, _) = segments[0] else {
+            return XCTFail("expected briefing rich block, got \(segments[0])")
+        }
+        XCTAssertEqual(spec.items.count, 1)
+        XCTAssertEqual(spec.items[0].headline, "Lead story")
+        XCTAssertEqual(spec.items[0].sourceLabel, "example.com")
+        XCTAssertTrue(spec.markdownFallback.contains("Lead story"))
     }
 
     func testEveryKindStreamsAsAPlaceholderAndAnnouncesItself() {

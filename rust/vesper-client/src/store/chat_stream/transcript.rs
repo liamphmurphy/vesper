@@ -524,10 +524,10 @@ fn parse_segments_ref(
                 continue;
             }
 
-            if is_rich_block_kind(&tag) {
+            if let Some(canonical_kind) = canonical_rich_block_kind(&tag) {
                 flush_markdown(&mut md_buffer, &mut segments);
                 segments.push(CsSegment::RichBlockFence {
-                    kind: tag,
+                    kind: canonical_kind.to_string(),
                     source: code,
                 });
                 i = next_index;
@@ -1064,33 +1064,34 @@ fn first_word(info: Option<&str>) -> String {
         .to_lowercase()
 }
 
-fn is_rich_block_kind(tag: &str) -> bool {
-    matches!(
-        tag,
-        "run"
-            | "stacktrace"
-            | "changeset"
-            | "flame"
-            | "logs"
-            | "cron"
-            | "code-tour"
-            | "estimate"
-            | "decision"
-            | "positions"
-            | "palette"
-            | "gauge"
-            | "annotate"
-            | "ask"
-            | "quiz"
-            | "week"
-            | "workout"
-            | "recipe"
-            | "itinerary"
-            | "statblock"
-            | "initiative"
-            | "handout"
-            | "scene"
-    )
+fn canonical_rich_block_kind(tag: &str) -> Option<&'static str> {
+    match tag {
+        "run" => Some("run"),
+        "stacktrace" => Some("stacktrace"),
+        "changeset" => Some("changeset"),
+        "flame" => Some("flame"),
+        "logs" => Some("logs"),
+        "cron" => Some("cron"),
+        "code-tour" => Some("code-tour"),
+        "estimate" => Some("estimate"),
+        "decision" => Some("decision"),
+        "positions" => Some("positions"),
+        "palette" => Some("palette"),
+        "gauge" => Some("gauge"),
+        "annotate" => Some("annotate"),
+        "ask" => Some("ask"),
+        "quiz" => Some("quiz"),
+        "week" => Some("week"),
+        "workout" => Some("workout"),
+        "recipe" => Some("recipe"),
+        "itinerary" => Some("itinerary"),
+        "briefing" | "hero" => Some("briefing"),
+        "statblock" => Some("statblock"),
+        "initiative" => Some("initiative"),
+        "handout" => Some("handout"),
+        "scene" => Some("scene"),
+        _ => None,
+    }
 }
 
 fn classify_strict_special_fence(tag: &str) -> Option<&'static str> {
@@ -1535,5 +1536,20 @@ Sources:
         );
         assert_eq!(cs_scroll_jump_pill_label(3, true), "3 new replies");
         assert_eq!(cs_scroll_jump_pill_label(0, true), "Follow reply");
+    }
+
+    #[test]
+    fn normalizes_hero_alias_to_briefing_rich_block_segment() {
+        let md = "Intro\n\n```hero\n{\"headline\":\"Spotlight\"}\n```\n\n```briefing\n{\"items\":[{\"headline\":\"One\"}]}\n```";
+        let parsed = cs_parse_transcript_segments(md.into(), vec![], false, false);
+        assert_eq!(parsed.segments.len(), 3);
+        assert!(matches!(
+            &parsed.segments[1],
+            CsSegment::RichBlockFence { kind, .. } if kind == "briefing"
+        ));
+        assert!(matches!(
+            &parsed.segments[2],
+            CsSegment::RichBlockFence { kind, .. } if kind == "briefing"
+        ));
     }
 }

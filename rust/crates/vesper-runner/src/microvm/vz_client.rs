@@ -52,6 +52,16 @@ use super::driver::{ByteStream, GuestClient, VSockHandler, VmDialer};
 /// Default boot timeout when [`VmConfig::boot_timeout`] is zero.
 pub const DEFAULT_BOOT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Per-attempt timeout for the guest-agent readiness `Ping` RPC, matching
+/// `driver_darwin.go`'s `waitReady`.
+#[cfg(unix)]
+const PING_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Backoff between guest-agent readiness `Ping` retries, matching
+/// `driver_darwin.go`'s `waitReady`.
+#[cfg(unix)]
+const READY_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
 /// Event name sent by `vesper-vz` when a guest connects to a listened vsock port.
 pub const EVENT_VSOCK_ACCEPT: &str = "vsock_accept";
 
@@ -488,7 +498,14 @@ struct PendingCall {
 }
 
 #[cfg(unix)]
-type PendingMap = Arc<StdMutex<HashMap<u64, PendingCall>>>;
+#[derive(Default)]
+struct PendingState {
+    closed: bool,
+    calls: HashMap<u64, PendingCall>,
+}
+
+#[cfg(unix)]
+type PendingMap = Arc<StdMutex<PendingState>>;
 
 /// Dispatches an accepted inbound vsock FD to the registered listener handler.
 #[cfg(unix)]
@@ -544,6 +561,7 @@ async fn run_control_reader(
         let call = pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .calls
             .remove(&frame.id);
         let expects_fd = call.as_ref().is_some_and(|c| c.expects_fd);
         let fd = if frame.has_fd || (expects_fd && frame.error.is_none()) {
@@ -562,12 +580,11 @@ async fn run_control_reader(
         }
     };
 
-    let drained: Vec<PendingCall> = pending
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .drain()
-        .map(|(_, c)| c)
-        .collect();
+    let drained: Vec<PendingCall> = {
+        let mut st = pending.lock().unwrap_or_else(|e| e.into_inner());
+        st.closed = true;
+        st.calls.drain().map(|(_, c)| c).collect()
+    };
     for call in drained {
         let _ = call
             .tx
@@ -617,10 +634,12 @@ impl Driver for VzDriver {
                 ));
             }
 
-            let timeout = if cfg.boot_timeout.is_zero() {
+            let timeout = if !cfg.boot_timeout.is_zero() {
+                cfg.boot_timeout
+            } else if !self.boot_timeout.is_zero() {
                 self.boot_timeout
             } else {
-                cfg.boot_timeout
+                DEFAULT_BOOT_TIMEOUT
             };
             let listeners = cfg.listeners;
             let mut listen_ports: Vec<u32> = listeners.keys().copied().collect();
@@ -657,6 +676,7 @@ impl Driver for VzDriver {
                 boot_timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
             };
 
+            let deadline = tokio::time::Instant::now() + timeout;
             let stream = Arc::new(UnixStream::connect(&self.socket_path).await?);
             let mut reader_state = ControlReaderState::new();
             let req = RpcRequest {
@@ -708,7 +728,7 @@ impl Driver for VzDriver {
                 _ => StartResult::default(),
             };
 
-            let pending: PendingMap = Arc::new(StdMutex::new(HashMap::new()));
+            let pending: PendingMap = Arc::new(StdMutex::new(PendingState::default()));
             let reader_task = tokio::spawn(run_control_reader(
                 Arc::clone(&stream),
                 reader_state,
@@ -726,6 +746,16 @@ impl Driver for VzDriver {
                     reader_task: StdMutex::new(Some(reader_task)),
                 }),
             });
+            if let Err(err) = vm.wait_ready(deadline).await {
+                let console = tokio::time::timeout(Duration::from_secs(2), vm.console_output())
+                    .await
+                    .unwrap_or_default();
+                let _ = tokio::time::timeout(Duration::from_secs(5), vm.stop()).await;
+                return Err(io::Error::new(
+                    err.kind(),
+                    format!("microvm boot ready: {err} (console={console:?})"),
+                ));
+            }
             Ok(vm as Arc<dyn Vm>)
         })
     }
@@ -787,10 +817,14 @@ impl VzVmInner {
 
         let (tx, rx) = oneshot::channel();
         {
-            self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(id, PendingCall { expects_fd, tx });
+            let mut st = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if st.closed {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "vesper-vz: control socket closed",
+                ));
+            }
+            st.calls.insert(id, PendingCall { expects_fd, tx });
         }
 
         let write_res = {
@@ -801,6 +835,7 @@ impl VzVmInner {
             self.pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
+                .calls
                 .remove(&id);
             return Err(err);
         }
@@ -824,6 +859,13 @@ impl VzVmInner {
             return Err(io::Error::other(format!("vesper-vz {method}: {err}")));
         }
         Ok((resp.result.unwrap_or(serde_json::Value::Null), fd))
+    }
+
+    fn is_closed(&self) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed
     }
 
     async fn dial_vsock_inner(&self, port: u32) -> io::Result<Box<dyn ByteStream>> {
@@ -854,6 +896,53 @@ pub struct VzVm {
 impl VzVm {
     pub fn vm_id(&self) -> &str {
         &self.inner.vm_id
+    }
+
+    /// Polls the guest agent's `Ping` RPC over `PORT_RPC` until it succeeds or
+    /// `deadline` expires, matching `driver_darwin.go`'s `waitReady`.
+    ///
+    /// `vesper-vz`'s `start` RPC only waits up to 1.5 s for the guest's
+    /// `PORT_READY` knock; slower cold or spare boots return from `start`
+    /// before `vesper-guest-agent` binds `PORT_RPC`, so `VzDriver::start` must
+    /// verify `Ping` before handing the VM to callers.
+    async fn wait_ready(&self, deadline: tokio::time::Instant) -> io::Result<()> {
+        let client = self.client();
+        let mut last_err: Option<String> = None;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                let msg = match last_err {
+                    Some(e) => format!("context deadline exceeded (last ping err: {e})"),
+                    None => "context deadline exceeded".to_owned(),
+                };
+                return Err(io::Error::new(io::ErrorKind::TimedOut, msg));
+            }
+            let attempt_timeout = remaining.min(PING_ATTEMPT_TIMEOUT);
+            match tokio::time::timeout(attempt_timeout, client.ping()).await {
+                Ok(Ok(_)) => return Ok(()),
+                Ok(Err(e)) => {
+                    if self.inner.is_closed() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            format!("vesper-vz control socket closed: {e}"),
+                        ));
+                    }
+                    last_err = Some(e.to_string());
+                }
+                Err(_) => {
+                    last_err = Some("ping attempt timed out".to_owned());
+                }
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                let msg = match last_err {
+                    Some(e) => format!("context deadline exceeded (last ping err: {e})"),
+                    None => "context deadline exceeded".to_owned(),
+                };
+                return Err(io::Error::new(io::ErrorKind::TimedOut, msg));
+            }
+            tokio::time::sleep(remaining.min(READY_POLL_INTERVAL)).await;
+        }
     }
 }
 
@@ -956,8 +1045,71 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
     use vesper_guest_proto::{
-        ExecReq, PORT_EGRESS_DNS, PORT_EGRESS_TCP, read_dns_frame, write_dns_frame,
+        ExecReq, OP_PING, PORT_EGRESS_DNS, PORT_EGRESS_TCP, PingResp, Request, read_dns_frame,
+        read_frame, write_dns_frame, write_response,
     };
+
+    /// Serves a single guest-agent `OP_PING` RPC on `guest_end` and returns the
+    /// host end of the socket pair.
+    fn spawn_ping_responder() -> UnixStream {
+        let (host_end, mut guest_end) = UnixStream::pair().unwrap();
+        tokio::spawn(async move {
+            if let Ok(frame) = read_frame(&mut guest_end).await
+                && let Ok(req) = serde_json::from_slice::<Request>(&frame.data)
+                && req.op == OP_PING
+            {
+                let resp = PingResp {
+                    version: "test".to_owned(),
+                    boot_time_ns: 1,
+                };
+                let _ = write_response(&mut guest_end, req.id, Some(&resp)).await;
+            }
+        });
+        host_end
+    }
+
+    async fn send_rpc_resp(
+        stream: &mut UnixStream,
+        id: u64,
+        result: Option<serde_json::Value>,
+        error: Option<&str>,
+    ) {
+        let resp = RpcResponse {
+            id,
+            result,
+            error: error.map(ToOwned::to_owned),
+            has_fd: false,
+        };
+        let mut out = serde_json::to_vec(&resp).unwrap();
+        out.push(b'\n');
+        stream.write_all(&out).await.unwrap();
+    }
+
+    async fn send_rpc_fd(stream: &UnixStream, id: u64, fd: BorrowedFd<'_>) {
+        let resp = RpcResponse {
+            id,
+            result: Some(serde_json::Value::Null),
+            error: None,
+            has_fd: true,
+        };
+        let mut out = serde_json::to_vec(&resp).unwrap();
+        out.push(b'\n');
+        send_fd_async(stream, &out, fd).await.unwrap();
+    }
+
+    fn test_vm_config(boot_timeout: Duration) -> VmConfig {
+        VmConfig {
+            kernel_path: PathBuf::from("/tmp/vmlinux"),
+            cpus: 2,
+            memory_bytes: 512 << 20,
+            drives: vec![DriveSpec {
+                path: PathBuf::from("/tmp/root.erofs"),
+                read_only: true,
+            }],
+            boot_timeout,
+            ..Default::default()
+        }
+    }
 
     #[tokio::test]
     async fn scm_rights_roundtrip_over_unix_pair() {
@@ -1061,13 +1213,19 @@ mod tests {
                     "dial_vsock" => {
                         let p: DialVsockParams = serde_json::from_value(req.params).unwrap();
                         assert_eq!(p.vm_id, "vm-test-1");
-                        assert_eq!(p.port, 5050);
-                        let (host_end, mut guest_end) = UnixStream::pair().unwrap();
-                        tokio::spawn(async move {
-                            let mut buf = [0u8; 64];
-                            let n = guest_end.read(&mut buf).await.unwrap();
-                            guest_end.write_all(&buf[..n]).await.unwrap();
-                        });
+                        let host_end = match p.port {
+                            PORT_RPC => spawn_ping_responder(),
+                            5050 => {
+                                let (host_end, mut guest_end) = UnixStream::pair().unwrap();
+                                tokio::spawn(async move {
+                                    let mut buf = [0u8; 64];
+                                    let n = guest_end.read(&mut buf).await.unwrap();
+                                    guest_end.write_all(&buf[..n]).await.unwrap();
+                                });
+                                host_end
+                            }
+                            other => panic!("unexpected dial_vsock port: {other}"),
+                        };
                         let resp = RpcResponse {
                             id: req.id,
                             result: Some(serde_json::Value::Null),
@@ -1119,6 +1277,7 @@ mod tests {
             methods,
             vec![
                 "start",
+                "dial_vsock",
                 "set_memory_target",
                 "pause",
                 "resume",
@@ -1192,7 +1351,7 @@ mod tests {
                 .unwrap();
             let _ = guest_dns_tx.send(guest_dns);
 
-            // 3. Answer console_output + stop cleanly.
+            // 3. Answer readiness dial_vsock + console_output + stop cleanly.
             loop {
                 line.clear();
                 let n = reader.read_line(&mut line).await.unwrap();
@@ -1200,6 +1359,23 @@ mod tests {
                     break;
                 }
                 let req: RpcRequest = serde_json::from_str(&line).unwrap();
+                if req.method == "dial_vsock" {
+                    let p: DialVsockParams = serde_json::from_value(req.params).unwrap();
+                    assert_eq!(p.port, PORT_RPC);
+                    let host_end = spawn_ping_responder();
+                    let resp = RpcResponse {
+                        id: req.id,
+                        result: Some(serde_json::Value::Null),
+                        error: None,
+                        has_fd: true,
+                    };
+                    let mut out = serde_json::to_vec(&resp).unwrap();
+                    out.push(b'\n');
+                    send_fd_async(reader.get_ref(), &out, host_end.as_fd())
+                        .await
+                        .unwrap();
+                    continue;
+                }
                 let result = if req.method == "console_output" {
                     serde_json::json!({ "output": "egress ok" })
                 } else {
@@ -1426,5 +1602,276 @@ mod tests {
         vm.stop().await.unwrap();
         let _ = agent_child.kill().await;
         server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vz_client_start_waits_for_guest_ping_after_connection_reset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("vesper-vz-boot-race.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            let mut dial_attempts = 0usize;
+
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await.unwrap() == 0 {
+                    break;
+                }
+                let req: RpcRequest = serde_json::from_str(&line).unwrap();
+                match req.method.as_str() {
+                    "start" => {
+                        send_rpc_resp(
+                            reader.get_mut(),
+                            req.id,
+                            Some(serde_json::json!({ "vm_id": "vm-slow-boot" })),
+                            None,
+                        )
+                        .await;
+                    }
+                    "dial_vsock" => {
+                        let p: DialVsockParams = serde_json::from_value(req.params).unwrap();
+                        assert_eq!(p.port, PORT_RPC);
+                        dial_attempts += 1;
+                        if dial_attempts <= 3 {
+                            send_rpc_resp(
+                                reader.get_mut(),
+                                req.id,
+                                None,
+                                Some("vz connect port 1024: The operation couldn't be completed. Connection reset by peer"),
+                            )
+                            .await;
+                        } else {
+                            let host_end = spawn_ping_responder();
+                            send_rpc_fd(reader.get_ref(), req.id, host_end.as_fd()).await;
+                        }
+                    }
+                    "stop" => {
+                        send_rpc_resp(
+                            reader.get_mut(),
+                            req.id,
+                            Some(serde_json::Value::Null),
+                            None,
+                        )
+                        .await;
+                        break;
+                    }
+                    other => panic!("unexpected rpc method: {other}"),
+                }
+            }
+            dial_attempts
+        });
+
+        let drv = VzDriver::new(&sock_path);
+        let vm = drv
+            .start(test_vm_config(Duration::from_secs(2)))
+            .await
+            .unwrap();
+
+        // Immediately after start() returns, the first guest RPC must succeed.
+        let pong = vm
+            .client()
+            .ping()
+            .await
+            .expect("first RPC after start() should succeed once guest is ready");
+        assert_eq!(pong.version, "test");
+
+        vm.stop().await.unwrap();
+        // 3 failed ready pings + 1 successful ready ping + 1 post-start ping.
+        assert_eq!(server_task.await.unwrap(), 5);
+    }
+
+    #[tokio::test]
+    async fn vz_client_start_times_out_stops_vm_and_includes_console() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("vesper-vz-boot-timeout.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            let mut stopped = false;
+
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await.unwrap() == 0 {
+                    break;
+                }
+                let req: RpcRequest = serde_json::from_str(&line).unwrap();
+                match req.method.as_str() {
+                    "start" => {
+                        send_rpc_resp(
+                            reader.get_mut(),
+                            req.id,
+                            Some(serde_json::json!({ "vm_id": "vm-dead-boot" })),
+                            None,
+                        )
+                        .await;
+                    }
+                    "dial_vsock" => {
+                        send_rpc_resp(
+                            reader.get_mut(),
+                            req.id,
+                            None,
+                            Some("vz connect port 1024: The operation couldn't be completed. Connection reset by peer"),
+                        )
+                        .await;
+                    }
+                    "console_output" => {
+                        send_rpc_resp(
+                            reader.get_mut(),
+                            req.id,
+                            Some(serde_json::json!({ "output": "kernel panic: test\n" })),
+                            None,
+                        )
+                        .await;
+                    }
+                    "stop" => {
+                        stopped = true;
+                        send_rpc_resp(
+                            reader.get_mut(),
+                            req.id,
+                            Some(serde_json::Value::Null),
+                            None,
+                        )
+                        .await;
+                        break;
+                    }
+                    other => panic!("unexpected rpc method: {other}"),
+                }
+            }
+            stopped
+        });
+
+        let drv = VzDriver::new(&sock_path);
+        let err = match drv.start(test_vm_config(Duration::from_millis(120))).await {
+            Ok(_) => panic!("expected boot_timeout error"),
+            Err(err) => err,
+        };
+
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        let msg = err.to_string();
+        assert!(msg.contains("microvm boot ready"), "msg={msg}");
+        assert!(msg.contains("Connection reset by peer"), "msg={msg}");
+        assert!(msg.contains("kernel panic: test"), "msg={msg}");
+        assert!(
+            server_task.await.unwrap(),
+            "timed-out VM must be stopped before returning"
+        );
+    }
+
+    #[tokio::test]
+    async fn vz_client_start_fails_fast_when_control_socket_closes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("vesper-vz-ctrl-eof.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+
+            reader.read_line(&mut line).await.unwrap();
+            let req: RpcRequest = serde_json::from_str(&line).unwrap();
+            assert_eq!(req.method, "start");
+            send_rpc_resp(
+                reader.get_mut(),
+                req.id,
+                Some(serde_json::json!({ "vm_id": "vm-eof" })),
+                None,
+            )
+            .await;
+
+            // Drop the control socket on the first dial_vsock to simulate vesper-vz crashing.
+            line.clear();
+            let _ = reader.read_line(&mut line).await;
+        });
+
+        let start_at = std::time::Instant::now();
+        let drv = VzDriver::new(&sock_path);
+        let err = match drv.start(test_vm_config(Duration::from_secs(5))).await {
+            Ok(_) => panic!("expected control socket EOF error"),
+            Err(err) => err,
+        };
+
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(
+            start_at.elapsed() < Duration::from_secs(1),
+            "expected fast failure on control socket EOF, took {:?}",
+            start_at.elapsed()
+        );
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vz_client_start_retries_after_hung_ping_attempt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("vesper-vz-hung-ping.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            let mut dial_attempts = 0usize;
+            let mut _held_hung_peer: Option<UnixStream> = None;
+
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await.unwrap() == 0 {
+                    break;
+                }
+                let req: RpcRequest = serde_json::from_str(&line).unwrap();
+                match req.method.as_str() {
+                    "start" => {
+                        send_rpc_resp(
+                            reader.get_mut(),
+                            req.id,
+                            Some(serde_json::json!({ "vm_id": "vm-hung-ping" })),
+                            None,
+                        )
+                        .await;
+                    }
+                    "dial_vsock" => {
+                        dial_attempts += 1;
+                        let host_end = if dial_attempts == 1 {
+                            // Keep guest peer open without answering OP_PING so
+                            // the first attempt hits PING_ATTEMPT_TIMEOUT.
+                            let (host_end, guest_end) = UnixStream::pair().unwrap();
+                            _held_hung_peer = Some(guest_end);
+                            host_end
+                        } else {
+                            spawn_ping_responder()
+                        };
+                        send_rpc_fd(reader.get_ref(), req.id, host_end.as_fd()).await;
+                    }
+                    "stop" => {
+                        send_rpc_resp(
+                            reader.get_mut(),
+                            req.id,
+                            Some(serde_json::Value::Null),
+                            None,
+                        )
+                        .await;
+                        break;
+                    }
+                    other => panic!("unexpected rpc method: {other}"),
+                }
+            }
+            dial_attempts
+        });
+
+        let drv = VzDriver::new(&sock_path);
+        let vm = drv
+            .start(test_vm_config(Duration::from_secs(3)))
+            .await
+            .unwrap();
+
+        vm.stop().await.unwrap();
+        assert_eq!(server_task.await.unwrap(), 2);
     }
 }

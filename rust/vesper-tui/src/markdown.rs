@@ -5,6 +5,8 @@ use ratatui::text::{Line, Span};
 use vesper_client::markdown::highlight::hl_highlight_code;
 use vesper_client::markdown::{MdBlock, MdInline, parse_markdown};
 
+use crate::theme;
+
 /// Renders a markdown string into styled `ratatui` lines using `vesper-client`'s `comrak` parser
 /// and `syntect` highlighter.
 pub fn render_markdown_lines(markdown: &str, max_width: usize) -> Vec<Line<'static>> {
@@ -18,7 +20,10 @@ pub fn render_markdown_lines(markdown: &str, max_width: usize) -> Vec<Line<'stat
     }
     if out.is_empty() && !markdown.trim().is_empty() {
         for raw in markdown.lines() {
-            out.push(Line::from(raw.to_string()));
+            out.push(Line::from(Span::styled(
+                raw.to_string(),
+                Style::default().fg(theme::INK_BODY),
+            )));
         }
     }
     out
@@ -29,15 +34,22 @@ fn render_block(block: &MdBlock, indent: &str, max_width: usize, out: &mut Vec<L
         MdBlock::Paragraph { inlines } => {
             let mut spans = Vec::new();
             if !indent.is_empty() {
-                spans.push(Span::raw(indent.to_string()));
+                spans.push(Span::styled(
+                    indent.to_string(),
+                    Style::default().fg(theme::INK_SECONDARY),
+                ));
             }
-            push_inlines(inlines, Style::default(), &mut spans);
+            push_inlines(inlines, Style::default().fg(theme::INK_BODY), &mut spans);
             push_wrapped_spans(spans, indent, max_width, out);
         }
         MdBlock::Heading { level, inlines } => {
             let prefix = "#".repeat((*level).clamp(1, 6) as usize);
             let style = Style::default()
-                .fg(Color::Cyan)
+                .fg(if *level <= 2 {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::INK_PRIMARY
+                })
                 .add_modifier(Modifier::BOLD);
             let mut spans = vec![Span::styled(format!("{indent}{prefix} "), style)];
             push_inlines(inlines, style, &mut spans);
@@ -80,27 +92,32 @@ fn render_block(block: &MdBlock, indent: &str, max_width: usize, out: &mut Vec<L
                 .unwrap_or("")
                 .to_ascii_lowercase();
             let header = if lang.is_empty() {
-                format!("{indent}┌─ code")
+                format!("{indent}┌─ code ")
             } else {
-                format!("{indent}┌─ {lang}")
+                format!("{indent}┌─ {lang} ")
             };
             out.push(Line::from(Span::styled(
                 header,
-                Style::default().fg(Color::DarkGray),
+                Style::default()
+                    .bg(theme::BG_CODE_HEADER)
+                    .fg(theme::SKY)
+                    .add_modifier(Modifier::BOLD),
             )));
             if let Some(highlighted) = hl_highlight_code(code.clone(), lang) {
                 for line in highlighted {
                     let mut spans = vec![Span::styled(
                         format!("{indent}│ "),
-                        Style::default().fg(Color::DarkGray),
+                        Style::default().bg(theme::BG_CODE).fg(theme::BORDER_SUBTLE),
                     )];
                     for tok in line.tokens {
                         let style = tok
                             .dark
                             .as_deref()
                             .and_then(parse_hex_color)
-                            .map(|c| Style::default().fg(c))
-                            .unwrap_or_default();
+                            .map(|c| Style::default().bg(theme::BG_CODE).fg(c))
+                            .unwrap_or_else(|| {
+                                Style::default().bg(theme::BG_CODE).fg(theme::INK_BODY)
+                            });
                         spans.push(Span::styled(tok.content, style));
                     }
                     out.push(Line::from(spans));
@@ -108,34 +125,40 @@ fn render_block(block: &MdBlock, indent: &str, max_width: usize, out: &mut Vec<L
             } else {
                 for raw in code.lines() {
                     out.push(Line::from(vec![
-                        Span::styled(format!("{indent}│ "), Style::default().fg(Color::DarkGray)),
-                        Span::styled(raw.to_string(), Style::default().fg(Color::Yellow)),
+                        Span::styled(
+                            format!("{indent}│ "),
+                            Style::default().bg(theme::BG_CODE).fg(theme::BORDER_SUBTLE),
+                        ),
+                        Span::styled(
+                            raw.to_string(),
+                            Style::default().bg(theme::BG_CODE).fg(theme::ACCENT_SOFT),
+                        ),
                     ]));
                 }
             }
             out.push(Line::from(Span::styled(
                 format!("{indent}└─"),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::BORDER_SUBTLE),
             )));
         }
         MdBlock::Math { tex } => {
             out.push(Line::from(Span::styled(
                 format!("{indent}$$ {tex} $$"),
-                Style::default().fg(Color::Magenta),
+                Style::default().fg(theme::ACCENT_BRIGHT),
             )));
         }
         MdBlock::Html { html } => {
             for raw in html.lines() {
                 out.push(Line::from(Span::styled(
                     format!("{indent}{raw}"),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme::INK_MUTED),
                 )));
             }
         }
         MdBlock::ThematicBreak => {
             out.push(Line::from(Span::styled(
                 format!("{indent}{}", "─".repeat(max_width.min(60))),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::BORDER_HAIRLINE),
             )));
         }
         MdBlock::Table { table } => {
@@ -146,11 +169,17 @@ fn render_block(block: &MdBlock, indent: &str, max_width: usize, out: &mut Vec<L
                 .collect();
             out.push(Line::from(Span::styled(
                 format!("{indent}| {} |", header_cells.join(" | ")),
-                Style::default().add_modifier(Modifier::BOLD),
+                Style::default()
+                    .bg(theme::BG_CODE_HEADER)
+                    .fg(theme::INK_PRIMARY)
+                    .add_modifier(Modifier::BOLD),
             )));
             for row in &table.rows {
                 let cells: Vec<String> = row.iter().map(|cell| flatten_inlines(cell)).collect();
-                out.push(Line::from(format!("{indent}| {} |", cells.join(" | "))));
+                out.push(Line::from(Span::styled(
+                    format!("{indent}| {} |", cells.join(" | ")),
+                    Style::default().fg(theme::INK_BODY),
+                )));
             }
         }
     }
@@ -164,16 +193,26 @@ fn push_inlines(inlines: &[MdInline], base: Style, out: &mut Vec<Span<'static>>)
                 push_inlines(children, base.add_modifier(Modifier::ITALIC), out);
             }
             MdInline::Strong { children } => {
-                push_inlines(children, base.add_modifier(Modifier::BOLD), out);
+                push_inlines(
+                    children,
+                    base.fg(theme::INK_PRIMARY).add_modifier(Modifier::BOLD),
+                    out,
+                );
             }
             MdInline::Strikethrough { children } => {
                 push_inlines(children, base.add_modifier(Modifier::CROSSED_OUT), out);
             }
             MdInline::Code { code } => {
-                out.push(Span::styled(format!("`{code}`"), base.fg(Color::Yellow)));
+                out.push(Span::styled(
+                    format!("`{code}`"),
+                    base.bg(theme::BG_PILL).fg(theme::ACCENT_SOFT),
+                ));
             }
             MdInline::Math { tex } => {
-                out.push(Span::styled(format!("${tex}$"), base.fg(Color::Magenta)));
+                out.push(Span::styled(
+                    format!("${tex}$"),
+                    base.fg(theme::ACCENT_BRIGHT),
+                ));
             }
             MdInline::Link { url, children, .. } => {
                 let label = flatten_inlines(children);
@@ -184,23 +223,23 @@ fn push_inlines(inlines: &[MdInline], base: Style, out: &mut Vec<Span<'static>>)
                 };
                 out.push(Span::styled(
                     text,
-                    base.fg(Color::Blue).add_modifier(Modifier::UNDERLINED),
+                    base.fg(theme::SKY).add_modifier(Modifier::UNDERLINED),
                 ));
             }
             MdInline::Image { alt, url, .. } => {
                 out.push(Span::styled(
                     format!("[image: {alt} ({url})]"),
-                    base.fg(Color::DarkGray),
+                    base.fg(theme::INK_MUTED),
                 ));
             }
             MdInline::LineBreak => {
                 out.push(Span::raw("\n".to_string()));
             }
             MdInline::FootnoteReference { number } => {
-                out.push(Span::styled(format!("[^{number}]"), base.fg(Color::Cyan)));
+                out.push(Span::styled(format!("[^{number}]"), base.fg(theme::SKY)));
             }
             MdInline::Html { html } => {
-                out.push(Span::styled(html.clone(), base.fg(Color::DarkGray)));
+                out.push(Span::styled(html.clone(), base.fg(theme::INK_MUTED)));
             }
         }
     }

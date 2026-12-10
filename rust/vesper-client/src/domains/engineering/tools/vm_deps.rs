@@ -44,6 +44,9 @@ pub fn bucket_label(kind: &str) -> String {
         "oci" => "OCI images".to_string(),
         "gomod" => "Go modules".to_string(),
         "npm" => "npm cache".to_string(),
+        "crates" => "Cargo crates".to_string(),
+        "build" => "Rust build cache".to_string(),
+        "git" => "Git mirrors".to_string(),
         other => other.to_ascii_uppercase(),
     }
 }
@@ -180,6 +183,16 @@ pub fn job_display_title(op: &str, target: &str) -> String {
             pkgs.len(),
             preview.join(", ")
         );
+    }
+    if op == "prune_storage" {
+        let label = match target {
+            "" | "idle_vm_disks" => "idle VM disks",
+            "legacy_macos" => "legacy macOS VM disks",
+            "mac_sandbox" => "macOS sandbox staging",
+            "orphans" => "orphaned run dirs",
+            other => other,
+        };
+        return format!("Prune {label}");
     }
     let tgt = if target.is_empty() { "all" } else { target };
     format!("Prune {tgt}")

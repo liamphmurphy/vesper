@@ -140,10 +140,18 @@ pub fn recommended(md: &str) -> Vec<Recommendation> {
 struct GalleryItem {
     #[serde(default)]
     image: Option<String>,
+    #[serde(default, rename = "imageUrl")]
+    image_url: Option<String>,
+    #[serde(default, rename = "heroImage")]
+    hero_image: Option<String>,
     #[serde(default)]
     url: Option<String>,
     #[serde(default)]
+    link: Option<String>,
+    #[serde(default)]
     caption: Option<String>,
+    #[serde(default)]
+    headline: Option<String>,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
@@ -154,12 +162,18 @@ struct GalleryItem {
 struct GallerySpec {
     #[serde(default)]
     items: Option<Vec<GalleryItem>>,
+    #[serde(default)]
+    stories: Option<Vec<GalleryItem>>,
+    #[serde(default)]
+    cards: Option<Vec<GalleryItem>>,
+    #[serde(flatten)]
+    single: GalleryItem,
 }
 
 /// All URLs in an assistant reply that Vesper may safely fetch server-side for
-/// preview cards: recommend fences, gallery and product blocks (both image and
-/// page URLs), and numbered web links in the closing Sources list,
-/// deduplicated and capped at [`MAX_PREVIEW_URLS_PER_MESSAGE`].
+/// preview cards: recommend fences, gallery, product and briefing/hero blocks
+/// (both image and page URLs), and numbered web links in the closing Sources
+/// list, deduplicated and capped at [`MAX_PREVIEW_URLS_PER_MESSAGE`].
 pub fn previewable(md: &str) -> Vec<Recommendation> {
     let mut out: Vec<Recommendation> = Vec::new();
     fn add(out: &mut Vec<Recommendation>, raw: &str, note: &str) {
@@ -179,24 +193,57 @@ pub fn previewable(md: &str) -> Vec<Recommendation> {
         add(&mut out, &r.url, &r.note);
     }
 
-    // 2. Gallery and product JSON fences (ignoring fences nested inside outer code blocks).
+    // 2. Gallery, product and briefing/hero JSON fences (ignoring fences nested inside outer code blocks).
     let lines: Vec<&str> = md.split('\n').collect();
     each_fence(&lines, |info, i, end| {
         let lang = info[0].to_lowercase();
-        if lang != "gallery" && lang != "product" {
+        if !matches!(lang.as_str(), "gallery" | "product" | "briefing" | "hero") {
             return;
         }
         let Ok(spec) = serde_json::from_str::<GallerySpec>(&lines[i + 1..end].join("\n")) else {
             return;
         };
-        for item in spec.items.unwrap_or_default() {
-            let (a, b) = if lang == "gallery" {
-                (&item.caption, &item.title)
+        let is_briefing = matches!(lang.as_str(), "briefing" | "hero");
+        let list = if is_briefing {
+            let items = spec
+                .items
+                .or(spec.stories)
+                .or(spec.cards)
+                .unwrap_or_default();
+            if items.is_empty() {
+                vec![spec.single]
             } else {
-                (&item.name, &item.title)
+                items
+            }
+        } else {
+            spec.items.unwrap_or_default()
+        };
+        for item in list {
+            let note = if lang == "gallery" {
+                first(&[
+                    item.caption.as_deref().unwrap_or(""),
+                    item.title.as_deref().unwrap_or(""),
+                ])
+            } else if is_briefing {
+                first(&[
+                    item.headline.as_deref().unwrap_or(""),
+                    item.title.as_deref().unwrap_or(""),
+                    item.name.as_deref().unwrap_or(""),
+                ])
+            } else {
+                first(&[
+                    item.name.as_deref().unwrap_or(""),
+                    item.title.as_deref().unwrap_or(""),
+                ])
             };
-            let note = first(&[a.as_deref().unwrap_or(""), b.as_deref().unwrap_or("")]);
-            for u in [&item.image, &item.url].into_iter().flatten() {
+            let candidates = [
+                &item.image,
+                &item.image_url,
+                &item.hero_image,
+                &item.url,
+                &item.link,
+            ];
+            for u in candidates.into_iter().flatten() {
                 if !u.is_empty() {
                     add(&mut out, u, &note);
                 }

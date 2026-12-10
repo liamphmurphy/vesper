@@ -11,9 +11,8 @@ use super::backend::{Fake, abs_path, shell_quote};
 use super::execution::Ctx;
 use super::runner_lifecycle::{RunCtx, Runner};
 
-/// The setup program, embedded from `dependencies.py` (shared with the Go server).
-pub const DEPENDENCY_SETUP: &str =
-    include_str!("../../../../../server/internal/runner/dependencies.py");
+/// The setup program, embedded from `assets/dependencies.py`.
+pub const DEPENDENCY_SETUP: &str = include_str!("../../assets/dependencies.py");
 
 /// Dependency setup is opt-in through a versioned file in the checkout. The
 /// runner owns execution, including for read-only delegated agents.

@@ -816,7 +816,7 @@ async fn webhook_dry_run_dedup_and_loop_guard() {
         e.svc
             .trigger_by_webhook(Uuid::new_v4(), &secret, "k1", None)
             .await,
-        Err(AppError::NotFound)
+        Err(AppError::Invalid { .. })
     ));
 
     // Dry run: a miss is logged as filtered, a hit as dry_run with no run.
@@ -977,7 +977,7 @@ async fn webhook_dry_run_dedup_and_loop_guard() {
         .unwrap();
     assert!(matches!(
         e.svc.trigger_by_webhook(view.id, &secret, "k9", None).await,
-        Err(AppError::Conflict { .. })
+        Err(AppError::Invalid { .. })
     ));
 }
 

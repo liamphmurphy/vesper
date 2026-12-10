@@ -21,6 +21,9 @@ use vesper_realtime::companion::mint_device_token;
 use vesper_realtime::hub::Hub;
 
 const SIGN_IN_MESSAGE: &str = "Sign in with the link from `make signin`.";
+/// A person-facing path no route serves: it passes the auth layers and then
+/// gets the mux 404, so tests can tell "let through" from "refused".
+const UNROUTED: &str = "/api/v1/no-such-route";
 const OWNER_CREDS: &str = r#"{"login":"Liam","password":"correct horse"}"#;
 
 struct Fixture {
@@ -193,8 +196,9 @@ async fn person_facing_api_requires_browser_session() {
     }
 
     let cookie = sign_in(&f).await;
-    // Signed in, an unported person-facing route reaches Go's mux 404.
-    let resp = get(&app, "/api/v1/bootstrap", Some(&cookie)).await;
+    // Signed in, a person-facing request reaches the router (an unrouted path
+    // gets Go's mux 404).
+    let resp = get(&app, UNROUTED, Some(&cookie)).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         resp.headers()[header::CONTENT_TYPE],
@@ -259,7 +263,7 @@ async fn sign_in_link_sets_go_cookie_and_works_once() {
     );
     assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
     let page = body_text(resp).await;
-    let go_page = include_str!("../../../../server/internal/httpapi/signin_page.html");
+    let go_page = include_str!("../assets/signin_page.html");
     assert_eq!(page, go_page);
     assert!(page.contains("Sign in to Vesper") && page.contains(r#"name="login""#));
     let resp = get(&app, "/sign-in?error=invalid", None).await;
@@ -312,7 +316,7 @@ async fn first_run_setup_claims_the_instance_once() {
         "{\"claimed\":true,\"password_set\":true,\"signed_in\":true,\"login\":\"liam\"}\n"
     );
     assert_eq!(
-        get(&app, "/api/v1/bootstrap", Some(&cookie)).await.status(),
+        get(&app, UNROUTED, Some(&cookie)).await.status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
@@ -600,7 +604,7 @@ async fn anonymous_api_skips_the_session_check() {
     f.state.anonymous_api = true;
     let app = f.app();
     assert_eq!(
-        get(&app, "/api/v1/bootstrap", None).await.status(),
+        get(&app, UNROUTED, None).await.status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(status(&app, None).await["signed_in"], true);
@@ -646,21 +650,21 @@ async fn companion_bearer_tokens() {
     };
 
     // `vesper serve` runs no companion listener: phones are refused, CLIs work.
-    let resp = call(f.app(), "/api/v1/bootstrap", bearer(&phone)).await;
+    let resp = call(f.app(), UNROUTED, bearer(&phone)).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         body_json(resp).await["message"],
         "companion access is disabled"
     );
-    let resp = call(f.app(), "/api/v1/bootstrap", bearer(&cli)).await;
+    let resp = call(f.app(), UNROUTED, bearer(&cli)).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    let resp = call(f.app(), "/api/v1/bootstrap", bearer("vcd_unknown")).await;
+    let resp = call(f.app(), UNROUTED, bearer("vcd_unknown")).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
     f.state.companion_enabled = true;
-    let resp = call(f.app(), "/api/v1/bootstrap", bearer(&phone)).await;
+    let resp = call(f.app(), UNROUTED, bearer(&phone)).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    let resp = call(f.app(), "/api/v1/bootstrap", bearer("vcd_unknown")).await;
+    let resp = call(f.app(), UNROUTED, bearer("vcd_unknown")).await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         body_json(resp).await["message"],
@@ -676,10 +680,10 @@ async fn companion_bearer_tokens() {
         .execute(f.pool())
         .await
         .unwrap();
-    let resp = call(f.app(), "/api/v1/bootstrap", bearer(&phone)).await;
+    let resp = call(f.app(), UNROUTED, bearer(&phone)).await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     // Not a device token: falls through to the session check.
-    let resp = call(f.app(), "/api/v1/bootstrap", bearer("agent-token")).await;
+    let resp = call(f.app(), UNROUTED, bearer("agent-token")).await;
     assert!(wants_browser_session(resp).await);
     f.db.close().await;
 }

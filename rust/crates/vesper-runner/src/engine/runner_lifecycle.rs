@@ -52,6 +52,7 @@ use super::sandbox_shared::{DevWorkspaceBackend, PlaygroundBackend, ProxyBackend
 use super::services::TurnEnvironment;
 use super::signin::{LoginStarter, SecretStorer};
 use super::skill_telemetry::{SkillReadTracker, SkillUsageRecorder};
+use super::storage::RunnerStorageBackend;
 use super::stream::{ChatDeltaStreamer, EventPublisher};
 use super::turn_checkpoint::PreTurnCheckpoints;
 use super::turngate::TurnGateBackend;
@@ -150,6 +151,27 @@ pub struct Config {
     pub host_mcp_url: String,
     /// Serves chats' playgrounds on gateway ports (`RUNNER_PLAYGROUND_PORTS`, `playgrounds.rs`).
     pub playgrounds: PlaygroundConfig,
+    /// How long failed/cancelled non-chat run workspaces stay on disk before
+    /// automatic cleanup (`RUNNER_FAILED_WORKSPACE_TTL_H`; `None` uses the 72h
+    /// default, `Some(ZERO)` disables).
+    pub failed_workspace_ttl: Option<Duration>,
+    /// How long a run with stuck checkpoint errors retries before abandoning
+    /// its checkpoint so the workspace can be reclaimed (`RUNNER_CHECKPOINT_RETRY_TTL_H`;
+    /// `None` uses the 24h default, `Some(ZERO)` disables).
+    pub checkpoint_retry_ttl: Option<Duration>,
+    /// Physical disk budget cap for `StateDir/runs/` in bytes
+    /// (`RUNNER_MAX_RUNS_DISK_GB`; `None` uses 100 GiB, `Some(0)` is unlimited).
+    pub max_runs_disk_bytes: Option<u64>,
+    /// Cap on the `crates.io` pull-through cache in bytes (`RUNNER_CRATES_CACHE_MAX_GB`).
+    pub crates_cache_max_bytes: Option<u64>,
+    /// Cap on the per-repo Rust build cache in bytes (`RUNNER_BUILD_CACHE_MAX_GB`).
+    pub build_cache_max_bytes: Option<u64>,
+    /// Max age for unreferenced Rust build cache objects (`RUNNER_BUILD_CACHE_MAX_AGE_DAYS`).
+    pub build_cache_max_age: Option<Duration>,
+    /// Cap on the host bare git mirror cache in bytes (`RUNNER_GIT_CACHE_MAX_GB`).
+    pub git_cache_max_bytes: Option<u64>,
+    /// Max age for unreferenced bare git mirrors (`RUNNER_GIT_CACHE_MAX_AGE_DAYS`).
+    pub git_cache_max_age: Option<Duration>,
 }
 
 impl Config {
@@ -222,6 +244,8 @@ pub struct BackendCaps {
     pub dev_workspace: Option<Arc<dyn DevWorkspaceBackend>>,
     /// Interactive PTY and git inspection inside a chat run's microVM (Go `RunPTYBackend`).
     pub run_pty: Option<Arc<dyn RunPtyBackend>>,
+    /// Host disk accounting, orphan reaping, and on-demand storage pruning.
+    pub storage: Option<Arc<dyn RunnerStorageBackend>>,
 }
 
 /// A counter that waits for in-flight work (Go's `sync.WaitGroup`).
@@ -287,6 +311,9 @@ pub struct Runner {
     pub checkpoints: Option<Arc<dyn PreTurnCheckpoints>>,
     /// Starts and settles scheduled tasks; `None` leaves them idle.
     pub scheduled: Option<runs::Service>,
+    /// Resolves a chat message's canvas context refs when a turn is prepared;
+    /// the default has no canvas domain (Go reads it directly).
+    pub chat_refs: runs::chatrefs::ChatRefs,
     /// Streams ephemeral chat deltas and run events over /events.
     pub events: Option<Arc<dyn EventPublisher>>,
     /// Records which skill playbooks turns read; `None` records nothing.
@@ -534,6 +561,7 @@ impl Runner {
             workflows: None,
             checkpoints: None,
             scheduled: None,
+            chat_refs: runs::chatrefs::ChatRefs::default(),
             events: None,
             skill_usage: None,
             design_drafts: None,
@@ -616,6 +644,7 @@ impl Runner {
         }
         let mut s = runs::Service::new(self.pool.clone());
         s.poll = self.cfg.tool_approval_poll;
+        s.chat_refs = self.chat_refs.clone();
         s
     }
 
@@ -906,6 +935,28 @@ impl Runner {
             .as_ref()
             .map(|hf| hf.host_workspaces_dir())
             .unwrap_or_default();
+        let max_runs_bytes = self.max_runs_disk_bytes();
+        let mut cache_stats_val = self
+            .caps
+            .run_deps
+            .as_ref()
+            .and_then(|d| serde_json::to_value(d.cache_stats()).ok());
+        if let Some(storage) = self.caps.storage.clone() {
+            let report =
+                tokio::task::spawn_blocking(move || storage.storage_breakdown(max_runs_bytes))
+                    .await
+                    .ok();
+            if let Some(report) = report
+                && let Ok(storage_val) = serde_json::to_value(&report)
+            {
+                let mut obj = match cache_stats_val {
+                    Some(Value::Object(map)) => map,
+                    _ => serde_json::Map::new(),
+                };
+                obj.insert("storage".to_string(), storage_val);
+                cache_stats_val = Some(Value::Object(obj));
+            }
+        }
         let p = qr::HeartbeatParams {
             id: self.cfg.id.clone(),
             backend: self.backend.name().to_string(),
@@ -913,11 +964,7 @@ impl Runner {
             running: i32::try_from(n).unwrap_or(i32::MAX),
             version: self.cfg.version.clone(),
             host_workspaces_dir: host_dir,
-            cache_stats: self
-                .caps
-                .run_deps
-                .as_ref()
-                .and_then(|d| serde_json::to_value(d.cache_stats()).ok()),
+            cache_stats: cache_stats_val,
         };
         if let Err(err) = control(ctx, qr::heartbeat(&self.pool, &p)).await {
             if !ctx.is_cancelled() {
@@ -1385,12 +1432,44 @@ impl Runner {
         }
     }
 
+    /// Configured physical disk budget for `StateDir/runs/` in bytes (0 = unlimited).
+    pub fn max_runs_disk_bytes(&self) -> u64 {
+        self.cfg
+            .max_runs_disk_bytes
+            .unwrap_or(super::storage::DEFAULT_MAX_RUNS_DISK_BYTES)
+    }
+
     /// Discards a run's workspace once its work is safe. A failed checkpoint
-    /// keeps the workspace; the sweep tries again.
+    /// keeps the workspace; the sweep tries again until `checkpoint_retry_ttl`
+    /// expires.
     pub async fn cleanup(&self, ctx: &Ctx, run_id: Uuid) {
+        self.cleanup_with_policy(ctx, run_id, false).await;
+    }
+
+    /// Like [`Runner::cleanup`], but when `abandon_checkpoint` is true, records
+    /// a `checkpoint_abandoned` lifecycle event and proceeds with workspace
+    /// removal instead of pinning the workspace on a broken checkpoint forever.
+    pub async fn cleanup_with_policy(&self, ctx: &Ctx, run_id: Uuid, abandon_checkpoint: bool) {
         if let Err(err) = self.checkpoint(ctx, run_id).await {
-            tracing::warn!(run = %run_id, %err, "checkpoint before discarding workspace");
-            return;
+            if !abandon_checkpoint {
+                tracing::warn!(run = %run_id, %err, "checkpoint before discarding workspace");
+                return;
+            }
+            tracing::warn!(
+                run = %run_id,
+                %err,
+                "checkpoint retry cap reached; abandoning checkpoint to reclaim workspace"
+            );
+            self.event(
+                ctx,
+                run_id,
+                "lifecycle",
+                json!({
+                    "state": "checkpoint_abandoned",
+                    "reason": err.to_string(),
+                }),
+            )
+            .await;
         }
         self.stop_run_playgrounds(ctx, run_id).await;
         if let Err(err) = self

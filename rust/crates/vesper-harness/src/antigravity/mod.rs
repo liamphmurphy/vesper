@@ -54,12 +54,10 @@ use crate::gocompat::go_json_string;
 use crate::session::{PersistentSessionHarness, SessionHarness};
 use crate::skills::skill_files_for;
 
-/// Go's python launcher, written into the workspace in python mode only.
-pub const AGY_LAUNCH_SCRIPT: &[u8] =
-    include_bytes!("../../../../../server/internal/harness/agy_launch.py");
-/// Go's python policy/Stop hook, written into the workspace in python mode only.
-pub const AGY_POLICY_SCRIPT: &[u8] =
-    include_bytes!("../../../../../server/internal/harness/agy_policy.py");
+/// Python launcher, written into the workspace in python mode only.
+pub const AGY_LAUNCH_SCRIPT: &[u8] = include_bytes!("../../assets/agy_launch.py");
+/// Python policy/Stop hook, written into the workspace in python mode only.
+pub const AGY_POLICY_SCRIPT: &[u8] = include_bytes!("../../assets/agy_policy.py");
 
 pub const AGY_POLICY_PATH: &str = ".vesper-run/agy-policy.py";
 pub const AGY_CONFIG_PATH: &str = ".vesper-run/agy-config.json";

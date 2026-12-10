@@ -992,6 +992,37 @@ paths:
               schema: { $ref: "#/components/schemas/RunnerEnvironment" }
         default: { $ref: "#/components/responses/Error" }
 
+  /runner/storage:
+    get:
+      operationId: getRunnerStorage
+      summary: Physical vs apparent runner storage breakdown across runs, mac-sandbox, caches, and VM images
+      tags: [runs]
+      responses:
+        "200":
+          description: Runner storage breakdown
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunnerStorageResponse" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /runner/storage/prune:
+    post:
+      operationId: pruneRunnerStorage
+      summary: Queue a safe storage prune job on the active runner
+      tags: [runs]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RunnerStoragePruneRequest" }
+      responses:
+        "202":
+          description: Queued prune job
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunnerCacheJob" }
+        default: { $ref: "#/components/responses/Error" }
+
   /dev-workspace:
     get:
       operationId: getDevWorkspace
@@ -10058,6 +10089,7 @@ components:
       properties:
         repository: { type: string }
         auto_push: { type: boolean }
+        allow_host_mac_sandbox: { type: boolean, description: "Allow host sandbox-exec macOS builds for this repository (default true for user-owned repos; false restricts to VM fallback or refuses mac)" }
         gate_storage: { $ref: "#/components/schemas/RepositoryGateStorage" }
         gate_config: { $ref: "#/components/schemas/RepositoryGateConfig" }
     RepositoryPushPolicyList:
@@ -10864,6 +10896,46 @@ components:
         nix_public_key: { type: string }
         nix_closures: { type: integer }
         buckets: { type: array, items: { $ref: "#/components/schemas/RunnerCacheBucket" } }
+    RunnerStorageCategory:
+      type: object
+      required: [category, path, physical_bytes, apparent_bytes, item_count]
+      properties:
+        category: { type: string }
+        path: { type: string }
+        physical_bytes: { type: integer, format: int64 }
+        apparent_bytes: { type: integer, format: int64 }
+        item_count: { type: integer, format: int64 }
+    RunnerStorageReport:
+      type: object
+      required: [total_physical_bytes, total_apparent_bytes, runs_budget_bytes, runs_over_budget, categories]
+      properties:
+        total_physical_bytes: { type: integer, format: int64 }
+        total_apparent_bytes: { type: integer, format: int64 }
+        runs_budget_bytes: { type: integer, format: int64 }
+        runs_over_budget: { type: boolean }
+        categories: { type: array, items: { $ref: "#/components/schemas/RunnerStorageCategory" } }
+    RunnerStorageRunnerEntry:
+      type: object
+      required: [id, backend, heartbeat_at]
+      properties:
+        id: { type: string }
+        backend: { type: string }
+        heartbeat_at: { type: string, format: date-time }
+        storage: { $ref: "#/components/schemas/RunnerStorageReport" }
+    RunnerStorageResponse:
+      type: object
+      required: [total_physical_bytes, total_apparent_bytes, runs_budget_bytes, runs_over_budget, categories, runners]
+      properties:
+        total_physical_bytes: { type: integer, format: int64 }
+        total_apparent_bytes: { type: integer, format: int64 }
+        runs_budget_bytes: { type: integer, format: int64 }
+        runs_over_budget: { type: boolean }
+        categories: { type: array, items: { $ref: "#/components/schemas/RunnerStorageCategory" } }
+        runners: { type: array, items: { $ref: "#/components/schemas/RunnerStorageRunnerEntry" } }
+    RunnerStoragePruneRequest:
+      type: object
+      properties:
+        target: { type: string }
     RunnerCacheJob:
       type: object
       required: [id, op, target, status, error, created_at]

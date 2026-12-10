@@ -921,3 +921,128 @@ async fn cancelled_acquire_leaves_paused_vm() {
     assert!(mvm.resume_count() == 1 && drv.configs().len() == 1);
     b.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn start_wires_cargo_pull_through_and_scoped_sccache_env() {
+    let reqs = Arc::new(StdMutex::new(Vec::<ExecReq>::new()));
+    let r2 = reqs.clone();
+    let drv = Arc::new(scripted_driver(move |op, payload| {
+        if op == OP_EXEC_START {
+            lock(&r2).push(serde_json::from_str(payload).expect("exec req"));
+        }
+        GuestReply::ok()
+    }));
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache = Arc::new(
+        crate::microvm::CacheStore::new(crate::microvm::CacheStoreConfig {
+            dir: tmp.path().join("cache"),
+            ..Default::default()
+        })
+        .expect("cache store"),
+    );
+    let mut cfg = test_cfg(drv, tmp.path());
+    cfg.cache_store = Some(cache);
+    let b = MicroVm::new(cfg);
+    let ctx = CancellationToken::new();
+
+    // 1. Scoped run (with HOST_REPO_KEY_ENV) gets cargo config + sccache env,
+    // and HOST_REPO_KEY_ENV itself is stripped from the guest env.
+    let mut scoped_env = HashMap::new();
+    scoped_env.insert(
+        HOST_REPO_KEY_ENV.to_string(),
+        "https://github.com/acme/alpha.git".to_string(),
+    );
+    let p1 = b
+        .start_process(
+            &ctx,
+            "r-cargo-scoped",
+            ExecSpec {
+                argv: vec!["true".into()],
+                env: scoped_env,
+                ..ExecSpec::default()
+            },
+        )
+        .await
+        .expect("start scoped");
+    drain(&*p1);
+    assert_eq!(p1.wait().await.expect("wait scoped"), 0);
+
+    // 2. Unscoped run gets cargo pull-through config but no sccache build cache env.
+    let p2 = b
+        .start_process(
+            &ctx,
+            "r-cargo-unscoped",
+            ExecSpec {
+                argv: vec!["true".into()],
+                ..ExecSpec::default()
+            },
+        )
+        .await
+        .expect("start unscoped");
+    drain(&*p2);
+    assert_eq!(p2.wait().await.expect("wait unscoped"), 0);
+
+    let captured = lock(&reqs).clone();
+    assert_eq!(captured.len(), 2);
+
+    let scoped = &captured[0];
+    let cargo_cfg = scoped
+        .files
+        .iter()
+        .find(|f| f.path == format!("{HOME_PATH}/.cargo/config.toml"))
+        .expect("cargo config written");
+    let cargo_toml = String::from_utf8_lossy(&cargo_cfg.data);
+    assert!(
+        cargo_toml.contains("replace-with = \"vesper\""),
+        "cargo config missing crates-io replacement: {cargo_toml}"
+    );
+    assert!(
+        cargo_toml.contains("sparse+http://cache.vesper.internal/crates/index/"),
+        "cargo config missing sparse mirror URL: {cargo_toml}"
+    );
+    assert_eq!(
+        scoped
+            .env
+            .get("CARGO_REGISTRIES_CRATES_IO_PROTOCOL")
+            .map(String::as_str),
+        Some("sparse")
+    );
+    assert_eq!(
+        scoped.env.get("RUSTC_WRAPPER").map(String::as_str),
+        Some("/usr/local/bin/sccache")
+    );
+    assert_eq!(
+        scoped
+            .env
+            .get("SCCACHE_WEBDAV_ENDPOINT")
+            .map(String::as_str),
+        Some("http://cache.vesper.internal/build/rust/")
+    );
+    assert_eq!(
+        scoped.env.get("SCCACHE_IDLE_TIMEOUT").map(String::as_str),
+        Some("0")
+    );
+    assert!(
+        !scoped.env.contains_key(HOST_REPO_KEY_ENV),
+        "host-only repo key leaked into guest env"
+    );
+
+    let unscoped = &captured[1];
+    assert!(
+        unscoped
+            .files
+            .iter()
+            .any(|f| f.path == format!("{HOME_PATH}/.cargo/config.toml")),
+        "unscoped run should still get crates.io pull-through config"
+    );
+    assert!(
+        !unscoped.env.contains_key("RUSTC_WRAPPER"),
+        "unscoped run must not enable sccache WebDAV build cache"
+    );
+    assert!(
+        !unscoped.env.contains_key("SCCACHE_WEBDAV_ENDPOINT"),
+        "unscoped run must not set SCCACHE_WEBDAV_ENDPOINT"
+    );
+
+    b.close().await.expect("close");
+}

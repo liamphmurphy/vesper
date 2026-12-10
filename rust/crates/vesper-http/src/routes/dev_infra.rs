@@ -4,7 +4,6 @@
 //! Ported from `server/internal/httpapi/{vm_deps,repositories,pr_gates,environment,test_environments,codegraph_explorer,push_requests}.go`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path as FsPath;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -43,6 +42,8 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("PUT", "/runner/settings"),
     ("PUT", "/runner/slot-limit"),
     ("GET", "/runner/environment"),
+    ("GET", "/runner/storage"),
+    ("POST", "/runner/storage/prune"),
     // Test environments
     ("GET", "/runner/test-environments"),
     ("PUT", "/runner/test-environments"),
@@ -92,6 +93,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/runner/settings", put(update_runner_settings))
         .route("/api/v1/runner/slot-limit", put(set_runner_slot_limit))
         .route("/api/v1/runner/environment", get(get_runner_environment))
+        .route("/api/v1/runner/storage", get(get_runner_storage))
+        .route("/api/v1/runner/storage/prune", post(prune_runner_storage))
         // Test environments
         .route(
             "/api/v1/runner/test-environments",
@@ -749,10 +752,10 @@ async fn get_runner_environment(
            FROM run_events e \
            JOIN runs r ON r.id = e.run_id \
            WHERE r.workspace_id = $1 \
-             AND e.kind = 'environment_report' \
+             AND e.type = 'lifecycle' AND e.payload->>'state' = 'environment_snapshot' \
              AND ($2::uuid IS NULL OR r.id = $2) \
-           ORDER BY coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), e.at DESC \
-         ) sub ORDER BY recorded_at DESC",
+           ORDER BY coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), e.at DESC, e.seq DESC \
+         ) sub ORDER BY recorded_at DESC LIMIT 50",
     )
     .bind(u.workspace_id)
     .bind(q.run_id)
@@ -1221,8 +1224,25 @@ async fn decide_push_request(
         ));
     }
 
+    let in_workspace: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM chat_sessions WHERE id = $1 AND workspace_id = $2")
+            .bind(cur.try_get::<Uuid, _>("chat_id").unwrap_or_default())
+            .bind(u.workspace_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| ApiError::internal("get push request chat", e))?;
+    if in_workspace.is_none() {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "not found",
+        ));
+    }
+
+    let token = crate::routes::github_prs::reveal_github_token(&state, u.workspace_id).await?;
+
     if req.decision == "deny" {
-        let declined = sqlx::query(
+        let declined: vesper_db::models::PushRequest = sqlx::query_as(
             "UPDATE push_requests SET state = 'declined', decided_at = now() \
              WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND state = 'pending' RETURNING *",
         )
@@ -1239,9 +1259,25 @@ async fn decide_push_request(
                 "this push is no longer waiting",
             )
         })?;
-        return Ok(json_response(
-            StatusCode::OK,
-            &push_request_row_to_json(&declined),
+        // Like shipping, the follow-up runs in its own task so a dropped
+        // client can't leak the staging ref or skip the coordinator sync.
+        let (pool, id, chat_id) = (state.pool.clone(), declined.id, declined.chat_id);
+        tokio::spawn(async move {
+            if !token.is_empty() {
+                vesper_dev::pushreq::discard(&github_client(&token), &declined).await;
+            }
+            sync_push_coordinator(&pool, chat_id).await;
+        })
+        .await
+        .map_err(|e| ApiError::internal("decline push request", e))?;
+        return push_request_response(&state, id).await;
+    }
+
+    if token.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "no GitHub token: add git:pat in Settings → Connections & secrets",
         ));
     }
 
@@ -1298,7 +1334,7 @@ async fn decide_push_request(
         draft = d;
     }
 
-    let claimed = sqlx::query(
+    let claimed: vesper_db::models::PushRequest = sqlx::query_as(
         "UPDATE push_requests SET state = 'pushing', title = $4, body = $5, draft = $6, auto = false, decided_at = now() \
          WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND state = 'pending' RETURNING *",
     )
@@ -1319,23 +1355,87 @@ async fn decide_push_request(
         )
     })?;
 
-    if always {
-        let repo_url: String = claimed.try_get("repo_url").unwrap_or_default();
-        let _ = sqlx::query(
+    if always
+        && let Err(e) = sqlx::query(
             "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, updated_at) \
              VALUES ($1, $2, $3, true, now()) \
              ON CONFLICT (user_id, repo_url) DO UPDATE SET auto_push = true, updated_at = now()",
         )
         .bind(u.workspace_id)
         .bind(u.id)
-        .bind(&repo_url)
+        .bind(&claimed.repo_url)
         .execute(&state.pool)
-        .await;
+        .await
+    {
+        tracing::warn!(error = %e, push_request = %claimed.id, "save always-allow push policy");
     }
 
+    // Shipping, recording and the coordinator sync run in their own task so a
+    // dropped HTTP client can't cancel them mid-flight (Go's
+    // context.WithoutCancel).
+    let pool = state.pool.clone();
+    let gh = github_client(&token);
+    let handle = tokio::spawn(async move {
+        let res = vesper_dev::pushreq::ship(&gh, &claimed).await;
+        let done = vesper_dev::pushreq::finish(&pool, &claimed, res.as_ref()).await?;
+        let has_pr = done.pr_url.as_deref().is_some_and(|s| !s.is_empty());
+        if res.is_ok() && done.state == "pushed" && has_pr {
+            match vesper_dev::pushreq::cleanup_chat_checkpoints(&gh, &pool, &done).await {
+                Ok((_, errors)) => {
+                    for e in errors {
+                        tracing::warn!(error = %e, push_request = %done.id, "clean up chat checkpoint");
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, push_request = %done.id, "clean up chat checkpoints");
+                }
+            }
+        }
+        sync_push_coordinator(&pool, done.chat_id).await;
+        Ok::<_, vesper_dev::pushreq::PushReqError>(done)
+    });
+    let done = handle
+        .await
+        .map_err(|e| ApiError::internal("ship push request", e))?
+        .map_err(|e| ApiError::internal("finish push request", e))?;
+    push_request_response(&state, done.id).await
+}
+
+/// Builds the GitHub client for `token`, honouring `GITHUB_API_URL`.
+fn github_client(token: &str) -> vesper_dev::pushreq::GitHub {
+    match std::env::var("GITHUB_API_URL") {
+        Ok(url) if !url.trim().is_empty() => {
+            vesper_dev::pushreq::GitHub::with_base_url(url.trim(), token)
+        }
+        _ => vesper_dev::pushreq::GitHub::new(token),
+    }
+}
+
+/// Re-syncs the coordinator's child state for `chat_id`; failures only log.
+async fn sync_push_coordinator(pool: &sqlx::PgPool, chat_id: Uuid) {
+    let res = async {
+        let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+        vesper_runner::runs::coordinator::sync_coordinator_child_state(&mut tx, chat_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())
+    }
+    .await;
+    if let Err(e) = res {
+        tracing::warn!(error = %e, %chat_id, "sync coordinator state after push decision");
+    }
+}
+
+/// Re-selects a push request by id and renders it as the 200 response.
+async fn push_request_response(state: &AppState, id: Uuid) -> Handled {
+    let row = sqlx::query("SELECT * FROM push_requests WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("get push request", e))?;
     Ok(json_response(
         StatusCode::OK,
-        &push_request_row_to_json(&claimed),
+        &push_request_row_to_json(&row),
     ))
 }
 
@@ -1396,11 +1496,16 @@ fn push_policy_row_to_json(r: &sqlx::postgres::PgRow) -> Value {
     let repo_url: String = r.try_get("repo_url").unwrap_or_default();
     let auto_push: bool = r.try_get("auto_push").unwrap_or(false);
     let gate_storage: String = r.try_get("gate_storage").unwrap_or_default();
+    let allow_host_mac_sandbox: bool = r.try_get("allow_host_mac_sandbox").unwrap_or(true);
     let gate_config_val: Value = r.try_get("gate_config").unwrap_or_else(|_| json!({}));
     let parsed_cfg = parse_repo_config_json(&gate_config_val);
     let mut obj = serde_json::Map::new();
     obj.insert("repository".into(), json!(repo_url));
     obj.insert("auto_push".into(), json!(auto_push));
+    obj.insert(
+        "allow_host_mac_sandbox".into(),
+        json!(allow_host_mac_sandbox),
+    );
     obj.insert(
         "gate_storage".into(),
         json!(normalize_gate_storage(&gate_storage)),
@@ -1418,7 +1523,7 @@ async fn list_repository_push_policies(State(state): State<AppState>, ext: Exten
     let rows = sqlx::query(
         "SELECT * FROM repository_push_policies \
          WHERE workspace_id = $1 AND user_id = $2 \
-           AND (auto_push OR gate_config <> '{}'::jsonb OR gate_storage <> 'unset') \
+           AND (auto_push OR NOT allow_host_mac_sandbox OR gate_config <> '{}'::jsonb OR gate_storage <> 'unset') \
          ORDER BY repo_url",
     )
     .bind(u.workspace_id)
@@ -1440,6 +1545,7 @@ struct SetRepositoryPushPolicyBody {
     auto_push: bool,
     gate_storage: Option<String>,
     gate_config: Option<RepoConfig>,
+    allow_host_mac_sandbox: Option<bool>,
 }
 
 async fn set_repository_push_policy(
@@ -1489,12 +1595,13 @@ async fn set_repository_push_policy(
     };
 
     let row = sqlx::query(
-        "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, gate_storage, updated_at) \
-         VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '{}'::jsonb), COALESCE($6::text, 'unset'), now()) \
+        "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, gate_storage, allow_host_mac_sandbox, updated_at) \
+         VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '{}'::jsonb), COALESCE($6::text, 'unset'), COALESCE($7::boolean, true), now()) \
          ON CONFLICT (user_id, repo_url) DO UPDATE SET \
            auto_push = EXCLUDED.auto_push, \
            gate_config = COALESCE($5::jsonb, repository_push_policies.gate_config), \
            gate_storage = COALESCE($6::text, repository_push_policies.gate_storage), \
+           allow_host_mac_sandbox = COALESCE($7::boolean, repository_push_policies.allow_host_mac_sandbox), \
            updated_at = now() \
          RETURNING *",
     )
@@ -1504,6 +1611,7 @@ async fn set_repository_push_policy(
     .bind(req.auto_push)
     .bind(gate_cfg_json)
     .bind(gate_storage)
+    .bind(req.allow_host_mac_sandbox)
     .fetch_one(&state.pool)
     .await
     .map_err(|e| ApiError::internal("set repository push policy", e))?;
@@ -1633,7 +1741,7 @@ async fn list_chat_vm_dependencies(
     let requests: Vec<Value> = req_rows.iter().map(vm_dep_request_row_to_json).collect();
 
     let grant_rows = sqlx::query(
-        "SELECT id, chat_id, kind, value, scope, granted_at FROM chat_vm_grants WHERE chat_id = $1 ORDER BY kind, value",
+        "SELECT kind, value, scope, granted_at FROM chat_vm_grants WHERE chat_id = $1 ORDER BY kind, value",
     )
     .bind(chat_id)
     .fetch_all(&state.pool)
@@ -1642,15 +1750,11 @@ async fn list_chat_vm_dependencies(
     let grants: Vec<Value> = grant_rows
         .iter()
         .map(|g| {
-            let gid: Uuid = g.try_get("id").unwrap_or_default();
-            let gchat: Uuid = g.try_get("chat_id").unwrap_or_default();
             let gkind: String = g.try_get("kind").unwrap_or_default();
             let gval: String = g.try_get("value").unwrap_or_default();
             let gscope: String = g.try_get("scope").unwrap_or_default();
             let granted_at: DateTime<Utc> = g.try_get("granted_at").unwrap_or_else(|_| Utc::now());
             json!({
-                "id": gid,
-                "chat_id": gchat,
                 "kind": gkind,
                 "value": gval,
                 "scope": gscope,
@@ -1668,6 +1772,7 @@ async fn list_chat_vm_dependencies(
             "flake_ref": ws_cfg.flake_ref(),
             "requests": requests,
             "grants": grants,
+            "toolbox": ws_cfg.approved_toolbox,
         }),
     ))
 }
@@ -1777,16 +1882,65 @@ async fn build_vm_deps_workspace_config(state: &AppState, ws: Uuid) -> Result<Va
     if let Some(ts) = cfg.pinned_at {
         obj.insert("pin_updated_at".into(), json!(ts));
     }
-    obj.insert(
-        "cache_stats".into(),
-        json!({
-            "total_bytes": 0,
-            "nix_closures": 0,
-            "buckets": [],
-        }),
-    );
-    obj.insert("recent_jobs".into(), json!([]));
+    let live_cache_stats = load_live_runner_cache_stats(&state.pool).await;
+    obj.insert("cache_stats".into(), live_cache_stats);
+    let recent_jobs = load_recent_runner_cache_jobs(&state.pool, ws).await;
+    obj.insert("recent_jobs".into(), json!(recent_jobs));
     Ok(Value::Object(obj))
+}
+
+async fn load_live_runner_cache_stats(pool: &sqlx::PgPool) -> Value {
+    let row = sqlx::query_scalar::<_, Value>(
+        "SELECT cache_stats FROM runners \
+         WHERE heartbeat_at > now() - interval '45 seconds' \
+           AND cache_stats IS NOT NULL AND cache_stats <> '{}'::jsonb \
+         ORDER BY heartbeat_at DESC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    if let Some(mut val) = row {
+        if let Some(map) = val.as_object_mut() {
+            map.remove("storage");
+            map.entry("total_bytes".to_string()).or_insert(json!(0));
+            map.entry("nix_closures".to_string()).or_insert(json!(0));
+            map.entry("buckets".to_string()).or_insert(json!([]));
+        }
+        return val;
+    }
+    json!({
+        "total_bytes": 0,
+        "nix_closures": 0,
+        "buckets": [],
+    })
+}
+
+async fn load_recent_runner_cache_jobs(pool: &sqlx::PgPool, ws: Uuid) -> Vec<RunnerCacheJobDto> {
+    let rows = sqlx::query(
+        "SELECT id, op, target, flake_ref, status, error, created_at, completed_at \
+         FROM runner_cache_jobs WHERE workspace_id = $1 \
+         ORDER BY created_at DESC LIMIT 20",
+    )
+    .bind(ws)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    rows.into_iter()
+        .map(|row| {
+            let flake_ref: String = row.try_get("flake_ref").unwrap_or_default();
+            RunnerCacheJobDto {
+                id: row.try_get("id").unwrap_or_default(),
+                op: row.try_get("op").unwrap_or_default(),
+                target: row.try_get("target").unwrap_or_default(),
+                flake_ref: (!flake_ref.is_empty()).then_some(flake_ref),
+                status: row.try_get("status").unwrap_or_default(),
+                error: row.try_get("error").unwrap_or_default(),
+                created_at: row.try_get("created_at").unwrap_or_else(|_| Utc::now()),
+                completed_at: row.try_get("completed_at").ok().flatten(),
+            }
+        })
+        .collect()
 }
 
 async fn get_vm_deps_config(State(state): State<AppState>, ext: Extensions) -> Handled {
@@ -1962,125 +2116,265 @@ async fn remove_vm_deps_toolbox_package(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-async fn prune_vm_deps_cache(State(state): State<AppState>, ext: Extensions) -> Handled {
+#[derive(Deserialize, Default)]
+struct PruneCacheBody {
+    kind: Option<String>,
+}
+
+#[derive(Serialize)]
+struct RunnerCacheJobDto {
+    id: Uuid,
+    op: String,
+    target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flake_ref: Option<String>,
+    status: String,
+    error: String,
+    created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    completed_at: Option<DateTime<Utc>>,
+}
+
+async fn prune_vm_deps_cache(
+    State(state): State<AppState>,
+    ext: Extensions,
+    body: Body,
+) -> Handled {
     let u = acting_user(&ext)?;
-    let out = build_vm_deps_workspace_config(&state, u.workspace_id).await?;
-    Ok(json_response(StatusCode::OK, &out))
+    let bytes = to_bytes(body, 64 << 10).await.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "request body too large",
+        )
+    })?;
+    let req: PruneCacheBody = if bytes.iter().all(u8::is_ascii_whitespace) {
+        PruneCacheBody::default()
+    } else {
+        serde_json::from_slice(&bytes).map_err(|_| {
+            ApiError::with_field(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                "invalid JSON",
+                "body",
+            )
+        })?
+    };
+
+    let kind = match req.kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => "all".to_owned(),
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "all" | "nix" | "oci" | "gomod" | "npm" | "crates" | "build" | "git" => {
+                raw.to_ascii_lowercase()
+            }
+            _ => {
+                return Err(ApiError::with_field(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorCode::Invalid,
+                    "must be all, nix, oci, gomod, npm, crates, build, or git",
+                    "kind",
+                ));
+            }
+        },
+    };
+
+    let row = sqlx::query(
+        "INSERT INTO runner_cache_jobs (workspace_id, op, target, flake_ref) \
+         VALUES ($1, $2, $3, $4) \
+         RETURNING id, op, target, flake_ref, status, error, created_at, completed_at",
+    )
+    .bind(u.workspace_id)
+    .bind("prune_cache")
+    .bind(&kind)
+    .bind("")
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("create prune_cache job", e))?;
+
+    let flake_ref: String = row.try_get("flake_ref").unwrap_or_default();
+    let job = RunnerCacheJobDto {
+        id: row.try_get("id").unwrap_or_default(),
+        op: row.try_get("op").unwrap_or_default(),
+        target: row.try_get("target").unwrap_or_default(),
+        flake_ref: (!flake_ref.is_empty()).then_some(flake_ref),
+        status: row.try_get("status").unwrap_or_default(),
+        error: row.try_get("error").unwrap_or_default(),
+        created_at: row.try_get("created_at").unwrap_or_else(|_| Utc::now()),
+        completed_at: row.try_get("completed_at").ok().flatten(),
+    };
+    Ok(json_response(StatusCode::ACCEPTED, &job))
+}
+
+#[derive(Deserialize, Default)]
+struct PruneStorageBody {
+    target: Option<String>,
+}
+
+async fn get_runner_storage(State(state): State<AppState>, ext: Extensions) -> Handled {
+    let _u = acting_user(&ext)?;
+    let rows = sqlx::query(
+        "SELECT id, backend, heartbeat_at, cache_stats \
+         FROM runners \
+         WHERE heartbeat_at > now() - interval '45 seconds' \
+         ORDER BY heartbeat_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("list runner storage", e))?;
+
+    let mut runners_out = Vec::new();
+    let mut primary_storage: Option<Value> = None;
+    for row in rows {
+        let id: String = row.try_get("id").unwrap_or_default();
+        let backend: String = row.try_get("backend").unwrap_or_default();
+        let heartbeat_at: DateTime<Utc> =
+            row.try_get("heartbeat_at").unwrap_or_else(|_| Utc::now());
+        let cache_stats: Value = row.try_get("cache_stats").unwrap_or_else(|_| json!({}));
+        let storage = cache_stats.get("storage").cloned();
+        if primary_storage.is_none()
+            && let Some(st) = &storage
+        {
+            primary_storage = Some(st.clone());
+        }
+        runners_out.push(json!({
+            "id": id,
+            "backend": backend,
+            "heartbeat_at": heartbeat_at,
+            "storage": storage,
+        }));
+    }
+
+    let summary = primary_storage.unwrap_or_else(|| {
+        json!({
+            "total_physical_bytes": 0,
+            "total_apparent_bytes": 0,
+            "runs_budget_bytes": 0,
+            "runs_over_budget": false,
+            "categories": [],
+        })
+    });
+
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({
+            "total_physical_bytes": summary.get("total_physical_bytes").cloned().unwrap_or(json!(0)),
+            "total_apparent_bytes": summary.get("total_apparent_bytes").cloned().unwrap_or(json!(0)),
+            "runs_budget_bytes": summary.get("runs_budget_bytes").cloned().unwrap_or(json!(0)),
+            "runs_over_budget": summary.get("runs_over_budget").cloned().unwrap_or(json!(false)),
+            "categories": summary.get("categories").cloned().unwrap_or(json!([])),
+            "runners": runners_out,
+        }),
+    ))
+}
+
+async fn prune_runner_storage(
+    State(state): State<AppState>,
+    ext: Extensions,
+    body: Body,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let bytes = to_bytes(body, 64 << 10).await.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "request body too large",
+        )
+    })?;
+    let req: PruneStorageBody = if bytes.iter().all(u8::is_ascii_whitespace) {
+        PruneStorageBody::default()
+    } else {
+        serde_json::from_slice(&bytes).map_err(|_| {
+            ApiError::with_field(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                "invalid JSON",
+                "body",
+            )
+        })?
+    };
+
+    let target = match req
+        .target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => "idle_vm_disks".to_owned(),
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "idle_vm_disks" | "legacy_macos" | "mac_sandbox" | "orphans" | "cache_crates"
+            | "cache_build" | "cache_git" | "cache_nix" | "cache_all" | "all" => {
+                raw.to_ascii_lowercase()
+            }
+            _ => {
+                return Err(ApiError::with_field(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorCode::Invalid,
+                    "must be idle_vm_disks, legacy_macos, mac_sandbox, orphans, cache_crates, cache_build, cache_git, cache_nix, cache_all, or all",
+                    "target",
+                ));
+            }
+        },
+    };
+
+    let row = sqlx::query(
+        "INSERT INTO runner_cache_jobs (workspace_id, op, target, flake_ref) \
+         VALUES ($1, $2, $3, $4) \
+         RETURNING id, op, target, flake_ref, status, error, created_at, completed_at",
+    )
+    .bind(u.workspace_id)
+    .bind("prune_storage")
+    .bind(&target)
+    .bind("")
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("create prune_storage job", e))?;
+
+    let flake_ref: String = row.try_get("flake_ref").unwrap_or_default();
+    let job = RunnerCacheJobDto {
+        id: row.try_get("id").unwrap_or_default(),
+        op: row.try_get("op").unwrap_or_default(),
+        target: row.try_get("target").unwrap_or_default(),
+        flake_ref: (!flake_ref.is_empty()).then_some(flake_ref),
+        status: row.try_get("status").unwrap_or_default(),
+        error: row.try_get("error").unwrap_or_default(),
+        created_at: row.try_get("created_at").unwrap_or_else(|_| Utc::now()),
+        completed_at: row.try_get("completed_at").ok().flatten(),
+    };
+    Ok(json_response(StatusCode::ACCEPTED, &job))
 }
 
 // ---------------------------------------------------------------------------
 // 7. CodeGraph Explorer (`server/internal/httpapi/codegraph_explorer.go`)
 // ---------------------------------------------------------------------------
 
-#[derive(Deserialize)]
-struct CodeGraphAddRepoBody {
-    name: Option<String>,
-    local_path: String,
-    default_branch: Option<String>,
+fn parse_bool_query(raw: Option<&str>) -> bool {
+    matches!(raw.map(str::trim), Some("true" | "1"))
+}
+
+fn parse_usize_query(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(0)
 }
 
 async fn codegraph_list_repos(State(state): State<AppState>, ext: Extensions) -> Handled {
     let u = acting_user(&ext)?;
-    let rows = sqlx::query(
-        "SELECT id, name, local_path, default_branch, last_commit, last_indexed_at \
-         FROM codegraph_watched_repos \
-         WHERE workspace_id = $1 AND user_id = $2 \
-         ORDER BY name ASC",
-    )
-    .bind(u.workspace_id)
-    .bind(u.id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("list codegraph repos", e))?;
-
-    let repos: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            let id: Uuid = r.try_get("id").unwrap_or_default();
-            let name: String = r.try_get("name").unwrap_or_default();
-            let local_path: String = r.try_get("local_path").unwrap_or_default();
-            let default_branch: String = r
-                .try_get("default_branch")
-                .unwrap_or_else(|_| "main".into());
-            let commit: String = r.try_get("last_commit").unwrap_or_default();
-            let last_indexed_at: Option<DateTime<Utc>> =
-                r.try_get("last_indexed_at").ok().flatten();
-            let mut obj = serde_json::Map::new();
-            obj.insert("id".into(), json!(id.to_string()));
-            obj.insert("source".into(), json!("watched"));
-            obj.insert("name".into(), json!(name));
-            obj.insert("local_path".into(), json!(local_path));
-            obj.insert("default_branch".into(), json!(default_branch));
-            if !commit.is_empty() {
-                obj.insert("commit".into(), json!(commit));
-            }
-            if let Some(ts) = last_indexed_at {
-                obj.insert("last_indexed_at".into(), json!(ts));
-            }
-            Value::Object(obj)
-        })
-        .collect();
+    let repos = state
+        .codegraph_explorer()
+        .list_repos(u.workspace_id, u.id)
+        .await
+        .map_err(ApiError::from)?;
     Ok(no_store_json(StatusCode::OK, &json!({ "repos": repos })))
 }
 
 async fn codegraph_add_repo(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let u = acting_user(&ext)?;
-    let req: CodeGraphAddRepoBody = read_json(body).await?;
-    let local_path = req.local_path.trim();
-    if local_path.is_empty() {
-        return Err(ApiError::with_field(
-            StatusCode::BAD_REQUEST,
-            ErrorCode::Invalid,
-            "is required",
-            "local_path",
-        ));
-    }
-    let name = req
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| {
-            FsPath::new(local_path)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("repo")
-                .to_owned()
-        });
-    let default_branch = req
-        .default_branch
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("main")
-        .to_owned();
-
-    let row = sqlx::query(
-        "INSERT INTO codegraph_watched_repos (workspace_id, user_id, name, local_path, default_branch) \
-         VALUES ($1, $2, $3, $4, $5) \
-         RETURNING id, name, local_path, default_branch",
-    )
-    .bind(u.workspace_id)
-    .bind(u.id)
-    .bind(&name)
-    .bind(local_path)
-    .bind(&default_branch)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("add codegraph repo", e))?;
-
-    let id: Uuid = row.try_get("id").unwrap_or_default();
-    Ok(no_store_json(
-        StatusCode::CREATED,
-        &json!({
-            "id": id.to_string(),
-            "source": "watched",
-            "name": name,
-            "local_path": local_path,
-            "default_branch": default_branch,
-        }),
-    ))
+    let req: vesper_runner::codegraph::AddRepoInput = read_json(body).await?;
+    let repo = state
+        .codegraph_explorer()
+        .add_repo(u.workspace_id, u.id, req)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(no_store_json(StatusCode::CREATED, &repo))
 }
 
 async fn codegraph_delete_repo(
@@ -2090,71 +2384,155 @@ async fn codegraph_delete_repo(
 ) -> Handled {
     let u = acting_user(&ext)?;
     let repo_id = parse_uuid(&id, "id")?;
-    let res = sqlx::query(
-        "DELETE FROM codegraph_watched_repos WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
-    )
-    .bind(repo_id)
-    .bind(u.workspace_id)
-    .bind(u.id)
-    .execute(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("delete codegraph repo", e))?;
-    if res.rows_affected() == 0 {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "not found",
-        ));
-    }
+    state
+        .codegraph_explorer()
+        .delete_repo(u.workspace_id, u.id, repo_id)
+        .await
+        .map_err(ApiError::from)?;
     let mut resp = StatusCode::NO_CONTENT.into_response();
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(resp)
 }
 
-fn codegraph_not_indexed() -> ApiError {
-    ApiError::new(
-        StatusCode::NOT_FOUND,
-        ErrorCode::NotFound,
-        "no codegraph repository index available",
-    )
+#[derive(Deserialize, Default)]
+struct CodeGraphPackagesQuery {
+    repo: Option<String>,
+    prefix: Option<String>,
 }
 
-async fn codegraph_packages(_ext: Extensions) -> Handled {
-    Err(codegraph_not_indexed())
+async fn codegraph_packages(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Query(q): Query<CodeGraphPackagesQuery>,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let repo_key = q.repo.as_deref().map(str::trim).unwrap_or("");
+    let prefix = q.prefix.as_deref().map(str::trim).unwrap_or("");
+    let (repo, graph) = state
+        .codegraph_explorer()
+        .packages(u.workspace_id, u.id, repo_key, prefix)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(no_store_json(
+        StatusCode::OK,
+        &json!({ "repo": repo, "graph": graph }),
+    ))
 }
 
-async fn codegraph_blast_radius(_ext: Extensions, body: Body) -> Handled {
-    let _: Value = read_json(body).await?;
-    Err(codegraph_not_indexed())
+async fn codegraph_blast_radius(
+    State(state): State<AppState>,
+    ext: Extensions,
+    body: Body,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let req: vesper_runner::codegraph::ExplorerBlastRadiusRequest = read_json(body).await?;
+    let (repo, res) = state
+        .codegraph_explorer()
+        .blast_radius(u.workspace_id, u.id, req)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(no_store_json(
+        StatusCode::OK,
+        &json!({ "repo": repo, "blast_radius": res }),
+    ))
 }
 
-async fn codegraph_dead_symbols(_ext: Extensions) -> Handled {
-    Err(codegraph_not_indexed())
+#[derive(Deserialize, Default)]
+struct CodeGraphDeadSymbolsQuery {
+    repo: Option<String>,
+    prefix: Option<String>,
+    language: Option<String>,
+    include_tests: Option<String>,
+    limit: Option<String>,
 }
 
-async fn codegraph_symbols(_ext: Extensions) -> Handled {
-    Err(codegraph_not_indexed())
+async fn codegraph_dead_symbols(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Query(q): Query<CodeGraphDeadSymbolsQuery>,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let repo_key = q.repo.as_deref().unwrap_or("");
+    let req = vesper_runner::codegraph::DeadSymbolsRequest {
+        path_prefix: q.prefix.unwrap_or_default(),
+        language: q.language.unwrap_or_default(),
+        include_tests: parse_bool_query(q.include_tests.as_deref()),
+        limit: parse_usize_query(q.limit.as_deref()),
+    };
+    let (repo, dead) = state
+        .codegraph_explorer()
+        .dead_symbols(u.workspace_id, u.id, repo_key, req)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(no_store_json(
+        StatusCode::OK,
+        &json!({ "repo": repo, "dead": dead }),
+    ))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+struct CodeGraphSymbolsQuery {
+    repo: Option<String>,
+    query: Option<String>,
+    kind: Option<String>,
+    prefix: Option<String>,
+    exported_only: Option<String>,
+    limit: Option<String>,
+}
+
+async fn codegraph_symbols(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Query(q): Query<CodeGraphSymbolsQuery>,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let repo_key = q.repo.as_deref().unwrap_or("");
+    let req = vesper_runner::engine::codegraph_worker::SymbolsQuery {
+        query: q.query.unwrap_or_default(),
+        kind: q.kind.unwrap_or_default(),
+        path_prefix: q.prefix.unwrap_or_default(),
+        exported_only: parse_bool_query(q.exported_only.as_deref()),
+        limit: parse_usize_query(q.limit.as_deref()),
+    };
+    let (repo, symbols) = state
+        .codegraph_explorer()
+        .symbols(u.workspace_id, u.id, repo_key, req)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(no_store_json(
+        StatusCode::OK,
+        &json!({ "repo": repo, "symbols": symbols }),
+    ))
+}
+
+#[derive(Deserialize, Default)]
 struct CodeGraphDefinitionQuery {
+    repo: Option<String>,
     symbol: Option<String>,
+    container: Option<String>,
+    path: Option<String>,
 }
 
 async fn codegraph_definition(
-    _ext: Extensions,
+    State(state): State<AppState>,
+    ext: Extensions,
     Query(q): Query<CodeGraphDefinitionQuery>,
 ) -> Handled {
-    if q.symbol.as_deref().map(str::trim).unwrap_or("").is_empty() {
-        return Err(ApiError::with_field(
-            StatusCode::BAD_REQUEST,
-            ErrorCode::Invalid,
-            "is required",
-            "symbol",
-        ));
-    }
-    Err(codegraph_not_indexed())
+    let u = acting_user(&ext)?;
+    let repo_key = q.repo.as_deref().unwrap_or("");
+    let symbol = q.symbol.as_deref().unwrap_or("");
+    let container = q.container.as_deref().unwrap_or("");
+    let path_hint = q.path.as_deref().unwrap_or("");
+    let (repo, tree) = state
+        .codegraph_explorer()
+        .definition(u.workspace_id, u.id, repo_key, symbol, container, path_hint)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(no_store_json(
+        StatusCode::OK,
+        &json!({ "repo": repo, "tree": tree }),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -2167,7 +2545,7 @@ mod tests {
 
     #[test]
     fn openapi_routes_non_empty_and_unique() {
-        assert_eq!(OPENAPI_ROUTES.len(), 33);
+        assert_eq!(OPENAPI_ROUTES.len(), 35);
         let mut seen = std::collections::HashSet::new();
         for &(method, path) in OPENAPI_ROUTES {
             assert!(path.starts_with('/'), "path must start with /: {path}");

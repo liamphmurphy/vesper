@@ -173,7 +173,7 @@ fn media_service(state: &AppState) -> Result<Arc<MediaService>, ApiError> {
     Ok(Arc::clone(&state.services.media))
 }
 
-fn music_runner(state: &AppState) -> Result<MusicRunner, ApiError> {
+pub(crate) fn music_runner(state: &AppState) -> Result<MusicRunner, ApiError> {
     Ok((*state.services.music).clone())
 }
 

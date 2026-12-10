@@ -75,9 +75,15 @@ const SAVED_LINK_MAX_TITLE: usize = 300;
 const SAVED_LINK_MAX_NOTE: usize = 300;
 const SAVED_LINK_CONTENT_TYPE: &str = "text/uri-list";
 
+const WEB_SEARCH_MAX_BYTES: usize = 2 << 20;
 const WEB_SEARCH_DEFAULT_LIMIT: usize = 8;
 const WEB_SEARCH_MAX_LIMIT: usize = 20;
 const WEB_SEARCH_MAX_QUERY_RUNES: usize = 400;
+const DDG_BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const BRAVE_SEARCH_URL: &str = "https://api.search.brave.com/res/v1/web/search";
+const TAVILY_SEARCH_URL: &str = "https://api.tavily.com/search";
+const DDG_HTML_URL: &str = "https://html.duckduckgo.com/html/";
+const DDG_LITE_URL: &str = "https://lite.duckduckgo.com/lite/";
 
 const PATCH_OPS_HELP: &str = "Each op is {op, ...fields, why}. Ids you leave out are minted for you. Ops: add_page {page:{name}, after?}; set_page {id, name?, background?}; remove_page {id}; add_node {parent (page or container id), after? or before? (a sibling id), node: a node or subtree}; set_node {id, fields: {...}} (a merge patch; not paragraphs or children); move_node {id, parent?, after? or before?, x?, y?}; remove_node {id} (also removes its connectors and links); set_text {id, text | paragraphs}; connect {from, to, label?, route?, stroke?, end_arrow?}; add_sticky {page, x, y, text, color?}; add_link {from, to, trigger?, transition?}; set_link {id, ...}; remove_link {id}; create_component {id, name?}; instantiate {component, parent, x, y, overrides?}; set_overrides {id, overrides}; detach {id}; set_token {set, name, mode, value}; link_ticket / unlink_ticket {node, ticket}. Colours are \"$token\" or \"#RRGGBB\". why says in a few words what the change is for, and is what the person reads when they review it";
 
@@ -2720,14 +2726,15 @@ async fn is_local_caller_run(deps: &Deps, caller: &Caller) -> bool {
 // Direct SQL helpers for tables whose vesper-knowledge queries are pub(crate)
 // ---------------------------------------------------------------------------
 
-const ARTIFACT_COLS: &str = "id, workspace_id, type, number, title, path, current_version_id, \
-    created_by_type, created_by_id, created_at, updated_at, audience, owner_id, \
-    persona_direct, persona_paused, chat_id, canvas_id, sheet_workbook_id";
+const ARTIFACT_COLS: &str = "id, workspace_id, type, title, number, summary, author_type, \
+    author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, \
+    owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id";
 
-const ARTIFACT_VERSION_COLS: &str = "id, artifact_id, seq, label, body_md, content_type, \
-    blob_key, size_bytes, note, created_by_type, created_by_id, created_at, \
-    state, decided_by, decided_at, review_state, review_note, reviewed_by, reviewed_at, \
-    base_version_id, properties, changes, review_snapshot_key, review_snapshot_hash";
+const ARTIFACT_VERSION_COLS: &str = "id, artifact_id, seq, label, body_md, blob_key, filename, \
+    content_type, size_bytes, note, created_by_type, created_by_id, created_at, state, \
+    based_on_version_id, decided_by_id, decided_at, review_state, reviewed_by_user_id, \
+    reviewed_at, review_note, review_pins, properties, changes, source_canvas_version_id, \
+    review_snapshot_key, review_snapshot_renderer, review_snapshot_sha256, word_count";
 
 const IMPORT_COLS: &str = "id, workspace_id, user_id, blob_key, folder, policy, state, plan, \
     report, error, files_done, lease_id, lease_until, created_at, updated_at, archive_deleted";
@@ -2741,7 +2748,7 @@ async fn fetch_artifact(
     let row = sqlx::query_as::<_, Artifact>(&format!(
         "SELECT {ARTIFACT_COLS} FROM artifacts \
          WHERE id = $1 AND workspace_id = $2 \
-           AND (audience <> 'private' OR owner_id = $3)"
+           AND (audience <> 'private' OR owner_user_id = $3)"
     ))
     .bind(id)
     .bind(ws)
@@ -2760,7 +2767,7 @@ async fn fetch_adr_by_number(
     let row = sqlx::query_as::<_, Artifact>(&format!(
         "SELECT {ARTIFACT_COLS} FROM artifacts \
          WHERE workspace_id = $1 AND type = 'adr' AND number = $2 \
-           AND (audience <> 'private' OR owner_id = $3) \
+           AND (audience <> 'private' OR owner_user_id = $3) \
          LIMIT 1"
     ))
     .bind(ws)
@@ -2779,15 +2786,10 @@ async fn fetch_artifact_version(
     viewer: Option<Uuid>,
 ) -> Result<Option<ArtifactVersion>, McpError> {
     let row = sqlx::query_as::<_, ArtifactVersion>(
-        "SELECT av.id, av.artifact_id, av.seq, av.label, av.body_md, av.content_type, \
-                av.blob_key, av.size_bytes, av.note, av.created_by_type, av.created_by_id, \
-                av.created_at, av.state, av.decided_by, av.decided_at, av.review_state, \
-                av.review_note, av.reviewed_by, av.reviewed_at, av.base_version_id, \
-                av.properties, av.changes, av.review_snapshot_key, av.review_snapshot_hash \
-         FROM artifact_versions av \
+        "SELECT av.* FROM artifact_versions av \
          JOIN artifacts a ON a.id = av.artifact_id \
          WHERE av.id = $1 AND av.artifact_id = $2 AND a.workspace_id = $3 \
-           AND (a.audience <> 'private' OR a.owner_id = $4)",
+           AND (a.audience <> 'private' OR a.owner_user_id = $4)",
     )
     .bind(version_id)
     .bind(artifact_id)
@@ -2825,15 +2827,10 @@ async fn fetch_page_reviews(
     viewer: Option<Uuid>,
 ) -> Result<Vec<ArtifactVersion>, McpError> {
     let rows = sqlx::query_as::<_, ArtifactVersion>(
-        "SELECT av.id, av.artifact_id, av.seq, av.label, av.body_md, av.content_type, \
-                av.blob_key, av.size_bytes, av.note, av.created_by_type, av.created_by_id, \
-                av.created_at, av.state, av.decided_by, av.decided_at, av.review_state, \
-                av.review_note, av.reviewed_by, av.reviewed_at, av.base_version_id, \
-                av.properties, av.changes, av.review_snapshot_key, av.review_snapshot_hash \
-         FROM artifact_versions av \
+        "SELECT av.* FROM artifact_versions av \
          JOIN artifacts a ON a.id = av.artifact_id \
          WHERE a.id = $1 AND a.workspace_id = $2 \
-           AND (a.audience <> 'private' OR a.owner_id = $3) \
+           AND (a.audience <> 'private' OR a.owner_user_id = $3) \
            AND (av.state = 'suggested' \
                 OR (av.state = 'published' AND av.review_state = 'pending')) \
          ORDER BY av.created_at DESC",
@@ -2892,9 +2889,9 @@ async fn set_page_chat(
     chat_id: Uuid,
 ) -> Result<(), McpError> {
     sqlx::query(
-        "UPDATE artifacts SET chat_id = $4, updated_at = now() \
+        "UPDATE artifacts SET chat_session_id = $4, updated_at = now() \
          WHERE id = $1 AND workspace_id = $2 \
-           AND (audience <> 'private' OR owner_id = $3)",
+           AND (audience <> 'private' OR owner_user_id = $3)",
     )
     .bind(artifact_id)
     .bind(ws)
@@ -4273,7 +4270,7 @@ async fn list_page_versions(ctx: ToolContext, args: Value) -> Result<Value, McpE
         "SELECT av.{cols} FROM artifact_versions av \
          JOIN artifacts a ON a.id = av.artifact_id \
          WHERE av.artifact_id = $1 AND av.state = 'published' \
-           AND (a.audience <> 'private' OR a.owner_id = $2) \
+           AND (a.audience <> 'private' OR a.owner_user_id = $2) \
          ORDER BY av.seq DESC",
         cols = ARTIFACT_VERSION_COLS.replace(", ", ", av.")
     ))
@@ -4567,7 +4564,7 @@ async fn set_page_controls(ctx: ToolContext, args: Value) -> Result<Value, McpEr
     let row = sqlx::query(
         "UPDATE artifacts SET persona_direct = $4, persona_paused = $5, updated_at = now() \
          WHERE id = $1 AND workspace_id = $2 \
-           AND (audience <> 'private' OR owner_id = $3) \
+           AND (audience <> 'private' OR owner_user_id = $3) \
          RETURNING id, persona_direct, persona_paused",
     )
     .bind(a.id)
@@ -4640,7 +4637,7 @@ async fn knowledge_graph(ctx: ToolContext, args: Value) -> Result<Value, McpErro
     let nodes = sqlx::query(
         "SELECT id, title, path FROM artifacts \
          WHERE workspace_id = $1 AND type = 'note' AND current_version_id IS NOT NULL \
-           AND (audience <> 'private' OR owner_id = $2) \
+           AND (audience <> 'private' OR owner_user_id = $2) \
          ORDER BY updated_at DESC",
     )
     .bind(ws)
@@ -4652,7 +4649,7 @@ async fn knowledge_graph(ctx: ToolContext, args: Value) -> Result<Value, McpErro
          FROM knowledge_links kl \
          JOIN artifacts a ON a.id = kl.source_id \
          WHERE a.workspace_id = $1 AND kl.source_kind = 'artifact' \
-           AND (a.audience <> 'private' OR a.owner_id = $2)",
+           AND (a.audience <> 'private' OR a.owner_user_id = $2)",
     )
     .bind(ws)
     .bind(scope.user_id)
@@ -5141,10 +5138,11 @@ async fn update_base_properties(ctx: ToolContext, args: Value) -> Result<Value, 
 // Canvases (canvas.go)
 // ---------------------------------------------------------------------------
 
+// The columns of vesper_db's `ChatCanvase` / `ChatCanvasVersion` models.
 const CANVAS_COLS: &str =
-    "id, session_id, kind, title, created_by_type, created_by_id, created_at, updated_at";
+    "id, session_id, kind, title, created_at, updated_at, promoted_artifact_id, reviewed_seq";
 const CANVAS_VERSION_COLS: &str =
-    "id, canvas_id, seq, body, note, created_by_type, created_by_id, created_at";
+    "id, canvas_id, seq, body, note, author_type, author_id, created_at";
 
 async fn fetch_chat_canvas(
     pool: &sqlx::PgPool,
@@ -7734,7 +7732,7 @@ struct WebSearchIn {
     domain: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct WebSearchResultItem {
     title: String,
     url: String,
@@ -7794,11 +7792,60 @@ async fn web_search(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
         format!("site:{domain} {query}")
     };
 
-    let (provider, raw_items) =
-        execute_web_search(&ctx.deps.services.http_client, &effective_query, limit)
-            .await
-            .map_err(|e| AppError::invalid("query", format!("web search failed: {e}")))?;
+    let (provider, raw_items) = execute_web_search(
+        &ctx.deps.services.http_client,
+        ctx.deps.web_search_endpoint.as_deref(),
+        &effective_query,
+        limit,
+    )
+    .await
+    .map_err(|e| AppError::invalid("query", format!("web search failed: {e}")))?;
 
+    let (cleaned, links) = filter_web_search_results(raw_items, &domain, limit);
+
+    if !links.is_empty() {
+        let call_id = format!("vesper-ws-{}", Uuid::new_v4());
+        let call_payload = json!({
+            "id": call_id,
+            "tool": "WebSearch",
+            "input": { "query": effective_query },
+        });
+        let res_payload = json!({
+            "id": call_id,
+            "tool": "WebSearch",
+            "is_error": false,
+            "links": links,
+            "output": format!("Vesper web_search ({provider}): {} results", links.len()),
+        });
+        sqlx::query(
+            "INSERT INTO run_events (run_id, seq, type, payload) \
+             VALUES ($1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE run_id = $1), 'tool_call', $2), \
+                    ($1, (SELECT COALESCE(MAX(seq), 0) + 2 FROM run_events WHERE run_id = $1), 'tool_result', $3)",
+        )
+        .bind(run_id)
+        .bind(&call_payload)
+        .bind(&res_payload)
+        .execute(&ctx.deps.pool)
+        .await
+        .map_err(|e| {
+            tracing::error!(run = %run_id, err = %e, "record web_search run_events");
+            McpError::from(e)
+        })?;
+    }
+
+    Ok(json!({
+        "query": effective_query,
+        "provider": provider,
+        "untrusted": true,
+        "results": cleaned,
+    }))
+}
+
+fn filter_web_search_results(
+    raw_items: Vec<WebSearchResultItem>,
+    domain: &str,
+    limit: usize,
+) -> (Vec<WebSearchResultItem>, Vec<String>) {
     let mut cleaned = Vec::new();
     let mut links = Vec::new();
     let mut seen = HashSet::new();
@@ -7829,169 +7876,468 @@ async fn web_search(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
             break;
         }
     }
+    (cleaned, links)
+}
 
-    if !links.is_empty() {
-        let call_id = format!("vesper-ws-{}", Uuid::new_v4());
-        let call_payload = json!({
-            "id": call_id,
-            "tool": "WebSearch",
-            "input": { "query": effective_query },
-        });
-        let res_payload = json!({
-            "id": call_id,
-            "tool": "WebSearch",
-            "is_error": false,
-            "links": links,
-            "output": format!("Vesper web_search ({provider}): {} results", links.len()),
-        });
-        let _ = sqlx::query(
-            "INSERT INTO run_events (run_id, seq, type, payload) \
-             VALUES ($1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE run_id = $1), 'tool_call', $2), \
-                    ($1, (SELECT COALESCE(MAX(seq), 0) + 2 FROM run_events WHERE run_id = $1), 'tool_result', $3)",
-        )
-        .bind(run_id)
-        .bind(&call_payload)
-        .bind(&res_payload)
-        .execute(&ctx.deps.pool)
-        .await;
+#[derive(Debug, Clone)]
+struct WebSearchConfig {
+    custom_endpoint: Option<String>,
+    searxng_url: Option<String>,
+    brave_api_key: Option<String>,
+    tavily_api_key: Option<String>,
+    brave_url: String,
+    tavily_url: String,
+    ddg_html_url: String,
+    ddg_lite_url: String,
+}
+
+impl WebSearchConfig {
+    fn from_env(custom_endpoint: Option<&str>) -> Self {
+        let non_empty =
+            |v: Option<String>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let env_first = |keys: &[&str]| keys.iter().find_map(|k| non_empty(std::env::var(k).ok()));
+        Self {
+            custom_endpoint: non_empty(custom_endpoint.map(str::to_owned)),
+            searxng_url: env_first(&["VESPER_WEB_SEARCH_URL"]),
+            brave_api_key: env_first(&["BRAVE_SEARCH_API_KEY", "VESPER_BRAVE_API_KEY"]),
+            tavily_api_key: env_first(&["TAVILY_API_KEY", "VESPER_TAVILY_API_KEY"]),
+            brave_url: BRAVE_SEARCH_URL.to_owned(),
+            tavily_url: TAVILY_SEARCH_URL.to_owned(),
+            ddg_html_url: DDG_HTML_URL.to_owned(),
+            ddg_lite_url: DDG_LITE_URL.to_owned(),
+        }
     }
+}
 
-    Ok(json!({
-        "query": query,
-        "provider": provider,
-        "untrusted": true,
-        "results": cleaned,
-    }))
+async fn read_body_limited(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if buf.len() >= max_bytes {
+            break;
+        }
+    }
+    Ok(buf)
 }
 
 async fn execute_web_search(
     client: &reqwest::Client,
+    custom_endpoint: Option<&str>,
     query: &str,
     limit: usize,
 ) -> Result<(String, Vec<WebSearchResultItem>), String> {
-    if let Ok(key) = std::env::var("VESPER_BRAVE_API_KEY")
-        && !key.trim().is_empty()
-    {
-        let resp = client
-            .get("https://api.search.brave.com/res/v1/web/search")
-            .header("Accept", "application/json")
-            .header("X-Subscription-Token", key.trim())
-            .query(&[("q", query), ("count", &limit.to_string())])
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        if resp.status().is_success() {
-            let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-            let items = body
-                .pointer("/web/results")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| {
-                            Some(WebSearchResultItem {
-                                title: v.get("title")?.as_str()?.to_owned(),
-                                url: v.get("url")?.as_str()?.to_owned(),
-                                snippet: v
-                                    .get("description")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            return Ok(("brave".to_owned(), items));
-        }
-    }
+    let cfg = WebSearchConfig::from_env(custom_endpoint);
+    execute_web_search_with_config(client, &cfg, query, limit).await
+}
 
-    if let Ok(key) = std::env::var("VESPER_TAVILY_API_KEY")
-        && !key.trim().is_empty()
-    {
-        let resp = client
-            .post("https://api.tavily.com/search")
-            .json(&json!({
-                "api_key": key.trim(),
-                "query": query,
-                "max_results": limit,
-            }))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        if resp.status().is_success() {
-            let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-            let items = body
-                .get("results")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| {
-                            Some(WebSearchResultItem {
-                                title: v.get("title")?.as_str()?.to_owned(),
-                                url: v.get("url")?.as_str()?.to_owned(),
-                                snippet: v
-                                    .get("content")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            return Ok(("tavily".to_owned(), items));
-        }
+async fn execute_web_search_with_config(
+    client: &reqwest::Client,
+    cfg: &WebSearchConfig,
+    query: &str,
+    limit: usize,
+) -> Result<(String, Vec<WebSearchResultItem>), String> {
+    if let Some(ep) = cfg.custom_endpoint.as_deref() {
+        let items = search_json_endpoint(client, ep, query, limit).await?;
+        return Ok(("custom".to_owned(), items));
     }
+    if let Some(ep) = cfg.searxng_url.as_deref() {
+        let items = search_json_endpoint(client, ep, query, limit).await?;
+        return Ok(("searxng".to_owned(), items));
+    }
+    if let Some(key) = cfg.brave_api_key.as_deref() {
+        let items = search_brave(client, &cfg.brave_url, key, query, limit).await?;
+        return Ok(("brave".to_owned(), items));
+    }
+    if let Some(key) = cfg.tavily_api_key.as_deref() {
+        let items = search_tavily(client, &cfg.tavily_url, key, query, limit).await?;
+        return Ok(("tavily".to_owned(), items));
+    }
+    let items =
+        search_duckduckgo(client, &cfg.ddg_html_url, &cfg.ddg_lite_url, query, limit).await?;
+    Ok(("duckduckgo".to_owned(), items))
+}
 
-    // Fallback: DuckDuckGo Instant Answer JSON API.
+async fn search_json_endpoint(
+    client: &reqwest::Client,
+    endpoint: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<WebSearchResultItem>, String> {
+    let mut u = url::Url::parse(endpoint).map_err(|e| e.to_string())?;
+    {
+        let existing: Vec<(String, String)> = u
+            .query_pairs()
+            .filter(|(k, _)| !matches!(k.as_ref(), "q" | "format" | "count"))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let mut pairs = u.query_pairs_mut();
+        pairs.clear();
+        for (k, v) in existing {
+            pairs.append_pair(&k, &v);
+        }
+        pairs.append_pair("q", query);
+        pairs.append_pair("format", "json");
+        pairs.append_pair("count", &limit.to_string());
+    }
     let resp = client
-        .get("https://api.duckduckgo.com/")
-        .query(&[
-            ("q", query),
-            ("format", "json"),
-            ("no_html", "1"),
-            ("skip_disambig", "1"),
-        ])
+        .get(u)
+        .header("Accept", "application/json")
+        .header("User-Agent", "Vesper/1.0")
         .send()
         .await
         .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("search HTTP {}", resp.status()));
+        return Err(format!("HTTP {}", resp.status().as_u16()));
     }
-    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let mut items = Vec::new();
-    if let (Some(u), Some(text)) = (
-        body.get("AbstractURL").and_then(Value::as_str),
-        body.get("AbstractText").and_then(Value::as_str),
-    ) && !u.is_empty()
-    {
-        let title = body
-            .get("Heading")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(u);
-        items.push(WebSearchResultItem {
-            title: title.to_owned(),
-            url: u.to_owned(),
-            snippet: text.to_owned(),
-        });
+    let raw = read_body_limited(resp, WEB_SEARCH_MAX_BYTES).await?;
+    let body: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    let items = body
+        .get("results")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    let title = v.get("title").and_then(Value::as_str).unwrap_or_default();
+                    let url = v.get("url").and_then(Value::as_str).unwrap_or_default();
+                    let snippet = v
+                        .get("snippet")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| v.get("content").and_then(Value::as_str))
+                        .unwrap_or_default();
+                    if url.is_empty() {
+                        return None;
+                    }
+                    Some(WebSearchResultItem {
+                        title: title.to_owned(),
+                        url: url.to_owned(),
+                        snippet: snippet.to_owned(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(items)
+}
+
+async fn search_brave(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<WebSearchResultItem>, String> {
+    let resp = client
+        .get(base_url)
+        .header("Accept", "application/json")
+        .header("X-Subscription-Token", api_key)
+        .query(&[("q", query), ("count", &limit.to_string())])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("brave HTTP {}", resp.status().as_u16()));
     }
-    if let Some(topics) = body.get("RelatedTopics").and_then(Value::as_array) {
-        for t in topics {
-            if let (Some(u), Some(text)) = (
-                t.get("FirstURL").and_then(Value::as_str),
-                t.get("Text").and_then(Value::as_str),
-            ) && !u.is_empty()
-            {
-                items.push(WebSearchResultItem {
-                    title: text.chars().take(80).collect(),
-                    url: u.to_owned(),
-                    snippet: text.to_owned(),
-                });
+    let raw = read_body_limited(resp, WEB_SEARCH_MAX_BYTES).await?;
+    let body: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    let items = body
+        .pointer("/web/results")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    Some(WebSearchResultItem {
+                        title: v.get("title")?.as_str()?.to_owned(),
+                        url: v.get("url")?.as_str()?.to_owned(),
+                        snippet: v
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(items)
+}
+
+async fn search_tavily(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<WebSearchResultItem>, String> {
+    let resp = client
+        .post(base_url)
+        .header("Accept", "application/json")
+        .json(&json!({
+            "api_key": api_key,
+            "query": query,
+            "max_results": limit,
+        }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("tavily HTTP {}", resp.status().as_u16()));
+    }
+    let raw = read_body_limited(resp, WEB_SEARCH_MAX_BYTES).await?;
+    let body: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    let items = body
+        .get("results")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    Some(WebSearchResultItem {
+                        title: v.get("title")?.as_str()?.to_owned(),
+                        url: v.get("url")?.as_str()?.to_owned(),
+                        snippet: v
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(items)
+}
+
+fn is_duckduckgo_challenge(status: reqwest::StatusCode, html_body: &str) -> bool {
+    if matches!(status.as_u16(), 202 | 403 | 429) {
+        return true;
+    }
+    let lower = html_body.to_ascii_lowercase();
+    lower.contains("anomaly-modal")
+        || lower.contains("challenge-form")
+        || lower.contains("bots use duckduckgo")
+        || lower.contains("g-recaptcha")
+        || lower.contains("cc=botnet")
+}
+
+async fn search_duckduckgo(
+    client: &reqwest::Client,
+    html_url: &str,
+    lite_url: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<WebSearchResultItem>, String> {
+    let form_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("q", query)
+        .append_pair("b", "")
+        .append_pair("kl", "")
+        .finish();
+    let html_resp = client
+        .post(html_url)
+        .header("User-Agent", DDG_BROWSER_UA)
+        .header(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Referer", "https://html.duckduckgo.com/")
+        .header("Origin", "https://html.duckduckgo.com")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(form_body)
+        .send()
+        .await;
+
+    let html_reason = match html_resp {
+        Ok(resp) => {
+            let status = resp.status();
+            let raw = read_body_limited(resp, WEB_SEARCH_MAX_BYTES).await?;
+            let text = String::from_utf8_lossy(&raw);
+            if is_duckduckgo_challenge(status, &text) {
+                format!("html challenge (HTTP {})", status.as_u16())
+            } else if status.is_success() {
+                return parse_duckduckgo_html(&text, limit);
+            } else {
+                format!("html HTTP {}", status.as_u16())
+            }
+        }
+        Err(err) => format!("html error ({err})"),
+    };
+
+    // Automatic fallback to DuckDuckGo Lite.
+    let lite_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("q", query)
+        .finish();
+    let lite_resp = client
+        .post(lite_url)
+        .header("User-Agent", DDG_BROWSER_UA)
+        .header(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Referer", "https://lite.duckduckgo.com/")
+        .header("Origin", "https://lite.duckduckgo.com")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(lite_form)
+        .send()
+        .await
+        .map_err(|e| format!("duckduckgo {html_reason}; lite request failed: {e}"))?;
+
+    let lite_status = lite_resp.status();
+    let lite_raw = read_body_limited(lite_resp, WEB_SEARCH_MAX_BYTES).await?;
+    let lite_text = String::from_utf8_lossy(&lite_raw);
+    if is_duckduckgo_challenge(lite_status, &lite_text) {
+        return Err(format!(
+            "duckduckgo search blocked by anti-bot challenge ({html_reason}; lite HTTP {})",
+            lite_status.as_u16()
+        ));
+    }
+    if !lite_status.is_success() {
+        return Err(format!(
+            "duckduckgo {html_reason}; lite HTTP {}",
+            lite_status.as_u16()
+        ));
+    }
+    parse_duckduckgo_lite(&lite_text, limit)
+}
+
+fn collapse_whitespace(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn unwrap_duckduckgo_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let normalized = if trimmed.starts_with("//") {
+        format!("https:{trimmed}")
+    } else {
+        trimmed.to_owned()
+    };
+    let Ok(u) = url::Url::parse(&normalized) else {
+        return String::new();
+    };
+    let host = u.host_str().unwrap_or_default().to_ascii_lowercase();
+    if (host == "duckduckgo.com" || host.ends_with(".duckduckgo.com")) && u.path() == "/l/" {
+        for (k, v) in u.query_pairs() {
+            if k == "uddg" && !v.is_empty() {
+                return v.into_owned();
             }
         }
     }
-    Ok(("duckduckgo".to_owned(), items))
+    normalized
+}
+
+fn parse_duckduckgo_html(raw: &str, limit: usize) -> Result<Vec<WebSearchResultItem>, String> {
+    let doc = scraper::Html::parse_document(raw);
+    let result_sel =
+        scraper::Selector::parse("div.result").map_err(|e| format!("selector error: {e:?}"))?;
+    let link_sel =
+        scraper::Selector::parse("a.result__a").map_err(|e| format!("selector error: {e:?}"))?;
+    let snippet_sel = scraper::Selector::parse(".result__snippet")
+        .map_err(|e| format!("selector error: {e:?}"))?;
+
+    let mut items = Vec::new();
+    for el in doc.select(&result_sel) {
+        if items.len() >= limit {
+            break;
+        }
+        let Some(link) = el.select(&link_sel).next() else {
+            continue;
+        };
+        let href = link
+            .value()
+            .attr("href")
+            .map(unwrap_duckduckgo_url)
+            .unwrap_or_default();
+        let title = collapse_whitespace(&link.text().collect::<Vec<_>>().join(""));
+        if href.is_empty() || title.is_empty() {
+            continue;
+        }
+        let snippet = el
+            .select(&snippet_sel)
+            .next()
+            .map(|s| collapse_whitespace(&s.text().collect::<Vec<_>>().join("")))
+            .unwrap_or_default();
+        items.push(WebSearchResultItem {
+            title,
+            url: href,
+            snippet,
+        });
+    }
+    Ok(items)
+}
+
+fn parse_duckduckgo_lite(raw: &str, limit: usize) -> Result<Vec<WebSearchResultItem>, String> {
+    let doc = scraper::Html::parse_document(raw);
+    let tr_sel = scraper::Selector::parse("tr").map_err(|e| format!("selector error: {e:?}"))?;
+    let link_sel =
+        scraper::Selector::parse("a.result-link").map_err(|e| format!("selector error: {e:?}"))?;
+    let snippet_sel = scraper::Selector::parse("td.result-snippet")
+        .map_err(|e| format!("selector error: {e:?}"))?;
+
+    let mut items: Vec<WebSearchResultItem> = Vec::new();
+    for tr in doc.select(&tr_sel) {
+        if let Some(link) = tr.select(&link_sel).next()
+            && items.len() < limit
+        {
+            let href = link
+                .value()
+                .attr("href")
+                .map(unwrap_duckduckgo_url)
+                .unwrap_or_default();
+            let title = collapse_whitespace(&link.text().collect::<Vec<_>>().join(""));
+            if !href.is_empty() && !title.is_empty() {
+                items.push(WebSearchResultItem {
+                    title,
+                    url: href,
+                    snippet: String::new(),
+                });
+            }
+        }
+        if let Some(snip) = tr.select(&snippet_sel).next()
+            && let Some(last) = items.last_mut()
+            && last.snippet.is_empty()
+        {
+            last.snippet = collapse_whitespace(&snip.text().collect::<Vec<_>>().join(""));
+        }
+    }
+
+    if items.is_empty() {
+        let mut snippets = doc.select(&snippet_sel);
+        for link in doc.select(&link_sel) {
+            if items.len() >= limit {
+                break;
+            }
+            let href = link
+                .value()
+                .attr("href")
+                .map(unwrap_duckduckgo_url)
+                .unwrap_or_default();
+            let title = collapse_whitespace(&link.text().collect::<Vec<_>>().join(""));
+            if href.is_empty() || title.is_empty() {
+                continue;
+            }
+            let snippet = snippets
+                .next()
+                .map(|s| collapse_whitespace(&s.text().collect::<Vec<_>>().join("")))
+                .unwrap_or_default();
+            items.push(WebSearchResultItem {
+                title,
+                url: href,
+                snippet,
+            });
+        }
+    }
+    Ok(items)
 }
 
 #[derive(Deserialize)]
@@ -8050,8 +8396,8 @@ async fn fetch_url_authorized(
     is_template: bool,
 ) -> Result<bool, McpError> {
     let msgs: Vec<String> = sqlx::query_scalar(
-        "SELECT body FROM chat_messages \
-         WHERE session_id = $1 AND role = 'user' AND strpos(body, $2) > 0",
+        "SELECT body_md FROM chat_messages \
+         WHERE session_id = $1 AND role = 'user' AND strpos(body_md, $2) > 0",
     )
     .bind(scope.chat_id)
     .bind(raw_template)
@@ -8423,5 +8769,331 @@ mod tests {
         assert_eq!(workspace_href_for("sheet", id), format!("/sheets/{id}"));
         assert_eq!(normalize_web_domain("https://Go.Dev/").unwrap(), "go.dev");
         assert!(normalize_web_domain("not a host").is_err());
+    }
+
+    #[test]
+    fn parse_duckduckgo_html_unwraps_redirects_and_extracts_snippets() {
+        let sample = r#"<html><body>
+        <div class="result">
+            <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgo.dev%2Fdoc%2F&amp;rut=abc">Go   Documentation</a>
+            <a class="result__snippet">Official Go docs  and tutorials.</a>
+        </div>
+        <div class="result">
+            <a class="result__a" href="https://pkg.go.dev/net/http">net/http</a>
+            <div class="result__snippet">HTTP client and server implementations.</div>
+        </div>
+        </body></html>"#;
+
+        let got = parse_duckduckgo_html(sample, 5).expect("parse html");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].url, "https://go.dev/doc/");
+        assert_eq!(got[0].title, "Go Documentation");
+        assert_eq!(got[0].snippet, "Official Go docs and tutorials.");
+        assert_eq!(got[1].url, "https://pkg.go.dev/net/http");
+        assert_eq!(got[1].title, "net/http");
+    }
+
+    #[test]
+    fn parse_duckduckgo_lite_unwraps_redirects_and_pairs_snippets() {
+        let sample = r#"<html><body><table>
+        <tr><td><a class="result-link" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Frust-lang.org%2F">Rust Language</a></td></tr>
+        <tr><td class="result-snippet">A language empowering everyone to build reliable software.</td></tr>
+        <tr><td><a class="result-link" href="https://docs.rs/scraper">scraper - docs.rs</a></td></tr>
+        <tr><td class="result-snippet">HTML parsing and querying with CSS selectors.</td></tr>
+        </table></body></html>"#;
+
+        let got = parse_duckduckgo_lite(sample, 5).expect("parse lite");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].url, "https://rust-lang.org/");
+        assert_eq!(got[0].title, "Rust Language");
+        assert!(got[0].snippet.contains("reliable software"));
+        assert_eq!(got[1].url, "https://docs.rs/scraper");
+        assert_eq!(got[1].title, "scraper - docs.rs");
+        assert!(got[1].snippet.contains("CSS selectors"));
+    }
+
+    #[test]
+    fn web_search_challenge_detection_and_domain_filtering() {
+        assert!(is_duckduckgo_challenge(reqwest::StatusCode::ACCEPTED, "ok"));
+        assert!(is_duckduckgo_challenge(
+            reqwest::StatusCode::FORBIDDEN,
+            "ok"
+        ));
+        assert!(is_duckduckgo_challenge(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            "ok"
+        ));
+        assert!(is_duckduckgo_challenge(
+            reqwest::StatusCode::OK,
+            "<div class=\"anomaly-modal\">Please verify</div>"
+        ));
+        assert!(is_duckduckgo_challenge(
+            reqwest::StatusCode::OK,
+            "Unfortunately, bots use DuckDuckGo too."
+        ));
+        assert!(is_duckduckgo_challenge(
+            reqwest::StatusCode::OK,
+            "<form id=\"challenge-form\"></form>"
+        ));
+        assert!(is_duckduckgo_challenge(
+            reqwest::StatusCode::OK,
+            "<div class=\"g-recaptcha\"></div>"
+        ));
+        assert!(is_duckduckgo_challenge(
+            reqwest::StatusCode::OK,
+            "https://duckduckgo.com/?cc=botnet"
+        ));
+        assert!(!is_duckduckgo_challenge(
+            reqwest::StatusCode::OK,
+            "<div class=\"result\"><a class=\"result__a\" href=\"https://go.dev\">Go</a></div>"
+        ));
+
+        let (cleaned, links) = filter_web_search_results(
+            vec![
+                WebSearchResultItem {
+                    title: "Go".to_owned(),
+                    url: "https://go.dev/doc/".to_owned(),
+                    snippet: "Docs".to_owned(),
+                },
+                WebSearchResultItem {
+                    title: "Subdomain".to_owned(),
+                    url: "https://pkg.go.dev/net/http".to_owned(),
+                    snippet: "Pkg".to_owned(),
+                },
+                WebSearchResultItem {
+                    title: "Duplicate".to_owned(),
+                    url: "https://go.dev/doc/".to_owned(),
+                    snippet: "Dup".to_owned(),
+                },
+                WebSearchResultItem {
+                    title: "Other".to_owned(),
+                    url: "https://example.com/nope".to_owned(),
+                    snippet: "Nope".to_owned(),
+                },
+                WebSearchResultItem {
+                    title: "Bad Scheme".to_owned(),
+                    url: "javascript:alert(1)".to_owned(),
+                    snippet: "Bad".to_owned(),
+                },
+            ],
+            "go.dev",
+            10,
+        );
+        assert_eq!(cleaned.len(), 2);
+        assert_eq!(
+            links,
+            vec!["https://go.dev/doc/", "https://pkg.go.dev/net/http"]
+        );
+    }
+
+    async fn spawn_mock_server(app: axum::Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn web_search_ddg_challenge_falls_back_to_lite_and_errors_when_both_blocked() {
+        let app = axum::Router::new()
+            .route(
+                "/html-ok",
+                axum::routing::post(|| async {
+                    (
+                        axum::http::StatusCode::OK,
+                        r#"<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgo.dev">Go</a><div class="result__snippet">Go home</div></div>"#,
+                    )
+                }),
+            )
+            .route(
+                "/html-challenge",
+                axum::routing::post(|| async {
+                    (
+                        axum::http::StatusCode::ACCEPTED,
+                        r#"<div class="anomaly-modal">bots use DuckDuckGo</div>"#,
+                    )
+                }),
+            )
+            .route(
+                "/lite-ok",
+                axum::routing::post(|| async {
+                    (
+                        axum::http::StatusCode::OK,
+                        r#"<table><tr><td><a class="result-link" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgo.dev%2Fdoc">Go Docs</a></td></tr><tr><td class="result-snippet">From Lite</td></tr></table>"#,
+                    )
+                }),
+            )
+            .route(
+                "/lite-challenge",
+                axum::routing::post(|| async {
+                    (
+                        axum::http::StatusCode::TOO_MANY_REQUESTS,
+                        r#"<form id="challenge-form">cc=botnet</form>"#,
+                    )
+                }),
+            );
+        let base = spawn_mock_server(app).await;
+        let client = reqwest::Client::new();
+
+        // 1. HTML succeeds directly.
+        let cfg_ok = WebSearchConfig {
+            custom_endpoint: None,
+            searxng_url: None,
+            brave_api_key: None,
+            tavily_api_key: None,
+            brave_url: String::new(),
+            tavily_url: String::new(),
+            ddg_html_url: format!("{base}/html-ok"),
+            ddg_lite_url: format!("{base}/lite-challenge"),
+        };
+        let (provider, items) = execute_web_search_with_config(&client, &cfg_ok, "golang", 5)
+            .await
+            .expect("html ok");
+        assert_eq!(provider, "duckduckgo");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].url, "https://go.dev");
+
+        // 2. HTML challenged -> falls back to Lite.
+        let cfg_fallback = WebSearchConfig {
+            ddg_html_url: format!("{base}/html-challenge"),
+            ddg_lite_url: format!("{base}/lite-ok"),
+            ..cfg_ok.clone()
+        };
+        let (provider, items) = execute_web_search_with_config(&client, &cfg_fallback, "golang", 5)
+            .await
+            .expect("lite fallback");
+        assert_eq!(provider, "duckduckgo");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].url, "https://go.dev/doc");
+        assert_eq!(items[0].snippet, "From Lite");
+
+        // 3. Both HTML and Lite challenged -> returns Err instead of empty results.
+        let cfg_blocked = WebSearchConfig {
+            ddg_html_url: format!("{base}/html-challenge"),
+            ddg_lite_url: format!("{base}/lite-challenge"),
+            ..cfg_ok
+        };
+        let err = execute_web_search_with_config(&client, &cfg_blocked, "golang", 5)
+            .await
+            .expect_err("both blocked must fail");
+        assert!(err.contains("anti-bot challenge"), "err = {err}");
+    }
+
+    #[tokio::test]
+    async fn web_search_providers_searxng_brave_and_tavily_behave_like_go() {
+        let app = axum::Router::new()
+            .route(
+                "/searxng",
+                axum::routing::get(|| async {
+                    axum::Json(json!({
+                        "results": [
+                            {"title": "SearX Result", "url": "https://example.org/a", "content": "From content"}
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/brave-ok",
+                axum::routing::get(|| async {
+                    axum::Json(json!({
+                        "web": {
+                            "results": [
+                                {"title": "Brave Result", "url": "https://brave.example/1", "description": "Brave desc"}
+                            ]
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/brave-err",
+                axum::routing::get(|| async {
+                    (axum::http::StatusCode::UNAUTHORIZED, "bad key")
+                }),
+            )
+            .route(
+                "/tavily-ok",
+                axum::routing::post(|| async {
+                    axum::Json(json!({
+                        "results": [
+                            {"title": "Tavily Result", "url": "https://tavily.example/1", "content": "Tavily content"}
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/tavily-err",
+                axum::routing::post(|| async {
+                    (axum::http::StatusCode::BAD_GATEWAY, "upstream error")
+                }),
+            );
+        let base = spawn_mock_server(app).await;
+        let client = reqwest::Client::new();
+
+        // SearXNG JSON endpoint
+        let cfg = WebSearchConfig {
+            custom_endpoint: None,
+            searxng_url: Some(format!("{base}/searxng")),
+            brave_api_key: Some("ignored".to_owned()),
+            tavily_api_key: None,
+            brave_url: format!("{base}/brave-ok"),
+            tavily_url: format!("{base}/tavily-ok"),
+            ddg_html_url: String::new(),
+            ddg_lite_url: String::new(),
+        };
+        let (provider, items) = execute_web_search_with_config(&client, &cfg, "vesper", 5)
+            .await
+            .expect("searxng");
+        assert_eq!(provider, "searxng");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].snippet, "From content");
+
+        // Brave success
+        let cfg_brave = WebSearchConfig {
+            searxng_url: None,
+            ..cfg.clone()
+        };
+        let (provider, items) = execute_web_search_with_config(&client, &cfg_brave, "vesper", 5)
+            .await
+            .expect("brave");
+        assert_eq!(provider, "brave");
+        assert_eq!(items[0].title, "Brave Result");
+
+        // Brave non-2xx returns error instead of falling through
+        let cfg_brave_err = WebSearchConfig {
+            brave_url: format!("{base}/brave-err"),
+            tavily_api_key: Some("unused".to_owned()),
+            ..cfg_brave
+        };
+        let err = execute_web_search_with_config(&client, &cfg_brave_err, "vesper", 5)
+            .await
+            .expect_err("brave 401 must error");
+        assert!(err.contains("brave HTTP 401"), "err = {err}");
+
+        // Tavily success
+        let cfg_tavily = WebSearchConfig {
+            searxng_url: None,
+            brave_api_key: None,
+            tavily_api_key: Some("tvly-key".to_owned()),
+            ..cfg
+        };
+        let (provider, items) = execute_web_search_with_config(&client, &cfg_tavily, "vesper", 5)
+            .await
+            .expect("tavily");
+        assert_eq!(provider, "tavily");
+        assert_eq!(items[0].snippet, "Tavily content");
+
+        // Tavily non-2xx returns error
+        let cfg_tavily_err = WebSearchConfig {
+            tavily_url: format!("{base}/tavily-err"),
+            ..cfg_tavily
+        };
+        let err = execute_web_search_with_config(&client, &cfg_tavily_err, "vesper", 5)
+            .await
+            .expect_err("tavily 502 must error");
+        assert!(err.contains("tavily HTTP 502"), "err = {err}");
     }
 }

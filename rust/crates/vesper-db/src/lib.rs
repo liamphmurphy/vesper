@@ -12,6 +12,7 @@
 //! - `testdb` (feature `testdb`): template-cloned throwaway databases.
 
 pub mod identity;
+mod knowledge_backfill;
 pub mod migrate;
 pub mod models;
 pub mod pool;

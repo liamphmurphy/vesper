@@ -1,11 +1,5 @@
 .env
 .DS_Store
-server/tmp/
-server/fake-harness
-server/.vesper-run/runs/
-server/.vesper-run/blobs/
-server/.lazyagents/runs/
-server/.lazyagents/blobs/
 
 # Claude Code agent worktrees (separate checkouts, never commit)
 .claude/worktrees/

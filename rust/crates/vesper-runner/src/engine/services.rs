@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::execution::Ctx;
+use super::microvm_backend::{HOST_ALLOW_MAC_SANDBOX_ENV, HOST_REPO_KEY_ENV};
 use super::microvm_docker::{ServiceNotice, ServiceNoticeFn};
 use super::microvm_macos::MACOS_ENV;
 use super::process::CONTROL_TIMEOUT;
@@ -223,6 +224,36 @@ impl Runner {
         }
         if !vm_deps.has_capability(CAP_MAC) {
             env.insert(MACOS_ENV.into(), "0".into());
+        }
+        // Propagate host-only repository scope & macOS host-sandbox trust policy
+        // to isolating backends (stripped by `host_only_env` so guest VMs can
+        // neither read nor spoof them). Skip on non-isolating backends (e.g.
+        // Fake) that do not strip host-only keys.
+        if self.backend.isolates()
+            && let Some(repo_url) = c
+                .repo_url
+                .as_deref()
+                .or(c.chat_repo_at_start.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            env.insert(HOST_REPO_KEY_ENV.into(), repo_url.to_owned());
+            if let Some(user_id) = c.run.dispatched_by_user_id
+                && let Ok(Some(policy)) = crate::store::code_review::get_repository_push_policy(
+                    &self.pool, user_id, repo_url,
+                )
+                .await
+            {
+                env.insert(
+                    HOST_ALLOW_MAC_SANDBOX_ENV.into(),
+                    if policy.allow_host_mac_sandbox {
+                        "1"
+                    } else {
+                        "0"
+                    }
+                    .into(),
+                );
+            }
         }
         if !vm_deps.has_capability(CAP_DOCKER) {
             return (Vec::new(), StopFn::noop());

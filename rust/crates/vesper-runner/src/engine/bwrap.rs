@@ -21,6 +21,7 @@ use super::backend::{
     write_files,
 };
 use super::dependencies::dependency_env;
+use super::microvm_backend::host_only_env;
 use super::outbox::OutboxFile;
 use super::videofiles::{VideoFile, VideoFilesRequest};
 use crate::microvm::driver::BoxFuture;
@@ -257,10 +258,14 @@ pub fn build_bwrap_args(
         env_map.insert(k, v);
     }
     for (k, v) in extra_env {
-        env_map.insert(k.clone(), v.clone());
+        if !host_only_env(k) {
+            env_map.insert(k.clone(), v.clone());
+        }
     }
     for (k, v) in &spec.env {
-        env_map.insert(k.clone(), v.clone());
+        if !host_only_env(k) {
+            env_map.insert(k.clone(), v.clone());
+        }
     }
 
     for (k, v) in env_map {
@@ -552,6 +557,49 @@ mod tests {
 
         let sep = args.iter().position(|a| a == "--").expect("-- separator");
         assert_eq!(&args[sep + 1..], &["echo", "hello"]);
+    }
+
+    #[test]
+    fn build_bwrap_args_strips_host_only_env() {
+        let mut spec = ExecSpec {
+            argv: vec!["echo".into(), "ok".into()],
+            ..ExecSpec::default()
+        };
+        spec.env.insert("SAFE_VAR".to_owned(), "keep".to_owned());
+        spec.env
+            .insert("VESPER_HOST_REPO_KEY".to_owned(), "org/repo".to_owned());
+        spec.env
+            .insert("VESPER_HOST_ALLOW_MAC_SANDBOX".to_owned(), "1".to_owned());
+        spec.env
+            .insert("GH_TOKEN".to_owned(), "test-token-value".to_owned());
+
+        let args = build_bwrap_args(
+            Path::new("/runs/r1/workspace"),
+            Path::new("/runs/r1/workspace"),
+            Path::new("/runs/r1/home"),
+            Path::new("/runs/cache"),
+            &[],
+            &HashMap::from([("GITHUB_TOKEN".to_owned(), "test-extra-token".to_owned())]),
+            Some("/usr/bin:/bin"),
+            &spec,
+        )
+        .expect("build args");
+
+        assert!(
+            args.windows(3)
+                .any(|w| w == ["--setenv", "SAFE_VAR", "keep"])
+        );
+        for stripped in [
+            "VESPER_HOST_REPO_KEY",
+            "VESPER_HOST_ALLOW_MAC_SANDBOX",
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+        ] {
+            assert!(
+                !args.iter().any(|a| a == stripped),
+                "host-only env {stripped} leaked into bwrap args"
+            );
+        }
     }
 
     #[test]

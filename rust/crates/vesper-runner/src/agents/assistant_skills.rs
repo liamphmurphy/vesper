@@ -22,11 +22,8 @@ use super::assistant::{
 
 /// Specifies every rich reply block (run, estimate, statblock, …). The
 /// macOS parser tests read the same file and parse each of its examples, so
-/// the playbook and the app can't drift apart. Go embeds it with
-/// `//go:embed`; this includes the very same file from the Go tree, the
-/// single source of truth until the Go server is deleted.
-pub const RICH_BLOCKS_PLAYBOOK: &str =
-    include_str!("../../../../../server/internal/agents/rich_blocks_skill.md");
+/// the playbook and the app can't drift apart.
+pub const RICH_BLOCKS_PLAYBOOK: &str = include_str!("../../../../../protocol/rich_blocks_skill.md");
 
 /// A playbook as a skill. The body keeps its section heading.
 fn assistant_skill(name: &str, description: &str, section: &str) -> Skill {
@@ -104,7 +101,7 @@ pub static SKILL_SVG_IMAGES: LazyLock<Skill> = LazyLock::new(|| {
 pub static SKILL_RICH_BLOCKS: LazyLock<Skill> = LazyLock::new(|| {
     assistant_skill(
         "vesper-rich-blocks",
-        "Read before writing a run, stacktrace, changeset, flame, logs, cron, code-tour, estimate, decision, positions, palette, gauge, annotate, ask, quiz, week, workout, recipe, itinerary, statblock, initiative, handout or scene block in a chat reply, Knowledge page or Doc: when each fits, its JSON fields and a working example.",
+        "Read before writing a run, stacktrace, changeset, flame, logs, cron, code-tour, estimate, decision, positions, palette, gauge, annotate, ask, quiz, week, workout, recipe, itinerary, briefing, statblock, initiative, handout or scene block in a chat reply, Knowledge page or Doc: when each fits, its JSON fields and a working example.",
         RICH_BLOCKS_PLAYBOOK,
     )
 });
@@ -153,7 +150,7 @@ mod tests {
     use super::*;
 
     /// The rich block kinds the macOS app draws (`ChatRichBlockKind`).
-    const RICH_BLOCK_TAGS: [&str; 23] = [
+    const RICH_BLOCK_TAGS: [&str; 24] = [
         "run",
         "stacktrace",
         "changeset",
@@ -173,6 +170,7 @@ mod tests {
         "workout",
         "recipe",
         "itinerary",
+        "briefing",
         "statblock",
         "initiative",
         "handout",

@@ -3,7 +3,7 @@
 # headless design worker on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api api-rust worker worker-deps runner runner-rust gen gen-check test test-server test-server-shard test-server-changed test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-server lint-rust lint-macos lint-worker lint-vendor-agnostic build build-server build-rust build-rust-server reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen-check test test-server-changed test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-server lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic build build-server build-rust build-rust-server reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -24,7 +24,7 @@ RUNNER_MAX_CONCURRENT ?= 8
 export RUNNER_MAX_CONCURRENT API_PORT
 
 signin: ## Print a one-time link that signs a browser in to Vesper (against the dev database)
-	cd server && WEB_URL=$${WEB_URL:-http://localhost:$(API_PORT)} go run ./cmd/vesper sign-in-link
+	WEB_URL=$${WEB_URL:-http://localhost:$(API_PORT)} cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- sign-in-link
 
 stop-dev: ## Kill whatever is listening on the API and design worker ports (left over from an earlier run)
 	@for port in $(API_PORT) $(WORKER_PORT); do \
@@ -36,26 +36,18 @@ stop-dev: ## Kill whatever is listening on the API and design worker ports (left
 	  kill -9 $$(lsof -nP -tiTCP:$$port -sTCP:LISTEN 2>/dev/null) 2>/dev/null || true; \
 	done
 
-dev: dev-infra stop-dev ## Local Postgres, API (hot reload) + headless design worker on the host (replaces any process already on those ports)
+dev: dev-infra stop-dev ## Local Postgres, Rust API + headless design worker on the host (replaces any process already on those ports)
 	@trap 'kill 0' EXIT; \
 	  $(MAKE) --no-print-directory api & \
 	  $(MAKE) --no-print-directory worker & \
 	  wait
 
-api: ## Run the API (hot reload if air is installed: go install github.com/air-verse/air@latest)
-	cd server && export PUBLIC_URL=$${PUBLIC_URL:-http://localhost:8000} WEB_URL=$${WEB_URL:-http://localhost:$(API_PORT)} \
-	  DESIGN_WORKER_TOKEN=$${DESIGN_WORKER_TOKEN:-vesper-local-design-worker} DESIGN_WORKER_URL=$${DESIGN_WORKER_URL:-http://localhost:$(WORKER_PORT)/internal/designs}; \
-	  if command -v air >/dev/null; then air; else go run ./cmd/vesper serve; fi
-
-api-rust: ## Run the Rust server API (Phase 4 side-by-side dogfooding)
+api: ## Run the Rust server API
 	export PUBLIC_URL=$${PUBLIC_URL:-http://localhost:8000} WEB_URL=$${WEB_URL:-http://localhost:$(API_PORT)} \
 	  DESIGN_WORKER_TOKEN=$${DESIGN_WORKER_TOKEN:-vesper-local-design-worker} DESIGN_WORKER_URL=$${DESIGN_WORKER_URL:-http://localhost:$(WORKER_PORT)/internal/designs}; \
 	  cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- serve
 
 runner: ## Run a runner on the host (RUNNER_BACKEND=microvm needs the app's kernel and rootfs; =fake needs RUNNER_CLAUDE_BIN/RUNNER_CODEX_BIN)
-	cd server && RUNNER_MCP_URL=$${RUNNER_MCP_URL:-http://localhost:$(API_PORT)/mcp} go run ./cmd/vesper runner
-
-runner-rust: ## Run the Rust runner on the host (Phase 4 side-by-side dogfooding)
 	RUNNER_MCP_URL=$${RUNNER_MCP_URL:-http://localhost:$(API_PORT)/mcp} \
 	  cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- runner
 
@@ -70,31 +62,26 @@ worker-deps: $(WORKER_DEPS) ## Install design-worker dependencies if the lockfil
 worker: worker-deps ## Run the headless design & PDF worker
 	cd design-worker && DESIGN_WORKER_TOKEN=$${DESIGN_WORKER_TOKEN:-vesper-local-design-worker} npm run dev
 
-gen: ## Regenerate Go API code and sqlc queries. Needs sqlc 1.31+ on PATH.
-	cd server && go generate ./...
-	cd server && sqlc generate
+# Transition compatibility targets: kept solely so base-branch `.vesper/gates.yaml`
+# succeeds during the Go-removal PR; can be removed in a follow-up once main uses
+# the Rust-only gates config.
+gen-check:
+	@if [ -d server ]; then \
+	  (cd server && go generate ./... && sqlc generate) && \
+	  (git diff --exit-code -- server/internal/api server/internal/store || \
+	    (echo "generated code is stale: run 'make gen' and commit" && exit 1)); \
+	else \
+	  echo "Go server removed; Rust checks run via build-rust / lint-rust / test-rust"; \
+	fi
 
-gen-check: gen ## Fail if generated code is out of date
-	@git diff --exit-code -- server/internal/api server/internal/store || \
-	  (echo "generated code is stale: run 'make gen' and commit" && exit 1)
+test: test-rust test-worker ## Run Rust workspace and design-worker tests
 
-test: test-server test-worker ## Run backend and design-worker tests
-
-# httpapi and runner are the slow packages; 30m leaves headroom over go test's 10m default.
-test-server: ## Run all Go server tests (database tests need TEST_DATABASE_URL)
-	cd server && go test -timeout 30m ./...
-
-# httpapi and runner are each split in two by test name (scripts/test-server-split.sh).
-test-server-shard: ## Run one CI server test shard (SHARD=httpapi-1|httpapi-2|runner-1|runner-2|other)
-	@case "$(SHARD)" in \
-	  httpapi-1|httpapi-2|runner-1|runner-2) \
-	    scripts/test-server-split.sh ./internal/$(word 1,$(subst -, ,$(SHARD))) $(word 2,$(subst -, ,$(SHARD))) 2 -timeout 30m ;; \
-	  other) cd server && go test -timeout 30m $$(go list ./... | grep -v -E 'internal/httpapi$$|internal/runner$$') ;; \
-	  *) echo "Usage: make test-server-shard SHARD=httpapi-1|httpapi-2|runner-1|runner-2|other" >&2; exit 2 ;; \
-	esac
-
-test-server-changed: ## Run Go tests for packages affected by changed files (uses VESPER_CHANGED_FILES or git diff)
-	@scripts/test-server-changed.sh
+test-server-changed:
+	@if [ -d server ]; then \
+	  scripts/test-server-changed.sh; \
+	else \
+	  echo "Go server removed; Rust checks run via build-rust / lint-rust / test-rust"; \
+	fi
 
 test-worker: worker-deps ## Typecheck the design worker and run its unit tests
 	cd design-worker && npm run typecheck
@@ -133,14 +120,19 @@ build-ios: build-rust-apple ## Build the iOS companion app, share extension, and
 	  -destination 'generic/platform=iOS Simulator' \
 	  ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
 
-lint-server: ## Run Go vet and verify gofmt formatting
-	@cd server && go vet ./... && \
+# Transition compatibility target for base-branch `.vesper/gates.yaml` during the Go-removal PR.
+lint-server:
+	@if [ -d server ]; then \
+	  cd server && go vet ./... && \
 	  unformatted="$$(gofmt -l cmd internal)" && \
 	  if [ -n "$$unformatted" ]; then \
 	    echo "Unformatted Go files (run 'gofmt -w cmd internal'):"; \
 	    echo "$$unformatted"; \
 	    exit 1; \
-	  fi
+	  fi; \
+	else \
+	  echo "Go server removed; Rust checks run via build-rust / lint-rust / test-rust"; \
+	fi
 
 lint-macos: ## Check macOS/iOS Swift sources for @main in main.swift and VesperCore Rust-boundary lock
 	@bad=""; \
@@ -175,13 +167,27 @@ lint-rust: ## Run cargo fmt --check and clippy on the Rust workspace
 	cargo fmt --manifest-path rust/Cargo.toml --all -- --check
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
 
+check-rust-sql: ## Check every Rust SQL literal against the migrated schema (needs TEST_DATABASE_URL)
+	@test -n "$$TEST_DATABASE_URL" || { echo "TEST_DATABASE_URL is not set"; exit 1; }
+	@psql=$${PSQL:-psql}; export PGOPTIONS='-c client_min_messages=warning'; \
+	db=$$(python3 -c 'import os, urllib.parse as u; p = u.urlsplit(os.environ["TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/vesper_sqlcheck")))'); \
+	$$psql "$$TEST_DATABASE_URL" -qX -c 'DROP DATABASE IF EXISTS vesper_sqlcheck' -c 'CREATE DATABASE vesper_sqlcheck' && \
+	{ DATABASE_URL="$$db" cargo run -q --manifest-path rust/Cargo.toml -p vesper -- migrate >/dev/null 2>/tmp/vesper-sqlcheck-migrate.log || { cat /tmp/vesper-sqlcheck-migrate.log; false; }; } && \
+	PSQL=$$psql scripts/check-rust-sql.py "$$db"; rc=$$?; \
+	$$psql "$$TEST_DATABASE_URL" -qX -c 'DROP DATABASE IF EXISTS vesper_sqlcheck'; exit $$rc
+
 lint-vendor-agnostic: ## Verify new Vesper tooling and features are vendor-agnostic across harnesses
 	@scripts/lint-vendor-agnostic.sh
 
-lint: lint-server lint-macos lint-worker lint-vendor-agnostic ## Run all static lint and formatting checks
+lint: lint-rust lint-macos lint-worker lint-vendor-agnostic ## Run all static lint and formatting checks
 
-build-server: ## Build all Go server packages
-	cd server && go build ./...
+# Transition compatibility target for base-branch `.vesper/gates.yaml` during the Go-removal PR.
+build-server:
+	@if [ -d server ]; then \
+	  cd server && go build ./...; \
+	else \
+	  echo "Go server removed; Rust checks run via build-rust / lint-rust / test-rust"; \
+	fi
 
 build-rust: ## Build release Rust sidecar binaries (vesper-sandbox, vesper-codegraph)
 	cargo build --manifest-path rust/Cargo.toml --release --bins
@@ -189,12 +195,12 @@ build-rust: ## Build release Rust sidecar binaries (vesper-sandbox, vesper-codeg
 build-rust-server: ## Build release Rust server binaries (vesper, fake-harness)
 	cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper -p fake-harness --bin fake-harness
 
-build: build-server build-rust worker-deps ## Build server, Rust sidecars, and design-worker
+build: build-rust-server build-rust worker-deps ## Build Rust server, Rust sidecars, and design-worker
 	cd design-worker && npm run build
 
 reset: ## Stop the dev Postgres and delete all local dev data (.dev/pgdata, blobs)
 	-@scripts/dev-postgres.sh stop
-	rm -rf .dev/pgdata .dev/postgres.log server/.vesper-run/blobs server/.lazyagents/blobs
+	rm -rf .dev/pgdata .dev/postgres.log .vesper-run/blobs
 
 # The native macOS app lives in macos/.
 mac-app: ## Auto-rebuild VM images if needed, build Vesper.app, and install to /Applications

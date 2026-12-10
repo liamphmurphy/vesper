@@ -705,15 +705,19 @@ impl Service {
         dedup_key: &str,
         payload: Option<Map<String, Value>>,
     ) -> Result<TestTriggerResult, AppError> {
-        let t = qa::get_workflow_trigger_by_id(&self.pool, trigger_id)
+        // Unknown, disabled and non-webhook triggers look exactly like a wrong
+        // secret, and a dummy comparison keeps the timing alike.
+        let denied = || AppError::invalid("secret", "invalid webhook secret");
+        let found = qa::get_workflow_trigger_by_id(&self.pool, trigger_id)
             .await
-            .map_err(db)?
-            .ok_or_else(AppError::not_found)?;
-        if t.kind != TRIGGER_WEBHOOK || !t.enabled {
-            return Err(AppError::conflict("this webhook trigger is disabled"));
-        }
-        if !verify_webhook_secret(provided_secret, &t.webhook_secret_hash) {
-            return Err(AppError::invalid("secret", "invalid webhook secret"));
+            .map_err(db)?;
+        let Some(t) = found else {
+            let _ = verify_webhook_secret(provided_secret, DUMMY_WEBHOOK_HASH);
+            return Err(denied());
+        };
+        let secret_ok = verify_webhook_secret(provided_secret, &t.webhook_secret_hash);
+        if t.kind != TRIGGER_WEBHOOK || !t.enabled || !secret_ok {
+            return Err(denied());
         }
         let ev = AutomationEventInput {
             workspace_id: t.workspace_id,
@@ -1713,6 +1717,9 @@ fn mint_webhook_secret() -> (String, String) {
     let hash = hex::encode(Sha256::digest(plain.as_bytes()));
     (plain, hash)
 }
+
+/// Stands in for a missing trigger's hash so the comparison still runs.
+const DUMMY_WEBHOOK_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 fn verify_webhook_secret(provided: &str, stored_hash: &str) -> bool {
     let provided = provided.trim();

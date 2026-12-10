@@ -4,13 +4,18 @@
 //! Partial port: Go's `sweepDeckBlobs` needs the unported `slides` package
 //! and is left out.
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chrono::Utc;
+use uuid::Uuid;
 
 use super::execution::Ctx;
 use super::runner_lifecycle::Runner;
+use super::storage::{
+    DEFAULT_CHECKPOINT_RETRY_TTL, DEFAULT_FAILED_WORKSPACE_TTL, ORPHAN_DIR_GRACE,
+};
 use crate::store::{chat as qc, runner as qr};
 
 /// How long a temporary chat may sit idle before the sweep deletes it.
@@ -49,17 +54,35 @@ impl Runner {
         Box::pin(self.sweep_playgrounds(ctx)).await;
     }
 
-    async fn sweep_workspaces(&self, ctx: &Ctx) {
+    pub async fn sweep_workspaces(&self, ctx: &Ctx) {
         self.expire_idle_chats(ctx).await;
         let skip = self
             .other_backend
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let Ok(ids) = qr::ended_runs_with_workspace(&self.pool, &skip).await else {
+        let failed_ttl = self
+            .cfg
+            .failed_workspace_ttl
+            .unwrap_or(DEFAULT_FAILED_WORKSPACE_TTL);
+        let failed_before = (!failed_ttl.is_zero()).then(|| ago(failed_ttl));
+        let ckpt_retry_ttl = self
+            .cfg
+            .checkpoint_retry_ttl
+            .unwrap_or(DEFAULT_CHECKPOINT_RETRY_TTL);
+        let checkpoint_abandon_before = (!ckpt_retry_ttl.is_zero()).then(|| ago(ckpt_retry_ttl));
+        let Ok(rows) = qr::ended_runs_with_workspace_policy(
+            &self.pool,
+            &skip,
+            failed_before,
+            checkpoint_abandon_before,
+        )
+        .await
+        else {
             return;
         };
-        for id in ids {
+        for row in rows {
+            let id = row.id;
             // Only the backend holding a workspace can save and remove it.
             if let Ok(false) = self
                 .backend
@@ -73,7 +96,8 @@ impl Runner {
                 continue;
             }
             self.warm_sessions.evict(id).await;
-            self.cleanup(ctx, id).await;
+            self.cleanup_with_policy(ctx, id, row.checkpoint_abandoned)
+                .await;
         }
     }
 
@@ -82,12 +106,271 @@ impl Runner {
     pub async fn sweep_gc(self: &Arc<Self>, ctx: &Ctx) {
         Box::pin(self.refresh_chat_suggestions(ctx, Utc::now())).await;
         // Go's deferred passes, last deferred first.
+        Box::pin(self.sweep_orphan_run_dirs(ctx)).await;
+        Box::pin(self.enforce_runs_disk_budget(ctx)).await;
         Box::pin(self.prune_nix_cache_lru(ctx)).await;
         Box::pin(self.refresh_nixpkgs_pins(ctx)).await;
         Box::pin(self.sweep_link_previews(ctx)).await;
         Box::pin(self.sweep_chat_videos(ctx)).await;
         Box::pin(self.sweep_temporary_chats(ctx)).await;
         Box::pin(self.sweep_chat_attachments(ctx)).await;
+    }
+
+    /// Reconciles `StateDir/runs/` against Postgres and reaps orphaned run
+    /// directories plus stale `StateDir/spares/` directories.
+    pub async fn sweep_orphan_run_dirs(&self, ctx: &Ctx) {
+        self.sweep_orphan_run_dirs_with_grace(ctx, ORPHAN_DIR_GRACE)
+            .await;
+    }
+
+    /// Like [`Runner::sweep_orphan_run_dirs`], with a configurable orphan grace
+    /// window (primarily for deterministic tests).
+    pub async fn sweep_orphan_run_dirs_with_grace(&self, ctx: &Ctx, grace: Duration) {
+        let Some(storage) = self.caps.storage.clone() else {
+            return;
+        };
+        let storage_for_list = Arc::clone(&storage);
+        let entries =
+            match tokio::task::spawn_blocking(move || storage_for_list.list_run_dirs()).await {
+                Ok(Ok(entries)) => entries,
+                Ok(Err(err)) => {
+                    tracing::warn!(%err, "list run directories for orphan sweep");
+                    return;
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "join list_run_dirs");
+                    return;
+                }
+            };
+
+        let mut parsed_ids = Vec::new();
+        for entry in &entries {
+            if let Ok(id) = Uuid::parse_str(&entry.name) {
+                parsed_ids.push(id);
+            }
+        }
+        let states_by_id: HashMap<Uuid, qr::RunDiskState> =
+            match qr::get_run_disk_states(&self.pool, &parsed_ids).await {
+                Ok(rows) => rows.into_iter().map(|r| (r.id, r)).collect(),
+                Err(err) => {
+                    tracing::warn!(%err, "query run disk states for orphan sweep");
+                    return;
+                }
+            };
+
+        let now = SystemTime::now();
+        let mut freed_total = 0u64;
+        let mut reaped_count = 0usize;
+
+        for entry in entries {
+            if ctx.is_cancelled() {
+                return;
+            }
+            if entry.active {
+                continue;
+            }
+            let age = now.duration_since(entry.modified).unwrap_or(Duration::ZERO);
+            let should_reap = match Uuid::parse_str(&entry.name) {
+                Ok(id) => match states_by_id.get(&id) {
+                    // No matching DB row (deleted or crashed mid-setup): reap
+                    // once past grace window.
+                    None => age >= grace,
+                    // Terminal row whose workspace was already cleared in DB
+                    // and has no running turn: reap immediately.
+                    Some(st) => {
+                        !st.has_running_turn
+                            && st.workspace_volume.is_none()
+                            && matches!(st.state.as_str(), "completed" | "failed" | "cancelled")
+                    }
+                },
+                // Non-UUID stray directory under runs/: reap once past grace.
+                Err(_) => age >= grace,
+            };
+            if !should_reap {
+                continue;
+            }
+            let st_rm = Arc::clone(&storage);
+            let name = entry.name.clone();
+            match tokio::task::spawn_blocking(move || st_rm.remove_orphan_run_dir(&name)).await {
+                Ok(Ok(freed)) => {
+                    freed_total = freed_total.saturating_add(freed);
+                    reaped_count += 1;
+                }
+                Ok(Err(err)) => {
+                    tracing::warn!(dir = %entry.name, %err, "reap orphan run directory");
+                }
+                Err(err) => {
+                    tracing::warn!(dir = %entry.name, %err, "join remove_orphan_run_dir");
+                }
+            }
+        }
+
+        let st_spares = Arc::clone(&storage);
+        if let Ok(Ok((spares_freed, spares_removed))) =
+            tokio::task::spawn_blocking(move || st_spares.reap_stale_spares(grace)).await
+            && spares_removed > 0
+        {
+            freed_total = freed_total.saturating_add(spares_freed);
+            reaped_count += spares_removed;
+            tracing::info!(
+                removed = spares_removed,
+                freed_bytes = spares_freed,
+                "reaped stale spare VM directories"
+            );
+        }
+
+        if reaped_count > 0 {
+            tracing::info!(
+                reaped = reaped_count,
+                freed_bytes = freed_total,
+                "reaped orphaned runner directories"
+            );
+            self.heartbeat(ctx).await;
+        }
+    }
+
+    /// Enforces `RUNNER_MAX_RUNS_DISK_GB` by evicting idle storage in priority
+    /// order while never touching active running turns:
+    /// 1. Legacy `runs/<id>/macos/` subdirectories (oldest first)
+    /// 2. Idle `mac-sandbox` per-run staging dirs (oldest first)
+    /// 3. Oldest idle chat workspaces (cleanly expiring their segment)
+    /// 4. Oldest failed/cancelled workspaces
+    pub async fn enforce_runs_disk_budget(&self, ctx: &Ctx) {
+        let budget = self.max_runs_disk_bytes();
+        if budget == 0 {
+            return;
+        }
+        let Some(storage) = self.caps.storage.clone() else {
+            return;
+        };
+
+        let st_list = Arc::clone(&storage);
+        let mut run_dirs = match tokio::task::spawn_blocking(move || st_list.list_run_dirs()).await
+        {
+            Ok(Ok(entries)) => entries,
+            _ => return,
+        };
+        let mut current_bytes: u64 = run_dirs
+            .iter()
+            .fold(0u64, |acc, e| acc.saturating_add(e.allocated_bytes));
+        if current_bytes <= budget {
+            return;
+        }
+
+        let mut evicted_any = false;
+        let run_bytes_by_name: HashMap<String, (u64, bool)> = run_dirs
+            .iter()
+            .map(|e| (e.name.clone(), (e.allocated_bytes, e.active)))
+            .collect();
+
+        // Priority 1: Legacy `runs/<id>/macos/` subdirectories (oldest first).
+        run_dirs.sort_by_key(|e| e.modified);
+        for entry in &run_dirs {
+            if current_bytes <= budget || ctx.is_cancelled() {
+                break;
+            }
+            if entry.active || !entry.has_legacy_macos_dir {
+                continue;
+            }
+            let st_rm = Arc::clone(&storage);
+            let name = entry.name.clone();
+            if let Ok(Ok(freed)) =
+                tokio::task::spawn_blocking(move || st_rm.remove_legacy_macos_dir(&name)).await
+                && freed > 0
+            {
+                current_bytes = current_bytes.saturating_sub(freed);
+                evicted_any = true;
+                tracing::info!(
+                    run = %entry.name,
+                    freed_bytes = freed,
+                    "budget cap: evicted legacy macOS guest disk"
+                );
+            }
+        }
+
+        // Priority 2: Idle `mac-sandbox` per-run staging dirs (oldest first).
+        if current_bytes > budget && !ctx.is_cancelled() {
+            let st_sb = Arc::clone(&storage);
+            if let Ok(Ok(mut sb_dirs)) =
+                tokio::task::spawn_blocking(move || st_sb.list_mac_sandbox_run_dirs()).await
+            {
+                sb_dirs.sort_by_key(|e| e.modified);
+                for entry in sb_dirs {
+                    if current_bytes <= budget || ctx.is_cancelled() {
+                        break;
+                    }
+                    if entry.active {
+                        continue;
+                    }
+                    let st_rm = Arc::clone(&storage);
+                    let name = entry.name.clone();
+                    if let Ok(Ok(freed)) =
+                        tokio::task::spawn_blocking(move || st_rm.remove_mac_sandbox_run_dir(&name))
+                            .await
+                        && freed > 0
+                    {
+                        current_bytes = current_bytes.saturating_sub(freed);
+                        evicted_any = true;
+                        tracing::info!(
+                            dir = %entry.name,
+                            freed_bytes = freed,
+                            "budget cap: evicted idle mac-sandbox staging dir"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Priority 3 & 4: Oldest idle chat workspaces, then oldest failed/cancelled workspaces.
+        if current_bytes > budget && !ctx.is_cancelled() {
+            let skip = self
+                .other_backend
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Ok(candidates) = qr::list_budget_evictable_runs(&self.pool, &skip).await {
+                for cand in candidates {
+                    if current_bytes <= budget || ctx.is_cancelled() {
+                        break;
+                    }
+                    let key = cand.id.to_string();
+                    let Some(&(est_bytes, active)) = run_bytes_by_name.get(&key) else {
+                        continue;
+                    };
+                    if active {
+                        continue;
+                    }
+                    if matches!(cand.purpose.as_str(), "chat" | "space_coordinator")
+                        && cand.state == "waiting"
+                        && let Err(err) = self.expire_idle_chat(cand.id, cand.workspace_id).await
+                    {
+                        tracing::warn!(run = %cand.id, %err, "budget cap: expire idle chat");
+                        continue;
+                    }
+                    self.warm_sessions.evict(cand.id).await;
+                    self.cleanup_with_policy(ctx, cand.id, false).await;
+                    // Confirm removal actually occurred before crediting freed bytes.
+                    if !matches!(
+                        self.backend.has_workspace(&ctx.cancel, &key).await,
+                        Ok(true)
+                    ) {
+                        current_bytes = current_bytes.saturating_sub(est_bytes);
+                        evicted_any = true;
+                        tracing::info!(
+                            run = %cand.id,
+                            purpose = %cand.purpose,
+                            state = %cand.state,
+                            freed_bytes = est_bytes,
+                            "budget cap: evicted idle run workspace"
+                        );
+                    }
+                }
+            }
+        }
+
+        if evicted_any {
+            self.heartbeat(ctx).await;
+        }
     }
 
     /// Deletes a batch of temporary chats idle for [`TEMPORARY_CHAT_TTL`].
@@ -183,3 +466,7 @@ impl Runner {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "runner_sweep_tests.rs"]
+mod tests;

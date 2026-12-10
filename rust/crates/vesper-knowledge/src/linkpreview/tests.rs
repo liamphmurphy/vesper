@@ -567,6 +567,39 @@ fn previewable_extracts_gallery_product_and_sources_with_cap() {
     assert_eq!(previewable(&many).len(), MAX_PREVIEW_URLS_PER_MESSAGE);
 }
 
+#[test]
+fn previewable_extracts_briefing_and_hero_urls() {
+    let md = [
+        "```briefing",
+        r#"{"title":"Today","items":[{"headline":"Lead","url":"https://news.example/lead","image":"https://cdn.example/lead.jpg"},{"headline":"Second","link":"https://news.example/second","image":"3F2504E0-4F89-11D3-9A0C-0305E82C3301"}]}"#,
+        "```",
+        "```hero",
+        r#"{"headline":"Single spotlight","url":"https://blog.example/spotlight","imageUrl":"https://cdn.example/spot.png"}"#,
+        "```",
+    ]
+    .join("\n");
+    let got: Vec<(String, String)> = previewable(&md)
+        .into_iter()
+        .map(|r| (r.url, r.note))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("https://cdn.example/lead.jpg".into(), "Lead".into()),
+            ("https://news.example/lead".into(), "Lead".into()),
+            ("https://news.example/second".into(), "Second".into()),
+            (
+                "https://cdn.example/spot.png".into(),
+                "Single spotlight".into()
+            ),
+            (
+                "https://blog.example/spotlight".into(),
+                "Single spotlight".into()
+            ),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn page_text_reads_html_and_plain_text() {
     let (f, base, _t) = fetcher(|r| match r.path.as_str() {

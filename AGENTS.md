@@ -16,11 +16,11 @@ playground gateway keeps the `vesper_session` cookie for the outer Vesper.
       "healthcheck": ["CMD-SHELL", "pg_isready -U vesper -d vesper"] }
   ],
   "setup": [
-    "(mkdir -p .vesper-run/pgbin && cd server && go build -o ../.vesper-run/pgbin/vesper ./cmd/vesper && go build -o ../.vesper-run/pgbin/fake-harness ./cmd/fake-harness)",
+    "(mkdir -p .vesper-run/pgbin && cargo build --manifest-path rust/Cargo.toml -p vesper --bin vesper -p fake-harness --bin fake-harness && cp rust/target/debug/vesper rust/target/debug/fake-harness .vesper-run/pgbin/)",
     "(cd .vesper-run/pgbin && ln -sf fake-harness claude && ln -sf fake-harness codex && ln -sf fake-harness agy)"
   ],
   "processes": [
-    { "name": "api", "dir": "server", "port": 8000,
+    { "name": "api", "dir": ".", "port": 8000,
       "command": "(until curl -sf http://localhost:8000/api/v1/health >/dev/null; do sleep 1; done; exec /workspace/.vesper-run/pgbin/vesper runner) & exec /workspace/.vesper-run/pgbin/vesper serve",
       "env": { "DATABASE_URL": "postgres://vesper:vesper@postgres:5432/vesper?sslmode=disable",
                "BLOB_DIR": "/tmp/blobs", "API_ADDR": "0.0.0.0:8000", "VESPER_NO_SIGNIN": "1",
@@ -51,7 +51,7 @@ playground gateway keeps the `vesper_session` cookie for the outer Vesper.
   runner listens on none. Its `claude`, `codex` and `agy` are the repository's
   `fake-harness` (it speaks agy only when its name is `agy`), so chats get canned replies through the real MCP path and
   no credentials enter the playground. Change `FAKE_HARNESS_MODE` for other
-  scripts (see `server/cmd/fake-harness/main.go`).
+  scripts (see `rust/bins/fake-harness/src/main.rs`).
 - Wrap each setup command in `( … )` so a `cd` stays inside it, and keep each
   process's `dir` one that already exists: Docker creates a missing one as
   root, and nothing can write there afterwards.
@@ -84,7 +84,8 @@ generated `VesperAPI` (`api/openapi.yaml` + `rust/vesper-client/domain-api-schem
   intents and whose outputs are typed models, ASTs or diffs goes in
   `rust/vesper-client`, and new portable engines start there. AppKit/SwiftUI
   views, WebKit, CoreGraphics drawing and Apple entitlements (Keychain, Touch
-  ID, notifications) stay in Swift. `server/` stays Go.
+  ID, notifications) stay in Swift. The backend server lives in `rust/`
+  (`rust/crates/*`, `rust/bins/*`).
 - **Coarse FFI only.** Export deep modules behind a few calls (one parse in, one
   tree out). Don't cross FFI per field or per keystroke, and do not re-introduce
   JSON-over-FFI (`RustBridge.swift` is retired and blocked by `make lint-macos`).
@@ -121,15 +122,15 @@ generated `VesperAPI` (`api/openapi.yaml` + `rust/vesper-client/domain-api-schem
 
 ## Export and import (adding tables and buckets)
 
-`vesper export` / `vesper import` (`server/internal/transfer`) move a whole
+`vesper export` / `vesper import` (`rust/crates/vesper-dev/src/transfer`) move a whole
 instance. They read the Postgres catalog and the blob store's buckets (one directory each), so **a new
 table or bucket is exported with no code change**. Don't add it to a list.
 
 - To keep a table out (a cache, a session, anything tied to this machine), add
-  it to `excluded` in `server/internal/transfer/schema.go` **with the reason**.
-  `TestEveryTableIsExportedOrExcluded` fails for a table that is neither.
+  it to `excluded` in `rust/crates/vesper-dev/src/transfer` **with the reason**.
+  Export/import schema tests fail for a table that is neither.
 - Foreign-key cycles are handled by deferring one key; a new cycle needs nothing.
-- A migration that rewrites existing rows works on imported data too: import
+- A migration in `migrations/` that rewrites existing rows works on imported data too: import
   loads rows at the archive's schema version, then runs the newer migrations.
 - A new bucket needs nothing for export; add it to the `BLOB_BUCKETS` default
   so it's created at startup.
@@ -141,30 +142,12 @@ Database tests need `TEST_DATABASE_URL` (a Postgres server they may create
 databases on); inside a Vesper run or on CI they fail without it rather than
 skip.
 
-- The whole server suite (`go test ./...` in `server`) takes several
-  minutes; `internal/runner`, `internal/httpapi` and `internal/runs` are
-  the slowest packages. While iterating, use `codegraph_blast_radius` (which
-  returns ready-to-run `suggested_test_commands`) and run only the affected
-  tests/packages—for example `go test ./internal/runner -run 'TestChatAside'`,
-  `make test-server-changed`, or `make test-mac-changed`. When active PR
-  quality gates cover tests, **do not manually run full suites** (`go test ./...`,
-  `make test-server`, `make test-mac`) before `run_pr_gates`—let `run_pr_gates`
-  own the pre-PR verification pass (GitHub CI runs the full sharded suite).
-  Only run `make test-server` manually when PR gates are off or you explicitly
-  need full-repo coverage.
-- `testdb.New` clones a database migrated once per test binary, so a new
-  migration needs no test changes. Use `testdb.NewUnmigrated` for a test that
-  runs migrations itself.
-- Runner tests get the fake harness from `setup`, built once per test binary.
-  Don't `go build` it in a test.
-- A runner test that leaves a turn running (e.g. a held chat) must release it:
-  `setup`'s cleanup waits up to 30s for in-flight turns, then fails the test.
-- `internal/runner` and `internal/httpapi` tests run in parallel: start a
-  new top-level test there with `t.Parallel()`. Leave it out only for a test that changes process-wide state (`t.Setenv`,
-  a package-level variable such as `ScriptTimeout`, the working directory);
-  Go runs those before the parallel ones.
-- Script the fake harness with `e.setenv("FAKE_HARNESS_MODE", "chat")`, not
-  `t.Setenv`: it reaches only this test's harness processes (through
-  `runner.Fake.Env`), and `t.Setenv` panics in a parallel test.
-- CI splits `internal/httpapi` and `internal/runner` into two jobs each by
-  test name; `make test-server-shard SHARD=runner-2` runs one part locally.
+- `make test-rust` runs the full Rust test suite and `make lint-rust` runs
+  formatting and Clippy checks.
+- While iterating on a specific crate, run targeted tests with
+  `cargo nextest run --manifest-path rust/Cargo.toml -p <crate>` (with
+  `TEST_DATABASE_URL` set for database-backed tests), or use
+  `codegraph_blast_radius` for affected test commands. When active PR quality
+  gates cover tests, **do not manually run full suites** (`make test-rust`,
+  `make test-mac`) before `run_pr_gates`—let `run_pr_gates` own the pre-PR
+  verification pass.

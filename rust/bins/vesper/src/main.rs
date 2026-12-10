@@ -16,13 +16,16 @@
 //! vesper pack           inspect, install, or export vesper-pack.json bundles
 //! ```
 
+mod app_wiring;
 mod commands;
 mod companion_tls;
 mod design_worker;
+mod harness_creds;
 mod logging;
 mod serve;
 mod subcommands;
 mod vz;
+mod wiring;
 mod workers;
 
 use std::process::ExitCode;
@@ -299,6 +302,17 @@ mod tests {
             Some(Command::Doctor(DoctorArgs {
                 json: true,
                 repair: Some("reseed_defaults".to_string()),
+                storage: false,
+            }))
+        );
+
+        let cli = Cli::try_parse_from(["vesper", "doctor", "--storage"]).expect("doctor --storage");
+        assert_eq!(
+            cli.command,
+            Some(Command::Doctor(DoctorArgs {
+                json: false,
+                repair: None,
+                storage: true,
             }))
         );
 

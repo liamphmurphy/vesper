@@ -639,3 +639,41 @@ impl super::signin::LoginStarter for MicroVm {
         Box::pin(MicroVm::start_login(self, ctx, spec))
     }
 }
+
+impl super::model_listings::ModelLister for MicroVm {
+    fn list_models<'a>(
+        &'a self,
+        ctx: &'a super::execution::Ctx,
+        _claim: &'a str,
+        harness: &'a str,
+        login: &'a str,
+        codex_scope: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<Vec<Model>, String>> {
+        Box::pin(MicroVm::list_models(
+            self,
+            &ctx.cancel,
+            harness,
+            login,
+            codex_scope,
+        ))
+    }
+}
+
+impl super::usage_checks::UsageProber for MicroVm {
+    fn probe_usage<'a>(
+        &'a self,
+        ctx: &'a super::execution::Ctx,
+        _claim: &'a str,
+        harness: &'a str,
+        login: &'a str,
+        codex_scope: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<Snapshot, ProbeError>> {
+        Box::pin(MicroVm::probe_usage(
+            self,
+            &ctx.cancel,
+            harness,
+            login,
+            codex_scope,
+        ))
+    }
+}

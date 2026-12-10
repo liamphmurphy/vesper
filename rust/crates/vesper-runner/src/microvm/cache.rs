@@ -20,7 +20,9 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use bytes::Bytes;
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, WWW_AUTHENTICATE};
+use http::header::{
+    ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH, WWW_AUTHENTICATE,
+};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use rand::Rng as _;
 use regex::Regex;
@@ -37,6 +39,9 @@ pub const CACHE_KIND_GOMOD: &str = "gomod";
 pub const CACHE_KIND_NPM: &str = "npm";
 pub const CACHE_KIND_NIX: &str = "nix";
 pub const CACHE_KIND_OCI: &str = "oci";
+pub const CACHE_KIND_CRATES: &str = "crates";
+pub const CACHE_KIND_BUILD: &str = "build";
+pub const CACHE_KIND_GIT: &str = "git";
 
 /// Throttles mtime updates on immutable cache hits so LRU/age eviction
 /// preserves actively used artifacts without per-hit syscall churn.
@@ -48,6 +53,27 @@ pub const DEFAULT_NIX_CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 36
 
 /// Caps the host pull-through Nix cache at 8 GiB.
 pub const DEFAULT_NIX_CACHE_MAX_BYTES: u64 = 8 << 30;
+
+/// Caps the host pull-through crates.io cache at 8 GiB.
+pub const DEFAULT_CRATES_CACHE_MAX_BYTES: u64 = 8 << 30;
+
+/// Caps the host per-repo compiled Rust build cache (`sccache`) at 12 GiB total.
+pub const DEFAULT_BUILD_CACHE_MAX_BYTES: u64 = 12 << 30;
+
+/// Caps any single repository's build cache namespace at 6 GiB.
+pub const DEFAULT_BUILD_CACHE_PER_REPO_MAX_BYTES: u64 = 6 << 30;
+
+/// Evicts unreferenced build cache objects older than 14 days.
+pub const DEFAULT_BUILD_CACHE_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 3600);
+
+/// Caps the host bare git mirror cache at 10 GiB.
+pub const DEFAULT_GIT_CACHE_MAX_BYTES: u64 = 10 << 30;
+
+/// Evicts unreferenced host bare git mirrors older than 30 days.
+pub const DEFAULT_GIT_CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
+
+/// Max single compiled artifact object accepted by the WebDAV build cache (256 MiB).
+pub const MAX_BUILD_CACHE_OBJECT_BYTES: usize = 256 << 20;
 
 const MAX_CACHE_BODY_BYTES: usize = 512 << 20;
 const MAX_BEARER_BODY_BYTES: usize = 1 << 20;
@@ -78,6 +104,43 @@ pub fn is_cache_offline_only<B>(req: &http::Request<B>) -> bool {
     req.extensions()
         .get::<CacheOfflineOnly>()
         .is_some_and(|flag| flag.0)
+}
+
+/// In-process request extension scoping `/build/rust/` WebDAV objects to a
+/// single attached repository. Injected strictly by [`super::egress::Egress`]
+/// on the host so guest VMs can never pick or traverse into another repo's
+/// compiled build cache.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildCacheScope {
+    pub repo_key: String,
+}
+
+/// Attaches a [`BuildCacheScope`] to an HTTP request's in-process extensions.
+pub fn with_build_cache_scope<B>(
+    mut req: http::Request<B>,
+    scope: BuildCacheScope,
+) -> http::Request<B> {
+    req.extensions_mut().insert(scope);
+    req
+}
+
+/// Reads the host-injected [`BuildCacheScope`] from an HTTP request.
+pub fn build_cache_scope_of<B>(req: &http::Request<B>) -> Option<&BuildCacheScope> {
+    req.extensions().get::<BuildCacheScope>()
+}
+
+/// Computes a safe, deterministic SHA-256 hex prefix (32 hex chars) keying a
+/// repository's build cache namespace on host disk.
+pub fn build_cache_repo_hash(repo_url: &str) -> String {
+    let normalized = repo_url
+        .trim()
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .to_ascii_lowercase();
+    let mut hasher = Sha256::new();
+    hasher.update(normalized.as_bytes());
+    let digest = hasher.finalize();
+    hex::encode(&digest[..16])
 }
 
 /// Read-only EROFS drive descriptor for attaching compacted cache snapshots to
@@ -130,6 +193,10 @@ pub struct CacheStoreConfig {
     pub nix_upstream: String,
     /// Defaults to `https://registry-1.docker.io`.
     pub oci_upstream: String,
+    /// Defaults to `https://index.crates.io`.
+    pub crates_index_upstream: String,
+    /// Defaults to `https://static.crates.io/crates`.
+    pub crates_dl_upstream: String,
     pub http_client: Option<reqwest::Client>,
     /// `None` uses [`DEFAULT_CACHE_HIT_TOUCH_INTERVAL`]; `Some(Duration::ZERO)`
     /// disables mtime touches on cache hits.
@@ -146,6 +213,8 @@ impl Default for CacheStoreConfig {
             npm_upstream: "https://registry.npmjs.org".to_owned(),
             nix_upstream: "https://cache.nixos.org".to_owned(),
             oci_upstream: "https://registry-1.docker.io".to_owned(),
+            crates_index_upstream: "https://index.crates.io".to_owned(),
+            crates_dl_upstream: "https://static.crates.io/crates".to_owned(),
             http_client: None,
             hit_touch_interval: None,
             now: None,
@@ -236,11 +305,19 @@ impl CacheStore {
         if cfg.oci_upstream.is_empty() {
             cfg.oci_upstream = "https://registry-1.docker.io".to_owned();
         }
+        if cfg.crates_index_upstream.is_empty() {
+            cfg.crates_index_upstream = "https://index.crates.io".to_owned();
+        }
+        if cfg.crates_dl_upstream.is_empty() {
+            cfg.crates_dl_upstream = "https://static.crates.io/crates".to_owned();
+        }
         for kind in [
             CACHE_KIND_GOMOD,
             CACHE_KIND_NPM,
             CACHE_KIND_NIX,
             CACHE_KIND_OCI,
+            CACHE_KIND_CRATES,
+            CACHE_KIND_BUILD,
             "erofs",
         ] {
             fs::create_dir_all(cfg.dir.join(kind))?;
@@ -253,11 +330,13 @@ impl CacheStore {
                 .map_err(|e| CacheError::Http(e.to_string()))?,
         };
         let (nix_key_pair, nix_pub_key) = load_or_create_nix_key(&cfg.dir, NIX_KEY_NAME)?;
-        let mut counters = HashMap::with_capacity(4);
+        let mut counters = HashMap::with_capacity(6);
         counters.insert(CACHE_KIND_NIX, CacheCounters::default());
         counters.insert(CACHE_KIND_OCI, CacheCounters::default());
         counters.insert(CACHE_KIND_GOMOD, CacheCounters::default());
         counters.insert(CACHE_KIND_NPM, CacheCounters::default());
+        counters.insert(CACHE_KIND_CRATES, CacheCounters::default());
+        counters.insert(CACHE_KIND_BUILD, CacheCounters::default());
 
         Ok(Self {
             cfg,
@@ -269,6 +348,11 @@ impl CacheStore {
             write_mu: Mutex::new(()),
             compact_mu: AsyncMutex::new(()),
         })
+    }
+
+    /// Root directory holding all cache buckets on the host.
+    pub fn dir(&self) -> &Path {
+        &self.cfg.dir
     }
 
     /// Returns the Nix binary cache public key (`"vesper-cache-1:<base64>"`).
@@ -298,10 +382,21 @@ impl CacheStore {
         })
     }
 
-    /// Handles a single read-only pull-through HTTP request for `/goproxy/`,
-    /// `/npm/`, `/nix/`, or `/v2/`.
+    /// Handles a single HTTP request for pull-through caches (`/goproxy/`,
+    /// `/npm/`, `/nix/`, `/v2/`, `/crates/`) or repo-scoped WebDAV build cache
+    /// (`/build/rust/`).
     pub async fn serve_request(&self, req: Request, offline_only: bool) -> Response {
         let method = req.method().clone();
+        let raw_path = req.uri().path().to_owned();
+        if raw_path.contains("..") || raw_path.contains('\0') {
+            return text_response(StatusCode::BAD_REQUEST, "invalid path\n");
+        }
+        let cleaned = clean_url_path(&raw_path);
+
+        if cleaned == "/build/rust" || cleaned.starts_with("/build/rust/") {
+            return self.handle_build_rust(req, &raw_path).await;
+        }
+
         if method != Method::GET && method != Method::HEAD {
             return text_response(
                 StatusCode::METHOD_NOT_ALLOWED,
@@ -309,14 +404,14 @@ impl CacheStore {
             );
         }
 
-        let raw_path = req.uri().path().to_owned();
-        if raw_path.contains("..") {
-            return text_response(StatusCode::BAD_REQUEST, "invalid path\n");
-        }
-        let cleaned = clean_url_path(&raw_path);
         let accept = req
             .headers()
             .get(ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let if_none_match = req
+            .headers()
+            .get(IF_NONE_MATCH)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         let path_and_query = req
@@ -337,6 +432,10 @@ impl CacheStore {
             let rel = raw_path.strip_prefix("/nix").unwrap_or("");
             self.handle_nix(&method, rel, accept.as_deref(), offline_only)
                 .await
+        } else if cleaned.starts_with("/crates/") {
+            let rel = raw_path.strip_prefix("/crates").unwrap_or("");
+            self.handle_crates(&method, rel, if_none_match.as_deref(), offline_only)
+                .await
         } else if cleaned == "/v2" || cleaned.starts_with("/v2/") {
             self.handle_oci(
                 &method,
@@ -354,11 +453,13 @@ impl CacheStore {
     /// Walks the host pull-through cache directories and combines disk totals
     /// with live hit/miss counters.
     pub fn stats(&self) -> CacheStats {
-        const ORDER: [(&str, &str); 4] = [
+        const ORDER: [(&str, &str); 6] = [
             (CACHE_KIND_NIX, "/nix/"),
             (CACHE_KIND_OCI, "/v2/"),
             (CACHE_KIND_GOMOD, "/goproxy/"),
             (CACHE_KIND_NPM, "/npm/"),
+            (CACHE_KIND_CRATES, "/crates/"),
+            (CACHE_KIND_BUILD, "/build/rust/"),
         ];
 
         let mut out = CacheStats {
@@ -518,6 +619,74 @@ impl CacheStore {
         }
 
         Ok((freed_bytes, removed))
+    }
+
+    /// Enforces age, per-repo byte cap, and total byte cap on the per-repo
+    /// compiled build cache (`CACHE_KIND_BUILD`).
+    pub fn prune_build_cache_lru(
+        &self,
+        max_age: Duration,
+        max_total_bytes: u64,
+        max_per_repo_bytes: u64,
+    ) -> Result<(i64, usize), CacheError> {
+        let mut total_freed: i64 = 0;
+        let mut total_removed: usize = 0;
+
+        let build_root = self.cfg.dir.join(CACHE_KIND_BUILD);
+        if max_per_repo_bytes > 0
+            && let Ok(rd) = fs::read_dir(&build_root)
+        {
+            let _guard = self.write_mu.lock().unwrap_or_else(|e| e.into_inner());
+            let now = self.now();
+            for entry in rd.flatten() {
+                let repo_dir = entry.path();
+                if !repo_dir.is_dir() {
+                    continue;
+                }
+                let mut entries: Vec<LruEntry> = Vec::new();
+                let mut dirs = Vec::new();
+                collect_lru_entries(&repo_dir, &repo_dir, &mut entries, &mut dirs);
+                let mut remaining = Vec::with_capacity(entries.len());
+                let mut remaining_bytes: u64 = 0;
+                for e in entries {
+                    let age = now.duration_since(e.mod_time).unwrap_or(Duration::ZERO);
+                    if !max_age.is_zero() && age > max_age && fs::remove_file(&e.path).is_ok() {
+                        total_freed += e.size as i64;
+                        total_removed += 1;
+                        continue;
+                    }
+                    remaining_bytes = remaining_bytes.saturating_add(e.size);
+                    remaining.push(e);
+                }
+                if remaining_bytes > max_per_repo_bytes {
+                    remaining.sort_by(|a, b| {
+                        a.mod_time
+                            .cmp(&b.mod_time)
+                            .then_with(|| a.path.cmp(&b.path))
+                    });
+                    for e in remaining {
+                        if remaining_bytes <= max_per_repo_bytes {
+                            break;
+                        }
+                        if fs::remove_file(&e.path).is_ok() {
+                            total_freed += e.size as i64;
+                            remaining_bytes = remaining_bytes.saturating_sub(e.size);
+                            total_removed += 1;
+                        }
+                    }
+                }
+                dirs.sort_by_key(|d| std::cmp::Reverse(d.as_os_str().len()));
+                for d in dirs {
+                    let _ = fs::remove_dir(d);
+                }
+                let _ = fs::remove_dir(&repo_dir);
+            }
+        }
+
+        let (f, r) = self.prune_lru(CACHE_KIND_BUILD, max_age, max_total_bytes)?;
+        total_freed += f;
+        total_removed += r;
+        Ok((total_freed, total_removed))
     }
 
     /// Returns read-only cache EROFS drives for newly booted microVMs.
@@ -783,6 +952,449 @@ impl CacheStore {
             false,
             Bytes::from(body),
         )
+    }
+
+    /// Handles Cargo sparse-registry requests under `/crates/`:
+    /// - `/crates/index/config.json` (rewritten `dl` pointing to host proxy)
+    /// - `/crates/index/{*path}` (pull-through with ETag/`If-None-Match` + `304`)
+    /// - `/crates/dl/{crate}/{version}/download` (immutable `.crate` tarballs,
+    ///   SHA-256 verified against the cached sparse index `cksum` before commit)
+    async fn handle_crates(
+        &self,
+        method: &Method,
+        rel: &str,
+        client_if_none_match: Option<&str>,
+        offline_only: bool,
+    ) -> Response {
+        let cleaned = clean_url_path(rel);
+        if cleaned == "/index/config.json" {
+            let body = format!(
+                r#"{{"dl":"http://{INTERNAL_CACHE_HOST}/crates/dl/{{crate}}/{{version}}/download","api":"https://crates.io"}}"#
+            );
+            let mut resp = build_cache_response(
+                StatusCode::OK,
+                "HIT",
+                None,
+                *method == Method::HEAD,
+                Bytes::from(body),
+            );
+            resp.headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            return resp;
+        }
+
+        if let Some(index_rel) = cleaned.strip_prefix("/index/") {
+            if index_rel.is_empty() || index_rel.contains("..") {
+                return text_response(StatusCode::BAD_REQUEST, "invalid crates index path\n");
+            }
+            let key_rel = format!("/index/{index_rel}");
+            let Some(disk_path) = self.cache_path_for(CACHE_KIND_CRATES, &key_rel) else {
+                return text_response(StatusCode::BAD_REQUEST, "bad crates index cache key\n");
+            };
+            let etag_path = PathBuf::from(format!("{}.etag", disk_path.display()));
+            let cached_body = fs::read(&disk_path).ok();
+            let cached_etag = fs::read_to_string(&etag_path)
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+
+            // In offline-only mode, serve cached index directly without upstream fetch.
+            if offline_only {
+                if let Some(bytes) = cached_body {
+                    self.record_hit(CACHE_KIND_CRATES);
+                    if let (Some(want), Some(have)) = (client_if_none_match, cached_etag.as_deref())
+                        && want.trim() == have
+                    {
+                        let mut resp = StatusCode::NOT_MODIFIED.into_response();
+                        resp.headers_mut()
+                            .insert(HEADER_VESPER_CACHE.clone(), HeaderValue::from_static("HIT"));
+                        if let Ok(hv) = HeaderValue::from_str(have) {
+                            resp.headers_mut().insert(ETAG, hv);
+                        }
+                        return resp;
+                    }
+                    let mut resp = build_cache_response(
+                        StatusCode::OK,
+                        "HIT",
+                        None,
+                        *method == Method::HEAD,
+                        Bytes::from(bytes),
+                    );
+                    if let Some(et) = cached_etag
+                        && let Ok(hv) = HeaderValue::from_str(&et)
+                    {
+                        resp.headers_mut().insert(ETAG, hv);
+                    }
+                    return resp;
+                }
+                self.record_miss(CACHE_KIND_CRATES);
+                return build_offline_denied_response();
+            }
+
+            let upstream_url = format!(
+                "{}/{}",
+                self.cfg.crates_index_upstream.trim_end_matches('/'),
+                index_rel
+            );
+            let mut rb = self.client.request(method.clone(), &upstream_url);
+            if let Some(ref et) = cached_etag
+                && cached_body.is_some()
+            {
+                rb = rb.header(IF_NONE_MATCH, et);
+            }
+            let res = match rb.send().await {
+                Ok(r) => r,
+                Err(err) => {
+                    // Graceful fallback to cached index if upstream is temporarily unreachable.
+                    if let Some(bytes) = cached_body {
+                        self.record_hit(CACHE_KIND_CRATES);
+                        return build_cache_response(
+                            StatusCode::OK,
+                            "HIT",
+                            None,
+                            *method == Method::HEAD,
+                            Bytes::from(bytes),
+                        );
+                    }
+                    return text_response(StatusCode::BAD_GATEWAY, format!("{err}\n"));
+                }
+            };
+
+            let status = res.status();
+            let headers = res.headers().clone();
+            if status == StatusCode::NOT_MODIFIED
+                && let Some(bytes) = cached_body
+            {
+                let now = self.now();
+                if let Ok(meta) = fs::metadata(&disk_path) {
+                    let mt = meta.modified().unwrap_or(UNIX_EPOCH);
+                    self.touch_hit_mtime(&disk_path, mt, now);
+                }
+                self.record_hit(CACHE_KIND_CRATES);
+                if let (Some(want), Some(have)) = (client_if_none_match, cached_etag.as_deref())
+                    && want.trim() == have
+                {
+                    let mut resp = StatusCode::NOT_MODIFIED.into_response();
+                    resp.headers_mut()
+                        .insert(HEADER_VESPER_CACHE.clone(), HeaderValue::from_static("HIT"));
+                    if let Ok(hv) = HeaderValue::from_str(have) {
+                        resp.headers_mut().insert(ETAG, hv);
+                    }
+                    return resp;
+                }
+                let mut resp = build_cache_response(
+                    StatusCode::OK,
+                    "HIT",
+                    Some(&headers),
+                    *method == Method::HEAD,
+                    Bytes::from(bytes),
+                );
+                if let Some(et) = cached_etag
+                    && let Ok(hv) = HeaderValue::from_str(&et)
+                {
+                    resp.headers_mut().insert(ETAG, hv);
+                }
+                return resp;
+            }
+
+            if status != StatusCode::OK {
+                let body = if *method == Method::GET {
+                    read_bounded_body(res, MAX_CACHE_BODY_BYTES)
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                return build_raw_response(status, &headers, Bytes::from(body));
+            }
+            if *method == Method::HEAD {
+                return build_cache_response(
+                    StatusCode::OK,
+                    "MISS",
+                    Some(&headers),
+                    true,
+                    Bytes::new(),
+                );
+            }
+            let body = match read_bounded_body(res, MAX_CACHE_BODY_BYTES).await {
+                Ok(b) => b,
+                Err(err) => return text_response(StatusCode::BAD_GATEWAY, format!("{err}\n")),
+            };
+            let _ = self.write_atomic(&disk_path, &body);
+            if let Some(et) = headers.get(ETAG).and_then(|v| v.to_str().ok()) {
+                let _ = self.write_atomic(&etag_path, et.as_bytes());
+            }
+            self.record_miss(CACHE_KIND_CRATES);
+            return build_cache_response(
+                StatusCode::OK,
+                "MISS",
+                Some(&headers),
+                false,
+                Bytes::from(body),
+            );
+        }
+
+        if let Some(dl_rel) = cleaned.strip_prefix("/dl/") {
+            // Expect `/dl/{crate}/{version}/download`
+            let parts: Vec<&str> = dl_rel.split('/').collect();
+            if parts.len() != 3 || parts[2] != "download" {
+                return text_response(StatusCode::BAD_REQUEST, "invalid crate download path\n");
+            }
+            let (crate_name, version) = (parts[0], parts[1]);
+            if !is_safe_crate_segment(crate_name) || !is_safe_crate_segment(version) {
+                return text_response(StatusCode::BAD_REQUEST, "invalid crate name or version\n");
+            }
+            let key_rel = format!("/dl/{crate_name}/{crate_name}-{version}.crate");
+            let Some(disk_path) = self.cache_path_for(CACHE_KIND_CRATES, &key_rel) else {
+                return text_response(StatusCode::BAD_REQUEST, "bad crate download cache key\n");
+            };
+            if let Ok(meta) = fs::metadata(&disk_path)
+                && meta.is_file()
+            {
+                let now = self.now();
+                let mod_time = meta.modified().unwrap_or(UNIX_EPOCH);
+                self.touch_hit_mtime(&disk_path, mod_time, now);
+                if let Ok(bytes) = fs::read(&disk_path) {
+                    self.record_hit(CACHE_KIND_CRATES);
+                    return build_cache_response(
+                        StatusCode::OK,
+                        "HIT",
+                        None,
+                        *method == Method::HEAD,
+                        Bytes::from(bytes),
+                    );
+                }
+            }
+            if offline_only {
+                self.record_miss(CACHE_KIND_CRATES);
+                return build_offline_denied_response();
+            }
+            let upstream_url = format!(
+                "{}/{crate_name}/{crate_name}-{version}.crate",
+                self.cfg.crates_dl_upstream.trim_end_matches('/')
+            );
+            let res = match self
+                .client
+                .request(method.clone(), &upstream_url)
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(err) => return text_response(StatusCode::BAD_GATEWAY, format!("{err}\n")),
+            };
+            let status = res.status();
+            let headers = res.headers().clone();
+            if status != StatusCode::OK {
+                let body = if *method == Method::GET {
+                    read_bounded_body(res, MAX_CACHE_BODY_BYTES)
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                return build_raw_response(status, &headers, Bytes::from(body));
+            }
+            if *method == Method::HEAD {
+                return build_cache_response(
+                    StatusCode::OK,
+                    "MISS",
+                    Some(&headers),
+                    true,
+                    Bytes::new(),
+                );
+            }
+            let body = match read_bounded_body(res, MAX_CACHE_BODY_BYTES).await {
+                Ok(b) => b,
+                Err(err) => return text_response(StatusCode::BAD_GATEWAY, format!("{err}\n")),
+            };
+            // Verify SHA-256 against the cached sparse index `cksum` when known.
+            if let Some(expected_cksum) = self.cached_crate_cksum(crate_name, version) {
+                let actual = hex::encode(Sha256::digest(&body));
+                if !actual.eq_ignore_ascii_case(&expected_cksum) {
+                    return text_response(
+                        StatusCode::BAD_GATEWAY,
+                        format!(
+                            "crate {crate_name} {version} sha256 mismatch: expected {expected_cksum}, got {actual}\n"
+                        ),
+                    );
+                }
+            }
+            let _ = self.write_atomic(&disk_path, &body);
+            self.record_miss(CACHE_KIND_CRATES);
+            return build_cache_response(
+                StatusCode::OK,
+                "MISS",
+                Some(&headers),
+                false,
+                Bytes::from(body),
+            );
+        }
+
+        StatusCode::NOT_FOUND.into_response()
+    }
+
+    /// Looks up the expected `cksum` for `(crate_name, version)` from a cached
+    /// sparse index file on disk, if present.
+    fn cached_crate_cksum(&self, crate_name: &str, version: &str) -> Option<String> {
+        let lower = crate_name.to_ascii_lowercase();
+        let rel = match lower.len() {
+            0 => return None,
+            1 => format!("/index/1/{lower}"),
+            2 => format!("/index/2/{lower}"),
+            3 => format!("/index/3/{}/{lower}", &lower[..1]),
+            _ => format!("/index/{}/{}/{lower}", &lower[..2], &lower[2..4]),
+        };
+        let path = self.cache_path_for(CACHE_KIND_CRATES, &rel)?;
+        let raw = fs::read_to_string(path).ok()?;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                continue;
+            };
+            if v.get("vers").and_then(|x| x.as_str()) == Some(version)
+                && let Some(cksum) = v.get("cksum").and_then(|x| x.as_str())
+                && cksum.len() == 64
+            {
+                return Some(cksum.to_owned());
+            }
+        }
+        None
+    }
+
+    /// Serves the repo-scoped WebDAV build cache (`/build/rust/{*path}`) used
+    /// by `sccache` inside microVMs (`GET`, `HEAD`, `PUT`, `MKCOL`, `DELETE`).
+    async fn handle_build_rust(&self, req: Request, raw_path: &str) -> Response {
+        let Some(scope) = build_cache_scope_of(&req).cloned() else {
+            return text_response(
+                StatusCode::FORBIDDEN,
+                "vesper build cache requires a host-scoped repository\n",
+            );
+        };
+        if !is_safe_repo_scope_key(&scope.repo_key) {
+            return text_response(StatusCode::FORBIDDEN, "invalid build cache scope\n");
+        }
+
+        let rel = raw_path
+            .strip_prefix("/build/rust")
+            .unwrap_or("")
+            .trim_start_matches('/');
+        if !is_safe_build_cache_rel(rel) {
+            return text_response(StatusCode::BAD_REQUEST, "invalid build cache key\n");
+        }
+
+        let repo_root = self.cfg.dir.join(CACHE_KIND_BUILD).join(&scope.repo_key);
+        let target_path = if rel.is_empty() {
+            repo_root.clone()
+        } else {
+            repo_root.join(rel)
+        };
+        if !target_path.starts_with(&repo_root) {
+            return text_response(StatusCode::BAD_REQUEST, "invalid build cache key\n");
+        }
+
+        let method = req.method().clone();
+        if method == Method::GET || method == Method::HEAD {
+            if rel.is_empty() {
+                return StatusCode::OK.into_response();
+            }
+            match fs::metadata(&target_path) {
+                Ok(meta) if meta.is_file() => {
+                    let now = self.now();
+                    let mod_time = meta.modified().unwrap_or(UNIX_EPOCH);
+                    self.touch_hit_mtime(&target_path, mod_time, now);
+                    if method == Method::HEAD {
+                        self.record_hit(CACHE_KIND_BUILD);
+                        let mut resp = StatusCode::OK.into_response();
+                        resp.headers_mut()
+                            .insert(HEADER_VESPER_CACHE.clone(), HeaderValue::from_static("HIT"));
+                        resp.headers_mut()
+                            .insert(CONTENT_LENGTH, HeaderValue::from(meta.len()));
+                        return resp;
+                    }
+                    match fs::read(&target_path) {
+                        Ok(bytes) => {
+                            self.record_hit(CACHE_KIND_BUILD);
+                            build_cache_response(
+                                StatusCode::OK,
+                                "HIT",
+                                None,
+                                false,
+                                Bytes::from(bytes),
+                            )
+                        }
+                        Err(_) => {
+                            self.record_miss(CACHE_KIND_BUILD);
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                }
+                _ => {
+                    self.record_miss(CACHE_KIND_BUILD);
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }
+        } else if method == Method::PUT {
+            if rel.is_empty() {
+                return text_response(StatusCode::BAD_REQUEST, "missing build cache object key\n");
+            }
+            let body = match axum::body::to_bytes(
+                req.into_body(),
+                MAX_BUILD_CACHE_OBJECT_BYTES.saturating_add(1),
+            )
+            .await
+            {
+                Ok(b) if b.len() <= MAX_BUILD_CACHE_OBJECT_BYTES => b,
+                Ok(_) => {
+                    return text_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "build cache object exceeds 256 MiB limit\n",
+                    );
+                }
+                Err(err) => {
+                    return text_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("read build cache body: {err}\n"),
+                    );
+                }
+            };
+            match self.write_atomic(&target_path, &body) {
+                Ok(()) => StatusCode::CREATED.into_response(),
+                Err(err) => text_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("write build cache object: {err}\n"),
+                ),
+            }
+        } else if method == Method::DELETE {
+            if rel.is_empty() {
+                return text_response(StatusCode::BAD_REQUEST, "cannot delete repo root\n");
+            }
+            match fs::remove_file(&target_path) {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+                Err(err) => text_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("delete build cache object: {err}\n"),
+                ),
+            }
+        } else if method.as_str() == "MKCOL" {
+            match fs::create_dir_all(&target_path) {
+                Ok(()) => StatusCode::CREATED.into_response(),
+                Err(err) => text_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("mkcol build cache dir: {err}\n"),
+                ),
+            }
+        } else {
+            text_response(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "unsupported method on build cache\n",
+            )
+        }
     }
 
     async fn handle_goproxy(
@@ -1258,13 +1870,56 @@ fn resolve_kinds(kind: &str) -> Result<Vec<&'static str>, CacheError> {
             CACHE_KIND_OCI,
             CACHE_KIND_GOMOD,
             CACHE_KIND_NPM,
+            CACHE_KIND_CRATES,
+            CACHE_KIND_BUILD,
         ]),
         CACHE_KIND_NIX => Ok(vec![CACHE_KIND_NIX]),
         CACHE_KIND_OCI => Ok(vec![CACHE_KIND_OCI]),
         CACHE_KIND_GOMOD => Ok(vec![CACHE_KIND_GOMOD]),
         CACHE_KIND_NPM => Ok(vec![CACHE_KIND_NPM]),
+        CACHE_KIND_CRATES => Ok(vec![CACHE_KIND_CRATES]),
+        CACHE_KIND_BUILD => Ok(vec![CACHE_KIND_BUILD]),
         other => Err(CacheError::UnknownKind(other.to_owned())),
     }
+}
+
+fn is_safe_crate_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg.len() <= 128
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
+        && seg != "."
+        && seg != ".."
+}
+
+fn is_safe_repo_scope_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn is_safe_build_cache_rel(rel: &str) -> bool {
+    if rel.is_empty() {
+        return true;
+    }
+    if rel.len() > 512 {
+        return false;
+    }
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return false;
+        }
+        if !seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn clean_url_path(raw: &str) -> String {
@@ -1481,6 +2136,7 @@ mod tests {
     use ring::signature::{ED25519, UnparsedPublicKey};
     use std::sync::atomic::AtomicUsize;
     use tokio::net::TcpListener;
+    use tower::ServiceExt;
 
     async fn spawn_upstream(app: Router) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2120,5 +2776,418 @@ mod tests {
                 .exists()
         );
         assert!(dir.path().join(CACHE_KIND_NIX).join("hot.narinfo").exists());
+    }
+
+    #[tokio::test]
+    async fn crates_io_sparse_index_etag_offline_and_sha256_verification() {
+        use std::sync::atomic::AtomicUsize;
+
+        let index_hits = Arc::new(AtomicUsize::new(0));
+        let dl_hits = Arc::new(AtomicUsize::new(0));
+        let good_crate_bytes = b"fake-tarball-content-for-demo-1.0.0".to_vec();
+        let good_cksum = hex::encode(Sha256::digest(&good_crate_bytes));
+        let index_line = format!(
+            r#"{{"name":"demo","vers":"1.0.0","deps":[],"cksum":"{good_cksum}","features":{{}},"yanked":false}}"#
+        );
+        let bad_index_line = format!(
+            r#"{{"name":"corrupt","vers":"1.0.0","deps":[],"cksum":"{}","features":{{}},"yanked":false}}"#,
+            "0".repeat(64)
+        );
+
+        let idx_counter = Arc::clone(&index_hits);
+        let dl_counter = Arc::clone(&dl_hits);
+        let idx_line_clone = index_line.clone();
+        let bad_line_clone = bad_index_line.clone();
+        let good_bytes_clone = good_crate_bytes.clone();
+
+        let upstream = Router::new()
+            .route(
+                "/de/mo/demo",
+                axum::routing::get(move |headers: HeaderMap| {
+                    let ctr = Arc::clone(&idx_counter);
+                    let body = idx_line_clone.clone();
+                    async move {
+                        ctr.fetch_add(1, Ordering::SeqCst);
+                        if headers.get(IF_NONE_MATCH).and_then(|v| v.to_str().ok())
+                            == Some("\"etag-v1\"")
+                        {
+                            return (StatusCode::NOT_MODIFIED, [(ETAG, "\"etag-v1\"")])
+                                .into_response();
+                        }
+                        (StatusCode::OK, [(ETAG, "\"etag-v1\"")], body).into_response()
+                    }
+                }),
+            )
+            .route(
+                "/co/rr/corrupt",
+                axum::routing::get(move || {
+                    let body = bad_line_clone.clone();
+                    async move { (StatusCode::OK, body) }
+                }),
+            )
+            .route(
+                "/dl/demo/demo-1.0.0.crate",
+                axum::routing::get(move || {
+                    let ctr = Arc::clone(&dl_counter);
+                    let body = good_bytes_clone.clone();
+                    async move {
+                        ctr.fetch_add(1, Ordering::SeqCst);
+                        (StatusCode::OK, body)
+                    }
+                }),
+            )
+            .route(
+                "/dl/corrupt/corrupt-1.0.0.crate",
+                axum::routing::get(|| async { (StatusCode::OK, b"tampered-bytes".to_vec()) }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let cs = Arc::new(
+            CacheStore::new(CacheStoreConfig {
+                dir: dir.path().to_path_buf(),
+                crates_index_upstream: format!("http://{addr}"),
+                crates_dl_upstream: format!("http://{addr}/dl"),
+                ..CacheStoreConfig::default()
+            })
+            .unwrap(),
+        );
+        let router = Arc::clone(&cs).router();
+
+        // 1. config.json rewrites dl to host proxy.
+        let cfg_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/crates/index/config.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cfg_resp.status(), StatusCode::OK);
+        let cfg_body = axum::body::to_bytes(cfg_resp.into_body(), 4096)
+            .await
+            .unwrap();
+        let cfg_json: serde_json::Value = serde_json::from_slice(&cfg_body).unwrap();
+        assert_eq!(
+            cfg_json["dl"].as_str(),
+            Some("http://cache.vesper.internal/crates/dl/{crate}/{version}/download")
+        );
+
+        // 2. First sparse index fetch -> MISS, caches body + ETag.
+        let r1 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/crates/index/de/mo/demo")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert_eq!(r1.headers().get(&HEADER_VESPER_CACHE).unwrap(), "MISS");
+
+        // 3. Second sparse index fetch -> sends If-None-Match, gets 304 -> HIT!
+        let r2 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/crates/index/de/mo/demo")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        assert_eq!(r2.headers().get(&HEADER_VESPER_CACHE).unwrap(), "HIT");
+        assert_eq!(index_hits.load(Ordering::SeqCst), 2);
+
+        // 4. Offline-only request hits cached index with zero upstream call.
+        let offline_req = with_cache_offline_only(
+            Request::builder()
+                .uri("/crates/index/de/mo/demo")
+                .body(Body::empty())
+                .unwrap(),
+            true,
+        );
+        let r3 = router.clone().oneshot(offline_req).await.unwrap();
+        assert_eq!(r3.status(), StatusCode::OK);
+        assert_eq!(r3.headers().get(&HEADER_VESPER_CACHE).unwrap(), "HIT");
+        assert_eq!(index_hits.load(Ordering::SeqCst), 2);
+
+        // 5. Valid .crate download passes SHA-256 verification and caches for subsequent HIT.
+        let d1 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/crates/dl/demo/1.0.0/download")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(d1.status(), StatusCode::OK);
+        assert_eq!(d1.headers().get(&HEADER_VESPER_CACHE).unwrap(), "MISS");
+        let d2 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/crates/dl/demo/1.0.0/download")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(d2.status(), StatusCode::OK);
+        assert_eq!(d2.headers().get(&HEADER_VESPER_CACHE).unwrap(), "HIT");
+        assert_eq!(dl_hits.load(Ordering::SeqCst), 1);
+
+        // 6. Corrupted .crate failing SHA-256 against cached index returns 502 and is NOT cached.
+        let _ = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/crates/index/co/rr/corrupt")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bad_dl = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/crates/dl/corrupt/1.0.0/download")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_dl.status(), StatusCode::BAD_GATEWAY);
+        assert!(
+            !dir.path()
+                .join(CACHE_KIND_CRATES)
+                .join("dl/corrupt/corrupt-1.0.0.crate")
+                .exists()
+        );
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn build_cache_webdav_roundtrip_isolation_concurrency_and_lru() {
+        let dir = tempfile::tempdir().unwrap();
+        let cs = Arc::new(
+            CacheStore::new(CacheStoreConfig {
+                dir: dir.path().to_path_buf(),
+                ..CacheStoreConfig::default()
+            })
+            .unwrap(),
+        );
+        let router = Arc::clone(&cs).router();
+
+        // 1. Unscoped request is rejected with 403 Forbidden.
+        let unscoped = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/build/rust/a/b/obj1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unscoped.status(), StatusCode::FORBIDDEN);
+
+        let scope_a = BuildCacheScope {
+            repo_key: build_cache_repo_hash("https://github.com/acme/repo-a"),
+        };
+        let scope_b = BuildCacheScope {
+            repo_key: build_cache_repo_hash("https://github.com/acme/repo-b"),
+        };
+
+        // 2. MKCOL + PUT + HEAD + GET round-trip under repo-a.
+        let mkcol = with_build_cache_scope(
+            Request::builder()
+                .method(Method::from_bytes(b"MKCOL").unwrap())
+                .uri("/build/rust/aa/bb")
+                .body(Body::empty())
+                .unwrap(),
+            scope_a.clone(),
+        );
+        assert_eq!(
+            router.clone().oneshot(mkcol).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+
+        let put = with_build_cache_scope(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/build/rust/aa/bb/artifact1")
+                .body(Body::from(vec![0x5Au8; 1024]))
+                .unwrap(),
+            scope_a.clone(),
+        );
+        assert_eq!(
+            router.clone().oneshot(put).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+
+        let head = with_build_cache_scope(
+            Request::builder()
+                .method(Method::HEAD)
+                .uri("/build/rust/aa/bb/artifact1")
+                .body(Body::empty())
+                .unwrap(),
+            scope_a.clone(),
+        );
+        let head_resp = router.clone().oneshot(head).await.unwrap();
+        assert_eq!(head_resp.status(), StatusCode::OK);
+        assert_eq!(head_resp.headers().get(CONTENT_LENGTH).unwrap(), "1024");
+
+        let get = with_build_cache_scope(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/build/rust/aa/bb/artifact1")
+                .body(Body::empty())
+                .unwrap(),
+            scope_a.clone(),
+        );
+        let get_resp = router.clone().oneshot(get).await.unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        assert_eq!(
+            axum::body::to_bytes(get_resp.into_body(), 4096)
+                .await
+                .unwrap()
+                .len(),
+            1024
+        );
+
+        // 3. Cross-repo isolation: repo-b cannot read repo-a's artifact.
+        let cross = with_build_cache_scope(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/build/rust/aa/bb/artifact1")
+                .body(Body::empty())
+                .unwrap(),
+            scope_b.clone(),
+        );
+        assert_eq!(
+            router.clone().oneshot(cross).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // 4. Path traversal rejected with 400.
+        let trav = with_build_cache_scope(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/build/rust/../other/artifact1")
+                .body(Body::empty())
+                .unwrap(),
+            scope_b.clone(),
+        );
+        assert_eq!(
+            router.clone().oneshot(trav).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // 5. Concurrent PUTs to the same key remain atomic and valid.
+        let mut tasks = Vec::new();
+        for i in 0..8u8 {
+            let r = router.clone();
+            let sc = scope_a.clone();
+            tasks.push(tokio::spawn(async move {
+                let req = with_build_cache_scope(
+                    Request::builder()
+                        .method(Method::PUT)
+                        .uri("/build/rust/aa/bb/concurrent")
+                        .body(Body::from(vec![i; 4096]))
+                        .unwrap(),
+                    sc,
+                );
+                r.oneshot(req).await.unwrap().status()
+            }));
+        }
+        for t in tasks {
+            assert_eq!(t.await.unwrap(), StatusCode::CREATED);
+        }
+        let got_conc = axum::body::to_bytes(
+            router
+                .clone()
+                .oneshot(with_build_cache_scope(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri("/build/rust/aa/bb/concurrent")
+                        .body(Body::empty())
+                        .unwrap(),
+                    scope_a.clone(),
+                ))
+                .await
+                .unwrap()
+                .into_body(),
+            8192,
+        )
+        .await
+        .unwrap();
+        assert_eq!(got_conc.len(), 4096);
+        assert!(
+            got_conc.iter().all(|&b| b == got_conc[0]),
+            "atomic write must never produce torn bytes"
+        );
+
+        // 6. DELETE removes the object cleanly.
+        let del = with_build_cache_scope(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/build/rust/aa/bb/concurrent")
+                .body(Body::empty())
+                .unwrap(),
+            scope_a.clone(),
+        );
+        assert_eq!(
+            router.clone().oneshot(del).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+
+        // 7. Per-repo and global LRU eviction under byte cap.
+        let put2 = with_build_cache_scope(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/build/rust/aa/bb/artifact2")
+                .body(Body::from(vec![0x77u8; 2048]))
+                .unwrap(),
+            scope_a.clone(),
+        );
+        assert_eq!(
+            router.clone().oneshot(put2).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+        // Age artifact1 so LRU evicts it first when capping at 2200 bytes.
+        let art1_path = dir
+            .path()
+            .join(CACHE_KIND_BUILD)
+            .join(&scope_a.repo_key)
+            .join("aa/bb/artifact1");
+        let old_time = SystemTime::now() - Duration::from_secs(3600);
+        OpenOptions::new()
+            .write(true)
+            .open(&art1_path)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+        let (freed, removed) = cs
+            .prune_build_cache_lru(Duration::ZERO, 2200, 2200)
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(freed, 1024);
+        assert!(!art1_path.exists());
     }
 }

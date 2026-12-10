@@ -13,7 +13,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{get, patch, post, put};
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,6 +45,9 @@ use vesper_knowledge::wiki::{
     BaseInput, BasePropertyUpdate, Save as WikiSave, Service as WikiService,
 };
 use vesper_proto::error::ErrorCode;
+
+use super::knowledge_wiki as kw;
+use super::multipart_form::read_form;
 
 use crate::error::{ApiError, json_response};
 use crate::{AppState, acting_user};
@@ -206,10 +209,6 @@ pub fn router() -> Router<AppState> {
             get(list_canvas_comments).post(create_canvas_comment),
         )
         .route(
-            "/api/v1/chats/{id}/canvases/{canvasId}/comments/send",
-            post(send_canvas_comments),
-        )
-        .route(
             "/api/v1/chats/{id}/canvases/{canvasId}/comments/{commentId}",
             patch(update_canvas_comment).delete(delete_canvas_comment),
         )
@@ -244,29 +243,12 @@ pub fn router() -> Router<AppState> {
             get(get_design_asset),
         )
         .route(
-            "/api/v1/designs/{canvasId}/duplicate",
-            post(duplicate_design),
-        )
-        .route(
-            "/api/v1/designs/{canvasId}/library",
-            post(save_design_to_library),
-        )
-        .route(
             "/api/v1/designs/{canvasId}/proposals",
             get(list_design_proposals),
         )
         .route(
-            "/api/v1/designs/{canvasId}/proposals/{proposalId}/resolve",
-            post(resolve_design_proposal),
-        )
-        .route("/api/v1/designs/{canvasId}/render", get(render_design))
-        .route(
             "/api/v1/designs/{canvasId}/settings",
             patch(patch_design_settings),
-        )
-        .route(
-            "/api/v1/designs/{canvasId}/versions",
-            post(create_design_version),
         )
         .route(
             "/api/v1/designs/{canvasId}/versions/{seq}",
@@ -274,9 +256,6 @@ pub fn router() -> Router<AppState> {
         )
         // Docs (OpenAPI)
         .route("/api/v1/docs", post(create_doc))
-        .route("/api/v1/docs/{canvasId}/library", post(save_doc_to_library))
-        .route("/api/v1/docs/{canvasId}/reviewed", post(mark_doc_reviewed))
-        .route("/api/v1/docs/{canvasId}/wiki", post(save_doc_to_wiki))
         // Highlights & Link Previews (OpenAPI)
         .route("/api/v1/highlights", get(list_highlights))
         .route(
@@ -311,23 +290,6 @@ pub fn router() -> Router<AppState> {
                 .delete(delete_knowledge_page),
         )
         .route(
-            "/api/v1/knowledge/folders/move",
-            post(move_knowledge_folder),
-        )
-        .route(
-            "/api/v1/knowledge/folders/delete",
-            post(delete_knowledge_folder),
-        )
-        .route(
-            "/api/v1/knowledge/pages/{id}/controls",
-            put(update_knowledge_page_controls),
-        )
-        .route(
-            "/api/v1/knowledge/pages/{id}/chat",
-            put(link_knowledge_page_chat),
-        )
-        .route("/api/v1/knowledge/reviews", get(list_knowledge_reviews))
-        .route(
             "/api/v1/knowledge/pages/{id}/reviews/{version}/resolve",
             post(resolve_knowledge_page_review),
         )
@@ -339,7 +301,6 @@ pub fn router() -> Router<AppState> {
             "/api/v1/knowledge/pages/{id}/query",
             get(get_knowledge_page_query),
         )
-        .route("/api/v1/knowledge/templates", get(list_knowledge_templates))
         .route("/api/v1/knowledge/daily", post(create_daily_page))
         .route("/api/v1/knowledge/capture", post(capture_knowledge_note))
         .route(
@@ -350,23 +311,13 @@ pub fn router() -> Router<AppState> {
             "/api/v1/knowledge/pages/from-canvas",
             post(create_page_from_canvas),
         )
-        .route("/api/v1/knowledge/legacy", get(list_legacy_knowledge))
-        .route("/api/v1/knowledge/network", get(get_knowledge_network))
         // Knowledge assets, attachments, headings (knowledge_assets.go)
-        .route(
-            "/api/v1/knowledge/assets",
-            get(list_knowledge_assets).post(upload_knowledge_asset),
-        )
+        .route("/api/v1/knowledge/assets", post(upload_knowledge_asset))
         .route("/api/v1/knowledge/assets/{id}", get(get_knowledge_asset))
-        .route(
-            "/api/v1/knowledge/attachments",
-            get(list_knowledge_attachments),
-        )
         .route(
             "/api/v1/knowledge/attachments/{id}",
             patch(rename_knowledge_attachment).delete(delete_knowledge_attachment),
         )
-        .route("/api/v1/knowledge/headings", get(list_knowledge_headings))
         // Knowledge bases (knowledge_bases.go)
         .route(
             "/api/v1/knowledge/bases",
@@ -388,41 +339,19 @@ pub fn router() -> Router<AppState> {
             get(list_knowledge_base_rows),
         )
         // Knowledge imports (knowledge_imports.go)
-        .route(
-            "/api/v1/knowledge/imports",
-            get(list_knowledge_imports).post(create_knowledge_import),
-        )
-        .route("/api/v1/knowledge/imports/{id}", get(get_knowledge_import))
-        .route(
-            "/api/v1/knowledge/imports/{id}/confirm",
-            post(confirm_knowledge_import),
-        )
-        .route(
-            "/api/v1/knowledge/imports/{id}/cancel",
-            post(cancel_knowledge_import),
-        )
+        .route("/api/v1/knowledge/imports", post(create_knowledge_import))
         .route(
             "/api/v1/knowledge/imports/{id}/undo",
             post(undo_knowledge_import),
         )
         // Wiki (OpenAPI)
         .route("/api/v1/wiki/adrs", get(list_wiki_adrs))
-        .route(
-            "/api/v1/wiki/canvas-pages/{canvas_id}",
-            get(get_wiki_canvas_page),
-        )
-        .route("/api/v1/wiki/export", get(export_wiki))
-        .route("/api/v1/wiki/import", post(import_wiki))
         .route("/api/v1/wiki/page", get(get_wiki_page_by_path))
         .route(
             "/api/v1/wiki/pages",
             get(list_wiki_pages).post(create_wiki_page),
         )
         .route("/api/v1/wiki/pages/{id}", put(update_wiki_page))
-        .route(
-            "/api/v1/wiki/pages/{id}/citations",
-            get(list_wiki_page_citations),
-        )
         .route("/api/v1/wiki/patterns", get(list_wiki_patterns))
         .route("/api/v1/wiki/suggestions", get(list_wiki_suggestions))
         .route(
@@ -430,15 +359,6 @@ pub fn router() -> Router<AppState> {
             post(decide_wiki_suggestion),
         )
         // Slides & slide themes (OpenAPI)
-        .route("/api/v1/slide-starters", get(list_slide_starters))
-        .route(
-            "/api/v1/slide-themes",
-            get(list_slide_themes).post(create_slide_theme),
-        )
-        .route(
-            "/api/v1/slide-themes/{themeId}",
-            patch(update_slide_theme).delete(delete_slide_theme),
-        )
         .route("/api/v1/slides", get(list_slides).post(create_slides))
         .route(
             "/api/v1/slides/{canvasId}",
@@ -448,14 +368,6 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/slides/{canvasId}/assets/{assetId}",
             get(get_slide_asset),
-        )
-        .route(
-            "/api/v1/slides/{canvasId}/duplicate",
-            post(duplicate_slides),
-        )
-        .route(
-            "/api/v1/slides/{canvasId}/library",
-            post(save_slides_to_library),
         )
         // Sheets (sheets.go + sheets_data.go)
         .route("/api/v1/sheets", get(list_sheets).post(create_sheet))
@@ -476,46 +388,6 @@ pub fn router() -> Router<AppState> {
             post(reject_sheet_proposal),
         )
         .route("/api/v1/sheets/{id}/evaluate", post(evaluate_sheet_formula))
-        .route(
-            "/api/v1/sheets/{id}/bindings",
-            get(list_sheet_bindings).post(create_sheet_binding),
-        )
-        .route(
-            "/api/v1/sheets/{id}/bindings/{bid}",
-            delete(delete_sheet_binding),
-        )
-        .route(
-            "/api/v1/sheets/{id}/bindings/{bid}/sync",
-            post(sync_sheet_binding),
-        )
-        .route(
-            "/api/v1/sheets/{id}/bindings/{bid}/push",
-            post(push_sheet_binding),
-        )
-        .route("/api/v1/sheets/{id}/range", get(get_sheet_range))
-        .route("/api/v1/sheets/{id}/import-smart", post(import_sheet_smart))
-        .route(
-            "/api/v1/sheets/{id}/feeds",
-            get(list_sheet_feeds).post(create_sheet_feed),
-        )
-        .route(
-            "/api/v1/sheets/{id}/feeds/{fid}",
-            patch(update_sheet_feed).delete(delete_sheet_feed),
-        )
-        .route("/api/v1/sheets/{id}/feeds/{fid}/run", post(run_sheet_feed))
-        .route(
-            "/api/v1/sheets/{id}/charts",
-            get(list_sheet_charts).post(create_sheet_chart),
-        )
-        .route(
-            "/api/v1/sheets/{id}/charts/{cid}",
-            patch(update_sheet_chart).delete(delete_sheet_chart),
-        )
-        .route(
-            "/api/v1/sheets/{id}/charts/{cid}/data",
-            get(get_sheet_chart_data),
-        )
-        .route("/api/v1/sheets/{id}/pivot", post(run_sheet_pivot))
         // Memories (OpenAPI) + Memory insights (memory_insights.go)
         .route(
             "/api/v1/memories",
@@ -525,40 +397,17 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/memories/export", get(export_memories))
         .route("/api/v1/memories/import", post(import_memories))
-        .route("/api/v1/memories/insights", get(list_memory_insights))
         .route("/api/v1/memories/insights/run", post(run_memory_insights))
-        .route(
-            "/api/v1/memories/insights/{id}/resolve",
-            post(resolve_memory_insight),
-        )
         .route(
             "/api/v1/memories/{id}",
             get(get_memory).patch(patch_memory).delete(delete_memory),
         )
-        .route(
-            "/api/v1/chat-spaces/{spaceId}/memory-proposals",
-            get(list_space_memory_proposals),
-        )
-        .route(
-            "/api/v1/chat-spaces/{spaceId}/memory-proposals/{proposalId}/decide",
-            post(decide_space_memory_proposal),
-        )
         // Semantic search (semantic.go)
         .route("/api/v1/search/related", get(search_related))
         .route("/api/v1/search/workspace", get(search_workspace))
-        .route(
-            "/api/v1/search/source-settings",
-            get(get_search_source_settings).put(put_search_source_settings),
-        )
         .route("/api/v1/search/reindex", post(reindex_search))
         .route("/api/v1/search/status", get(get_search_status))
         .route("/api/v1/search/power-state", post(set_search_power_state))
-        .route(
-            "/api/v1/search/context-preferences",
-            get(get_search_context_preferences)
-                .put(put_search_context_preferences)
-                .delete(delete_search_context_preferences),
-        )
         // Home feed (home.go)
         .route("/api/v1/home/summary", get(get_home_summary))
         .route(
@@ -601,10 +450,23 @@ pub fn router() -> Router<AppState> {
 // ---------------------------------------------------------------------------
 
 fn artifact_service(state: &AppState) -> Arc<ArtifactService> {
+    if state.artifact_bucket.as_ref() != state.services.artifacts.bucket {
+        return Arc::new(ArtifactService {
+            pool: state.pool.clone(),
+            blobs: Some(Arc::clone(&state.blobs)),
+            bucket: state.artifact_bucket.to_string(),
+        });
+    }
     Arc::clone(&state.services.artifacts)
 }
 
-fn wiki_service(state: &AppState) -> Arc<WikiService> {
+pub(crate) fn wiki_service(state: &AppState) -> Arc<WikiService> {
+    if state.artifact_bucket.as_ref() != state.services.artifacts.bucket {
+        return Arc::new(WikiService::new(
+            state.pool.clone(),
+            (*artifact_service(state)).clone(),
+        ));
+    }
     Arc::clone(&state.services.wiki)
 }
 
@@ -612,19 +474,19 @@ fn canvas_service(state: &AppState) -> Arc<CanvasService> {
     Arc::clone(&state.services.canvas)
 }
 
-fn docs_service(state: &AppState) -> Arc<DocsService> {
-    Arc::clone(&state.services.docs)
+fn docs_service(state: &AppState) -> DocsService {
+    crate::chat_ports::docs_service(state)
 }
 
-fn designs_service(state: &AppState) -> Arc<DesignsService> {
-    Arc::clone(&state.services.designs)
+fn designs_service(state: &AppState) -> DesignsService {
+    crate::chat_ports::designs_service(state)
 }
 
-fn slides_service(state: &AppState) -> Arc<SlidesService> {
-    Arc::clone(&state.services.slides)
+fn slides_service(state: &AppState) -> SlidesService {
+    crate::chat_ports::slides_service(state)
 }
 
-fn sheets_service(state: &AppState) -> Arc<SheetsService> {
+pub(crate) fn sheets_service(state: &AppState) -> Arc<SheetsService> {
     Arc::clone(&state.services.sheets)
 }
 
@@ -633,10 +495,23 @@ fn memory_service(state: &AppState) -> Arc<MemoryService> {
 }
 
 fn semantic_service(state: &AppState) -> Arc<SemanticService> {
-    Arc::clone(&state.services.semantic)
+    state
+        .semantic
+        .clone()
+        .unwrap_or_else(|| Arc::clone(&state.services.semantic))
 }
 
-fn home_service(state: &AppState) -> Arc<HomeService> {
+#[allow(dead_code)]
+pub(crate) fn folder_sync_service(
+    state: &AppState,
+) -> Arc<vesper_knowledge::wiki::FolderSyncService> {
+    state
+        .folder_sync
+        .clone()
+        .unwrap_or_else(|| Arc::clone(&state.services.folder_sync))
+}
+
+pub(crate) fn home_service(state: &AppState) -> Arc<HomeService> {
     Arc::clone(&state.services.home)
 }
 
@@ -704,68 +579,518 @@ fn parse_csv_param(raw: Option<&String>) -> Vec<String> {
 // 1. Artifacts
 // ---------------------------------------------------------------------------
 
+/// Go `actorDirectory`: names for the people and agents that authored things.
+struct ActorDirectory {
+    users: HashMap<Uuid, (String, String, Option<String>)>,
+    agents: HashMap<Uuid, (String, i32)>,
+}
+
+impl ActorDirectory {
+    /// Go `Server.directory`.
+    async fn load(state: &AppState, ws: Uuid) -> Result<Self, ApiError> {
+        let users = sqlx::query_as::<_, (Uuid, String, String, Option<String>)>(
+            "SELECT id, name, initials, avatar_color FROM users WHERE workspace_id = $1",
+        )
+        .bind(ws)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("list users", e))?;
+        let agents = sqlx::query_as::<_, (Uuid, String, i32)>(
+            "SELECT id, name, color_index FROM agents WHERE workspace_id = $1",
+        )
+        .bind(ws)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("list agents", e))?;
+        Ok(Self {
+            users: users
+                .into_iter()
+                .map(|(id, n, i, c)| (id, (n, i, c)))
+                .collect(),
+            agents: agents.into_iter().map(|(id, n, c)| (id, (n, c))).collect(),
+        })
+    }
+
+    /// Go `actorDirectory.actor`.
+    fn actor(&self, typ: &str, id: Option<Uuid>) -> Value {
+        let mut a = json!({ "type": typ, "name": "System" });
+        let Some(id) = id else { return a };
+        a["id"] = json!(id);
+        match typ {
+            "user" => match self.users.get(&id) {
+                Some((name, initials, color)) => {
+                    a["name"] = json!(name);
+                    a["initials"] = json!(initials);
+                    if let Some(c) = color {
+                        a["avatar_color"] = json!(c);
+                    }
+                }
+                None => a["name"] = json!("Deleted user"),
+            },
+            "agent" => match self.agents.get(&id) {
+                Some((name, color_index)) => {
+                    a["name"] = json!(name);
+                    a["color_index"] = json!(color_index);
+                }
+                None => a["name"] = json!("Deleted agent"),
+            },
+            _ => {}
+        }
+        a
+    }
+}
+
+/// Go `contentOf`.
+fn artifact_content_json(
+    is_markdown: bool,
+    content_type: &str,
+    size_bytes: i64,
+    filename: Option<&str>,
+    sections: i32,
+) -> Value {
+    let kind = match (is_markdown, content_type) {
+        (true, vesper_knowledge::artifacts::MOCKUP_CONTENT_TYPE) => "svg",
+        (true, _) => "markdown",
+        _ => "file",
+    };
+    let mut c = json!({
+        "kind": kind,
+        "content_type": content_type,
+        "size_bytes": size_bytes,
+        "sections": sections,
+    });
+    if let Some(f) = filename {
+        c["filename"] = json!(f);
+    }
+    c
+}
+
 async fn list_artifacts(
     State(state): State<AppState>,
     ext: Extensions,
     Query(q): Query<HashMap<String, String>>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let kind = q.get("type").or_else(|| q.get("kind")).cloned();
+    let ws = user.workspace_id;
+    let viewer = vesper_core::pageview::from();
+    let kind = q.get("type").cloned().filter(|t| !t.is_empty());
+    let search = q
+        .get("q")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    // Go `ListArtifacts`.
     let rows = sqlx::query(
-        "SELECT id, workspace_id, type, number, title, state, path, latest_version_id, \
-         metadata, created_at, updated_at \
-         FROM artifacts \
-         WHERE workspace_id = $1 AND ($2::text IS NULL OR type = $2) \
-         ORDER BY updated_at DESC LIMIT 200",
+        "SELECT ar.id, ar.type, ar.title, ar.number, ar.summary, ar.author_type, ar.author_id, \
+           ar.updated_at, ar.created_at, ar.path, \
+           v.label AS version_label, v.seq AS version_seq, v.content_type, v.size_bytes, \
+           v.filename, v.review_state, \
+           (v.body_md IS NOT NULL)::bool AS is_markdown, \
+           (SELECT count(*) FROM artifact_sections s WHERE s.version_id = v.id)::int AS section_count \
+         FROM artifacts ar \
+         JOIN artifact_versions v ON v.id = ar.current_version_id \
+         WHERE artifact_visible(ar.audience, ar.owner_user_id, $1::uuid) \
+           AND ($2::boolean OR ar.audience <> 'agent') AND ar.workspace_id = $3 \
+           AND (CASE WHEN $4::text IS NULL THEN ar.type <> 'note' ELSE ar.type = $4 END) \
+           AND ($5::text IS NULL \
+                OR ar.search @@ websearch_to_tsquery('english', $5) \
+                OR ar.title ILIKE '%' || $5 || '%') \
+         ORDER BY ar.updated_at DESC \
+         LIMIT 500",
     )
-    .bind(user.workspace_id)
-    .bind(kind)
+    .bind(viewer.user_id)
+    .bind(viewer.include_agent)
+    .bind(ws)
+    .bind(&kind)
+    .bind(&search)
     .fetch_all(&state.pool)
     .await
     .map_err(|e| ApiError::internal("list artifacts", e))?;
+    // Go `CountArtifactsByType`.
+    let by_type = sqlx::query_as::<_, (String, i32)>(
+        "SELECT type, count(*)::int AS n FROM artifacts \
+         WHERE artifact_visible(audience, owner_user_id, $1::uuid) \
+           AND ($2::boolean OR audience <> 'agent') AND workspace_id = $3 \
+           AND current_version_id IS NOT NULL \
+           AND ($4::text IS NULL \
+                OR search @@ websearch_to_tsquery('english', $4) \
+                OR title ILIKE '%' || $4 || '%') \
+         GROUP BY type",
+    )
+    .bind(viewer.user_id)
+    .bind(viewer.include_agent)
+    .bind(ws)
+    .bind(&search)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("count artifacts", e))?;
+    let dir = ActorDirectory::load(&state, ws).await?;
 
-    let items: Vec<Value> = rows
-        .into_iter()
+    let mut counts = json!({
+        "all": 0, "note": 0, "prd": 0, "spec": 0, "adr": 0,
+        "report": 0, "design": 0, "mockup": 0,
+    });
+    for (typ, n) in by_type {
+        if typ != "note" {
+            counts["all"] = json!(counts["all"].as_i64().unwrap_or(0) + i64::from(n));
+        }
+        if counts.get(&typ).is_some() && typ != "all" {
+            counts[typ.as_str()] = json!(n);
+        }
+    }
+    let artifacts: Vec<Value> = rows
+        .iter()
         .map(|r| {
-            json!({
+            let typ: String = r.get("type");
+            let number: Option<i32> = r.get("number");
+            let author_id: Uuid = r.get("author_id");
+            let mut a = json!({
                 "id": r.get::<Uuid, _>("id"),
-                "workspace_id": r.get::<Uuid, _>("workspace_id"),
-                "type": r.get::<String, _>("type"),
-                "number": r.get::<Option<i32>, _>("number"),
+                "type": typ,
                 "title": r.get::<String, _>("title"),
-                "state": r.get::<String, _>("state"),
-                "path": r.get::<Option<String>, _>("path"),
-                "latest_version_id": r.get::<Option<Uuid>, _>("latest_version_id"),
-                "metadata": r.get::<Option<Value>, _>("metadata").unwrap_or_else(|| json!({})),
-                "created_at": r.get::<DateTime<Utc>, _>("created_at"),
+                "summary": r.get::<String, _>("summary"),
+                "author": dir.actor(&r.get::<String, _>("author_type"), Some(author_id)),
+                "version_label": r.get::<String, _>("version_label"),
+                "content": artifact_content_json(
+                    r.get("is_markdown"),
+                    &r.get::<String, _>("content_type"),
+                    r.get("size_bytes"),
+                    r.get::<Option<String>, _>("filename").as_deref(),
+                    r.get("section_count"),
+                ),
                 "updated_at": r.get::<DateTime<Utc>, _>("updated_at"),
-            })
+            });
+            if let Some(d) = vesper_knowledge::artifacts::service::display_id(&typ, number) {
+                a["display_id"] = json!(d);
+            }
+            if let Some(p) = r.get::<Option<String>, _>("path") {
+                a["path"] = json!(p);
+            }
+            if let Some(s) = r.get::<Option<String>, _>("review_state") {
+                a["review_state"] = json!(s);
+            }
+            a
         })
         .collect();
     Ok(json_response(
         StatusCode::OK,
-        &json!({ "artifacts": items }),
+        &json!({ "artifacts": artifacts, "counts": counts }),
     ))
 }
 
-#[derive(Deserialize)]
-struct CreateArtifactReq {
-    #[serde(rename = "type", default = "default_note_type")]
-    r#type: String,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    body: String,
-    #[serde(default)]
-    state: Option<String>,
-    #[serde(default)]
-    metadata: Option<Value>,
+/// Go `Server.getArtifact`: one artifact the viewer may see.
+async fn visible_artifact(
+    state: &AppState,
+    ws: Uuid,
+    id: Uuid,
+) -> Result<vesper_db::models::Artifact, ApiError> {
+    let viewer = vesper_core::pageview::from();
+    sqlx::query_as::<_, vesper_db::models::Artifact>(
+        "SELECT * FROM artifacts \
+         WHERE artifact_visible(audience, owner_user_id, $1::uuid) AND id = $2 AND workspace_id = $3",
+    )
+    .bind(viewer.user_id)
+    .bind(id)
+    .bind(ws)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("get artifact", e))?
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "artifact not found",
+        )
+    })
 }
 
-fn default_note_type() -> String {
-    "note".to_owned()
+/// Go `Q.GetArtifactVersion`: one version of an artifact the viewer may see.
+async fn visible_version(
+    state: &AppState,
+    ws: Uuid,
+    artifact: Uuid,
+    version: Uuid,
+) -> Result<vesper_db::models::ArtifactVersion, ApiError> {
+    let viewer = vesper_core::pageview::from();
+    sqlx::query_as::<_, vesper_db::models::ArtifactVersion>(
+        "SELECT v.* FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id \
+         WHERE artifact_visible(a.audience, a.owner_user_id, $1::uuid) \
+           AND v.id = $2 AND v.artifact_id = $3 AND a.workspace_id = $4",
+    )
+    .bind(viewer.user_id)
+    .bind(version)
+    .bind(artifact)
+    .bind(ws)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("get artifact version", e))?
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "version not found",
+        )
+    })
+}
+
+/// Go `Server.artifactDetail`.
+async fn artifact_detail(
+    state: &AppState,
+    ws: Uuid,
+    a: &vesper_db::models::Artifact,
+) -> Result<Value, ApiError> {
+    let db = |what: &'static str| move |e: sqlx::Error| ApiError::internal(what, e);
+    let viewer = vesper_core::pageview::from().user_id;
+    let dir = ActorDirectory::load(state, ws).await?;
+    let mut out = json!({
+        "audience": a.audience,
+        "id": a.id,
+        "type": a.r#type,
+        "title": a.title,
+        "summary": a.summary,
+        "author": dir.actor(&a.author_type, Some(a.author_id)),
+        "created_at": a.created_at,
+        "updated_at": a.updated_at,
+        "outline": [],
+        "read_by": [],
+        "versions": [],
+        "suggestions": 0,
+    });
+    if let Some(d) = vesper_knowledge::artifacts::service::display_id(&a.r#type, a.number) {
+        out["display_id"] = json!(d);
+    }
+    if let Some(p) = &a.path {
+        out["path"] = json!(p);
+    }
+    if let Some(w) = a.sheet_workbook_id {
+        out["kind"] = json!("sheet");
+        out["sheet_workbook_id"] = json!(w);
+    } else if let Some(c) = a.canvas_id {
+        let ck: String = sqlx::query_scalar("SELECT kind FROM chat_canvases WHERE id = $1")
+            .bind(c)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(db("canvas kind"))?;
+        out["kind"] = json!(match ck.as_str() {
+            "deck" => "deck",
+            "design" => "design",
+            _ => "document",
+        });
+        out["canvas_id"] = json!(c);
+    } else if a.r#type == "note" {
+        out["kind"] = json!("document");
+    }
+    // A page that so far exists only as an agent's suggestion.
+    let Some(current) = a.current_version_id else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "artifact not found",
+        ));
+    };
+    if a.r#type == "note" {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM artifact_versions v JOIN artifacts ar ON ar.id = v.artifact_id \
+             WHERE artifact_visible(ar.audience, ar.owner_user_id, $1::uuid) \
+               AND ar.workspace_id = $2 AND v.state = 'suggested' AND v.artifact_id = $3",
+        )
+        .bind(viewer)
+        .bind(ws)
+        .bind(a.id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(db("list suggestions"))?;
+        out["suggestions"] = json!(n);
+    }
+    let cur = visible_version(state, ws, a.id, current).await?;
+    // Go `ListSectionsWithCitations`.
+    let sections = sqlx::query(
+        "SELECT s.id, s.position, s.level, s.anchor, s.heading, \
+           (SELECT count(*) FROM artifact_reads r \
+              JOIN artifact_sections s2 ON s2.id = r.section_id \
+              JOIN artifact_versions v2 ON v2.id = s2.version_id \
+            WHERE v2.artifact_id = $1 AND s2.anchor = s.anchor)::int AS citations \
+         FROM artifact_sections s \
+         WHERE EXISTS (SELECT 1 FROM artifact_versions v JOIN artifacts ar ON ar.id = v.artifact_id \
+                       WHERE v.id = s.version_id \
+                         AND artifact_visible(ar.audience, ar.owner_user_id, $3::uuid)) \
+           AND s.version_id = $2 \
+         ORDER BY s.position",
+    )
+    .bind(a.id)
+    .bind(cur.id)
+    .bind(viewer)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(db("list sections"))?;
+    out["outline"] = json!(
+        sections
+            .iter()
+            .map(|s| json!({
+                "id": s.get::<Uuid, _>("id"),
+                "level": s.get::<i32, _>("level"),
+                "anchor": s.get::<String, _>("anchor"),
+                "heading": s.get::<String, _>("heading"),
+                "citations": s.get::<i32, _>("citations"),
+            }))
+            .collect::<Vec<_>>()
+    );
+    if a.r#type == "note" {
+        let props = vesper_knowledge::artifacts::properties::decode_properties(&cur.properties);
+        let aliases = vesper_knowledge::artifacts::properties::string_list(props.get("aliases"))
+            .unwrap_or_default();
+        let tags: Vec<String> = sqlx::query_scalar(
+            "SELECT pt.tag FROM page_tags pt JOIN artifacts ar ON ar.id = pt.artifact_id \
+             WHERE pt.artifact_id = $1 AND artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) \
+             ORDER BY pt.tag",
+        )
+        .bind(a.id)
+        .bind(viewer)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(db("page tags"))?;
+        out["properties"] = Value::Object(props);
+        out["aliases"] = json!(aliases);
+        out["tags"] = json!(tags);
+    }
+    out["body_md"] = json!(cur.body_md);
+
+    // Go `ListArtifactVersions`.
+    let versions = sqlx::query(
+        "SELECT id, seq, label, filename, content_type, size_bytes, note, created_by_type, \
+           created_by_id, created_at, review_state, reviewed_by_user_id, reviewed_at, review_note, \
+           review_pins, review_snapshot_key, review_snapshot_renderer, review_snapshot_sha256 \
+         FROM artifact_versions \
+         WHERE artifact_id = $1 \
+           AND EXISTS (SELECT 1 FROM artifacts ar WHERE ar.id = artifact_id \
+                       AND artifact_visible(ar.audience, ar.owner_user_id, $2::uuid)) \
+           AND state = 'published' AND label <> 'suggestion' \
+         ORDER BY seq DESC",
+    )
+    .bind(a.id)
+    .bind(viewer)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(db("list artifact versions"))?;
+    let mut list = Vec::with_capacity(versions.len());
+    let mut current_version = Value::Null;
+    for v in &versions {
+        let id: Uuid = v.get("id");
+        let ct: String = v.get("content_type");
+        let filename: Option<String> = v.get("filename");
+        let is_md = (ct == "text/markdown"
+            || ct == vesper_knowledge::artifacts::MOCKUP_CONTENT_TYPE)
+            && filename.is_none();
+        let n_sections = if id == cur.id {
+            sections.len() as i32
+        } else {
+            0
+        };
+        let created_by_id: Uuid = v.get("created_by_id");
+        let mut av = json!({
+            "id": id,
+            "seq": v.get::<i32, _>("seq"),
+            "label": v.get::<String, _>("label"),
+            "note": v.get::<String, _>("note"),
+            "created_at": v.get::<DateTime<Utc>, _>("created_at"),
+            "created_by": dir.actor(&v.get::<String, _>("created_by_type"), Some(created_by_id)),
+            "content": artifact_content_json(
+                is_md,
+                &ct,
+                v.get("size_bytes"),
+                filename.as_deref(),
+                n_sections,
+            ),
+        });
+        if let Some(state_) = v.get::<Option<String>, _>("review_state") {
+            let pins: Value = v.get("review_pins");
+            let mut review = json!({
+                "state": state_,
+                "note": v.get::<String, _>("review_note"),
+                "pins": if pins.is_array() { pins } else { json!([]) },
+            });
+            if let Some(at) = v.get::<Option<DateTime<Utc>>, _>("reviewed_at") {
+                review["reviewed_at"] = json!(at);
+            }
+            if v.get::<Option<String>, _>("review_snapshot_key").is_some() {
+                review["snapshot"] = json!({
+                    "renderer": v.get::<Option<String>, _>("review_snapshot_renderer").unwrap_or_default(),
+                    "source_sha256": v.get::<Option<String>, _>("review_snapshot_sha256").unwrap_or_default(),
+                });
+            }
+            if let Some(uid) = v.get::<Option<Uuid>, _>("reviewed_by_user_id")
+                && let Some(u) = sqlx::query_as::<
+                    _,
+                    (
+                        Uuid,
+                        String,
+                        String,
+                        Option<String>,
+                        Option<String>,
+                        DateTime<Utc>,
+                    ),
+                >(
+                    "SELECT id, name, initials, avatar_color, avatar_key, updated_at \
+                     FROM users WHERE id = $1 AND workspace_id = $2",
+                )
+                .bind(uid)
+                .bind(ws)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(db("get user"))?
+            {
+                let mut by = json!({ "id": u.0, "name": u.1, "initials": u.2 });
+                if let Some(c) = u.3 {
+                    by["avatar_color"] = json!(c);
+                }
+                if u.4.is_some() {
+                    by["avatar_url"] = json!(format!(
+                        "/api/v1/users/{}/avatar?v={}",
+                        u.0,
+                        u.5.timestamp()
+                    ));
+                }
+                review["reviewed_by"] = by;
+            }
+            av["review"] = review;
+        }
+        if id == cur.id {
+            current_version = av.clone();
+        }
+        list.push(av);
+    }
+    out["versions"] = json!(list);
+    out["current_version"] = current_version;
+
+    // Go `ListArtifactReaders`.
+    let readers = sqlx::query(
+        "SELECT ag.id, ag.name, ag.handle, ag.color_index, count(*)::int AS reads, \
+           max(r.read_at)::timestamptz AS last_read_at \
+         FROM artifact_reads r \
+         JOIN artifact_versions v ON v.id = r.version_id \
+         JOIN agents ag ON ag.id = r.agent_id \
+         WHERE v.artifact_id = $1 \
+         GROUP BY ag.id ORDER BY max(r.read_at) DESC",
+    )
+    .bind(a.id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(db("list artifact readers"))?;
+    out["read_by"] = json!(
+        readers
+            .iter()
+            .map(|r| json!({
+                "agent": {
+                    "id": r.get::<Uuid, _>("id"),
+                    "name": r.get::<String, _>("name"),
+                    "handle": r.get::<String, _>("handle"),
+                    "color_index": r.get::<i32, _>("color_index"),
+                },
+                "reads": r.get::<i32, _>("reads"),
+                "last_read_at": r.get::<DateTime<Utc>, _>("last_read_at"),
+            }))
+            .collect::<Vec<_>>()
+    );
+    Ok(out)
 }
 
 fn artifact_json(a: &vesper_db::models::Artifact) -> Value {
@@ -802,63 +1127,6 @@ fn canvas_version_json(v: &vesper_db::models::ChatCanvasVersion) -> Value {
         "author_type": v.author_type,
         "author_id": v.author_id,
         "created_at": v.created_at,
-    })
-}
-
-fn canvas_json(c: &vesper_db::models::ChatCanvase) -> Value {
-    json!({
-        "id": c.id,
-        "session_id": c.session_id,
-        "kind": c.kind,
-        "title": c.title,
-        "promoted_artifact_id": c.promoted_artifact_id,
-        "reviewed_seq": c.reviewed_seq,
-        "created_at": c.created_at,
-        "updated_at": c.updated_at,
-    })
-}
-
-fn chat_session_json(s: &vesper_db::models::ChatSession) -> Value {
-    json!({
-        "id": s.id,
-        "workspace_id": s.workspace_id,
-        "created_by": s.created_by,
-        "title": s.title,
-        "created_at": s.created_at,
-        "updated_at": s.updated_at,
-    })
-}
-
-fn artifact_version_json(v: &vesper_db::models::ArtifactVersion) -> Value {
-    json!({
-        "id": v.id,
-        "artifact_id": v.artifact_id,
-        "seq": v.seq,
-        "label": v.label,
-        "body_md": v.body_md,
-        "blob_key": v.blob_key,
-        "filename": v.filename,
-        "content_type": v.content_type,
-        "size_bytes": v.size_bytes,
-        "note": v.note,
-        "state": v.state,
-        "created_by_type": v.created_by_type,
-        "created_by_id": v.created_by_id,
-        "created_at": v.created_at,
-    })
-}
-
-fn knowledge_asset_json(a: &vesper_db::models::KnowledgeAsset) -> Value {
-    json!({
-        "id": a.id,
-        "workspace_id": a.workspace_id,
-        "owner_user_id": a.owner_user_id,
-        "content_hash": a.content_hash,
-        "blob_key": a.blob_key,
-        "filename": a.filename,
-        "content_type": a.content_type,
-        "size_bytes": a.size_bytes,
-        "created_at": a.created_at,
     })
 }
 
@@ -901,21 +1169,6 @@ fn adr_json(a: &vesper_knowledge::wiki::adrs::Adr) -> Value {
     })
 }
 
-fn knowledge_import_json(i: &vesper_db::models::KnowledgeImport) -> Value {
-    json!({
-        "id": i.id,
-        "workspace_id": i.workspace_id,
-        "user_id": i.user_id,
-        "blob_key": i.blob_key,
-        "folder": i.folder,
-        "policy": i.policy,
-        "state": i.state,
-        "plan": i.plan,
-        "created_at": i.created_at,
-        "updated_at": i.updated_at,
-    })
-}
-
 fn save_result_json(r: &vesper_knowledge::wiki::SaveResult) -> Value {
     json!({
         "note": artifact_json(&r.note),
@@ -925,9 +1178,16 @@ fn save_result_json(r: &vesper_knowledge::wiki::SaveResult) -> Value {
     })
 }
 
-async fn create_artifact(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
+/// Go `CreateArtifact`: a `multipart/form-data` form with `type`, `title`,
+/// `summary`, `version_label` and either a `body_md` field or a `file` part.
+async fn create_artifact(
+    State(state): State<AppState>,
+    ext: Extensions,
+    headers: HeaderMap,
+    body: Body,
+) -> Handled {
     let user = acting_user(&ext)?;
-    let req: CreateArtifactReq = decode_json(body, MAX_JSON_BODY).await?;
+    let form = read_form(&headers, body).await?;
     let ws = user.workspace_id;
     let uid = user.id;
     let svc = artifact_service(&state);
@@ -936,21 +1196,24 @@ async fn create_artifact(State(state): State<AppState>, ext: Extensions, body: B
         id: uid,
     };
     let input = NewArtifact {
-        r#type: req.r#type,
-        title: req.title,
-        path: req.path.unwrap_or_default(),
-        state: req.state.unwrap_or_default(),
-        properties: req.metadata,
-        content: vesper_knowledge::artifacts::Content::markdown(req.body),
+        r#type: form.str("type"),
+        title: form.str("title"),
+        summary: form.str("summary"),
+        version_label: form.str("version_label"),
+        content: form.content(),
         ..Default::default()
     };
     let created = svc
         .create(ws, &actor, input)
         .await
-        .map_err(|e| map_err("create artifact", e))?;
-    Ok(json_response(StatusCode::CREATED, &artifact_json(&created)))
+        .map_err(ApiError::from)?;
+    // Go re-reads the row: the service's copy predates the new version.
+    let a = visible_artifact(&state, ws, created.id).await?;
+    let d = artifact_detail(&state, ws, &a).await?;
+    Ok(json_response(StatusCode::CREATED, &d))
 }
 
+/// Go `GetArtifact`.
 async fn get_artifact(
     State(state): State<AppState>,
     ext: Extensions,
@@ -958,40 +1221,9 @@ async fn get_artifact(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let artifact_id = parse_uuid(&id, "id")?;
-    let row = sqlx::query(
-        "SELECT id, workspace_id, type, number, title, state, path, latest_version_id, \
-         metadata, created_at, updated_at \
-         FROM artifacts WHERE workspace_id = $1 AND id = $2",
-    )
-    .bind(user.workspace_id)
-    .bind(artifact_id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("get artifact", e))?
-    .ok_or_else(|| {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "artifact not found",
-        )
-    })?;
-
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({
-            "id": row.get::<Uuid, _>("id"),
-            "workspace_id": row.get::<Uuid, _>("workspace_id"),
-            "type": row.get::<String, _>("type"),
-            "number": row.get::<Option<i32>, _>("number"),
-            "title": row.get::<String, _>("title"),
-            "state": row.get::<String, _>("state"),
-            "path": row.get::<Option<String>, _>("path"),
-            "latest_version_id": row.get::<Option<Uuid>, _>("latest_version_id"),
-            "metadata": row.get::<Option<Value>, _>("metadata").unwrap_or_else(|| json!({})),
-            "created_at": row.get::<DateTime<Utc>, _>("created_at"),
-            "updated_at": row.get::<DateTime<Utc>, _>("updated_at"),
-        }),
-    ))
+    let a = visible_artifact(&state, user.workspace_id, artifact_id).await?;
+    let d = artifact_detail(&state, user.workspace_id, &a).await?;
+    Ok(json_response(StatusCode::OK, &d))
 }
 
 #[allow(dead_code)]
@@ -1020,28 +1252,22 @@ async fn patch_artifact(
         .update_meta(user.workspace_id, artifact_id, patch)
         .await
         .map_err(|e| map_err("patch artifact", e))?;
-    Ok(json_response(StatusCode::OK, &artifact_json(&updated)))
+    let d = artifact_detail(&state, user.workspace_id, &updated).await?;
+    Ok(json_response(StatusCode::OK, &d))
 }
 
-#[derive(Deserialize)]
-struct CreateArtifactVersionReq {
-    #[serde(default)]
-    body: String,
-    #[serde(default)]
-    note: String,
-    #[serde(default)]
-    proposed: bool,
-}
-
+/// Go `CreateArtifactVersion`: a `multipart/form-data` form with
+/// `version_label`, `note` and either a `body_md` field or a `file` part.
 async fn create_artifact_version(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
     let artifact_id = parse_uuid(&id, "id")?;
-    let req: CreateArtifactVersionReq = decode_json(body, MAX_JSON_BODY).await?;
+    let form = read_form(&headers, body).await?;
     let ws = user.workspace_id;
     let uid = user.id;
     let svc = artifact_service(&state);
@@ -1050,75 +1276,169 @@ async fn create_artifact_version(
         id: uid,
     };
     let input = NewVersion {
-        content: vesper_knowledge::artifacts::Content::markdown(req.body),
-        note: req.note,
-        state: if req.proposed {
-            "suggested".to_owned()
-        } else {
-            String::new()
-        },
+        label: form.str("version_label"),
+        note: form.str("note"),
+        content: form.content(),
         ..Default::default()
     };
     let ver = svc
         .add_version(ws, &actor, artifact_id, input)
         .await
-        .map_err(|e| map_err("create artifact version", e))?;
-    Ok(json_response(StatusCode::CREATED, &artifact_json(&ver)))
+        .map_err(ApiError::from)?;
+    let a = visible_artifact(&state, ws, ver.id).await?;
+    let d = artifact_detail(&state, ws, &a).await?;
+    Ok(json_response(StatusCode::CREATED, &d))
 }
 
+/// Go `contentResponse.write`: a stored version with an explicit disposition.
+/// Files are served as attachments unless they're inert media, so an uploaded
+/// HTML or SVG file can't run script on the app's origin.
+fn content_response(
+    body: Vec<u8>,
+    content_type: &str,
+    filename: &str,
+    inline: bool,
+    cache: Option<&'static str>,
+) -> Response {
+    const INLINE_SAFE: &[&str] = &[
+        "application/pdf",
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "text/plain",
+        "text/markdown",
+        "video/mp4",
+    ];
+    let base = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let safe = INLINE_SAFE.contains(&base.as_str());
+    let disp = if inline && safe {
+        "inline"
+    } else {
+        "attachment"
+    };
+    let name: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut resp = (StatusCode::OK, body).into_response();
+    let h = resp.headers_mut();
+    let set = |h: &mut axum::http::HeaderMap, k: header::HeaderName, v: &str| {
+        if let Ok(v) = HeaderValue::from_str(v) {
+            h.insert(k, v);
+        }
+    };
+    if !safe {
+        // Never let the browser render active content from user uploads.
+        set(h, header::CONTENT_SECURITY_POLICY, "sandbox");
+    }
+    set(h, header::CONTENT_TYPE, content_type);
+    set(h, header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    set(
+        h,
+        header::CONTENT_DISPOSITION,
+        &format!("{disp}; filename=\"{name}\""),
+    );
+    if let Some(c) = cache {
+        set(h, header::CACHE_CONTROL, c);
+    }
+    resp
+}
+
+/// Go `GetArtifactContent`.
 async fn get_artifact_version_content(
     State(state): State<AppState>,
     ext: Extensions,
     Path((id, version_id)): Path<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> Handled {
     let user = acting_user(&ext)?;
     let artifact_id = parse_uuid(&id, "id")?;
     let vid = parse_uuid(&version_id, "versionId")?;
-    let row = sqlx::query(
-        "SELECT v.storage_key, v.content_type FROM artifact_versions v \
-         JOIN artifacts a ON a.id = v.artifact_id \
-         WHERE a.workspace_id = $1 AND a.id = $2 AND v.id = $3",
-    )
-    .bind(user.workspace_id)
-    .bind(artifact_id)
-    .bind(vid)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("get artifact version content", e))?
-    .ok_or_else(|| {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "version not found",
-        )
+    let v = visible_version(&state, user.workspace_id, artifact_id, vid).await?;
+    let inline = q.get("download").is_none_or(|d| d != "true");
+    if let Some(body) = &v.body_md {
+        let a = visible_artifact(&state, user.workspace_id, artifact_id).await?;
+        let slug = |s: &str| vesper_knowledge::links::slug(s);
+        let stem = format!("{}-{}", slug(&a.title), slug(&v.label));
+        // A mockup isn't inline-safe: served sandboxed as an attachment; an
+        // <img> still renders it.
+        let (ct, ext) = if a.r#type == "mockup" {
+            (
+                format!(
+                    "{}; charset=utf-8",
+                    vesper_knowledge::artifacts::MOCKUP_CONTENT_TYPE
+                ),
+                "svg",
+            )
+        } else {
+            ("text/markdown; charset=utf-8".to_owned(), "md")
+        };
+        return Ok(content_response(
+            body.clone().into_bytes(),
+            &ct,
+            &format!("{stem}.{ext}"),
+            inline,
+            None,
+        ));
+    }
+    let key = v.blob_key.clone().unwrap_or_default();
+    let mut obj = state.blobs.get(ARTIFACT_BUCKET, &key).await.map_err(|e| {
+        if matches!(e, vesper_core::blob::BlobError::NotFound) {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "version not found",
+            )
+        } else {
+            ApiError::internal("read artifact blob", e)
+        }
     })?;
-
-    let key: String = row.get("storage_key");
-    let ct: String = row
-        .get::<Option<String>, _>("content_type")
-        .unwrap_or_else(|| "text/markdown; charset=utf-8".to_owned());
-    let mut obj = state
-        .blobs
-        .get(ARTIFACT_BUCKET, &key)
-        .await
-        .map_err(|e| ApiError::internal("read artifact blob", e))?;
     let mut buf = Vec::new();
     tokio::io::AsyncReadExt::read_to_end(&mut obj.body, &mut buf)
         .await
         .map_err(|e| ApiError::internal("stream artifact blob", e))?;
-    let hv = HeaderValue::from_str(&ct)
-        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    Ok((StatusCode::OK, [(header::CONTENT_TYPE, hv)], buf).into_response())
+    Ok(content_response(
+        buf,
+        &v.content_type,
+        v.filename.as_deref().unwrap_or_default(),
+        inline,
+        None,
+    ))
 }
 
 #[derive(Deserialize)]
 struct ReviewArtifactVersionReq {
     #[serde(default)]
-    action: String,
+    decision: String,
     #[serde(default)]
-    note: String,
+    note: Option<String>,
+    #[serde(default)]
+    pins: Option<Vec<vesper_knowledge::artifacts::review_pins::ReviewPin>>,
+    #[serde(default)]
+    snapshot: Option<ReviewSnapshotReq>,
 }
 
+#[derive(Deserialize)]
+struct ReviewSnapshotReq {
+    png_base64: String,
+    renderer: String,
+    source_sha256: String,
+}
+
+/// Go `ReviewArtifactVersion`: a person's decision on a mockup's current
+/// version, through the runs service so waiting runs resume.
 async fn review_artifact_version(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1129,42 +1449,52 @@ async fn review_artifact_version(
     let artifact_id = parse_uuid(&id, "id")?;
     let vid = parse_uuid(&version_id, "versionId")?;
     let req: ReviewArtifactVersionReq = decode_json(body, MAX_JSON_BODY).await?;
-    let status = match req.action.as_str() {
-        "approve" | "accept" => "accepted",
-        "reject" | "decline" => "rejected",
-        _ => {
-            return Err(ApiError::with_field(
-                StatusCode::BAD_REQUEST,
-                ErrorCode::Invalid,
-                "action must be approve or reject",
-                "action",
-            ));
-        }
-    };
-    let updated = sqlx::query(
-        "UPDATE artifact_versions SET review_status = $1, review_note = $2, reviewed_at = now() \
-         WHERE artifact_id = $3 AND id = $4",
-    )
-    .bind(status)
-    .bind(&req.note)
-    .bind(artifact_id)
-    .bind(vid)
-    .execute(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("review artifact version", e))?;
-    if updated.rows_affected() == 0 {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "version not found",
-        ));
-    }
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": vid, "review_status": status, "reviewed_by": user.id }),
-    ))
+    let snap = req
+        .snapshot
+        .as_ref()
+        .map(|s| {
+            vesper_knowledge::artifacts::review_snapshot::decode_review_snapshot(
+                &s.png_base64,
+                &s.renderer,
+                &s.source_sha256,
+            )
+            .map(|d| vesper_runner::runs::mockups::ReviewSnapshot {
+                png: d.png,
+                renderer: d.renderer,
+                source_sha256: d.source_sha256,
+            })
+        })
+        .transpose()
+        .map_err(ApiError::from)?;
+    let a = state
+        .runs
+        .review_mockup(
+            user.workspace_id,
+            user.id,
+            artifact_id,
+            vid,
+            &req.decision,
+            req.note.as_deref().unwrap_or_default(),
+            req.pins
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| vesper_runner::runs::mockups::ReviewPin {
+                    x: p.x,
+                    y: p.y,
+                    text: p.text,
+                })
+                .collect(),
+            snap.as_ref(),
+        )
+        .await
+        .map_err(ApiError::from)?;
+    let a = visible_artifact(&state, user.workspace_id, a.id).await?;
+    let d = artifact_detail(&state, user.workspace_id, &a).await?;
+    Ok(json_response(StatusCode::OK, &d))
 }
 
+/// Go `GetArtifactReviewSnapshot`: the PNG a reviewer saw, scoped like the
+/// version's content.
 async fn get_artifact_version_review_snapshot(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1173,38 +1503,87 @@ async fn get_artifact_version_review_snapshot(
     let user = acting_user(&ext)?;
     let artifact_id = parse_uuid(&id, "id")?;
     let vid = parse_uuid(&version_id, "versionId")?;
-    let row = sqlx::query(
-        "SELECT v.id, v.version_number, v.review_status, v.created_at \
-         FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id \
-         WHERE a.workspace_id = $1 AND a.id = $2 AND v.id = $3",
-    )
-    .bind(user.workspace_id)
-    .bind(artifact_id)
-    .bind(vid)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("get review snapshot", e))?
-    .ok_or_else(|| {
+    let v = visible_version(&state, user.workspace_id, artifact_id, vid).await?;
+    let not_found = || {
         ApiError::new(
             StatusCode::NOT_FOUND,
             ErrorCode::NotFound,
-            "version not found",
+            "snapshot not found",
         )
+    };
+    let key = v.review_snapshot_key.clone().ok_or_else(not_found)?;
+    let mut obj = state.blobs.get(ARTIFACT_BUCKET, &key).await.map_err(|e| {
+        if matches!(e, vesper_core::blob::BlobError::NotFound) {
+            not_found()
+        } else {
+            ApiError::internal("read review snapshot", e)
+        }
     })?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({
-            "version_id": row.get::<Uuid, _>("id"),
-            "version_number": row.get::<i32, _>("version_number"),
-            "review_status": row.get::<Option<String>, _>("review_status"),
-            "created_at": row.get::<DateTime<Utc>, _>("created_at"),
-        }),
+    let mut buf = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut obj.body, &mut buf)
+        .await
+        .map_err(|e| ApiError::internal("stream review snapshot", e))?;
+    Ok(content_response(
+        buf,
+        "image/png",
+        &format!("review-{}.png", v.label),
+        true,
+        Some("private, max-age=300"),
     ))
 }
 
 // ---------------------------------------------------------------------------
 // 2. Canvases
 // ---------------------------------------------------------------------------
+
+/// Go `myDesign`/`myDeck`/`GetMyCanvas`: one of the person's canvases, and
+/// only of `kind` when one is given. 404 for anyone else's.
+async fn my_canvas(
+    state: &AppState,
+    user: &vesper_db::identity::User,
+    id: Uuid,
+    kind: Option<&str>,
+) -> Result<vesper_knowledge::slides::MyCanvas, ApiError> {
+    let cv = vesper_knowledge::slides::get_my_canvas(&state.pool, id, user.workspace_id, user.id)
+        .await
+        .map_err(ApiError::from)?;
+    match cv {
+        Some(cv) if kind.is_none_or(|k| cv.kind == k) => Ok(cv),
+        _ => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "canvas not found",
+        )),
+    }
+}
+
+/// Go `myCanvasOut`: what creating a doc, design or deck answers.
+fn created_canvas_json(
+    cv: &vesper_db::models::ChatCanvase,
+    chat: &vesper_db::models::ChatSession,
+) -> Value {
+    json!({
+        "id": cv.id,
+        "kind": cv.kind,
+        "title": cv.title,
+        "chat_id": chat.id,
+        "chat_title": chat.title,
+        "updated_at": cv.updated_at,
+    })
+}
+
+/// The `MyCanvas` schema.
+fn my_canvas_json(cv: &vesper_knowledge::slides::MyCanvas) -> Value {
+    json!({
+        "id": cv.id,
+        "kind": cv.kind,
+        "title": cv.title,
+        "chat_id": cv.chat_id,
+        "chat_title": cv.chat_title,
+        "updated_at": cv.updated_at,
+        "reviewed_seq": cv.reviewed_seq,
+    })
+}
 
 async fn get_my_canvas(
     State(state): State<AppState>,
@@ -1213,30 +1592,26 @@ async fn get_my_canvas(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let cid = parse_uuid(&canvas_id, "canvasId")?;
-    let row = sqlx::query(
-        "SELECT c.id, c.chat_id, c.kind, c.title, c.current_version, c.body, c.created_at, c.updated_at \
-         FROM chat_canvases c JOIN chat_sessions s ON s.id = c.chat_id \
-         WHERE c.id = $1 AND s.workspace_id = $2",
+    let cv = my_canvas(&state, user, cid, None).await?;
+    Ok(json_response(StatusCode::OK, &my_canvas_json(&cv)))
+}
+
+/// Go `ownChat`: the chat in the person's workspace, and only if they made it.
+async fn own_chat_id(
+    state: &AppState,
+    user: &vesper_db::identity::User,
+    id: Uuid,
+) -> Result<Uuid, ApiError> {
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM chat_sessions WHERE id = $1 AND workspace_id = $2 AND created_by = $3",
     )
-    .bind(cid)
+    .bind(id)
     .bind(user.workspace_id)
+    .bind(user.id)
     .fetch_optional(&state.pool)
     .await
-    .map_err(|e| ApiError::internal("get canvas", e))?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "canvas not found"))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({
-            "id": row.get::<Uuid, _>("id"),
-            "chat_id": row.get::<Uuid, _>("chat_id"),
-            "kind": row.get::<String, _>("kind"),
-            "title": row.get::<String, _>("title"),
-            "current_version": row.get::<i32, _>("current_version"),
-            "body": row.get::<String, _>("body"),
-            "created_at": row.get::<DateTime<Utc>, _>("created_at"),
-            "updated_at": row.get::<DateTime<Utc>, _>("updated_at"),
-        }),
-    ))
+    .map_err(|e| ApiError::internal("own chat", e))?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "chat not found"))
 }
 
 async fn list_chat_canvases(
@@ -1246,13 +1621,14 @@ async fn list_chat_canvases(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let chat_id = parse_uuid(&id, "id")?;
+    let chat_id = own_chat_id(&state, user, chat_id).await?;
+    // Go `ListChatCanvases`: oldest first, each with its current version number.
     let rows = sqlx::query(
-        "SELECT c.id, c.chat_id, c.kind, c.title, c.current_version, c.created_at, c.updated_at \
-         FROM chat_canvases c JOIN chat_sessions s ON s.id = c.chat_id \
-         WHERE c.chat_id = $1 AND s.workspace_id = $2 ORDER BY c.updated_at DESC",
+        "SELECT c.id, c.kind, c.title, c.created_at, c.updated_at, \
+         (SELECT max(v.seq) FROM chat_canvas_versions v WHERE v.canvas_id = c.id)::int AS seq \
+         FROM chat_canvases c WHERE c.session_id = $1 ORDER BY c.created_at, c.id",
     )
     .bind(chat_id)
-    .bind(user.workspace_id)
     .fetch_all(&state.pool)
     .await
     .map_err(|e| ApiError::internal("list chat canvases", e))?;
@@ -1261,10 +1637,9 @@ async fn list_chat_canvases(
         .map(|r| {
             json!({
                 "id": r.get::<Uuid, _>("id"),
-                "chat_id": r.get::<Uuid, _>("chat_id"),
                 "kind": r.get::<String, _>("kind"),
                 "title": r.get::<String, _>("title"),
-                "current_version": r.get::<i32, _>("current_version"),
+                "seq": r.get::<Option<i32>, _>("seq").unwrap_or(0),
                 "created_at": r.get::<DateTime<Utc>, _>("created_at"),
                 "updated_at": r.get::<DateTime<Utc>, _>("updated_at"),
             })
@@ -1276,71 +1651,163 @@ async fn list_chat_canvases(
     ))
 }
 
+#[derive(Deserialize, Default)]
+struct ChatCanvasQuery {
+    seq: Option<i32>,
+}
+
 async fn get_chat_canvas(
     State(state): State<AppState>,
     ext: Extensions,
     Path((id, canvas_id)): Path<(String, String)>,
+    Query(q): Query<ChatCanvasQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
     let chat_id = parse_uuid(&id, "id")?;
     let cid = parse_uuid(&canvas_id, "canvasId")?;
-    let row = sqlx::query(
-        "SELECT c.id, c.chat_id, c.kind, c.title, c.current_version, c.body, c.created_at, c.updated_at \
-         FROM chat_canvases c JOIN chat_sessions s ON s.id = c.chat_id \
-         WHERE c.chat_id = $1 AND c.id = $2 AND s.workspace_id = $3",
+    let chat_id = own_chat_id(&state, user, chat_id).await?;
+    let not_found = || {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "canvas not found",
+        )
+    };
+    let cv = sqlx::query(
+        "SELECT id, kind, title, created_at, updated_at, promoted_artifact_id \
+         FROM chat_canvases WHERE id = $1 AND session_id = $2",
     )
-    .bind(chat_id)
     .bind(cid)
-    .bind(user.workspace_id)
+    .bind(chat_id)
     .fetch_optional(&state.pool)
     .await
     .map_err(|e| ApiError::internal("get chat canvas", e))?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "canvas not found"))?;
+    .ok_or_else(not_found)?;
+    // Go `LatestChatCanvasVersion`, then `GetChatCanvasVersion` for ?seq=.
+    let cur_seq: i32 = sqlx::query_scalar(
+        "SELECT seq FROM chat_canvas_versions WHERE canvas_id = $1 ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(cid)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("latest canvas version", e))?
+    .ok_or_else(not_found)?;
+    let viewing_seq = q.seq.unwrap_or(cur_seq);
+    let body: String = sqlx::query_scalar(
+        "SELECT body FROM chat_canvas_versions WHERE canvas_id = $1 AND seq = $2",
+    )
+    .bind(cid)
+    .bind(viewing_seq)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("get canvas version", e))?
+    .ok_or_else(not_found)?;
+    // Go `ListChatCanvasVersions`: newest first, without bodies.
+    let versions: Vec<Value> = sqlx::query(
+        "SELECT seq, note, author_type, created_at FROM chat_canvas_versions \
+         WHERE canvas_id = $1 ORDER BY seq DESC",
+    )
+    .bind(cid)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("list canvas versions", e))?
+    .into_iter()
+    .map(|r| {
+        json!({
+            "seq": r.get::<i32, _>("seq"),
+            "note": r.get::<String, _>("note"),
+            "author_type": r.get::<String, _>("author_type"),
+            "created_at": r.get::<DateTime<Utc>, _>("created_at"),
+        })
+    })
+    .collect();
     Ok(json_response(
         StatusCode::OK,
         &json!({
-            "id": row.get::<Uuid, _>("id"),
-            "chat_id": row.get::<Uuid, _>("chat_id"),
-            "kind": row.get::<String, _>("kind"),
-            "title": row.get::<String, _>("title"),
-            "current_version": row.get::<i32, _>("current_version"),
-            "body": row.get::<String, _>("body"),
-            "created_at": row.get::<DateTime<Utc>, _>("created_at"),
-            "updated_at": row.get::<DateTime<Utc>, _>("updated_at"),
+            "id": cv.get::<Uuid, _>("id"),
+            "kind": cv.get::<String, _>("kind"),
+            "title": cv.get::<String, _>("title"),
+            "seq": cur_seq,
+            "created_at": cv.get::<DateTime<Utc>, _>("created_at"),
+            "updated_at": cv.get::<DateTime<Utc>, _>("updated_at"),
+            "viewing_seq": viewing_seq,
+            "promoted_artifact_id": cv.get::<Option<Uuid>, _>("promoted_artifact_id"),
+            "body": body,
+            "versions": versions,
         }),
     ))
 }
 
+/// Go `toCanvasComment`.
+fn canvas_comment_json(r: &vesper_db::models::ChatCanvasComment) -> Value {
+    json!({
+        "id": r.id,
+        "parent_id": r.parent_id,
+        "seq": r.seq,
+        "author_type": r.author_type,
+        "body": r.body,
+        "anchor": r.anchor,
+        "target_lost": r.target_lost,
+        "status": r.status,
+        "suggestion": r.suggestion,
+        "created_at": r.created_at,
+    })
+}
+
+/// Go `ownChat` plus `GetChatCanvas`: the canvas must be on one of the
+/// caller's chats.
+async fn own_canvas(
+    state: &AppState,
+    user: &vesper_db::identity::User,
+    chat: Uuid,
+    canvas: Uuid,
+) -> Result<(Uuid, Uuid), ApiError> {
+    let chat = own_chat_id(state, user, chat).await?;
+    sqlx::query_scalar::<_, Uuid>("SELECT id FROM chat_canvases WHERE id = $1 AND session_id = $2")
+        .bind(canvas)
+        .bind(chat)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("get chat canvas", e))?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "canvas not found",
+            )
+        })?;
+    Ok((chat, canvas))
+}
+
+fn canvas_actor(user: &vesper_db::identity::User) -> vesper_knowledge::canvas::Actor {
+    vesper_knowledge::canvas::Actor {
+        kind: "user".to_owned(),
+        id: user.id,
+    }
+}
+
+/// Go `ListChatCanvasComments`.
 async fn list_canvas_comments(
     State(state): State<AppState>,
     ext: Extensions,
     Path((id, canvas_id)): Path<(String, String)>,
 ) -> Handled {
-    let _user = acting_user(&ext)?;
-    let _chat_id = parse_uuid(&id, "id")?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    let rows = sqlx::query(
-        "SELECT id, canvas_id, author_user_id, body, resolved, created_at, updated_at \
-         FROM chat_canvas_comments WHERE canvas_id = $1 ORDER BY created_at ASC",
+    let user = acting_user(&ext)?;
+    let (_chat, cid) = own_canvas(
+        &state,
+        user,
+        parse_uuid(&id, "id")?,
+        parse_uuid(&canvas_id, "canvasId")?,
+    )
+    .await?;
+    let rows = sqlx::query_as::<_, vesper_db::models::ChatCanvasComment>(
+        "SELECT * FROM chat_canvas_comments WHERE canvas_id = $1 ORDER BY created_at, id",
     )
     .bind(cid)
     .fetch_all(&state.pool)
     .await
     .map_err(|e| ApiError::internal("list canvas comments", e))?;
-    let comments: Vec<Value> = rows
-        .into_iter()
-        .map(|r| {
-            json!({
-                "id": r.get::<Uuid, _>("id"),
-                "canvas_id": r.get::<Uuid, _>("canvas_id"),
-                "author_user_id": r.get::<Option<Uuid>, _>("author_user_id"),
-                "body": r.get::<String, _>("body"),
-                "resolved": r.get::<bool, _>("resolved"),
-                "created_at": r.get::<DateTime<Utc>, _>("created_at"),
-                "updated_at": r.get::<DateTime<Utc>, _>("updated_at"),
-            })
-        })
-        .collect();
+    let comments: Vec<Value> = rows.iter().map(canvas_comment_json).collect();
     Ok(json_response(
         StatusCode::OK,
         &json!({ "comments": comments }),
@@ -1351,9 +1818,22 @@ async fn list_canvas_comments(
 struct CreateCanvasCommentReq {
     body: String,
     #[serde(default)]
-    anchor: Option<Value>,
+    seq: Option<i32>,
+    #[serde(default)]
+    parent_id: Option<Uuid>,
+    #[serde(default)]
+    start: Option<i64>,
+    #[serde(default)]
+    end: Option<i64>,
+    #[serde(default)]
+    vid: Option<String>,
+    #[serde(default)]
+    node: Option<String>,
+    #[serde(default)]
+    point: Option<vesper_knowledge::canvas::Point>,
 }
 
+/// Go `CreateChatCanvasComment`.
 async fn create_canvas_comment(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1361,121 +1841,109 @@ async fn create_canvas_comment(
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let _chat_id = parse_uuid(&id, "id")?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    let req: CreateCanvasCommentReq = decode_json(body, MAX_JSON_BODY).await?;
-    let comment_id = Uuid::now_v7();
-    let anchor = req.anchor.unwrap_or_else(|| json!({}));
-    sqlx::query(
-        "INSERT INTO chat_canvas_comments (id, canvas_id, author_user_id, body, anchor) \
-         VALUES ($1, $2, $3, $4, $5)",
+    let (chat, cid) = own_canvas(
+        &state,
+        user,
+        parse_uuid(&id, "id")?,
+        parse_uuid(&canvas_id, "canvasId")?,
     )
-    .bind(comment_id)
-    .bind(cid)
-    .bind(user.id)
-    .bind(&req.body)
-    .bind(&anchor)
-    .execute(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("create canvas comment", e))?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({ "id": comment_id, "canvas_id": cid, "body": req.body, "resolved": false }),
-    ))
-}
-
-async fn send_canvas_comments(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path((id, canvas_id)): Path<(String, String)>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let _chat_id = parse_uuid(&id, "id")?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "canvas_id": cid, "sent": true }),
-    ))
+    .await?;
+    let req: CreateCanvasCommentReq = decode_json(body, MAX_JSON_BODY).await?;
+    let input = vesper_knowledge::canvas::NewComment {
+        seq: req.seq.unwrap_or_default(),
+        parent_id: req.parent_id,
+        start: req.start,
+        end: req.end,
+        vid: req.vid.unwrap_or_default(),
+        node: req.node.unwrap_or_default(),
+        point: req.point,
+        body: req.body,
+    };
+    let r = canvas_service(&state)
+        .add_comment(chat, cid, input, &canvas_actor(user))
+        .await
+        .map_err(ApiError::from)?;
+    Ok(json_response(StatusCode::CREATED, &canvas_comment_json(&r)))
 }
 
 #[derive(Deserialize)]
 struct UpdateCanvasCommentReq {
-    body: Option<String>,
-    resolved: Option<bool>,
+    status: String,
 }
 
+/// Go `UpdateChatCanvasComment`.
 async fn update_canvas_comment(
     State(state): State<AppState>,
     ext: Extensions,
     Path((id, canvas_id, comment_id)): Path<(String, String, String)>,
     body: Body,
 ) -> Handled {
-    let _user = acting_user(&ext)?;
-    let _chat_id = parse_uuid(&id, "id")?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
+    let user = acting_user(&ext)?;
+    let (chat, cid) = own_canvas(
+        &state,
+        user,
+        parse_uuid(&id, "id")?,
+        parse_uuid(&canvas_id, "canvasId")?,
+    )
+    .await?;
     let cmid = parse_uuid(&comment_id, "commentId")?;
     let req: UpdateCanvasCommentReq = decode_json(body, MAX_JSON_BODY).await?;
-    let res = sqlx::query(
-        "UPDATE chat_canvas_comments SET body = COALESCE($1, body), \
-         resolved = COALESCE($2, resolved), updated_at = now() \
-         WHERE id = $3 AND canvas_id = $4",
-    )
-    .bind(req.body)
-    .bind(req.resolved)
-    .bind(cmid)
-    .bind(cid)
-    .execute(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("update canvas comment", e))?;
-    if res.rows_affected() == 0 {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "comment not found",
-        ));
-    }
-    Ok(json_response(StatusCode::OK, &json!({ "id": cmid })))
+    let r = canvas_service(&state)
+        .set_status(chat, cid, cmid, &req.status)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(json_response(StatusCode::OK, &canvas_comment_json(&r)))
 }
 
+/// Go `DeleteChatCanvasComment`: only a draft can be deleted.
 async fn delete_canvas_comment(
     State(state): State<AppState>,
     ext: Extensions,
     Path((id, canvas_id, comment_id)): Path<(String, String, String)>,
 ) -> Handled {
-    let _user = acting_user(&ext)?;
-    let _chat_id = parse_uuid(&id, "id")?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
+    let user = acting_user(&ext)?;
+    let (chat, cid) = own_canvas(
+        &state,
+        user,
+        parse_uuid(&id, "id")?,
+        parse_uuid(&canvas_id, "canvasId")?,
+    )
+    .await?;
     let cmid = parse_uuid(&comment_id, "commentId")?;
-    sqlx::query("DELETE FROM chat_canvas_comments WHERE id = $1 AND canvas_id = $2")
-        .bind(cmid)
-        .bind(cid)
-        .execute(&state.pool)
+    canvas_service(&state)
+        .delete_draft(chat, cid, cmid)
         .await
-        .map_err(|e| ApiError::internal("delete canvas comment", e))?;
+        .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+/// Go `ApplyChatCanvasComment`.
 async fn apply_canvas_comment(
     State(state): State<AppState>,
     ext: Extensions,
     Path((id, canvas_id, comment_id)): Path<(String, String, String)>,
 ) -> Handled {
-    let _user = acting_user(&ext)?;
-    let _chat_id = parse_uuid(&id, "id")?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    let cmid = parse_uuid(&comment_id, "commentId")?;
-    sqlx::query(
-        "UPDATE chat_canvas_comments SET resolved = true, updated_at = now() \
-         WHERE id = $1 AND canvas_id = $2",
+    let user = acting_user(&ext)?;
+    let (chat, cid) = own_canvas(
+        &state,
+        user,
+        parse_uuid(&id, "id")?,
+        parse_uuid(&canvas_id, "canvasId")?,
     )
-    .bind(cmid)
-    .bind(cid)
-    .execute(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("apply canvas comment", e))?;
+    .await?;
+    let cmid = parse_uuid(&comment_id, "commentId")?;
+    let v = canvas_service(&state)
+        .apply_suggestion(chat, cid, cmid, &canvas_actor(user))
+        .await
+        .map_err(ApiError::from)?;
     Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": cmid, "applied": true }),
+        StatusCode::CREATED,
+        &json!({
+            "seq": v.seq,
+            "note": v.note,
+            "author_type": v.author_type,
+            "created_at": v.created_at,
+        }),
     ))
 }
 
@@ -1569,25 +2037,37 @@ async fn create_chat_canvas_version(
 
 async fn list_designs(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
+    // Go `ListUserDesigns`.
     let rows = sqlx::query(
-        "SELECT c.id, c.chat_id, c.title, c.current_version, c.created_at, c.updated_at \
-         FROM chat_canvases c JOIN chat_sessions s ON s.id = c.chat_id \
-         WHERE s.workspace_id = $1 AND c.kind = 'design' ORDER BY c.updated_at DESC",
+        "SELECT cv.id, cv.title, cv.updated_at, c.id AS chat_id, v.seq, v.body, \
+         (SELECT count(*) FROM design_proposals p WHERE p.canvas_id = cv.id AND p.status = 'pending')::int AS pending_proposals, \
+         EXISTS (SELECT 1 FROM chat_canvas_versions a WHERE a.canvas_id = cv.id AND a.author_type = 'agent') AS persona_edited \
+         FROM chat_canvases cv \
+         JOIN chat_sessions c ON c.id = cv.session_id \
+         JOIN LATERAL (SELECT seq, body FROM chat_canvas_versions WHERE canvas_id = cv.id ORDER BY seq DESC LIMIT 1) v ON true \
+         WHERE c.workspace_id = $1 AND c.created_by = $2 AND cv.kind = 'design' AND NOT c.hidden \
+         ORDER BY cv.updated_at DESC, cv.id DESC LIMIT 200",
     )
     .bind(user.workspace_id)
+    .bind(user.id)
     .fetch_all(&state.pool)
     .await
     .map_err(|e| ApiError::internal("list designs", e))?;
     let designs: Vec<Value> = rows
         .into_iter()
         .map(|r| {
+            let (pages, frames) =
+                vesper_knowledge::design::ops::summary(&r.get::<String, _>("body"));
             json!({
                 "id": r.get::<Uuid, _>("id"),
-                "chat_id": r.get::<Uuid, _>("chat_id"),
                 "title": r.get::<String, _>("title"),
-                "current_version": r.get::<i32, _>("current_version"),
-                "created_at": r.get::<DateTime<Utc>, _>("created_at"),
+                "chat_id": r.get::<Uuid, _>("chat_id"),
                 "updated_at": r.get::<DateTime<Utc>, _>("updated_at"),
+                "seq": r.get::<i32, _>("seq"),
+                "pages": pages,
+                "frames": frames,
+                "pending_proposals": r.get::<i32, _>("pending_proposals"),
+                "persona_edited": r.get::<bool, _>("persona_edited"),
             })
         })
         .collect();
@@ -1612,13 +2092,10 @@ async fn create_design(State(state): State<AppState>, ext: Extensions, body: Bod
     let created = svc
         .create(user.workspace_id, user.id, &req.title, &req.starter)
         .await
-        .map_err(|e| map_err("create design", e))?;
+        .map_err(ApiError::from)?;
     Ok(json_response(
         StatusCode::CREATED,
-        &json!({
-            "canvas": canvas_json(&created.0),
-            "chat": chat_session_json(&created.1),
-        }),
+        &created_canvas_json(&created.0, &created.1),
     ))
 }
 
@@ -1627,12 +2104,79 @@ async fn get_design(
     ext: Extensions,
     Path(canvas_id): Path<String>,
 ) -> Handled {
-    get_my_canvas(State(state), ext, Path(canvas_id)).await
+    let user = acting_user(&ext)?;
+    let cid = parse_uuid(&canvas_id, "canvasId")?;
+    let cv = my_canvas(&state, user, cid, Some("design")).await?;
+    // Go `LatestChatCanvasVersion`, `GetDesignSettings`, `ListDesignProposals`
+    // (pending). Go also publishes a settled persona draft first; not ported here.
+    let seq: i32 = sqlx::query_scalar(
+        "SELECT seq FROM chat_canvas_versions WHERE canvas_id = $1 ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(cid)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("latest design version", e))?
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "canvas not found",
+        )
+    })?;
+    let (direct_edit, persona_paused): (bool, bool) = sqlx::query_as(
+        "SELECT COALESCE(s.direct_edit, false), COALESCE(s.persona_paused, false) \
+         FROM chat_canvases cv LEFT JOIN design_settings s ON s.canvas_id = cv.id WHERE cv.id = $1",
+    )
+    .bind(cid)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("get design settings", e))?;
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT 1 FROM design_proposals \
+         WHERE canvas_id = $1 AND status = 'pending' LIMIT 200) p",
+    )
+    .bind(cid)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("count design proposals", e))?;
+    let mut out = my_canvas_json(&cv);
+    out["seq"] = json!(seq);
+    out["settings"] = json!({ "direct_edit": direct_edit, "persona_paused": persona_paused });
+    out["pending_proposals"] = json!(pending);
+    Ok(json_response(StatusCode::OK, &out))
 }
 
 #[derive(Deserialize)]
 struct RenameCanvasReq {
     title: String,
+}
+
+/// Go `RenameDesign`/`RenameDeck`: renames one of the person's canvases of
+/// `kind` and returns it as `MyCanvas`.
+async fn rename_my_canvas(
+    state: &AppState,
+    ext: &Extensions,
+    canvas_id: &str,
+    body: Body,
+    kind: &str,
+) -> Handled {
+    let user = acting_user(ext)?;
+    let cid = parse_uuid(canvas_id, "canvasId")?;
+    let cv = my_canvas(state, user, cid, Some(kind)).await?;
+    let req: RenameCanvasReq = decode_json(body, MAX_JSON_BODY).await?;
+    if kind == "deck" {
+        slides_service(state)
+            .rename(&cv, &req.title)
+            .await
+            .map_err(ApiError::from)?;
+    } else {
+        designs_service(state)
+            .rename(&cv, &req.title)
+            .await
+            .map_err(ApiError::from)?;
+    }
+    let cv = my_canvas(state, user, cid, Some(kind)).await?;
+    Ok(json_response(StatusCode::OK, &my_canvas_json(&cv)))
 }
 
 async fn patch_design(
@@ -1641,23 +2185,7 @@ async fn patch_design(
     Path(canvas_id): Path<String>,
     body: Body,
 ) -> Handled {
-    let user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    let req: RenameCanvasReq = decode_json(body, MAX_JSON_BODY).await?;
-    sqlx::query(
-        "UPDATE chat_canvases c SET title = $1, updated_at = now() \
-         FROM chat_sessions s WHERE c.chat_id = s.id AND c.id = $2 AND s.workspace_id = $3",
-    )
-    .bind(req.title.trim())
-    .bind(cid)
-    .bind(user.workspace_id)
-    .execute(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("patch design", e))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": cid, "title": req.title.trim() }),
-    ))
+    rename_my_canvas(&state, &ext, &canvas_id, body, "design").await
 }
 
 async fn delete_design(
@@ -1667,15 +2195,18 @@ async fn delete_design(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let cid = parse_uuid(&canvas_id, "canvasId")?;
-    sqlx::query(
-        "DELETE FROM chat_canvases c USING chat_sessions s \
-         WHERE c.chat_id = s.id AND c.id = $1 AND s.workspace_id = $2",
-    )
-    .bind(cid)
-    .bind(user.workspace_id)
-    .execute(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("delete design", e))?;
+    let cv = my_canvas(&state, user, cid, Some("design")).await?;
+    state
+        .runs
+        .delete_app_canvas(
+            user.workspace_id,
+            user.id,
+            cv.chat_id,
+            cv.id,
+            vesper_knowledge::designs::APP_NAME,
+        )
+        .await
+        .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -1749,32 +2280,6 @@ async fn get_design_asset(
         .into_response())
 }
 
-async fn duplicate_design(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({ "source_canvas_id": cid }),
-    ))
-}
-
-async fn save_design_to_library(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({ "canvas_id": cid, "saved": true }),
-    ))
-}
-
 async fn list_design_proposals(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1808,33 +2313,6 @@ async fn list_design_proposals(
     ))
 }
 
-async fn resolve_design_proposal(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path((canvas_id, proposal_id)): Path<(String, String)>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    let pid = parse_uuid(&proposal_id, "proposalId")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "canvas_id": cid, "proposal_id": pid, "resolved": true }),
-    ))
-}
-
-async fn render_design(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "canvas_id": cid, "svg": "" }),
-    ))
-}
-
 #[derive(Deserialize)]
 struct PatchDesignSettingsReq {
     direct_edit: Option<bool>,
@@ -1860,29 +2338,17 @@ async fn patch_design_settings(
     ))
 }
 
-async fn create_design_version(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({ "canvas_id": cid }),
-    ))
-}
-
 async fn get_design_version(
     State(state): State<AppState>,
     ext: Extensions,
     Path((canvas_id, seq)): Path<(String, i32)>,
 ) -> Handled {
-    let _user = acting_user(&ext)?;
+    let user = acting_user(&ext)?;
     let cid = parse_uuid(&canvas_id, "canvasId")?;
+    my_canvas(&state, user, cid, Some("design")).await?;
     let row = sqlx::query(
-        "SELECT version, body, note, created_at FROM chat_canvas_versions \
-         WHERE canvas_id = $1 AND version = $2",
+        "SELECT seq, body, note, author_type, created_at FROM chat_canvas_versions \
+         WHERE canvas_id = $1 AND seq = $2",
     )
     .bind(cid)
     .bind(seq)
@@ -1899,11 +2365,11 @@ async fn get_design_version(
     Ok(json_response(
         StatusCode::OK,
         &json!({
-            "canvas_id": cid,
-            "version": row.get::<i32, _>("version"),
-            "body": row.get::<String, _>("body"),
-            "note": row.get::<Option<String>, _>("note"),
+            "seq": row.get::<i32, _>("seq"),
+            "note": row.get::<String, _>("note"),
+            "author_type": row.get::<String, _>("author_type"),
             "created_at": row.get::<DateTime<Utc>, _>("created_at"),
+            "body": row.get::<String, _>("body"),
         }),
     ))
 }
@@ -1921,56 +2387,21 @@ struct CreateDocReq {
 async fn create_doc(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let req: CreateDocReq = decode_json(body, MAX_JSON_BODY).await?;
+    if req.title.chars().count() > 200 {
+        return Err(vesper_core::error::AppError::invalid(
+            "title",
+            "must be at most 200 characters",
+        )
+        .into());
+    }
     let svc = docs_service(&state);
     let created = svc
         .create(user.workspace_id, user.id, &req.title)
         .await
-        .map_err(|e| map_err("create doc", e))?;
+        .map_err(ApiError::from)?;
     Ok(json_response(
         StatusCode::CREATED,
-        &json!({
-            "canvas": canvas_json(&created.0),
-            "chat": chat_session_json(&created.1),
-        }),
-    ))
-}
-
-async fn save_doc_to_library(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({ "canvas_id": cid, "saved": true }),
-    ))
-}
-
-async fn mark_doc_reviewed(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "canvas_id": cid, "reviewed": true }),
-    ))
-}
-
-async fn save_doc_to_wiki(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({ "canvas_id": cid, "saved": true }),
+        &created_canvas_json(&created.0, &created.1),
     ))
 }
 
@@ -1978,60 +2409,234 @@ async fn save_doc_to_wiki(
 // 5. Highlights & Link Previews
 // ---------------------------------------------------------------------------
 
-async fn list_highlights(State(state): State<AppState>, ext: Extensions) -> Handled {
+#[derive(Deserialize)]
+struct HighlightsQuery {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+/// Go `GetHighlights`: the caller's persona reply turns grouped by recorded
+/// routing decisions (Go `HighlightsBuckets`). Never includes message text.
+async fn list_highlights(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Query(q): Query<HighlightsQuery>,
+) -> Handled {
     let user = acting_user(&ext)?;
+    let day = |v: &Option<String>, field: &str| -> Result<chrono::NaiveDate, ApiError> {
+        v.as_deref()
+            .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+            .ok_or_else(|| {
+                ApiError::with_field(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorCode::Invalid,
+                    format!("{field} must be YYYY-MM-DD"),
+                    field,
+                )
+            })
+    };
+    let from = day(&q.from, "from")?;
+    let to = day(&q.to, "to")?;
+    if to < from || (to - from).num_days() >= 366 {
+        return Err(ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            "choose a range of 1 to 366 days",
+            "to",
+        ));
+    }
+    let utc = |d: chrono::NaiveDate| d.and_time(chrono::NaiveTime::MIN).and_utc();
     let rows = sqlx::query(
-        "SELECT id, title, summary, kind, created_at FROM highlights \
-         WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 50",
+        "WITH replies AS ( \
+           SELECT DISTINCT ON (coalesce(m.run_turn_id, m.id)) \
+             m.created_at, \
+             coalesce(p.id::text, '')::text AS persona_id, \
+             coalesce(p.name, 'Unknown persona')::text AS persona, \
+             coalesce(m.harness, '')::text AS harness, coalesce(m.model, '')::text AS model, \
+             coalesce(t.effort, '')::text AS effort, coalesce(t.effort_level, '')::text AS effort_level, \
+             coalesce(t.effort_reasons, '{}'::text[])::text[] AS reasons, \
+             CASE WHEN t.status = 'done' AND t.ended_at >= t.process_started_at \
+               THEN (extract(epoch FROM (t.ended_at - t.process_started_at)) * 1000)::bigint END AS duration_ms \
+           FROM chat_messages m \
+           JOIN chat_sessions c ON c.id = m.session_id \
+           JOIN runs r ON r.id = m.run_id AND r.workspace_id = c.workspace_id AND r.purpose IN ('chat', 'space_coordinator') \
+           LEFT JOIN run_turns t ON t.id = m.run_turn_id AND t.run_id = r.id \
+           LEFT JOIN personas p ON p.id = m.persona_id AND p.workspace_id = c.workspace_id AND p.user_id = c.created_by \
+           WHERE c.workspace_id = $1 AND c.created_by = $2 \
+             AND m.role = 'assistant' \
+             AND m.created_at < $4::timestamptz \
+           ORDER BY coalesce(m.run_turn_id, m.id), m.seq \
+         ) \
+         SELECT persona_id, persona, harness, model, effort, effort_level, reasons, \
+           count(*)::bigint AS turns, coalesce(sum(duration_ms), 0)::bigint AS duration_ms, \
+           count(duration_ms)::bigint AS timed_turns \
+         FROM replies \
+         WHERE created_at >= $3::timestamptz \
+         GROUP BY persona_id, persona, harness, model, effort, effort_level, reasons \
+         ORDER BY persona_id, harness, model, effort, effort_level, reasons",
     )
     .bind(user.workspace_id)
+    .bind(user.id)
+    .bind(utc(from))
+    .bind(utc(to) + chrono::Duration::days(1))
     .fetch_all(&state.pool)
     .await
-    .unwrap_or_default();
-    let items: Vec<Value> = rows
+    .map_err(|e| ApiError::internal("highlights buckets", e))?;
+    let buckets: Vec<Value> = rows
         .into_iter()
         .map(|r| {
             json!({
-                "id": r.get::<Uuid, _>("id"),
-                "title": r.get::<String, _>("title"),
-                "summary": r.get::<String, _>("summary"),
-                "kind": r.get::<String, _>("kind"),
-                "created_at": r.get::<DateTime<Utc>, _>("created_at"),
+                "persona_id": r.get::<String, _>("persona_id"),
+                "persona": r.get::<String, _>("persona"),
+                "harness": r.get::<String, _>("harness"),
+                "model": r.get::<String, _>("model"),
+                "effort": r.get::<String, _>("effort"),
+                "effort_level": r.get::<String, _>("effort_level"),
+                "reasons": r.get::<Vec<String>, _>("reasons"),
+                "turns": r.get::<i64, _>("turns"),
+                "duration_ms": r.get::<i64, _>("duration_ms"),
+                "timed_turns": r.get::<i64, _>("timed_turns"),
             })
         })
         .collect();
     Ok(json_response(
         StatusCode::OK,
-        &json!({ "highlights": items }),
+        &json!({ "buckets": buckets }),
     ))
 }
 
+/// How long a fetch that found nothing waits before another try (Go
+/// `linkPreviewRetry`).
+const LINK_PREVIEW_RETRY: chrono::Duration = chrono::Duration::hours(24);
+
+/// Go `linkPreviewKey`.
+fn link_preview_key(ws: Uuid, url: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("link-previews/{ws}/{}", hex::encode(Sha256::digest(url)))
+}
+
+/// Go `linkPreview`: the stored preview, fetched the first time.
+async fn link_preview(
+    state: &AppState,
+    ws: Uuid,
+    url: &str,
+) -> Result<vesper_db::models::LinkPreview, ApiError> {
+    let db = |e: sqlx::Error| ApiError::internal("link preview", e);
+    let row = sqlx::query_as::<_, vesper_db::models::LinkPreview>(
+        "SELECT * FROM link_previews WHERE workspace_id = $1 AND url = $2",
+    )
+    .bind(ws)
+    .bind(url)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(db)?;
+    if let Some(r) = row
+        && (!r.title.is_empty()
+            || !r.blob_key.is_empty()
+            || Utc::now() - r.fetched_at < LINK_PREVIEW_RETRY)
+    {
+        return Ok(r);
+    }
+    let p = state.services.link_preview_fetcher.fetch(url).await;
+    let mut key = String::new();
+    if let Some(img) = &p.image {
+        key = link_preview_key(ws, url);
+        state
+            .blobs
+            .put(
+                ARTIFACT_BUCKET,
+                &key,
+                std::io::Cursor::new(img.clone()),
+                img.len() as u64,
+                &p.image_type,
+            )
+            .await
+            .map_err(|e| ApiError::internal("store link preview image", e))?;
+    }
+    sqlx::query_as::<_, vesper_db::models::LinkPreview>(
+        "INSERT INTO link_previews (workspace_id, url, kind, title, description, site, video_id, blob_key, image_type) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+         ON CONFLICT (workspace_id, url) DO UPDATE SET kind = EXCLUDED.kind, title = EXCLUDED.title, \
+           description = EXCLUDED.description, site = EXCLUDED.site, video_id = EXCLUDED.video_id, \
+           blob_key = EXCLUDED.blob_key, image_type = EXCLUDED.image_type, fetched_at = now() \
+         RETURNING *",
+    )
+    .bind(ws)
+    .bind(url)
+    .bind(p.kind)
+    .bind(&p.title)
+    .bind(&p.description)
+    .bind(&p.site)
+    .bind(&p.video_id)
+    .bind(&key)
+    .bind(&p.image_type)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(db)
+}
+
+/// Go `ListLinkPreviews`: the cards for the recommend fences in one of the
+/// caller's replies. Only URLs in the stored reply are fetched.
 async fn list_message_link_previews(
     State(state): State<AppState>,
     ext: Extensions,
     Path(message_id): Path<String>,
 ) -> Handled {
-    let _user = acting_user(&ext)?;
+    let user = acting_user(&ext)?;
     let mid = parse_uuid(&message_id, "messageId")?;
-    let rows = sqlx::query(
-        "SELECT id, url, title, description, site_name, image_key \
-         FROM chat_message_link_previews WHERE message_id = $1 ORDER BY position ASC",
+    let msg = sqlx::query_as::<_, (Uuid, String, String)>(
+        "SELECT session_id, role, body_md FROM chat_messages WHERE id = $1",
     )
     .bind(mid)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("get chat message", e))?
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "message not found",
+        )
+    })?;
+    own_chat_id(&state, user, msg.0).await?;
+    if msg.1 != "assistant" {
+        return Ok(json_response(StatusCode::OK, &json!({ "previews": [] })));
+    }
+    let recs = vesper_knowledge::linkpreview::previewable(&msg.2);
+    let rows = futures_util::future::try_join_all(
+        recs.iter()
+            .map(|r| link_preview(&state, user.workspace_id, &r.url)),
+    )
+    .await?;
+    let urls: Vec<String> = recs.iter().map(|r| r.url.clone()).collect();
+    let saved: Vec<String> = sqlx::query_scalar(
+        "SELECT url FROM library_items WHERE workspace_id = $1 AND user_id = $2 \
+         AND kind = 'link' AND url = ANY($3::text[])",
+    )
+    .bind(user.workspace_id)
+    .bind(user.id)
+    .bind(&urls)
     .fetch_all(&state.pool)
     .await
-    .unwrap_or_default();
+    .map_err(|e| ApiError::internal("saved library links", e))?;
     let previews: Vec<Value> = rows
-        .into_iter()
+        .iter()
         .map(|r| {
-            json!({
-                "id": r.get::<Uuid, _>("id"),
-                "url": r.get::<String, _>("url"),
-                "title": r.get::<Option<String>, _>("title"),
-                "description": r.get::<Option<String>, _>("description"),
-                "site_name": r.get::<Option<String>, _>("site_name"),
-                "has_image": r.get::<Option<String>, _>("image_key").is_some(),
-            })
+            let mut p = json!({
+                "url": r.url,
+                "kind": r.kind,
+                "title": r.title,
+                "description": r.description,
+                "site": r.site,
+                "saved": saved.contains(&r.url),
+            });
+            if !r.video_id.is_empty() {
+                p["video_id"] = json!(r.video_id);
+            }
+            if !r.blob_key.is_empty() {
+                p["image_url"] = json!(format!("/api/v1/link-previews/{}/image", r.id));
+            }
+            p
         })
         .collect();
     Ok(json_response(
@@ -2040,37 +2645,32 @@ async fn list_message_link_previews(
     ))
 }
 
+/// Go `GetLinkPreviewImage`: serves the stored image, so the app never
+/// contacts the recommended site just by showing the card.
 async fn get_link_preview_image(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
 ) -> Handled {
-    let _user = acting_user(&ext)?;
+    let user = acting_user(&ext)?;
     let pid = parse_uuid(&id, "id")?;
-    let row = sqlx::query(
-        "SELECT image_key, image_content_type FROM chat_message_link_previews WHERE id = $1",
-    )
-    .bind(pid)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("get link preview image", e))?
-    .ok_or_else(|| {
+    let not_found = || {
         ApiError::new(
             StatusCode::NOT_FOUND,
             ErrorCode::NotFound,
             "preview not found",
         )
-    })?;
-    let key: String = row.get::<Option<String>, _>("image_key").ok_or_else(|| {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "image not found",
-        )
-    })?;
-    let ct: String = row
-        .get::<Option<String>, _>("image_content_type")
-        .unwrap_or_else(|| "image/png".to_owned());
+    };
+    let (key, ct) = sqlx::query_as::<_, (String, String)>(
+        "SELECT blob_key, image_type FROM link_previews WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(pid)
+    .bind(user.workspace_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("get link preview image", e))?
+    .filter(|(key, _)| !key.is_empty())
+    .ok_or_else(not_found)?;
     let mut obj = state
         .blobs
         .get(ARTIFACT_BUCKET, &key)
@@ -2311,18 +2911,28 @@ async fn list_knowledge_pages(
         .acquire()
         .await
         .map_err(|e| ApiError::internal("acquire conn", e))?;
+    // Mirrors GET /api/v1/knowledge/pages in server/internal/httpapi/knowledge.go.
+    let text = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let flag = |k: &str| q.get(k).is_some_and(|v| v == "true");
+    let int = |k: &str| q.get(k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
     let query = PageQuery {
-        folder: q.get("folder").cloned().unwrap_or_default(),
-        limit: q
-            .get("limit")
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or(200),
+        text: text("q"),
+        tag: text("tag"),
+        folder: text("folder"),
+        audience: text("audience"),
+        include_agent: flag("include_agent"),
+        orphans: flag("orphans"),
+        unresolved: flag("unresolved"),
+        kind: text("kind"),
+        limit: int("limit"),
+        offset: int("offset"),
         ..Default::default()
     };
-    let pages = vesper_knowledge::wiki::pages::query_pages(&mut conn, user.workspace_id, query)
+    let table = vesper_knowledge::wiki::pages::query_pages(&mut conn, user.workspace_id, query)
         .await
         .map_err(|e| map_err("list knowledge pages", e))?;
-    Ok(json_response(StatusCode::OK, &json!({ "pages": pages })))
+    // The KnowledgePageTable itself ({columns, rows, has_more}), not wrapped.
+    Ok(json_response(StatusCode::OK, &table))
 }
 
 async fn query_knowledge_pages(
@@ -2331,87 +2941,98 @@ async fn query_knowledge_pages(
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let query: PageQuery = decode_json(body, MAX_JSON_BODY).await?;
+    let query: PageQuery = kw::decode_json(body).await?;
     let mut conn = state
         .pool
         .acquire()
         .await
         .map_err(|e| ApiError::internal("acquire conn", e))?;
-    let pages = vesper_knowledge::wiki::pages::query_pages(&mut conn, user.workspace_id, query)
+    let table = vesper_knowledge::wiki::pages::query_pages(&mut conn, user.workspace_id, query)
         .await
         .map_err(|e| map_err("query knowledge pages", e))?;
-    Ok(json_response(StatusCode::OK, &json!({ "pages": pages })))
+    Ok(json_response(StatusCode::OK, &table))
 }
 
-#[derive(Deserialize)]
-struct SaveKnowledgePageReq {
-    #[serde(default)]
-    path: String,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    body: String,
-    #[serde(default)]
+/// Go `knowledgePageInput`: unknown fields are rejected, as `knowledgeJSON` does.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct KnowledgePageInput {
+    title: Option<String>,
+    path: Option<String>,
+    body_md: Option<String>,
+    properties: Option<vesper_knowledge::artifacts::Properties>,
+    audience: String,
+    base_version_id: Option<Uuid>,
     note: String,
+    template: String,
 }
 
+impl KnowledgePageInput {
+    /// Go `knowledgePageInput.save`.
+    fn save(&self, mode: &str) -> WikiSave {
+        let mut body = self.body_md.clone().unwrap_or_default();
+        if !self.template.is_empty() {
+            let tpl = vesper_knowledge::wiki::capture::template(&self.template).unwrap_or("");
+            let props = self.properties.clone().unwrap_or_default();
+            body = vesper_knowledge::wiki::capture::render_template(
+                tpl,
+                self.title.as_deref().unwrap_or(""),
+                &Utc::now().format("%Y-%m-%d").to_string(),
+                &props,
+            );
+        }
+        WikiSave {
+            title: self.title.clone(),
+            path: self.path.clone().unwrap_or_default(),
+            body,
+            properties: self.properties.clone(),
+            audience: self.audience.clone(),
+            base_id: self.base_version_id,
+            note: self.note.clone(),
+            mode: mode.to_owned(),
+            ..Default::default()
+        }
+    }
+}
+
+/// Go `Server.knowledgePage`, run where `save` ran so the viewer carries over.
+async fn page_detail(state: &AppState, ws: Uuid, id: Uuid) -> Result<Response, ApiError> {
+    let pool = state.pool.clone();
+    let page = kw::run_local(move || async move { kw::knowledge_page(&pool, ws, id).await })
+        .await
+        .map_err(ApiError::from)?;
+    Ok(kw::no_store(&page))
+}
+
+/// Go `POST /api/v1/knowledge/pages`: creates a page, returns its detail.
 async fn create_knowledge_page(
     State(state): State<AppState>,
     ext: Extensions,
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let req: SaveKnowledgePageReq = decode_json(body, MAX_JSON_BODY).await?;
-    let ws = user.workspace_id;
-    let uid = user.id;
+    let input: KnowledgePageInput = kw::decode_json(body).await?;
+    let (ws, uid) = (user.workspace_id, user.id);
+    let save = input.save("create");
     let saved = wiki_service(&state)
-        .save_as_user(
-            ws,
-            uid,
-            WikiSave {
-                path: req.path,
-                title: if req.title.is_empty() {
-                    None
-                } else {
-                    Some(req.title)
-                },
-                body: req.body,
-                note: req.note,
-                mode: "replace".to_owned(),
-                ..Default::default()
-            },
-        )
+        .save_as_user(ws, uid, save)
         .await
-        .map_err(|e| map_err("create knowledge page", e))?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &save_result_json(&saved),
-    ))
+        .map_err(ApiError::from)?;
+    page_detail(&state, ws, saved.note.id).await
 }
 
+/// Go `GET /api/v1/knowledge/pages/{id}`: the page detail.
 async fn get_knowledge_page(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let mut conn = state
-        .pool
-        .acquire()
-        .await
-        .map_err(|e| ApiError::internal("acquire conn", e))?;
-    let page = vesper_knowledge::wiki::open_page(&mut conn, user.workspace_id, &id)
-        .await
-        .map_err(|e| map_err("open knowledge page", e))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({
-            "artifact": artifact_json(&page.0),
-            "version": artifact_version_json(&page.1),
-        }),
-    ))
+    let id = kw::parse_uuid(&id, "id")?;
+    page_detail(&state, user.workspace_id, id).await
 }
 
+/// Go `PUT /api/v1/knowledge/pages/{id}`: updates a page, returns its detail.
 async fn update_knowledge_page(
     State(state): State<AppState>,
     ext: Extensions,
@@ -2419,132 +3040,47 @@ async fn update_knowledge_page(
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let page_id = parse_uuid(&id, "id")?;
-    let req: SaveKnowledgePageReq = decode_json(body, MAX_JSON_BODY).await?;
-    let ws = user.workspace_id;
-    let uid = user.id;
-    let new_path = if req.path.is_empty() {
-        None
-    } else {
-        Some(req.path.as_str())
-    };
-    let saved = wiki_service(&state)
-        .update_as_user(
-            ws,
-            uid,
-            page_id,
-            WikiSave {
-                title: if req.title.is_empty() {
-                    None
-                } else {
-                    Some(req.title)
-                },
-                note: req.note,
-                mode: "replace".to_owned(),
-                ..Default::default()
-            },
-            new_path,
-            Some(req.body.as_str()),
-        )
+    let id = kw::parse_uuid(&id, "id")?;
+    let input: KnowledgePageInput = kw::decode_json(body).await?;
+    let (ws, uid) = (user.workspace_id, user.id);
+    let save = input.save("");
+    let (new_path, body) = (input.path, input.body_md);
+    wiki_service(&state)
+        .update_as_user(ws, uid, id, save, new_path.as_deref(), body.as_deref())
         .await
-        .map_err(|e| map_err("update knowledge page", e))?;
-    Ok(json_response(StatusCode::OK, &save_result_json(&saved)))
+        .map_err(ApiError::from)?;
+    page_detail(&state, ws, id).await
 }
 
+/// Go `DELETE /api/v1/knowledge/pages/{id}`: `{"deleted": [id]}`.
 async fn delete_knowledge_page(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let page_id = parse_uuid(&id, "id")?;
-    sqlx::query("DELETE FROM artifacts WHERE workspace_id = $1 AND id = $2")
-        .bind(user.workspace_id)
-        .bind(page_id)
-        .execute(&state.pool)
-        .await
-        .map_err(|e| ApiError::internal("delete knowledge page", e))?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+    let id = kw::parse_uuid(&id, "id")?;
+    let (ws, uid) = (user.workspace_id, user.id);
+    kw::run_local({
+        let state = state.clone();
+        move || async move {
+            kw::wiki_service(&state)
+                .delete_page_as_user(ws, uid, id)
+                .await
+        }
+    })
+    .await
+    .map_err(ApiError::from)?;
+    Ok(kw::no_store(&json!({ "deleted": [id] })))
 }
 
-#[derive(Deserialize)]
-struct MoveFolderReq {
-    from: String,
-    to: String,
-}
-
-async fn move_knowledge_folder(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let req: MoveFolderReq = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "from": req.from, "to": req.to, "moved": 0 }),
-    ))
-}
-
-#[derive(Deserialize)]
-struct DeleteFolderReq {
-    folder: String,
-}
-
-async fn delete_knowledge_folder(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let req: DeleteFolderReq = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "folder": req.folder, "deleted": 0 }),
-    ))
-}
-
-async fn update_knowledge_page_controls(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let page_id = parse_uuid(&id, "id")?;
-    let val: Value = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": page_id, "controls": val }),
-    ))
-}
-
-async fn link_knowledge_page_chat(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let page_id = parse_uuid(&id, "id")?;
-    let val: Value = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": page_id, "chat": val }),
-    ))
-}
-
-async fn list_knowledge_reviews(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "reviews": [] })))
-}
-
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
 struct ResolveReviewReq {
-    #[serde(default)]
     decisions: Vec<ReviewDecision>,
 }
 
+/// Go `POST /api/v1/knowledge/pages/{id}/reviews/{version}/resolve`: the page detail.
 async fn resolve_knowledge_page_review(
     State(state): State<AppState>,
     ext: Extensions,
@@ -2552,33 +3088,32 @@ async fn resolve_knowledge_page_review(
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let page_id = parse_uuid(&id, "id")?;
-    let vid = parse_uuid(&version, "version")?;
-    let req: ResolveReviewReq = decode_json(body, MAX_JSON_BODY).await?;
-    let ws = user.workspace_id;
-    let uid = user.id;
-    let out = wiki_service(&state)
+    let page_id = kw::parse_uuid(&id, "id")?;
+    let vid = kw::parse_uuid(&version, "version")?;
+    let req: ResolveReviewReq = kw::decode_json(body).await?;
+    let (ws, uid) = (user.workspace_id, user.id);
+    wiki_service(&state)
         .resolve_changes(ws, uid, page_id, vid, &req.decisions)
         .await
-        .map_err(|e| map_err("resolve review", e))?;
-    Ok(json_response(StatusCode::OK, &artifact_version_json(&out)))
+        .map_err(ApiError::from)?;
+    page_detail(&state, ws, page_id).await
 }
 
+/// Go `POST /api/v1/knowledge/pages/{id}/restore/{version}`: the page detail.
 async fn restore_knowledge_page_version(
     State(state): State<AppState>,
     ext: Extensions,
     Path((id, version)): Path<(String, String)>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let page_id = parse_uuid(&id, "id")?;
-    let vid = parse_uuid(&version, "version")?;
-    let ws = user.workspace_id;
-    let uid = user.id;
-    let out = wiki_service(&state)
+    let page_id = kw::parse_uuid(&id, "id")?;
+    let vid = kw::parse_uuid(&version, "version")?;
+    let (ws, uid) = (user.workspace_id, user.id);
+    wiki_service(&state)
         .restore_page(ws, uid, page_id, vid)
         .await
-        .map_err(|e| map_err("restore page", e))?;
-    Ok(json_response(StatusCode::OK, &save_result_json(&out)))
+        .map_err(ApiError::from)?;
+    page_detail(&state, ws, page_id).await
 }
 
 async fn get_knowledge_page_query(
@@ -2587,7 +3122,7 @@ async fn get_knowledge_page_query(
     Path(id): Path<String>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let page_id = parse_uuid(&id, "id")?;
+    let page_id = kw::parse_uuid(&id, "id")?;
     let mut conn = state
         .pool
         .acquire()
@@ -2600,49 +3135,79 @@ async fn get_knowledge_page_query(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-async fn list_knowledge_templates(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "templates": [] })))
-}
-
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
 struct DailyPageReq {
-    #[serde(default)]
     date: String,
-    #[serde(default)]
     folder: String,
-    #[serde(default)]
     template: String,
 }
 
+/// Go `POST /api/v1/knowledge/daily`: the page detail.
 async fn create_daily_page(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
-    let req: DailyPageReq = decode_json(body, MAX_JSON_BODY).await?;
-    let ws = user.workspace_id;
-    let uid = user.id;
+    let mut req: DailyPageReq = kw::decode_json(body).await?;
+    if req.date.is_empty() {
+        req.date = Utc::now().format("%Y-%m-%d").to_string();
+    }
+    let (ws, uid) = (user.workspace_id, user.id);
     let page = wiki_service(&state)
         .daily_page(ws, uid, &req.date, &req.folder, &req.template)
         .await
-        .map_err(|e| map_err("daily page", e))?;
-    Ok(json_response(StatusCode::OK, &save_result_json(&page)))
+        .map_err(ApiError::from)?;
+    page_detail(&state, ws, page.note.id).await
 }
 
+/// Go `wikiSafeTitle`.
+fn wiki_safe_title(s: &str) -> String {
+    let mapped: String = s
+        .chars()
+        .map(|c| {
+            if "[]#|^/\\".contains(c) || (c as u32) < 32 {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    mapped.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Go `POST /api/v1/knowledge/capture`: a fleeting note in `Inbox/`.
 async fn capture_knowledge_note(
     State(state): State<AppState>,
     ext: Extensions,
     body: Body,
 ) -> Handled {
-    create_knowledge_page(State(state), ext, body).await
+    let user = acting_user(&ext)?;
+    let input: KnowledgePageInput = kw::decode_json(body).await?;
+    let mut save = input.save("create");
+    let Some(title) = save.title.clone() else {
+        return Err(vesper_core::error::AppError::invalid("title", "is required").into());
+    };
+    let suffix = Uuid::new_v4().to_string();
+    save.path = format!("Inbox/{} {}", wiki_safe_title(&title), &suffix[..8]);
+    let props = save.properties.get_or_insert_with(Default::default);
+    props.insert("type".to_owned(), json!("fleeting"));
+    props.insert("zettel_id".to_owned(), json!(Uuid::new_v4().to_string()));
+    let (ws, uid) = (user.workspace_id, user.id);
+    let saved = kw::run_local({
+        let state = state.clone();
+        move || async move { kw::wiki_service(&state).save_as_user(ws, uid, save).await }
+    })
+    .await
+    .map_err(ApiError::from)?;
+    page_detail(&state, ws, saved.note.id).await
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
 struct FileCaptureReq {
-    #[serde(default)]
     folder: String,
-    #[serde(default)]
     merge: Option<Uuid>,
 }
 
+/// Go `POST /api/v1/knowledge/pages/{id}/file`: the filed page's detail.
 async fn file_knowledge_capture(
     State(state): State<AppState>,
     ext: Extensions,
@@ -2650,114 +3215,178 @@ async fn file_knowledge_capture(
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let capture_id = parse_uuid(&id, "id")?;
-    let req: FileCaptureReq = decode_json(body, MAX_JSON_BODY).await?;
-    let ws = user.workspace_id;
-    let uid = user.id;
+    let capture_id = kw::parse_uuid(&id, "id")?;
+    let req: FileCaptureReq = kw::decode_json(body).await?;
+    let (ws, uid) = (user.workspace_id, user.id);
     let out = wiki_service(&state)
         .file_capture(ws, uid, capture_id, &req.folder, req.merge)
         .await
-        .map_err(|e| map_err("file capture", e))?;
-    Ok(json_response(StatusCode::OK, &save_result_json(&out)))
+        .map_err(ApiError::from)?;
+    page_detail(&state, ws, out.note.id).await
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
 struct FromCanvasReq {
     chat_id: Uuid,
     canvas_id: Uuid,
-    #[serde(default)]
     folder: String,
 }
 
+/// Go `POST /api/v1/knowledge/pages/from-canvas`: the new page's detail.
 async fn create_page_from_canvas(
     State(state): State<AppState>,
     ext: Extensions,
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let req: FromCanvasReq = decode_json(body, MAX_JSON_BODY).await?;
-    let ws = user.workspace_id;
-    let uid = user.id;
+    let req: FromCanvasReq = kw::decode_json(body).await?;
+    let (ws, uid) = (user.workspace_id, user.id);
     let out = wiki_service(&state)
         .move_canvas_to_page(ws, uid, req.chat_id, req.canvas_id, &req.folder)
         .await
-        .map_err(|e| map_err("page from canvas", e))?;
-    Ok(json_response(StatusCode::CREATED, &save_result_json(&out)))
-}
-
-async fn list_legacy_knowledge(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "pages": [] })))
-}
-
-async fn get_knowledge_network(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "nodes": [], "edges": [] }),
-    ))
+        .map_err(ApiError::from)?;
+    page_detail(&state, ws, out.note.id).await
 }
 
 // Knowledge assets, attachments, headings
 
-async fn list_knowledge_assets(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "assets": [] })))
+/// Go `knowledgeAssetLimit`.
+const KNOWLEDGE_ASSET_LIMIT: usize = 512 << 20;
+
+/// Go's `errors.Is(err, wiki.ErrAttachmentForbidden)` is a 403; the rest is an `AppError`.
+fn asset_err(e: vesper_knowledge::wiki::assets::AssetError) -> ApiError {
+    use vesper_knowledge::wiki::assets::AssetError;
+    match e {
+        AssetError::AttachmentForbidden => ApiError::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Forbidden,
+            AssetError::AttachmentForbidden.to_string(),
+        ),
+        AssetError::App(e) => ApiError::from(e),
+        other => ApiError::internal("knowledge asset", other),
+    }
 }
 
+/// Go `POST /api/v1/knowledge/assets`: the raw body is the file; 201 with its ref.
 async fn upload_knowledge_asset(
     State(state): State<AppState>,
     ext: Extensions,
+    headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
     body: Body,
 ) -> Handled {
+    use sha2::{Digest, Sha256};
+    use vesper_knowledge::wiki::assets::{attachment_folder_path, detect_asset_content_type};
     let user = acting_user(&ext)?;
-    let filename = q.get("filename").map(String::as_str).unwrap_or("asset.bin");
-    let bytes = to_bytes(body, MAX_UPLOAD_BODY).await.map_err(|_| {
-        ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            ErrorCode::Invalid,
-            "asset too large",
+    let bytes = to_bytes(body, KNOWLEDGE_ASSET_LIMIT).await.map_err(|e| {
+        vesper_core::error::AppError::invalid(
+            "file",
+            format!("could not read attachment (limit 512 MB): {e}"),
         )
     })?;
+    if bytes.is_empty() {
+        return Err(vesper_core::error::AppError::invalid("file", "is empty").into());
+    }
+    let mut raw_name = q.get("filename").cloned().unwrap_or_default();
+    if raw_name.trim().is_empty() {
+        raw_name = headers
+            .get("x-filename")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+    }
+    let cleaned = raw_name.trim().replace('\\', "/");
+    let mut filename = std::path::Path::new(&cleaned)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if matches!(filename.as_str(), "." | ".." | "/" | "") {
+        filename = "attachment".to_owned();
+    }
+    let content_type = detect_asset_content_type(&filename, &bytes[..bytes.len().min(512)]);
+    let digest = hex::encode(Sha256::digest(&bytes));
     let wiki = wiki_service(&state);
     let asset = wiki
-        .store_asset_bytes(user.workspace_id, user.id, filename, &bytes)
+        .store_knowledge_asset(
+            user.workspace_id,
+            user.id,
+            &digest,
+            &filename,
+            &content_type,
+            bytes.len() as i64,
+            std::io::Cursor::new(bytes),
+        )
         .await
-        .map_err(|e| map_err("upload knowledge asset", e))?;
+        .map_err(ApiError::from)?;
     Ok(json_response(
         StatusCode::CREATED,
-        &knowledge_asset_json(&asset),
+        &json!({
+            "id": asset.id,
+            "ref": vesper_knowledge::wiki::embeds::attachment_ref(asset.id, &asset.filename),
+            "url": format!("/api/v1/knowledge/assets/{}", asset.id),
+            "filename": asset.filename,
+            "path": attachment_folder_path(&asset.filename),
+            "content_type": asset.content_type,
+            "size_bytes": asset.size_bytes,
+        }),
     ))
 }
 
+/// Go `GET /api/v1/knowledge/assets/{id}`: the file, with Go's download-safety headers.
 async fn get_knowledge_asset(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let asset_id = parse_uuid(&id, "id")?;
+    let asset_id = kw::parse_uuid(&id, "id")?;
     let wiki = wiki_service(&state);
     let (asset, data) = wiki
-        .read_knowledge_asset(user.workspace_id, user.id, asset_id, MAX_UPLOAD_BODY as i64)
+        .read_knowledge_asset(
+            user.workspace_id,
+            user.id,
+            asset_id,
+            KNOWLEDGE_ASSET_LIMIT as i64,
+        )
         .await
-        .map_err(|e| map_err("read knowledge asset", e))?;
+        .map_err(asset_err)?;
+    let disposition =
+        if asset.content_type.starts_with("image/") && asset.content_type != "image/svg+xml" {
+            "inline"
+        } else {
+            "attachment"
+        };
+    let quoted = asset.filename.replace('\\', "\\\\").replace('"', "\\\"");
     let hv = HeaderValue::from_str(&asset.content_type)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    Ok((StatusCode::OK, [(header::CONTENT_TYPE, hv)], data).into_response())
+    let mut resp = (StatusCode::OK, [(header::CONTENT_TYPE, hv)], data).into_response();
+    let h = resp.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&format!("{disposition}; filename=\"{quoted}\"")) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    Ok(resp)
 }
 
-async fn list_knowledge_attachments(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "attachments": [] })))
-}
-
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct RenameAttachmentReq {
     filename: String,
 }
 
+/// Go `PATCH /api/v1/knowledge/attachments/{id}`: the renamed attachment DTO.
 async fn rename_knowledge_attachment(
     State(state): State<AppState>,
     ext: Extensions,
@@ -2765,33 +3394,55 @@ async fn rename_knowledge_attachment(
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let asset_id = parse_uuid(&id, "id")?;
-    let req: RenameAttachmentReq = decode_json(body, MAX_JSON_BODY).await?;
+    let asset_id = kw::parse_uuid(&id, "id")?;
+    let bytes = to_bytes(body, 16 << 10).await.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "invalid json body",
+        )
+    })?;
+    let req: RenameAttachmentReq = serde_json::from_slice(&bytes).map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "invalid json body",
+        )
+    })?;
     let wiki = wiki_service(&state);
-    let out = wiki
+    let asset = wiki
         .rename_knowledge_asset(user.workspace_id, user.id, asset_id, &req.filename)
         .await
-        .map_err(|e| map_err("rename attachment", e))?;
-    Ok(json_response(StatusCode::OK, &knowledge_asset_json(&out)))
+        .map_err(asset_err)?;
+    let used_in = kw::asset_usages(&state.pool, user.workspace_id, user.id, asset.id).await?;
+    Ok(kw::private_no_store_json(&kw::attachment_dto(
+        asset.id,
+        asset.owner_user_id,
+        user.id,
+        &asset.filename,
+        &asset.content_type,
+        asset.size_bytes,
+        asset.created_at,
+        used_in,
+    )))
 }
 
+/// Go `DELETE /api/v1/knowledge/attachments/{id}`: `{"deleted": id}`.
 async fn delete_knowledge_attachment(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let asset_id = parse_uuid(&id, "id")?;
+    let asset_id = kw::parse_uuid(&id, "id")?;
     let wiki = wiki_service(&state);
-    wiki.delete_knowledge_asset(user.workspace_id, user.id, asset_id)
+    let deleted = wiki
+        .delete_knowledge_asset(user.workspace_id, user.id, asset_id)
         .await
-        .map_err(|e| map_err("delete attachment", e))?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn list_knowledge_headings(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "headings": [] })))
+        .map_err(asset_err)?;
+    Ok(kw::private_no_store_json(
+        &json!({ "deleted": deleted.id.to_string() }),
+    ))
 }
 
 // Knowledge bases
@@ -2806,35 +3457,73 @@ async fn list_knowledge_bases(State(state): State<AppState>, ext: Extensions) ->
     Ok(json_response(StatusCode::OK, &json!({ "bases": bases })))
 }
 
+/// Go `knowledgeBasePayload`.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct KnowledgeBasePayload {
+    name: String,
+    description: String,
+    folder: String,
+    view_type: String,
+    spec: Option<vesper_knowledge::wiki::BaseSpec>,
+    raw: String,
+}
+
+impl KnowledgeBasePayload {
+    /// Go `knowledgeBasePayload.toInput`: `raw` wins over `spec`.
+    fn into_input(self) -> Result<BaseInput, ApiError> {
+        let spec = if !self.raw.trim().is_empty() {
+            vesper_knowledge::wiki::parse_base_spec(&self.raw).map_err(ApiError::from)?
+        } else {
+            self.spec.unwrap_or_default()
+        };
+        Ok(BaseInput {
+            name: self.name,
+            description: self.description,
+            folder: self.folder,
+            view_type: self.view_type,
+            spec,
+        })
+    }
+}
+
+/// Go `POST /api/v1/knowledge/bases`: the base (200).
 async fn create_knowledge_base(
     State(state): State<AppState>,
     ext: Extensions,
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let input: BaseInput = decode_json(body, MAX_JSON_BODY).await?;
+    let payload: KnowledgeBasePayload = kw::decode_json(body).await?;
+    let input = payload.into_input()?;
     let wiki = wiki_service(&state);
     let created = wiki
         .create_base(user.workspace_id, Some(user.id), input)
         .await
-        .map_err(|e| map_err("create base", e))?;
-    Ok(json_response(StatusCode::CREATED, &created))
+        .map_err(ApiError::from)?;
+    Ok(kw::no_store(&created))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
 struct QueryBaseReq {
-    spec: String,
+    spec: Option<vesper_knowledge::wiki::BaseSpec>,
+    raw: String,
 }
 
+/// Go `POST /api/v1/knowledge/bases/query`: `spec` object or `raw` text.
 async fn query_knowledge_base(
     State(state): State<AppState>,
     ext: Extensions,
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let req: QueryBaseReq = decode_json(body, MAX_JSON_BODY).await?;
-    let spec = vesper_knowledge::wiki::parse_base_spec(&req.spec)
-        .map_err(|e| map_err("parse base spec", e))?;
+    let req: QueryBaseReq = kw::decode_json(body).await?;
+    let spec = if !req.raw.trim().is_empty() {
+        vesper_knowledge::wiki::parse_base_spec(&req.raw).map_err(ApiError::from)?
+    } else {
+        req.spec.unwrap_or_default()
+    };
     let mut conn = state
         .pool
         .acquire()
@@ -2842,30 +3531,32 @@ async fn query_knowledge_base(
         .map_err(|e| ApiError::internal("acquire conn", e))?;
     let out = vesper_knowledge::wiki::evaluate_base(&mut conn, user.workspace_id, spec)
         .await
-        .map_err(|e| map_err("evaluate base", e))?;
-    Ok(json_response(StatusCode::OK, &out))
+        .map_err(ApiError::from)?;
+    Ok(kw::no_store(&out))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
 struct PatchBaseCellsReq {
     updates: Vec<BasePropertyUpdate>,
 }
 
+/// Go `PATCH /api/v1/knowledge/bases/cells`: `{"updated": n}`.
 async fn patch_knowledge_base_cells(
     State(state): State<AppState>,
     ext: Extensions,
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let req: PatchBaseCellsReq = decode_json(body, MAX_JSON_BODY).await?;
+    let req: PatchBaseCellsReq = kw::decode_json(body).await?;
     let ws = user.workspace_id;
     let uid = user.id;
     let wiki = wiki_service(&state);
     let out =
         vesper_knowledge::wiki::bulk_update_base_properties_as_user(&wiki, ws, uid, &req.updates)
             .await
-            .map_err(|e| map_err("patch base cells", e))?;
-    Ok(json_response(StatusCode::OK, &out))
+            .map_err(ApiError::from)?;
+    Ok(kw::no_store(&out))
 }
 
 async fn get_knowledge_base(
@@ -2874,13 +3565,13 @@ async fn get_knowledge_base(
     Path(id): Path<String>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let base_id = parse_uuid(&id, "id")?;
+    let base_id = kw::parse_uuid(&id, "id")?;
     let wiki = wiki_service(&state);
     let base = wiki
         .get_base(user.workspace_id, base_id)
         .await
-        .map_err(|e| map_err("get base", e))?;
-    Ok(json_response(StatusCode::OK, &base))
+        .map_err(ApiError::from)?;
+    Ok(kw::no_store(&base))
 }
 
 async fn update_knowledge_base(
@@ -2890,59 +3581,67 @@ async fn update_knowledge_base(
     body: Body,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let base_id = parse_uuid(&id, "id")?;
-    let input: BaseInput = decode_json(body, MAX_JSON_BODY).await?;
+    let base_id = kw::parse_uuid(&id, "id")?;
+    let payload: KnowledgeBasePayload = kw::decode_json(body).await?;
+    let input = payload.into_input()?;
     let wiki = wiki_service(&state);
     let updated = wiki
         .update_base(user.workspace_id, base_id, input)
         .await
-        .map_err(|e| map_err("update base", e))?;
-    Ok(json_response(StatusCode::OK, &updated))
+        .map_err(ApiError::from)?;
+    Ok(kw::no_store(&updated))
 }
 
+/// Go `DELETE /api/v1/knowledge/bases/{id}`: `{"deleted": true, "id": id}`.
 async fn delete_knowledge_base(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let base_id = parse_uuid(&id, "id")?;
+    let base_id = kw::parse_uuid(&id, "id")?;
     let wiki = wiki_service(&state);
     wiki.delete_base(user.workspace_id, base_id)
         .await
-        .map_err(|e| map_err("delete base", e))?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+        .map_err(ApiError::from)?;
+    Ok(kw::no_store(&json!({ "deleted": true, "id": base_id })))
 }
 
+/// Go `GET /api/v1/knowledge/bases/{id}/rows`: the base evaluated, with its identity.
 async fn list_knowledge_base_rows(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let base_id = parse_uuid(&id, "id")?;
+    let base_id = kw::parse_uuid(&id, "id")?;
     let wiki = wiki_service(&state);
     let base = wiki
         .get_base(user.workspace_id, base_id)
         .await
-        .map_err(|e| map_err("get base", e))?;
+        .map_err(ApiError::from)?;
+    let mut spec = base.spec.clone();
+    if spec.folder.is_empty() && !base.folder.is_empty() {
+        spec.folder = base.folder.clone();
+    }
+    if spec.view.is_empty() {
+        spec.view = base.view_type.clone();
+    }
     let mut conn = state
         .pool
         .acquire()
         .await
         .map_err(|e| ApiError::internal("acquire conn", e))?;
-    let out = vesper_knowledge::wiki::evaluate_base(&mut conn, user.workspace_id, base.spec)
+    let mut out = vesper_knowledge::wiki::evaluate_base(&mut conn, user.workspace_id, spec)
         .await
-        .map_err(|e| map_err("evaluate base", e))?;
-    Ok(json_response(StatusCode::OK, &out))
+        .map_err(ApiError::from)?;
+    out.base_id = Some(base.id);
+    out.name = base.name;
+    out.view_type = base.view_type;
+    Ok(kw::no_store(&out))
 }
 
 // Knowledge imports
-
-async fn list_knowledge_imports(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "imports": [] })))
-}
 
 async fn create_knowledge_import(
     State(state): State<AppState>,
@@ -2968,49 +3667,12 @@ async fn create_knowledge_import(
             std::io::Cursor::new(bytes),
         )
         .await
-        .map_err(|e| map_err("queue vault import", e))?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &knowledge_import_json(&job),
-    ))
-}
-
-async fn get_knowledge_import(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let job_id = parse_uuid(&id, "id")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": job_id, "status": "queued" }),
-    ))
-}
-
-async fn confirm_knowledge_import(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let job_id = parse_uuid(&id, "id")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": job_id, "confirmed": true }),
-    ))
-}
-
-async fn cancel_knowledge_import(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let job_id = parse_uuid(&id, "id")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": job_id, "cancelled": true }),
+        .map_err(ApiError::from)?;
+    // Go `knowledgeJob`, 202 Accepted.
+    Ok(kw::cached(
+        StatusCode::ACCEPTED,
+        &kw::knowledge_job(&job),
+        "no-store",
     ))
 }
 
@@ -3020,15 +3682,16 @@ async fn undo_knowledge_import(
     Path(id): Path<String>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let job_id = parse_uuid(&id, "id")?;
+    let job_id = kw::parse_uuid(&id, "id")?;
     let wiki = wiki_service(&state);
     wiki.undo_vault(user.workspace_id, user.id, job_id)
         .await
-        .map_err(|e| map_err("undo vault import", e))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": job_id, "undone": true }),
-    ))
+        .map_err(ApiError::from)?;
+    // Go answers with the job as it is now.
+    let job = kw::get_import(&state.pool, job_id, user.workspace_id, user.id)
+        .await?
+        .ok_or(vesper_core::error::AppError::NotFound)?;
+    Ok(kw::no_store(&kw::knowledge_job(&job)))
 }
 
 // Wiki (OpenAPI)
@@ -3047,51 +3710,26 @@ async fn list_wiki_adrs(State(state): State<AppState>, ext: Extensions) -> Handl
     Ok(json_response(StatusCode::OK, &json!({ "adrs": adrs_json })))
 }
 
-async fn get_wiki_canvas_page(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvas_id")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "canvas_id": cid, "page": Value::Null }),
-    ))
-}
-
-async fn export_wiki(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "pages": [] })))
-}
-
-async fn import_wiki(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "imported": 0 })))
-}
-
+/// Go `GetWikiPage`: the page at a path (or alias), 404 when there is none.
 async fn get_wiki_page_by_path(
     State(state): State<AppState>,
     ext: Extensions,
     Query(q): Query<HashMap<String, String>>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let path = q.get("path").map(String::as_str).unwrap_or("");
+    let path = vesper_knowledge::links::resolve::normalize_path(
+        q.get("path").map(String::as_str).unwrap_or(""),
+    );
     let mut conn = state
         .pool
         .acquire()
         .await
         .map_err(|e| ApiError::internal("acquire conn", e))?;
-    let page = vesper_knowledge::wiki::open_page(&mut conn, user.workspace_id, path)
+    let (a, _) = vesper_knowledge::wiki::open_page(&mut conn, user.workspace_id, &path)
         .await
-        .map_err(|e| map_err("get wiki page", e))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({
-            "artifact": artifact_json(&page.0),
-            "version": artifact_version_json(&page.1),
-        }),
-    ))
+        .map_err(ApiError::from)?;
+    drop(conn);
+    page_detail(&state, user.workspace_id, a.id).await
 }
 
 async fn list_wiki_pages(
@@ -3102,45 +3740,119 @@ async fn list_wiki_pages(
     list_knowledge_pages(State(state), ext, q).await
 }
 
-async fn create_wiki_page(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
-    create_knowledge_page(State(state), ext, body).await
+/// Go `CreateWikiPage`/`SaveWikiPage` bodies (the generated API's, which
+/// also carry `tags` and `aliases`).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct WikiPageBody {
+    path: Option<String>,
+    title: Option<String>,
+    body_md: Option<String>,
+    audience: Option<String>,
+    properties: Option<vesper_knowledge::artifacts::Properties>,
+    tags: Option<Vec<String>>,
+    aliases: Option<Vec<String>>,
+    base_version_id: Option<Uuid>,
+    note: Option<String>,
 }
 
+/// Go `CreateWikiPage`: 201. A blank body starts with the page's title (a
+/// new page from a ghost link).
+async fn create_wiki_page(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
+    let user = acting_user(&ext)?;
+    let req: WikiPageBody = decode_json(body, MAX_JSON_BODY).await?;
+    let mut save = WikiSave {
+        path: req.path.clone().unwrap_or_default(),
+        audience: req.audience.unwrap_or_default(),
+        title: req.title.clone(),
+        properties: req.properties,
+        tags: req.tags,
+        aliases: req.aliases,
+        body: req.body_md.unwrap_or_default(),
+        mode: "create".to_owned(),
+        ..Default::default()
+    };
+    if save.body.trim().is_empty() {
+        let norm = vesper_knowledge::links::resolve::normalize_path(&save.path);
+        let title = req
+            .title
+            .unwrap_or_else(|| vesper_knowledge::links::resolve::title_of(&norm).to_owned());
+        save.body = format!("# {title}\n");
+    }
+    let (ws, uid) = (user.workspace_id, user.id);
+    let saved = kw::run_local({
+        let state = state.clone();
+        move || async move { kw::wiki_service(&state).save_as_user(ws, uid, save).await }
+    })
+    .await
+    .map_err(ApiError::from)?;
+    let page = kw::run_local({
+        let pool = state.pool.clone();
+        let id = saved.note.id;
+        move || async move { kw::knowledge_page(&pool, ws, id).await }
+    })
+    .await
+    .map_err(ApiError::from)?;
+    Ok(json_response(StatusCode::CREATED, &page))
+}
+
+/// Go `SaveWikiPage`: updates by id, 200.
 async fn update_wiki_page(
     State(state): State<AppState>,
     ext: Extensions,
-    id: Path<String>,
+    Path(id): Path<String>,
     body: Body,
 ) -> Handled {
-    update_knowledge_page(State(state), ext, id, body).await
+    let user = acting_user(&ext)?;
+    let id = kw::parse_uuid(&id, "id")?;
+    let req: WikiPageBody = decode_json(body, MAX_JSON_BODY).await?;
+    let save = WikiSave {
+        audience: req.audience.unwrap_or_default(),
+        title: req.title,
+        properties: req.properties,
+        tags: req.tags,
+        aliases: req.aliases,
+        base_id: req.base_version_id,
+        note: req.note.unwrap_or_default(),
+        ..Default::default()
+    };
+    let (new_path, body_md) = (req.path, req.body_md);
+    let (ws, uid) = (user.workspace_id, user.id);
+    kw::run_local({
+        let state = state.clone();
+        move || async move {
+            kw::wiki_service(&state)
+                .update_as_user(ws, uid, id, save, new_path.as_deref(), body_md.as_deref())
+                .await
+        }
+    })
+    .await
+    .map_err(ApiError::from)?;
+    page_detail(&state, ws, id).await
 }
 
-async fn list_wiki_page_citations(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let page_id = parse_uuid(&id, "id")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "page_id": page_id, "citations": [] }),
-    ))
-}
-
+/// Go `FindPatterns`: `q`, `topic`, repeated `tag`, `limit` (0 lets the
+/// service pick its default).
 async fn list_wiki_patterns(
     State(state): State<AppState>,
     ext: Extensions,
-    Query(q): Query<HashMap<String, String>>,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let text = q.get("q").map(String::as_str).unwrap_or("");
-    let topic = q.get("topic").map(String::as_str).unwrap_or("");
-    let tags = parse_csv_param(q.get("tags"));
-    let limit = q
-        .get("limit")
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(50);
+    let mut text = String::new();
+    let mut topic = String::new();
+    let mut tags: Vec<String> = Vec::new();
+    let mut limit = 0_i64;
+    for (k, v) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        match k.as_ref() {
+            "q" => text = v.into_owned(),
+            "topic" => topic = v.into_owned(),
+            "tag" => tags.push(v.into_owned()),
+            "limit" => limit = v.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    let (text, topic) = (text.as_str(), topic.as_str());
     let mut conn = state
         .pool
         .acquire()
@@ -3155,7 +3867,7 @@ async fn list_wiki_patterns(
         limit,
     )
     .await
-    .map_err(|e| map_err("list wiki patterns", e))?;
+    .map_err(ApiError::from)?;
     let tags_json: Vec<Value> = patterns
         .1
         .iter()
@@ -3180,118 +3892,92 @@ async fn list_wiki_suggestions(State(state): State<AppState>, ext: Extensions) -
     ))
 }
 
+/// Go `DecideWikiSuggestion`: only `accept` or `reject`; 204 on success.
 async fn decide_wiki_suggestion(
     State(state): State<AppState>,
     ext: Extensions,
     Path((version_id, decision)): Path<(String, String)>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let vid = parse_uuid(&version_id, "versionId")?;
-    let accept = match decision.as_str() {
-        "accept" | "approve" => true,
-        "reject" | "decline" => false,
-        _ => {
-            return Err(ApiError::with_field(
-                StatusCode::BAD_REQUEST,
-                ErrorCode::Invalid,
-                "decision must be accept or reject",
-                "decision",
-            ));
-        }
-    };
+    let vid = kw::parse_uuid(&version_id, "versionId")?;
+    if decision != "accept" && decision != "reject" {
+        return Err(
+            vesper_core::error::AppError::invalid("decision", "must be accept or reject").into(),
+        );
+    }
+    let accept = decision == "accept";
     let ws = user.workspace_id;
     let uid = user.id;
     wiki_service(&state)
         .decide_suggestion(ws, uid, vid, accept)
         .await
-        .map_err(|e| map_err("decide wiki suggestion", e))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "version_id": vid, "accepted": accept }),
-    ))
+        .map_err(ApiError::from)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 // ---------------------------------------------------------------------------
 // 7. Slides & Slide Themes
 // ---------------------------------------------------------------------------
 
-async fn list_slide_starters(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    let starters = vesper_knowledge::deck::starters::STARTERS;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "starters": starters.len() }),
-    ))
-}
-
-async fn list_slide_themes(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "themes": [] })))
-}
-
-async fn create_slide_theme(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let val: Value = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({ "id": Uuid::now_v7(), "theme": val }),
-    ))
-}
-
-async fn update_slide_theme(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(theme_id): Path<String>,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let tid = parse_uuid(&theme_id, "themeId")?;
-    let val: Value = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": tid, "theme": val }),
-    ))
-}
-
-async fn delete_slide_theme(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(theme_id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let _tid = parse_uuid(&theme_id, "themeId")?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+/// Go `deckCover`: the deck cut down to its first shown slide and the images
+/// that slide uses, with the deck's slide count.
+fn deck_cover(body: &str) -> (String, usize) {
+    let Ok(mut d) = vesper_knowledge::deck::parse(body) else {
+        return (String::new(), 0);
+    };
+    if d.slides.is_empty() {
+        return (String::new(), 0);
+    }
+    let n = d.slides.len();
+    let first = d.slides.iter().position(|s| !s.hidden).unwrap_or(0);
+    let first = d.slides.swap_remove(first);
+    let mut assets = std::collections::BTreeMap::new();
+    for e in &first.elements {
+        for x in std::iter::once(e).chain(e.elements.iter()) {
+            if let Some(a) = d.assets.get(&x.asset) {
+                assets.insert(x.asset.clone(), a.clone());
+            }
+        }
+    }
+    d.slides = vec![first];
+    d.assets = assets;
+    match d.encode() {
+        Ok(out) => (out, n),
+        Err(_) => (String::new(), n),
+    }
 }
 
 async fn list_slides(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
+    // Go `ListUserDecks`.
     let rows = sqlx::query(
-        "SELECT c.id, c.chat_id, c.title, c.current_version, c.created_at, c.updated_at \
-         FROM chat_canvases c JOIN chat_sessions s ON s.id = c.chat_id \
-         WHERE s.workspace_id = $1 AND c.kind = 'deck' ORDER BY c.updated_at DESC",
+        "SELECT cv.id, cv.title, cv.updated_at, c.id AS chat_id, v.body \
+         FROM chat_canvases cv \
+         JOIN chat_sessions c ON c.id = cv.session_id \
+         JOIN LATERAL (SELECT body FROM chat_canvas_versions WHERE canvas_id = cv.id ORDER BY seq DESC LIMIT 1) v ON true \
+         WHERE c.workspace_id = $1 AND c.created_by = $2 AND cv.kind = 'deck' \
+         ORDER BY cv.updated_at DESC, cv.id DESC LIMIT 200",
     )
     .bind(user.workspace_id)
+    .bind(user.id)
     .fetch_all(&state.pool)
     .await
     .map_err(|e| ApiError::internal("list slides", e))?;
-    let slides: Vec<Value> = rows
+    let decks: Vec<Value> = rows
         .into_iter()
         .map(|r| {
+            let (cover, n) = deck_cover(&r.get::<String, _>("body"));
             json!({
                 "id": r.get::<Uuid, _>("id"),
-                "chat_id": r.get::<Uuid, _>("chat_id"),
                 "title": r.get::<String, _>("title"),
-                "current_version": r.get::<i32, _>("current_version"),
-                "created_at": r.get::<DateTime<Utc>, _>("created_at"),
+                "chat_id": r.get::<Uuid, _>("chat_id"),
                 "updated_at": r.get::<DateTime<Utc>, _>("updated_at"),
+                "slide_count": n,
+                "cover": cover,
             })
         })
         .collect();
-    Ok(json_response(StatusCode::OK, &json!({ "slides": slides })))
+    Ok(json_response(StatusCode::OK, &json!({ "decks": decks })))
 }
 
 #[derive(Deserialize)]
@@ -3321,31 +4007,37 @@ async fn create_slides(State(state): State<AppState>, ext: Extensions, body: Bod
         )
         .await
     }
-    .map_err(|e| map_err("create slides", e))?;
+    .map_err(ApiError::from)?;
     Ok(json_response(
         StatusCode::CREATED,
-        &json!({
-            "canvas": canvas_json(&created.0),
-            "chat": chat_session_json(&created.1),
-        }),
+        &created_canvas_json(&created.0, &created.1),
     ))
 }
 
 async fn patch_slides(
     State(state): State<AppState>,
     ext: Extensions,
-    canvas_id: Path<String>,
+    Path(canvas_id): Path<String>,
     body: Body,
 ) -> Handled {
-    patch_design(State(state), ext, canvas_id, body).await
+    rename_my_canvas(&state, &ext, &canvas_id, body, "deck").await
 }
 
 async fn delete_slides(
     State(state): State<AppState>,
     ext: Extensions,
-    canvas_id: Path<String>,
+    Path(canvas_id): Path<String>,
 ) -> Handled {
-    delete_design(State(state), ext, canvas_id).await
+    let user = acting_user(&ext)?;
+    let cid = parse_uuid(&canvas_id, "canvasId")?;
+    let cv = my_canvas(&state, user, cid, Some("deck")).await?;
+    // Go `DeleteDeck`: the deck's chat exists only for it.
+    state
+        .runs
+        .delete_chat(user.workspace_id, user.id, cv.chat_id)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn upload_slide_asset(
@@ -3364,32 +4056,6 @@ async fn get_slide_asset(
     path: Path<(String, String)>,
 ) -> Handled {
     get_design_asset(State(state), ext, path).await
-}
-
-async fn duplicate_slides(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({ "source_canvas_id": cid }),
-    ))
-}
-
-async fn save_slides_to_library(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({ "canvas_id": cid, "saved": true }),
-    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -3600,252 +4266,6 @@ async fn evaluate_sheet_formula(
         .await
         .map_err(|e| map_err("evaluate sheet formula", e))?;
     Ok(json_response(StatusCode::OK, &out))
-}
-
-async fn list_sheet_bindings(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "workbook_id": wid, "bindings": [] }),
-    ))
-}
-
-async fn create_sheet_binding(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let val: Value = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({ "id": Uuid::now_v7(), "workbook_id": wid, "binding": val }),
-    ))
-}
-
-async fn delete_sheet_binding(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path((id, bid)): Path<(String, String)>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let _wid = parse_uuid(&id, "id")?;
-    let _bid = parse_uuid(&bid, "bid")?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn sync_sheet_binding(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path((id, bid)): Path<(String, String)>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let bid = parse_uuid(&bid, "bid")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "workbook_id": wid, "binding_id": bid, "synced": true }),
-    ))
-}
-
-async fn push_sheet_binding(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path((id, bid)): Path<(String, String)>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let bid = parse_uuid(&bid, "bid")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "workbook_id": wid, "binding_id": bid, "pushed": true }),
-    ))
-}
-
-async fn get_sheet_range(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "workbook_id": wid, "rows": [] }),
-    ))
-}
-
-async fn import_sheet_smart(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "workbook_id": wid, "imported": true }),
-    ))
-}
-
-async fn list_sheet_feeds(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "workbook_id": wid, "feeds": [] }),
-    ))
-}
-
-async fn create_sheet_feed(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let val: Value = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({ "id": Uuid::now_v7(), "workbook_id": wid, "feed": val }),
-    ))
-}
-
-async fn update_sheet_feed(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path((id, fid)): Path<(String, String)>,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let fid = parse_uuid(&fid, "fid")?;
-    let val: Value = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": fid, "workbook_id": wid, "feed": val }),
-    ))
-}
-
-async fn delete_sheet_feed(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path((id, fid)): Path<(String, String)>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let _wid = parse_uuid(&id, "id")?;
-    let _fid = parse_uuid(&fid, "fid")?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn run_sheet_feed(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path((id, fid)): Path<(String, String)>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let fid = parse_uuid(&fid, "fid")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "workbook_id": wid, "feed_id": fid, "ran": true }),
-    ))
-}
-
-async fn list_sheet_charts(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "workbook_id": wid, "charts": [] }),
-    ))
-}
-
-async fn create_sheet_chart(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let val: Value = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({ "id": Uuid::now_v7(), "workbook_id": wid, "chart": val }),
-    ))
-}
-
-async fn update_sheet_chart(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path((id, cid)): Path<(String, String)>,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let cid = parse_uuid(&cid, "cid")?;
-    let val: Value = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": cid, "workbook_id": wid, "chart": val }),
-    ))
-}
-
-async fn delete_sheet_chart(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path((id, cid)): Path<(String, String)>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let _wid = parse_uuid(&id, "id")?;
-    let _cid = parse_uuid(&cid, "cid")?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn get_sheet_chart_data(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path((id, cid)): Path<(String, String)>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let cid = parse_uuid(&cid, "cid")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "workbook_id": wid, "chart_id": cid, "series": [] }),
-    ))
-}
-
-async fn run_sheet_pivot(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let _val: Value = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "workbook_id": wid, "rows": [] }),
-    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -4112,38 +4532,6 @@ async fn delete_memory(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn list_space_memory_proposals(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(space_id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let sid = parse_uuid(&space_id, "spaceId")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "space_id": sid, "proposals": [] }),
-    ))
-}
-
-async fn decide_space_memory_proposal(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path((space_id, proposal_id)): Path<(String, String)>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let sid = parse_uuid(&space_id, "spaceId")?;
-    let pid = parse_uuid(&proposal_id, "proposalId")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "space_id": sid, "proposal_id": pid, "decided": true }),
-    ))
-}
-
-async fn list_memory_insights(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "insights": [] })))
-}
-
 async fn run_memory_insights(State(state): State<AppState>, ext: Extensions) -> Handled {
     let _user = acting_user(&ext)?;
     let svc = memory_service(&state);
@@ -4152,19 +4540,6 @@ async fn run_memory_insights(State(state): State<AppState>, ext: Extensions) -> 
         return Err(map_err("consolidate memories", e));
     }
     Ok(json_response(StatusCode::OK, &json!({ "ran": true })))
-}
-
-async fn resolve_memory_insight(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let iid = parse_uuid(&id, "id")?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "id": iid, "resolved": true }),
-    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -4217,21 +4592,6 @@ async fn search_workspace(
     Ok(json_response(StatusCode::OK, &json!({ "results": pages })))
 }
 
-async fn get_search_source_settings(State(_state): State<AppState>, ext: Extensions) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "settings": {} })))
-}
-
-async fn put_search_source_settings(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let val: Value = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(StatusCode::OK, &json!({ "settings": val })))
-}
-
 async fn reindex_search(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
     let svc = semantic_service(&state);
@@ -4278,32 +4638,6 @@ async fn set_search_power_state(
         StatusCode::OK,
         &json!({ "throttled": svc.is_throttled() }),
     ))
-}
-
-async fn get_search_context_preferences(
-    State(_state): State<AppState>,
-    ext: Extensions,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(json_response(StatusCode::OK, &json!({ "preferences": [] })))
-}
-
-async fn put_search_context_preferences(
-    State(_state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    let val: Value = decode_json(body, MAX_JSON_BODY).await?;
-    Ok(json_response(StatusCode::OK, &val))
-}
-
-async fn delete_search_context_preferences(
-    State(_state): State<AppState>,
-    ext: Extensions,
-) -> Handled {
-    let _user = acting_user(&ext)?;
-    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 // ---------------------------------------------------------------------------

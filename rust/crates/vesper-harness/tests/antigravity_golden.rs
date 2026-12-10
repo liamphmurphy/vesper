@@ -64,7 +64,7 @@ fn check_parse(stream: &str, golden: &str) -> (Vec<Vec<Event>>, TurnResult) {
 #[test]
 fn recorded_turn_matches_go() {
     let (_, res) = check_parse(
-        include_str!("../../../../server/internal/harness/testdata/antigravity-turn.jsonl"),
+        include_str!("../testdata/antigravity-turn.jsonl"),
         include_str!("../testdata/agy_parse_turn.json"),
     );
     // Six requests of 200 uncached + 1000 cached input and 37 output each.
@@ -85,7 +85,7 @@ fn recorded_turn_matches_go() {
 #[test]
 fn quota_failure_matches_go() {
     let (_, res) = check_parse(
-        include_str!("../../../../server/internal/harness/testdata/antigravity-error.jsonl"),
+        include_str!("../testdata/antigravity-error.jsonl"),
         include_str!("../testdata/agy_parse_error.json"),
     );
     assert!(res.is_error && res.usage_limited);

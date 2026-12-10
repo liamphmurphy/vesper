@@ -31,8 +31,7 @@
         vesper = pkgs.rustPlatform.buildRustPackage {
           pname = "vesper";
           version = "0.1.0";
-          # Include the repository root because vesper-db embeds server/migrations
-          # and vesper-http embeds server/internal/httpapi/signin_page.html.
+          # Include the repository root because vesper-db embeds migrations/.
           src = ./.;
           cargoRoot = "rust";
           buildAndTestSubdir = "rust";

@@ -523,3 +523,52 @@ async fn saved_work_drops_checkpoints_pull_requests_contain() {
     );
     e.finish().await;
 }
+
+#[test]
+fn checkpoint_too_large_reason_names_the_largest_files() {
+    let msg = checkpoint_too_large_reason(
+        256 << 20,
+        "314572800 build/app.dmg\n1048576 docs/big file.pdf\nnot a line\n",
+    );
+    assert!(msg.starts_with(CHECKPOINT_TOO_LARGE), "{msg}");
+    assert!(msg.contains("over 256 MiB"), "{msg}");
+    assert!(
+        msg.contains("Largest: build/app.dmg (300.0 MiB), docs/big file.pdf (1.0 MiB)"),
+        "{msg}"
+    );
+    let bare = checkpoint_too_large_reason(256 << 20, "");
+    assert!(!bare.contains("Largest"), "{bare}");
+}
+
+// The script lists only files in commits not yet on origin, biggest first.
+#[test]
+fn largest_unsaved_files_script_lists_unpushed_blobs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let origin = tmp.path().join("origin.git");
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(
+        tmp.path(),
+        &["init", "-q", "--bare", origin.to_str().unwrap()],
+    );
+    git(&work, &["init", "-q"]);
+    std::fs::write(work.join("pushed.bin"), vec![b'p'; 50_000]).unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-qm", "base"]);
+    git(
+        &work,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&work, &["push", "-q", "origin", "HEAD:main"]);
+    git(&work, &["fetch", "-q", "origin"]);
+    std::fs::write(work.join("small.txt"), "hi").unwrap();
+    std::fs::create_dir_all(work.join("out dir")).unwrap();
+    std::fs::write(work.join("out dir/huge.bin"), vec![b'h'; 20_000]).unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-qm", "work"]);
+    git(&work, &["update-ref", CHAT_CHECKPOINT_REF, "HEAD"]);
+
+    let out = sh(tmp.path(), &largest_unsaved_files_script("work"));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines, ["20000 out dir/huge.bin", "2 small.txt"], "{out}");
+}

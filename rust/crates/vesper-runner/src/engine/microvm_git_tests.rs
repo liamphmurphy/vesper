@@ -176,7 +176,7 @@ fn microvm_routes_github_remotes_through_the_proxy() {
         ("GIT_CONFIG_KEY_0".to_string(), "core.autocrlf".to_string()),
         ("GIT_CONFIG_VALUE_0".to_string(), "false".to_string()),
     ]);
-    GitUploadProxy.rewrite_instead_of_env(&mut env, "");
+    GitUploadProxy::default().rewrite_instead_of_env(&mut env, "");
     let proxy = format!("http://{INTERNAL_GIT_HOST}/github/");
     let tmp_dir = tempfile::tempdir().expect("tempdir");
     let fake_home = tempfile::tempdir().expect("home tempdir");
@@ -263,7 +263,7 @@ fn rewrite_git_instead_of_env_handles_custom_base_and_invalid_count() {
 async fn git_upload_proxy_allows_read_only_fetch_with_injected_auth() {
     let (upstream, hits, last) = start_mock_upstream().await;
     let upstream_host = upstream.trim_start_matches("http://").to_string();
-    let router = GitUploadProxy.upload_proxy(&upstream, "test-pat-value");
+    let router = GitUploadProxy::default().upload_proxy(&upstream, "test-pat-value");
     let want_auth = format!("Basic {}", STANDARD.encode("x-access-token:test-pat-value"));
 
     // 1. GET /github/o/r/info/refs?service=git-upload-pack
@@ -651,6 +651,8 @@ async fn copy_guest_file_to_host_enforces_mode_and_limits() {
     .await
     .expect_err("oversized file should fail");
     assert!(err.to_string().contains("larger than"), "{err}");
+    // The checkpoint treats this kind as permanent (CHECKPOINT_TOO_LARGE).
+    assert_eq!(err.kind(), std::io::ErrorKind::FileTooLarge);
     assert!(!dst_over.exists());
 
     // Missing file returns NotFound.
@@ -1129,4 +1131,450 @@ async fn push_checkpoint_on_host_pushes_skips_and_handles_absent_checkout() {
     assert!(git(&bare, &["for-each-ref", &remote_has_ref]).is_empty());
 
     e.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// Slice 4: Host bare git mirror behind git.vesper.internal
+
+struct SmartGitUpstream {
+    url: String,
+    info_refs_hits: Arc<AtomicUsize>,
+    upload_pack_hits: Arc<AtomicUsize>,
+}
+
+async fn start_smart_git_upstream(
+    repos: HashMap<String, PathBuf>,
+    required_token: Option<String>,
+) -> SmartGitUpstream {
+    let info_refs_hits = Arc::new(AtomicUsize::new(0));
+    let upload_pack_hits = Arc::new(AtomicUsize::new(0));
+    let want_auth =
+        required_token.map(|t| format!("Basic {}", STANDARD.encode(format!("x-access-token:{t}"))));
+    let repos = Arc::new(repos);
+    let ir_hits = Arc::clone(&info_refs_hits);
+    let up_hits = Arc::clone(&upload_pack_hits);
+
+    let app = Router::new().fallback(move |req: Request| {
+        let repos = Arc::clone(&repos);
+        let want_auth = want_auth.clone();
+        let ir_hits = Arc::clone(&ir_hits);
+        let up_hits = Arc::clone(&up_hits);
+        async move {
+            if let Some(want) = &want_auth {
+                let got = req
+                    .headers()
+                    .get(http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok());
+                if got != Some(want.as_str()) {
+                    return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+                }
+            }
+            let path = req.uri().path().to_string();
+            let git_proto = req
+                .headers()
+                .get("git-protocol")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+
+            if let Some(repo_key) = path.strip_suffix("/info/refs") {
+                let Some(bare_dir) = repos.get(repo_key) else {
+                    return (StatusCode::NOT_FOUND, "not found").into_response();
+                };
+                ir_hits.fetch_add(1, Ordering::SeqCst);
+                let mut cmd = tokio::process::Command::new("git");
+                if let Some(proto) = &git_proto {
+                    cmd.env("GIT_PROTOCOL", proto);
+                }
+                let out = cmd
+                    .args(["upload-pack", "--stateless-rpc", "--advertise-refs"])
+                    .arg(bare_dir)
+                    .output()
+                    .await
+                    .expect("upstream advertise-refs");
+                assert!(out.status.success());
+                let mut body = b"001e# service=git-upload-pack\n0000".to_vec();
+                body.extend_from_slice(&out.stdout);
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(
+                        http::header::CONTENT_TYPE,
+                        "application/x-git-upload-pack-advertisement",
+                    )
+                    .body(Body::from(body))
+                    .unwrap();
+            }
+
+            if let Some(repo_key) = path.strip_suffix("/git-upload-pack") {
+                let Some(bare_dir) = repos.get(repo_key) else {
+                    return (StatusCode::NOT_FOUND, "not found").into_response();
+                };
+                up_hits.fetch_add(1, Ordering::SeqCst);
+                let req_bytes = axum::body::to_bytes(req.into_body(), 16 << 20)
+                    .await
+                    .expect("upstream req body");
+                let mut cmd = tokio::process::Command::new("git");
+                if let Some(proto) = &git_proto {
+                    cmd.env("GIT_PROTOCOL", proto);
+                }
+                let mut child = cmd
+                    .args(["upload-pack", "--stateless-rpc"])
+                    .arg(bare_dir)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .expect("spawn upstream upload-pack");
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(&req_bytes)
+                    .await
+                    .unwrap();
+                let out = child.wait_with_output().await.unwrap();
+                assert!(
+                    out.status.success(),
+                    "upstream upload-pack failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(
+                        http::header::CONTENT_TYPE,
+                        "application/x-git-upload-pack-result",
+                    )
+                    .body(Body::from(out.stdout))
+                    .unwrap();
+            }
+
+            (StatusCode::NOT_FOUND, "unknown endpoint").into_response()
+        }
+    });
+
+    let ln = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = ln.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(ln, app).await;
+    });
+    SmartGitUpstream {
+        url: format!("http://{addr}"),
+        info_refs_hits,
+        upload_pack_hits,
+    }
+}
+
+async fn serve_router_tcp(router: Router) -> String {
+    let ln = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = ln.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(ln, router).await;
+    });
+    format!("http://{addr}")
+}
+
+fn init_sample_bare_repo(root: &Path, name: &str, content: &str) -> (PathBuf, PathBuf) {
+    let bare = root.join(format!("{name}.git"));
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare"]);
+    let work = root.join(format!("{name}-work"));
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init"]);
+    std::fs::write(work.join("hello.txt"), content).unwrap();
+    git(&work, &["add", "hello.txt"]);
+    git(&work, &["commit", "-m", "initial commit"]);
+    git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&work, &["push", "origin", "main"]);
+    (bare, work)
+}
+
+#[tokio::test]
+async fn git_mirror_populates_serves_locally_coalesces_parallel_and_keeps_zero_creds_on_disk() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (bare, work) = init_sample_bare_repo(tmp.path(), "alpha", "v1\n");
+
+    let mut repos = HashMap::new();
+    repos.insert("/acme/alpha.git".to_string(), bare.clone());
+    repos.insert("/acme/alpha".to_string(), bare.clone());
+    let upstream = start_smart_git_upstream(repos, Some("secret-token-a".into())).await;
+
+    let mirror =
+        GitMirrorStore::with_freshness(tmp.path().join("cache/git"), Duration::from_secs(30));
+    let proxy_router =
+        new_git_upload_proxy_with_mirror(&upstream.url, "secret-token-a", Some(mirror.clone()));
+    let proxy_url = serve_router_tcp(proxy_router).await;
+    let clone_url = format!("{proxy_url}/github/acme/alpha.git");
+
+    // 1. First clone populates the bare mirror from upstream.
+    let dst1 = tmp.path().join("clone1");
+    let out1 = tokio::process::Command::new("git")
+        .args(["clone", "--quiet", &clone_url])
+        .arg(&dst1)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .await
+        .expect("git clone 1");
+    assert!(
+        out1.status.success(),
+        "clone 1 failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dst1.join("hello.txt")).unwrap(),
+        "v1\n"
+    );
+    let up_after_first = upstream.upload_pack_hits.load(Ordering::SeqCst);
+    assert!(
+        up_after_first >= 1,
+        "expected initial mirror population to hit upstream upload-pack"
+    );
+
+    // Mirror config on disk must contain ZERO credentials.
+    let parsed_upstream = Url::parse(&upstream.url).unwrap();
+    let (_, mirror_dir) = mirror
+        .resolve_mirror(&parsed_upstream, "acme", "alpha.git")
+        .expect("resolve mirror");
+    let mirror_cfg = std::fs::read_to_string(mirror_dir.join("config")).expect("mirror config");
+    assert!(
+        !mirror_cfg.contains("secret-token-a")
+            && !mirror_cfg.contains("Authorization")
+            && !mirror_cfg.contains("extraheader"),
+        "credentials leaked into bare mirror config:\n{mirror_cfg}"
+    );
+
+    // 2. Three parallel clones with the same token reuse the local bare mirror
+    // with zero additional upstream /info/refs or /git-upload-pack requests.
+    let ir_before = upstream.info_refs_hits.load(Ordering::SeqCst);
+    let mut handles = Vec::new();
+    for i in 2..=4 {
+        let dst = tmp.path().join(format!("clone{i}"));
+        let url = clone_url.clone();
+        handles.push(tokio::spawn(async move {
+            let out = tokio::process::Command::new("git")
+                .args(["clone", "--quiet", &url])
+                .arg(&dst)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .await
+                .expect("parallel clone");
+            assert!(
+                out.status.success(),
+                "parallel clone {i} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                std::fs::read_to_string(dst.join("hello.txt")).unwrap(),
+                "v1\n"
+            );
+        }));
+    }
+    for h in handles {
+        h.await.unwrap();
+    }
+    assert_eq!(
+        upstream.upload_pack_hits.load(Ordering::SeqCst),
+        up_after_first,
+        "warm mirror clones must incur zero upstream packfile transfers"
+    );
+    assert_eq!(
+        upstream.info_refs_hits.load(Ordering::SeqCst),
+        ir_before,
+        "clones within freshness window must not re-hit upstream /info/refs"
+    );
+    let stats = mirror.stats();
+    assert_eq!(stats.kind, CACHE_KIND_GIT);
+    assert_eq!(stats.objects, 1);
+    assert!(stats.bytes > 0);
+    assert!(
+        stats.hits >= 3,
+        "expected mirror hits >= 3, got {}",
+        stats.hits
+    );
+
+    // 3. Push a new commit upstream, and verify incremental fetch with expired
+    // freshness picks up the new commit cleanly.
+    std::fs::write(work.join("hello.txt"), "v2\n").unwrap();
+    git(&work, &["add", "hello.txt"]);
+    git(&work, &["commit", "-m", "second commit"]);
+    git(&work, &["push", "origin", "main"]);
+
+    let zero_fresh_mirror =
+        GitMirrorStore::with_freshness(tmp.path().join("cache/git"), Duration::ZERO);
+    let proxy2 = serve_router_tcp(new_git_upload_proxy_with_mirror(
+        &upstream.url,
+        "secret-token-a",
+        Some(zero_fresh_mirror),
+    ))
+    .await;
+    let dst5 = tmp.path().join("clone5");
+    let out5 = tokio::process::Command::new("git")
+        .args([
+            "clone",
+            "--quiet",
+            &format!("{proxy2}/github/acme/alpha.git"),
+        ])
+        .arg(&dst5)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .await
+        .expect("git clone 5");
+    assert!(
+        out5.status.success(),
+        "clone 5 failed: {}",
+        String::from_utf8_lossy(&out5.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dst5.join("hello.txt")).unwrap(),
+        "v2\n"
+    );
+}
+
+#[tokio::test]
+async fn git_mirror_enforces_auth_isolation_across_tokens_and_blocks_pushes() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (bare, _work) = init_sample_bare_repo(tmp.path(), "secret", "top-secret\n");
+
+    let mut repos = HashMap::new();
+    repos.insert("/acme/secret.git".to_string(), bare);
+    let upstream = start_smart_git_upstream(repos, Some("token-alpha".into())).await;
+
+    let mirror =
+        GitMirrorStore::with_freshness(tmp.path().join("cache/git"), Duration::from_secs(60));
+    let router_a =
+        new_git_upload_proxy_with_mirror(&upstream.url, "token-alpha", Some(mirror.clone()));
+    let router_b =
+        new_git_upload_proxy_with_mirror(&upstream.url, "token-beta", Some(mirror.clone()));
+    let router_anon = new_git_upload_proxy_with_mirror(&upstream.url, "", Some(mirror.clone()));
+
+    // Token A populates the mirror.
+    let (status_a, body_a) = send_proxy_req(
+        &router_a,
+        Method::GET,
+        &format!(
+            "http://{INTERNAL_GIT_HOST}/github/acme/secret.git/info/refs?service=git-upload-pack"
+        ),
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(status_a, StatusCode::OK, "{body_a}");
+    assert!(body_a.contains("refs/heads/main"), "{body_a}");
+
+    // Token B and anonymous caller MUST NOT ride Token A's freshness window or
+    // receive any cached refs or packfile data (both GET and POST rejected 401).
+    for (label, router) in [("token-beta", &router_b), ("anon", &router_anon)] {
+        let (st_get, _) = send_proxy_req(
+            router,
+            Method::GET,
+            &format!("http://{INTERNAL_GIT_HOST}/github/acme/secret.git/info/refs?service=git-upload-pack"),
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(
+            st_get,
+            StatusCode::UNAUTHORIZED,
+            "{label} must be rejected on GET info/refs"
+        );
+
+        let (st_post, _) = send_proxy_req(
+            router,
+            Method::POST,
+            &format!("http://{INTERNAL_GIT_HOST}/github/acme/secret.git/git-upload-pack"),
+            &[("content-type", "application/x-git-upload-pack-request")],
+            "0000",
+        )
+        .await;
+        assert_eq!(
+            st_post,
+            StatusCode::UNAUTHORIZED,
+            "{label} must be rejected on direct POST git-upload-pack"
+        );
+    }
+
+    // Push and traversal remain blocked even with a valid mirror + token.
+    let (st_push, _) = send_proxy_req(
+        &router_a,
+        Method::POST,
+        &format!("http://{INTERNAL_GIT_HOST}/github/acme/secret.git/git-receive-pack"),
+        &[],
+        "0000",
+    )
+    .await;
+    assert_eq!(st_push, StatusCode::FORBIDDEN);
+
+    let (st_trav, _) = send_proxy_req(
+        &router_a,
+        Method::GET,
+        &format!(
+            "http://{INTERNAL_GIT_HOST}/github/acme/../secret.git/info/refs?service=git-upload-pack"
+        ),
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(st_trav, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn git_mirror_lru_eviction_and_prune_all() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (bare_old, _) = init_sample_bare_repo(tmp.path(), "oldrepo", &"a".repeat(32_768));
+    let (bare_new, _) = init_sample_bare_repo(tmp.path(), "newrepo", &"b".repeat(32_768));
+
+    let mut repos = HashMap::new();
+    repos.insert("/acme/oldrepo.git".to_string(), bare_old);
+    repos.insert("/acme/newrepo.git".to_string(), bare_new);
+    let upstream = start_smart_git_upstream(repos, None).await;
+
+    let mirror = GitMirrorStore::new(tmp.path().join("cache/git"));
+    let router = new_git_upload_proxy_with_mirror(&upstream.url, "", Some(mirror.clone()));
+
+    for repo in ["oldrepo.git", "newrepo.git"] {
+        let (st, _) = send_proxy_req(
+            &router,
+            Method::GET,
+            &format!(
+                "http://{INTERNAL_GIT_HOST}/github/acme/{repo}/info/refs?service=git-upload-pack"
+            ),
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    let parsed = Url::parse(&upstream.url).unwrap();
+    let (_, old_dir) = mirror
+        .resolve_mirror(&parsed, "acme", "oldrepo.git")
+        .unwrap();
+    let (_, new_dir) = mirror
+        .resolve_mirror(&parsed, "acme", "newrepo.git")
+        .unwrap();
+    assert!(old_dir.exists() && new_dir.exists());
+
+    // Backdate oldrepo's access marker so LRU evicts oldrepo first.
+    let old_marker = old_dir.join(GIT_MIRROR_ACCESS_FILE);
+    let ten_days_ago = SystemTime::now() - Duration::from_secs(10 * 24 * 3600);
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&old_marker)
+        .unwrap();
+    file.set_modified(ten_days_ago).unwrap();
+
+    let new_bytes = disk_usage(&new_dir).unwrap().allocated_bytes;
+    let (freed, removed) = mirror
+        .prune_lru(Duration::ZERO, new_bytes.saturating_add(4096))
+        .expect("prune_lru");
+    assert_eq!(removed, 1, "expected exactly oldest mirror evicted");
+    assert!(freed > 0);
+    assert!(!old_dir.exists(), "old mirror should be evicted");
+    assert!(new_dir.exists(), "newer mirror should remain");
+
+    let (freed_all, removed_all) = mirror.prune_all().expect("prune_all");
+    assert_eq!(removed_all, 1);
+    assert!(freed_all > 0);
+    assert_eq!(mirror.stats().objects, 0);
 }

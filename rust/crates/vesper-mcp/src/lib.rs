@@ -8,6 +8,7 @@
 //! [`ApplicationServices`] on [`Deps`].
 
 pub mod error;
+pub mod proxy;
 pub mod services;
 pub mod tools;
 pub mod transport;
@@ -27,9 +28,14 @@ use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
 
 use crate::error::McpError;
+pub use crate::proxy::{ConnectorCallExtension, ConnectorCallProvider};
 pub use crate::services::{ApplicationServices, ApplicationServicesConfig};
 use crate::tools::dev_phase2::BrowserCoPilotTiming;
 use crate::tools::dev_tools::DevToolsTiming;
+pub use crate::tools::parity::{
+    CodeGraphBlastRadiusRequest, CodeGraphMcpExtension, CodeGraphMcpProvider,
+    CodeGraphPackageDepsRequest,
+};
 
 /// Async tool handler signature invoked by both MCP `tools/call` and REST
 /// `POST /api/v1/agent/tools/{name}`.
@@ -149,9 +155,12 @@ pub struct Deps {
     pub blobs: Option<Arc<blob::Store>>,
     pub local_models: Option<Arc<LocalModelService>>,
     pub sandbox_bin: Option<String>,
+    pub web_search_endpoint: Option<String>,
     pub version: Arc<str>,
     pub registry: Arc<ToolRegistry>,
     pub services: Arc<ApplicationServices>,
+    pub codegraph_provider: Option<Arc<dyn CodeGraphMcpProvider>>,
+    pub connector_caller: Option<Arc<dyn ConnectorCallProvider>>,
     pub dev_tools_timing: DevToolsTiming,
     pub browser_copilot_timing: BrowserCoPilotTiming,
 }
@@ -179,9 +188,12 @@ impl Deps {
             blobs: None,
             local_models: None,
             sandbox_bin: None,
+            web_search_endpoint: None,
             version: Arc::from("0.1.0"),
             registry: Arc::new(ToolRegistry::default_phase3a()),
             services,
+            codegraph_provider: None,
+            connector_caller: None,
             dev_tools_timing: DevToolsTiming::default(),
             browser_copilot_timing: BrowserCoPilotTiming::default(),
         }
@@ -202,6 +214,28 @@ impl Deps {
     #[must_use]
     pub fn with_sandbox_bin(mut self, bin: impl Into<String>) -> Self {
         self.sandbox_bin = Some(bin.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_web_search_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.web_search_endpoint = Some(endpoint.into());
+        self
+    }
+
+    /// Attaches a live CodeGraph Explorer provider for `codegraph_blast_radius`
+    /// and `codegraph_package_deps`.
+    #[must_use]
+    pub fn with_codegraph_provider(mut self, provider: Arc<dyn CodeGraphMcpProvider>) -> Self {
+        self.codegraph_provider = Some(provider);
+        self
+    }
+
+    /// Attaches a custom upstream MCP connector caller (e.g. with OAuth token
+    /// refresh) for `/mcp/connectors/{slug}`.
+    #[must_use]
+    pub fn with_connector_caller(mut self, provider: Arc<dyn ConnectorCallProvider>) -> Self {
+        self.connector_caller = Some(provider);
         self
     }
 

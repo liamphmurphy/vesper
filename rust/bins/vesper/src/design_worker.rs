@@ -102,6 +102,7 @@ pub struct DesignWorkerProcess {
     child: Child,
     port: u16,
     url: String,
+    token: String,
 }
 
 impl DesignWorkerProcess {
@@ -178,7 +179,12 @@ impl DesignWorkerProcess {
         }
 
         let url = format!("http://127.0.0.1:{port}/internal/designs");
-        Ok(Self { child, port, url })
+        Ok(Self {
+            child,
+            port,
+            url,
+            token,
+        })
     }
 
     pub fn port(&self) -> u16 {
@@ -187,6 +193,11 @@ impl DesignWorkerProcess {
 
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// The bearer token the worker was started with; the API presents it.
+    pub fn token(&self) -> &str {
+        &self.token
     }
 
     pub async fn stop(mut self) {

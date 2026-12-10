@@ -285,3 +285,60 @@ fn cache_calls_without_a_store_are_empty() {
     );
     assert_eq!(b.nix_cache_counts(), (0, 0));
 }
+
+#[test]
+fn cache_stats_and_prune_include_crates_build_and_git_buckets() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache_dir = tmp.path().join("caches");
+    let store = Arc::new(
+        crate::microvm::CacheStore::new(crate::microvm::CacheStoreConfig {
+            dir: cache_dir.clone(),
+            ..Default::default()
+        })
+        .expect("cache store"),
+    );
+    // Populate one file in crates, one in build, and one synthetic bare mirror in git.
+    let crates_file = cache_dir.join("crates/dl/serde/1.0.0/crate");
+    std::fs::create_dir_all(crates_file.parent().unwrap()).unwrap();
+    std::fs::write(&crates_file, vec![b'c'; 8192]).unwrap();
+
+    let build_file = cache_dir.join("build/deadbeef/ab/obj");
+    std::fs::create_dir_all(build_file.parent().unwrap()).unwrap();
+    std::fs::write(&build_file, vec![b'b'; 8192]).unwrap();
+
+    let git_mirror_dir = cache_dir.join("git/0123456789abcdef/acme/demo.git");
+    std::fs::create_dir_all(&git_mirror_dir).unwrap();
+    std::fs::write(git_mirror_dir.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+    std::fs::write(git_mirror_dir.join("pack.bin"), vec![b'g'; 16384]).unwrap();
+
+    let b = MicroVm::new(crate::engine::microvm_backend::MicroVmConfig {
+        state_dir: tmp.path().to_path_buf(),
+        cache_store: Some(store),
+        ..Default::default()
+    });
+
+    let stats = b.cache_stats();
+    let kinds: Vec<&str> = stats.buckets.iter().map(|bk| bk.kind.as_str()).collect();
+    for want in ["nix", "oci", "gomod", "npm", "crates", "build", "git"] {
+        assert!(kinds.contains(&want), "missing bucket {want} in {kinds:?}");
+    }
+    let git_bucket = stats.buckets.iter().find(|bk| bk.kind == "git").unwrap();
+    assert_eq!(git_bucket.objects, 1);
+    assert!(git_bucket.bytes > 0);
+    assert!(stats.total_bytes >= git_bucket.bytes);
+
+    // Pruning "git" clears only the git mirror bucket.
+    let (freed_git, removed_git) = b.prune_cache("git").expect("prune git");
+    assert_eq!(removed_git, 1);
+    assert!(freed_git > 0);
+    assert!(!git_mirror_dir.exists());
+    assert!(crates_file.exists());
+    assert!(build_file.exists());
+
+    // Pruning "all" clears remaining buckets cleanly.
+    let (freed_all, removed_all) = b.prune_cache("all").expect("prune all");
+    assert!(removed_all >= 2);
+    assert!(freed_all >= 16384);
+    assert!(!crates_file.exists());
+    assert!(!build_file.exists());
+}

@@ -860,7 +860,9 @@ async fn micro_vm_turns_get_mac_handler_without_booting() {
     let mac = fixture(local_guest()).await;
     let tmp = tempfile::tempdir().expect("tempdir");
     let b = MicroVm::new(MicroVmConfig {
-        macos: Some(mac.g.clone()),
+        macos: Some(Arc::new(crate::engine::mac_backend::MacVmBackend(
+            mac.g.clone(),
+        ))),
         ..test_cfg(drv, tmp.path())
     });
 

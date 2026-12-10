@@ -53,6 +53,8 @@ pub const RICH_REPLY_BLOCKS: &[&str] = &[
     "workout",
     "recipe",
     "itinerary",
+    "briefing",
+    "hero",
     "statblock",
     "initiative",
     "handout",
@@ -120,8 +122,7 @@ mod tests {
 
     /// The playbook every persona follows; each of its fences must get its own
     /// live status rather than a generic "working on it".
-    const PLAYBOOK: &str =
-        include_str!("../../../../../server/internal/agents/rich_blocks_skill.md");
+    const PLAYBOOK: &str = include_str!("../../../../../protocol/rich_blocks_skill.md");
 
     #[test]
     fn recognizes_every_playbook_block() {
@@ -142,7 +143,7 @@ mod tests {
 
     #[test]
     fn one_event_per_block_and_none_inside_code() {
-        for tag in ["gallery", "map", "scene", "code-tour"] {
+        for tag in ["gallery", "map", "scene", "code-tour", "briefing", "hero"] {
             let evs = ReplyScanner::new().feed(&format!("Intro\n```{tag}\n{{}}\n```\n"));
             assert_eq!(evs.len(), 1, "{tag}");
             assert_eq!(evs[0].str_field("kind"), tag);

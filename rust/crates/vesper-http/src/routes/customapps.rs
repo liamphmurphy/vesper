@@ -4,31 +4,52 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
+use axum::extract::ws::{
+    CloseFrame as AxumCloseFrame, Message as AxumWsMessage, WebSocket, WebSocketUpgrade,
+};
 use axum::extract::{Path, Query, State};
-use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
-use chrono::{DateTime, Utc};
+use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message as TungMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame as TungCloseFrame, WebSocketConfig};
+use tower::ServiceExt as _;
 use uuid::Uuid;
-use vesper_core::httpclient::{SafeClientOptions, safe_client};
+use vesper_core::error::AppError;
+use vesper_core::httpclient::{blocked_addr, is_local};
 use vesper_customapps::customapps::{
-    Capabilities, CreateInput, HlsRelay, Manifest, McpCallContext, Media, MediaBlobs, Mounts,
+    Capabilities, CreateInput, Manifest, McpCallContext, Media, MediaBlobs, Mounts, Nix,
     Service as CustomAppsService, SqlStatement, UpdateInput, classify_sql, classify_sql_batch,
-    mode_for,
+    mode_for, valid_capability_key,
 };
 use vesper_customapps::dbstudio::{
     CreateConnectionInput, QueryRequest, SaveQueryInput, Service as DbStudioService,
 };
+use vesper_db::identity::User;
 use vesper_harness::agentdef::Mode;
 use vesper_proto::error::ErrorCode;
 
 use crate::error::{ApiError, json_response};
 use crate::{AppState, acting_user};
+
+pub(crate) mod httpclient;
+mod httpimport;
+
+use httpclient::{
+    AdHocRunInput as HttpAdHocRunInput, EnvironmentInput as HttpEnvironmentInput,
+    FolderInput as HttpFolderInput, RequestInput as HttpRequestInput, RunOptions as HttpRunOptions,
+    Service as HttpClientService, WorkspaceInput as HttpWorkspaceInput,
+};
+use httpimport::ImportInput as HttpImportInput;
 
 /// OpenAPI-relative `(METHOD, path)` entries mounted by this module (paths relative to `/api/v1`).
 pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
@@ -224,11 +245,42 @@ pub fn router() -> Router<AppState> {
 // Service constructors & shared helpers
 // ---------------------------------------------------------------------------
 
-fn custom_apps_service(state: &AppState) -> Arc<CustomAppsService> {
-    Arc::clone(&state.services.custom_apps)
+pub(crate) fn custom_apps_service(state: &AppState) -> Arc<CustomAppsService> {
+    let needs_override = state.custom_app_nix_scratch_dir.is_some()
+        || state
+            .custom_app_vm
+            .try_read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|_| ()))
+            .is_some()
+        || state.artifact_bucket.as_ref() != ARTIFACT_BUCKET;
+    if !needs_override {
+        return Arc::clone(&state.services.custom_apps);
+    }
+    let mut svc = (*state.services.custom_apps).clone();
+    svc.media = Some(Media::new(
+        state.pool.clone(),
+        Arc::clone(&state.blobs) as Arc<dyn MediaBlobs>,
+        state.artifact_bucket.as_ref(),
+    ));
+    let mut nix = Nix::new(state.pool.clone());
+    nix.scratch_dir = state.custom_app_nix_scratch_dir.clone();
+    svc.nix = Some(nix);
+    if let Ok(vm_guard) = state.custom_app_vm.try_read()
+        && let Some(vm) = vm_guard.as_ref()
+    {
+        svc.set_vm(Some(Arc::clone(vm)));
+    }
+    Arc::new(svc)
 }
 
-fn db_studio_service(state: &AppState) -> Arc<DbStudioService> {
+pub(crate) fn db_studio_service(state: &AppState) -> Arc<DbStudioService> {
+    if state.secret_box.is_some() && state.services.secrets_key.is_none() {
+        return Arc::new(DbStudioService::new(
+            state.pool.clone(),
+            state.secret_box.clone(),
+        ));
+    }
     Arc::clone(&state.services.db_studio)
 }
 
@@ -458,6 +510,12 @@ struct InvokeCustomAppBody {
     #[serde(default)]
     statements: Vec<InvokeStatementBody>,
     #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    body: Option<Value>,
+    #[serde(default)]
     connector: Option<String>,
     #[serde(default)]
     tool: Option<String>,
@@ -465,6 +523,220 @@ struct InvokeCustomAppBody {
     arguments: Value,
     #[serde(default)]
     approved: bool,
+    #[serde(default)]
+    always_allow: bool,
+}
+
+const CUSTOM_APP_ALLOWED_API_PREFIXES: &[&str] = &[
+    "/api/v1/projects",
+    "/api/v1/tickets",
+    "/api/v1/ticket-changes",
+    "/api/v1/epics",
+    "/api/v1/epic-criteria",
+    "/api/v1/criteria",
+    "/api/v1/knowledge",
+    "/api/v1/wiki",
+    "/api/v1/docs",
+    "/api/v1/canvases",
+    "/api/v1/designs",
+    "/api/v1/slides",
+    "/api/v1/slide-themes",
+    "/api/v1/slide-starters",
+    "/api/v1/library",
+    "/api/v1/highlights",
+    "/api/v1/inbox",
+    "/api/v1/saved-views",
+    "/api/v1/search",
+    "/api/v1/learn",
+    "/api/v1/dashboard",
+    "/api/v1/costs",
+    "/api/v1/artifacts",
+    "/api/v1/memories",
+    "/api/v1/health",
+];
+
+const CUSTOM_APP_DENIED_API_PREFIXES: &[&str] = &[
+    "/api/v1/knowledge/folder-syncs",
+    "/api/v1/knowledge/imports",
+];
+
+fn clean_posix_path(raw: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in raw.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    if parts.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{}", parts.join("/"))
+    }
+}
+
+fn validate_custom_app_api_request(
+    method: &str,
+    raw_url: &str,
+) -> Result<(String, bool), ApiError> {
+    let is_read = match method {
+        "GET" | "HEAD" => true,
+        "POST" | "PUT" | "PATCH" | "DELETE" => false,
+        _ => {
+            return Err(ApiError::with_field(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Invalid,
+                format!("unsupported HTTP method {method:?}"),
+                "method",
+            ));
+        }
+    };
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty()
+        || !trimmed.starts_with('/')
+        || trimmed.starts_with("//")
+        || trimmed.contains('\\')
+        || trimmed.contains("://")
+    {
+        return Err(ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            "must be a relative path under /api/v1/",
+            "path",
+        ));
+    }
+    let (raw_path, raw_query) = match trimmed.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (trimmed, None),
+    };
+    let clean_path = clean_posix_path(raw_path);
+    if !clean_path.starts_with("/api/v1/") && clean_path != "/api/v1" {
+        return Err(ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            "path must start with /api/v1/",
+            "path",
+        ));
+    }
+    let lower_clean = clean_path.to_ascii_lowercase();
+    for denied in CUSTOM_APP_DENIED_API_PREFIXES {
+        if lower_clean == *denied || lower_clean.starts_with(&format!("{denied}/")) {
+            return Err(ApiError::with_field(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Invalid,
+                format!("access to {clean_path} from custom apps is restricted"),
+                "path",
+            ));
+        }
+    }
+    let allowed = CUSTOM_APP_ALLOWED_API_PREFIXES
+        .iter()
+        .any(|prefix| clean_path == *prefix || clean_path.starts_with(&format!("{prefix}/")));
+    if !allowed {
+        return Err(ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            format!("access to {clean_path} from custom apps is restricted"),
+            "path",
+        ));
+    }
+    let target = match raw_query {
+        Some(q) if !q.is_empty() => format!("{clean_path}?{q}"),
+        _ => clean_path,
+    };
+    Ok((target, is_read))
+}
+
+async fn dispatch_custom_app_api(
+    state: &AppState,
+    user: &User,
+    method: &str,
+    target: &str,
+    body: Option<Value>,
+) -> Result<Value, ApiError> {
+    let http_method = Method::from_bytes(method.as_bytes()).map_err(|_| {
+        ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            format!("unsupported HTTP method {method:?}"),
+            "method",
+        )
+    })?;
+    let mut builder = axum::http::Request::builder()
+        .method(http_method)
+        .uri(target);
+    let req_body = if let Some(val) = body {
+        let raw = serde_json::to_vec(&val).map_err(|_| {
+            ApiError::with_field(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                "invalid JSON body",
+                "body",
+            )
+        })?;
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        Body::from(raw)
+    } else {
+        Body::empty()
+    };
+    let mut req = builder.body(req_body).map_err(|e| {
+        ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            format!("invalid request: {e}"),
+            "path",
+        )
+    })?;
+    req.extensions_mut().insert(user.clone());
+
+    let app = crate::routes::router().with_state(state.clone());
+    let resp = app
+        .oneshot(req)
+        .await
+        .map_err(|e| ApiError::internal("dispatch custom app API", e))?;
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 16 << 20)
+        .await
+        .map_err(|e| ApiError::internal("read custom app API response", e))?;
+    let parsed: Value = if bytes.iter().all(u8::is_ascii_whitespace) {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    if status.as_u16() >= 400 {
+        let msg = parsed
+            .as_object()
+            .and_then(|m| m.get("message"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| {
+                format!(
+                    "Vesper API {method} {target} returned HTTP {}",
+                    status.as_u16()
+                )
+            });
+        return match status {
+            StatusCode::NOT_FOUND => Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                msg,
+            )),
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => Err(
+                ApiError::with_field(status, ErrorCode::Invalid, msg, "path"),
+            ),
+            _ => Err(ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                msg,
+            )),
+        };
+    }
+    Ok(parsed)
 }
 
 async fn invoke_custom_app(
@@ -480,6 +752,10 @@ async fn invoke_custom_app(
         .await
         .map_err(ApiError::from)?;
     let b = body.0;
+
+    let mut api_method = String::new();
+    let mut api_path = String::new();
+    let mut is_own_mcp = false;
 
     let (cap_key, summary) = match b.kind.as_str() {
         "sql" => {
@@ -543,6 +819,25 @@ async fn invoke_custom_app(
                 )
             }
         }
+        "api" => {
+            let method = b
+                .method
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_uppercase)
+                .unwrap_or_else(|| "GET".to_owned());
+            let raw_path = b.path.as_deref().unwrap_or("");
+            let (cleaned, is_read) = validate_custom_app_api_request(&method, raw_path)?;
+            api_method = method;
+            api_path = cleaned;
+            let cap = if is_read {
+                "vesper.api:read"
+            } else {
+                "vesper.api:write"
+            };
+            (cap.to_owned(), format!("{api_method} {api_path}"))
+        }
         "mcp" => {
             let conn = b.connector.as_deref().unwrap_or("").trim();
             let tool = b.tool.as_deref().unwrap_or("").trim();
@@ -554,24 +849,11 @@ async fn invoke_custom_app(
                     "connector",
                 ));
             }
-            if conn == format!("app:{slug}") || conn == slug {
-                (
-                    "app.mcp:call".to_owned(),
-                    format!("Call MCP tool {tool} on {}", app.summary.name),
-                )
-            } else {
-                (
-                    format!("mcp.{conn}:call"),
-                    format!("Call MCP tool {conn}.{tool}"),
-                )
-            }
-        }
-        "api" => {
-            return Err(ApiError::new(
-                StatusCode::NOT_IMPLEMENTED,
-                ErrorCode::Invalid,
-                "in-process API invoke dispatch is not yet wired on the Rust server",
-            ));
+            is_own_mcp = conn == "self" || conn == format!("app:{slug}") || conn == slug;
+            let cap_slug = if is_own_mcp { "self" } else { conn };
+            let cap = format!("mcp:{cap_slug}:{tool}");
+            valid_capability_key(&cap).map_err(ApiError::from)?;
+            (cap, format!("Call MCP tool {conn}.{tool}"))
         }
         _ => {
             return Err(ApiError::with_field(
@@ -583,7 +865,15 @@ async fn invoke_custom_app(
         }
     };
 
-    let mode = mode_for(&app.summary.capabilities, &cap_key);
+    let mut mode = mode_for(&app.summary.capabilities, &cap_key);
+    if is_own_mcp {
+        mode = app
+            .summary
+            .capabilities
+            .get(&cap_key)
+            .cloned()
+            .unwrap_or(Mode::Allowed);
+    }
     if mode == MODE_DENIED {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -594,15 +884,24 @@ async fn invoke_custom_app(
             ),
         ));
     }
-    if mode == MODE_REQUIRES_APPROVAL && !b.approved {
-        return Ok(json_response(
-            StatusCode::OK,
-            &json!({
-                "status": "approval_required",
-                "capability": cap_key,
-                "summary": summary,
-            }),
-        ));
+    if mode == MODE_REQUIRES_APPROVAL {
+        if !b.approved {
+            return Ok(json_response(
+                StatusCode::OK,
+                &json!({
+                    "status": "approval_required",
+                    "capability": cap_key,
+                    "summary": summary,
+                }),
+            ));
+        }
+        if b.always_allow {
+            let mut next_caps = app.summary.capabilities.clone();
+            next_caps.insert(cap_key.clone(), Mode::Allowed);
+            svc.set_capabilities(u.workspace_id, u.id, &app.summary.slug, next_caps)
+                .await
+                .map_err(ApiError::from)?;
+        }
     }
 
     match b.kind.as_str() {
@@ -614,7 +913,7 @@ async fn invoke_custom_app(
                 .map_err(ApiError::from)?;
             Ok(json_response(
                 StatusCode::OK,
-                &json!({ "status": "ok", "sql": res }),
+                &json!({ "status": "ok", "capability": cap_key, "result": res, "sql": res }),
             ))
         }
         "sql_batch" => {
@@ -632,29 +931,86 @@ async fn invoke_custom_app(
                 .map_err(ApiError::from)?;
             Ok(json_response(
                 StatusCode::OK,
-                &json!({ "status": "ok", "sql_batch": res }),
+                &json!({ "status": "ok", "capability": cap_key, "result": res, "sql_batch": res }),
+            ))
+        }
+        "api" => {
+            let out = dispatch_custom_app_api(&state, u, &api_method, &api_path, b.body).await?;
+            Ok(json_response(
+                StatusCode::OK,
+                &json!({ "status": "ok", "capability": cap_key, "result": out }),
             ))
         }
         "mcp" => {
-            let tool = b.tool.unwrap_or_default();
-            let args = match b.arguments {
-                Value::Object(m) => m,
-                _ => serde_json::Map::new(),
-            };
-            let mcp_app = svc
-                .get_mcp_server(u.workspace_id, u.id, &slug)
-                .await
+            let tool = b.tool.as_deref().unwrap_or("").trim().to_owned();
+            if is_own_mcp {
+                let args = match b.arguments {
+                    Value::Object(m) => m,
+                    _ => serde_json::Map::new(),
+                };
+                let mcp_app = svc
+                    .get_mcp_server(u.workspace_id, u.id, &slug)
+                    .await
+                    .map_err(ApiError::from)?;
+                let res = svc
+                    .call_mcp_tool(
+                        &mcp_app,
+                        &tool,
+                        args,
+                        McpCallContext {
+                            interactive: true,
+                            approved: b.approved,
+                            always_allow: b.always_allow,
+                            ..McpCallContext::default()
+                        },
+                    )
+                    .await
+                    .map_err(ApiError::from)?;
+                Ok(json_response(
+                    StatusCode::OK,
+                    &json!({ "status": "ok", "capability": cap_key, "result": res, "data": res }),
+                ))
+            } else {
+                let conn_slug = b.connector.as_deref().unwrap_or("").trim();
+                let conn_svc = vesper_comms::connectors::Service::new(
+                    state.pool.clone(),
+                    state.secret_box.clone(),
+                    state.public_url.as_ref(),
+                )
                 .map_err(ApiError::from)?;
-            let res = svc
-                .call_mcp_tool(&mcp_app, &tool, args, McpCallContext::default())
-                .await
-                .map_err(ApiError::from)?;
-            Ok(json_response(
-                StatusCode::OK,
-                &json!({ "status": "ok", "data": res }),
-            ))
+                let connector = conn_svc
+                    .get_connector_by_slug(conn_slug, u.workspace_id, u.id)
+                    .await
+                    .map_err(ApiError::from)?
+                    .ok_or_else(|| {
+                        ApiError::new(
+                            StatusCode::NOT_FOUND,
+                            ErrorCode::NotFound,
+                            "connector not found",
+                        )
+                    })?;
+                let args_val = match b.arguments {
+                    Value::Null => json!({}),
+                    other => other,
+                };
+                let res = conn_svc
+                    .call(&connector, &tool, args_val)
+                    .await
+                    .map_err(|e| {
+                        ApiError::new(StatusCode::CONFLICT, ErrorCode::Conflict, e.to_string())
+                    })?;
+                Ok(json_response(
+                    StatusCode::OK,
+                    &json!({ "status": "ok", "capability": cap_key, "result": res }),
+                ))
+            }
         }
-        _ => unreachable!(),
+        _ => Err(ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "unsupported invoke kind",
+            "kind",
+        )),
     }
 }
 
@@ -884,8 +1240,9 @@ async fn start_custom_app_media_relay(
         .await
         .map_err(ApiError::from)?;
     let blobs = Arc::clone(&state.blobs);
-    let relay = HlsRelay::new();
-    let relayed = relay
+    let relayed = state
+        .services
+        .hls_relay
         .start_media(
             app_id,
             media_id,
@@ -924,7 +1281,9 @@ async fn stop_custom_app_media_relay(
 ) -> Handled {
     let u = acting_user(&ext)?;
     let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
-    HlsRelay::new()
+    state
+        .services
+        .hls_relay
         .stop_media(app_id, relay_id)
         .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -937,7 +1296,9 @@ async fn get_custom_app_hls_stream(
 ) -> Handled {
     let u = acting_user(&ext)?;
     let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
-    let st = HlsRelay::new()
+    let st = state
+        .services
+        .hls_relay
         .get(app_id, stream_id)
         .map_err(ApiError::from)?;
     Ok(json_response(StatusCode::OK, &st))
@@ -950,7 +1311,9 @@ async fn stop_custom_app_hls_stream(
 ) -> Handled {
     let u = acting_user(&ext)?;
     let app_id = lookup_custom_app_id(&state, u.workspace_id, u.id, &slug).await?;
-    HlsRelay::new()
+    state
+        .services
+        .hls_relay
         .stop(app_id, stream_id)
         .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -982,12 +1345,52 @@ async fn sync_custom_app_nix_profile(
     Ok(json_response(StatusCode::OK, &st))
 }
 
+const MAX_CUSTOM_APP_WS_MESSAGE_BYTES: usize = 1 << 20; // 1 MiB per frame
+const CUSTOM_APP_WS_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+const CUSTOM_APP_WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_CUSTOM_APP_WS_PROTOCOLS: usize = 4;
+
 #[derive(Debug, Deserialize)]
 struct CustomAppWsQuery {
     #[serde(default)]
     url: String,
     #[serde(default)]
     approved: bool,
+    #[serde(default)]
+    protocols: String,
+}
+
+fn parse_custom_app_ws_protocols(raw: &str) -> Result<Vec<String>, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parts: Vec<&str> = trimmed.split(',').collect();
+    if parts.len() > MAX_CUSTOM_APP_WS_PROTOCOLS {
+        return Err(ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            format!("at most {MAX_CUSTOM_APP_WS_PROTOCOLS} subprotocols allowed"),
+            "protocols",
+        ));
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if p.len() > 64 || p.contains([' ', '\t', '\r', '\n', ',', ';']) {
+            return Err(ApiError::with_field(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                format!("invalid subprotocol {p:?}"),
+                "protocols",
+            ));
+        }
+        out.push(p.to_owned());
+    }
+    Ok(out)
 }
 
 async fn custom_app_ws(
@@ -995,6 +1398,7 @@ async fn custom_app_ws(
     ext: Extensions,
     Path(slug): Path<String>,
     Query(q): Query<CustomAppWsQuery>,
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Handled {
     let u = acting_user(&ext)?;
     let app = custom_apps_service(&state)
@@ -1033,10 +1437,11 @@ async fn custom_app_ws(
             "url",
         )
     })?;
+    let host = parsed.host_str().unwrap_or("");
     if raw_url.is_empty()
         || raw_url.len() > 2048
         || parsed.scheme() != "wss"
-        || parsed.host_str().is_none()
+        || host.is_empty()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
     {
@@ -1048,11 +1453,200 @@ async fn custom_app_ws(
         ));
     }
 
-    Err(ApiError::new(
-        StatusCode::UPGRADE_REQUIRED,
-        ErrorCode::Invalid,
-        "WebSocket upgrade required",
-    ))
+    let protocols = parse_custom_app_ws_protocols(&q.protocols)?;
+
+    // SSRF guard: reject localhost, private, loopback, link-local, and metadata IPs.
+    if is_local(host) {
+        return Err(ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "blocked private or loopback host",
+            "url",
+        ));
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let resolved = tokio::time::timeout(
+        CUSTOM_APP_WS_DIAL_TIMEOUT,
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            "upstream DNS lookup timed out",
+        )
+    })?
+    .map_err(|e| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            format!("failed to resolve upstream host: {e}"),
+        )
+    })?;
+    let mut saw_addr = false;
+    for addr in resolved {
+        saw_addr = true;
+        if blocked_addr(addr.ip()) {
+            return Err(ApiError::with_field(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                "blocked private or non-public IP address",
+                "url",
+            ));
+        }
+    }
+    if !saw_addr {
+        return Err(ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            "upstream host resolved to no addresses",
+        ));
+    }
+
+    let Ok(ws) = ws else {
+        return Err(ApiError::new(
+            StatusCode::UPGRADE_REQUIRED,
+            ErrorCode::Invalid,
+            "WebSocket upgrade required",
+        ));
+    };
+
+    let mut upstream_req = parsed.as_str().into_client_request().map_err(|_| {
+        ApiError::with_field(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "url must be a valid wss URL",
+            "url",
+        )
+    })?;
+    upstream_req
+        .headers_mut()
+        .insert(header::USER_AGENT, HeaderValue::from_static("Vesper"));
+    if !protocols.is_empty()
+        && let Ok(hv) = HeaderValue::from_str(&protocols.join(", "))
+    {
+        upstream_req
+            .headers_mut()
+            .insert(header::SEC_WEBSOCKET_PROTOCOL, hv);
+    }
+
+    let mut ws_cfg = WebSocketConfig::default();
+    ws_cfg.max_message_size = Some(MAX_CUSTOM_APP_WS_MESSAGE_BYTES);
+
+    let (upstream, upstream_resp) = tokio::time::timeout(
+        CUSTOM_APP_WS_DIAL_TIMEOUT,
+        tokio_tungstenite::connect_async_with_config(upstream_req, Some(ws_cfg), false),
+    )
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            "upstream WebSocket dial timed out",
+        )
+    })?
+    .map_err(|e| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::Conflict,
+            format!("failed to connect upstream: {e}"),
+        )
+    })?;
+
+    let negotiated_proto = upstream_resp
+        .headers()
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+
+    let mut upgrade = ws.max_message_size(MAX_CUSTOM_APP_WS_MESSAGE_BYTES);
+    if let Some(proto) = negotiated_proto {
+        upgrade = upgrade.protocols([proto]);
+    }
+    Ok(upgrade.on_upgrade(move |client| pump_custom_app_ws(client, upstream)))
+}
+
+async fn pump_custom_app_ws(
+    client: WebSocket,
+    upstream: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) {
+    let (mut client_tx, mut client_rx) = client.split();
+    let (mut upstream_tx, mut upstream_rx) = upstream.split();
+
+    let c2u = async {
+        while let Some(msg) = client_rx.next().await {
+            let Ok(msg) = msg else {
+                break;
+            };
+            let out = match msg {
+                AxumWsMessage::Text(t) => TungMessage::Text(t.as_str().to_owned().into()),
+                AxumWsMessage::Binary(b) => TungMessage::Binary(b),
+                AxumWsMessage::Ping(p) => TungMessage::Ping(p),
+                AxumWsMessage::Pong(p) => TungMessage::Pong(p),
+                AxumWsMessage::Close(cf) => {
+                    let close = cf.map(|f| TungCloseFrame {
+                        code: CloseCode::from(f.code),
+                        reason: f.reason.as_str().to_owned().into(),
+                    });
+                    let _ = tokio::time::timeout(
+                        CUSTOM_APP_WS_WRITE_TIMEOUT,
+                        upstream_tx.send(TungMessage::Close(close)),
+                    )
+                    .await;
+                    break;
+                }
+            };
+            if tokio::time::timeout(CUSTOM_APP_WS_WRITE_TIMEOUT, upstream_tx.send(out))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        let _ = upstream_tx.close().await;
+    };
+
+    let u2c = async {
+        while let Some(msg) = upstream_rx.next().await {
+            let Ok(msg) = msg else {
+                break;
+            };
+            let out = match msg {
+                TungMessage::Text(t) => AxumWsMessage::Text(t.as_str().to_owned().into()),
+                TungMessage::Binary(b) => AxumWsMessage::Binary(b),
+                TungMessage::Ping(p) => AxumWsMessage::Ping(p),
+                TungMessage::Pong(p) => AxumWsMessage::Pong(p),
+                TungMessage::Close(cf) => {
+                    let close = cf.map(|f| AxumCloseFrame {
+                        code: f.code.into(),
+                        reason: f.reason.as_str().to_owned().into(),
+                    });
+                    let _ = tokio::time::timeout(
+                        CUSTOM_APP_WS_WRITE_TIMEOUT,
+                        client_tx.send(AxumWsMessage::Close(close)),
+                    )
+                    .await;
+                    break;
+                }
+                TungMessage::Frame(_) => continue,
+            };
+            if tokio::time::timeout(CUSTOM_APP_WS_WRITE_TIMEOUT, client_tx.send(out))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        let _ = client_tx.close().await;
+    };
+
+    tokio::select! {
+        () = c2u => {}
+        () = u2c => {}
+    }
 }
 
 async fn get_custom_app_vm(
@@ -1194,10 +1788,13 @@ where
     Fut: std::future::Future<Output = T>,
     T: Send + 'static,
 {
+    // spawn_blocking starts a new task, so carry the request's knowledge
+    // viewer (a task-local) across explicitly.
+    let viewer = vesper_core::pageview::from();
     let handle = tokio::runtime::Handle::current();
     match tokio::task::spawn_blocking(move || {
         let local = tokio::task::LocalSet::new();
-        handle.block_on(local.run_until(f()))
+        handle.block_on(local.run_until(vesper_core::pageview::with(viewer, f())))
     })
     .await
     {
@@ -1442,396 +2039,54 @@ async fn db_studio_delete_query(
 }
 
 // ---------------------------------------------------------------------------
-// HTTP Client / Workspaces handlers
+// HTTP Client handlers (Go `http_client.go`; logic in `httpclient.rs`)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
-struct HttpWorkspaceRow {
-    id: Uuid,
-    workspace_id: Uuid,
-    user_id: Uuid,
-    name: String,
-    description: String,
-    active_environment_id: Option<Uuid>,
-    default_auth: Value,
-    default_headers: Value,
-    default_vars: Value,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+fn http_service(state: &AppState) -> HttpClientService {
+    HttpClientService::new(state.pool.clone())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
-struct HttpEnvironmentRow {
-    id: Uuid,
-    http_workspace_id: Uuid,
-    name: String,
-    color: String,
-    variables: Value,
-    sort_order: i32,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+fn http_id(raw: &str, name: &str) -> Result<Uuid, ApiError> {
+    Uuid::parse_str(raw.trim()).map_err(|_| AppError::invalid(name, "must be a UUID").into())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
-struct HttpFolderRow {
-    id: Uuid,
-    http_workspace_id: Uuid,
-    parent_id: Option<Uuid>,
-    name: String,
-    sort_order: i32,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
-struct HttpRequestRow {
-    id: Uuid,
-    http_workspace_id: Uuid,
-    folder_id: Option<Uuid>,
-    name: String,
-    method: String,
-    url: String,
-    params: Value,
-    headers: Value,
-    auth: Value,
-    body_mode: String,
-    body: String,
-    body_form: Value,
-    timeout_ms: i32,
-    follow_redirects: bool,
-    sort_order: i32,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
-struct HttpExecutionRow {
-    id: Uuid,
-    http_workspace_id: Uuid,
-    request_id: Option<Uuid>,
-    environment_id: Option<Uuid>,
-    method: String,
-    url: String,
-    status_code: i32,
-    duration_ms: i32,
-    response_size_bytes: i32,
-    response_headers: Value,
-    response_body: String,
-    error: String,
-    created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Deserialize)]
-struct WorkspaceInputBody {
-    name: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    default_auth: Option<Value>,
-    #[serde(default)]
-    default_headers: Option<Value>,
-    #[serde(default)]
-    default_vars: Option<Value>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ActiveEnvironmentBody {
-    environment_id: Option<Uuid>,
-}
-
-#[derive(Debug, Deserialize)]
-struct EnvironmentInputBody {
-    name: String,
-    #[serde(default)]
-    color: String,
-    #[serde(default)]
-    variables: Option<Value>,
-    #[serde(default)]
-    sort_order: i32,
-}
-
-#[derive(Debug, Deserialize)]
-struct FolderInputBody {
-    name: String,
-    #[serde(default)]
-    parent_id: Option<Uuid>,
-    #[serde(default)]
-    sort_order: i32,
-}
-
-#[derive(Debug, Deserialize)]
-struct RequestInputBody {
-    #[serde(default)]
-    folder_id: Option<Uuid>,
-    name: String,
-    #[serde(default = "default_get_method")]
-    method: String,
-    #[serde(default)]
-    url: String,
-    #[serde(default)]
-    params: Option<Value>,
-    #[serde(default)]
-    headers: Option<Value>,
-    #[serde(default)]
-    auth: Option<Value>,
-    #[serde(default)]
-    body_mode: String,
-    #[serde(default)]
-    body: String,
-    #[serde(default)]
-    body_form: Option<Value>,
-    #[serde(default)]
-    timeout_ms: i32,
-    #[serde(default = "default_true")]
-    follow_redirects: bool,
-    #[serde(default)]
-    sort_order: i32,
-}
-
-fn default_get_method() -> String {
-    "GET".to_owned()
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Deserialize)]
-struct ExecutionsLimitQuery {
-    #[serde(default = "default_exec_limit")]
-    limit: i64,
-}
-
-fn default_exec_limit() -> i64 {
-    50
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Default, Deserialize)]
-struct RunOptionsBody {
-    #[serde(default)]
-    environment_id: Option<Uuid>,
-}
-
-#[derive(Debug, Default, Clone, Deserialize, Serialize)]
-struct HttpKeyValue {
-    #[serde(default)]
-    key: String,
-    #[serde(default)]
-    value: String,
-    #[serde(default = "default_true_kv")]
-    enabled: bool,
-}
-
-fn default_true_kv() -> bool {
-    true
-}
-
-#[derive(Debug, Default, Clone, Deserialize, Serialize)]
-struct HttpAuthConfig {
-    #[serde(default, rename = "type")]
-    kind: String,
-    #[serde(default)]
-    token: String,
-    #[serde(default)]
-    username: String,
-    #[serde(default)]
-    password: String,
-    #[serde(default)]
-    header_name: String,
-    #[serde(default)]
-    header_value: String,
-}
-
-#[allow(dead_code)]
-struct HttpExecuteInput {
-    method: String,
-    url: String,
-    params: Vec<HttpKeyValue>,
-    headers: Vec<HttpKeyValue>,
-    auth: HttpAuthConfig,
-    body_mode: String,
-    body: String,
-    body_form: Vec<HttpKeyValue>,
-    timeout_ms: i32,
-    follow_redirects: bool,
-    vars: HashMap<String, String>,
-}
-
-async fn execute_http_request(input: HttpExecuteInput) -> Result<Value, ApiError> {
-    let mut opts = SafeClientOptions::default();
-    if input.timeout_ms > 0 {
-        opts.timeout = Some(std::time::Duration::from_millis(input.timeout_ms as u64));
-    }
-    if !input.follow_redirects {
-        opts.max_redirects = 0;
-    }
-    let client = safe_client(opts).map_err(|e| ApiError::internal("build http client", e))?;
-    let method = reqwest::Method::from_bytes(input.method.trim().as_bytes()).map_err(|_| {
-        ApiError::with_field(
-            StatusCode::BAD_REQUEST,
-            ErrorCode::Invalid,
-            "invalid HTTP method",
-            "method",
-        )
-    })?;
-    let mut url = reqwest::Url::parse(input.url.trim()).map_err(|_| {
-        ApiError::with_field(
-            StatusCode::BAD_REQUEST,
-            ErrorCode::Invalid,
-            "invalid URL",
-            "url",
-        )
-    })?;
-    {
-        let mut qp = url.query_pairs_mut();
-        for p in &input.params {
-            if p.enabled && !p.key.is_empty() {
-                qp.append_pair(&p.key, &p.value);
-            }
-        }
-    }
-    let mut req = reqwest::Request::new(method, url);
-    for h in &input.headers {
-        if h.enabled
-            && !h.key.is_empty()
-            && let (Ok(name), Ok(val)) = (
-                reqwest::header::HeaderName::from_bytes(h.key.as_bytes()),
-                reqwest::header::HeaderValue::from_str(&h.value),
-            )
-        {
-            req.headers_mut().append(name, val);
-        }
-    }
-    if input.auth.kind == "bearer"
-        && !input.auth.token.is_empty()
-        && let Ok(val) =
-            reqwest::header::HeaderValue::from_str(&format!("Bearer {}", input.auth.token))
-    {
-        req.headers_mut()
-            .insert(reqwest::header::AUTHORIZATION, val);
-    }
-    if !input.body.is_empty() {
-        *req.body_mut() = Some(reqwest::Body::from(input.body));
-    }
-    let start = std::time::Instant::now();
-    let resp = client.execute(req).await.map_err(|e| {
-        ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            ErrorCode::Internal,
-            format!("http request failed: {e}"),
-        )
-    })?;
-    let duration_ms = start.elapsed().as_millis() as i64;
-    let status = resp.status().as_u16();
-    let resp_headers: HashMap<String, String> = resp
-        .headers()
-        .iter()
-        .filter_map(|(k, v)| {
-            v.to_str()
-                .ok()
-                .map(|s| (k.as_str().to_string(), s.to_string()))
-        })
-        .collect();
-    let body_bytes = resp
-        .bytes()
+/// Go `httpClientJSON`: the whole body, capped, required and valid JSON.
+async fn http_json<T: serde::de::DeserializeOwned>(
+    body: Body,
+    max_bytes: usize,
+) -> Result<T, ApiError> {
+    let bytes = axum::body::to_bytes(body, max_bytes + 1)
         .await
-        .map_err(|e| ApiError::internal("read http response", e))?;
-    let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
-    Ok(json!({
-        "status": status,
-        "duration_ms": duration_ms,
-        "size_bytes": body_bytes.len(),
-        "headers": resp_headers,
-        "body": body_text,
-    }))
-}
-
-#[derive(Debug, Deserialize)]
-struct AdHocRunBody {
-    #[serde(default = "default_get_method")]
-    method: String,
-    url: String,
-    #[serde(default)]
-    params: Vec<HttpKeyValue>,
-    #[serde(default)]
-    headers: Vec<HttpKeyValue>,
-    #[serde(default)]
-    auth: HttpAuthConfig,
-    #[serde(default)]
-    body_mode: String,
-    #[serde(default)]
-    body: String,
-    #[serde(default)]
-    body_form: Vec<HttpKeyValue>,
-    #[serde(default)]
-    timeout_ms: i32,
-    #[serde(default = "default_true")]
-    follow_redirects: bool,
+        .map_err(|_| AppError::invalid("body", "request body too large"))?;
+    if bytes.len() > max_bytes {
+        return Err(AppError::invalid("body", "request body too large").into());
+    }
+    if bytes.is_empty() {
+        return Err(AppError::invalid("body", "required").into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| AppError::invalid("body", "invalid JSON").into())
 }
 
 async fn http_list_workspaces(State(state): State<AppState>, ext: Extensions) -> Handled {
     let u = acting_user(&ext)?;
-    let rows: Vec<HttpWorkspaceRow> = sqlx::query_as(
-        "SELECT id, workspace_id, user_id, name, description, active_environment_id, \
-                default_auth, default_headers, default_vars, created_at, updated_at \
-         FROM http_workspaces WHERE workspace_id = $1 ORDER BY updated_at DESC",
-    )
-    .bind(u.workspace_id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("list http workspaces", e))?;
+    let list = http_service(&state).list_workspaces(u.workspace_id).await?;
     Ok(no_store_json(
         StatusCode::OK,
-        &json!({ "workspaces": rows }),
+        &json!({ "workspaces": list }),
     ))
 }
 
 async fn http_create_workspace(
     State(state): State<AppState>,
     ext: Extensions,
-    body: axum::Json<WorkspaceInputBody>,
+    body: Body,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let b = body.0;
-    let name = b.name.trim();
-    if name.is_empty() {
-        return Err(ApiError::with_field(
-            StatusCode::BAD_REQUEST,
-            ErrorCode::Invalid,
-            "name is required",
-            "name",
-        ));
-    }
-    let id = Uuid::new_v4();
-    let row: HttpWorkspaceRow = sqlx::query_as(
-        "INSERT INTO http_workspaces \
-         (id, workspace_id, user_id, name, description, default_auth, default_headers, default_vars) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-         RETURNING id, workspace_id, user_id, name, description, active_environment_id, \
-                   default_auth, default_headers, default_vars, created_at, updated_at",
-    )
-    .bind(id)
-    .bind(u.workspace_id)
-    .bind(u.id)
-    .bind(name)
-    .bind(b.description.trim())
-    .bind(b.default_auth.unwrap_or_else(|| json!({})))
-    .bind(b.default_headers.unwrap_or_else(|| json!([])))
-    .bind(b.default_vars.unwrap_or_else(|| json!([])))
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("create http workspace", e))?;
-
-    Ok(no_store_json(
-        StatusCode::CREATED,
-        &json!({
-            "workspace": row,
-            "environments": [],
-            "folders": [],
-            "requests": [],
-        }),
-    ))
+    let input: HttpWorkspaceInput = http_json(body, 1 << 20).await?;
+    let bundle = http_service(&state)
+        .create_workspace(u.workspace_id, u.id, input)
+        .await?;
+    Ok(no_store_json(StatusCode::CREATED, &bundle))
 }
 
 async fn http_get_workspace(
@@ -1840,141 +2095,47 @@ async fn http_get_workspace(
     Path(id): Path<String>,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let ws_row: Option<HttpWorkspaceRow> = sqlx::query_as(
-        "SELECT id, workspace_id, user_id, name, description, active_environment_id, \
-                default_auth, default_headers, default_vars, created_at, updated_at \
-         FROM http_workspaces WHERE workspace_id = $1 AND id = $2",
-    )
-    .bind(u.workspace_id)
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("get http workspace", e))?;
-    let Some(workspace) = ws_row else {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "not found",
-        ));
-    };
-
-    let environments: Vec<HttpEnvironmentRow> = sqlx::query_as(
-        "SELECT id, http_workspace_id, name, color, variables, sort_order, created_at, updated_at \
-         FROM http_environments WHERE http_workspace_id = $1 ORDER BY sort_order, created_at",
-    )
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("list http environments", e))?;
-
-    let folders: Vec<HttpFolderRow> = sqlx::query_as(
-        "SELECT id, http_workspace_id, parent_id, name, sort_order, created_at, updated_at \
-         FROM http_folders WHERE http_workspace_id = $1 ORDER BY sort_order, created_at",
-    )
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("list http folders", e))?;
-
-    let requests: Vec<HttpRequestRow> = sqlx::query_as(
-        "SELECT id, http_workspace_id, folder_id, name, method, url, params, headers, auth, \
-                body_mode, body, body_form, timeout_ms, follow_redirects, sort_order, created_at, updated_at \
-         FROM http_requests WHERE http_workspace_id = $1 ORDER BY sort_order, created_at",
-    )
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("list http requests", e))?;
-
-    Ok(no_store_json(
-        StatusCode::OK,
-        &json!({
-            "workspace": workspace,
-            "environments": environments,
-            "folders": folders,
-            "requests": requests,
-        }),
-    ))
+    let id = http_id(&id, "id")?;
+    let bundle = http_service(&state)
+        .get_workspace_bundle(u.workspace_id, id)
+        .await?;
+    Ok(no_store_json(StatusCode::OK, &bundle))
 }
 
 async fn http_update_workspace(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
-    body: axum::Json<WorkspaceInputBody>,
+    body: Body,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let b = body.0;
-    let name = b.name.trim();
-    if name.is_empty() {
-        return Err(ApiError::with_field(
-            StatusCode::BAD_REQUEST,
-            ErrorCode::Invalid,
-            "name is required",
-            "name",
-        ));
-    }
-    let row: Option<HttpWorkspaceRow> = sqlx::query_as(
-        "UPDATE http_workspaces \
-         SET name = $3, description = $4, \
-             default_auth = COALESCE($5, default_auth), \
-             default_headers = COALESCE($6, default_headers), \
-             default_vars = COALESCE($7, default_vars), \
-             updated_at = now() \
-         WHERE workspace_id = $1 AND id = $2 \
-         RETURNING id, workspace_id, user_id, name, description, active_environment_id, \
-                   default_auth, default_headers, default_vars, created_at, updated_at",
-    )
-    .bind(u.workspace_id)
-    .bind(id)
-    .bind(name)
-    .bind(b.description.trim())
-    .bind(b.default_auth)
-    .bind(b.default_headers)
-    .bind(b.default_vars)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("update http workspace", e))?;
-    let Some(row) = row else {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "not found",
-        ));
-    };
-    Ok(no_store_json(StatusCode::OK, &row))
+    let id = http_id(&id, "id")?;
+    let input: HttpWorkspaceInput = http_json(body, 1 << 20).await?;
+    let out = http_service(&state)
+        .update_workspace(u.workspace_id, id, input)
+        .await?;
+    Ok(no_store_json(StatusCode::OK, &out))
+}
+
+#[derive(Debug, Deserialize)]
+struct ActiveEnvironmentBody {
+    #[serde(default)]
+    environment_id: Option<Uuid>,
 }
 
 async fn http_set_active_environment(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
-    body: axum::Json<ActiveEnvironmentBody>,
+    body: Body,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let row: Option<HttpWorkspaceRow> = sqlx::query_as(
-        "UPDATE http_workspaces SET active_environment_id = $3, updated_at = now() \
-         WHERE workspace_id = $1 AND id = $2 \
-         RETURNING id, workspace_id, user_id, name, description, active_environment_id, \
-                   default_auth, default_headers, default_vars, created_at, updated_at",
-    )
-    .bind(u.workspace_id)
-    .bind(id)
-    .bind(body.0.environment_id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("set active http environment", e))?;
-    let Some(row) = row else {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "not found",
-        ));
-    };
-    Ok(no_store_json(StatusCode::OK, &row))
+    let id = http_id(&id, "id")?;
+    let input: ActiveEnvironmentBody = http_json(body, 64 << 10).await?;
+    let out = http_service(&state)
+        .set_active_environment(u.workspace_id, id, input.environment_id)
+        .await?;
+    Ok(no_store_json(StatusCode::OK, &out))
 }
 
 async fn http_delete_workspace(
@@ -1983,81 +2144,41 @@ async fn http_delete_workspace(
     Path(id): Path<String>,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let res = sqlx::query("DELETE FROM http_workspaces WHERE workspace_id = $1 AND id = $2")
-        .bind(u.workspace_id)
-        .bind(id)
-        .execute(&state.pool)
-        .await
-        .map_err(|e| ApiError::internal("delete http workspace", e))?;
-    if res.rows_affected() == 0 {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "not found",
-        ));
-    }
-    Ok(StatusCode::NO_CONTENT.into_response())
+    let id = http_id(&id, "id")?;
+    http_service(&state)
+        .delete_workspace(u.workspace_id, id)
+        .await?;
+    Ok(no_store_no_content())
 }
 
 async fn http_create_environment(
     State(state): State<AppState>,
     ext: Extensions,
     Path(ws_id): Path<String>,
-    body: axum::Json<EnvironmentInputBody>,
+    body: Body,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let ws_id = parse_uuid(&ws_id, "id")?;
-    let b = body.0;
-    let id = Uuid::new_v4();
-    let row: HttpEnvironmentRow = sqlx::query_as(
-        "INSERT INTO http_environments (id, http_workspace_id, name, color, variables, sort_order) \
-         VALUES ($1, $2, $3, $4, $5, $6) \
-         RETURNING id, http_workspace_id, name, color, variables, sort_order, created_at, updated_at",
-    )
-    .bind(id)
-    .bind(ws_id)
-    .bind(b.name.trim())
-    .bind(b.color.trim())
-    .bind(b.variables.unwrap_or_else(|| json!([])))
-    .bind(b.sort_order)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("create http environment", e))?;
-    Ok(no_store_json(StatusCode::CREATED, &row))
+    let u = acting_user(&ext)?;
+    let ws_id = http_id(&ws_id, "id")?;
+    let input: HttpEnvironmentInput = http_json(body, 1 << 20).await?;
+    let out = http_service(&state)
+        .create_environment(u.workspace_id, ws_id, input)
+        .await?;
+    Ok(no_store_json(StatusCode::CREATED, &out))
 }
 
 async fn http_update_environment(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
-    body: axum::Json<EnvironmentInputBody>,
+    body: Body,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let b = body.0;
-    let row: Option<HttpEnvironmentRow> = sqlx::query_as(
-        "UPDATE http_environments \
-         SET name = $2, color = $3, variables = COALESCE($4, variables), sort_order = $5, updated_at = now() \
-         WHERE id = $1 \
-         RETURNING id, http_workspace_id, name, color, variables, sort_order, created_at, updated_at",
-    )
-    .bind(id)
-    .bind(b.name.trim())
-    .bind(b.color.trim())
-    .bind(b.variables)
-    .bind(b.sort_order)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("update http environment", e))?;
-    let Some(row) = row else {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "not found",
-        ));
-    };
-    Ok(no_store_json(StatusCode::OK, &row))
+    let u = acting_user(&ext)?;
+    let id = http_id(&id, "id")?;
+    let input: HttpEnvironmentInput = http_json(body, 1 << 20).await?;
+    let out = http_service(&state)
+        .update_environment(u.workspace_id, id, input)
+        .await?;
+    Ok(no_store_json(StatusCode::OK, &out))
 }
 
 async fn http_delete_environment(
@@ -2065,78 +2186,42 @@ async fn http_delete_environment(
     ext: Extensions,
     Path(id): Path<String>,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let res = sqlx::query("DELETE FROM http_environments WHERE id = $1")
-        .bind(id)
-        .execute(&state.pool)
-        .await
-        .map_err(|e| ApiError::internal("delete http environment", e))?;
-    if res.rows_affected() == 0 {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "not found",
-        ));
-    }
-    Ok(StatusCode::NO_CONTENT.into_response())
+    let u = acting_user(&ext)?;
+    let id = http_id(&id, "id")?;
+    http_service(&state)
+        .delete_environment(u.workspace_id, id)
+        .await?;
+    Ok(no_store_no_content())
 }
 
 async fn http_create_folder(
     State(state): State<AppState>,
     ext: Extensions,
     Path(ws_id): Path<String>,
-    body: axum::Json<FolderInputBody>,
+    body: Body,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let ws_id = parse_uuid(&ws_id, "id")?;
-    let b = body.0;
-    let id = Uuid::new_v4();
-    let row: HttpFolderRow = sqlx::query_as(
-        "INSERT INTO http_folders (id, http_workspace_id, parent_id, name, sort_order) \
-         VALUES ($1, $2, $3, $4, $5) \
-         RETURNING id, http_workspace_id, parent_id, name, sort_order, created_at, updated_at",
-    )
-    .bind(id)
-    .bind(ws_id)
-    .bind(b.parent_id)
-    .bind(b.name.trim())
-    .bind(b.sort_order)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("create http folder", e))?;
-    Ok(no_store_json(StatusCode::CREATED, &row))
+    let u = acting_user(&ext)?;
+    let ws_id = http_id(&ws_id, "id")?;
+    let input: HttpFolderInput = http_json(body, 1 << 20).await?;
+    let out = http_service(&state)
+        .create_folder(u.workspace_id, ws_id, input)
+        .await?;
+    Ok(no_store_json(StatusCode::CREATED, &out))
 }
 
 async fn http_update_folder(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
-    body: axum::Json<FolderInputBody>,
+    body: Body,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let b = body.0;
-    let row: Option<HttpFolderRow> = sqlx::query_as(
-        "UPDATE http_folders SET name = $2, parent_id = $3, sort_order = $4, updated_at = now() \
-         WHERE id = $1 \
-         RETURNING id, http_workspace_id, parent_id, name, sort_order, created_at, updated_at",
-    )
-    .bind(id)
-    .bind(b.name.trim())
-    .bind(b.parent_id)
-    .bind(b.sort_order)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("update http folder", e))?;
-    let Some(row) = row else {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "not found",
-        ));
-    };
-    Ok(no_store_json(StatusCode::OK, &row))
+    let u = acting_user(&ext)?;
+    let id = http_id(&id, "id")?;
+    let input: HttpFolderInput = http_json(body, 1 << 20).await?;
+    let out = http_service(&state)
+        .update_folder(u.workspace_id, id, input)
+        .await?;
+    Ok(no_store_json(StatusCode::OK, &out))
 }
 
 async fn http_delete_folder(
@@ -2144,107 +2229,42 @@ async fn http_delete_folder(
     ext: Extensions,
     Path(id): Path<String>,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let res = sqlx::query("DELETE FROM http_folders WHERE id = $1")
-        .bind(id)
-        .execute(&state.pool)
-        .await
-        .map_err(|e| ApiError::internal("delete http folder", e))?;
-    if res.rows_affected() == 0 {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "not found",
-        ));
-    }
-    Ok(StatusCode::NO_CONTENT.into_response())
+    let u = acting_user(&ext)?;
+    let id = http_id(&id, "id")?;
+    http_service(&state)
+        .delete_folder(u.workspace_id, id)
+        .await?;
+    Ok(no_store_no_content())
 }
 
 async fn http_create_request(
     State(state): State<AppState>,
     ext: Extensions,
     Path(ws_id): Path<String>,
-    body: axum::Json<RequestInputBody>,
+    body: Body,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let ws_id = parse_uuid(&ws_id, "id")?;
-    let b = body.0;
-    let id = Uuid::new_v4();
-    let row: HttpRequestRow = sqlx::query_as(
-        "INSERT INTO http_requests \
-         (id, http_workspace_id, folder_id, name, method, url, params, headers, auth, \
-          body_mode, body, body_form, timeout_ms, follow_redirects, sort_order) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
-         RETURNING id, http_workspace_id, folder_id, name, method, url, params, headers, auth, \
-                   body_mode, body, body_form, timeout_ms, follow_redirects, sort_order, created_at, updated_at",
-    )
-    .bind(id)
-    .bind(ws_id)
-    .bind(b.folder_id)
-    .bind(b.name.trim())
-    .bind(b.method.trim().to_uppercase())
-    .bind(b.url.trim())
-    .bind(b.params.unwrap_or_else(|| json!([])))
-    .bind(b.headers.unwrap_or_else(|| json!([])))
-    .bind(b.auth.unwrap_or_else(|| json!({})))
-    .bind(b.body_mode.trim())
-    .bind(b.body)
-    .bind(b.body_form.unwrap_or_else(|| json!([])))
-    .bind(b.timeout_ms)
-    .bind(b.follow_redirects)
-    .bind(b.sort_order)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("create http request", e))?;
-    Ok(no_store_json(StatusCode::CREATED, &row))
+    let u = acting_user(&ext)?;
+    let ws_id = http_id(&ws_id, "id")?;
+    let input: HttpRequestInput = http_json(body, 4 << 20).await?;
+    let out = http_service(&state)
+        .create_request(u.workspace_id, ws_id, input)
+        .await?;
+    Ok(no_store_json(StatusCode::CREATED, &out))
 }
 
 async fn http_update_request(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
-    body: axum::Json<RequestInputBody>,
+    body: Body,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let b = body.0;
-    let row: Option<HttpRequestRow> = sqlx::query_as(
-        "UPDATE http_requests \
-         SET folder_id = $2, name = $3, method = $4, url = $5, \
-             params = COALESCE($6, params), headers = COALESCE($7, headers), \
-             auth = COALESCE($8, auth), body_mode = $9, body = $10, \
-             body_form = COALESCE($11, body_form), timeout_ms = $12, \
-             follow_redirects = $13, sort_order = $14, updated_at = now() \
-         WHERE id = $1 \
-         RETURNING id, http_workspace_id, folder_id, name, method, url, params, headers, auth, \
-                   body_mode, body, body_form, timeout_ms, follow_redirects, sort_order, created_at, updated_at",
-    )
-    .bind(id)
-    .bind(b.folder_id)
-    .bind(b.name.trim())
-    .bind(b.method.trim().to_uppercase())
-    .bind(b.url.trim())
-    .bind(b.params)
-    .bind(b.headers)
-    .bind(b.auth)
-    .bind(b.body_mode.trim())
-    .bind(b.body)
-    .bind(b.body_form)
-    .bind(b.timeout_ms)
-    .bind(b.follow_redirects)
-    .bind(b.sort_order)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("update http request", e))?;
-    let Some(row) = row else {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "not found",
-        ));
-    };
-    Ok(no_store_json(StatusCode::OK, &row))
+    let u = acting_user(&ext)?;
+    let id = http_id(&id, "id")?;
+    let input: HttpRequestInput = http_json(body, 4 << 20).await?;
+    let out = http_service(&state)
+        .update_request(u.workspace_id, id, input)
+        .await?;
+    Ok(no_store_json(StatusCode::OK, &out))
 }
 
 async fn http_delete_request(
@@ -2252,45 +2272,35 @@ async fn http_delete_request(
     ext: Extensions,
     Path(id): Path<String>,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let res = sqlx::query("DELETE FROM http_requests WHERE id = $1")
-        .bind(id)
-        .execute(&state.pool)
-        .await
-        .map_err(|e| ApiError::internal("delete http request", e))?;
-    if res.rows_affected() == 0 {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "not found",
-        ));
-    }
-    Ok(StatusCode::NO_CONTENT.into_response())
+    let u = acting_user(&ext)?;
+    let id = http_id(&id, "id")?;
+    http_service(&state)
+        .delete_request(u.workspace_id, id)
+        .await?;
+    Ok(no_store_no_content())
+}
+
+/// Go `strconv.Atoi(r.URL.Query().Get("limit"))`, ignoring errors.
+fn http_limit(q: &HashMap<String, String>) -> i64 {
+    q.get("limit")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0)
 }
 
 async fn http_list_workspace_executions(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
-    Query(q): Query<ExecutionsLimitQuery>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let limit = q.limit.clamp(1, 200);
-    let rows: Vec<HttpExecutionRow> = sqlx::query_as(
-        "SELECT id, http_workspace_id, request_id, environment_id, method, url, status_code, \
-                duration_ms, response_size_bytes, response_headers, response_body, error, created_at \
-         FROM http_executions WHERE http_workspace_id = $1 ORDER BY created_at DESC LIMIT $2",
-    )
-    .bind(id)
-    .bind(limit)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("list workspace executions", e))?;
+    let u = acting_user(&ext)?;
+    let id = http_id(&id, "id")?;
+    let list = http_service(&state)
+        .list_executions_by_workspace(u.workspace_id, id, http_limit(&q))
+        .await?;
     Ok(no_store_json(
         StatusCode::OK,
-        &json!({ "executions": rows }),
+        &json!({ "executions": list }),
     ))
 }
 
@@ -2298,24 +2308,16 @@ async fn http_list_request_executions(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
-    Query(q): Query<ExecutionsLimitQuery>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let limit = q.limit.clamp(1, 200);
-    let rows: Vec<HttpExecutionRow> = sqlx::query_as(
-        "SELECT id, http_workspace_id, request_id, environment_id, method, url, status_code, \
-                duration_ms, response_size_bytes, response_headers, response_body, error, created_at \
-         FROM http_executions WHERE request_id = $1 ORDER BY created_at DESC LIMIT $2",
-    )
-    .bind(id)
-    .bind(limit)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("list request executions", e))?;
+    let u = acting_user(&ext)?;
+    let id = http_id(&id, "id")?;
+    let list = http_service(&state)
+        .list_executions_by_request(u.workspace_id, id, http_limit(&q))
+        .await?;
     Ok(no_store_json(
         StatusCode::OK,
-        &json!({ "executions": rows }),
+        &json!({ "executions": list }),
     ))
 }
 
@@ -2323,90 +2325,55 @@ async fn http_run_saved_request(
     State(state): State<AppState>,
     ext: Extensions,
     Path(id): Path<String>,
-    body: Option<axum::Json<RunOptionsBody>>,
+    body: Body,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let id = parse_uuid(&id, "id")?;
-    let _opts = body.map(|b| b.0).unwrap_or_default();
-    let req_row: Option<HttpRequestRow> = sqlx::query_as(
-        "SELECT id, http_workspace_id, folder_id, name, method, url, params, headers, auth, \
-                body_mode, body, body_form, timeout_ms, follow_redirects, sort_order, created_at, updated_at \
-         FROM http_requests WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("load http request", e))?;
-    let Some(req_row) = req_row else {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "not found",
-        ));
+    let u = acting_user(&ext)?;
+    let id = http_id(&id, "id")?;
+    // Go reads the options only when the request has a body.
+    let bytes = axum::body::to_bytes(body, (4 << 20) + 1)
+        .await
+        .map_err(|_| AppError::invalid("body", "request body too large"))?;
+    let opts: HttpRunOptions = if bytes.is_empty() {
+        HttpRunOptions::default()
+    } else if bytes.len() > 4 << 20 {
+        return Err(AppError::invalid("body", "request body too large").into());
+    } else {
+        serde_json::from_slice(&bytes).map_err(|_| AppError::invalid("body", "invalid JSON"))?
     };
-
-    let params: Vec<HttpKeyValue> = serde_json::from_value(req_row.params).unwrap_or_default();
-    let headers: Vec<HttpKeyValue> = serde_json::from_value(req_row.headers).unwrap_or_default();
-    let auth: HttpAuthConfig = serde_json::from_value(req_row.auth).unwrap_or_default();
-    let body_form: Vec<HttpKeyValue> =
-        serde_json::from_value(req_row.body_form).unwrap_or_default();
-
-    let result = execute_http_request(HttpExecuteInput {
-        method: req_row.method,
-        url: req_row.url,
-        params,
-        headers,
-        auth,
-        body_mode: req_row.body_mode,
-        body: req_row.body,
-        body_form,
-        timeout_ms: req_row.timeout_ms,
-        follow_redirects: req_row.follow_redirects,
-        vars: HashMap::new(),
-    })
-    .await?;
-    Ok(no_store_json(StatusCode::OK, &result))
+    let exec = http_service(&state)
+        .run_saved_request(u.workspace_id, u.id, id, opts)
+        .await?;
+    Ok(no_store_json(StatusCode::OK, &exec))
 }
 
 async fn http_run_adhoc_request(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     ext: Extensions,
     Path(ws_id): Path<String>,
-    body: axum::Json<AdHocRunBody>,
+    body: Body,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let _ws_id = parse_uuid(&ws_id, "id")?;
-    let b = body.0;
-    let result = execute_http_request(HttpExecuteInput {
-        method: b.method,
-        url: b.url,
-        params: b.params,
-        headers: b.headers,
-        auth: b.auth,
-        body_mode: b.body_mode,
-        body: b.body,
-        body_form: b.body_form,
-        timeout_ms: b.timeout_ms,
-        follow_redirects: b.follow_redirects,
-        vars: HashMap::new(),
-    })
-    .await?;
-    Ok(no_store_json(StatusCode::OK, &result))
+    let u = acting_user(&ext)?;
+    let ws_id = http_id(&ws_id, "id")?;
+    let input: HttpAdHocRunInput = http_json(body, 4 << 20).await?;
+    let exec = http_service(&state)
+        .run_adhoc_request(u.workspace_id, u.id, ws_id, input)
+        .await?;
+    Ok(no_store_json(StatusCode::OK, &exec))
 }
 
 async fn http_import_collection(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     ext: Extensions,
     Path(ws_id): Path<String>,
-    body: axum::Json<Value>,
+    body: Body,
 ) -> Handled {
-    let _u = acting_user(&ext)?;
-    let _ws_id = parse_uuid(&ws_id, "id")?;
-    let _payload = body.0;
-    Ok(no_store_json(
-        StatusCode::OK,
-        &json!({ "imported_folders": 0, "imported_requests": 0 }),
-    ))
+    let u = acting_user(&ext)?;
+    let ws_id = http_id(&ws_id, "id")?;
+    let input: HttpImportInput = http_json(body, 24 << 20).await?;
+    let res = http_service(&state)
+        .import_collection(u.workspace_id, ws_id, input)
+        .await?;
+    Ok(no_store_json(StatusCode::OK, &res))
 }
 
 // ---------------------------------------------------------------------------

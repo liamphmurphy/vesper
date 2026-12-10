@@ -157,7 +157,7 @@ To connect providers with API keys or subscription sign-ins later, open **Settin
 
 ### Build from source
 
-Building `Vesper.app` locally requires Xcode 16+ / Swift 6, Go 1.26+, Node 24+, Docker (only when the guest kernel or rootfs needs rebuilding), and Nix (for the embedded Postgres 17 bundle):
+Building `Vesper.app` locally requires Xcode 16+ / Swift 6, Rust, Node 24+, Docker (only when the guest kernel or rootfs needs rebuilding), and Nix (for the embedded Postgres 17 bundle):
 
 ```sh
 git clone https://github.com/liamphmurphy/Vesper.git
@@ -169,11 +169,11 @@ make mac-golden # optional: set up headless macOS guest VM for `mac` builds
 
 Use `VESPER_CODESIGN_IDENTITY` with a local self-signed certificate so Keychain and macOS privacy grants survive rebuilds ([`macos/README.md`](macos/README.md)). Releases are built and published from version tags via [`.github/workflows/mac-release.yml`](.github/workflows/mac-release.yml) ([updates](docs/dev/mac-updates.md)).
 
-Developing Vesper's Go server headless? `make dev` starts a local Postgres (`make dev-infra`) and the Go API with hot reload (`SEED=true` opts into the Northwind Labs demo dataset), and you can run the native Swift app against it with `make mac-app` or `swift run` in `macos/`. See **[Develop](docs/guide.md#develop)**.
+Developing Vesper's Rust server headless? `make dev` starts a local Postgres (`make dev-infra`) and the Rust API (`rust/`, with `migrations/`), and you can run the native Swift app against it with `make mac-app` or `swift run` in `macos/`. Run `make test-rust` and `make lint-rust` to test and lint the Rust workspace. See **[Develop](docs/guide.md#develop)**.
 
 ### Terminal client (`vesper-tui`)
 
-`vesper-tui` is a standalone Rust terminal client for macOS and Linux (`tmux` / SSH / NixOS) that connects to a local or Tailscale Vesper server with full chat, coding, MCP activity, push/proposal approvals, engineering rich blocks (`diff`, `run`, `changeset`, `logs`), a Plan/Run Trace drawer, and a vim modal composer (`Ctrl-G` opens `$EDITOR`).
+`vesper-tui` is a standalone Rust terminal client for macOS and Linux (`tmux` / SSH / NixOS) that connects to a local or Tailscale Vesper server with the borderless Atelier UI, full mouse click and scroll-wheel support, collapsible Spaces/Chats sidebar, inline interactive push/choice/workflow approvals, engineering rich blocks (`diff`, `run`, `changeset`, `logs`), a Plan/Run Trace drawer, and a multiline composer (Standard by default, opt-in Vim mode, `Ctrl-G` opens `$EDITOR`).
 
 **Install (separate from the `.dmg`):**
 
@@ -201,7 +201,7 @@ vesper-tui --url http://127.0.0.1:8000 --no-auth
 vesper-tui
 ```
 
-**Keybindings:** `Ctrl-K` fuzzy Space/Chat switcher (`Ctrl-N` new chat) · `Ctrl-P` persona · `Ctrl-H` harness · `Ctrl-O` repo · `Ctrl-A` approvals & interactive prompts · `Ctrl-B` Plan/Trace drawer (`Tab` switches tabs) · `Ctrl-T` toggle activity feed · `Ctrl-G` edit draft in `$EDITOR` · `y` copy latest reply via OSC 52 · `Ctrl-C` cancel active turn (twice to quit).
+**Mouse & Keybindings:** Click any sidebar chat, Space filter pill, header control, inline approval button, composer chip, or bottom keycap, and scroll any pane with the mouse wheel. Keyboard: `Ctrl-K` unified Command Palette (`Tab` switches Chats/Actions/Personas/Harnesses/Repos) · `/` Actions palette (empty composer) · `Ctrl-N` new chat · `Alt+1–9` jump to sidebar chat · `Ctrl-L` toggle sidebar · `Ctrl-P` persona · `Ctrl-H` harness · `Ctrl-O` repo · `Ctrl-A` approvals & prompts (`a`/`r`/`d` inline) · `Ctrl-B` Plan/Trace drawer (`Tab` switches tabs) · `Ctrl-T` toggle activity feed · `Ctrl-G` `$EDITOR` · `y` copy reply via OSC 52 · `F1` / `?` all shortcuts · `Ctrl-C` cancel turn (twice to quit).
 
 ### Current scope
 
