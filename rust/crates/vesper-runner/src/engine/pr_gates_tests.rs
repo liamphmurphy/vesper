@@ -1064,3 +1064,74 @@ async fn tests_gate_runs_the_inferred_command() {
     );
     e.finish().await;
 }
+
+// Rust commands across build (server + macOS/iOS FFI), lint, and tests must
+// never overlap in the same microVM, while build still completes before tests.
+#[tokio::test]
+async fn same_lane_rust_commands_do_not_overlap_across_build_lint_and_tests() {
+    let Some(e) = setup().await else { return };
+    let yaml = r#"version: 1
+commands:
+  build:
+    - name: Rust server build
+      run: |
+        # make build-rust-server
+        mkdir -p .vesper-run
+        mkdir .vesper-run/rust-lock || { echo CONCURRENT_RUST_OVERLAP; exit 42; }
+        trap 'rmdir .vesper-run/rust-lock 2>/dev/null || true' EXIT
+        sleep 0.15
+        touch .vesper-run/rust-built
+    - name: macOS Swift build
+      run: |
+        # scripts/mac-rust-ffi.sh && mac make -C macos build
+        mkdir -p .vesper-run
+        mkdir .vesper-run/rust-lock || { echo CONCURRENT_RUST_OVERLAP; exit 42; }
+        trap 'rmdir .vesper-run/rust-lock 2>/dev/null || true' EXIT
+        sleep 0.15
+    - name: iOS Simulator build
+      run: |
+        # scripts/mac-rust-ffi.sh && mac make build-ios
+        mkdir -p .vesper-run
+        mkdir .vesper-run/rust-lock || { echo CONCURRENT_RUST_OVERLAP; exit 42; }
+        trap 'rmdir .vesper-run/rust-lock 2>/dev/null || true' EXIT
+        sleep 0.15
+  lint:
+    - name: Rust fmt & clippy
+      run: |
+        # make lint-rust
+        mkdir -p .vesper-run
+        mkdir .vesper-run/rust-lock || { echo CONCURRENT_RUST_OVERLAP; exit 42; }
+        trap 'rmdir .vesper-run/rust-lock 2>/dev/null || true' EXIT
+        sleep 0.15
+    - name: Fast non-Rust lint
+      run: echo ok
+  tests:
+    - name: Rust tests
+      run: |
+        # make test-rust
+        mkdir -p .vesper-run
+        mkdir .vesper-run/rust-lock || { echo CONCURRENT_RUST_OVERLAP; exit 42; }
+        trap 'rmdir .vesper-run/rust-lock 2>/dev/null || true' EXIT
+        test -f .vesper-run/rust-built
+        sleep 0.15
+"#;
+    let (c, _ws, _base, head) = gated_repo_with(&e, yaml).await;
+    let params = PrGateRunJobParams {
+        branch: BRANCH.into(),
+        policy: parse_policy(
+            &json!({"preset": "custom", "build": true, "lint": true, "tests": true}),
+        ),
+        ..PrGateRunJobParams::default()
+    };
+    let rep = e
+        .runner
+        .run_in_turn_pr_gates(&e.ctx, &c, Uuid::nil(), &params, ".")
+        .await;
+    assert_eq!(rep.head_sha, head);
+    for id in [GATE_BUILD, GATE_LINT, GATE_TESTS] {
+        let ch = rep.checks.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(ch.status, STATUS_PASSED, "{id} failed: {ch:?}");
+    }
+    assert_eq!(rep.status, STATUS_PASSED, "{rep:?}");
+    e.finish().await;
+}

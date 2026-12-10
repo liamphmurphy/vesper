@@ -1235,6 +1235,10 @@ struct Tier2<'a> {
     affected_tests: OnceCell<Vec<String>>,
     /// Per-lane build completion, so tests sharing a lane wait for its build.
     build_lanes: HashMap<String, CancellationToken>,
+    /// Per-lane execution locks shared across concurrent Tier 2 gates (build,
+    /// lint, tests) so commands in the same resource lane never overlap inside
+    /// one microVM (e.g. `cargo clippy` alongside `cargo build` or tests).
+    lane_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Tier2<'_> {
@@ -1305,6 +1309,15 @@ impl Tier2<'_> {
         for sig in self.build_lanes.values() {
             sig.cancel();
         }
+    }
+
+    fn lane_lock(&self, lane: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = lock(&self.lane_locks);
+        Arc::clone(
+            locks
+                .entry(lane.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 
     /// A Tier 2 command-based gate, run in the credential-free workspace.
@@ -1478,6 +1491,9 @@ pub(crate) struct CachedLookup {
     pub from_run_tool: bool,
 }
 
+/// Exclusive execution guard for a single Tier 2 lane across concurrent gates.
+pub(crate) struct LaneGuard(#[allow(dead_code)] Option<tokio::sync::OwnedMutexGuard<()>>);
+
 /// What [`Runner::run_gate_commands`] calls back into (Go's
 /// `lookupCmd`, `recordCmdPass`, `waitLane`, `doneLane` and `onProgress`
 /// arguments; the defaults are Go's nil).
@@ -1489,6 +1505,15 @@ pub(crate) trait GateCommandHooks: Send + Sync {
     /// Waits for `lane`'s build; false when `ctx` ended first.
     fn wait_lane<'a>(&'a self, _ctx: &'a Ctx, _lane: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async { true })
+    }
+    /// Acquires exclusive execution on `lane` across concurrent Tier 2 gates;
+    /// `None` when `ctx` ended before the lock was acquired.
+    fn acquire_lane<'a>(
+        &'a self,
+        _ctx: &'a Ctx,
+        _lane: &'a str,
+    ) -> BoxFuture<'a, Option<LaneGuard>> {
+        Box::pin(async { Some(LaneGuard(None)) })
     }
     fn done_lane(&self, _lane: &str) {}
     fn on_progress(&self, _update: GateResult, _force_staging: bool) -> BoxFuture<'_, ()> {
@@ -1613,6 +1638,17 @@ impl GateCommandHooks for CmdGateHooks<'_> {
             tokio::select! {
                 () = sig.cancelled() => true,
                 () = ctx.cancel.cancelled() => false,
+            }
+        })
+    }
+
+    fn acquire_lane<'a>(&'a self, ctx: &'a Ctx, lane: &'a str) -> BoxFuture<'a, Option<LaneGuard>> {
+        Box::pin(async move {
+            let mu = self.t2.lane_lock(lane);
+            tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => None,
+                guard = mu.lock_owned() => Some(LaneGuard(Some(guard))),
             }
         })
     }
@@ -1996,6 +2032,7 @@ impl Runner {
             code_graph: OnceCell::new(),
             affected_tests: OnceCell::new(),
             build_lanes,
+            lane_locks: Mutex::new(HashMap::new()),
         };
 
         // Independent Tier 2 gates run concurrently: build, lint, tests
@@ -2683,7 +2720,9 @@ struct CmdRun<'a> {
 
 impl CmdRun<'_> {
     async fn run_lane(&self, lane: &str, idxs: Vec<usize>) {
-        if self.hooks.wait_lane(self.gate_ctx, lane).await {
+        if self.hooks.wait_lane(self.gate_ctx, lane).await
+            && let Some(_guard) = self.hooks.acquire_lane(self.gate_ctx, lane).await
+        {
             for idx in idxs {
                 if self.gate_ctx.is_cancelled() || !self.run_one(idx).await {
                     break;
