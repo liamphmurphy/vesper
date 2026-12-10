@@ -1,0 +1,26 @@
+[package]
+name = "vesper-desktop"
+description = "Cross-platform desktop shell runtime: XDG/macOS paths, stack supervisor, secret stores, single-instance IPC, and host capability probes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+hex.workspace = true
+libc = "0.2"
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+vesper-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -67,6 +67,51 @@ pub struct ShBrStackHealthInput {
     pub runner_starting: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShBrHostCapabilities {
+    pub os: String,
+    pub arch: String,
+    pub darwin_major: Option<i64>,
+    pub has_kvm: bool,
+    pub vm_driver: Option<String>,
+    pub has_bwrap: bool,
+    pub supports_virtualization: bool,
+    pub unavailable_reason: Option<String>,
+    pub unavailable_next_step: Option<String>,
+}
+
+impl ShBrHostCapabilities {
+    /// Derives legacy macOS capabilities from [`ShBrStackHealthInput`] so
+    /// existing Swift callers of [`sh_br_stack_derive`] keep identical behavior.
+    pub fn legacy_macos(input: &ShBrStackHealthInput) -> Self {
+        let supported =
+            input.arch == "arm64" && input.darwin_major.is_none_or(|m| m >= MIN_DARWIN_MAJOR);
+        Self {
+            os: "macos".into(),
+            arch: input.arch.clone(),
+            darwin_major: input.darwin_major,
+            has_kvm: false,
+            vm_driver: if supported {
+                Some("apple-vz".into())
+            } else {
+                None
+            },
+            has_bwrap: false,
+            supports_virtualization: supported,
+            unavailable_reason: if supported {
+                None
+            } else {
+                Some("This Mac can't run Vesper's microVMs.".into())
+            },
+            unavailable_next_step: if supported {
+                None
+            } else {
+                Some("Vesper needs Apple Silicon with macOS 15 or later.".into())
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ShBrStackHealth {
     pub phase: ShBrStackPhase,
@@ -376,6 +421,15 @@ pub fn sh_br_stack_classify_error(text: String) -> ShBrClassifiedStackError {
 
 #[uniffi::export]
 pub fn sh_br_stack_derive(input: ShBrStackHealthInput) -> ShBrStackHealth {
+    let host = ShBrHostCapabilities::legacy_macos(&input);
+    sh_br_stack_derive_for_host(input, host)
+}
+
+#[uniffi::export]
+pub fn sh_br_stack_derive_for_host(
+    input: ShBrStackHealthInput,
+    host: ShBrHostCapabilities,
+) -> ShBrStackHealth {
     let mk = |phase, title: String, message: String, next_step: Option<String>, actions| {
         ShBrStackHealth {
             phase,
@@ -391,12 +445,39 @@ pub fn sh_br_stack_derive(input: ShBrStackHealthInput) -> ShBrStackHealth {
         }
     };
 
-    if input.arch != "arm64" || input.darwin_major.is_some_and(|m| m < MIN_DARWIN_MAJOR) {
+    if !host.supports_virtualization {
+        let is_linux = host.os.eq_ignore_ascii_case("linux");
+        let is_macos =
+            host.os.eq_ignore_ascii_case("macos") || host.os.eq_ignore_ascii_case("darwin");
+        let message = host
+            .unavailable_reason
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if is_linux {
+                    "Neither KVM virtualization (/dev/kvm) nor bubblewrap (bwrap) is available on this Linux host.".into()
+                } else if is_macos {
+                    "This Mac can't run Vesper's microVMs.".into()
+                } else {
+                    format!("Local sandbox isolation is not supported on {}.", host.os)
+                }
+            });
+        let next_step = host
+            .unavailable_next_step
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if is_linux {
+                    "Enable /dev/kvm and install cloud-hypervisor or firecracker, or install bubblewrap (bwrap).".into()
+                } else if is_macos {
+                    "Vesper needs Apple Silicon with macOS 15 or later.".into()
+                } else {
+                    "Use macOS (Apple Silicon, macOS 15+) or Linux with KVM or bubblewrap.".into()
+                }
+            });
         return mk(
             ShBrStackPhase::Error,
             "Virtualization unavailable".into(),
-            "This Mac can't run Vesper's microVMs.".into(),
-            Some("Vesper needs Apple Silicon with macOS 15 or later.".into()),
+            message,
+            Some(next_step),
             vec![],
         );
     }
@@ -706,6 +787,68 @@ mod tests {
         assert_eq!(
             sh_br_stack_slice_log_tail(b"partial\nline three\n".to_vec(), true),
             "line three\n"
+        );
+    }
+
+    #[test]
+    fn capability_driven_host_derivation_for_linux() {
+        let mut linux_input = base_input();
+        linux_input.arch = "x86_64".into();
+        linux_input.darwin_major = None;
+
+        // Linux x86_64 with KVM + cloud-hypervisor derives Running cleanly.
+        let kvm_host = ShBrHostCapabilities {
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            darwin_major: None,
+            has_kvm: true,
+            vm_driver: Some("cloud-hypervisor".into()),
+            has_bwrap: false,
+            supports_virtualization: true,
+            unavailable_reason: None,
+            unavailable_next_step: None,
+        };
+        let running = sh_br_stack_derive_for_host(linux_input.clone(), kvm_host);
+        assert_eq!(running.phase, ShBrStackPhase::Running);
+
+        // Linux x86_64 with rootless bwrap derives Starting cleanly when starting=true.
+        let mut starting_input = linux_input.clone();
+        starting_input.starting = true;
+        let bwrap_host = ShBrHostCapabilities {
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            darwin_major: None,
+            has_kvm: false,
+            vm_driver: None,
+            has_bwrap: true,
+            supports_virtualization: true,
+            unavailable_reason: None,
+            unavailable_next_step: None,
+        };
+        let starting = sh_br_stack_derive_for_host(starting_input, bwrap_host);
+        assert_eq!(starting.phase, ShBrStackPhase::Starting);
+
+        // Linux host with neither KVM nor bwrap reports a Linux-specific message (not macOS).
+        let unisolated_host = ShBrHostCapabilities {
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            darwin_major: None,
+            has_kvm: false,
+            vm_driver: None,
+            has_bwrap: false,
+            supports_virtualization: false,
+            unavailable_reason: None,
+            unavailable_next_step: None,
+        };
+        let err = sh_br_stack_derive_for_host(linux_input, unisolated_host);
+        assert_eq!(err.phase, ShBrStackPhase::Error);
+        assert_eq!(err.title, "Virtualization unavailable");
+        assert!(err.message.contains("Linux"));
+        assert!(!err.message.contains("This Mac"));
+        assert!(
+            err.next_step
+                .as_deref()
+                .is_some_and(|s| s.contains("/dev/kvm") && s.contains("bwrap"))
         );
     }
 }

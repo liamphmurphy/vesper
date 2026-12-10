@@ -20,6 +20,7 @@ members = [
     "crates/vesper-dev",
     "crates/vesper-comms",
     "crates/vesper-knowledge",
+    "crates/vesper-desktop",
     "bins/vesper",
     "bins/vesper-guest-agent",
     "bins/vesper-mac",
@@ -68,6 +69,7 @@ vesper-customapps = { path = "crates/vesper-customapps" }
 vesper-dev = { path = "crates/vesper-dev" }
 vesper-comms = { path = "crates/vesper-comms" }
 vesper-knowledge = { path = "crates/vesper-knowledge" }
+vesper-desktop = { path = "crates/vesper-desktop" }
 
 aes-gcm = "0.10"
 anyhow = "1"
