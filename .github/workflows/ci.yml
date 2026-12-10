@@ -58,10 +58,15 @@ jobs:
           --health-cmd "pg_isready -U vesper" --health-interval 2s --health-retries 30
     env:
       TEST_DATABASE_URL: postgres://vesper:vesper@localhost:5432/vesper?sslmode=disable
+      CARGO_BUILD_JOBS: 4
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n1)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: rustfmt, clippy
       - uses: rui314/setup-mold@v1
       - uses: taiki-e/install-action@nextest
@@ -79,6 +84,8 @@ jobs:
     # macOS 26 with Xcode 26: the app targets macOS 26 (Live Voice's SpeechAnalyzer).
     runs-on: macos-26
     timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: 4
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -89,8 +96,12 @@ jobs:
             swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift') }}-
             swiftpm-ci-${{ runner.os }}-
       # VesperCore links rust/vesper-client (scripts/build-rust-apple.sh, run by the make targets).
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n1)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           targets: aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
         with:

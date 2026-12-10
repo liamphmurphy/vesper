@@ -38,7 +38,7 @@ input_stamp() {
     cd "${repo_root}"
     {
       find rust/vesper-client rust/crates/vesper-design rust/crates/vesper-proto -path '*/target' -prune -o -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.txt' -o -name '*.yaml' \) -print
-      printf '%s\n' rust/Cargo.toml rust/Cargo.lock api/openapi.yaml macos/Sources/VesperCore/Resources/designs/inter-metrics.json rust/crates/vesper-knowledge/assets/tokens.generated.json scripts/build-rust-apple.sh
+      printf '%s\n' rust-toolchain.toml rust/Cargo.toml rust/Cargo.lock api/openapi.yaml macos/Sources/VesperCore/Resources/designs/inter-metrics.json rust/crates/vesper-knowledge/assets/tokens.generated.json scripts/build-rust-apple.sh
     } | LC_ALL=C sort | while IFS= read -r f; do sha256 "$f"; done | sha256 | cut -c1-64
   )
 }
@@ -59,10 +59,15 @@ if ! command -v rustup >/dev/null 2>&1 && [[ "$(uname -s)" == "Linux" ]] && comm
 fi
 
 if command -v rustup >/dev/null 2>&1; then
+  toolchain="stable"
+  if [[ -f "${repo_root}/rust-toolchain.toml" ]]; then
+    pinned="$(sed -n 's/^channel = "\(.*\)"/\1/p' "${repo_root}/rust-toolchain.toml" | head -n1)"
+    [[ -n "${pinned}" ]] && toolchain="${pinned}"
+  fi
   if ! rustup show active-toolchain >/dev/null 2>&1; then
-    log "Installing the stable Rust toolchain"
-    rustup toolchain install stable --profile minimal
-    rustup default stable
+    log "Installing Rust toolchain ${toolchain}"
+    rustup toolchain install "${toolchain}" --profile minimal
+    rustup default "${toolchain}"
   fi
   rustup target add "${targets[@]}" >&2
 fi
@@ -83,10 +88,12 @@ done
 manifest="${repo_root}/rust/Cargo.toml"
 target_dir="${repo_root}/rust/target"
 export MACOSX_DEPLOYMENT_TARGET=26.0 IPHONEOS_DEPLOYMENT_TARGET=26.0
-# Cap Cargo parallelism by default (matching root Makefile's lint-rust/test-rust)
+# Cap Cargo parallelism by default on Linux (matching root Makefile's lint-rust/test-rust)
 # so vesper-client's release LLVM codegen stays within 8 GiB RAM on multi-vCPU
-# no-swap microVMs while still letting callers override CARGO_BUILD_JOBS.
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
+# no-swap microVMs while keeping macOS hosts and CI runners parallel.
+if [[ "$(uname -s)" == "Linux" ]]; then
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
+fi
 
 for target in "${targets[@]}"; do
   log "cargo: vesper-client staticlib for ${target}"
