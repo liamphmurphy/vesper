@@ -20,8 +20,9 @@ fn user_messages_and_control_responses_match_go() {
             data: b"jpegdata".to_vec(),
         },
     ];
+    let image_refs: Vec<&InlineImage> = images.iter().collect();
     assert_eq!(user_message("hello <b>", &[]), g["user_plain"]);
-    assert_eq!(user_message("look", &images), g["user_images"]);
+    assert_eq!(user_message("look", &image_refs), g["user_images"]);
     assert_eq!(
         control_success("r1", json!({"behavior": "allow", "updatedInput": {"a": 1}})),
         g["ok"]

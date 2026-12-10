@@ -1,8 +1,6 @@
 //! Spots rich reply blocks as a reply streams.
 
-use serde_json::Value;
-
-use super::{Event, EventType, Payload};
+use super::{Event, EventBody};
 
 /// The fenced blocks the chat renders as something other than code. They can
 /// take a while to write and call no tool.
@@ -100,10 +98,12 @@ impl ReplyScanner {
             } else if let Some(kind) = line.strip_prefix("```") {
                 self.in_fence = true;
                 if is_rich_reply_block(kind) {
-                    let mut p = Payload::new();
-                    p.insert("state".into(), Value::from("reply_block"));
-                    p.insert("kind".into(), Value::from(kind));
-                    out.push(Event::new(EventType::Lifecycle, p));
+                    out.push(
+                        EventBody::ReplyBlock {
+                            kind: kind.to_string(),
+                        }
+                        .into(),
+                    );
                 }
             }
             self.line.clear();

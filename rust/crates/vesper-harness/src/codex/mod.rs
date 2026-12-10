@@ -20,11 +20,12 @@ use crate::agentdef::{
     Resolved, caps_of,
 };
 use crate::core::{
-    ActivityPhase, ActivityTracker, CodexPlanItem, Event, EventType, Harness, HarnessError,
-    Invocation, Parser, PolicyHook, PriceTable, ReplyScanner, TOOL_HOOK_PATH, TOOL_SHELL,
-    TOOL_WEB_SEARCH, Turn, TurnResult, Usage, VESPER_MCP_SERVER, Workspace, apply_computed_cost,
-    clip, codex_plan, hook_command_environment, hook_environment_at, hook_files, mcp_tool_name,
-    payload, plan_event, scope_allowed, thinking_event, usage_limit,
+    ActivityPhase, ActivityTracker, CodexPlanItem, Event, EventBody, Harness, HarnessCapabilities,
+    HarnessError, ImageInputSupport, Invocation, Parser, PolicyHook, PriceTable, ReplyScanner,
+    SteerMode, TOOL_HOOK_PATH, TOOL_SHELL, TOOL_WEB_SEARCH, ToolCallEvent, ToolResultEvent, Turn,
+    TurnResult, Usage, UsageEvent, VESPER_MCP_SERVER, Workspace, apply_computed_cost, clip,
+    codex_plan, hook_command_environment, hook_environment_at, hook_files, mcp_tool_name,
+    plan_event, scope_allowed, thinking_event, usage_limit,
 };
 use crate::gocompat::{go_quote, null_default};
 use crate::session::{PersistentSessionHarness, SessionHarness};
@@ -291,16 +292,27 @@ impl Harness for Codex {
         HARNESS_CODEX
     }
 
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            sessions: true,
+            persistent_sessions: true,
+            steer_mode: SteerMode::Push,
+            images: ImageInputSupport::FilePath,
+            reports_context_tokens: false,
+        }
+    }
+
     fn invocation(&self, ws: &Workspace, t: &Turn) -> Result<Invocation, HarnessError> {
         let b = build_codex_config(ws, t, false)?;
         let spec = &t.spec;
         let mut opts: Vec<String> = Vec::new();
-        if !t.images.is_empty() {
+        let image_paths = t.image_paths();
+        if !image_paths.is_empty() {
             // --image takes several comma-separated files (exec and exec
             // resume, codex-cli 0.167.0) and keeps consuming values, so it
             // goes first: the flags after it end the list before the
             // positional prompt.
-            opts.extend(["--image".to_string(), t.images.join(",")]);
+            opts.extend(["--image".to_string(), image_paths.join(",")]);
         }
         opts.extend(
             [
@@ -415,33 +427,35 @@ fn apply_session_totals(
 /// Prices the turn and returns its usage event.
 fn usage_event(model: &str, u: &mut Usage, prices: &PriceTable) -> Event {
     let known = apply_computed_cost(model, u, prices);
-    let mut p = payload(json!({
-        "input_tokens": u.input_tokens,
-        "output_tokens": u.output_tokens,
-        "cached_tokens": u.cached_tokens,
-        "cache_reported_input_tokens": u.cache_reported_input_tokens,
-        "cost_source": u.cost_source,
-        "cost_known": known,
-    }));
-    if known {
-        p.insert("cost_usd".into(), Value::from(u.cost_usd));
-    }
-    Event::new(EventType::Usage, p)
-}
-
-fn event(kind: EventType, v: Value) -> Event {
-    Event::new(kind, payload(v))
+    EventBody::Usage(UsageEvent {
+        input_tokens: u.input_tokens,
+        output_tokens: u.output_tokens,
+        cached_tokens: Some(u.cached_tokens),
+        cache_reported_input_tokens: Some(u.cache_reported_input_tokens),
+        cost_usd: known.then_some(u.cost_usd),
+        emit_null_cost: false,
+        cost_source: u.cost_source.clone(),
+        cost_known: known,
+        num_turns: None,
+        duration_ms: None,
+    })
+    .into()
 }
 
 fn error_event(msg: &str) -> Event {
-    event(EventType::Error, json!({ "message": msg }))
+    EventBody::Error {
+        message: msg.to_string(),
+    }
+    .into()
 }
 
 fn started_event(model: &str, session_id: &str) -> Event {
-    event(
-        EventType::Lifecycle,
-        json!({"state": "harness_started", "harness": HARNESS_CODEX, "model": model, "session_id": session_id}),
-    )
+    EventBody::HarnessStarted {
+        harness: HARNESS_CODEX.into(),
+        model: model.to_string(),
+        session_id: session_id.to_string(),
+    }
+    .into()
 }
 
 /// An MCP tool call's result event. `result` and `error` are the raw JSON
@@ -459,62 +473,95 @@ fn mcp_result_event(
     let flag = |k: &str| flags.get(k).and_then(Value::as_bool).unwrap_or(false);
     let out = String::from_utf8_lossy(if has_error { err } else { result }).into_owned();
     u.add_tool_output(tool, out.len() as i64);
-    event(
-        EventType::ToolResult,
-        json!({
-            "id": id,
-            "tool": tool,
-            "is_error": status == "failed" || has_error || flag("isError") || flag("is_error"),
-            "output": clip(&out, TOOL_OUTPUT_CLIP),
-        }),
-    )
+    EventBody::ToolResult(ToolResultEvent {
+        id: id.to_string(),
+        tool: tool.to_string(),
+        is_error: status == "failed" || has_error || flag("isError") || flag("is_error"),
+        output: clip(&out, TOOL_OUTPUT_CLIP),
+        exit_code: None,
+        links: Vec::new(),
+        subagent: false,
+    })
+    .into()
 }
 
 fn shell_call_event(u: &mut Usage, id: &str, command: &str) -> Event {
     u.tool_calls += 1;
-    event(
-        EventType::ToolCall,
-        json!({"id": id, "tool": TOOL_SHELL, "input": {"command": command}}),
-    )
+    EventBody::ToolCall(ToolCallEvent {
+        id: id.to_string(),
+        tool: TOOL_SHELL.into(),
+        input: json!({"command": command}),
+        status: None,
+        subagent: false,
+        context_tokens: None,
+        denied_by_harness: false,
+    })
+    .into()
 }
 
 fn shell_result_event(u: &mut Usage, id: &str, output: &str, exit: i64, is_error: bool) -> Event {
     u.add_tool_output(TOOL_SHELL, output.len() as i64);
-    event(
-        EventType::ToolResult,
-        json!({"id": id, "tool": TOOL_SHELL, "is_error": exit != 0 || is_error, "exit_code": exit, "output": clip(output, TOOL_OUTPUT_CLIP)}),
-    )
+    EventBody::ToolResult(ToolResultEvent {
+        id: id.to_string(),
+        tool: TOOL_SHELL.into(),
+        is_error: exit != 0 || is_error,
+        output: clip(output, TOOL_OUTPUT_CLIP),
+        exit_code: Some(exit),
+        links: Vec::new(),
+        subagent: false,
+    })
+    .into()
 }
 
 fn mcp_call_event(u: &mut Usage, id: &str, tool: &str, args: Value) -> Event {
     u.tool_calls += 1;
-    event(
-        EventType::ToolCall,
-        json!({"id": id, "tool": tool, "input": args}),
-    )
+    EventBody::ToolCall(ToolCallEvent {
+        id: id.to_string(),
+        tool: tool.to_string(),
+        input: args,
+        status: None,
+        subagent: false,
+        context_tokens: None,
+        denied_by_harness: false,
+    })
+    .into()
 }
 
 fn patch_event(u: &mut Usage, id: &str, files: Vec<String>, status: &str) -> Event {
     u.tool_calls += 1;
-    event(
-        EventType::ToolCall,
-        json!({"id": id, "tool": "apply_patch", "input": {"files": files}, "status": status}),
-    )
+    EventBody::ToolCall(ToolCallEvent {
+        id: id.to_string(),
+        tool: "apply_patch".into(),
+        input: json!({"files": files}),
+        status: Some(status.to_string()),
+        subagent: false,
+        context_tokens: None,
+        denied_by_harness: false,
+    })
+    .into()
 }
 
 fn web_search_event(u: &mut Usage, id: &str, query: &str) -> Event {
     u.tool_calls += 1;
-    event(
-        EventType::ToolCall,
-        json!({"id": id, "tool": TOOL_WEB_SEARCH, "input": {"query": query}}),
-    )
+    EventBody::ToolCall(ToolCallEvent {
+        id: id.to_string(),
+        tool: TOOL_WEB_SEARCH.into(),
+        input: json!({"query": query}),
+        status: None,
+        subagent: false,
+        context_tokens: None,
+        denied_by_harness: false,
+    })
+    .into()
 }
 
 fn assistant_event(text: &str) -> Event {
-    event(
-        EventType::Message,
-        json!({"role": "assistant", "text": text}),
-    )
+    EventBody::AssistantMessage {
+        text: text.to_string(),
+        delta: None,
+        streaming: false,
+    }
+    .into()
 }
 
 #[derive(Default, Deserialize)]
@@ -642,10 +689,13 @@ impl Parser for CodexParser {
                         return Vec::new();
                     }
                     self.hook_trust_notice = true;
-                    return vec![event(
-                        EventType::Lifecycle,
-                        json!({"state": "harness_notice", "code": "hook_trust_automation", "message": l.message}),
-                    )];
+                    return vec![
+                        EventBody::HarnessNotice {
+                            code: "hook_trust_automation".into(),
+                            message: l.message,
+                        }
+                        .into(),
+                    ];
                 }
                 // Transient ("Reconnecting… 2/5") errors are noise until the last.
                 if l.message.starts_with("Reconnecting") {

@@ -12,7 +12,7 @@ use super::session::{
 };
 use super::*;
 use crate::agentdef::{McpServer, Mode, ResolvedScope, Skill, Source};
-use crate::core::{NO_TOOLS_HOOK_SCRIPT, TOOL_HOOK_SCRIPT};
+use crate::core::{ImageAttachment, NO_TOOLS_HOOK_SCRIPT, TOOL_HOOK_SCRIPT};
 use crate::session::{LineWriter, SessionControl};
 
 fn scopes(pairs: &[(&str, Mode)]) -> Vec<ResolvedScope> {
@@ -129,8 +129,8 @@ fn golden_cases() -> Vec<(&'static str, Workspace, Turn)> {
                 session_id: "th1".into(),
                 system_append: "Be brief.".into(),
                 images: vec![
-                    ".vesper-run/references/persona.png".into(),
-                    "/abs/person.jpg".into(),
+                    ImageAttachment::path(".vesper-run/references/persona.png"),
+                    ImageAttachment::path("/abs/person.jpg"),
                 ],
                 ..turn(&images, "draw")
             },

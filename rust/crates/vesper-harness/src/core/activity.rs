@@ -2,9 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-
-use super::{Event, EventType, Payload};
+use super::{Event, EventBody};
 use crate::gocompat::collapse_fields;
 
 /// How often a streaming thinking or reply block emits a heartbeat, keeping
@@ -117,13 +115,13 @@ impl ActivityTracker {
             self.detail.clear();
         }
         self.last_emit = Some(self.now());
-        let mut p = Payload::new();
-        p.insert("state".into(), Value::from("activity"));
-        p.insert("phase".into(), Value::from(phase.as_str()));
-        if !self.detail.is_empty() {
-            p.insert("detail".into(), Value::from(self.detail.clone()));
-        }
-        vec![Event::new(EventType::Lifecycle, p)]
+        vec![
+            EventBody::Activity {
+                phase,
+                detail: (!self.detail.is_empty()).then(|| self.detail.clone()),
+            }
+            .into(),
+        ]
     }
 
     fn heartbeat(&mut self, phase: ActivityPhase) -> Vec<Event> {

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use vesper_harness::agentdef::Resolved;
 use vesper_harness::claude::ClaudeCode;
 use vesper_harness::core::{
-    Event, Harness, InlineImage, TOOL_HOOK_PATH, Turn, TurnResult, Usage, Workspace,
+    Event, Harness, ImageAttachment, TOOL_HOOK_PATH, Turn, TurnResult, Usage, Workspace,
 };
 use vesper_harness::session::SessionHarness;
 
@@ -156,24 +156,50 @@ fn cases() -> Vec<Case> {
                     session_id: s(&t["session_id"]),
                     system_append: s(&t["system_append"]),
                     config_tag: s(&t["config_tag"]),
-                    inline_images: t["inline_images"]
+                    images: t["inline_images"]
                         .as_array()
                         .unwrap()
                         .iter()
-                        .map(|im| InlineImage {
-                            media_type: s(&im["media_type"]),
-                            data: base64::engine::general_purpose::STANDARD
-                                .decode(s(&im["data"]))
-                                .unwrap(),
+                        .map(|im| {
+                            ImageAttachment::inline(
+                                s(&im["media_type"]),
+                                base64::engine::general_purpose::STANDARD
+                                    .decode(s(&im["data"]))
+                                    .unwrap(),
+                            )
                         })
                         .collect(),
-                    ..Turn::default()
                 },
                 invocation: c["invocation"].clone(),
                 session_invocation: c["session_invocation"].clone(),
             }
         })
         .collect()
+}
+
+fn normalize_file_body(path: &str, bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    if path.ends_with(".json") {
+        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+            return v.to_string();
+        }
+    } else if path.ends_with(".jsonl") {
+        let lines: Result<Vec<String>, _> = text
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).map(|v| v.to_string()))
+            .collect();
+        if let Ok(lines) = lines {
+            return lines.join("\n");
+        }
+    } else if path.ends_with("/SKILL.md") {
+        return text
+            .replace(r"\u003c", "<")
+            .replace(r"\u003e", ">")
+            .replace(r"\u0026", "&")
+            .replace(r"\u2028", "\u{2028}")
+            .replace(r"\u2029", "\u{2029}");
+    }
+    text.into_owned()
 }
 
 fn check_invocation(name: &str, got: &vesper_harness::core::Invocation, want: &Value) {
@@ -192,11 +218,10 @@ fn check_invocation(name: &str, got: &vesper_harness::core::Invocation, want: &V
         "{name}: file names"
     );
     for (path, body) in &files {
-        assert!(
-            got.files[path] == *body,
-            "{name}: {path} differs:\n got {}\nwant {}",
-            String::from_utf8_lossy(&got.files[path]),
-            String::from_utf8_lossy(body)
+        assert_eq!(
+            normalize_file_body(path, &got.files[path]),
+            normalize_file_body(path, body),
+            "{name}: {path} differs"
         );
     }
 }

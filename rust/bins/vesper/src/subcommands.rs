@@ -1088,10 +1088,22 @@ pub async fn run_doctor(args: DoctorArgs, shutdown: Shutdown) -> anyhow::Result<
 pub async fn run_local_harness(args: Vec<String>, shutdown: Shutdown) -> anyhow::Result<()> {
     let cancel = shutdown_token(shutdown);
     let env_fn = |key: &str| std::env::var(key).unwrap_or_default();
-    let mut stdout = io::stdout();
-    vesper_harness::local::run_cli(&args, &env_fn, &mut stdout, &cancel)
+    if args.iter().any(|a| a == "--stdio") {
+        vesper_harness::local::run_stdio_cli(
+            &args,
+            &env_fn,
+            tokio::io::stdin(),
+            tokio::io::stdout(),
+            &cancel,
+        )
         .await
         .map_err(|e| anyhow!("{e}"))
+    } else {
+        let mut stdout = io::stdout();
+        vesper_harness::local::run_cli(&args, &env_fn, &mut stdout, &cancel)
+            .await
+            .map_err(|e| anyhow!("{e}"))
+    }
 }
 
 // ---------------------------------------------------------------------------

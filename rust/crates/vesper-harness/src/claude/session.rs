@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -19,9 +18,9 @@ use crate::agentdef::OPTION_NO_TOOLS;
 use crate::core::{HarnessError, Invocation, Parser, Turn, TurnResult, Workspace};
 use crate::gocompat::null_default;
 use crate::session::{
-    BoxedReader, BoxedWriter, LineWriter, POLICY_UNAVAILABLE, PersistentSession,
-    PersistentSessionHarness, PolicyDecision, PolicyFn, SESSION_MAX_SCAN_BYTES, SessionCallbacks,
-    SessionControl, SessionHarness, SessionIo, check_policy,
+    BoxedReader, BoxedWriter, LineReader, LineWriter, POLICY_UNAVAILABLE, PersistentSession,
+    PersistentSessionHarness, PolicyDecision, PolicyFn, SessionCallbacks, SessionControl,
+    SessionHarness, SessionIo, check_policy,
 };
 
 type Writer = Arc<LineWriter<BoxedWriter>>;
@@ -80,52 +79,6 @@ impl Envelope {
                 .and_then(|v| v.get("type")?.as_str().map(str::to_string))
                 .unwrap_or_default(),
         }
-    }
-}
-
-/// Reads newline-delimited stdout like Go's `bufio.Scanner`: a trailing
-/// `\r` is dropped, a final unterminated line still counts, and a line over
-/// `SESSION_MAX_SCAN_BYTES` is an error.
-struct LineReader {
-    r: BufReader<BoxedReader>,
-}
-
-impl LineReader {
-    fn new(r: BoxedReader) -> LineReader {
-        LineReader {
-            r: BufReader::new(r),
-        }
-    }
-
-    async fn next_line(&mut self) -> Result<Option<Vec<u8>>, HarnessError> {
-        let mut line = Vec::new();
-        loop {
-            let avail = self.r.fill_buf().await?;
-            if avail.is_empty() {
-                if line.is_empty() {
-                    return Ok(None);
-                }
-                break;
-            }
-            let (chunk, done) = match avail.iter().position(|b| *b == b'\n') {
-                Some(i) => (i, true),
-                None => (avail.len(), false),
-            };
-            line.extend_from_slice(&avail[..chunk]);
-            self.r.consume(if done { chunk + 1 } else { chunk });
-            if line.len() > SESSION_MAX_SCAN_BYTES {
-                return Err(HarnessError::Protocol(
-                    "claude: stdout line too long".into(),
-                ));
-            }
-            if done {
-                break;
-            }
-        }
-        if line.last() == Some(&b'\r') {
-            line.pop();
-        }
-        Ok(Some(line))
     }
 }
 
@@ -338,12 +291,8 @@ impl ClaudeCode {
         let mut sent_prompt = false;
         let mut lines = LineReader::new(stdout);
         loop {
-            let line = tokio::select! {
-                () = cancel.cancelled() => return Err(HarnessError::Cancelled),
-                l = lines.next_line() => match l? {
-                    Some(l) => l,
-                    None => return Ok(fwd.parser.result()),
-                },
+            let Some(line) = lines.next(cancel).await? else {
+                return Ok(fwd.parser.result());
             };
             cb.raw(&line);
             let env = Envelope::parse(&line);
@@ -359,7 +308,7 @@ impl ClaudeCode {
                             }
                             if !sent_prompt {
                                 sent_prompt = true;
-                                w.write_json(&user_message(&t.prompt, &t.inline_images))
+                                w.write_json(&user_message(&t.prompt, &t.inline_images()))
                                     .await
                                     .map_err(|e| {
                                         HarnessError::Protocol(format!(
@@ -447,12 +396,9 @@ impl PersistentSessionHarness for ClaudeCode {
                     .map_err(|e| HarnessError::Protocol(format!("claude write initialize: {e}")))?;
                 let mut lines = LineReader::new(io.stdout);
                 loop {
-                    let line = tokio::select! {
-                        () = cancel.cancelled() => return Err(HarnessError::Cancelled),
-                        l = lines.next_line() => l?.ok_or_else(|| {
-                            HarnessError::Io(std::io::ErrorKind::UnexpectedEof.into())
-                        })?,
-                    };
+                    let line = lines.next(&cancel).await?.ok_or_else(|| {
+                        HarnessError::Io(std::io::ErrorKind::UnexpectedEof.into())
+                    })?;
                     cb.raw(&line);
                     let Some(env) = Envelope::parse(&line) else {
                         continue;
@@ -511,12 +457,8 @@ impl ClaudePersistentSession {
         };
         let mut fwd = Forwarder::new(&c, cb);
         loop {
-            let line = tokio::select! {
-                () = cancel.cancelled() => return Err(HarnessError::Cancelled),
-                l = self.lines.next_line() => match l? {
-                    Some(l) => l,
-                    None => return Err(HarnessError::Io(std::io::ErrorKind::UnexpectedEof.into())),
-                },
+            let Some(line) = self.lines.next(cancel).await? else {
+                return Err(HarnessError::Io(std::io::ErrorKind::UnexpectedEof.into()));
             };
             cb.raw(&line);
             let env = Envelope::parse(&line);
@@ -560,7 +502,7 @@ impl PersistentSession for ClaudePersistentSession {
             cb.control(self.ctrl.clone());
             if let Err(e) = self
                 .w
-                .write_json(&user_message(&t.prompt, &t.inline_images))
+                .write_json(&user_message(&t.prompt, &t.inline_images()))
                 .await
             {
                 let _ = self.close().await;

@@ -130,9 +130,19 @@ async fn run_check(args: &[&str], env: &PolicyEnv, stdin: &str) -> String {
 
 fn deny(reason: &str) -> String {
     format!(
-        "{{\"hookSpecificOutput\": {{\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": {}}}}}\n",
-        python_json_dumps(&Value::from(reason))
+        "{}\n",
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        })
     )
+}
+
+fn parse_json(s: &str) -> Value {
+    serde_json::from_str(s).expect("valid json")
 }
 
 const EVENT: &str = r#"{"session_id":"s","tool_name":"Bash","tool_input":{"command":"ls é"}}"#;
@@ -147,10 +157,9 @@ async fn allow_posts_the_tool_and_prints_empty_object() {
     assert_eq!(got.header("content-type"), Some("application/json"));
     assert_eq!(got.header("authorization"), Some("Bearer tok-123"));
     assert_eq!(got.header("x-vesper-subagent-job"), None);
-    // Python's json.dumps bytes: spaced separators, ASCII escapes.
     assert_eq!(
-        got.body,
-        r#"{"tool": "Bash", "input": {"command": "ls \u00e9"}}"#
+        parse_json(&got.body),
+        serde_json::json!({"tool": "Bash", "input": {"command": "ls é"}})
     );
 }
 
@@ -164,7 +173,6 @@ async fn deny_passes_the_reason_through() {
         run_check(&[], &env(&url), EVENT).await,
         deny("Not in this scope — ask.")
     );
-    assert!(run_check(&[], &env(&url), EVENT).await.contains(r"\u2014"));
 }
 
 #[tokio::test]
@@ -184,7 +192,10 @@ async fn missing_tool_input_sends_empty_object_and_subagent_header() {
     assert_eq!(run_check(&[], &e, r#"{"tool_name":"Read"}"#).await, "{}\n");
     let got = rx.recv().await.unwrap();
     assert_eq!(got.header("x-vesper-subagent-job"), Some("job-9"));
-    assert_eq!(got.body, r#"{"tool": "Read", "input": {}}"#);
+    assert_eq!(
+        parse_json(&got.body),
+        serde_json::json!({"tool": "Read", "input": {}})
+    );
 }
 
 #[tokio::test]
@@ -195,8 +206,8 @@ async fn check_asks_about_whoami_without_reading_stdin() {
         "{}\n"
     );
     assert_eq!(
-        rx.recv().await.unwrap().body,
-        r#"{"tool": "mcp__vesper__whoami", "input": {}}"#
+        parse_json(&rx.recv().await.unwrap().body),
+        serde_json::json!({"tool": "mcp__vesper__whoami", "input": {}})
     );
 }
 
@@ -395,8 +406,17 @@ async fn matches_the_python_hooks() {
             native_args.extend(&args);
             let native = run_command(bin, &native_args, &url, stdin).await;
             let native_body = rx.try_recv().ok().map(|r| r.body);
-            assert_eq!(native, py, "args {args:?} stdin {stdin:?}");
-            assert_eq!(native_body, py_body, "request body, args {args:?}");
+            assert_eq!(native.1, py.1, "exit status, args {args:?} stdin {stdin:?}");
+            assert_eq!(
+                parse_json(&native.0),
+                parse_json(&py.0),
+                "args {args:?} stdin {stdin:?}"
+            );
+            assert_eq!(
+                native_body.as_deref().map(parse_json),
+                py_body.as_deref().map(parse_json),
+                "request body, args {args:?}"
+            );
         }
     }
     for (args, stdin) in [(vec![], EVENT), (vec!["--check"], "")] {
@@ -404,9 +424,9 @@ async fn matches_the_python_hooks() {
         py_args.extend(&args);
         let mut native_args = vec!["no-tools"];
         native_args.extend(&args);
-        assert_eq!(
-            run_command(bin, &native_args, "", stdin).await,
-            run_command(python, &py_args, "", stdin).await
-        );
+        let native = run_command(bin, &native_args, "", stdin).await;
+        let py = run_command(python, &py_args, "", stdin).await;
+        assert_eq!(native.1, py.1);
+        assert_eq!(parse_json(&native.0), parse_json(&py.0));
     }
 }

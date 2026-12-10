@@ -28,7 +28,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -287,6 +287,71 @@ impl<W: AsyncWrite + Send + Unpin> LineWriter<W> {
     pub async fn is_closed(&self) -> bool {
         self.w.lock().await.is_none()
     }
+}
+
+/// Reads newline-delimited JSON frames with bounded line memory
+/// (`SESSION_MAX_SCAN_BYTES`), dropping a trailing `\r` and preserving a
+/// final unterminated line at EOF. Shared across all stdio session drivers.
+pub struct LineReader<R = BoxedReader> {
+    r: BufReader<R>,
+}
+
+impl<R: AsyncRead + Unpin> LineReader<R> {
+    pub fn new(r: R) -> LineReader<R> {
+        LineReader {
+            r: BufReader::new(r),
+        }
+    }
+
+    pub fn with_capacity(capacity: usize, r: R) -> LineReader<R> {
+        LineReader {
+            r: BufReader::with_capacity(capacity, r),
+        }
+    }
+
+    /// Reads the next line without cancellation; `Ok(None)` at clean EOF.
+    pub async fn next_line(&mut self) -> Result<Option<Vec<u8>>, HarnessError> {
+        let mut line = Vec::new();
+        loop {
+            let avail = self.r.fill_buf().await?;
+            if avail.is_empty() {
+                return Ok((!line.is_empty()).then(|| strip_cr(line)));
+            }
+            let (take, done) = match avail.iter().position(|&b| b == b'\n') {
+                Some(i) => (i, true),
+                None => (avail.len(), false),
+            };
+            line.extend_from_slice(&avail[..take]);
+            self.r.consume(if done { take + 1 } else { take });
+            if line.len() > SESSION_MAX_SCAN_BYTES {
+                return Err(HarnessError::Protocol(
+                    "session stdout line exceeds the scan limit".into(),
+                ));
+            }
+            if done {
+                return Ok(Some(strip_cr(line)));
+            }
+        }
+    }
+
+    /// Reads the next line, returning `HarnessError::Cancelled` once `cancel` fires.
+    pub async fn next(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Vec<u8>>, HarnessError> {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(HarnessError::Cancelled),
+            line = self.next_line() => line,
+        }
+    }
+}
+
+fn strip_cr(mut line: Vec<u8>) -> Vec<u8> {
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    line
 }
 
 #[cfg(test)]

@@ -10,13 +10,9 @@
 //! JSON objects echoed from the event (`tool_input`) or the server (a
 //! non-string `reason`) come out with sorted keys rather than as received.
 
-mod pyjson;
-
-pub use pyjson::dumps as python_json_dumps;
-
 use std::time::Duration;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// How long the hook waits for Vesper before denying.
@@ -69,15 +65,16 @@ enum Unavailable {
     Io(#[from] std::io::Error),
 }
 
-/// What the hook prints for a deny, byte for byte as Python's json.dumps.
+/// What the hook prints for a deny.
 fn deny_line(reason: &Value) -> String {
-    let mut output = Map::new();
-    output.insert("hookEventName".into(), Value::from("PreToolUse"));
-    output.insert("permissionDecision".into(), Value::from("deny"));
-    output.insert("permissionDecisionReason".into(), reason.clone());
-    let mut top = Map::new();
-    top.insert("hookSpecificOutput".into(), Value::Object(output));
-    format!("{}\n", pyjson::dumps(&Value::Object(top)))
+    let body = json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    });
+    format!("{body}\n")
 }
 
 /// Whether the hook's arguments are exactly `--check` (Python compared
@@ -144,12 +141,7 @@ async fn decide<R: AsyncRead + Unpin>(
         .url
         .as_deref()
         .ok_or(Unavailable::Env("VESPER_POLICY_URL"))?;
-    // Python built this object in this order; keep its bytes.
-    let body = format!(
-        "{{\"tool\": {}, \"input\": {}}}",
-        pyjson::dumps(tool),
-        pyjson::dumps(&input)
-    );
+    let body = json!({ "tool": tool, "input": input }).to_string();
     let client = reqwest::Client::builder()
         // Credentials must never follow a redirect to another origin.
         .redirect(reqwest::redirect::Policy::none())

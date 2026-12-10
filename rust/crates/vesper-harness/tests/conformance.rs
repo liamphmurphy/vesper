@@ -1,0 +1,375 @@
+//! Cross-harness conformance suite: runs all four registered adapters
+//! (`claude-code`, `codex`, `antigravity`, `local`) through one shared
+//! contract matrix to lock in cross-harness parity.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
+
+use vesper_harness::agentdef::{
+    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, Mode, OPTION_NO_TOOLS,
+    Resolved, ResolvedScope, Source,
+};
+use vesper_harness::core::{
+    Event, EventBody, HarnessError, ImageAttachment, ImageInputSupport, InlineImage, SteerMode,
+    Turn, Workspace,
+};
+use vesper_harness::registry::for_name;
+use vesper_harness::session::{
+    PolicyDecision, PolicyFn, SessionCallbacks, SessionIo, check_policy,
+};
+
+const ALL_HARNESSES: [&str; 4] = [
+    HARNESS_CLAUDE_CODE,
+    HARNESS_CODEX,
+    HARNESS_ANTIGRAVITY,
+    HARNESS_LOCAL,
+];
+
+fn sample_workspace() -> Workspace {
+    Workspace {
+        dependency_cache_dir: "/cache".into(),
+        dir: "/workspace".into(),
+        mcp_url: "http://127.0.0.1:8000/mcp".into(),
+        token: "vsp_test_token".into(),
+        token_env: "VESPER_TOKEN".into(),
+        policy_token: "vsp_policy_token".into(),
+        container_sandbox: true,
+        policy_hook_command: vec!["/opt/vesper/bin/vesper-harness".into()],
+    }
+}
+
+fn sample_spec(harness: &str, opts: &[(&str, &str)]) -> Resolved {
+    Resolved {
+        harness: harness.to_string(),
+        model: match harness {
+            HARNESS_CLAUDE_CODE => "sonnet-4.6".into(),
+            HARNESS_CODEX => "gpt-5.4".into(),
+            HARNESS_ANTIGRAVITY => "gemini-4-neon".into(),
+            HARNESS_LOCAL => "qwen2.5".into(),
+            _ => "test-model".into(),
+        },
+        scopes: vec![ResolvedScope {
+            scope: "repo:read".into(),
+            mode: Mode::Allowed,
+            source: Source::Agent,
+        }],
+        harness_options: opts
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<BTreeMap<_, _>>(),
+        ..Resolved::default()
+    }
+}
+
+fn sample_turn(harness: &str, opts: &[(&str, &str)]) -> Turn {
+    Turn {
+        spec: sample_spec(harness, opts),
+        prompt: "Inspect the repo and summarize.".into(),
+        session_id: String::new(),
+        images: Vec::new(),
+        system_append: String::new(),
+        config_tag: String::new(),
+    }
+}
+
+#[test]
+fn all_harnesses_capabilities_match_trait_objects() {
+    for name in ALL_HARNESSES {
+        let h = for_name(name).unwrap();
+        assert_eq!(h.name(), name);
+        let caps = h.capabilities();
+        assert_eq!(
+            caps.sessions,
+            h.as_session().is_some(),
+            "{name}: capabilities.sessions must match as_session()"
+        );
+        assert_eq!(
+            caps.persistent_sessions,
+            h.as_persistent().is_some(),
+            "{name}: capabilities.persistent_sessions must match as_persistent()"
+        );
+        assert!(
+            !caps.persistent_sessions || caps.sessions,
+            "{name}: persistent_sessions implies sessions"
+        );
+        assert!(caps.sessions, "{name}: all adapters support sessions");
+        assert!(
+            caps.persistent_sessions,
+            "{name}: all adapters support persistent sessions"
+        );
+        assert_ne!(
+            caps.steer_mode,
+            SteerMode::None,
+            "{name}: all adapters declare a steering mechanism"
+        );
+    }
+}
+
+#[test]
+fn all_harnesses_produce_valid_headless_and_session_invocations() {
+    let ws = sample_workspace();
+    for name in ALL_HARNESSES {
+        let h = for_name(name).unwrap();
+        let turn = sample_turn(name, &[]);
+
+        let inv = h.invocation(&ws, &turn).unwrap();
+        assert!(!inv.argv.is_empty(), "{name}: headless argv non-empty");
+        for path in inv.files.keys() {
+            assert!(
+                !path.starts_with('/') && !path.split('/').any(|p| p == ".."),
+                "{name}: unsafe generated file path {path}"
+            );
+        }
+
+        let sinv = h
+            .as_session()
+            .unwrap()
+            .session_invocation(&ws, &turn)
+            .unwrap();
+        assert!(!sinv.argv.is_empty(), "{name}: session argv non-empty");
+        for path in sinv.files.keys() {
+            assert!(
+                !path.starts_with('/') && !path.split('/').any(|p| p == ".."),
+                "{name}: unsafe session file path {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn config_tag_isolates_generated_files_across_all_harnesses() {
+    let ws = sample_workspace();
+    for name in ALL_HARNESSES {
+        let h = for_name(name).unwrap();
+        let mut t1 = sample_turn(name, &[]);
+        t1.config_tag = "turn-a".into();
+        let mut t2 = sample_turn(name, &[]);
+        t2.config_tag = "turn-b".into();
+
+        let f1: BTreeSet<String> = h.invocation(&ws, &t1).unwrap().files.into_keys().collect();
+        let f2: BTreeSet<String> = h.invocation(&ws, &t2).unwrap().files.into_keys().collect();
+
+        // Any `.vesper-run/` temp config file must be tagged so concurrent turns
+        // sharing a workspace don't overwrite each other.
+        let shared_temp: Vec<&String> = f1
+            .intersection(&f2)
+            .filter(|p| p.starts_with(".vesper-run/") && !p.ends_with(".py"))
+            .collect();
+        assert!(
+            shared_temp.is_empty(),
+            "{name}: config_tag collision on {shared_temp:?}"
+        );
+    }
+}
+
+#[test]
+fn no_tools_invocations_build_cleanly_for_all_harnesses() {
+    let ws = sample_workspace();
+    for name in ALL_HARNESSES {
+        let h = for_name(name).unwrap();
+        let turn = sample_turn(name, &[(OPTION_NO_TOOLS, "true")]);
+        let inv = h.invocation(&ws, &turn).unwrap();
+        assert!(!inv.argv.is_empty(), "{name}: no_tools headless argv");
+        let sinv = h
+            .as_session()
+            .unwrap()
+            .session_invocation(&ws, &turn)
+            .unwrap();
+        assert!(!sinv.argv.is_empty(), "{name}: no_tools session argv");
+    }
+}
+
+#[tokio::test]
+async fn in_process_policy_fails_closed() {
+    // no_tools denies without consulting policy.
+    let allow_all: PolicyFn = Arc::new(|_, _| Box::pin(async { PolicyDecision::Allow }));
+    assert!(matches!(
+        check_policy(Some(&allow_all), true, "Read", None).await,
+        PolicyDecision::Deny(_)
+    ));
+    // Missing policy denies (fail closed).
+    assert!(matches!(
+        check_policy(None, false, "Read", Some(Map::new())).await,
+        PolicyDecision::Deny(msg) if msg.contains("unavailable")
+    ));
+    // Empty deny reason receives default message.
+    let empty_deny: PolicyFn =
+        Arc::new(|_, _| Box::pin(async { PolicyDecision::Deny(String::new()) }));
+    assert_eq!(
+        check_policy(Some(&empty_deny), false, "Bash", None).await,
+        PolicyDecision::Deny("Vesper denied the tool".into())
+    );
+}
+
+#[test]
+fn image_attachments_respect_declared_capabilities() {
+    let ws = sample_workspace();
+    let img = ImageAttachment::with_inline(
+        ".vesper-run/ref.png",
+        InlineImage {
+            media_type: "image/png".into(),
+            data: vec![0x89, b'P', b'N', b'G'],
+        },
+    );
+
+    for name in ALL_HARNESSES {
+        let h = for_name(name).unwrap();
+        let mut turn = sample_turn(name, &[]);
+        turn.images = vec![img.clone()];
+        let inv = h.invocation(&ws, &turn).unwrap();
+
+        match h.capabilities().images {
+            ImageInputSupport::FilePath => {
+                assert!(
+                    inv.argv.iter().any(|a| a.contains(".vesper-run/ref.png")),
+                    "{name}: expected image path in argv: {:?}",
+                    inv.argv
+                );
+            }
+            ImageInputSupport::InlineBytes => {
+                let has_base64 = inv
+                    .files
+                    .values()
+                    .any(|b| String::from_utf8_lossy(b).contains("iVBORw=="));
+                assert!(has_base64, "{name}: expected inline base64 image in files");
+            }
+            ImageInputSupport::Both => {
+                assert!(
+                    inv.argv.iter().any(|a| a.contains(".vesper-run/ref.png")),
+                    "{name}: expected reference image path in prompt argv: {:?}",
+                    inv.argv
+                );
+            }
+            ImageInputSupport::None => {
+                // Gracefully ignores attachments without error.
+                assert!(!inv.argv.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn parsers_emit_canonical_event_bodies_and_detect_rate_limits() {
+    let cases: [(&str, &[&str]); 4] = [
+        (
+            HARNESS_CLAUDE_CODE,
+            &[
+                r#"{"type":"system","subtype":"init","model":"claude-sonnet-4-6","session_id":"c-1"}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Working on it"}]}}"#,
+                r#"{"type":"result","is_error":true,"result":"429 rate limit exceeded","num_turns":1,"duration_ms":10}"#,
+            ],
+        ),
+        (
+            HARNESS_CODEX,
+            &[
+                r#"{"type":"thread.started","thread_id":"x-1"}"#,
+                r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Working on it"}}"#,
+                r#"{"type":"turn.failed","error":{"message":"429 rate limit exceeded"}}"#,
+            ],
+        ),
+        (
+            HARNESS_ANTIGRAVITY,
+            &[
+                r#"{"event":"init","session_id":"a-1","model":"gemini-4-neon"}"#,
+                r#"{"event":"result","result":{"status":"ERROR","error":"RESOURCE_EXHAUSTED: quota exceeded (429)"}}"#,
+            ],
+        ),
+        (
+            HARNESS_LOCAL,
+            &[
+                r#"{"type":"init","model":"qwen2.5","session_id":"l-1"}"#,
+                r#"{"type":"text_delta","text":"Working on it"}"#,
+                r#"{"type":"error","error":"429 rate limit exceeded"}"#,
+            ],
+        ),
+    ];
+
+    for (name, lines) in cases {
+        let h = for_name(name).unwrap();
+        let mut parser = h.new_parser("test-model");
+        let mut all_events = Vec::new();
+        for line in lines {
+            all_events.extend(parser.line(line.as_bytes()));
+        }
+        assert!(!all_events.is_empty(), "{name}: expected parsed events");
+        for ev in &all_events {
+            let body = ev
+                .as_body()
+                .unwrap_or_else(|| panic!("{name}: non-canonical event {ev:?}"));
+            let round_tripped = Event::from(body);
+            assert_eq!(round_tripped, *ev, "{name}: EventBody round-trip mismatch");
+        }
+        assert!(
+            all_events
+                .iter()
+                .any(|e| matches!(e.as_body(), Some(EventBody::HarnessStarted { .. }))),
+            "{name}: missing HarnessStarted event"
+        );
+        assert!(
+            all_events
+                .iter()
+                .any(|e| matches!(e.as_body(), Some(EventBody::Error { .. }))),
+            "{name}: missing Error event"
+        );
+        let res = parser.result();
+        assert!(res.is_error, "{name}: expected is_error on rate limit");
+        assert!(
+            res.usage_limited,
+            "{name}: expected usage_limited on rate limit ({:?})",
+            res.error
+        );
+    }
+}
+
+#[tokio::test]
+async fn all_session_harnesses_observe_immediate_cancellation() {
+    let ws = sample_workspace();
+    for name in ALL_HARNESSES {
+        let h = for_name(name).unwrap();
+        let sh = h.as_session().unwrap();
+        let turn = sample_turn(name, &[]);
+
+        // Duplex pipes that stay open and never respond.
+        let (stdin_w, _stdin_r) = tokio::io::duplex(4096);
+        let (_stdout_w, stdout_r) = tokio::io::duplex(4096);
+        let io = SessionIo {
+            stdin: Box::new(stdin_w),
+            stdout: Box::new(stdout_r),
+        };
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            sh.run_session(cancel, io, &ws, &turn, SessionCallbacks::default()),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{name}: run_session hung on cancelled token"));
+        assert!(
+            matches!(res, Err(HarnessError::Cancelled)),
+            "{name}: expected Cancelled, got {res:?}"
+        );
+    }
+}
+
+#[test]
+fn typed_event_body_covers_plan_and_activity_shapes() {
+    let ev = Event::from(EventBody::ToolCall(vesper_harness::core::ToolCallEvent {
+        id: "call-1".into(),
+        tool: "Read".into(),
+        input: json!({"file_path": "README.md"}),
+        status: None,
+        subagent: false,
+        context_tokens: None,
+        denied_by_harness: false,
+    }));
+    assert_eq!(ev.kind.as_str(), "tool_call");
+    assert_eq!(ev.payload["tool"], Value::from("Read"));
+    assert!(matches!(ev.as_body(), Some(EventBody::ToolCall(_))));
+}
