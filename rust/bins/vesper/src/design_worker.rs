@@ -195,6 +195,7 @@ impl DesignWorkerProcess {
         &self.url
     }
 
+    /// The bearer token the worker was started with; the API presents it.
     pub fn token(&self) -> &str {
         &self.token
     }

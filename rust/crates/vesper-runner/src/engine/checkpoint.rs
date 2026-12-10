@@ -133,6 +133,42 @@ pub fn checkpoint_script(r#ref: &str) -> String {
 /// credential) and pushing it.
 pub const CHAT_CHECKPOINT_REF: &str = "refs/vesper/checkpoint";
 
+/// Starts a `checkpoint_error` for unsaved work too big to move to the host.
+/// The sweep stops retrying such a run until it has another turn (see
+/// `ended_runs_with_workspace`); retrying unchanged work fails the same way.
+pub const CHECKPOINT_TOO_LARGE: &str = "checkpoint too large:";
+
+/// Lists the five largest files in the chat checkpoint's commits that aren't
+/// on `origin` yet, as `<bytes> <path>` lines, biggest first.
+pub fn largest_unsaved_files_script(dir: &str) -> String {
+    format!(
+        "set -eu\ncd {}\ngit rev-list --objects {CHAT_CHECKPOINT_REF} --not --exclude='origin/{LEGACY_CHECKPOINT_PREFIX}*' --remotes=origin \\\n  | git cat-file --batch-check='%(objecttype) %(objectsize) %(rest)' \\\n  | sed -n 's/^blob \\([0-9][0-9]*\\) \\(..*\\)$/\\1 \\2/p' | sort -rn | head -5\n",
+        shell_quote(dir)
+    )
+}
+
+/// The `checkpoint_error` for a bundle over `limit` bytes, naming the largest
+/// files from [`largest_unsaved_files_script`]'s output.
+pub fn checkpoint_too_large_reason(limit: u64, largest: &str) -> String {
+    let files: Vec<String> = largest
+        .lines()
+        .filter_map(|l| {
+            let (size, path) = l.trim().split_once(' ')?;
+            let mib = size.parse::<u64>().ok()? as f64 / f64::from(1u32 << 20);
+            Some(format!("{path} ({mib:.1} MiB)"))
+        })
+        .collect();
+    let mut msg = format!(
+        "{CHECKPOINT_TOO_LARGE} the unsaved work is over {} MiB, so it can't be saved. \
+         The workspace is kept; remove or gitignore large files, then continue the chat",
+        limit >> 20
+    );
+    if !files.is_empty() {
+        msg.push_str(&format!(". Largest: {}", files.join(", ")));
+    }
+    msg
+}
+
 /// Step 1 of a coding chat's checkpoint, run with no credential: the work as
 /// one commit, at [`CHAT_CHECKPOINT_REF`].
 pub fn chat_checkpoint_commit_script() -> String {
@@ -449,7 +485,11 @@ impl Runner {
             return AppError::internal("context canceled");
         }
         let msg = cause.to_string();
-        if run.checkpoint_error.as_deref() != Some(msg.as_str()) {
+        // A size failure is recorded on every attempt: the sweep only retries
+        // it after a newer turn, judged by this event's time.
+        if run.checkpoint_error.as_deref() != Some(msg.as_str())
+            || msg.contains(CHECKPOINT_TOO_LARGE)
+        {
             self.event(
                 ctx,
                 run.id,

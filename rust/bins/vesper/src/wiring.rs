@@ -1,974 +1,926 @@
-//! Shared service adapters and wiring helpers for `vesper app`, `vesper serve`,
-//! `vesper runner`, and `vesper doctor`.
+//! The runner's collaborators that `vesper-runner` leaves as `Option<Arc<dyn
+//! Trait>>` stand-ins, backed by the ported domain crates. Every place that
+//! builds a [`Runner`] (`vesper runner`, `vesper app`'s fake and microVM
+//! backends) calls [`wire_runner_collaborators`] so they cannot drift.
+
+#[allow(unused_imports)]
+pub use crate::app_wiring::*;
 
 use std::collections::HashMap;
-use std::io;
-use std::net::IpAddr;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
-use anyhow::Context as _;
-use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use sqlx::PgPool;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-use vesper_comms::media::{
-    self, ErrorKind as CommsMediaErrorKind, ImageReference as CommsImageRef,
-    ImageRequest as CommsImageRequest, ResolveError,
-};
-use vesper_core::config::{MacOsGuests as ConfigMacOsGuests, ModelPrice};
 use vesper_core::error::AppError;
-use vesper_customapps::customapps::{
-    AppRpcBroker, VmAppSpec as CaVmAppSpec, VmBackend as CaVmBackend,
-    VmExecRequest as CaVmExecRequest, VmProcess as CaVmProcess, VmState as CaVmState,
-    VmStatus as CaVmStatus,
+use vesper_dev::devworkspace;
+use vesper_dev::pushreq::{self, GitHub, PullRequest, PushReqError};
+use vesper_dev::skillproposals;
+use vesper_runner::engine::dev_workspace::{DevWorkspaceScripts, RepoSpec};
+use vesper_runner::engine::execution::Ctx;
+use vesper_runner::engine::microvm_git::{
+    MAX_HOST_BUNDLE_BYTES, copy_guest_file_to_host, run_host_push_bundle,
 };
-use vesper_harness::core::{Price, PriceTable};
-use vesper_runner::chatmodels::{
-    Catalog, QueuedListings, SECRET_CLAUDE_AUTH, SECRET_CODEX_AUTH, SecretReader,
-    claude_auth_refreshed, codex_auth_refreshed, local_models_from_pool,
+use vesper_runner::engine::pr_gates::{DraftBackupRequest, DraftPr, DraftPrBackup};
+use vesper_runner::engine::push_staging::{
+    BUNDLE_MARKER, GitHubPullRequest, PushGitHub, STAGED_MARKER, STAGING_PREFIX, WORKFLOWS_MARKER,
+    bundle_path, bundle_script, last_line, marker_value, push_bundle_script, push_error_detail,
+    stage_dir,
 };
-use vesper_runner::doctor::{BridgeConfigSummary, BridgeInspector, BridgeTransportHealth};
-use vesper_runner::engine::autorag::{MemoryOwner, Recall, RecallQuery, TurnRecall};
-use vesper_runner::engine::backend::{ProcessReader, ProcessWriter};
-use vesper_runner::engine::chat::DesignDraftPublisher;
-use vesper_runner::engine::chat_images::{
-    ImageGenerator as RunnerImageGenerator, ImageMedia, MediaError, MediaErrorKind, MediaImage,
-    MediaImageRequest,
-};
-use vesper_runner::engine::dev_workspace::TerminalAuth;
-use vesper_runner::engine::microvm_backend::{MicroVm, SaveAuthFn};
-use vesper_runner::engine::microvm_customapp::{
-    VmAppSpec as RunnerVmAppSpec, VmExecRequest as RunnerVmExecRequest,
-    VmFileWrite as RunnerVmFileWrite, VmProcess as RunnerVmProcess, VmState as RunnerVmState,
-    VmStatus as RunnerVmStatus,
-};
-use vesper_runner::engine::microvm_macos::{MacOsGuests, MacOsGuestsConfig};
-use vesper_runner::engine::microvm_trust::load_extra_ca_certs;
-use vesper_runner::engine::playgrounds::PlaygroundAuth;
-use vesper_runner::engine::prepare::parse_codex_auth_scope;
-use vesper_runner::engine::signin::SecretStorer;
-use vesper_runner::heartbeat::Notifier as HeartbeatNotifier;
-use vesper_runner::microvm::{Driver, is_macos_image_missing, load_macos_image};
-use vesper_runner::runs::image_engine::GeminiImageStatusFn;
-use vesper_runner::runs::workflow::{WorkflowEngine, WorkflowSeams};
+use vesper_runner::engine::runner_lifecycle::{RunCtx, Runner, redact};
+use vesper_runner::engine::skill_telemetry::SkillUsageRecorder;
+use vesper_runner::store::models::PushRequest as RunnerPushRequest;
 
-/// Default golden image subdirectory inside `vm_dir` when
-/// `RUNNER_MACOS_IMAGE_DIR` is unset (Go `macOSGoldenDir`).
-const MACOS_GOLDEN_DIR: &str = "macos-golden";
+/// Sets the collaborators the binary can back with ported crates: GitHub
+/// shipping and checkpoint checks, draft PR backups, skill usage telemetry
+/// and the dev workspace scripts. `github_api_url` is `GITHUB_API_URL`
+/// ("" means api.github.com).
+pub fn wire_runner_collaborators(runner: &mut Runner, github_api_url: &str) {
+    let pool = runner.pool.clone();
+    runner.push_github = Some(Arc::new(PushGitHubAdapter::new(
+        pool.clone(),
+        github_api_url,
+    )));
+    runner.draft_pr_backup = Some(Arc::new(DraftBackupAdapter::new(github_api_url)));
+    runner.skill_usage = Some(Arc::new(SkillUsageAdapter(skillproposals::Service::new(
+        Some(pool),
+    ))));
+    runner.dev_workspace_scripts = Some(Arc::new(DevWorkspaceScriptsAdapter));
+}
 
-// ---------------------------------------------------------------------------
-// Secrets & OAuth refresh adapters
-// ---------------------------------------------------------------------------
+/// `GITHUB_API_URL`, read once when a runner is wired (as the API's
+/// `github_service` does).
+pub fn github_api_url_from_env() -> String {
+    std::env::var("GITHUB_API_URL").unwrap_or_default()
+}
 
-/// Adapts [`vesper_db::secrets::Service`] to `vesper-runner`'s [`SecretReader`]
-/// and [`SecretStorer`] seams.
-#[derive(Clone)]
-pub struct SecretsAdapter(pub vesper_db::secrets::Service);
-
-impl SecretReader for SecretsAdapter {
-    fn reveal<'a>(&'a self, ws: Uuid, name: &'a str) -> BoxFuture<'a, Result<String, AppError>> {
-        Box::pin(async move { self.0.reveal(ws, name).await })
+fn github_client(base_url: &str, token: &str) -> GitHub {
+    let base = base_url.trim();
+    if base.is_empty() {
+        GitHub::new(token)
+    } else {
+        GitHub::with_base_url(base, token)
     }
 }
 
-impl SecretStorer for SecretsAdapter {
-    fn store<'a>(
-        &'a self,
-        ws: Uuid,
-        by: Uuid,
-        name: &'a str,
-        value: &'a str,
-    ) -> BoxFuture<'a, Result<(), AppError>> {
-        let name = name.to_string();
-        let value = value.to_string();
-        Box::pin(async move {
-            self.0
-                .set(
-                    ws,
-                    by,
-                    vesper_db::secrets::SetInput {
-                        name,
-                        value,
-                        grants_scope: String::new(),
-                    },
-                )
-                .await
-                .map(|_| ())
-        })
-    }
-}
-
-/// Builds the `(save_claude_auth, save_codex_auth)` callbacks for `MicroVmConfig`,
-/// mirroring `buildAuthSavers` in `server/cmd/vesper/main.go`.
-pub fn build_auth_savers(secrets: vesper_db::secrets::Service) -> (SaveAuthFn, SaveAuthFn) {
-    fn save_scoped(
-        secrets: vesper_db::secrets::Service,
-        secret_name: &'static str,
-        valid: fn(&str, &str) -> bool,
-    ) -> SaveAuthFn {
-        Arc::new(move |scope: String, auth: String| {
-            let secrets = secrets.clone();
-            Box::pin(async move {
-                let (ws, _) = parse_codex_auth_scope(&scope)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-                secrets
-                    .replace(ws, secret_name, |current| {
-                        if valid(current, &auth) {
-                            Some(auth.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .await
-                    .map_err(|e| io::Error::other(e.to_string()))
-            })
-        })
-    }
-
-    (
-        save_scoped(secrets.clone(), SECRET_CLAUDE_AUTH, claude_auth_refreshed),
-        save_scoped(secrets, SECRET_CODEX_AUTH, codex_auth_refreshed),
-    )
-}
-
-// ---------------------------------------------------------------------------
-// Doctor / Heartbeat <-> Messaging Bridge adapter
-// ---------------------------------------------------------------------------
-
-/// Adapts [`vesper_comms::msgbridge::Service`] to both `vesper-runner`'s
-/// [`BridgeInspector`] (for `vesper doctor`) and [`HeartbeatNotifier`] (for
-/// `heartbeat::Service`).
-pub struct BridgeDoctorAdapter(pub Arc<vesper_comms::msgbridge::Service>);
-
-impl BridgeInspector for BridgeDoctorAdapter {
-    fn get_config(&self, ws_id: Uuid) -> BoxFuture<'_, Result<BridgeConfigSummary, String>> {
-        Box::pin(async move {
-            let cfg = self.0.get_config(ws_id).await.map_err(|e| e.to_string())?;
-            Ok(BridgeConfigSummary {
-                enabled: cfg.enabled,
-                transport: cfg.transport,
-                allowlisted_count: cfg.allowlisted_senders.len(),
-            })
-        })
-    }
-
-    fn health(&self) -> BoxFuture<'_, Vec<BridgeTransportHealth>> {
-        Box::pin(async move {
-            self.0
-                .health()
-                .into_iter()
-                .map(|h| BridgeTransportHealth {
-                    name: h.name,
-                    available: h.available,
-                    detail: h.detail,
-                })
-                .collect()
-        })
-    }
-
-    fn sync_needs_you(&self) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move { self.0.sync_needs_you().await.map_err(|e| e.to_string()) })
-    }
-}
-
-impl HeartbeatNotifier for BridgeDoctorAdapter {
-    fn send_notification<'a>(
-        &'a self,
-        workspace_id: Uuid,
-        title: &'a str,
-        body: &'a str,
-        bypass_quiet_hours: bool,
-    ) -> BoxFuture<'a, Result<String, AppError>> {
-        Box::pin(async move {
-            self.0
-                .send_notification(workspace_id, title, body, bypass_quiet_hours)
-                .await
-        })
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Media / Gemini image generation adapters
-// ---------------------------------------------------------------------------
-
-/// Constructs a [`vesper_comms::media::Service`] with the default provider
-/// registry (Gemini + local MLX placeholder), matching Go `main.go:444-447`.
-pub fn build_media_service(
-    pool: PgPool,
-    secrets: vesper_db::secrets::Service,
-) -> Arc<media::Service> {
-    let registry = Arc::new(media::Registry::new());
-    media::providers::gemini::register(&registry, media::providers::gemini::Options::default());
-    media::register_local_mlx_placeholder(&registry);
-    Arc::new(media::Service::new(pool, Some(secrets), Some(registry)))
-}
-
-/// Builds the `GeminiImageStatusFn` callback for `runs::Service` and
-/// `WorkflowEngine`.
-pub fn gemini_image_status_fn(media_svc: Arc<media::Service>) -> GeminiImageStatusFn {
-    Arc::new(move |ws: Uuid| {
-        let media_svc = Arc::clone(&media_svc);
-        Box::pin(async move {
-            let st = media_svc
-                .image_provider_status(ws, media::providers::gemini::PROVIDER_ID)
-                .await;
-            (st.model, st.available, st.reason)
-        })
-    })
-}
-
-fn map_media_error_kind(kind: CommsMediaErrorKind) -> MediaErrorKind {
-    match kind {
-        CommsMediaErrorKind::Filtered => MediaErrorKind::Filtered,
-        CommsMediaErrorKind::Quota => MediaErrorKind::Quota,
-        CommsMediaErrorKind::RateLimit => MediaErrorKind::RateLimit,
-        CommsMediaErrorKind::Auth
-        | CommsMediaErrorKind::Unavailable
-        | CommsMediaErrorKind::Unknown => MediaErrorKind::Other,
-    }
-}
-
-fn map_resolve_error(err: ResolveError) -> MediaError {
+/// A GitHub error as the runner's error. Never carries the token: it is only
+/// ever sent as a header, and messages come from GitHub's body.
+fn app_err(err: PushReqError) -> AppError {
     match err {
-        ResolveError::Provider(pe) => MediaError {
-            kind: map_media_error_kind(pe.kind),
-            message: pe.to_string(),
-        },
-        ResolveError::App(ae) => MediaError {
-            kind: MediaErrorKind::Other,
-            message: ae.to_string(),
-        },
+        PushReqError::NotFound => AppError::NotFound,
+        PushReqError::Refusal(msg) => AppError::conflict(msg),
+        other => AppError::internal(other.to_string()),
     }
 }
 
-struct ImageGeneratorAdapter(Arc<dyn media::ImageGenerator>);
-
-impl RunnerImageGenerator for ImageGeneratorAdapter {
-    fn generate_image<'a>(
-        &'a self,
-        req: MediaImageRequest,
-    ) -> BoxFuture<'a, Result<MediaImage, MediaError>> {
-        Box::pin(async move {
-            let comms_req = CommsImageRequest {
-                prompt: req.prompt,
-                references: req
-                    .references
-                    .into_iter()
-                    .map(|r| CommsImageRef {
-                        role: r.role,
-                        data: r.data,
-                        content_type: r.content_type,
-                    })
-                    .collect(),
-                model: req.model,
-                ..CommsImageRequest::default()
-            };
-            let img = self
-                .0
-                .generate_image(comms_req)
-                .await
-                .map_err(|pe| MediaError {
-                    kind: map_media_error_kind(pe.kind),
-                    message: pe.to_string(),
-                })?;
-            Ok(MediaImage {
-                data: img.data,
-                filename_ext: img.filename_ext,
-                model: img.model,
-            })
-        })
+/// Runs `fut` until `ctx` is cancelled.
+async fn until_cancelled<T>(
+    ctx: &Ctx,
+    fut: impl std::future::Future<Output = Result<T, AppError>>,
+) -> Result<T, AppError> {
+    tokio::select! {
+        r = fut => r,
+        () = ctx.cancel.cancelled() => Err(AppError::internal("context canceled")),
     }
 }
 
-/// Adapts [`vesper_comms::media::Service`] to `vesper-runner`'s [`ImageMedia`].
-pub struct MediaAdapter(pub Arc<media::Service>);
-
-impl ImageMedia for MediaAdapter {
-    fn resolve_image<'a>(
-        &'a self,
-        workspace_id: Uuid,
-        engine: &'a str,
-    ) -> BoxFuture<'a, Result<Arc<dyn RunnerImageGenerator>, MediaError>> {
-        Box::pin(async move {
-            let (generator, _desc) = self
-                .0
-                .resolve_image(workspace_id, engine)
-                .await
-                .map_err(map_resolve_error)?;
-            Ok(Arc::new(ImageGeneratorAdapter(generator)) as Arc<dyn RunnerImageGenerator>)
-        })
+fn to_runner_pr(pr: PullRequest) -> GitHubPullRequest {
+    GitHubPullRequest {
+        state: pr.state,
+        merged: pr.merged,
+        draft: pr.draft,
+        head_ref: pr.head.r#ref,
+        head_sha: pr.head.sha,
+        base_ref: pr.base.r#ref,
+        base_sha: pr.base.sha,
     }
 }
 
-// ---------------------------------------------------------------------------
-// Auto-RAG / Semantic recall adapter
-// ---------------------------------------------------------------------------
-
-/// Adapts [`vesper_knowledge::semantic::Service`] and
-/// [`vesper_knowledge::memory::Service`] to `vesper-runner`'s [`TurnRecall`].
-pub struct RecallAdapter {
-    pub pool: PgPool,
-    pub semantic: Arc<vesper_knowledge::semantic::Service>,
-}
-
-impl TurnRecall for RecallAdapter {
-    fn indexed_memory_ids<'a>(
-        &'a self,
-        owner: MemoryOwner,
-    ) -> BoxFuture<'a, Result<Vec<Uuid>, AppError>> {
-        Box::pin(async move {
-            let mem = vesper_knowledge::memory::Service::new(self.pool.clone());
-            let (entries, _) = mem
-                .index(&vesper_knowledge::memory::Owner {
-                    workspace_id: owner.workspace_id,
-                    user_id: owner.user_id,
-                    persona_id: None,
-                    scope: vesper_knowledge::memory::Scope::Own,
-                    space_id: owner.space_id,
-                })
-                .await?;
-            Ok(entries.into_iter().map(|e| e.id).collect())
-        })
-    }
-
-    fn recall_for_turn<'a>(&'a self, q: RecallQuery) -> BoxFuture<'a, Result<Recall, AppError>> {
-        Box::pin(async move {
-            let res = self
-                .semantic
-                .recall_for_turn(vesper_knowledge::semantic::RecallQuery {
-                    workspace_id: q.workspace_id,
-                    user_id: q.user_id,
-                    chat_id: q.chat_id,
-                    persona_id: q.persona_id,
-                    space_id: q.space_id,
-                    prompt: q.prompt,
-                    already_indexed_memory_ids: q.already_indexed_memory_ids,
-                    is_local_model: q.is_local_model,
-                    ..vesper_knowledge::semantic::RecallQuery::default()
-                })
-                .await?;
-            let prompt = vesper_knowledge::semantic::format_auto_rag_prompt(&res);
-            let items = res
-                .items
-                .iter()
-                .filter_map(|item| serde_json::to_value(item).ok())
-                .collect();
-            Ok(Recall {
-                items,
-                elapsed_ms: res.elapsed_ms,
-                model: res.model,
-                prompt,
-            })
-        })
+// The runner and `vesper-db` each declare `push_requests` rows with the same
+// columns.
+fn to_db_request(r: &RunnerPushRequest) -> vesper_db::models::PushRequest {
+    vesper_db::models::PushRequest {
+        id: r.id,
+        workspace_id: r.workspace_id,
+        user_id: r.user_id,
+        chat_id: r.chat_id,
+        run_id: r.run_id,
+        persona_id: r.persona_id,
+        agent_id: r.agent_id,
+        repo_url: r.repo_url.clone(),
+        branch: r.branch.clone(),
+        base_branch: r.base_branch.clone(),
+        base_sha: r.base_sha.clone(),
+        head_sha: r.head_sha.clone(),
+        staging_ref: r.staging_ref.clone(),
+        commits: r.commits.clone(),
+        files: r.files.clone(),
+        title: r.title.clone(),
+        body: r.body.clone(),
+        draft: r.draft,
+        state: r.state.clone(),
+        auto: r.auto,
+        pr_url: r.pr_url.clone(),
+        pr_number: r.pr_number,
+        error: r.error.clone(),
+        created_at: r.created_at,
+        decided_at: r.decided_at,
+        turn_id: r.turn_id,
+        message_id: r.message_id,
+        pr_state: r.pr_state.clone(),
+        pr_synced_at: r.pr_synced_at,
+        gate_report: r.gate_report.clone(),
     }
 }
 
-// ---------------------------------------------------------------------------
-// Design drafts & session auth adapters
-// ---------------------------------------------------------------------------
-
-/// Adapts [`vesper_knowledge::designs::Service`] to `vesper-runner`'s
-/// [`DesignDraftPublisher`].
-pub struct DesignDraftsAdapter(pub Arc<vesper_knowledge::designs::Service>);
-
-impl DesignDraftPublisher for DesignDraftsAdapter {
-    fn publish_settled<'a>(&'a self, turn_id: Uuid) -> BoxFuture<'a, Result<(), AppError>> {
-        Box::pin(async move { self.0.publish_settled(None, Some(turn_id)).await })
+fn to_runner_request(r: vesper_db::models::PushRequest) -> RunnerPushRequest {
+    RunnerPushRequest {
+        id: r.id,
+        workspace_id: r.workspace_id,
+        user_id: r.user_id,
+        chat_id: r.chat_id,
+        run_id: r.run_id,
+        persona_id: r.persona_id,
+        agent_id: r.agent_id,
+        repo_url: r.repo_url,
+        branch: r.branch,
+        base_branch: r.base_branch,
+        base_sha: r.base_sha,
+        head_sha: r.head_sha,
+        staging_ref: r.staging_ref,
+        commits: r.commits,
+        files: r.files,
+        title: r.title,
+        body: r.body,
+        draft: r.draft,
+        state: r.state,
+        auto: r.auto,
+        pr_url: r.pr_url,
+        pr_number: r.pr_number,
+        error: r.error,
+        created_at: r.created_at,
+        decided_at: r.decided_at,
+        turn_id: r.turn_id,
+        message_id: r.message_id,
+        pr_state: r.pr_state,
+        pr_synced_at: r.pr_synced_at,
+        gate_report: r.gate_report,
     }
 }
 
-/// Validates browser session cookies for playground gateways and dev-workspace
-/// terminals via [`vesper_http::session::valid_session`].
-pub struct SessionAuthAdapter(pub PgPool);
-
-impl PlaygroundAuth for SessionAuthAdapter {
-    fn valid_session<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<bool, AppError>> {
-        Box::pin(async move {
-            vesper_http::session::valid_session(&self.0, token)
-                .await
-                .map_err(AppError::internal)
-        })
-    }
+/// [`PushGitHub`] over `vesper-dev`'s `pushreq`.
+pub struct PushGitHubAdapter {
+    pool: PgPool,
+    /// "" is api.github.com.
+    base_url: String,
 }
 
-impl TerminalAuth for SessionAuthAdapter {
-    fn valid_session<'a>(&'a self, token: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            vesper_http::session::valid_session(&self.0, token)
-                .await
-                .unwrap_or(false)
-        })
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Custom App MicroVm adapter (`vesper_runner::MicroVm` -> `vesper_customapps::VmBackend`)
-// ---------------------------------------------------------------------------
-
-fn to_runner_app_spec(spec: CaVmAppSpec) -> RunnerVmAppSpec {
-    RunnerVmAppSpec {
-        app_id: spec.app_id,
-        slug: spec.slug,
-        mounts: spec.mounts,
-        allow_public: spec.allow_public,
-        allow_cache_upstream: spec.allow_cache_upstream,
-    }
-}
-
-fn to_ca_vm_status(st: RunnerVmStatus) -> CaVmStatus {
-    CaVmStatus {
-        available: st.available,
-        state: match st.state {
-            RunnerVmState::Stopped => CaVmState::Stopped,
-            RunnerVmState::Running => CaVmState::Running,
-            RunnerVmState::Paused => CaVmState::Paused,
-        },
-        active_calls: i32::try_from(st.active_calls).unwrap_or(i32::MAX),
-        mount_count: i32::try_from(st.mount_count).unwrap_or(i32::MAX),
-        allow_public: st.allow_public,
-        booted_at: st.booted_at.map(DateTime::<Utc>::from),
-        last_used_at: st.last_used_at.map(DateTime::<Utc>::from),
-        paused_at: st.paused_at.map(DateTime::<Utc>::from),
-    }
-}
-
-fn app_rpc_router(broker: Arc<AppRpcBroker>) -> axum::Router {
-    axum::Router::new().fallback(move |req: axum::extract::Request| {
-        let broker = Arc::clone(&broker);
-        async move {
-            let path = req.uri().path().to_string();
-            let method = req.method().as_str().to_string();
-            let auth = req
-                .headers()
-                .get(axum::http::header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .map(ToOwned::to_owned);
-            let body = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
-                .await
-                .unwrap_or_default();
-            let (status, resp) = broker
-                .handle_request(&path, &method, auth.as_deref(), &body)
-                .await;
-            let code = axum::http::StatusCode::from_u16(status)
-                .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-            (code, axum::Json(resp))
-        }
-    })
-}
-
-struct MicroVmCustomAppProcess {
-    inner: Box<dyn RunnerVmProcess>,
-    stdin: tokio::sync::Mutex<Option<ProcessWriter>>,
-    stdout: tokio::sync::Mutex<Option<ProcessReader>>,
-    stderr: tokio::sync::Mutex<Option<ProcessReader>>,
-}
-
-impl MicroVmCustomAppProcess {
-    fn new(inner: Box<dyn RunnerVmProcess>) -> Self {
-        let stdin = inner.take_stdin();
-        let stdout = inner.take_stdout();
-        let stderr = inner.take_stderr();
+impl PushGitHubAdapter {
+    pub fn new(pool: PgPool, base_url: impl Into<String>) -> Self {
         Self {
-            inner,
-            stdin: tokio::sync::Mutex::new(stdin),
-            stdout: tokio::sync::Mutex::new(stdout),
-            stderr: tokio::sync::Mutex::new(stderr),
+            pool,
+            base_url: base_url.into(),
         }
+    }
+
+    fn gh(&self, token: &str) -> GitHub {
+        github_client(&self.base_url, token)
     }
 }
 
-impl CaVmProcess for MicroVmCustomAppProcess {
-    fn write_stdin(&self, data: Vec<u8>) -> BoxFuture<'_, Result<(), String>> {
+impl PushGitHub for PushGitHubAdapter {
+    fn open_pull_request<'a>(
+        &'a self,
+        ctx: &'a Ctx,
+        token: &'a str,
+        owner: &'a str,
+        name: &'a str,
+        branch: &'a str,
+    ) -> BoxFuture<'a, Result<Option<GitHubPullRequest>, AppError>> {
         Box::pin(async move {
-            let mut guard = self.stdin.lock().await;
-            let Some(writer) = guard.as_mut() else {
-                return Err("stdin closed".to_string());
-            };
-            writer.write_all(&data).await.map_err(|e| e.to_string())?;
-            writer.flush().await.map_err(|e| e.to_string())
+            let gh = self.gh(token);
+            let pr = until_cancelled(ctx, async {
+                gh.open_pull_request(owner, name, branch)
+                    .await
+                    .map_err(app_err)
+            })
+            .await?;
+            Ok(pr.map(to_runner_pr))
         })
     }
 
-    fn close_stdin(&self) -> BoxFuture<'_, Result<(), String>> {
+    fn get_pull_request<'a>(
+        &'a self,
+        ctx: &'a Ctx,
+        token: &'a str,
+        owner: &'a str,
+        name: &'a str,
+        number: i64,
+    ) -> BoxFuture<'a, Result<GitHubPullRequest, AppError>> {
         Box::pin(async move {
-            let mut guard = self.stdin.lock().await;
-            if let Some(mut writer) = guard.take() {
-                let _ = writer.shutdown().await;
+            let number = i32::try_from(number)
+                .map_err(|_| AppError::invalid("number", "pull request number out of range"))?;
+            let gh = self.gh(token);
+            let pr = until_cancelled(ctx, async {
+                gh.get_pull_request(owner, name, number)
+                    .await
+                    .map_err(app_err)
+            })
+            .await?;
+            Ok(to_runner_pr(pr))
+        })
+    }
+
+    fn commit_contained_in_pr<'a>(
+        &'a self,
+        ctx: &'a Ctx,
+        token: &'a str,
+        owner: &'a str,
+        name: &'a str,
+        pr_head_sha: &'a str,
+        commit_sha: &'a str,
+        tree_sha: &'a str,
+    ) -> BoxFuture<'a, Result<bool, AppError>> {
+        Box::pin(async move {
+            let gh = self.gh(token);
+            until_cancelled(ctx, async {
+                pushreq::commit_contained_in_pr(&gh, owner, name, pr_head_sha, commit_sha, tree_sha)
+                    .await
+                    .map_err(app_err)
+            })
+            .await
+        })
+    }
+
+    fn ship_and_finish<'a>(
+        &'a self,
+        _ctx: &'a Ctx,
+        token: &'a str,
+        claimed: &'a RunnerPushRequest,
+    ) -> BoxFuture<'a, (Result<RunnerPushRequest, AppError>, bool)> {
+        Box::pin(async move {
+            let gh = self.gh(token);
+            let pool = self.pool.clone();
+            let req = to_db_request(claimed);
+            // Once shipping starts, the outcome must be recorded even if the
+            // turn is cancelled, so it runs in its own task.
+            let task = tokio::spawn(async move {
+                let shipped = pushreq::ship(&gh, &req).await;
+                let ok = shipped.is_ok();
+                let done = pushreq::finish(&pool, &req, shipped.as_ref()).await;
+                (done, ok)
+            });
+            match task.await {
+                Ok((done, ok)) => (done.map(to_runner_request).map_err(app_err), ok),
+                Err(err) => (
+                    Err(AppError::internal(format!("shipping task failed: {err}"))),
+                    false,
+                ),
             }
+        })
+    }
+
+    fn cleanup_chat_checkpoints<'a>(
+        &'a self,
+        _ctx: &'a Ctx,
+        token: &'a str,
+        done: &'a RunnerPushRequest,
+    ) -> BoxFuture<'a, Result<(), AppError>> {
+        Box::pin(async move {
+            let gh = self.gh(token);
+            let req = to_db_request(done);
+            let (_, errors) = pushreq::cleanup_chat_checkpoints(&gh, &self.pool, &req)
+                .await
+                .map_err(app_err)?;
+            log_cleanup_errors(&errors);
             Ok(())
         })
     }
 
-    fn read_stdout(&self) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+    fn cleanup_chat_checkpoints_at_pr<'a>(
+        &'a self,
+        _ctx: &'a Ctx,
+        token: &'a str,
+        chat_id: Uuid,
+        repo_url: &'a str,
+        pr_url: &'a str,
+        pr_branch: &'a str,
+        pr_head_sha: &'a str,
+        run_id: Option<Uuid>,
+        skip_checked: bool,
+    ) -> BoxFuture<'a, Result<(), AppError>> {
         Box::pin(async move {
-            let mut guard = self.stdout.lock().await;
-            let Some(reader) = guard.as_mut() else {
-                return Ok(Vec::new());
-            };
-            let mut buf = Vec::new();
-            reader
-                .read_to_end(&mut buf)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(buf)
-        })
-    }
-
-    fn read_stderr(&self) -> BoxFuture<'_, Result<Vec<u8>, String>> {
-        Box::pin(async move {
-            let mut guard = self.stderr.lock().await;
-            let Some(reader) = guard.as_mut() else {
-                return Ok(Vec::new());
-            };
-            let mut buf = Vec::new();
-            reader
-                .read_to_end(&mut buf)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(buf)
-        })
-    }
-
-    fn kill(&self, grace: Duration) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move { self.inner.kill(grace).await.map_err(|e| e.to_string()) })
-    }
-
-    fn wait(&self) -> BoxFuture<'_, Result<i32, String>> {
-        Box::pin(async move {
-            let (code, res) = self.inner.wait().await;
-            res.map(|()| code).map_err(|e| e.to_string())
-        })
-    }
-
-    fn close(&self) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move { self.inner.close().await.map_err(|e| e.to_string()) })
-    }
-}
-
-/// Adapts `Arc<MicroVm>` to [`vesper_customapps::customapps::VmBackend`] so
-/// `AppState::custom_app_vm` can hot-swap the live desktop microVM backend.
-pub struct MicroVmCustomAppAdapter(pub Arc<MicroVm>);
-
-impl CaVmBackend for MicroVmCustomAppAdapter {
-    fn start_app_vm_process(
-        &self,
-        req: CaVmExecRequest,
-    ) -> BoxFuture<'_, Result<Arc<dyn CaVmProcess>, String>> {
-        Box::pin(async move {
-            let ctx = CancellationToken::new();
-            let runner_req = RunnerVmExecRequest {
-                app: to_runner_app_spec(req.app),
-                argv: req.argv,
-                env: req.env,
-                dir: req.dir,
-                files: req
-                    .files
-                    .into_iter()
-                    .map(|f| RunnerVmFileWrite {
-                        path: f.path,
-                        data: f.data,
-                        mode: f.mode,
-                    })
-                    .collect(),
-            };
-            let proc = self
-                .0
-                .start_app_vm_process(&ctx, runner_req)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(Arc::new(MicroVmCustomAppProcess::new(proc)) as Arc<dyn CaVmProcess>)
-        })
-    }
-
-    fn read_app_vm_file(
-        &self,
-        app: CaVmAppSpec,
-        guest_path: String,
-        limit: i64,
-    ) -> BoxFuture<'_, Result<Vec<u8>, String>> {
-        Box::pin(async move {
-            let ctx = CancellationToken::new();
-            let spec = to_runner_app_spec(app);
-            self.0
-                .read_app_vm_file(&ctx, &spec, &guest_path, limit)
-                .await
-                .map_err(|e| e.to_string())
-        })
-    }
-
-    fn unlink_app_vm_paths(
-        &self,
-        app: CaVmAppSpec,
-        paths: Vec<String>,
-        recursive: bool,
-    ) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            let ctx = CancellationToken::new();
-            let spec = to_runner_app_spec(app);
-            self.0
-                .unlink_app_vm_paths(&ctx, &spec, &paths, recursive)
-                .await
-                .map_err(|e| e.to_string())
-        })
-    }
-
-    fn sync_app_vm_policy(&self, app: CaVmAppSpec) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            let ctx = CancellationToken::new();
-            let spec = to_runner_app_spec(app);
-            self.0
-                .sync_app_vm_policy(&ctx, &spec)
-                .await
-                .map_err(|e| e.to_string())
-        })
-    }
-
-    fn app_vm_status(&self, app_id: Uuid) -> CaVmStatus {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return CaVmStatus::default();
-        };
-        if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
-            let mv = Arc::clone(&self.0);
-            tokio::task::block_in_place(move || {
-                to_ca_vm_status(handle.block_on(mv.app_vm_status(app_id)))
-            })
-        } else {
-            CaVmStatus {
-                available: true,
-                state: CaVmState::Stopped,
-                ..CaVmStatus::default()
-            }
-        }
-    }
-
-    fn stop_app_vm(&self, app_id: Uuid) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            let ctx = CancellationToken::new();
-            self.0
-                .stop_app_vm(&ctx, app_id)
-                .await
-                .map_err(|e| e.to_string())
-        })
-    }
-
-    fn restart_app_vm(&self, app: CaVmAppSpec) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            let ctx = CancellationToken::new();
-            let spec = to_runner_app_spec(app);
-            self.0
-                .restart_app_vm(&ctx, &spec)
-                .await
-                .map_err(|e| e.to_string())
-        })
-    }
-
-    fn delete_app_vm(&self, app_id: Uuid) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            let ctx = CancellationToken::new();
-            self.0
-                .delete_app_vm(&ctx, app_id)
-                .await
-                .map_err(|e| e.to_string())
-        })
-    }
-
-    fn notify_app_window_closed(&self, app_id: Uuid) {
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let mv = Arc::clone(&self.0);
-            handle.spawn(async move {
-                mv.notify_app_window_closed(app_id).await;
-            });
-        }
-    }
-
-    fn set_app_rpc_handler(&self, broker: Arc<AppRpcBroker>) {
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let mv = Arc::clone(&self.0);
-            handle.spawn(async move {
-                mv.set_app_rpc_handler(Some(app_rpc_router(broker))).await;
-            });
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Service builders & config helpers
-// ---------------------------------------------------------------------------
-
-/// Builds a wired [`vesper_runner::runs::Service`] matching Go's `app.go` and
-/// `main.go` wiring.
-pub fn build_runs_service(
-    pool: PgPool,
-    secrets: vesper_db::secrets::Service,
-    require_harness_key: bool,
-    rollover_context_tokens: i64,
-    media_svc: Option<Arc<media::Service>>,
-) -> vesper_runner::runs::Service {
-    let mut svc = vesper_runner::runs::Service::new(pool.clone());
-    svc.secrets = Some(Arc::new(SecretsAdapter(secrets)));
-    svc.require_harness_key = require_harness_key;
-    if require_harness_key {
-        svc.plan_models = Some(Arc::new(QueuedListings::new(pool)).plan_models_fn());
-    }
-    svc.rollover_context_tokens = rollover_context_tokens;
-    svc.gemini_image_status = media_svc.map(gemini_image_status_fn);
-    svc
-}
-
-/// Builds a wired [`WorkflowEngine`] matching Go's `app.go:564-574` and
-/// `main.go:451-453`.
-pub fn build_workflow_engine(
-    pool: PgPool,
-    secrets: vesper_db::secrets::Service,
-    require_harness_key: bool,
-    media_svc: Option<Arc<media::Service>>,
-) -> Arc<WorkflowEngine> {
-    let plan_models = if require_harness_key {
-        Some(Arc::new(QueuedListings::new(pool.clone())).plan_models_fn())
-    } else {
-        None
-    };
-    let catalog = Catalog {
-        require_key: require_harness_key,
-        secrets: Some(Arc::new(SecretsAdapter(secrets))),
-        plan_models,
-        local_models: Some(local_models_from_pool(pool.clone())),
-        ..Catalog::default()
-    };
-    let seams = WorkflowSeams {
-        gemini_image_status: media_svc.map(gemini_image_status_fn),
-        ..WorkflowSeams::default()
-    };
-    Arc::new(WorkflowEngine::new(pool, catalog, seams))
-}
-
-/// Builds a [`vesper_runner::usage::Service`] configured for either isolated
-/// (runner-queued) or host-probed (fake) mode.
-pub fn build_usage_service(
-    pool: PgPool,
-    isolated_backend: bool,
-) -> Arc<vesper_runner::usage::Service> {
-    let mut svc = vesper_runner::usage::Service::new(pool);
-    if isolated_backend {
-        svc.queued = true;
-    } else {
-        svc.probe = Some(vesper_runner::usage::Service::host_probe());
-    }
-    Arc::new(svc)
-}
-
-/// Builds the macOS guest broker behind `mac`, or returns `None` when macOS
-/// guests are disabled (`RUNNER_MACOS_VMS=0`) or no usable golden image exists,
-/// mirroring `server/cmd/vesper/macos_guests.go`.
-pub fn build_macos_guests(
-    cfg: &ConfigMacOsGuests,
-    vm_dir: &Path,
-    driver: Arc<dyn Driver>,
-) -> Option<Arc<MacOsGuests>> {
-    let max_vms = usize::try_from(cfg.max_vms).unwrap_or(0);
-    if max_vms == 0 {
-        return None;
-    }
-    let dir = if cfg.image_dir.trim().is_empty() {
-        vm_dir.join(MACOS_GOLDEN_DIR)
-    } else {
-        PathBuf::from(cfg.image_dir.trim())
-    };
-    let image = match load_macos_image(&dir) {
-        Ok(img) => img,
-        Err(err) => {
-            if is_macos_image_missing(&err) {
-                tracing::info!(dir = %dir.display(), "macOS guests off: no golden image");
-            } else {
-                tracing::warn!(dir = %dir.display(), err = %err, "macOS guests off: golden image unusable");
-            }
-            return None;
-        }
-    };
-    tracing::info!(image = %dir.display(), max_vms, "macOS guests on");
-    Some(MacOsGuests::new(MacOsGuestsConfig {
-        driver: Some(driver),
-        image: Some(image),
-        state_dir: vm_dir.to_path_buf(),
-        max_vms,
-        idle_ttl: cfg.idle_ttl,
-        cpus: cfg.cpus,
-        memory_mb: cfg.memory_mb,
-        user: cfg.user.clone(),
-        ..MacOsGuestsConfig::default()
-    }))
-}
-
-/// Loads extra CA root PEM files for TLS-inspecting corporate proxies.
-/// When `ignore_errors` is true (desktop `vesper app`), a bad file is logged
-/// and skipped so the embedded runner still boots.
-pub fn load_extra_ca_certs_list(files: &[String], ignore_errors: bool) -> anyhow::Result<Vec<u8>> {
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
-    let paths: Vec<&Path> = files.iter().map(Path::new).collect();
-    match load_extra_ca_certs(&paths) {
-        Ok(Some(bytes)) => {
-            tracing::info!(
-                files = files.len(),
-                bytes = bytes.len(),
-                "extra CA certificates loaded"
-            );
-            Ok(bytes)
-        }
-        Ok(None) => Ok(Vec::new()),
-        Err(err) if ignore_errors => {
-            tracing::error!(err = %err, "extra CA certificates ignored");
-            Ok(Vec::new())
-        }
-        Err(err) => Err(err).context("load extra CA certificates"),
-    }
-}
-
-/// Converts [`vesper_core::config::ModelPrice`] entries to `vesper-harness`'s
-/// [`PriceTable`].
-pub fn to_price_table(src: &HashMap<String, ModelPrice>) -> PriceTable {
-    src.iter()
-        .map(|(k, v)| {
-            (
-                k.clone(),
-                Price {
-                    input: v.input,
-                    cached_input: v.cached_input,
-                    output: v.output,
-                },
+            let gh = self.gh(token);
+            let (_, errors) = pushreq::cleanup_chat_checkpoints_at_pr(
+                &gh,
+                &self.pool,
+                chat_id,
+                repo_url,
+                pr_url,
+                pr_branch,
+                pr_head_sha,
+                run_id,
+                skip_checked,
             )
+            .await
+            .map_err(app_err)?;
+            log_cleanup_errors(&errors);
+            Ok(())
+        })
+    }
+}
+
+fn log_cleanup_errors(errors: &[String]) {
+    for e in errors {
+        tracing::warn!(err = %e, "chat checkpoint cleanup");
+    }
+}
+
+/// [`DraftPrBackup`]: Go's `backupDraftPRBeforeTier2` up to
+/// `pushreq.EnsureDraftPR`.
+pub struct DraftBackupAdapter {
+    base_url: String,
+}
+
+impl DraftBackupAdapter {
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+        }
+    }
+
+    async fn backup(
+        &self,
+        r: &Runner,
+        ctx: &Ctx,
+        c: &RunCtx,
+        req: &DraftBackupRequest,
+        token: &str,
+    ) -> Result<Option<DraftPr>, String> {
+        let Some(https) = pushreq::https_url(&req.repo_url) else {
+            return Ok(None);
+        };
+        let Some((owner, name)) = pushreq::parse_repo(&req.repo_url) else {
+            return Ok(None);
+        };
+        let gh = github_client(&self.base_url, token);
+        let mut base_branch = req.base_branch.trim().to_string();
+        let mut temp_ref = String::new();
+        let mut result = Ok(None);
+        let mut proceed = true;
+        if !req.staging {
+            let (base, temp, err) = push_branch_objects(r, ctx, c, req, &https, token).await;
+            temp_ref = temp;
+            base_branch = base;
+            if let Some(err) = err {
+                result = Err(format!("draft backup bundle push failed: {err}"));
+                proceed = false;
+            }
+            if proceed && base_branch.is_empty() {
+                if let Ok(Some(existing)) = gh.open_pull_request(&owner, &name, &req.branch).await
+                    && !existing.base.r#ref.is_empty()
+                {
+                    base_branch = existing.base.r#ref;
+                } else {
+                    let sym = r
+                        .git_line(
+                            ctx,
+                            &c.run.id.to_string(),
+                            &req.dir,
+                            &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
+                        )
+                        .await;
+                    base_branch = sym
+                        .strip_prefix("refs/remotes/origin/")
+                        .unwrap_or(&sym)
+                        .to_string();
+                }
+            }
+        }
+        if proceed && !base_branch.is_empty() && base_branch != req.branch {
+            result = match pushreq::ensure_draft_pr(
+                &gh,
+                &req.repo_url,
+                &req.branch,
+                &base_branch,
+                &req.head_sha,
+                &req.title,
+                &req.body,
+            )
+            .await
+            {
+                Ok(res) if res.pr_url.is_empty() => Ok(None),
+                Ok(res) => Ok(Some(DraftPr {
+                    url: res.pr_url,
+                    number: i64::from(res.pr_number),
+                    state: res.pr_state,
+                })),
+                Err(err) => Err(format!("draft backup PR before gates failed: {err}")),
+            };
+        }
+        if !temp_ref.is_empty() {
+            let _ = gh.delete_ref(&owner, &name, &temp_ref).await;
+        }
+        result
+    }
+}
+
+impl DraftPrBackup for DraftBackupAdapter {
+    fn ensure_draft_pr<'a>(
+        &'a self,
+        r: &'a Runner,
+        ctx: &'a Ctx,
+        c: &'a RunCtx,
+        req: &'a DraftBackupRequest,
+    ) -> BoxFuture<'a, Option<DraftPr>> {
+        Box::pin(async move {
+            let token = if req.git_token.is_empty() {
+                match r.git_token(c).await {
+                    Ok(t) => t,
+                    Err(_) => return None,
+                }
+            } else {
+                req.git_token.clone()
+            };
+            if token.is_empty() {
+                return None;
+            }
+            match self.backup(r, ctx, c, req, &token).await {
+                Ok(pr) => pr,
+                Err(err) => {
+                    let env = HashMap::from([("GH_TOKEN".to_string(), token)]);
+                    tracing::warn!(branch = %req.branch, err = %redact(&err, &env), "draft backup skipped");
+                    None
+                }
+            }
+        })
+    }
+}
+
+/// Transfers the branch's new commits to a temporary staging ref on GitHub
+/// through the token-isolated bundle path (Go
+/// `pushBranchObjectsForDraftBackup`). Returns the remote's default branch,
+/// the temporary ref to delete and the failure, if any.
+async fn push_branch_objects(
+    r: &Runner,
+    ctx: &Ctx,
+    c: &RunCtx,
+    req: &DraftBackupRequest,
+    https: &str,
+    token: &str,
+) -> (String, String, Option<String>) {
+    let id = format!("draft-{}", Uuid::new_v4());
+    let guest_bundle = bundle_path(&id);
+    let temp_bare = stage_dir(&id);
+    let staging = format!("{}{id}", *STAGING_PREFIX);
+    let out = push_branch_objects_inner(
+        r,
+        ctx,
+        c,
+        req,
+        https,
+        token,
+        &guest_bundle,
+        &temp_bare,
+        &staging,
+    )
+    .await;
+    let cleanup = format!(
+        "rm -rf {} {}",
+        vesper_runner::engine::backend::shell_quote(&temp_bare),
+        vesper_runner::engine::backend::shell_quote(&guest_bundle)
+    );
+    let _ = r
+        .run_script(
+            &ctx.without_cancel(),
+            c.run.id,
+            "vesper-draft-cleanup",
+            &cleanup,
+            &HashMap::new(),
+        )
+        .await;
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn push_branch_objects_inner(
+    r: &Runner,
+    ctx: &Ctx,
+    c: &RunCtx,
+    req: &DraftBackupRequest,
+    https: &str,
+    token: &str,
+    guest_bundle: &str,
+    temp_bare: &str,
+    staging: &str,
+) -> (String, String, Option<String>) {
+    let fail = |msg: String| (String::new(), String::new(), Some(msg));
+    let (out, err) = r
+        .run_script_output(
+            ctx,
+            c.run.id,
+            "vesper-draft-bundle",
+            &bundle_script(
+                &req.dir,
+                &format!("refs/heads/{}", req.branch),
+                guest_bundle,
+            ),
+            &HashMap::new(),
+        )
+        .await;
+    if let Some(err) = err {
+        return fail(format!(
+            "bundle {}: {}",
+            req.branch,
+            last_line(&out, Some(&err.to_string()))
+        ));
+    }
+    if !out.contains(BUNDLE_MARKER) {
+        // The commits are already on GitHub; the caller finds the base.
+        return (String::new(), String::new(), None);
+    }
+    let env = HashMap::from([("GH_TOKEN".to_string(), token.to_string())]);
+    let (out, err) = if r.uses_host_git_auth() {
+        let tmp = match tempfile::Builder::new().prefix("vesper-draft-").tempdir() {
+            Ok(t) => t,
+            Err(e) => return fail(e.to_string()),
+        };
+        let host_bundle = tmp.path().join("draft.bundle");
+        if let Err(e) = copy_guest_file_to_host(
+            &ctx.cancel,
+            r.backend.as_ref(),
+            &c.run.id.to_string(),
+            guest_bundle,
+            &host_bundle,
+            MAX_HOST_BUNDLE_BYTES,
+        )
+        .await
+        {
+            return fail(format!("read draft bundle: {e}"));
+        }
+        let host_bare = tmp.path().join("draft.git");
+        run_host_push_bundle(ctx, &host_bundle, &host_bare, https, staging, token, true).await
+    } else {
+        let (o, e) = r
+            .run_script_output(
+                ctx,
+                c.run.id,
+                "vesper-draft-push",
+                &push_bundle_script(
+                    guest_bundle,
+                    temp_bare,
+                    https,
+                    staging,
+                    true,
+                    r.isolates_git(),
+                ),
+                &env,
+            )
+            .await;
+        (redact(&o, &env), e.map(|e| redact(&e.to_string(), &env)))
+    };
+    if let Some(err) = err {
+        return fail(format!(
+            "push draft bundle: {}",
+            push_error_detail(&redact(&out, &env), Some(&err))
+        ));
+    }
+    if out.contains(WORKFLOWS_MARKER) {
+        return (
+            String::new(),
+            staging.to_string(),
+            Some(
+                "changes .github/workflows/, so it waits for approval instead of a draft backup"
+                    .to_string(),
+            ),
+        );
+    }
+    (marker_value(&out, STAGED_MARKER), staging.to_string(), None)
+}
+
+/// [`SkillUsageRecorder`] over `vesper-dev`'s skill proposals service.
+pub struct SkillUsageAdapter(skillproposals::Service);
+
+impl SkillUsageRecorder for SkillUsageAdapter {
+    fn record_usage<'a>(
+        &'a self,
+        workspace_id: Uuid,
+        scope_type: &'a str,
+        scope_id: &'a str,
+        names: &'a [String],
+    ) -> BoxFuture<'a, Result<(), AppError>> {
+        Box::pin(async move {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            self.0
+                .record_usage(workspace_id, scope_type, scope_id, &names)
+                .await
+        })
+    }
+}
+
+/// [`DevWorkspaceScripts`] over `vesper-dev`'s `devworkspace` builders.
+pub struct DevWorkspaceScriptsAdapter;
+
+fn to_dev_repos(repos: &[RepoSpec]) -> Vec<devworkspace::RepoSpec> {
+    repos
+        .iter()
+        .map(|r| devworkspace::RepoSpec {
+            repo_url: r.repo_url.clone(),
+            directory: r.directory.clone(),
         })
         .collect()
 }
 
-/// Gateway ports for playgrounds and the dev workspace terminal in `vesper app`:
-/// `RUNNER_PLAYGROUND_PORTS` if configured, otherwise `8090..=8094`
-/// (mirroring `appPlaygroundPorts` in `server/cmd/vesper/app.go`).
-pub fn app_playground_ports(configured: &[u16]) -> Vec<u16> {
-    if !configured.is_empty() {
-        return configured.to_vec();
+impl DevWorkspaceScripts for DevWorkspaceScriptsAdapter {
+    fn setup_nix_script(
+        &self,
+        rebuild: bool,
+        custom_zshrc: &str,
+        tmux_prefix: &str,
+        custom_tmux_conf: &str,
+        custom_gitconfig: &str,
+        extra_packages: &[String],
+    ) -> String {
+        devworkspace::setup_nix_script(
+            rebuild,
+            custom_zshrc,
+            tmux_prefix,
+            custom_tmux_conf,
+            custom_gitconfig,
+            extra_packages,
+        )
     }
-    vec![8090, 8091, 8092, 8093, 8094]
-}
 
-/// Returns `base_url` with its loopback IP spelled `localhost` (matching Go's
-/// `localhostURL` in `server/cmd/vesper/app.go`), or empty when `base_url` is
-/// not a loopback IP URL.
-pub fn localhost_url(base_url: &str) -> String {
-    let Ok(mut u) = reqwest::Url::parse(base_url) else {
-        return String::new();
-    };
-    let Some(host_str) = u.host_str() else {
-        return String::new();
-    };
-    let host_unbracketed = host_str.trim_start_matches('[').trim_end_matches(']');
-    let Ok(ip) = host_unbracketed.parse::<IpAddr>() else {
-        return String::new();
-    };
-    if !ip.is_loopback() {
-        return String::new();
+    fn write_shell_config_script(
+        &self,
+        custom_zshrc: &str,
+        tmux_prefix: &str,
+        custom_tmux_conf: &str,
+        custom_gitconfig: &str,
+    ) -> String {
+        devworkspace::write_shell_config_script(
+            custom_zshrc,
+            tmux_prefix,
+            custom_tmux_conf,
+            custom_gitconfig,
+        )
     }
-    if u.set_host(Some("localhost")).is_err() {
-        return String::new();
-    }
-    u.to_string()
-}
 
-/// Returns deduplicated `scheme://host[:port]` browser origins from `urls`
-/// (mirroring `origins` in `server/cmd/vesper/main.go`).
-pub fn origins(urls: &[&str]) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in urls {
-        let Ok(u) = reqwest::Url::parse(raw) else {
-            continue;
-        };
-        let Some(host) = u.host_str() else {
-            continue;
-        };
-        let origin = match u.port() {
-            Some(port) => format!("{}://{host}:{port}", u.scheme()),
-            None => format!("{}://{host}", u.scheme()),
-        };
-        if !out.contains(&origin) {
-            out.push(origin);
-        }
+    fn sync_repos_script(&self, repos: &[RepoSpec], user_name: &str, user_email: &str) -> String {
+        devworkspace::sync_repos_script(&to_dev_repos(repos), user_name, user_email)
     }
-    out
-}
 
-/// Returns the bundled fonts directory inside `design-worker` (`<worker_dir>/fonts`),
-/// matching `pdfFontsDir` in `server/cmd/vesper/app.go`.
-pub fn pdf_fonts_dir(worker_dir: Option<&Path>) -> Option<PathBuf> {
-    worker_dir.map(|dir| dir.join("fonts"))
+    fn open_branch_script(
+        &self,
+        repos: &[RepoSpec],
+        repo_url: &str,
+        branch: &str,
+        pr_number: i32,
+        user_name: &str,
+        user_email: &str,
+    ) -> String {
+        devworkspace::open_branch_script(
+            &to_dev_repos(repos),
+            repo_url,
+            branch,
+            pr_number,
+            user_name,
+            user_email,
+        )
+    }
+
+    fn resolve_repo_dir(&self, repos: &[RepoSpec], repo_url: &str) -> String {
+        devworkspace::resolve_repo_dir(&to_dev_repos(repos), repo_url)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use sqlx::postgres::PgPoolOptions;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+    use vesper_runner::engine::backend::Fake;
+    use vesper_runner::engine::runner_lifecycle::Config as RunnerConfig;
+
     use super::*;
 
-    #[test]
-    fn app_playground_ports_defaults_and_overrides() {
+    async fn spawn_fake_gh(
+        handler: impl Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handler = Arc::new(handler);
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16384];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let raw = String::from_utf8_lossy(&buf[..n]);
+                    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+                    let first = head.lines().next().unwrap_or_default();
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+                    let (status, resp_body) = handler(method, path, body);
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn lazy_pool() -> PgPool {
+        PgPoolOptions::new()
+            .connect_lazy("postgres://u:p@127.0.0.1:1/none")
+            .expect("lazy pool")
+    }
+
+    #[tokio::test]
+    async fn open_and_get_pull_request_map_fields() {
+        let base = spawn_fake_gh(|method, path, _| {
+            let pr = r#"{"number":7,"html_url":"https://github.com/acme/app/pull/7","state":"open","merged":false,"draft":true,"head":{"sha":"h1","ref":"feat"},"base":{"sha":"b1","ref":"main"}}"#;
+            match (method, path) {
+                ("GET", p) if p.contains("/pulls?") => (200, format!("[{pr}]")),
+                ("GET", p) if p.ends_with("/pulls/7") => (200, pr.to_string()),
+                _ => (404, r#"{"message":"nope"}"#.to_string()),
+            }
+        })
+        .await;
+        let gh = PushGitHubAdapter::new(lazy_pool(), base);
+        let ctx = Ctx::default();
+        let want = GitHubPullRequest {
+            state: "open".into(),
+            merged: false,
+            draft: true,
+            head_ref: "feat".into(),
+            head_sha: "h1".into(),
+            base_ref: "main".into(),
+            base_sha: "b1".into(),
+        };
+        let open = gh
+            .open_pull_request(&ctx, "tok", "acme", "app", "feat")
+            .await
+            .expect("open");
+        assert_eq!(open, Some(want.clone()));
+        let got = gh
+            .get_pull_request(&ctx, "tok", "acme", "app", 7)
+            .await
+            .expect("get");
+        assert_eq!(got, want);
+        let err = gh
+            .get_pull_request(&ctx, "tok", "acme", "app", i64::from(i32::MAX) + 1)
+            .await;
+        assert!(matches!(err, Err(AppError::Invalid { .. })));
+        let missing = gh.get_pull_request(&ctx, "tok", "acme", "app", 9).await;
+        assert!(matches!(missing, Err(AppError::NotFound)));
+    }
+
+    #[tokio::test]
+    async fn ship_and_finish_ships_and_records_outcome() {
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let calls_c = Arc::clone(&calls);
+        let base = spawn_fake_gh(move |method, path, _| {
+            calls_c.lock().expect("lock").push(format!("{method} {path}"));
+            match (method, path) {
+                ("GET", p) if p.contains("/git/ref/heads/") => {
+                    (404, r#"{"message":"Not Found"}"#.into())
+                }
+                ("POST", p) if p.ends_with("/git/refs") => (201, r#"{"ref":"x"}"#.into()),
+                ("GET", p) if p.contains("/pulls?") => (200, "[]".into()),
+                ("POST", p) if p.ends_with("/pulls") => (
+                    201,
+                    r#"{"number":7,"node_id":"PR_7","html_url":"https://github.com/acme/app/pull/7","title":"Add","draft":false}"#.into(),
+                ),
+                ("DELETE", p) if p.contains("/git/refs/") => (204, String::new()),
+                _ => (404, r#"{"message":"unhandled"}"#.into()),
+            }
+        })
+        .await;
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("testdb: {e}"),
+        };
+        let ws_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO workspaces (slug, name) VALUES ('wiring-test', 'W') RETURNING id",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .expect("ws");
+        let user_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (workspace_id, name, email, initials, password_hash) VALUES ($1, 'A', 'a@example.com', 'A', 'x') RETURNING id",
+        )
+        .bind(ws_id)
+        .fetch_one(&db.pool)
+        .await
+        .expect("user");
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agents (workspace_id, name, handle) VALUES ($1, 'Bot', 'bot') RETURNING id",
+        )
+        .bind(ws_id)
+        .fetch_one(&db.pool)
+        .await
+        .expect("agent");
+        let chat_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, effort) VALUES ($1, 'Chat', $2, $3, 'codex', 'm', 'high') RETURNING id",
+        )
+        .bind(ws_id)
+        .bind(user_id)
+        .bind(agent_id)
+        .fetch_one(&db.pool)
+        .await
+        .expect("chat");
+        sqlx::query(
+            "INSERT INTO chat_repositories (chat_id, repo_url, directory) VALUES ($1, $2, 'app')",
+        )
+        .bind(chat_id)
+        .bind("https://github.com/acme/app.git")
+        .execute(&db.pool)
+        .await
+        .expect("chat_repo");
+        let row: vesper_db::models::PushRequest = sqlx::query_as(
+            r#"
+            INSERT INTO push_requests (
+                workspace_id, user_id, chat_id, agent_id, repo_url, branch,
+                base_branch, head_sha, staging_ref, title, body, draft, state
+            ) VALUES ($1, $2, $3, $4, $5, 'feat/x', 'main', 'abc1234', $6, 'Add', 'body', false, 'pushing')
+            RETURNING *
+            "#,
+        )
+        .bind(ws_id)
+        .bind(user_id)
+        .bind(chat_id)
+        .bind(agent_id)
+        .bind("https://github.com/acme/app.git")
+        .bind(pushreq::staging_branch(Uuid::new_v4()))
+        .fetch_one(&db.pool)
+        .await
+        .expect("insert push_request");
+
+        let gh = PushGitHubAdapter::new(db.pool.clone(), base);
+        let claimed = to_runner_request(row);
+        let (done, shipped) = gh.ship_and_finish(&Ctx::default(), "tok", &claimed).await;
+        let done = done.expect("finish");
+        assert!(shipped);
+        assert_eq!(done.state, "pushed");
+        assert_eq!(done.pr_number, Some(7));
         assert_eq!(
-            app_playground_ports(&[]),
-            vec![8090, 8091, 8092, 8093, 8094]
+            done.pr_url.as_deref(),
+            Some("https://github.com/acme/app/pull/7")
         );
-        assert_eq!(app_playground_ports(&[9100, 9101]), vec![9100, 9101]);
+        assert!(
+            calls
+                .lock()
+                .expect("lock")
+                .iter()
+                .any(|c| c.starts_with("POST") && c.ends_with("/pulls"))
+        );
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn wiring_sets_collaborators() {
+        let backend = Arc::new(Fake {
+            dir: std::env::temp_dir().join("vesper-wiring-test"),
+            bins: HashMap::new(),
+            env: None,
+        });
+        let pool = lazy_pool();
+        let mut runner = Runner::new(RunnerConfig::default(), pool.clone(), backend);
+        assert!(runner.push_github.is_none() && runner.draft_pr_backup.is_none());
+        wire_runner_collaborators(&mut runner, "");
+        assert!(runner.push_github.is_some());
+        assert!(runner.draft_pr_backup.is_some());
+        assert!(runner.skill_usage.is_some());
+        assert!(runner.dev_workspace_scripts.is_some());
     }
 
     #[test]
-    fn localhost_url_rewrites_loopback_ip_only() {
-        assert_eq!(
-            localhost_url("http://127.0.0.1:8080"),
-            "http://localhost:8080/"
-        );
-        assert_eq!(localhost_url("http://[::1]:8080"), "http://localhost:8080/");
-        assert_eq!(localhost_url("http://localhost:8080"), "");
-        assert_eq!(localhost_url("https://example.com:8080"), "");
-        assert_eq!(localhost_url("not a url"), "");
-    }
-
-    #[test]
-    fn origins_deduplicates_and_normalizes() {
-        let base = "http://127.0.0.1:8080";
-        let local = localhost_url(base);
-        assert_eq!(
-            origins(&[base, &local, "http://127.0.0.1:8080/api/v1/health", ""]),
-            vec![
-                "http://127.0.0.1:8080".to_string(),
-                "http://localhost:8080".to_string()
-            ]
-        );
-    }
-
-    #[test]
-    fn to_price_table_copies_rates() {
-        let mut src = HashMap::new();
-        src.insert(
-            "gpt-5".to_string(),
-            ModelPrice {
-                input: 1.5,
-                cached_input: 0.3,
-                output: 6.0,
-            },
-        );
-        let table = to_price_table(&src);
-        let p = table.get("gpt-5").expect("gpt-5 price");
-        assert_eq!(p.input, 1.5);
-        assert_eq!(p.cached_input, 0.3);
-        assert_eq!(p.output, 6.0);
-    }
-
-    #[test]
-    fn pdf_fonts_dir_appends_fonts() {
-        assert_eq!(pdf_fonts_dir(None), None);
-        assert_eq!(
-            pdf_fonts_dir(Some(Path::new("/app/design-worker"))),
-            Some(PathBuf::from("/app/design-worker/fonts"))
-        );
+    fn pushreq_errors_map_without_panicking() {
+        assert!(matches!(
+            app_err(PushReqError::NotFound),
+            AppError::NotFound
+        ));
+        assert!(matches!(
+            app_err(PushReqError::Refusal("no".into())),
+            AppError::Conflict { .. }
+        ));
+        assert!(matches!(
+            app_err(PushReqError::Api {
+                status: 500,
+                message: "x".into()
+            }),
+            AppError::Internal(_)
+        ));
     }
 }

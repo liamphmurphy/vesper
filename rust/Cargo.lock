@@ -5729,6 +5729,7 @@ dependencies = [
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
+ "zip",
 ]
 
 [[package]]

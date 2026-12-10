@@ -962,7 +962,7 @@ impl Sig {
 
 /// Go's `http.DetectContentType`: the WHATWG sniffing algorithm over at most
 /// the first 512 bytes, falling back to `application/octet-stream`.
-pub(crate) fn detect_content_type(data: &[u8]) -> &'static str {
+pub fn detect_content_type(data: &[u8]) -> &'static str {
     let data = &data[..data.len().min(512)];
     let first_non_ws = data
         .iter()
@@ -1082,7 +1082,7 @@ static MIME_TABLE: LazyLock<MimeTable> = LazyLock::new(|| {
 
 /// Go's `mime.TypeByExtension`, including the host's MIME database: "" when
 /// the extension is unknown.
-fn type_by_extension(ext: &str) -> String {
+pub fn type_by_extension(ext: &str) -> String {
     let t = &*MIME_TABLE;
     t.exact
         .get(ext)

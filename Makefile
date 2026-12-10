@@ -3,7 +3,7 @@
 # headless design worker on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen-check test test-server-changed test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-server lint-rust lint-macos lint-worker lint-vendor-agnostic build build-server build-rust build-rust-server reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen-check test test-server-changed test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-server lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic build build-server build-rust build-rust-server reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -166,6 +166,15 @@ lint-worker: worker-deps ## Typecheck the design worker
 lint-rust: ## Run cargo fmt --check and clippy on the Rust workspace
 	cargo fmt --manifest-path rust/Cargo.toml --all -- --check
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-1} $(RUST_LINK) cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+
+check-rust-sql: ## Check every Rust SQL literal against the migrated schema (needs TEST_DATABASE_URL)
+	@test -n "$$TEST_DATABASE_URL" || { echo "TEST_DATABASE_URL is not set"; exit 1; }
+	@psql=$${PSQL:-psql}; export PGOPTIONS='-c client_min_messages=warning'; \
+	db=$$(python3 -c 'import os, urllib.parse as u; p = u.urlsplit(os.environ["TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/vesper_sqlcheck")))'); \
+	$$psql "$$TEST_DATABASE_URL" -qX -c 'DROP DATABASE IF EXISTS vesper_sqlcheck' -c 'CREATE DATABASE vesper_sqlcheck' && \
+	{ DATABASE_URL="$$db" cargo run -q --manifest-path rust/Cargo.toml -p vesper -- migrate >/dev/null 2>/tmp/vesper-sqlcheck-migrate.log || { cat /tmp/vesper-sqlcheck-migrate.log; false; }; } && \
+	PSQL=$$psql scripts/check-rust-sql.py "$$db"; rc=$$?; \
+	$$psql "$$TEST_DATABASE_URL" -qX -c 'DROP DATABASE IF EXISTS vesper_sqlcheck'; exit $$rc
 
 lint-vendor-agnostic: ## Verify new Vesper tooling and features are vendor-agnostic across harnesses
 	@scripts/lint-vendor-agnostic.sh

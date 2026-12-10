@@ -12,12 +12,15 @@
 //!   `companion_auth`, `dev_infra`, `library_spaces`)
 //! - [`router_with_domains`] so Phase 3b domain crates plug in cleanly.
 
+pub mod chat_ports;
 pub mod error;
 mod events;
 mod health;
+mod mcp_extensions;
 mod middleware;
 mod owner;
 pub mod routes;
+pub mod runs_seams;
 pub mod session;
 mod signin;
 pub mod store;
@@ -91,8 +94,9 @@ pub struct AppState {
     pub secret_box: Option<Arc<SecretBox>>,
     /// Pre-synthesized and streaming speech broker.
     pub speech_broker: Arc<vesper_comms::speech::Broker>,
-    /// Node design renderer client (`DESIGN_WORKER_URL`).
-    pub design_worker: Option<Arc<vesper_knowledge::designs::Worker>>,
+    /// The design worker's `(url, token)` when the app supervisor started it
+    /// (Go `Server.DesignWorker`); `None` reads `DESIGN_WORKER_URL`/`_TOKEN`.
+    pub design_worker: Option<(Arc<str>, Arc<str>)>,
     /// Optional bundled fonts directory for native PDF rendering.
     pub pdf_fonts_dir: Option<PathBuf>,
     /// True while the desktop app's embedded runner is still booting.
@@ -125,6 +129,23 @@ pub struct AppState {
     logins: Arc<owner::LoginLimiter>,
 }
 
+/// The runs service the API, MCP and a runner share: canvas refs and the
+/// ported domains' seams are set, then `configure` adjusts it (e.g. to hand
+/// it the workspace secrets). Without an [`AppState`], so a standalone runner
+/// builds the same service (Go's `runs.Service` literal in `app.go`/`main.go`).
+pub fn runs_service(
+    pool: PgPool,
+    blobs: Arc<blob::Store>,
+    configure: impl FnOnce(&mut RunsService),
+) -> RunsService {
+    let mut runs = RunsService::new(pool.clone());
+    // Go resolves canvas refs through the canvas package directly.
+    runs.chat_refs = chat_ports::canvas_chat_refs();
+    runs_seams::install_runs_seams(&mut runs, pool, blobs);
+    configure(&mut runs);
+    runs
+}
+
 impl AppState {
     /// State as `vesper serve` builds it: health checks `postgres` (the pool)
     /// and `s3` (the blob store), named as in Go.
@@ -134,8 +155,21 @@ impl AppState {
         blobs: Arc<blob::Store>,
         version: impl Into<Arc<str>>,
     ) -> Self {
+        Self::with_runs(pool, hub, blobs, version, |_| {})
+    }
+
+    /// [`AppState::new`] with the runs service adjusted before the API and
+    /// MCP share it, e.g. to hand it the workspace secrets and plan-login
+    /// listings its chat model catalog needs (Go sets them on `runs.Service`).
+    pub fn with_runs(
+        pool: PgPool,
+        hub: Hub,
+        blobs: Arc<blob::Store>,
+        version: impl Into<Arc<str>>,
+        configure: impl FnOnce(&mut RunsService),
+    ) -> Self {
         let version: Arc<str> = version.into();
-        let runs = Arc::new(RunsService::new(pool.clone()));
+        let runs = Arc::new(runs_service(pool.clone(), Arc::clone(&blobs), configure));
         let mcp_deps = vesper_mcp::Deps::new(pool.clone(), Arc::clone(&runs), hub.clone())
             .with_blobs(Arc::clone(&blobs))
             .with_version(Arc::clone(&version));
@@ -143,7 +177,7 @@ impl AppState {
             ("postgres".to_owned(), Arc::new(pool.clone())),
             ("s3".to_owned(), Arc::clone(&blobs) as Arc<dyn Pinger>),
         ];
-        let mut state = Self {
+        Self {
             pool,
             hub,
             blobs,
@@ -177,9 +211,7 @@ impl AppState {
             artifact_bucket: Arc::from("artifacts"),
             github_api_url: None,
             logins: Arc::default(),
-        };
-        state.sync_mcp_deps();
-        state
+        }
     }
 
     #[must_use]
@@ -190,6 +222,17 @@ impl AppState {
     ) -> Self {
         self.public_url = public_url.into();
         self.web_url = web_url.into();
+        self
+    }
+
+    /// Hands the API the design worker `vesper app` supervises.
+    #[must_use]
+    pub fn with_design_worker(
+        mut self,
+        url: impl Into<Arc<str>>,
+        token: impl Into<Arc<str>>,
+    ) -> Self {
+        self.design_worker = Some((url.into(), token.into()));
         self
     }
 
@@ -206,13 +249,6 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn with_runs(mut self, runs: Arc<RunsService>) -> Self {
-        self.runs = runs;
-        self.sync_mcp_deps();
-        self
-    }
-
-    #[must_use]
     pub fn with_usage(mut self, usage: Arc<vesper_runner::usage::Service>) -> Self {
         self.usage = Some(usage);
         self
@@ -221,14 +257,12 @@ impl AppState {
     #[must_use]
     pub fn with_codegraph(mut self, codegraph: Arc<vesper_runner::codegraph::Explorer>) -> Self {
         self.codegraph = Some(codegraph);
-        self.sync_mcp_deps();
         self
     }
 
     #[must_use]
     pub fn with_secret_box(mut self, secret_box: Arc<SecretBox>) -> Self {
         self.secret_box = Some(secret_box);
-        self.sync_mcp_deps();
         self
     }
 
@@ -239,16 +273,8 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn with_design_worker(mut self, worker: Arc<vesper_knowledge::designs::Worker>) -> Self {
-        self.design_worker = Some(worker);
-        self.sync_mcp_deps();
-        self
-    }
-
-    #[must_use]
     pub fn with_pdf_fonts_dir(mut self, dir: PathBuf) -> Self {
         self.pdf_fonts_dir = Some(dir);
-        self.sync_mcp_deps();
         self
     }
 
@@ -264,7 +290,6 @@ impl AppState {
     #[must_use]
     pub fn with_custom_app_nix_scratch_dir(mut self, dir: PathBuf) -> Self {
         self.custom_app_nix_scratch_dir = Some(dir);
-        self.sync_mcp_deps();
         self
     }
 
@@ -274,7 +299,6 @@ impl AppState {
         vm: Arc<dyn vesper_customapps::customapps::VmBackend>,
     ) -> Self {
         self.custom_app_vm = Arc::new(tokio::sync::RwLock::new(Some(vm)));
-        self.sync_mcp_deps();
         self
     }
 
@@ -287,7 +311,6 @@ impl AppState {
     #[must_use]
     pub fn with_semantic(mut self, semantic: Arc<vesper_knowledge::semantic::Service>) -> Self {
         self.semantic = Some(semantic);
-        self.sync_mcp_deps();
         self
     }
 
@@ -297,21 +320,18 @@ impl AppState {
         folder_sync: Arc<vesper_knowledge::wiki::FolderSyncService>,
     ) -> Self {
         self.folder_sync = Some(folder_sync);
-        self.sync_mcp_deps();
         self
     }
 
     #[must_use]
     pub fn with_msg_bridge(mut self, msg_bridge: Arc<vesper_comms::msgbridge::Service>) -> Self {
         self.msg_bridge = Some(msg_bridge);
-        self.sync_mcp_deps();
         self
     }
 
     #[must_use]
     pub fn with_mail(mut self, mail: Arc<vesper_comms::mail::service::Service>) -> Self {
         self.mail = Some(mail);
-        self.sync_mcp_deps();
         self
     }
 
@@ -331,7 +351,6 @@ impl AppState {
     #[must_use]
     pub fn with_artifact_bucket(mut self, bucket: impl Into<Arc<str>>) -> Self {
         self.artifact_bucket = bucket.into();
-        self.sync_mcp_deps();
         self
     }
 
@@ -352,110 +371,10 @@ impl AppState {
             None,
         ))
     }
-
-    /// Synchronizes `self.mcp_deps` with every wired domain service so all
-    /// `vesper-mcp` tools see live services instead of falling back to stubs.
-    pub fn sync_mcp_deps(&mut self) {
-        let mut deps = self.mcp_deps.clone();
-        deps.runs = Arc::clone(&self.runs);
-        deps.blobs = Some(Arc::clone(&self.blobs));
-        deps.version = Arc::clone(&self.version);
-
-        // Local models (with secret_box if configured).
-        let mut local_models = vesper_runner::localmodel::Service::new(self.pool.clone());
-        local_models.secret_box = self.secret_box.clone();
-        deps = deps.with_local_models(Arc::new(local_models));
-
-        // Secrets service.
-        let secrets_svc =
-            vesper_db::secrets::Service::new(self.pool.clone(), self.secret_box.clone());
-        deps = deps.with_extension(Arc::new(secrets_svc.clone()));
-
-        // Mail.
-        if let Some(mail) = &self.mail {
-            deps = deps.with_extension(Arc::clone(mail));
-        }
-
-        // Calendar.
-        let calendar = vesper_comms::calendar::Service::new(self.pool.clone(), secrets_svc.clone());
-        deps = deps.with_extension(Arc::new(calendar));
-
-        // Recordings.
-        let mut recordings = vesper_comms::recordings::Service::new(self.pool.clone());
-        recordings.blobs = Some(Arc::clone(&self.blobs));
-        recordings.bucket = self.artifact_bucket.to_string();
-        deps = deps.with_extension(Arc::new(recordings));
-
-        // Media / MusicRunner.
-        let media_svc =
-            vesper_comms::media::Service::new(self.pool.clone(), Some(secrets_svc), None);
-        let music_runner = vesper_comms::media::MusicRunner::new(
-            media_svc,
-            self.pool.clone(),
-            Some(Arc::clone(&self.blobs)),
-            self.artifact_bucket.as_ref(),
-        );
-        deps = deps.with_extension(Arc::new(music_runner));
-
-        // Native PDF renderer.
-        let mut pdf = vesper_comms::pdfrender::Native::new();
-        if let Some(dir) = &self.pdf_fonts_dir {
-            pdf.fonts_dir = dir.to_string_lossy().into_owned();
-        }
-        deps = deps.with_extension(Arc::new(pdf));
-
-        // Messaging bridge.
-        if let Some(msg_bridge) = &self.msg_bridge {
-            deps = deps.with_extension(Arc::clone(msg_bridge));
-        }
-
-        // Custom Apps & DB Studio.
-        let mut custom_apps = vesper_customapps::customapps::Service::new(self.pool.clone());
-        custom_apps.media = Some(vesper_customapps::customapps::Media::new(
-            self.pool.clone(),
-            Arc::clone(&self.blobs) as Arc<dyn vesper_customapps::customapps::MediaBlobs>,
-            self.artifact_bucket.as_ref(),
-        ));
-        custom_apps.hls_relay = Some(vesper_customapps::customapps::HlsRelay::new());
-        let mut nix = vesper_customapps::customapps::Nix::new(self.pool.clone());
-        nix.scratch_dir = self.custom_app_nix_scratch_dir.clone();
-        custom_apps.nix = Some(nix);
-        if let Ok(vm_guard) = self.custom_app_vm.try_read()
-            && let Some(vm) = vm_guard.as_ref()
-        {
-            custom_apps.set_vm(Some(Arc::clone(vm)));
-        }
-        deps = deps.with_extension(Arc::new(custom_apps));
-        deps = deps.with_extension(Arc::new(vesper_customapps::dbstudio::Service::new(
-            self.pool.clone(),
-            self.secret_box.clone(),
-        )));
-
-        // Knowledge: designs, semantic, folder_sync.
-        let mut designs = vesper_knowledge::designs::Service::new(self.pool.clone(), None);
-        designs.worker = self.design_worker.clone();
-        designs.blobs = Some(Arc::clone(&self.blobs));
-        designs.bucket = self.artifact_bucket.to_string();
-        deps = deps.with_extension(Arc::new(designs));
-
-        if let Some(semantic) = &self.semantic {
-            deps = deps.with_extension(Arc::clone(semantic));
-        }
-        if let Some(folder_sync) = &self.folder_sync {
-            deps = deps.with_extension(Arc::clone(folder_sync));
-        }
-
-        // CodeGraph MCP provider backed by `vesper_runner::codegraph::Explorer`.
-        deps = deps.with_codegraph_provider(Arc::new(ExplorerMcpAdapter {
-            explorer: self.codegraph_explorer(),
-        }));
-
-        self.mcp_deps = deps;
-    }
 }
 
-struct ExplorerMcpAdapter {
-    explorer: Arc<vesper_runner::codegraph::Explorer>,
+pub(crate) struct ExplorerMcpAdapter {
+    pub(crate) explorer: Arc<vesper_runner::codegraph::Explorer>,
 }
 
 impl vesper_mcp::CodeGraphMcpProvider for ExplorerMcpAdapter {
@@ -538,7 +457,12 @@ pub fn router(state: AppState) -> Router {
 /// Root handler plus optional Phase 3b domain routers merged before the
 /// middleware stack wraps the mux.
 pub fn router_with_domains(state: AppState, extra_domains: Vec<Router>) -> Router {
-    let mcp = vesper_mcp::router(state.mcp_deps.clone());
+    // Registered here, not in `AppState` setup, so builder settings such as
+    // `with_design_worker` are already applied.
+    let mcp = vesper_mcp::router(mcp_extensions::install_mcp_extensions(
+        &state,
+        state.mcp_deps.clone(),
+    ));
     let mut app = Router::new()
         .route(HEALTH_PATH, get(health::health))
         .route(SIGN_IN_PATH, get(signin::sign_in))

@@ -30,7 +30,7 @@ use vesper_dev::transfer::{
     Exporter, Importer, Manifest, decrypt_archive_to_temp, inspect_archive_path, is_encrypted_file,
     key_fingerprint,
 };
-use vesper_http::{AppState, CompanionRuntimeInfo, router as http_router, session};
+use vesper_http::{AppState, CompanionRuntimeInfo, router as http_router, runs_service, session};
 use vesper_realtime::hub::Hub;
 use vesper_runner::codegraph::NativeCodeGraphEngine;
 use vesper_runner::doctor;
@@ -44,11 +44,15 @@ use vesper_runner::engine::runner_lifecycle::{
 };
 use vesper_runner::engine::warm_session::DEFAULT_WARM_SESSION_TTL;
 use vesper_runner::microvm::{CacheStore, CacheStoreConfig, Driver, INTERNAL_API_HOST, VzDriver};
+use vesper_runner::runs::Service as RunsService;
 use vesper_runner::vmdeps::{ChannelResolver, DEFAULT_NIXPKGS_REV, HydraChannelResolver};
 
 use crate::commands::{Shutdown, connect};
 use crate::companion_tls::CompanionTlsServer;
 use crate::design_worker::{self, DesignWorkerProcess};
+use crate::harness_creds::{
+    WorkspaceSecrets, configure_auth_savers, configure_runner, configure_runs,
+};
 use crate::serve;
 use crate::vz::{self, RootfsStatus, VzProcess};
 use crate::wiring;
@@ -349,7 +353,7 @@ async fn build_microvm_backend(
     mcp_url: String,
     api_handler: Option<axum::Router>,
     api_upstream: String,
-    secrets_svc: vesper_db::secrets::Service,
+    secrets: &Arc<WorkspaceSecrets>,
     ignore_extra_ca_errors: bool,
 ) -> anyhow::Result<(Arc<MicroVm>, Option<VzProcess>, PathBuf)> {
     let rootfs_path = vz::resolve_rootfs_path(&cfg.runner.rootfs_path, data_dir, exe_dir)
@@ -363,7 +367,7 @@ async fn build_microvm_backend(
         mcp_url,
         api_handler,
         api_upstream,
-        secrets_svc,
+        secrets,
         ignore_extra_ca_errors,
     )
     .await
@@ -379,7 +383,7 @@ async fn build_microvm_backend_with_rootfs(
     mcp_url: String,
     api_handler: Option<axum::Router>,
     api_upstream: String,
-    secrets_svc: vesper_db::secrets::Service,
+    secrets: &Arc<WorkspaceSecrets>,
     ignore_extra_ca_errors: bool,
 ) -> anyhow::Result<(Arc<MicroVm>, Option<VzProcess>, PathBuf)> {
     let kernel_path = vz::resolve_kernel_path(&cfg.runner.kernel_path, data_dir, exe_dir)
@@ -407,10 +411,9 @@ async fn build_microvm_backend_with_rootfs(
     .map(Arc::new);
     let extra_ca_certs =
         wiring::load_extra_ca_certs_list(&cfg.runner.extra_ca_files, ignore_extra_ca_errors)?;
-    let (save_claude_auth, save_codex_auth) = wiring::build_auth_savers(secrets_svc);
     let macos = wiring::build_macos_guests(&cfg.runner.macos, vm_dir, Arc::clone(&driver));
 
-    let mv = Arc::new(MicroVm::new(MicroVmConfig {
+    let mut mv_cfg = MicroVmConfig {
         driver: Some(driver),
         macos,
         state_dir: vm_dir.to_path_buf(),
@@ -430,11 +433,18 @@ async fn build_microvm_backend_with_rootfs(
         cache_store,
         extra_ca_certs,
         nixpkgs_rev: DEFAULT_NIXPKGS_REV.to_string(),
-        save_claude_auth: Some(save_claude_auth),
-        save_codex_auth: Some(save_codex_auth),
         ..MicroVmConfig::default()
-    }));
+    };
+    configure_auth_savers(&mut mv_cfg, secrets);
+    let mv = Arc::new(MicroVm::new(mv_cfg));
     Ok((mv, vz_proc, rootfs_path))
+}
+
+/// Gives a runner the runs service that starts its scheduled tasks and
+/// advances its workflows (Go `Runner.Scheduled` and `Runner.Workflows`).
+fn configure_runner_runs(runner: &mut Runner, runs: &RunsService) {
+    runner.scheduled = Some(runs.clone());
+    runner.workflows = Some(Arc::new(runs.workflows()));
 }
 
 pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
@@ -450,7 +460,7 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
         tracing::warn!("SECRETS_KEY is not set: runs get no secrets (harness keys, git:pat)");
     }
     let secrets_svc = vesper_db::secrets::Service::new(pool.clone(), secret_box.clone());
-    let secrets_adapter = Arc::new(wiring::SecretsAdapter(secrets_svc.clone()));
+    let harness_secrets = WorkspaceSecrets::new(pool.clone(), secret_box.clone());
 
     let backend_name =
         std::env::var("RUNNER_BACKEND").unwrap_or_else(|_| cfg.runner.backend.clone());
@@ -494,7 +504,7 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
                 mcp_url.clone(),
                 None,
                 cfg.public_url.clone(),
-                secrets_svc.clone(),
+                &harness_secrets,
                 false,
             )
             .await?;
@@ -548,20 +558,7 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
         ..RunnerConfig::default()
     };
 
-    let media_svc = wiring::build_media_service(pool.clone(), secrets_svc.clone());
-    let workflows = wiring::build_workflow_engine(
-        pool.clone(),
-        secrets_svc.clone(),
-        isolated,
-        Some(Arc::clone(&media_svc)),
-    );
-    let scheduled = wiring::build_runs_service(
-        pool.clone(),
-        secrets_svc,
-        isolated,
-        cfg.rollover_context_tokens,
-        Some(Arc::clone(&media_svc)),
-    );
+    let media_svc = wiring::build_media_service(pool.clone(), secrets_svc);
     let mut designs_svc = vesper_knowledge::designs::Service::new(pool.clone(), None);
     if !cfg.design_worker_url.trim().is_empty() && !cfg.design_worker_token.trim().is_empty() {
         designs_svc.worker = Some(Arc::new(vesper_knowledge::designs::Worker::new(
@@ -595,22 +592,25 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
 
     let mut runner = Runner::new(rcfg, pool.clone(), backend);
     runner.caps = caps;
+    runner.chat_refs = vesper_http::chat_ports::canvas_chat_refs();
     if let Some(mv) = &microvm_handle {
         runner.host_git = Some(Arc::clone(mv) as _);
     }
-    runner.secrets = Some(Arc::clone(&secrets_adapter) as _);
-    runner.store_secret = Some(secrets_adapter as _);
+    let blob_store = Arc::clone(&blobs);
     let blob_adapter = Arc::new(BlobAdapter(blobs));
     runner.blobs = Some(Arc::clone(&blob_adapter) as _);
     runner.attachments = Some(blob_adapter as _);
     runner.secret_box = secret_box;
+    crate::wiring::wire_runner_collaborators(
+        &mut runner,
+        &crate::wiring::github_api_url_from_env(),
+    );
+    configure_runner(&mut runner, &harness_secrets);
     runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
     if isolated {
         runner.nixpkgs_resolver = Some(Arc::new(HydraChannelResolver::new()));
     }
-    runner.workflows = Some(workflows);
-    runner.scheduled = Some(scheduled);
-    runner.media = Some(Arc::new(wiring::MediaAdapter(media_svc)));
+    runner.media = Some(Arc::new(wiring::MediaAdapter(Arc::clone(&media_svc))));
     runner.recall = Some(Arc::new(wiring::RecallAdapter {
         pool: pool.clone(),
         semantic: Arc::clone(&runner_semantic),
@@ -618,6 +618,19 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     runner.design_drafts = Some(Arc::new(wiring::DesignDraftsAdapter(Arc::new(designs_svc))));
     runner.playground_auth = Some(Arc::clone(&session_auth) as _);
     runner.terminal_auth = Some(session_auth as _);
+    // Go builds `Scheduled` and `Workflows` the way `serve` builds its API's
+    // service, so scheduled tasks start and workflows advance here too.
+    let runs = runs_service(pool.clone(), Arc::clone(&blob_store), |runs| {
+        configure_runs(
+            runs,
+            &harness_secrets,
+            &pool,
+            isolates_backend(&backend_name),
+        );
+        runs.rollover_context_tokens = cfg.rollover_context_tokens;
+        runs.gemini_image_status = Some(wiring::gemini_image_status_fn(Arc::clone(&media_svc)));
+    });
+    configure_runner_runs(&mut runner, &runs);
 
     let runner = Arc::new(runner);
     tracing::info!(runner_id = %runner_id, backend = %backend_name, "runner starting");
@@ -1049,6 +1062,7 @@ async fn run_app_with_db(
     vesper_db::seed::run(&pool, &seed_opts, hash_password)
         .await
         .context("seed")?;
+    crate::serve::recover_interrupted_pushes(&pool).await;
 
     // Seal onboarding claim immediately BEFORE opening the HTTP listener so
     // unauthenticated requests cannot claim the workspace.
@@ -1120,33 +1134,13 @@ async fn run_app_with_db(
     let disable_runner = std::env::var("VESPER_APP_DISABLE_RUNNER")
         .ok()
         .is_some_and(|v| v.trim() == "1");
+    let harness_secrets = WorkspaceSecrets::new(pool.clone(), secret_box.clone());
     let backend_env = std::env::var("RUNNER_BACKEND").unwrap_or_default();
     let is_fake = backend_env.trim().eq_ignore_ascii_case("fake");
     let require_harness_key = !is_fake;
 
-    let media_svc = wiring::build_media_service(pool.clone(), secrets_svc.clone());
+    let media_svc = wiring::build_media_service(pool.clone(), secrets_svc);
     let speech_broker = Arc::new(vesper_comms::speech::Broker::new(Duration::from_secs(120)));
-    let runs = Arc::new(wiring::build_runs_service(
-        pool.clone(),
-        secrets_svc.clone(),
-        require_harness_key,
-        cfg.rollover_context_tokens,
-        Some(Arc::clone(&media_svc)),
-    ));
-
-    let workers = AppWorkers::start(WorkerDeps {
-        pool: pool.clone(),
-        blobs: Arc::clone(&blobs),
-        artifact_bucket: cfg.blob.artifact_bucket.clone(),
-        data_dir: data_dir.to_path_buf(),
-        secret_box: secret_box.clone(),
-        runs: Arc::clone(&runs),
-        pr_sync_interval_secs: cfg.pr_sync_interval_secs,
-        memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
-        cancel: bg_cancel.clone(),
-    })
-    .await;
-
     let usage = wiring::build_usage_service(pool.clone(), !is_fake);
     let codegraph = Arc::new(vesper_runner::codegraph::Explorer::new(
         Some(pool.clone()),
@@ -1160,14 +1154,20 @@ async fn run_app_with_db(
         ))
     });
 
-    let mut state = AppState::new(
+    // Mirrors the runner below: microVM runs need the harness's stored key,
+    // and a runner lists a plan login's models.
+    let mut state = AppState::with_runs(
         pool.clone(),
         hub.clone(),
         Arc::clone(&blobs),
         cfg.version.as_str(),
+        |runs| {
+            configure_runs(runs, &harness_secrets, &pool, !is_fake);
+            runs.rollover_context_tokens = cfg.rollover_context_tokens;
+            runs.gemini_image_status = Some(wiring::gemini_image_status_fn(Arc::clone(&media_svc)));
+        },
     )
     .with_urls(base_url.as_str(), base_url.as_str())
-    .with_runs(runs)
     .with_usage(usage)
     .with_codegraph(codegraph)
     .with_speech_broker(Arc::clone(&speech_broker))
@@ -1175,6 +1175,11 @@ async fn run_app_with_db(
     .with_custom_app_nix_scratch_dir(data_dir.join("custom-app-nix"))
     .with_artifact_bucket(cfg.blob.artifact_bucket.as_str());
     state.anonymous_api = false;
+    // Go hands the supervised worker's URL and token to the API
+    // (`Server.DesignWorker`), so rendering works without env vars.
+    if let Some(dw) = &design_worker {
+        state = state.with_design_worker(dw.url(), dw.token());
+    }
     state.companion_enabled = args
         .companion_addr
         .as_deref()
@@ -1183,11 +1188,21 @@ async fn run_app_with_db(
         .runner_starting
         .store(!disable_runner, Ordering::SeqCst);
 
+    let workers = AppWorkers::start(WorkerDeps {
+        pool: pool.clone(),
+        blobs: Arc::clone(&blobs),
+        artifact_bucket: cfg.blob.artifact_bucket.clone(),
+        data_dir: data_dir.to_path_buf(),
+        secret_box: secret_box.clone(),
+        runs: Arc::clone(&state.runs),
+        pr_sync_interval_secs: cfg.pr_sync_interval_secs,
+        memory_consolidate_interval_secs: cfg.memory_consolidate_interval_secs,
+        cancel: bg_cancel.clone(),
+    })
+    .await;
+
     if let Some(sb) = &secret_box {
         state = state.with_secret_box(Arc::clone(sb));
-    }
-    if let Some(dwc) = &design_worker_client {
-        state = state.with_design_worker(Arc::clone(dwc));
     }
     if let Some(fonts_dir) = wiring::pdf_fonts_dir(design_worker_dir.as_deref()) {
         state = state.with_pdf_fonts_dir(fonts_dir);
@@ -1207,13 +1222,15 @@ async fn run_app_with_db(
     if let Some(push) = workers.push() {
         state = state.with_push(push);
     }
-    state.sync_mcp_deps();
 
     let local_leases = Arc::clone(&state.local_leases);
     let runner_starting = Arc::clone(&state.runner_starting);
     let custom_app_vm = Arc::clone(&state.custom_app_vm);
     let nixpkgs_rev_hook = Arc::clone(&state.nixpkgs_rev_hook);
     let companion_info = Arc::clone(&state.companion_info);
+    // The runner starts scheduled tasks and advances workflows through the
+    // API's configured service (Go `Scheduled` and `Workflows`).
+    let runner_runs = Arc::clone(&state.runs);
     let rootfs_status = Arc::new(RwLock::new(RootfsStatus::checking()));
     // Mount `/api/v1/system/vm-image` outside auth middleware so the native shell
     // can poll VM image readiness during startup (matching Go's `buildAppMux`).
@@ -1287,20 +1304,6 @@ async fn run_app_with_db(
             ..RunnerConfig::default()
         };
 
-        let secrets_adapter = Arc::new(wiring::SecretsAdapter(secrets_svc.clone()));
-        let workflows = wiring::build_workflow_engine(
-            pool.clone(),
-            secrets_svc.clone(),
-            require_harness_key,
-            Some(Arc::clone(&media_svc)),
-        );
-        let scheduled = wiring::build_runs_service(
-            pool.clone(),
-            secrets_svc.clone(),
-            require_harness_key,
-            cfg.rollover_context_tokens,
-            Some(Arc::clone(&media_svc)),
-        );
         let mut designs_svc = vesper_knowledge::designs::Service::new(pool.clone(), None);
         designs_svc.worker = design_worker_client;
         designs_svc.blobs = Some(Arc::clone(&blobs));
@@ -1330,16 +1333,19 @@ async fn run_app_with_db(
             };
             let mut runner = Runner::new(rcfg, pool.clone(), fake).with_local_leases(local_leases);
             runner.caps = caps;
-            runner.secrets = Some(Arc::clone(&secrets_adapter) as _);
-            runner.store_secret = Some(secrets_adapter as _);
+            runner.chat_refs = vesper_http::chat_ports::canvas_chat_refs();
             let blob_adapter = Arc::new(BlobAdapter(Arc::clone(&blobs)));
             runner.blobs = Some(Arc::clone(&blob_adapter) as _);
             runner.attachments = Some(blob_adapter as _);
             runner.events = Some(Arc::new(hub.clone()));
             runner.secret_box = secret_box;
+            crate::wiring::wire_runner_collaborators(
+                &mut runner,
+                &crate::wiring::github_api_url_from_env(),
+            );
+            configure_runner(&mut runner, &harness_secrets);
+            configure_runner_runs(&mut runner, &runner_runs);
             runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
-            runner.workflows = Some(workflows);
-            runner.scheduled = Some(scheduled);
             runner.media = Some(media_adapter as _);
             if let Some(recall) = recall_adapter {
                 runner.recall = Some(recall as _);
@@ -1370,6 +1376,7 @@ async fn run_app_with_db(
             let blobs_clone = Arc::clone(&blobs);
             let hub_clone = hub.clone();
             let rootfs_status_clone = Arc::clone(&rootfs_status);
+            let harness_secrets = Arc::clone(&harness_secrets);
             let cancel = runner_cancel.clone();
             let starting_done = Arc::clone(&runner_starting);
             runner_task = Some(tokio::spawn(async move {
@@ -1403,7 +1410,7 @@ async fn run_app_with_db(
                     mcp_url,
                     Some(api_router_clone),
                     base_url_clone,
-                    secrets_svc,
+                    &harness_secrets,
                     true,
                 )
                 .await
@@ -1436,18 +1443,21 @@ async fn run_app_with_db(
                 let mut runner = Runner::new(rcfg, pool_clone, Arc::clone(&mv) as Arc<dyn Backend>)
                     .with_local_leases(local_leases);
                 runner.caps = caps;
+                runner.chat_refs = vesper_http::chat_ports::canvas_chat_refs();
                 runner.host_git = Some(Arc::clone(&mv) as _);
-                runner.secrets = Some(Arc::clone(&secrets_adapter) as _);
-                runner.store_secret = Some(secrets_adapter as _);
                 let blob_adapter = Arc::new(BlobAdapter(blobs_clone));
                 runner.blobs = Some(Arc::clone(&blob_adapter) as _);
                 runner.attachments = Some(blob_adapter as _);
                 runner.events = Some(Arc::new(hub_clone));
                 runner.secret_box = secret_box;
+                crate::wiring::wire_runner_collaborators(
+                    &mut runner,
+                    &crate::wiring::github_api_url_from_env(),
+                );
+                configure_runner(&mut runner, &harness_secrets);
+                configure_runner_runs(&mut runner, &runner_runs);
                 runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
                 runner.nixpkgs_resolver = Some(nixpkgs_resolver);
-                runner.workflows = Some(workflows);
-                runner.scheduled = Some(scheduled);
                 runner.media = Some(media_adapter as _);
                 if let Some(recall) = recall_adapter {
                     runner.recall = Some(recall as _);

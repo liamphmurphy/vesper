@@ -22,7 +22,7 @@ fn is_zero(n: &i64) -> bool {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PageQuery {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub text: String,

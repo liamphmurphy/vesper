@@ -22,6 +22,7 @@ ADAPTER_PLUMBING_RUST = [
     "rust/crates/vesper-runner/src/usage/**", "rust/crates/vesper-runner/src/engine/prepare.rs",
     "rust/crates/vesper-runner/src/engine/signin.rs", "rust/crates/vesper-runner/src/engine/sandbox_shared.rs",
     "rust/crates/vesper-runner/src/engine/microvm_utility.rs", "rust/crates/vesper-runner/src/engine/auth_sync.rs",
+    "rust/bins/vesper/src/harness_creds.rs",
 ]
 
 LINE_RULES = [

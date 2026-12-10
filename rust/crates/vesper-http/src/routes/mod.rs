@@ -3,23 +3,27 @@
 //! Each module owns a disjoint group of Go `server/internal/httpapi/*.go`
 //! files so parallel helpers can implement them without merge conflicts.
 
-pub mod automations;
+pub mod canvas_actions;
 pub mod chats_runs;
 pub mod comms;
 pub mod companion_auth;
 pub mod customapps;
 pub mod dev_infra;
 pub mod dev_phase2;
+pub mod github_prs;
 pub mod knowledge;
+pub mod knowledge_wiki;
 pub mod library_spaces;
 pub mod local_models;
 pub mod local_runner;
 pub mod media_voice;
-pub mod mission_dock_doctor;
+pub mod memory_search;
+pub mod multipart_form;
+pub mod mux_extras;
 pub mod personas_workflows;
-pub mod pr_workbench;
 pub mod secrets_backup;
 pub mod sessions_research;
+pub mod sheets_ext;
 
 use axum::Router;
 
@@ -41,10 +45,13 @@ pub fn router() -> Router<AppState> {
         .merge(secrets_backup::router())
         .merge(media_voice::router())
         .merge(sessions_research::router())
-        .merge(pr_workbench::router())
         .merge(local_models::router())
-        .merge(automations::router())
-        .merge(mission_dock_doctor::router())
+        .merge(canvas_actions::router())
+        .merge(knowledge_wiki::router())
+        .merge(sheets_ext::router())
+        .merge(memory_search::router())
+        .merge(github_prs::router())
+        .merge(mux_extras::router())
 }
 
 /// OpenAPI-relative `(method, path)` entries registered across all Phase 3a

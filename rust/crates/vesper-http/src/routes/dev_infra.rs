@@ -748,10 +748,10 @@ async fn get_runner_environment(
            FROM run_events e \
            JOIN runs r ON r.id = e.run_id \
            WHERE r.workspace_id = $1 \
-             AND e.kind = 'environment_report' \
+             AND e.type = 'lifecycle' AND e.payload->>'state' = 'environment_snapshot' \
              AND ($2::uuid IS NULL OR r.id = $2) \
-           ORDER BY coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), e.at DESC \
-         ) sub ORDER BY recorded_at DESC",
+           ORDER BY coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), e.at DESC, e.seq DESC \
+         ) sub ORDER BY recorded_at DESC LIMIT 50",
     )
     .bind(u.workspace_id)
     .bind(q.run_id)
@@ -1220,8 +1220,25 @@ async fn decide_push_request(
         ));
     }
 
+    let in_workspace: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM chat_sessions WHERE id = $1 AND workspace_id = $2")
+            .bind(cur.try_get::<Uuid, _>("chat_id").unwrap_or_default())
+            .bind(u.workspace_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| ApiError::internal("get push request chat", e))?;
+    if in_workspace.is_none() {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "not found",
+        ));
+    }
+
+    let token = crate::routes::github_prs::reveal_github_token(&state, u.workspace_id).await?;
+
     if req.decision == "deny" {
-        let declined = sqlx::query(
+        let declined: vesper_db::models::PushRequest = sqlx::query_as(
             "UPDATE push_requests SET state = 'declined', decided_at = now() \
              WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND state = 'pending' RETURNING *",
         )
@@ -1238,9 +1255,25 @@ async fn decide_push_request(
                 "this push is no longer waiting",
             )
         })?;
-        return Ok(json_response(
-            StatusCode::OK,
-            &push_request_row_to_json(&declined),
+        // Like shipping, the follow-up runs in its own task so a dropped
+        // client can't leak the staging ref or skip the coordinator sync.
+        let (pool, id, chat_id) = (state.pool.clone(), declined.id, declined.chat_id);
+        tokio::spawn(async move {
+            if !token.is_empty() {
+                vesper_dev::pushreq::discard(&github_client(&token), &declined).await;
+            }
+            sync_push_coordinator(&pool, chat_id).await;
+        })
+        .await
+        .map_err(|e| ApiError::internal("decline push request", e))?;
+        return push_request_response(&state, id).await;
+    }
+
+    if token.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "no GitHub token: add git:pat in Settings → Connections & secrets",
         ));
     }
 
@@ -1297,7 +1330,7 @@ async fn decide_push_request(
         draft = d;
     }
 
-    let claimed = sqlx::query(
+    let claimed: vesper_db::models::PushRequest = sqlx::query_as(
         "UPDATE push_requests SET state = 'pushing', title = $4, body = $5, draft = $6, auto = false, decided_at = now() \
          WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND state = 'pending' RETURNING *",
     )
@@ -1318,23 +1351,87 @@ async fn decide_push_request(
         )
     })?;
 
-    if always {
-        let repo_url: String = claimed.try_get("repo_url").unwrap_or_default();
-        let _ = sqlx::query(
+    if always
+        && let Err(e) = sqlx::query(
             "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, updated_at) \
              VALUES ($1, $2, $3, true, now()) \
              ON CONFLICT (user_id, repo_url) DO UPDATE SET auto_push = true, updated_at = now()",
         )
         .bind(u.workspace_id)
         .bind(u.id)
-        .bind(&repo_url)
+        .bind(&claimed.repo_url)
         .execute(&state.pool)
-        .await;
+        .await
+    {
+        tracing::warn!(error = %e, push_request = %claimed.id, "save always-allow push policy");
     }
 
+    // Shipping, recording and the coordinator sync run in their own task so a
+    // dropped HTTP client can't cancel them mid-flight (Go's
+    // context.WithoutCancel).
+    let pool = state.pool.clone();
+    let gh = github_client(&token);
+    let handle = tokio::spawn(async move {
+        let res = vesper_dev::pushreq::ship(&gh, &claimed).await;
+        let done = vesper_dev::pushreq::finish(&pool, &claimed, res.as_ref()).await?;
+        let has_pr = done.pr_url.as_deref().is_some_and(|s| !s.is_empty());
+        if res.is_ok() && done.state == "pushed" && has_pr {
+            match vesper_dev::pushreq::cleanup_chat_checkpoints(&gh, &pool, &done).await {
+                Ok((_, errors)) => {
+                    for e in errors {
+                        tracing::warn!(error = %e, push_request = %done.id, "clean up chat checkpoint");
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, push_request = %done.id, "clean up chat checkpoints");
+                }
+            }
+        }
+        sync_push_coordinator(&pool, done.chat_id).await;
+        Ok::<_, vesper_dev::pushreq::PushReqError>(done)
+    });
+    let done = handle
+        .await
+        .map_err(|e| ApiError::internal("ship push request", e))?
+        .map_err(|e| ApiError::internal("finish push request", e))?;
+    push_request_response(&state, done.id).await
+}
+
+/// Builds the GitHub client for `token`, honouring `GITHUB_API_URL`.
+fn github_client(token: &str) -> vesper_dev::pushreq::GitHub {
+    match std::env::var("GITHUB_API_URL") {
+        Ok(url) if !url.trim().is_empty() => {
+            vesper_dev::pushreq::GitHub::with_base_url(url.trim(), token)
+        }
+        _ => vesper_dev::pushreq::GitHub::new(token),
+    }
+}
+
+/// Re-syncs the coordinator's child state for `chat_id`; failures only log.
+async fn sync_push_coordinator(pool: &sqlx::PgPool, chat_id: Uuid) {
+    let res = async {
+        let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+        vesper_runner::runs::coordinator::sync_coordinator_child_state(&mut tx, chat_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())
+    }
+    .await;
+    if let Err(e) = res {
+        tracing::warn!(error = %e, %chat_id, "sync coordinator state after push decision");
+    }
+}
+
+/// Re-selects a push request by id and renders it as the 200 response.
+async fn push_request_response(state: &AppState, id: Uuid) -> Handled {
+    let row = sqlx::query("SELECT * FROM push_requests WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("get push request", e))?;
     Ok(json_response(
         StatusCode::OK,
-        &push_request_row_to_json(&claimed),
+        &push_request_row_to_json(&row),
     ))
 }
 
@@ -1632,7 +1729,7 @@ async fn list_chat_vm_dependencies(
     let requests: Vec<Value> = req_rows.iter().map(vm_dep_request_row_to_json).collect();
 
     let grant_rows = sqlx::query(
-        "SELECT id, chat_id, kind, value, scope, granted_at FROM chat_vm_grants WHERE chat_id = $1 ORDER BY kind, value",
+        "SELECT kind, value, scope, granted_at FROM chat_vm_grants WHERE chat_id = $1 ORDER BY kind, value",
     )
     .bind(chat_id)
     .fetch_all(&state.pool)
@@ -1641,15 +1738,11 @@ async fn list_chat_vm_dependencies(
     let grants: Vec<Value> = grant_rows
         .iter()
         .map(|g| {
-            let gid: Uuid = g.try_get("id").unwrap_or_default();
-            let gchat: Uuid = g.try_get("chat_id").unwrap_or_default();
             let gkind: String = g.try_get("kind").unwrap_or_default();
             let gval: String = g.try_get("value").unwrap_or_default();
             let gscope: String = g.try_get("scope").unwrap_or_default();
             let granted_at: DateTime<Utc> = g.try_get("granted_at").unwrap_or_else(|_| Utc::now());
             json!({
-                "id": gid,
-                "chat_id": gchat,
                 "kind": gkind,
                 "value": gval,
                 "scope": gscope,
@@ -1667,6 +1760,7 @@ async fn list_chat_vm_dependencies(
             "flake_ref": ws_cfg.flake_ref(),
             "requests": requests,
             "grants": grants,
+            "toolbox": ws_cfg.approved_toolbox,
         }),
     ))
 }

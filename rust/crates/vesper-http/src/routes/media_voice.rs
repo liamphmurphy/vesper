@@ -21,13 +21,11 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 use uuid::Uuid;
 use vesper_comms::media::providers::gemini;
 use vesper_comms::media::{
-    Descriptor, MusicLength, MusicRunner, ProviderError, Registry as MediaRegistry, ResolveError,
-    Service as MediaService, SpeechChunk, SpeechGenerator, SpeechRequest, StartChatMusicInput,
+    Descriptor, MusicLength, MusicRunner, Registry as MediaRegistry, ResolveError,
+    Service as MediaService, SpeechGenerator, SpeechRequest, StartChatMusicInput,
     register_local_mlx_placeholder,
 };
-use vesper_comms::speech::{
-    DEFAULT_PCM_RATE, MAX_WORDS as SPEECH_MAX_WORDS, cache_hash, speakable, split_lead, wav_data,
-};
+use vesper_comms::speech::{MAX_WORDS as SPEECH_MAX_WORDS, cache_hash, speakable, split_lead};
 use vesper_core::blob::BlobError;
 use vesper_core::secrets::SecretBox;
 use vesper_db::identity::User;
@@ -102,10 +100,6 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/chats/{id}/messages/{messageId}/speech",
             get(get_chat_message_speech),
-        )
-        .route(
-            "/api/v1/chats/{id}/messages/{messageId}/speech/stream",
-            get(stream_chat_message_speech),
         )
         .route(
             "/api/v1/library/{itemId}/poster",
@@ -185,12 +179,6 @@ fn secret_box_from_env() -> Result<Option<SecretBox>, ApiError> {
 }
 
 fn secrets_service(state: &AppState) -> Result<SecretsService, ApiError> {
-    if let Some(sb) = &state.secret_box {
-        return Ok(SecretsService::new(
-            state.pool.clone(),
-            Some(Arc::clone(sb)),
-        ));
-    }
     let box_opt = secret_box_from_env()?;
     Ok(SecretsService::new(
         state.pool.clone(),
@@ -214,7 +202,7 @@ fn media_service(state: &AppState) -> Result<MediaService, ApiError> {
     ))
 }
 
-fn music_runner(state: &AppState) -> Result<MusicRunner, ApiError> {
+pub(crate) fn music_runner(state: &AppState) -> Result<MusicRunner, ApiError> {
     let svc = media_service(state)?;
     Ok(MusicRunner::new(
         svc,
@@ -1304,48 +1292,16 @@ fn speech_wav_response(data: Vec<u8>, words: usize, cache: &'static str) -> Resp
     (StatusCode::OK, headers, data).into_response()
 }
 
-fn speech_pcm_stream_response(
-    body: Body,
-    sample_rate: u32,
-    words: usize,
-    cache: &'static str,
-) -> Response {
-    let rate = if sample_rate == 0 {
-        DEFAULT_PCM_RATE
-    } else {
-        sample_rate
-    };
-    let mut headers = HeaderMap::new();
-    if let Ok(v) = HeaderValue::from_str(&format!("audio/L16; rate={rate}; channels=1")) {
-        headers.insert(header::CONTENT_TYPE, v);
-    }
-    if let Ok(v) = HeaderValue::from_str(&words.to_string()) {
-        headers.insert(HeaderName::from_static("x-speech-words"), v);
-    }
-    if let Ok(v) = HeaderValue::from_str(&rate.to_string()) {
-        headers.insert(HeaderName::from_static("x-speech-sample-rate"), v);
-    }
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-    (StatusCode::OK, headers, body).into_response()
-}
+async fn get_chat_message_speech(
+    State(state): State<AppState>,
+    Path((id, message_id)): Path<(String, String)>,
+    Query(q): Query<SpeechQuery>,
+    ext: Extensions,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    let chat_id = parse_uuid_param(&id, "id", "invalid chat id")?;
+    let message_id = parse_uuid_param(&message_id, "messageId", "invalid message id")?;
 
-struct ResolvedChatSpeech {
-    generator: Arc<dyn SpeechGenerator>,
-    text: String,
-    words: usize,
-    voice: String,
-    style: String,
-    hash: String,
-    key: String,
-}
-
-async fn resolve_chat_speech(
-    state: &AppState,
-    user: &User,
-    chat_id: Uuid,
-    message_id: Uuid,
-    part: Option<&str>,
-) -> Result<ResolvedChatSpeech, ApiError> {
     let c = own_chat(&state.pool, user, chat_id).await?;
     let msg = get_chat_message_by_id(&state.pool, message_id, c.id)
         .await
@@ -1389,7 +1345,7 @@ async fn resolve_chat_speech(
     }
 
     let (mut text, mut words) = speakable(&msg.body_md, SPEECH_MAX_WORDS);
-    if let Some(raw_part) = part.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(raw_part) = q.part.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         match raw_part {
             "lead" => {
                 let (lead, _) = split_lead(&text);
@@ -1427,37 +1383,14 @@ async fn resolve_chat_speech(
         ));
     }
 
-    let (generator, desc) = resolve_speech(state, user.workspace_id)
+    let (generator, desc) = resolve_speech(&state, user.workspace_id)
         .await
         .map_err(map_resolve_error)?;
     let hash = cache_hash(&desc.id, &p.voice_name, &p.voice_style, &text);
     let key = format!("speech/{}/{}/{hash}.wav", c.id, msg.id);
-    Ok(ResolvedChatSpeech {
-        generator,
-        text,
-        words,
-        voice: p.voice_name,
-        style: p.voice_style,
-        hash,
-        key,
-    })
-}
-
-async fn get_chat_message_speech(
-    State(state): State<AppState>,
-    Path((id, message_id)): Path<(String, String)>,
-    Query(q): Query<SpeechQuery>,
-    ext: Extensions,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let chat_id = parse_uuid_param(&id, "id", "invalid chat id")?;
-    let message_id = parse_uuid_param(&message_id, "messageId", "invalid message id")?;
-    let res = resolve_chat_speech(&state, user, chat_id, message_id, q.part.as_deref()).await?;
-
     const CACHE_HEADER: &str = "private, max-age=604800";
-    let bucket = state.artifact_bucket.as_ref();
 
-    match state.blobs.get(bucket, &res.key).await {
+    match state.blobs.get(ARTIFACT_BUCKET, &key).await {
         Ok(obj) => {
             let mut buf = Vec::new();
             let mut limited = obj.body.take(MAX_SPEECH_BYTES);
@@ -1465,19 +1398,19 @@ async fn get_chat_message_speech(
                 .read_to_end(&mut buf)
                 .await
                 .map_err(|e| ApiError::internal("read cached speech", e))?;
-            return Ok(speech_wav_response(buf, res.words, CACHE_HEADER));
+            return Ok(speech_wav_response(buf, words, CACHE_HEADER));
         }
         Err(BlobError::NotFound) => {}
         Err(e) => return Err(ApiError::internal("get cached speech", e)),
     }
 
     let req = SpeechRequest {
-        text: res.text,
-        voice: res.voice,
-        style: res.style,
+        text,
+        voice: p.voice_name,
+        style: p.voice_style,
         model: String::new(),
     };
-    let clip = tokio::time::timeout(SPEECH_TIMEOUT, res.generator.generate_speech(req))
+    let clip = tokio::time::timeout(SPEECH_TIMEOUT, generator.generate_speech(req))
         .await
         .map_err(|_| {
             ApiError::new(
@@ -1496,251 +1429,18 @@ async fn get_chat_message_speech(
     if let Err(e) = state
         .blobs
         .put(
-            bucket,
-            &res.key,
+            ARTIFACT_BUCKET,
+            &key,
             clip.data.as_slice(),
             clip.data.len() as u64,
             ct,
         )
         .await
     {
-        tracing::warn!(key = %res.key, err = %e, "cache reply speech");
+        tracing::warn!(key = %key, err = %e, "cache reply speech");
     }
 
-    Ok(speech_wav_response(clip.data, res.words, CACHE_HEADER))
-}
-
-/// Streams raw 16-bit mono PCM chunks (`audio/L16; rate=<hz>; channels=1`)
-/// backed by `state.speech_broker` (pre-synthesized or in-flight), falling back
-/// to the workspace's streaming or buffered speech provider and caching the
-/// final WAV clip to blob storage.
-async fn stream_chat_message_speech(
-    State(state): State<AppState>,
-    Path((id, message_id)): Path<(String, String)>,
-    Query(q): Query<SpeechQuery>,
-    ext: Extensions,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let chat_id = parse_uuid_param(&id, "id", "invalid chat id")?;
-    let message_id = parse_uuid_param(&message_id, "messageId", "invalid message id")?;
-    let res = resolve_chat_speech(&state, user, chat_id, message_id, q.part.as_deref()).await?;
-
-    const CACHE_HEADER: &str = "private, max-age=604800";
-    let bucket = state.artifact_bucket.clone();
-
-    match state.blobs.get(bucket.as_ref(), &res.key).await {
-        Ok(obj) => {
-            let mut buf = Vec::new();
-            let mut limited = obj.body.take(MAX_SPEECH_BYTES);
-            limited
-                .read_to_end(&mut buf)
-                .await
-                .map_err(|e| ApiError::internal("read cached speech", e))?;
-            let (pcm, rate) = match wav_data(&buf) {
-                Some((p, r)) => (p.to_vec(), r),
-                None => (buf, DEFAULT_PCM_RATE),
-            };
-            return Ok(speech_pcm_stream_response(
-                Body::from(pcm),
-                rate,
-                res.words,
-                CACHE_HEADER,
-            ));
-        }
-        Err(BlobError::NotFound) => {}
-        Err(e) => return Err(ApiError::internal("get cached speech", e)),
-    }
-
-    let (chunk_tx, chunk_rx) =
-        tokio::sync::mpsc::unbounded_channel::<Result<Vec<u8>, std::io::Error>>();
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Result<u32, ApiError>>();
-
-    let broker = Arc::clone(&state.speech_broker);
-    let blobs = Arc::clone(&state.blobs);
-    let words = res.words;
-
-    tokio::spawn(async move {
-        let mut ready_tx = Some(ready_tx);
-        let mut sent_any = false;
-
-        // 1. Try in-flight or recently pre-synthesized audio from the broker.
-        let mut cached_wav: Option<Vec<u8>> = None;
-        let broker_res = {
-            let ready_ref = &mut ready_tx;
-            let sent_ref = &mut sent_any;
-            let tx_ref = &chunk_tx;
-            tokio::time::timeout(
-                SPEECH_TIMEOUT,
-                broker.subscribe(
-                    &res.hash,
-                    Some(move |pcm: &[u8], rate: u32| -> Result<(), String> {
-                        if pcm.is_empty() {
-                            return Ok(());
-                        }
-                        if let Some(tx) = ready_ref.take() {
-                            let _ = tx.send(Ok(if rate == 0 { DEFAULT_PCM_RATE } else { rate }));
-                        }
-                        *sent_ref = true;
-                        tx_ref
-                            .send(Ok(pcm.to_vec()))
-                            .map_err(|_| "client disconnected".to_owned())
-                    }),
-                ),
-            )
-            .await
-        };
-
-        let mut presynth_hit = false;
-        if let Ok(Some(sub_res)) = broker_res {
-            match sub_res {
-                Ok(clip) => {
-                    presynth_hit = true;
-                    if !sent_any && !clip.wav.is_empty() {
-                        let (pcm, rate) = match wav_data(&clip.wav) {
-                            Some((p, r)) => (p.to_vec(), r),
-                            None => (clip.wav.clone(), DEFAULT_PCM_RATE),
-                        };
-                        if let Some(tx) = ready_tx.take() {
-                            let _ = tx.send(Ok(rate));
-                        }
-                        let _ = chunk_tx.send(Ok(pcm));
-                    }
-                    cached_wav = Some(clip.wav);
-                }
-                Err(err) => {
-                    if sent_any {
-                        tracing::warn!(hash = %res.hash, err = %err, "stream pre-synthesized speech interrupted");
-                        return;
-                    }
-                }
-            }
-        }
-
-        // 2. Fall back to live synthesis (streaming if supported, else buffered).
-        if !presynth_hit {
-            let speech_req = SpeechRequest {
-                text: res.text,
-                voice: res.voice,
-                style: res.style,
-                model: String::new(),
-            };
-            let chunk_tx_stream = chunk_tx.clone();
-            let ready_slot = Arc::new(Mutex::new(ready_tx.take()));
-            let sent_flag = Arc::new(std::sync::atomic::AtomicBool::new(sent_any));
-
-            let gen_res = if let Some(sg) = Arc::clone(&res.generator).as_streaming() {
-                let ready_cb = Arc::clone(&ready_slot);
-                let sent_cb = Arc::clone(&sent_flag);
-                let tx_cb = chunk_tx_stream.clone();
-                let on_chunk = Box::new(move |chunk: SpeechChunk| -> Result<(), ProviderError> {
-                    if chunk.pcm.is_empty() {
-                        return Ok(());
-                    }
-                    if let Some(tx) = ready_cb.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                        let r = if chunk.sample_rate == 0 {
-                            DEFAULT_PCM_RATE
-                        } else {
-                            chunk.sample_rate
-                        };
-                        let _ = tx.send(Ok(r));
-                    }
-                    sent_cb.store(true, std::sync::atomic::Ordering::Relaxed);
-                    tx_cb.send(Ok(chunk.pcm)).map_err(|_| {
-                        ProviderError::new(
-                            "speech",
-                            vesper_comms::media::ErrorKind::Unknown,
-                            "client disconnected",
-                        )
-                    })
-                });
-                tokio::time::timeout(SPEECH_TIMEOUT, sg.stream_speech(speech_req, Some(on_chunk)))
-                    .await
-            } else {
-                tokio::time::timeout(SPEECH_TIMEOUT, res.generator.generate_speech(speech_req))
-                    .await
-            };
-
-            ready_tx = ready_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-            sent_any = sent_flag.load(std::sync::atomic::Ordering::Relaxed);
-
-            match gen_res {
-                Ok(Ok(clip)) => {
-                    if !sent_any {
-                        let (pcm, rate) = match wav_data(&clip.data) {
-                            Some((p, r)) => (p.to_vec(), r),
-                            None => (clip.data.clone(), DEFAULT_PCM_RATE),
-                        };
-                        if let Some(tx) = ready_tx.take() {
-                            let _ = tx.send(Ok(rate));
-                        }
-                        let _ = chunk_tx.send(Ok(pcm));
-                    }
-                    cached_wav = Some(clip.data);
-                }
-                Ok(Err(pe)) => {
-                    if let Some(tx) = ready_tx.take() {
-                        let _ = tx.send(Err(ApiError::new(
-                            StatusCode::CONFLICT,
-                            ErrorCode::Conflict,
-                            pe.message,
-                        )));
-                    }
-                    return;
-                }
-                Err(_) => {
-                    if let Some(tx) = ready_tx.take() {
-                        let _ = tx.send(Err(ApiError::new(
-                            StatusCode::CONFLICT,
-                            ErrorCode::Conflict,
-                            "speech generation timed out",
-                        )));
-                    }
-                    return;
-                }
-            }
-        }
-
-        if let Some(tx) = ready_tx.take() {
-            let _ = tx.send(Ok(DEFAULT_PCM_RATE));
-        }
-
-        if let Some(wav) = cached_wav
-            && !wav.is_empty()
-            && let Err(e) = blobs
-                .put(
-                    bucket.as_ref(),
-                    &res.key,
-                    wav.as_slice(),
-                    wav.len() as u64,
-                    "audio/wav",
-                )
-                .await
-        {
-            tracing::warn!(key = %res.key, err = %e, "cache streamed reply speech");
-        }
-    });
-
-    let sample_rate = match ready_rx.await {
-        Ok(Ok(rate)) => rate,
-        Ok(Err(err)) => return Err(err),
-        Err(_) => {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                ErrorCode::Conflict,
-                "speech stream failed before audio started",
-            ));
-        }
-    };
-
-    let body = Body::from_stream(stream::unfold(chunk_rx, |mut rx| async move {
-        rx.recv().await.map(|item| (item, rx))
-    }));
-    Ok(speech_pcm_stream_response(
-        body,
-        sample_rate,
-        words,
-        CACHE_HEADER,
-    ))
+    Ok(speech_wav_response(clip.data, words, CACHE_HEADER))
 }
 
 // ---------------------------------------------------------------------------

@@ -50,14 +50,18 @@ pub struct Env {
 fn fake_harness() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
-        // The test binary is <target>/<profile>/deps/<name>; the fake goes in
-        // <target>/<profile>.
+        // The test binary is somewhere under <target>/<profile>/ (deps/<name>,
+        // or build/<crate>/<hash>/out/<name> with newer cargo's build-dir
+        // layout). <target> is the ancestor cargo marks with CACHEDIR.TAG;
+        // the fake goes in <target>/<profile>.
         let exe = std::env::current_exe().expect("test binary path");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile directory");
-        let target = profile_dir.parent().expect("target directory");
+        let target = exe
+            .ancestors()
+            .find(|d| d.join("CACHEDIR.TAG").is_file())
+            .or_else(|| exe.parent().and_then(Path::parent).and_then(Path::parent))
+            .expect("target directory");
+        let rel = exe.strip_prefix(target).expect("test binary under target");
+        let profile_dir = target.join(rel.components().next().expect("profile directory"));
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
         let mut build = Command::new(env!("CARGO"));
         build

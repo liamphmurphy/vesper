@@ -477,10 +477,13 @@ where
     Fut: std::future::Future<Output = T>,
     T: Send + 'static,
 {
+    // spawn_blocking starts a new task, so carry the request's knowledge
+    // viewer (a task-local) across explicitly.
+    let viewer = vesper_core::pageview::from();
     let handle = tokio::runtime::Handle::current();
     match tokio::task::spawn_blocking(move || {
         let local = tokio::task::LocalSet::new();
-        handle.block_on(local.run_until(f()))
+        handle.block_on(local.run_until(vesper_core::pageview::with(viewer, f())))
     })
     .await
     {
@@ -489,7 +492,7 @@ where
     }
 }
 
-fn secret_box_from_env() -> Result<Option<SecretBox>, ApiError> {
+pub(crate) fn secret_box_from_env() -> Result<Option<SecretBox>, ApiError> {
     let raw = std::env::var("SECRETS_KEY").unwrap_or_default();
     SecretBox::new(&raw).map_err(|e| ApiError::internal("secrets key", e))
 }
@@ -518,7 +521,7 @@ fn media_service(state: &AppState) -> Result<MediaService, ApiError> {
     ))
 }
 
-fn mail_service(state: &AppState) -> Result<MailService, ApiError> {
+pub(crate) fn mail_service(state: &AppState) -> Result<MailService, ApiError> {
     let box_opt = secret_box_from_env()?.map(Arc::new);
     Ok(MailService::new(state.pool.clone(), box_opt))
 }
@@ -529,12 +532,12 @@ fn connectors_service(state: &AppState) -> Result<ConnectorsService, ApiError> {
         .map_err(ApiError::from)
 }
 
-fn calendar_service(state: &AppState) -> Result<CalendarService, ApiError> {
+pub(crate) fn calendar_service(state: &AppState) -> Result<CalendarService, ApiError> {
     let secrets = secrets_service(state)?;
     Ok(CalendarService::new(state.pool.clone(), secrets))
 }
 
-fn recordings_service(state: &AppState) -> Result<RecordingsService, ApiError> {
+pub(crate) fn recordings_service(state: &AppState) -> Result<RecordingsService, ApiError> {
     let mut svc = RecordingsService::new(state.pool.clone());
     svc.blobs = Some(Arc::clone(&state.blobs));
     svc.bucket = ARTIFACT_BUCKET.to_owned();
@@ -542,7 +545,7 @@ fn recordings_service(state: &AppState) -> Result<RecordingsService, ApiError> {
     Ok(svc)
 }
 
-fn msgbridge_service(state: &AppState) -> MsgBridgeService {
+pub(crate) fn msgbridge_service(state: &AppState) -> MsgBridgeService {
     MsgBridgeService::new(Some(state.pool.clone()), Vec::new())
 }
 
@@ -1447,30 +1450,64 @@ async fn save_mail_attachment(
     let att = mail_service(&state)?
         .get_attachment(user.workspace_id, user.id, folder.trim(), uid, part.trim())
         .await?;
-    let detail = if req.detail.trim().is_empty() {
+    let invalid_file =
+        |msg: &str| ApiError::with_field(StatusCode::BAD_REQUEST, ErrorCode::Invalid, msg, "file");
+    // Go `keepFile`: checks the file, describes it, stores its bytes and
+    // records the item.
+    let size_bytes = i64::try_from(att.data.len()).unwrap_or(i64::MAX);
+    if size_bytes <= 0 {
+        return Err(invalid_file("the file is empty"));
+    }
+    if size_bytes > vesper_runner::runs::attachments::MAX_CHAT_ATTACHMENT_BYTES {
+        return Err(invalid_file("files are limited to 25 MB"));
+    }
+    let head = &att.data[..att.data.len().min(512)];
+    let ct =
+        vesper_runner::runs::files::file_type(&att.filename, head).map_err(|e| invalid_file(&e))?;
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(sum(size_bytes), 0)::bigint AS total FROM ( \
+           SELECT blob_key, size_bytes FROM chat_attachments WHERE chat_attachments.workspace_id = $1 AND chat_attachments.user_id = $2 AND source = 'generated' \
+           UNION \
+           SELECT blob_key, size_bytes FROM library_items WHERE library_items.workspace_id = $1 AND library_items.user_id = $2 \
+           UNION \
+           SELECT i.blob_key, i.size_bytes FROM workflow_step_images i JOIN workflow_runs r ON r.id = i.run_id WHERE r.workspace_id = $1 AND r.user_id = $2 \
+         ) stored",
+    )
+    .bind(user.workspace_id)
+    .bind(user.id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("library storage", e))?;
+    if stored + size_bytes > vesper_runner::runs::attachments::MAX_GENERATED_IMAGE_STORAGE_BYTES {
+        return Err(invalid_file(
+            "your Library is full (1 GB): remove items you no longer need",
+        ));
+    }
+    let title: String = if req.title.trim().is_empty() {
+        att.filename.trim().to_owned()
+    } else {
+        req.title.trim().to_owned()
+    }
+    .chars()
+    .take(vesper_runner::runs::library::MAX_LIBRARY_TITLE_RUNES)
+    .collect();
+    // The handler always names a detail (Go sets it before `keepFile`).
+    let detail: String = if req.detail.trim().is_empty() {
         format!("Saved from email ({} #{uid})", folder.trim())
     } else {
         req.detail.trim().to_owned()
-    };
-    let title = if req.title.trim().is_empty() {
-        att.filename.clone()
-    } else {
-        req.title.trim().to_owned()
-    };
-    let ct = if att.content_type.is_empty() {
-        "application/octet-stream".to_owned()
-    } else {
-        att.content_type.clone()
-    };
-    let blob_id = Uuid::new_v4();
-    let storage_key = format!("library/{}/{blob_id}", user.workspace_id);
-    let size_bytes = i64::try_from(att.data.len()).unwrap_or(i64::MAX);
+    }
+    .chars()
+    .take(200)
+    .collect();
+    let blob_key =
+        vesper_runner::runs::attachments::chat_attachment_key(user.workspace_id, user.id);
     let data_len = att.data.len() as u64;
     state
         .blobs
         .put(
             ARTIFACT_BUCKET,
-            &storage_key,
+            &blob_key,
             std::io::Cursor::new(att.data),
             data_len,
             &ct,
@@ -1479,7 +1516,7 @@ async fn save_mail_attachment(
         .map_err(|e| ApiError::internal("put attachment blob", e))?;
     let row = sqlx::query_as::<_, (Uuid, DateTime<Utc>)>(
         "INSERT INTO library_items \
-         (workspace_id, user_id, kind, source, title, detail, filename, content_type, size_bytes, storage_key) \
+         (workspace_id, user_id, kind, source, title, detail, filename, content_type, size_bytes, blob_key) \
          VALUES ($1, $2, 'file', 'upload', $3, $4, $5, $6, $7, $8) \
          RETURNING id, created_at",
     )
@@ -1490,25 +1527,31 @@ async fn save_mail_attachment(
     .bind(&att.filename)
     .bind(&ct)
     .bind(size_bytes)
-    .bind(&storage_key)
+    .bind(&blob_key)
     .fetch_one(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("insert library item", e))?;
+    .await;
+    let row = match row {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = state.blobs.delete(ARTIFACT_BUCKET, &blob_key).await;
+            return Err(ApiError::internal("insert library item", e));
+        }
+    };
 
-    Ok(json_no_store(
-        StatusCode::CREATED,
-        &json!({
-            "id": row.0,
-            "kind": "file",
-            "source": "upload",
-            "title": title,
-            "detail": detail,
-            "filename": att.filename,
-            "content_type": ct,
-            "size_bytes": size_bytes,
-            "created_at": row.1,
-        }),
-    ))
+    let mut item = json!({
+        "id": row.0,
+        "kind": "file",
+        "source": "upload",
+        "title": title,
+        "filename": att.filename,
+        "content_type": ct,
+        "size_bytes": size_bytes,
+        "created_at": row.1,
+    });
+    if !detail.is_empty() {
+        item["detail"] = json!(detail);
+    }
+    Ok(json_no_store(StatusCode::CREATED, &item))
 }
 
 #[derive(Debug, Default, Deserialize)]
