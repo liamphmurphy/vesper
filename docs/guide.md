@@ -596,7 +596,7 @@ trade-offs.
 | `rust/crates/vesper-http/` | Axum REST API, SSE events, auth and middleware |
 | `macos/` | Native Swift/AppKit/SwiftUI macOS app (`Vesper.app`), shared `VesperCore`, and offline Swift helpers (`vesper-pdf`, `vesper-embed`, `vesper-matte`) |
 | `ios/` | Native SwiftUI iPhone Companion app (`VesperCompanion`), Share Extension, and Widgets |
-| `design-worker/` | Headless Node rendering worker for the Design surface (`@resvg/resvg-js` + bundled fonts) |
+| `assets/` | Bundled Inter & Liberation fonts (used by in-process `vesper-design` rendering and `vesper-pdf`), logo SVG, and Dusk token stylesheet |
 | `deploy/` | Guest image builds (`agent-base`, `microvm`) |
 
 Agents can continue automatically when a provider's usage or rate limit is

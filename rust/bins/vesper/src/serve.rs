@@ -135,6 +135,12 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
     .await;
 
     state.anonymous_api = cfg.no_sign_in;
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    if let Some(fonts_dir) = crate::app_wiring::resolve_fonts_dir(exe_dir.as_deref()) {
+        state = state.with_pdf_fonts_dir(fonts_dir);
+    }
     if !cfg.design_worker_url.trim().is_empty() && !cfg.design_worker_token.trim().is_empty() {
         state = state.with_design_worker(
             cfg.design_worker_url.as_str(),

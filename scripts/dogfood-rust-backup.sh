@@ -163,7 +163,7 @@ Launch the Rust stack against this backup (leaving live data untouched):
   VESPER_RESOURCES_DIR="${res_dir}" \\
   VESPER_POSTGRES_BIN_DIR="${res_dir}/postgres/bin" \\
   VESPER_KERNEL_PATH="${res_dir}/images/vmlinux" \\
-  VESPER_DESIGN_WORKER_DIR="${res_dir}/design-worker" \\
+  VESPER_FONTS_DIR="${res_dir}/fonts" \\
   VESPER_VZ_BIN="${res_dir}/bin/vesper-vz" \\
   "${res_dir}/bin/vesper" app -data-dir "${abs_out}" -addr "127.0.0.1:${port}"
 
@@ -180,7 +180,7 @@ if [[ "$launch_stack" == "1" ]]; then
     VESPER_RESOURCES_DIR="${res_dir}" \
     VESPER_POSTGRES_BIN_DIR="${res_dir}/postgres/bin" \
     VESPER_KERNEL_PATH="${res_dir}/images/vmlinux" \
-    VESPER_DESIGN_WORKER_DIR="${res_dir}/design-worker" \
+    VESPER_FONTS_DIR="${res_dir}/fonts" \
     VESPER_VZ_BIN="${res_dir}/bin/vesper-vz" \
     "${res_dir}/bin/vesper" app -data-dir "${abs_out}" -addr "127.0.0.1:${port}"
 fi

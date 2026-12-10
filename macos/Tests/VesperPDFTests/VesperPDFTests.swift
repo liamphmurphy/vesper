@@ -103,9 +103,9 @@ struct VesperPDFRenderTests {
     }
 
     private static var fontsDir: String {
-        // macos/Tests/VesperPDFTests/ -> repo root -> design-worker/fonts
+        // macos/Tests/VesperPDFTests/ -> repo root -> assets/fonts
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "design-worker/fonts").path
+            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "assets/fonts").path
     }
 
     @Test("paginates, draws running bands and writes previews")

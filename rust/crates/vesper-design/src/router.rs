@@ -352,10 +352,15 @@ pub fn route_orthogonal(
         }
     };
     let pop = |heap: &mut Vec<(f64, usize)>| -> (f64, usize) {
+        let Some(last) = heap.pop() else {
+            return (0.0, 0);
+        };
+        if heap.is_empty() {
+            return last;
+        }
         let top = heap[0];
-        let last = heap.pop().unwrap();
-        if !heap.is_empty() {
-            heap[0] = last;
+        heap[0] = last;
+        {
             let mut i = 0;
             loop {
                 let l = 2 * i + 1;
@@ -485,7 +490,7 @@ fn on_edge(p: Pt2D, b: Box2D, tol: f64) -> bool {
         || (in_y && ((p.x - b.x).abs() <= tol || (p.x - b.x - b.w).abs() <= tol))
 }
 
-fn segment_hits(a: Pt2D, b: Pt2D, bx: Box2D) -> bool {
+pub fn segment_hits(a: Pt2D, b: Pt2D, bx: Box2D) -> bool {
     let x0 = a.x.min(b.x);
     let x1 = a.x.max(b.x);
     let y0 = a.y.min(b.y);
@@ -508,7 +513,7 @@ fn segment_hits(a: Pt2D, b: Pt2D, bx: Box2D) -> bool {
     false
 }
 
-fn points_still_fit(
+pub fn points_still_fit(
     pts: &[Pt2D],
     fb: Box2D,
     tb: Box2D,

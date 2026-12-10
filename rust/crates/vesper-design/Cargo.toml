@@ -1,0 +1,21 @@
+[package]
+name = "vesper-design"
+description = "Layer 0: portable Designs schema, Inter metrics, auto-layout, orthogonal routing, SVG export, Inspect codegen, Mermaid/SVG import, and optional resvg PNG rasterization."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+render = ["dep:resvg"]
+
+[dependencies]
+regex.workspace = true
+resvg = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

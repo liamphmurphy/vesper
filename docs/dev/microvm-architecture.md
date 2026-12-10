@@ -523,8 +523,8 @@ opens Vesper, already signed in.
   verification.
 - **Single origin without Caddy:** `vesper app` (`rust/bins/vesper`) serves `/api/*`, `/mcp*`,
   `/events` **in-process** (zero extra loopback proxy hop or SSE/MCP buffering),
-  rejects external `/internal/*` with `404`, and points `DESIGN_WORKER_URL` at the design worker
-  on `127.0.0.1:<port>/internal/designs`.
+  rejects external `/internal/*` with `404`, and renders/layouts/inspects/imports designs
+  in-process via `vesper-design` (no Node sidecar).
 - **Blobs without SeaweedFS:** `blob::Store` (`rust/crates/vesper-core/src/blob.rs`)
   uses a local-directory backend (`BLOB_DIR=<userData>/blobs`). Storing `<bucket>/<key>` with
   atomic temp-file rename + content-type sidecars and listing buckets

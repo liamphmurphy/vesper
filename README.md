@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="design-worker/assets/logo.svg" width="88" height="88" alt="Vesper logo" />
+  <img src="assets/logo.svg" width="88" height="88" alt="Vesper logo" />
   <h1>Vesper</h1>
   <p><strong>A native macOS frontier-model chat and workbench where your memory, personas, knowledge, and apps stay yours—no matter which harness runs underneath.</strong></p>
   <p>Talk with Claude, GPT, and Gemini models through their labs' own harnesses—<strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Antigravity</strong>—inside a native Apple Silicon Mac app built with Swift, SwiftUI, and AppKit. Switch harness mid-conversation, co-edit documents, decks, and designs with a persona beside you, or build persistent React + SQLite Custom Apps that live in your workspace.</p>
