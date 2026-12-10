@@ -162,6 +162,7 @@ pub struct MicroVmConfig {
     /// `http(s)://host:port` used when `api_handler` is unset.
     pub api_upstream: String,
     pub cache_store: Option<Arc<CacheStore>>,
+    pub git_mirror: Option<Arc<super::microvm_git::GitMirrorStore>>,
     pub cache_handler: Option<Router>,
     pub git_handler: Option<Router>,
     /// Defaults to `https://github.com`.
@@ -285,6 +286,8 @@ pub(crate) struct State {
     /// Coordinates single-flight OAuth refresh and live cross-VM credential
     /// distribution per `(scope, harness)`.
     pub(crate) auth_sync: AuthCoordinator,
+    /// Shared host bare git mirror backing `http://git.vesper.internal`.
+    pub(crate) git_mirror: Option<Arc<super::microvm_git::GitMirrorStore>>,
 }
 
 /// Runs each Vesper run in an isolated NIC-less Linux microVM.
@@ -520,6 +523,11 @@ pub(crate) fn release_holds(
 impl MicroVm {
     pub fn new(cfg: MicroVmConfig) -> MicroVm {
         let rev = cfg.nixpkgs_rev.trim().to_string();
+        let git_mirror = cfg.git_mirror.clone().or_else(|| {
+            cfg.cache_store
+                .as_ref()
+                .map(|c| super::microvm_git::GitMirrorStore::new(c.dir().join("git")))
+        });
         MicroVm {
             cfg: Arc::new(cfg),
             st: Arc::new(State {
@@ -538,6 +546,7 @@ impl MicroVm {
                     crate::engine::microvm_utility::MAX_CONCURRENT_USAGE_CHECKS,
                 ),
                 auth_sync: AuthCoordinator::new(),
+                git_mirror,
             }),
         }
     }
@@ -1405,7 +1414,8 @@ impl MicroVm {
             || !env_of(SSH_KEY_ENV).is_empty()
             || !self.cfg.git_upstream_base.is_empty()
         {
-            let default_proxy = super::microvm_git::GitUploadProxy;
+            let default_proxy =
+                super::microvm_git::GitUploadProxy::with_mirror(self.st.git_mirror.clone());
             let gp: &dyn GitProxy = self.cfg.git_proxy.as_deref().unwrap_or(&default_proxy);
             if let Some(eg) = &eg {
                 eg.set_git_handler(Some(gp.upload_proxy(&self.cfg.git_upstream_base, &git_pat)));

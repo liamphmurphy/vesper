@@ -24,7 +24,7 @@ use super::microvm_trust::apply_trust_env;
 use super::microvm_utility::limit_str;
 use super::sandbox_shared::{HOME_PATH, WORKSPACE_PATH};
 use crate::microvm::CacheStats;
-use crate::microvm::cache::CACHE_KIND_NIX;
+use crate::microvm::cache::{CACHE_KIND_GIT, CACHE_KIND_NIX};
 use crate::vmdeps::{
     MAX_REQUEST_PACKAGES, MAX_TOOLBOX_PACKAGES, PackageProgress, RequestProgress,
     normalize_nix_package_list, valid_nix_attr,
@@ -555,19 +555,41 @@ impl MicroVm {
 
     /// Live host pull-through cache disk usage and hit rates.
     pub fn cache_stats(&self) -> CacheStats {
-        self.cfg
+        let mut stats = self
+            .cfg
             .cache_store
             .as_ref()
             .map(|c| c.stats())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(gm) = &self.st.git_mirror {
+            let bucket = gm.stats();
+            stats.total_bytes = stats.total_bytes.saturating_add(bucket.bytes);
+            stats.buckets.push(bucket);
+        }
+        stats
     }
 
     /// Removes cached pull-through artifacts for `kind` (or all).
     pub fn prune_cache(&self, kind: &str) -> io::Result<(i64, usize)> {
-        match &self.cfg.cache_store {
-            None => Ok((0, 0)),
-            Some(c) => c.prune(kind).map_err(io::Error::other),
+        let trimmed = kind.trim();
+        if trimmed == CACHE_KIND_GIT {
+            return match &self.st.git_mirror {
+                Some(gm) => gm.prune_all(),
+                None => Ok((0, 0)),
+            };
         }
+        let (mut freed, mut removed) = match &self.cfg.cache_store {
+            None => (0, 0),
+            Some(c) => c.prune(trimmed).map_err(io::Error::other)?,
+        };
+        if (trimmed.is_empty() || trimmed == "all")
+            && let Some(gm) = &self.st.git_mirror
+        {
+            let (gf, gr) = gm.prune_all()?;
+            freed = freed.saturating_add(gf);
+            removed = removed.saturating_add(gr);
+        }
+        Ok((freed, removed))
     }
 
     /// Evicts stale and over-budget artifacts from `kind` using throttled
@@ -578,6 +600,12 @@ impl MicroVm {
         max_age: Duration,
         max_bytes: u64,
     ) -> io::Result<(i64, usize)> {
+        if kind.trim() == CACHE_KIND_GIT {
+            return match &self.st.git_mirror {
+                Some(gm) => gm.prune_lru(max_age, max_bytes),
+                None => Ok((0, 0)),
+            };
+        }
         match &self.cfg.cache_store {
             None => Ok((0, 0)),
             Some(c) => c

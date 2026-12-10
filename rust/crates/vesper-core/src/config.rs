@@ -127,6 +127,12 @@ pub struct RunnerConfig {
     /// Max age for unreferenced build cache artifacts in days
     /// (`RUNNER_BUILD_CACHE_MAX_AGE_DAYS`, default 14; 0 = unlimited).
     pub build_cache_max_age_days: u64,
+    /// Cap on the host bare git mirror cache in GiB
+    /// (`RUNNER_GIT_CACHE_MAX_GB`, default 10; 0 = unlimited).
+    pub git_cache_max_gb: u64,
+    /// Max age for unreferenced bare git mirrors in days
+    /// (`RUNNER_GIT_CACHE_MAX_AGE_DAYS`, default 30; 0 = unlimited).
+    pub git_cache_max_age_days: u64,
     pub macos: MacOsGuests,
 }
 
@@ -277,6 +283,8 @@ impl RunnerConfig {
             crates_cache_max_gb: 0,
             build_cache_max_gb: 0,
             build_cache_max_age_days: 0,
+            git_cache_max_gb: 0,
+            git_cache_max_age_days: 0,
             macos: MacOsGuests {
                 mode: String::new(),
                 image_dir: String::new(),
@@ -428,6 +436,18 @@ impl RunnerConfig {
             ));
         }
         self.build_cache_max_age_days = u64::try_from(build_max_age_days).unwrap_or(0);
+        let git_max_gb = env.int("RUNNER_GIT_CACHE_MAX_GB", 10)?;
+        if git_max_gb < 0 {
+            return Err(err("config: RUNNER_GIT_CACHE_MAX_GB can't be negative"));
+        }
+        self.git_cache_max_gb = u64::try_from(git_max_gb).unwrap_or(0);
+        let git_max_age_days = env.int("RUNNER_GIT_CACHE_MAX_AGE_DAYS", 30)?;
+        if git_max_age_days < 0 {
+            return Err(err(
+                "config: RUNNER_GIT_CACHE_MAX_AGE_DAYS can't be negative",
+            ));
+        }
+        self.git_cache_max_age_days = u64::try_from(git_max_age_days).unwrap_or(0);
         Ok(())
     }
 }

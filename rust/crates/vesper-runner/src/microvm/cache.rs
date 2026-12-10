@@ -41,6 +41,7 @@ pub const CACHE_KIND_NIX: &str = "nix";
 pub const CACHE_KIND_OCI: &str = "oci";
 pub const CACHE_KIND_CRATES: &str = "crates";
 pub const CACHE_KIND_BUILD: &str = "build";
+pub const CACHE_KIND_GIT: &str = "git";
 
 /// Throttles mtime updates on immutable cache hits so LRU/age eviction
 /// preserves actively used artifacts without per-hit syscall churn.
@@ -64,6 +65,12 @@ pub const DEFAULT_BUILD_CACHE_PER_REPO_MAX_BYTES: u64 = 6 << 30;
 
 /// Evicts unreferenced build cache objects older than 14 days.
 pub const DEFAULT_BUILD_CACHE_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 3600);
+
+/// Caps the host bare git mirror cache at 10 GiB.
+pub const DEFAULT_GIT_CACHE_MAX_BYTES: u64 = 10 << 30;
+
+/// Evicts unreferenced host bare git mirrors older than 30 days.
+pub const DEFAULT_GIT_CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// Max single compiled artifact object accepted by the WebDAV build cache (256 MiB).
 pub const MAX_BUILD_CACHE_OBJECT_BYTES: usize = 256 << 20;

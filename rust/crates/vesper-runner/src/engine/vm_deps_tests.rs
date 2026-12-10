@@ -668,7 +668,7 @@ async fn nix_cache_lru_sweep_throttled_hourly() {
     {
         let s = stub.state.lock().unwrap();
         assert_eq!(s.lru_prune_calls, 1);
-        assert_eq!(s.lru_prune_kinds, vec!["nix", "crates", "build"]);
+        assert_eq!(s.lru_prune_kinds, vec!["nix", "crates", "build", "git"]);
         assert_eq!(s.lru_max_age, DEFAULT_NIX_CACHE_MAX_AGE);
         assert_eq!(s.lru_max_bytes, DEFAULT_NIX_CACHE_MAX_BYTES);
     }
@@ -677,13 +677,13 @@ async fn nix_cache_lru_sweep_throttled_hourly() {
     *clock.lock().unwrap() += chrono::Duration::minutes(20);
     e.runner.prune_nix_cache_lru(&e.ctx).await;
     assert_eq!(stub.state.lock().unwrap().lru_prune_calls, 1);
-    assert_eq!(stub.state.lock().unwrap().lru_prune_kinds.len(), 3);
+    assert_eq!(stub.state.lock().unwrap().lru_prune_kinds.len(), 4);
 
     // Calling after 1 hour runs again.
     *clock.lock().unwrap() += chrono::Duration::minutes(45);
     e.runner.prune_nix_cache_lru(&e.ctx).await;
     assert_eq!(stub.state.lock().unwrap().lru_prune_calls, 2);
-    assert_eq!(stub.state.lock().unwrap().lru_prune_kinds.len(), 6);
+    assert_eq!(stub.state.lock().unwrap().lru_prune_kinds.len(), 8);
 
     e.finish().await;
 }

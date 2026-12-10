@@ -569,6 +569,10 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
                 .build_cache_max_age_days
                 .saturating_mul(24 * 3600),
         )),
+        git_cache_max_bytes: Some(cfg.runner.git_cache_max_gb.saturating_mul(1 << 30)),
+        git_cache_max_age: Some(Duration::from_secs(
+            cfg.runner.git_cache_max_age_days.saturating_mul(24 * 3600),
+        )),
         ..RunnerConfig::default()
     };
 
@@ -1357,6 +1361,10 @@ async fn run_app_with_db(
                 cfg.runner
                     .build_cache_max_age_days
                     .saturating_mul(24 * 3600),
+            )),
+            git_cache_max_bytes: Some(cfg.runner.git_cache_max_gb.saturating_mul(1 << 30)),
+            git_cache_max_age: Some(Duration::from_secs(
+                cfg.runner.git_cache_max_age_days.saturating_mul(24 * 3600),
             )),
             ..RunnerConfig::default()
         };

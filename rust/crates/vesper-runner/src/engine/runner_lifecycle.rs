@@ -168,6 +168,10 @@ pub struct Config {
     pub build_cache_max_bytes: Option<u64>,
     /// Max age for unreferenced Rust build cache objects (`RUNNER_BUILD_CACHE_MAX_AGE_DAYS`).
     pub build_cache_max_age: Option<Duration>,
+    /// Cap on the host bare git mirror cache in bytes (`RUNNER_GIT_CACHE_MAX_GB`).
+    pub git_cache_max_bytes: Option<u64>,
+    /// Max age for unreferenced bare git mirrors (`RUNNER_GIT_CACHE_MAX_AGE_DAYS`).
+    pub git_cache_max_age: Option<Duration>,
 }
 
 impl Config {

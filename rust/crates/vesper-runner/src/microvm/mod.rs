@@ -9,8 +9,9 @@ pub mod macos_image;
 pub mod vz_client;
 
 pub use cache::{
-    BuildCacheScope, CACHE_KIND_BUILD, CACHE_KIND_CRATES, CacheBucketStats, CacheOfflineOnly,
-    CacheStats, CacheStore, CacheStoreConfig, build_cache_repo_hash,
+    BuildCacheScope, CACHE_KIND_BUILD, CACHE_KIND_CRATES, CACHE_KIND_GIT, CacheBucketStats,
+    CacheOfflineOnly, CacheStats, CacheStore, CacheStoreConfig, DEFAULT_GIT_CACHE_MAX_AGE,
+    DEFAULT_GIT_CACHE_MAX_BYTES, build_cache_repo_hash,
 };
 pub use driver::{
     BoxFuture, ByteStream, DriveSpec, Driver, MacOsBoot, MemDriver, MemVm, VSockHandler,

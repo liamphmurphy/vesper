@@ -22,8 +22,9 @@ use super::execution::{Ctx, cancellable, control, db};
 use super::process::CONTROL_TIMEOUT;
 use super::runner_lifecycle::{Runner, short_id};
 use crate::microvm::cache::{
-    CACHE_KIND_CRATES, CACHE_KIND_NIX, DEFAULT_BUILD_CACHE_MAX_AGE, DEFAULT_BUILD_CACHE_MAX_BYTES,
-    DEFAULT_BUILD_CACHE_PER_REPO_MAX_BYTES, DEFAULT_CRATES_CACHE_MAX_BYTES,
+    CACHE_KIND_CRATES, CACHE_KIND_GIT, CACHE_KIND_NIX, DEFAULT_BUILD_CACHE_MAX_AGE,
+    DEFAULT_BUILD_CACHE_MAX_BYTES, DEFAULT_BUILD_CACHE_PER_REPO_MAX_BYTES,
+    DEFAULT_CRATES_CACHE_MAX_BYTES, DEFAULT_GIT_CACHE_MAX_AGE, DEFAULT_GIT_CACHE_MAX_BYTES,
     DEFAULT_NIX_CACHE_MAX_AGE, DEFAULT_NIX_CACHE_MAX_BYTES,
 };
 use crate::personas::store::get_persona;
@@ -921,6 +922,14 @@ impl Runner {
             .cfg
             .build_cache_max_age
             .unwrap_or(DEFAULT_BUILD_CACHE_MAX_AGE);
+        let git_max_bytes = self
+            .cfg
+            .git_cache_max_bytes
+            .unwrap_or(DEFAULT_GIT_CACHE_MAX_BYTES);
+        let git_max_age = self
+            .cfg
+            .git_cache_max_age
+            .unwrap_or(DEFAULT_GIT_CACHE_MAX_AGE);
 
         let mut any_removed = false;
 
@@ -988,6 +997,27 @@ impl Runner {
                 }
                 Ok(_) => {}
                 Err(err) => tracing::warn!(%err, "prune build cache LRU"),
+            }
+        }
+
+        if !git_max_age.is_zero() || git_max_bytes > 0 {
+            let lru_git = Arc::clone(&lru);
+            let pruned = tokio::task::spawn_blocking(move || {
+                lru_git.prune_cache_lru(CACHE_KIND_GIT, git_max_age, git_max_bytes)
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            match pruned {
+                Ok((freed, removed)) if removed > 0 => {
+                    tracing::info!(
+                        removed,
+                        freed_bytes = freed,
+                        "pruned stale host git mirror cache entries"
+                    );
+                    any_removed = true;
+                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!(%err, "prune git mirror cache LRU"),
             }
         }
 
