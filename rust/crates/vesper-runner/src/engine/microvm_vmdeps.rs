@@ -188,6 +188,34 @@ pub fn parse_nix_manifest(b: &[u8]) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// Maximum number of escalating `--priority` retries when `nix profile install`
+/// reports a file collision with an already-installed package.
+const MAX_NIX_PRIORITY_RETRIES: u32 = 10;
+
+/// Starting Nix priority for collision retries. Higher numbers mean lower
+/// precedence in Nix; starting at 50 stays below nixpkgs's standard wrapped
+/// toolchain priority (e.g. `rustc-wrapper` uses `meta.priority = 10`) so
+/// existing Space/explicit toolchains keep `bin/` precedence.
+const NIX_COLLISION_FALLBACK_PRIORITY: u32 = 50;
+
+/// Detects a Nix profile file-collision error and returns the conflicting
+/// priority (defaulting to Nix's default priority `5` when omitted), so the
+/// caller can retry at a lower priority (`conflicting + 1`).
+pub(crate) fn parse_nix_priority_conflict(detail: &str) -> Option<u32> {
+    if !detail.contains("already provides the following file")
+        && !detail.contains("conflicting packages have a priority")
+    {
+        return None;
+    }
+    if let Some(rest) = detail.split("priority of ").nth(1) {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = digits.parse::<u32>() {
+            return Some(n);
+        }
+    }
+    Some(5)
+}
+
 fn ms(since: Instant) -> i64 {
     i64::try_from(since.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
@@ -315,126 +343,160 @@ impl MicroVm {
         for pkg in clean {
             let (before_hits, before_misses) = self.nix_cache_counts();
             let pkg_start = Instant::now();
+            let mut priority: Option<u32> = None;
+            let mut retries = 0u32;
 
-            let mut args: Vec<String> = [
-                "nix",
-                "--extra-experimental-features",
-                "nix-command flakes",
-                "profile",
-                "install",
-            ]
-            .map(String::from)
-            .to_vec();
-            if allow_unfree {
-                args.push("--impure".into());
-            }
-            args.push(format!("{reference}#{pkg}"));
+            loop {
+                let mut args: Vec<String> = [
+                    "nix",
+                    "--extra-experimental-features",
+                    "nix-command flakes",
+                    "profile",
+                    "install",
+                ]
+                .map(String::from)
+                .to_vec();
+                if let Some(p) = priority {
+                    args.push("--priority".into());
+                    args.push(p.to_string());
+                }
+                if allow_unfree {
+                    args.push("--impure".into());
+                }
+                args.push(format!("{reference}#{pkg}"));
 
-            let req = ExecReq {
-                argv: args,
-                env: env.clone().into_iter().collect(),
-                dir: WORKSPACE_PATH.to_string(),
-                uid: 1000,
-                gid: 1000,
-                memory_limit_bytes: self.cfg.memory_mb << 20,
-                pids_limit: self.cfg.pids_limit,
-                cgroup_name: format!("vmdeps-{pkg}"),
-                ..ExecReq::default()
-            };
-            let started = within(
-                VM_DEPS_INSTALL_TIMEOUT,
-                or_cancelled(ctx, async {
-                    client.start_exec(&req).await.map_err(guest_err)
-                }),
-            )
-            .await;
-            let mut rp = match started {
-                Ok(rp) => rp,
-                Err(e) => {
+                let req = ExecReq {
+                    argv: args,
+                    env: env.clone().into_iter().collect(),
+                    dir: WORKSPACE_PATH.to_string(),
+                    uid: 1000,
+                    gid: 1000,
+                    memory_limit_bytes: self.cfg.memory_mb << 20,
+                    pids_limit: self.cfg.pids_limit,
+                    cgroup_name: format!("vmdeps-{pkg}"),
+                    ..ExecReq::default()
+                };
+                let started = within(
+                    VM_DEPS_INSTALL_TIMEOUT,
+                    or_cancelled(ctx, async {
+                        client.start_exec(&req).await.map_err(guest_err)
+                    }),
+                )
+                .await;
+                let mut rp = match started {
+                    Ok(rp) => rp,
+                    Err(e) => {
+                        progress.packages.push(PackageProgress {
+                            name: pkg.clone(),
+                            status: "failed".into(),
+                            duration_ms: ms(pkg_start),
+                            error: e.to_string(),
+                            ..PackageProgress::default()
+                        });
+                        progress.duration_ms = ms(started_all);
+                        progress.error = format!("install {pkg}: {e}");
+                        return Err(ProgressError {
+                            progress: Box::new(progress),
+                            error: e,
+                        });
+                    }
+                };
+                let _ = rp.stdin().close().await;
+                let out_task = limit_str(rp.take_stdout(), VM_DEPS_MAX_OUTPUT_BYTES);
+                let err_task = limit_str(rp.take_stderr(), VM_DEPS_MAX_OUTPUT_BYTES);
+                let waited = rp.wait().await;
+                let out_buf = out_task.await.unwrap_or_default();
+                let err_buf = err_task.await.unwrap_or_default();
+                rp.close();
+
+                let (code, wait_err) = match &waited {
+                    Ok(ex) => (ex.code, None),
+                    Err(e) => (0, Some(e.to_string())),
+                };
+                if waited.is_err() || code != 0 {
+                    let mut detail = String::from_utf8_lossy(&err_buf).trim().to_string();
+                    if detail.is_empty() {
+                        detail = String::from_utf8_lossy(&out_buf).trim().to_string();
+                    }
+                    if detail.is_empty()
+                        && let Some(w) = &wait_err
+                    {
+                        detail = w.clone();
+                    }
+                    if detail.is_empty() {
+                        detail = format!("exit status {code}");
+                    }
+                    if retries < MAX_NIX_PRIORITY_RETRIES
+                        && let Some(conflict_prio) = parse_nix_priority_conflict(&detail)
+                    {
+                        let next_prio = priority.map_or(
+                            conflict_prio
+                                .saturating_add(1)
+                                .max(NIX_COLLISION_FALLBACK_PRIORITY),
+                            |cur| cur.max(conflict_prio).saturating_add(1),
+                        );
+                        priority = Some(next_prio);
+                        retries += 1;
+                        continue;
+                    }
+                    let (after_hits, after_misses) = self.nix_cache_counts();
+                    let d_hits = i32::try_from(after_hits - before_hits).unwrap_or(0);
+                    let d_misses = i32::try_from(after_misses - before_misses).unwrap_or(0);
+                    progress.cache_hits += d_hits;
+                    progress.cache_misses += d_misses;
+                    let cache_state = if d_misses > 0 {
+                        "miss"
+                    } else if d_hits > 0 {
+                        "hit"
+                    } else {
+                        "unknown"
+                    };
+                    if detail.len() > 600 {
+                        let mut cut = detail.len() - 600;
+                        while !detail.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        detail = detail[cut..].to_string();
+                    }
                     progress.packages.push(PackageProgress {
                         name: pkg.clone(),
                         status: "failed".into(),
+                        cache_state: cache_state.into(),
                         duration_ms: ms(pkg_start),
-                        error: e.to_string(),
+                        error: detail.clone(),
                         ..PackageProgress::default()
                     });
                     progress.duration_ms = ms(started_all);
-                    progress.error = format!("install {pkg}: {e}");
+                    progress.error = format!("nix profile install {pkg} failed: {detail}");
+                    let error = io::Error::other(progress.error.clone());
                     return Err(ProgressError {
                         progress: Box::new(progress),
-                        error: e,
+                        error,
                     });
                 }
-            };
-            let _ = rp.stdin().close().await;
-            let out_task = limit_str(rp.take_stdout(), VM_DEPS_MAX_OUTPUT_BYTES);
-            let err_task = limit_str(rp.take_stderr(), VM_DEPS_MAX_OUTPUT_BYTES);
-            let waited = rp.wait().await;
-            let out_buf = out_task.await.unwrap_or_default();
-            let err_buf = err_task.await.unwrap_or_default();
-            rp.close();
 
-            let (after_hits, after_misses) = self.nix_cache_counts();
-            let d_hits = i32::try_from(after_hits - before_hits).unwrap_or(0);
-            let d_misses = i32::try_from(after_misses - before_misses).unwrap_or(0);
-            progress.cache_hits += d_hits;
-            progress.cache_misses += d_misses;
-            let cache_state = if d_misses > 0 {
-                "miss"
-            } else if d_hits > 0 {
-                "hit"
-            } else {
-                "unknown"
-            };
+                let (after_hits, after_misses) = self.nix_cache_counts();
+                let d_hits = i32::try_from(after_hits - before_hits).unwrap_or(0);
+                let d_misses = i32::try_from(after_misses - before_misses).unwrap_or(0);
+                progress.cache_hits += d_hits;
+                progress.cache_misses += d_misses;
+                let cache_state = if d_misses > 0 {
+                    "miss"
+                } else if d_hits > 0 {
+                    "hit"
+                } else {
+                    "unknown"
+                };
 
-            let (code, wait_err) = match &waited {
-                Ok(ex) => (ex.code, None),
-                Err(e) => (0, Some(e.to_string())),
-            };
-            if waited.is_err() || code != 0 {
-                let mut detail = String::from_utf8_lossy(&err_buf).trim().to_string();
-                if detail.is_empty() {
-                    detail = String::from_utf8_lossy(&out_buf).trim().to_string();
-                }
-                if detail.is_empty()
-                    && let Some(w) = &wait_err
-                {
-                    detail = w.clone();
-                }
-                if detail.is_empty() {
-                    detail = format!("exit status {code}");
-                }
-                if detail.len() > 600 {
-                    let mut cut = detail.len() - 600;
-                    while !detail.is_char_boundary(cut) {
-                        cut += 1;
-                    }
-                    detail = detail[cut..].to_string();
-                }
                 progress.packages.push(PackageProgress {
                     name: pkg.clone(),
-                    status: "failed".into(),
+                    status: "installed".into(),
                     cache_state: cache_state.into(),
                     duration_ms: ms(pkg_start),
-                    error: detail.clone(),
                     ..PackageProgress::default()
                 });
-                progress.duration_ms = ms(started_all);
-                progress.error = format!("nix profile install {pkg} failed: {detail}");
-                let error = io::Error::other(progress.error.clone());
-                return Err(ProgressError {
-                    progress: Box::new(progress),
-                    error,
-                });
+                break;
             }
-
-            progress.packages.push(PackageProgress {
-                name: pkg.clone(),
-                status: "installed".into(),
-                cache_state: cache_state.into(),
-                duration_ms: ms(pkg_start),
-                ..PackageProgress::default()
-            });
         }
 
         progress.duration_ms = ms(started_all);

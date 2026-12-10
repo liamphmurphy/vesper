@@ -1442,13 +1442,16 @@ impl MicroVm {
             gp.rewrite_instead_of_env(&mut env, &self.cfg.git_rewrite_from);
         }
         let pg_proxy_set = self.attach_playground_proxy(&spec, &mut env, eg.as_ref());
-        let repo_key = spec
-            .env
-            .get(HOST_REPO_KEY_ENV)
+        let explicit_repo_key = spec.env.get(HOST_REPO_KEY_ENV);
+        let repo_key = explicit_repo_key
             .map(|s| s.trim())
             .filter(|s| !s.is_empty());
         // Scope per-repo Rust build cache (sccache WebDAV) strictly on the host
         // via http::Extensions so guest VMs can never cross repo boundaries.
+        // Only clear an existing VM scope when HOST_REPO_KEY_ENV is explicitly
+        // passed empty (or caching is off): internal helper execs (git status,
+        // PR gate scans, etc.) omit HOST_REPO_KEY_ENV and must not clobber the
+        // active turn's sccache scope while cargo/clippy runs in the same VM.
         if let Some(eg) = &eg {
             if self.cache_handler().is_some()
                 && let Some(rk) = repo_key
@@ -1462,7 +1465,7 @@ impl MicroVm {
                     .or_insert_with(|| format!("http://{INTERNAL_CACHE_HOST}/build/rust/"));
                 env.entry("SCCACHE_IDLE_TIMEOUT".to_string())
                     .or_insert_with(|| "0".to_string());
-            } else {
+            } else if self.cache_handler().is_none() || explicit_repo_key.is_some() {
                 eg.set_build_cache_scope(None);
             }
         }

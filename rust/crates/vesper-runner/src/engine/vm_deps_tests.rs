@@ -49,6 +49,7 @@ struct StubInstallCall {
 #[derive(Default)]
 struct StubDepState {
     installed_calls: Vec<StubInstallCall>,
+    live_packages: Vec<String>,
     prewarmed: Vec<String>,
     batched_prewarms: Vec<Vec<String>>,
     pruned: Vec<String>,
@@ -143,7 +144,8 @@ impl RunDependencyBackend for StubDepBackend {
         _ctx: &'a CancellationToken,
         _run_id: &'a str,
     ) -> DriverFuture<'a, io::Result<Vec<String>>> {
-        Box::pin(async { Ok(Vec::new()) })
+        let pkgs = self.state.lock().unwrap().live_packages.clone();
+        Box::pin(async move { Ok(pkgs) })
     }
 
     fn prewarm_nix_package<'a>(
@@ -767,6 +769,117 @@ async fn chat_test_environment_script_includes_space_packages_without_repo() {
     assert!(
         script.contains("nixpkgs#cargo") && script.contains("nixpkgs#rustc"),
         "expected space packages in script, got:\n{script}"
+    );
+
+    e.finish().await;
+}
+
+#[tokio::test]
+async fn ensure_chat_nix_packages_reconciles_missing_live_profile_packages() {
+    let Some(mut e) = setup().await else { return };
+    let stub = Arc::new(StubDepBackend::default());
+    Arc::get_mut(&mut e.runner).unwrap().caps.run_deps = Some(stub.clone());
+
+    let ag = e.assistant().await;
+    let space = create_chat_space(
+        &e.pool,
+        &CreateChatSpaceParams {
+            workspace_id: e.ws,
+            user_id: e.me,
+            name: "Reconcile Space".into(),
+            description: String::new(),
+            color: "blue".into(),
+            instructions: String::new(),
+            persona_id: None,
+            connector_ids: vec![],
+            space_memory: true,
+            vm_deps: Some(json!({ "nix_packages": ["cargo", "rustc"] })),
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let run_row = create_run(
+        &e.pool,
+        &CreateRunParams {
+            workspace_id: e.ws,
+            agent_id: ag.id,
+            mode: "managed".into(),
+            state: "running".into(),
+            resolved_spec: json!({}),
+            definition_version_id: None,
+            harness: "local".into(),
+            model: "test".into(),
+            purpose: PURPOSE_CHAT.into(),
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let chat = create_chat_session(
+        &e.pool,
+        &CreateChatSessionParams {
+            workspace_id: e.ws,
+            title: "Reconcile Chat".into(),
+            created_by: e.me,
+            agent_id: ag.id,
+            harness: "local".into(),
+            model: "test".into(),
+            effort: String::new(),
+            auto_model: false,
+            persona_id: None,
+            hidden: false,
+            space_id: Some(space.id),
+            temporary: false,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    sqlx::query("UPDATE chat_sessions SET current_run_id = $1 WHERE id = $2")
+        .bind(run_row.id)
+        .bind(chat.id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO chat_vm_grants (chat_id, kind, value, scope) VALUES ($1, 'nix_package', 'fd', 'toolbox')",
+    )
+    .bind(chat.id)
+    .execute(&e.pool)
+    .await
+    .unwrap();
+
+    // Live VM profile currently has only rustc (e.g. after a rolled-back setup):
+    // reconciliation installs Space package cargo first, then granted fd.
+    stub.state.lock().unwrap().live_packages = vec!["nixpkgs#rustc".into()];
+    let vm_deps = e.runner.resolve_chat_vm_deps(&e.ctx, &run_row).await;
+    e.runner
+        .ensure_chat_nix_packages(&e.ctx, &run_row, &vm_deps)
+        .await;
+    {
+        let st = stub.state.lock().unwrap();
+        assert_eq!(st.installed_calls.len(), 1);
+        assert_eq!(st.installed_calls[0].packages, vec!["cargo", "fd"]);
+    }
+
+    // Once all 3 packages are present in the live manifest (under pinned or
+    // unpinned flake URLs), reconciliation is a no-op.
+    {
+        let mut st = stub.state.lock().unwrap();
+        st.installed_calls.clear();
+        st.live_packages = vec![
+            "github:NixOS/nixpkgs/c555305#cargo".into(),
+            "nixpkgs#rustc".into(),
+            "nixpkgs#fd".into(),
+        ];
+    }
+    e.runner
+        .ensure_chat_nix_packages(&e.ctx, &run_row, &vm_deps)
+        .await;
+    assert!(
+        stub.state.lock().unwrap().installed_calls.is_empty(),
+        "reconciliation must be a no-op when live manifest already contains all packages"
     );
 
     e.finish().await;

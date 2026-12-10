@@ -221,6 +221,33 @@ fn recipe_nix_packages() {
 }
 
 #[test]
+fn recipe_nix_install_script_orders_priority_first_and_retries_collisions() {
+    let r = Recipe {
+        nix_packages: vec![
+            "nixpkgs#cargo".into(),
+            "nixpkgs#hyperfine".into(),
+            "nixpkgs#rustc".into(),
+            "nixpkgs#rustup".into(),
+        ],
+        ..Recipe::default()
+    };
+    let script = r.nix_install_script_ordered(&["nixpkgs#rustc".into(), "nixpkgs#cargo".into()]);
+    // Priority-first (Space/persona) packages come ahead of remaining repo recipe packages.
+    assert!(
+        script.contains(
+            "nix profile install 'nixpkgs#rustc' 'nixpkgs#cargo' 'nixpkgs#hyperfine' 'nixpkgs#rustup' || {"
+        ),
+        "{script}"
+    );
+    // Fallback installs per package and retries priority collisions at lower Nix priorities.
+    assert!(
+        script.contains("already provides the following file")
+            && script.contains("nix profile install --priority \"$_vesper_prio\" \"$_vesper_pkg\""),
+        "{script}"
+    );
+}
+
+#[test]
 fn recipe_json_matches_go() {
     let r: Recipe =
         serde_json::from_str(r#"{"services":null,"nix_packages":["nixpkgs#jq"]}"#).unwrap();

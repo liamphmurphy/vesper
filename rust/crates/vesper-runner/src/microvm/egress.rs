@@ -555,6 +555,15 @@ impl Egress {
         st.build_cache_scope = scope;
     }
 
+    /// Returns the currently active host-enforced `/build/rust/` cache scope.
+    pub fn build_cache_scope(&self) -> Option<BuildCacheScope> {
+        self.dyn_state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .build_cache_scope
+            .clone()
+    }
+
     pub fn set_git_handler(&self, handler: Option<Router>) {
         let mut st = self.dyn_state.write().unwrap_or_else(|e| e.into_inner());
         st.git_handler = handler;

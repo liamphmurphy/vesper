@@ -1044,5 +1044,53 @@ async fn start_wires_cargo_pull_through_and_scoped_sccache_env() {
         "unscoped run must not set SCCACHE_WEBDAV_ENDPOINT"
     );
 
+    // 3. A helper exec without HOST_REPO_KEY_ENV in the SAME scoped VM must not
+    // clear the VM's active build_cache_scope (otherwise concurrent sccache calls
+    // hit HTTP 403), whereas an explicit empty HOST_REPO_KEY_ENV clears it.
+    let helper = b
+        .start_process(
+            &ctx,
+            "r-cargo-scoped",
+            ExecSpec {
+                argv: vec!["true".into()],
+                ..ExecSpec::default()
+            },
+        )
+        .await
+        .expect("start unscoped helper in scoped VM");
+    drain(&*helper);
+    assert_eq!(helper.wait().await.expect("wait helper"), 0);
+    let eg = {
+        let rvm = run_vm_of(&b, "r-cargo-scoped");
+        rvm.st.lock().await.egress.clone().expect("egress present")
+    };
+    assert_eq!(
+        eg.build_cache_scope().map(|s| s.repo_key),
+        Some(crate::microvm::build_cache_repo_hash(
+            "https://github.com/acme/alpha.git"
+        )),
+        "helper exec omitting HOST_REPO_KEY_ENV must preserve active build_cache_scope"
+    );
+    let mut clear_env = HashMap::new();
+    clear_env.insert(HOST_REPO_KEY_ENV.to_string(), String::new());
+    let cleared = b
+        .start_process(
+            &ctx,
+            "r-cargo-scoped",
+            ExecSpec {
+                argv: vec!["true".into()],
+                env: clear_env,
+                ..ExecSpec::default()
+            },
+        )
+        .await
+        .expect("start explicit clear");
+    drain(&*cleared);
+    assert_eq!(cleared.wait().await.expect("wait cleared"), 0);
+    assert!(
+        eg.build_cache_scope().is_none(),
+        "explicit empty HOST_REPO_KEY_ENV must clear build_cache_scope"
+    );
+
     b.close().await.expect("close");
 }
