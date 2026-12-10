@@ -897,31 +897,37 @@ async fn run_sandboxed_command(
         }
     };
 
-    let wait_all = async {
-        let (status, (), ()) = tokio::join!(child.wait(), pump_out, pump_err);
-        status
+    let outcome = {
+        let wait_all = async {
+            let (status, (), ()) = tokio::join!(child.wait(), pump_out, pump_err);
+            status
+        };
+        match timeout {
+            Some(limit) => tokio::select! {
+                res = wait_all => Ok(res),
+                () = ctx.cancelled() => {
+                    kill_process_group(pid);
+                    Err("cancelled")
+                }
+                () = tokio::time::sleep(limit) => {
+                    kill_process_group(pid);
+                    Err("timeout")
+                }
+            },
+            None => tokio::select! {
+                res = wait_all => Ok(res),
+                () = ctx.cancelled() => {
+                    kill_process_group(pid);
+                    Err("cancelled")
+                }
+            },
+        }
     };
 
-    let outcome = match timeout {
-        Some(limit) => tokio::select! {
-            res = wait_all => Ok(res),
-            () = ctx.cancelled() => {
-                kill_process_group(pid);
-                Err("cancelled")
-            }
-            () = tokio::time::sleep(limit) => {
-                kill_process_group(pid);
-                Err("timeout")
-            }
-        },
-        None => tokio::select! {
-            res = wait_all => Ok(res),
-            () = ctx.cancelled() => {
-                kill_process_group(pid);
-                Err("cancelled")
-            }
-        },
-    };
+    if outcome.is_err() {
+        // Reap the killed process group leader immediately so no zombie lingers.
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    }
 
     match outcome {
         Ok(Ok(status)) => {
@@ -1431,6 +1437,93 @@ mod tests {
         // 8. remove_run cleans up staging directory.
         sb.remove_run("run-123").await;
         assert!(!sb.run_root("run-123").unwrap().exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sandbox_cancel_kills_entire_process_group_including_grandchildren() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let sb = test_sandbox(tmp.path());
+        let app = sb.handler("run-killpg", Some("github.com/acme/killpg"));
+        let pid_file = tmp.path().join("grandchild.pid");
+
+        // Spawn a background grandchild (`sleep 60`) in the same process group
+        // and record its PID so we can assert `killpg(SIGKILL)` kills it too.
+        let script = format!("sleep 60 & echo $! > '{}' ; wait", pid_file.display());
+        let exec_req = MacExecReq {
+            argv: vec!["/bin/sh".into(), "-c".into(), script],
+            ..Default::default()
+        };
+        let app_c = app.clone();
+        let exec_task = tokio::spawn(async move {
+            let resp = app_c
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(MAC_PATH_EXEC)
+                        .body(Body::from(serde_json::to_vec(&exec_req).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap()
+        });
+
+        // Wait until the grandchild PID file appears.
+        let mut grandchild_pid: Option<i32> = None;
+        for _ in 0..100 {
+            if let Ok(raw) = std::fs::read_to_string(&pid_file)
+                && let Ok(p) = raw.trim().parse::<i32>()
+                && p > 0
+            {
+                grandchild_pid = Some(p);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let gpid = grandchild_pid.expect("grandchild pid should be recorded");
+
+        // Cancel the run via HostSandboxMac::stop -> triggers ctx.cancel() -> killpg(SIGKILL).
+        sb.stop("run-killpg").await;
+        let frames = tokio::time::timeout(Duration::from_secs(5), exec_task)
+            .await
+            .expect("exec should terminate promptly after stop")
+            .expect("join");
+        let mut saw_cancel_exit = false;
+        let mut cur = std::io::Cursor::new(frames.as_ref());
+        while let Ok(f) = read_frame(&mut cur).await {
+            if f.frame_type == FRAME_EXEC_EXIT {
+                let ex: ExecExit = serde_json::from_slice(&f.data).unwrap();
+                assert_ne!(ex.code, 0);
+                assert!(
+                    ex.error.contains("cancelled"),
+                    "unexpected error: {}",
+                    ex.error
+                );
+                saw_cancel_exit = true;
+            }
+        }
+        assert!(
+            saw_cancel_exit,
+            "expected FRAME_EXEC_EXIT after cancellation"
+        );
+
+        // Verify grandchild is dead (kill(gpid, 0) fails with ESRCH within 1s).
+        let mut dead = false;
+        for _ in 0..50 {
+            let rc = unsafe { libc::kill(gpid, 0) };
+            if rc != 0 {
+                dead = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            dead,
+            "grandchild pid {gpid} survived process-group cancellation"
+        );
     }
 
     #[cfg(target_os = "macos")]
