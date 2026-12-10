@@ -26,6 +26,7 @@ pub fn sh_nav_native_screen_host_group(screen: String) -> String {
         "chat" | "chatDetail" => "chat".to_string(),
         "prWorkbench" | "prWorkbenchDetail" => "prWorkbench".to_string(),
         "warRoom" | "warRoomDetail" => "warRoom".to_string(),
+        "desktops" | "desktopDetail" => "desktops".to_string(),
         _ => screen,
     }
 }
@@ -37,7 +38,7 @@ pub fn sh_nav_native_screen_area(screen: String) -> Option<String> {
         "home" | "workflows" | "workflowEditor" | "workflowRun" | "scheduled" | "learn"
         | "learnCourse" | "reports" | "http" | "dev" | "appsRedirect" | "customApp"
         | "recorder" | "evals" | "prWorkbench" | "prWorkbenchDetail" | "warRoom"
-        | "warRoomDetail" => "home",
+        | "warRoomDetail" | "desktops" | "desktopDetail" => "home",
         "chat" | "chatDetail" | "rootLanding" => "chat",
         "spacesHome" | "spaceNew" | "spaceDetail" => "spaces",
         "knowledge" | "knowledgeGraph" | "knowledgePage" | "slidesEditor" | "designEditor" => {

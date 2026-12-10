@@ -167,6 +167,12 @@ pub fn sh_ws_apps_tool_entries(
             icon: "plug".into(),
             tier: "secondary".into(),
         },
+        ShWsToolEntry {
+            href: "/desktops".into(),
+            label: "Desktops".into(),
+            icon: "server".into(),
+            tier: "secondary".into(),
+        },
     ];
     if dev_workspace_enabled {
         tools.push(ShWsToolEntry {

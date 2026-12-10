@@ -1,6 +1,7 @@
 //! Module root for `domains/engineering/tools`.
 //! Exposes a single coarse JSON FFI entry point `en_tools_call` so UniFFI bindings stay compact.
 
+pub mod desktop_viewer;
 pub mod dev_terminal;
 pub mod http_client;
 pub mod run_files;
