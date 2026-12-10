@@ -115,10 +115,8 @@ fn local_hostname() -> String {
     String::new()
 }
 
-#[allow(deprecated)]
-fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    // Workspace `rustls` enables the `ring` feature without `aws-lc-rs`.
-    Arc::new(rustls::crypto::ring::default_provider())
+fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// Running companion HTTPS server handle.
@@ -146,7 +144,7 @@ impl CompanionTlsServer {
             .context("join companion cert task")?
             .context("companion tls cert")?;
 
-        let provider = ring_provider();
+        let provider = tls_provider();
         let cert = CertificateDer::from(mat.cert_der);
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(mat.key_pkcs8_der));
         let mut server_cfg = rustls::ServerConfig::builder_with_provider(provider)
@@ -233,7 +231,7 @@ mod tests {
         roots
             .add(CertificateDer::from(mat.cert_der))
             .expect("add self-signed root");
-        let client_cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
+        let client_cfg = rustls::ClientConfig::builder_with_provider(tls_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)
@@ -243,6 +241,14 @@ mod tests {
         let connector = TlsConnector::from(Arc::new(client_cfg));
         let server_name = ServerName::try_from("localhost").unwrap();
         let mut tls = connector.connect(server_name, tcp).await.unwrap();
+        assert_eq!(
+            tls.get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .map(|g| g.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768),
+            "companion TLS 1.3 should negotiate hybrid post-quantum X25519MLKEM768"
+        );
 
         // Companion listener intentionally accepts non-loopback Host headers (e.g. Tailscale MagicDNS).
         tls.write_all(
