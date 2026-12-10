@@ -10,17 +10,20 @@ import VesperCore
 struct DesktopCanvasView: NSViewRepresentable {
     let connection: DesktopConnection
     let interactive: Bool
+    var autoTakeOverOnInput: Bool = false
     let onTakeOver: (() -> Void)?
 
     func makeNSView(context: Context) -> DesktopMetalNSView {
         let view = DesktopMetalNSView(connection: connection)
         view.interactive = interactive
+        view.autoTakeOverOnInput = autoTakeOverOnInput
         view.onTakeOver = onTakeOver
         return view
     }
 
     func updateNSView(_ nsView: DesktopMetalNSView, context: Context) {
         nsView.interactive = interactive
+        nsView.autoTakeOverOnInput = autoTakeOverOnInput
         nsView.onTakeOver = onTakeOver
         nsView.attach(connection: connection)
     }
@@ -71,6 +74,7 @@ fragment float4 desktop_fragment(VertexOut in [[stage_in]],
 @MainActor
 final class DesktopMetalNSView: MTKView, MTKViewDelegate {
     var interactive = true
+    var autoTakeOverOnInput = false
     var onTakeOver: (() -> Void)?
 
     private weak var connection: DesktopConnection?
@@ -275,6 +279,9 @@ final class DesktopMetalNSView: MTKView, MTKViewDelegate {
                 onTakeOver?()
                 return
             }
+            if autoTakeOverOnInput {
+                onTakeOver?()
+            }
         }
         guard interactive else { return }
         sendPointerLocation(for: event)
@@ -309,6 +316,9 @@ final class DesktopMetalNSView: MTKView, MTKViewDelegate {
         guard interactive else {
             onTakeOver?()
             return
+        }
+        if autoTakeOverOnInput {
+            onTakeOver?()
         }
         connection?.syncHostClipboardIfChanged()
         connection?.sendKey(macosKeyCode: event.keyCode, pressed: true)
