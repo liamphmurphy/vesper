@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod domains;
+pub mod ffi_guard;
 pub mod layout;
 pub mod markdown;
 pub mod rich_blocks;

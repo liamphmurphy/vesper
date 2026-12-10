@@ -378,9 +378,10 @@ fn extract_kotlin_call_ref(
         }
         "navigation_expression" => {
             let count = callee.named_child_count();
-            if count >= 2 {
-                let target = callee.named_child(0).unwrap();
-                let suffix = callee.named_child(count - 1).unwrap();
+            if count >= 2
+                && let Some(target) = callee.named_child(0)
+                && let Some(suffix) = callee.named_child(count - 1)
+            {
                 let sym = node_text(suffix, src).trim().trim_start_matches('.');
                 let container = node_text(target, src)
                     .trim()

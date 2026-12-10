@@ -140,20 +140,30 @@ pub struct ElkGraph {
 /// Computes deterministic layered layout for a typed `ElkGraph`.
 #[uniffi::export]
 pub fn elk_layout_graph(graph: ElkGraph) -> Result<ElkGraph, ElkError> {
-    layout_graph_impl(graph)
+    crate::ffi_guard::catch_ffi_result(
+        "elk_layout_graph",
+        || layout_graph_impl(graph),
+        |message| ElkError::LayoutFailed { message },
+    )
 }
 
 /// Computes deterministic layered layout from an ELK JSON string, returning laid-out ELK JSON.
 #[uniffi::export]
 pub fn elk_layout_json(graph_json: String) -> Result<String, ElkError> {
-    let graph: ElkGraph =
-        serde_json::from_str(&graph_json).map_err(|e| ElkError::InvalidInput {
-            message: e.to_string(),
-        })?;
-    let laid = layout_graph_impl(graph)?;
-    serde_json::to_string(&laid).map_err(|e| ElkError::LayoutFailed {
-        message: e.to_string(),
-    })
+    crate::ffi_guard::catch_ffi_result(
+        "elk_layout_json",
+        || {
+            let graph: ElkGraph =
+                serde_json::from_str(&graph_json).map_err(|e| ElkError::InvalidInput {
+                    message: e.to_string(),
+                })?;
+            let laid = layout_graph_impl(graph)?;
+            serde_json::to_string(&laid).map_err(|e| ElkError::LayoutFailed {
+                message: e.to_string(),
+            })
+        },
+        |message| ElkError::LayoutFailed { message },
+    )
 }
 
 // MARK: - Options & Geometry
