@@ -14,7 +14,22 @@ mod tests;
 /// in chat ticket keys and `[n]` citations for the numbers in `citations`), then a GFM parse.
 #[uniffi::export]
 pub fn parse_markdown(markdown: String, chat: bool, citations: Vec<i64>) -> MdDocument {
-    parse::parse(&source::prepare(&markdown, chat, &citations))
+    crate::ffi_guard::catch_ffi_unwind(
+        "parse_markdown",
+        || parse::parse(&source::prepare(&markdown, chat, &citations)),
+        |_| MdDocument {
+            blocks: if markdown.is_empty() {
+                Vec::new()
+            } else {
+                vec![MdBlock::Paragraph {
+                    inlines: vec![MdInline::Text {
+                        text: markdown.clone(),
+                    }],
+                }]
+            },
+            footnotes: Vec::new(),
+        },
+    )
 }
 
 /// Returns a safe UTF-8 byte offset at a top-level block boundary where `markdown` can be split

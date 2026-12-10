@@ -50,6 +50,7 @@ fn scroll_at(col: u16, row: u16, up: bool) -> MouseEvent {
     }
 }
 
+#[allow(clippy::panic)]
 fn click_target(app: &mut App, target: &ClickTarget) -> Vec<AppEffect> {
     let rect = app
         .hit_map

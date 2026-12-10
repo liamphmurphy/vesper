@@ -699,7 +699,9 @@ fn apply_delta_locked(
     }
 
     let (should_flush_now, display, has_non_ws_raw, turn_run_id, turn_turn_id) = {
-        let turn = inner.turns.get_mut(&chat_id).expect("turn inserted above");
+        let Some(turn) = inner.turns.get_mut(&chat_id) else {
+            return None;
+        };
         let turn_changed = !delta.turn_id.is_empty() && delta.turn_id != turn.turn_id;
         if !turn_changed && delta.seq > 0 && delta.seq <= turn.last_seq {
             return None;

@@ -138,6 +138,17 @@ pub fn rb_streaming_rich_fence_languages() -> Vec<String> {
 /// until their closing delimiter arrives.
 #[uniffi::export]
 pub fn rb_streaming_prepare_for_display(raw: String) -> RbStreamingMarkdownDisplay {
+    crate::ffi_guard::catch_ffi_unwind(
+        "rb_streaming_prepare_for_display",
+        || streaming_prepare_for_display_impl(&raw),
+        |_| RbStreamingMarkdownDisplay {
+            markdown: raw.clone(),
+            pending_rich_block: None,
+        },
+    )
+}
+
+fn streaming_prepare_for_display_impl(raw: &str) -> RbStreamingMarkdownDisplay {
     if raw.is_empty() {
         return RbStreamingMarkdownDisplay {
             markdown: String::new(),
@@ -163,7 +174,7 @@ pub fn rb_streaming_prepare_for_display(raw: String) -> RbStreamingMarkdownDispl
             }
         }
         return RbStreamingMarkdownDisplay {
-            markdown: raw,
+            markdown: raw.to_string(),
             pending_rich_block: None,
         };
     }
@@ -245,7 +256,7 @@ pub fn rb_streaming_prepare_for_display(raw: String) -> RbStreamingMarkdownDispl
             };
         }
         return RbStreamingMarkdownDisplay {
-            markdown: raw,
+            markdown: raw.to_string(),
             pending_rich_block: None,
         };
     };
@@ -294,7 +305,7 @@ pub fn rb_streaming_prepare_for_display(raw: String) -> RbStreamingMarkdownDispl
     let mut base = if stripped_silent_fence {
         visible_lines.join("\n")
     } else {
-        raw
+        raw.to_string()
     };
     if !base.ends_with('\n') {
         base.push('\n');
