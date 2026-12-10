@@ -64,7 +64,7 @@ public struct StackHealth: Sendable, Equatable {
 
 #if os(macOS)
 // The public surface the app target uses to run the bundled `vesper app` (docs/dev/native-mac-app.md,
-// "Shell ↔ Go"). The window code depends only on this file's public API; the implementation fills
+// "Shell ↔ Rust"). The window code depends only on this file's public API; the implementation fills
 // in the bodies.
 
 /// Knobs for the controller. The defaults are what the app uses; tests and the integration test override them.
@@ -282,7 +282,7 @@ public final class StackController {
         }
         let launch = StackLaunch(
             resources: resources, dataDirectory: dataDirectory, secretsKey: secretsKey, port: options.port,
-            nodeBin: StackLaunch.resolveNode(resources: resources, environment: env), rootfsUrl: rootfsUrl,
+            rootfsUrl: rootfsUrl,
             runnerSlots: runnerSlotsOverride, extraCaFiles: extraCaFilesOverride,
             companionAddr: companionAddrOverride
         )

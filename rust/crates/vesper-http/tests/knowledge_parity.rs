@@ -647,7 +647,7 @@ async fn design_render_uses_the_worker_the_app_supervisor_handed_over() {
             Method::POST,
             "/api/v1/designs",
             &cookie,
-            Some(json!({"title": "Poster"})),
+            Some(json!({"title": "Poster", "starter": "diagram"})),
         )
         .await;
         assert_eq!(st, StatusCode::CREATED, "{out}");
@@ -655,13 +655,21 @@ async fn design_render_uses_the_worker_the_app_supervisor_handed_over() {
     };
     let url = format!("/api/v1/designs/{design}/render");
 
-    // Without the supervisor's worker (and no env token) the renderer is off.
+    // By default, the in-process Rust design engine renders natively without an external worker.
     let app = router(f.state.clone());
     let cookie = sign_in(&app, &f).await;
-    let (st, _) = call(&app, Method::GET, &url, &cookie, None).await;
-    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    let req = Request::builder()
+        .uri(&url)
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let native_resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(native_resp.status(), StatusCode::OK);
+    assert_eq!(native_resp.headers()["content-type"], "image/png");
+    let native_bytes = to_bytes(native_resp.into_body(), usize::MAX).await.unwrap();
+    assert!(native_bytes.len() > 8 && &native_bytes[1..4] == b"PNG");
 
-    // With it handed to the state, the route renders through that URL and token.
+    // When an explicit remote override is set on state, the route renders through that URL and token.
     let state = f
         .state
         .clone()

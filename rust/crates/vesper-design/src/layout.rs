@@ -666,20 +666,20 @@ fn wrap_text(paragraphs: &[DesignParagraph], inner_w: f64) -> WrappedText {
     }
 }
 
-fn path_coord_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(-?[\d.]+(?:[eE]-?\d+)?)[ ,]+(-?[\d.]+(?:[eE]-?\d+)?)")
-            .expect("valid path coord regex")
-    })
+fn path_coord_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(-?[\d.]+(?:[eE]-?\d+)?)[ ,]+(-?[\d.]+(?:[eE]-?\d+)?)").ok())
+        .as_ref()
 }
 
 fn offset_path_d(d: &str, dx: f64, dy: f64) -> String {
-    let re = path_coord_regex();
+    let Some(re) = path_coord_regex() else {
+        return d.to_string();
+    };
     let mut out = String::with_capacity(d.len());
     let mut last_end = 0;
     for cap in re.captures_iter(d) {
-        let m = cap.get(0).unwrap();
+        let Some(m) = cap.get(0) else { continue };
         out.push_str(&d[last_end..m.start()]);
         if let (Ok(xv), Ok(yv)) = (cap[1].parse::<f64>(), cap[2].parse::<f64>()) {
             out.push_str(&format!("{} {}", round2(dx + xv), round2(dy + yv)));

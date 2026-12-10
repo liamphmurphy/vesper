@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 
 const INTER_METRICS_JSON: &str =
-    include_str!("../../../../../macos/Sources/VesperCore/Resources/designs/inter-metrics.json");
+    include_str!("../../../../macos/Sources/VesperCore/Resources/designs/inter-metrics.json");
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct LineDecoMetrics {

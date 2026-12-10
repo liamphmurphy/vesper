@@ -1,9 +1,9 @@
 # Vesper developer tasks. `make help` lists them.
-# Vesper ships as the native macOS app (`make mac-app`); `make dev` runs the API and
-# headless design worker on the host against a local Postgres for development.
+# Vesper ships as the native macOS app (`make mac-app`); `make dev` runs the Rust API
+# on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen-check test test-server-changed test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-server lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic build build-server build-rust build-rust-server reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic build build-rust build-rust-server reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -15,7 +15,6 @@ dev-infra-stop: ## Stop the local dev Postgres (data is kept)
 	@scripts/dev-postgres.sh stop
 
 API_PORT ?= 8000
-WORKER_PORT ?= 3000
 # A key in the environment wins over .env.
 SECRETS_KEY ?= $(shell sed -n 's/^SECRETS_KEY=//p' .env 2>/dev/null)
 export SECRETS_KEY
@@ -26,8 +25,8 @@ export RUNNER_MAX_CONCURRENT API_PORT
 signin: ## Print a one-time link that signs a browser in to Vesper (against the dev database)
 	WEB_URL=$${WEB_URL:-http://localhost:$(API_PORT)} cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- sign-in-link
 
-stop-dev: ## Kill whatever is listening on the API and design worker ports (left over from an earlier run)
-	@for port in $(API_PORT) $(WORKER_PORT); do \
+stop-dev: ## Kill whatever is listening on the API port (left over from an earlier run)
+	@for port in $(API_PORT); do \
 	  pids=$$(lsof -nP -tiTCP:$$port -sTCP:LISTEN 2>/dev/null); \
 	  [ -z "$$pids" ] && continue; \
 	  for pid in $$pids; do echo "stopping existing process on :$$port — $$(ps -o command= -p $$pid)"; done; \
@@ -36,56 +35,22 @@ stop-dev: ## Kill whatever is listening on the API and design worker ports (left
 	  kill -9 $$(lsof -nP -tiTCP:$$port -sTCP:LISTEN 2>/dev/null) 2>/dev/null || true; \
 	done
 
-dev: dev-infra stop-dev ## Local Postgres, Rust API + headless design worker on the host (replaces any process already on those ports)
-	@trap 'kill 0' EXIT; \
-	  $(MAKE) --no-print-directory api & \
-	  $(MAKE) --no-print-directory worker & \
-	  wait
+dev: dev-infra stop-dev ## Local Postgres + Rust API on the host (replaces any process already on the API port)
+	$(MAKE) --no-print-directory api
 
 api: ## Run the Rust server API
-	export PUBLIC_URL=$${PUBLIC_URL:-http://localhost:8000} WEB_URL=$${WEB_URL:-http://localhost:$(API_PORT)} \
-	  DESIGN_WORKER_TOKEN=$${DESIGN_WORKER_TOKEN:-vesper-local-design-worker} DESIGN_WORKER_URL=$${DESIGN_WORKER_URL:-http://localhost:$(WORKER_PORT)/internal/designs}; \
+	export PUBLIC_URL=$${PUBLIC_URL:-http://localhost:8000} WEB_URL=$${WEB_URL:-http://localhost:$(API_PORT)}; \
 	  cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- serve
 
 runner: ## Run a runner on the host (RUNNER_BACKEND=microvm needs the app's kernel and rootfs; =fake needs RUNNER_CLAUDE_BIN/RUNNER_CODEX_BIN)
 	RUNNER_MCP_URL=$${RUNNER_MCP_URL:-http://localhost:$(API_PORT)/mcp} \
 	  cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- runner
 
-WORKER_DEPS := design-worker/node_modules/.package-lock.json
+test: test-rust ## Run Rust workspace tests
 
-$(WORKER_DEPS): design-worker/package-lock.json
-	cd design-worker && npm ci
-	@touch $@
-
-worker-deps: $(WORKER_DEPS) ## Install design-worker dependencies if the lockfile changed
-
-worker: worker-deps ## Run the headless design & PDF worker
-	cd design-worker && DESIGN_WORKER_TOKEN=$${DESIGN_WORKER_TOKEN:-vesper-local-design-worker} npm run dev
-
-# Transition compatibility targets: kept solely so base-branch `.vesper/gates.yaml`
-# succeeds during the Go-removal PR; can be removed in a follow-up once main uses
-# the Rust-only gates config.
-gen-check:
-	@if [ -d server ]; then \
-	  (cd server && go generate ./... && sqlc generate) && \
-	  (git diff --exit-code -- server/internal/api server/internal/store || \
-	    (echo "generated code is stale: run 'make gen' and commit" && exit 1)); \
-	else \
-	  echo "Go server removed; Rust checks run via build-rust / lint-rust / test-rust"; \
-	fi
-
-test: test-rust test-worker ## Run Rust workspace and design-worker tests
-
-test-server-changed:
-	@if [ -d server ]; then \
-	  scripts/test-server-changed.sh; \
-	else \
-	  echo "Go server removed; Rust checks run via build-rust / lint-rust / test-rust"; \
-	fi
-
-test-worker: worker-deps ## Typecheck the design worker and run its unit tests
-	cd design-worker && npm run typecheck
-	cd design-worker && npm test
+# No-op transition shim kept only while base-branch .vesper/gates.yaml invokes `make test-worker`.
+test-worker:
+	@echo "design-worker removed; design rendering runs in-process in Rust (vesper-design)"
 
 # Rust build-speed hygiene (Knowledge: Architecture/Go server to Rust migration plan):
 # link through mold on Linux when ld.mold is installed, and run tests with
@@ -120,20 +85,6 @@ build-ios: build-rust-apple ## Build the iOS companion app, share extension, and
 	  -destination 'generic/platform=iOS Simulator' \
 	  ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
 
-# Transition compatibility target for base-branch `.vesper/gates.yaml` during the Go-removal PR.
-lint-server:
-	@if [ -d server ]; then \
-	  cd server && go vet ./... && \
-	  unformatted="$$(gofmt -l cmd internal)" && \
-	  if [ -n "$$unformatted" ]; then \
-	    echo "Unformatted Go files (run 'gofmt -w cmd internal'):"; \
-	    echo "$$unformatted"; \
-	    exit 1; \
-	  fi; \
-	else \
-	  echo "Go server removed; Rust checks run via build-rust / lint-rust / test-rust"; \
-	fi
-
 lint-macos: ## Check macOS/iOS Swift sources for @main in main.swift and VesperCore Rust-boundary lock
 	@bad=""; \
 	  for f in $$(find macos ios -path '*/.build' -prune -o -name 'main.swift' -type f -print 2>/dev/null); do \
@@ -160,8 +111,9 @@ lint-macos: ## Check macOS/iOS Swift sources for @main in main.swift and VesperC
 	    exit 1; \
 	  fi
 
-lint-worker: worker-deps ## Typecheck the design worker
-	cd design-worker && npm run typecheck
+# No-op transition shim kept only while base-branch .vesper/gates.yaml invokes `make lint-worker`.
+lint-worker:
+	@echo "design-worker removed; design rendering runs in-process in Rust (vesper-design)"
 
 lint-rust: ## Run cargo fmt --check and clippy on the Rust workspace
 	cargo fmt --manifest-path rust/Cargo.toml --all -- --check
@@ -179,15 +131,7 @@ check-rust-sql: ## Check every Rust SQL literal against the migrated schema (nee
 lint-vendor-agnostic: ## Verify new Vesper tooling and features are vendor-agnostic across harnesses
 	@scripts/lint-vendor-agnostic.sh
 
-lint: lint-rust lint-macos lint-worker lint-vendor-agnostic ## Run all static lint and formatting checks
-
-# Transition compatibility target for base-branch `.vesper/gates.yaml` during the Go-removal PR.
-build-server:
-	@if [ -d server ]; then \
-	  cd server && go build ./...; \
-	else \
-	  echo "Go server removed; Rust checks run via build-rust / lint-rust / test-rust"; \
-	fi
+lint: lint-rust lint-macos lint-vendor-agnostic ## Run all static lint and formatting checks
 
 build-rust: ## Build release Rust sidecar binaries (vesper-sandbox, vesper-codegraph)
 	cargo build --manifest-path rust/Cargo.toml --release --bins
@@ -195,8 +139,7 @@ build-rust: ## Build release Rust sidecar binaries (vesper-sandbox, vesper-codeg
 build-rust-server: ## Build release Rust server binaries (vesper, fake-harness)
 	cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper -p fake-harness --bin fake-harness
 
-build: build-rust-server build-rust worker-deps ## Build Rust server, Rust sidecars, and design-worker
-	cd design-worker && npm run build
+build: build-rust-server build-rust ## Build Rust server and Rust sidecars
 
 reset: ## Stop the dev Postgres and delete all local dev data (.dev/pgdata, blobs)
 	-@scripts/dev-postgres.sh stop

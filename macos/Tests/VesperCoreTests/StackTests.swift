@@ -149,7 +149,7 @@ final class StackLaunchTests: XCTestCase {
         BundledResources(
             baseDir: URL(fileURLWithPath: "/x"), vesperBin: URL(fileURLWithPath: "/x/bin/vesper"),
             postgresBinDir: URL(fileURLWithPath: "/x/postgres/bin"), kernelPath: URL(fileURLWithPath: "/x/images/vmlinux"),
-            designWorkerDir: URL(fileURLWithPath: "/x/design-worker"), nodeBin: URL(fileURLWithPath: "/x/node/bin/node"),
+            fontsDir: URL(fileURLWithPath: "/x/fonts"),
             vzBin: URL(fileURLWithPath: "/x/bin/vesper-vz")
         )
     }
@@ -157,7 +157,7 @@ final class StackLaunchTests: XCTestCase {
     func testArgumentsAndEnvironment() {
         let launch = StackLaunch(
             resources: resources(), dataDirectory: URL(fileURLWithPath: "/data"), secretsKey: "k", port: 8080,
-            nodeBin: "/x/node/bin/node", rootfsUrl: "https://github.com/liamphmurphy/vesper/releases/download/v0.2.0/agent-base.erofs",
+            rootfsUrl: "https://github.com/liamphmurphy/vesper/releases/download/v0.2.0/agent-base.erofs",
             runnerSlots: 3
         )
         XCTAssertEqual(launch.arguments, ["app", "-data-dir", "/data", "-addr", "127.0.0.1:8080"])
@@ -167,8 +167,7 @@ final class StackLaunchTests: XCTestCase {
         XCTAssertEqual(env["VESPER_APP_ADDR"], "127.0.0.1:8080")
         XCTAssertEqual(env["VESPER_POSTGRES_BIN_DIR"], "/x/postgres/bin")
         XCTAssertEqual(env["VESPER_KERNEL_PATH"], "/x/images/vmlinux")
-        XCTAssertEqual(env["VESPER_DESIGN_WORKER_DIR"], "/x/design-worker")
-        XCTAssertEqual(env["VESPER_NODE_BIN"], "/x/node/bin/node")
+        XCTAssertEqual(env["VESPER_FONTS_DIR"], "/x/fonts")
         XCTAssertEqual(env["VESPER_VZ_BIN"], "/x/bin/vesper-vz")
         XCTAssertEqual(env["VESPER_ROOTFS_URL"], launch.rootfsUrl)
         XCTAssertEqual(env["RUNNER_MAX_CONCURRENT"], "3")
@@ -206,7 +205,7 @@ final class StackLaunchTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vesper-res-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         XCTAssertNil(BundledResources.resolve(baseDir: dir))
-        for p in ["bin/vesper", "postgres/bin/postgres", "images/vmlinux", "design-worker/server.mjs"] {
+        for p in ["bin/vesper", "postgres/bin/postgres", "images/vmlinux", "fonts/designs/Inter-Regular.ttf"] {
             let url = dir.appendingPathComponent(p)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             FileManager.default.createFile(atPath: url.path, contents: Data("x".utf8))
@@ -214,16 +213,13 @@ final class StackLaunchTests: XCTestCase {
         let r = try XCTUnwrap(BundledResources.resolve(baseDir: dir))
         XCTAssertEqual(r.postgresBinDir.path, dir.appendingPathComponent("postgres/bin").path)
         XCTAssertNotNil(r.kernelPath)
-        XCTAssertNotNil(r.designWorkerDir)
-        XCTAssertNil(r.nodeBin)
+        XCTAssertNotNil(r.fontsDir)
         XCTAssertNil(r.vzBin)
         let vzURL = dir.appendingPathComponent("bin/vesper-vz")
         FileManager.default.createFile(atPath: vzURL.path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
         let rWithVz = try XCTUnwrap(BundledResources.resolve(baseDir: dir))
         XCTAssertEqual(rWithVz.vzBin?.path, vzURL.path)
         XCTAssertEqual(BundledResources.locate(environment: ["VESPER_RESOURCES_DIR": dir.path]), URL(fileURLWithPath: dir.path, isDirectory: true))
-        // Without the bundled node, dev falls back to VESPER_NODE_BIN.
-        XCTAssertEqual(StackLaunch.resolveNode(resources: r, environment: ["VESPER_NODE_BIN": "/opt/node"]), "/opt/node")
     }
 
     func testReleaseAssetUrl() {

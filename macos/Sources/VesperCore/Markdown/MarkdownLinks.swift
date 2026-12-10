@@ -73,7 +73,7 @@ extension KeLinkState {
     }
 }
 
-/// Heading ids as web/lib/slug.ts makes them (and server/internal/artifacts/outline.go), so
+/// Heading ids matching `rust/crates/vesper-knowledge/src/artifacts/outline.rs`, so
 /// "#section" links find their heading.
 public enum MarkdownAnchors {
     public static func slug(_ s: String) -> String {

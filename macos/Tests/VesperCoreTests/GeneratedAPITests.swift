@@ -2,7 +2,7 @@ import XCTest
 @testable import VesperCore
 
 /// The generated request builders and Codable types, at the boundary: the URL, headers and bytes that
-/// go out, and what decodes from what the Go server sends.
+/// go out, and what decodes from what the Rust server sends.
 final class GeneratedAPITests: XCTestCase {
     func testPathParametersAreOneEscapedSegment() {
         let request = API.getArtifact(id: "ART-1/../x y")

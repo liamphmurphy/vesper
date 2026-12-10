@@ -31,7 +31,7 @@ extension RecordingStatus {
     }
 }
 
-// MARK: - Models (1:1 with server/internal/recordings/service.go)
+// MARK: - Models (1:1 with rust/crates/vesper-comms/src/recordings/service.rs)
 
 
 extension SpeakerMatchEntry: Identifiable {

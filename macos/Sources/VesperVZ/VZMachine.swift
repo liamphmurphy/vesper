@@ -46,8 +46,8 @@ private final class SocketListenerDelegate: NSObject, VZVirtioSocketListenerDele
     }
 }
 
-/// Real Apple `Virtualization.framework` VM factory matching
-/// `server/internal/runner/microvm/driver_darwin.go`.
+/// Real Apple `Virtualization.framework` VM factory backing
+/// `rust/crates/vesper-runner/src/microvm/vz_client.rs`.
 @available(macOS 13.0, *)
 struct AppleVZFactory: VMFactory {
     func startVM(params: StartParams, onAccept: @escaping AcceptedVsockHandler) async throws -> any ManagedVM {
@@ -328,7 +328,7 @@ private final class AppleVZMachine: ManagedVM, @unchecked Sendable {
             }
         }
 
-        // Wait briefly for guest PortReady notification (matching driver_darwin.go's 1.5s cap).
+        // Wait briefly for guest PortReady notification (capped at readyWaitCapMs / 1.5s).
         let waitMs = min(bootTimeoutMs, VesperVZConstants.readyWaitCapMs)
         _ = await readySignal.wait(timeoutMs: waitMs)
     }

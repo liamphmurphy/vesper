@@ -1,4 +1,5 @@
 import Foundation
+import VesperClient
 
 /// Affine components of a CSS `transform` (`translate`, `rotate`, `scale`) before pivot application.
 public struct MotionTransform: Sendable, Equatable {
@@ -18,14 +19,20 @@ public struct MotionTransform: Sendable, Equatable {
         self.sy = sy
     }
 
+    init(_ sc: ScTransform) {
+        self.tx = sc.tx
+        self.ty = sc.ty
+        self.rot = sc.rot
+        self.sx = sc.sx
+        self.sy = sc.sy
+    }
+
+    var scTransform: ScTransform {
+        ScTransform(tx: tx, ty: ty, rot: rot, sx: sx, sy: sy)
+    }
+
     public func mixed(with other: MotionTransform, _ f: Double) -> MotionTransform {
-        MotionTransform(
-            tx: tx + (other.tx - tx) * f,
-            ty: ty + (other.ty - ty) * f,
-            rot: rot + (other.rot - rot) * f,
-            sx: sx + (other.sx - sx) * f,
-            sy: sy + (other.sy - sy) * f
-        )
+        MotionTransform(scMotionTransformMix(a: scTransform, b: other.scTransform, f: f))
     }
 }
 
@@ -81,6 +88,32 @@ public struct MotionPose: Sendable, Equatable {
         self.fillOverride = fillOverride
     }
 
+    init(_ sc: ScMotionPose) {
+        self.tx = sc.tx
+        self.ty = sc.ty
+        self.rot = sc.rot
+        self.sx = sc.sx
+        self.sy = sc.sy
+        self.opacity = sc.opacity
+        self.dashOffset = sc.dashOffset
+        self.blur = sc.blur
+        self.fillOverride = sc.fillOverride
+    }
+
+    var scPose: ScMotionPose {
+        ScMotionPose(
+            tx: tx,
+            ty: ty,
+            rot: rot,
+            sx: sx,
+            sy: sy,
+            opacity: opacity,
+            dashOffset: dashOffset,
+            blur: blur,
+            fillOverride: fillOverride
+        )
+    }
+
     public var transform: MotionTransform {
         MotionTransform(tx: tx, ty: ty, rot: rot, sx: sx, sy: sy)
     }
@@ -99,73 +132,25 @@ public enum MotionEasing: Sendable, Equatable {
     /// Matches `--motion-ease: cubic-bezier(0.16, 1, 0.3, 1)` in `globals.css`.
     public static let motionEase = MotionEasing.cubicBezier(0.16, 1, 0.3, 1)
 
-    /// Normalized CSS timing function string for parity checks against `protocol/activity-scenes/fixtures.json`.
-    public var cssName: String {
+    var scEasing: ScEasing {
         switch self {
-        case .linear: "linear"
-        case .ease: "ease"
-        case .easeIn: "ease-in"
-        case .easeOut: "ease-out"
-        case .easeInOut: "ease-in-out"
-        case .cubicBezier(let x1, let y1, let x2, let y2):
-            "cubic-bezier(\(Self.formatNumber(x1)), \(Self.formatNumber(y1)), \(Self.formatNumber(x2)), \(Self.formatNumber(y2)))"
-        case .steps(let count):
-            "steps(\(count))"
+        case .linear: .linear
+        case .ease: .ease
+        case .easeIn: .easeIn
+        case .easeOut: .easeOut
+        case .easeInOut: .easeInOut
+        case let .cubicBezier(x1, y1, x2, y2): .cubicBezier(x1: x1, y1: y1, x2: x2, y2: y2)
+        case let .steps(count): .steps(count: Int64(count))
         }
     }
 
-    private static func formatNumber(_ v: Double) -> String {
-        if v == v.rounded() { return String(Int(v)) }
-        var s = String(format: "%.6g", v)
-        if s.contains(".") {
-            while s.hasSuffix("0") { s.removeLast() }
-            if s.hasSuffix(".") { s.removeLast() }
-        }
-        return s
+    /// Normalized CSS timing function string for parity checks against `protocol/activity-scenes/fixtures.json`.
+    public var cssName: String {
+        scMotionEasingCssName(easing: scEasing)
     }
 
     public func apply(_ rawX: Double) -> Double {
-        let x = min(max(rawX, 0), 1)
-        switch self {
-        case .linear:
-            return x
-        case .ease:
-            return Self.bezier(0.25, 0.1, 0.25, 1, x)
-        case .easeIn:
-            return Self.bezier(0.42, 0, 1, 1, x)
-        case .easeOut:
-            return Self.bezier(0, 0, 0.58, 1, x)
-        case .easeInOut:
-            return Self.bezier(0.42, 0, 0.58, 1, x)
-        case .cubicBezier(let x1, let y1, let x2, let y2):
-            return Self.bezier(x1, y1, x2, y2, x)
-        case .steps(let count):
-            guard count > 0 else { return x }
-            if x >= 1 { return 1 }
-            return floor(x * Double(count)) / Double(count)
-        }
-    }
-
-    /// CSS `cubic-bezier(x1, y1, x2, y2)` solved for `y` at normalized time `x`.
-    private static func bezier(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, _ x: Double) -> Double {
-        if x <= 0 { return 0 }
-        if x >= 1 { return 1 }
-        func sample(_ a: Double, _ b: Double, _ s: Double) -> Double {
-            let inv = 1 - s
-            return 3 * a * s * inv * inv + 3 * b * s * s * inv + s * s * s
-        }
-        var lo = 0.0
-        var hi = 1.0
-        var s = x
-        for _ in 0..<24 {
-            s = (lo + hi) * 0.5
-            if sample(x1, x2, s) < x {
-                lo = s
-            } else {
-                hi = s
-            }
-        }
-        return sample(y1, y2, s)
+        scMotionEasingApply(easing: scEasing, rawX: rawX)
     }
 }
 
@@ -174,6 +159,15 @@ public enum MotionDirection: String, Sendable, Equatable {
     case reverse
     case alternate
     case alternateReverse = "alternate-reverse"
+
+    var scDirection: ScDirection {
+        switch self {
+        case .normal: .normal
+        case .reverse: .reverse
+        case .alternate: .alternate
+        case .alternateReverse: .alternateReverse
+        }
+    }
 }
 
 public enum MotionFillMode: String, Sendable, Equatable {
@@ -181,6 +175,15 @@ public enum MotionFillMode: String, Sendable, Equatable {
     case forwards
     case backwards
     case both
+
+    var scFillMode: ScFillMode {
+        switch self {
+        case .none: .none
+        case .forwards: .forwards
+        case .backwards: .backwards
+        case .both: .both
+        }
+    }
 }
 
 /// One CSS keyframe stop (`0...1`) setting zero or more animated property channels.
@@ -206,6 +209,17 @@ public struct MotionKeyframe: Sendable, Equatable {
         self.dashOffset = dashOffset
         self.blur = blur
         self.fill = fill
+    }
+
+    var scKeyframe: ScKeyframe {
+        ScKeyframe(
+            offset: offset,
+            transform: transform?.scTransform,
+            opacity: opacity,
+            dashOffset: dashOffset,
+            blur: blur,
+            fill: fill?.scColorToken
+        )
     }
 
     /// Builds a keyframe; specifying any transform component (or `identityTransform: true`) populates `transform`.
@@ -273,6 +287,18 @@ public struct MotionAnimation: Sendable, Equatable {
         self.keyframes = keyframes.sorted { $0.offset < $1.offset }
     }
 
+    var scAnimation: ScAnimation {
+        ScAnimation(
+            name: name,
+            duration: duration,
+            delay: delay,
+            easing: easing.scEasing,
+            direction: direction.scDirection,
+            fillMode: fillMode.scFillMode,
+            keyframes: keyframes.map(\.scKeyframe)
+        )
+    }
+
     public func delayed(by seconds: Double) -> MotionAnimation {
         var copy = self
         copy.delay = seconds
@@ -287,41 +313,12 @@ public struct MotionAnimation: Sendable, Equatable {
 
     /// Sorted unique keyframe stops in CSS percentage (`0...100`) for parity assertions.
     public var keyframeStopsPercent: [Double] {
-        var seen: [Double] = []
-        for k in keyframes {
-            let pct = (k.offset * 100 * 1000).rounded() / 1000
-            if !seen.contains(where: { abs($0 - pct) < 1e-6 }) {
-                seen.append(pct)
-            }
-        }
-        return seen.sorted()
+        scMotionKeyframeStopsPercent(keyframes: keyframes.map(\.scKeyframe))
     }
 
     /// Normalized `0...1` progress inside the keyframe timeline at virtual clock `t`, or `nil` when inactive during positive delay.
     public func phase(at t: Double) -> Double? {
-        guard duration > 0 else { return 0 }
-        let elapsed = t - delay
-        if elapsed < 0 {
-            switch fillMode {
-            case .backwards, .both:
-                return (direction == .reverse || direction == .alternateReverse) ? 1.0 : 0.0
-            case .none, .forwards:
-                return nil
-            }
-        }
-        let cycles = elapsed / duration
-        let cycleIndex = Int(floor(cycles))
-        let frac = cycles - floor(cycles)
-        switch direction {
-        case .normal:
-            return frac
-        case .reverse:
-            return 1 - frac
-        case .alternate:
-            return cycleIndex.isMultiple(of: 2) ? frac : (1 - frac)
-        case .alternateReverse:
-            return cycleIndex.isMultiple(of: 2) ? (1 - frac) : frac
-        }
+        scMotionAnimationPhase(animation: scAnimation, t: t)
     }
 
     /// Evaluates the pose at virtual clock `t` using CSS per-property channel interpolation.
@@ -331,97 +328,15 @@ public struct MotionAnimation: Sendable, Equatable {
         baseFill: RGBA? = nil,
         palette: ActivityScenePalette? = nil
     ) -> MotionPose {
-        guard let p = phase(at: t) else { return base }
-
-        let transform = interpolateChannel(
-            phase: p,
-            base: base.transform,
-            extract: { $0.transform },
-            mix: { $0.mixed(with: $1, $2) }
-        )
-        let opacity = interpolateChannel(
-            phase: p,
-            base: base.opacity,
-            extract: { $0.opacity },
-            mix: { $0 + ($1 - $0) * $2 }
-        )
-        let dashOffset = interpolateChannel(
-            phase: p,
-            base: base.dashOffset,
-            extract: { $0.dashOffset },
-            mix: { $0 + ($1 - $0) * $2 }
-        )
-        let blur = interpolateChannel(
-            phase: p,
-            base: base.blur,
-            extract: { $0.blur },
-            mix: { $0 + ($1 - $0) * $2 }
-        )
-        let fillOverride: RGBA? = if let palette {
-            interpolateChannel(
-                phase: p,
-                base: baseFill,
-                extract: { $0.fill.map { palette.resolve($0) } },
-                mix: { a, b, f in
-                    guard let a, let b else { return f < 0.5 ? a : b }
-                    return RGBA(
-                        red: a.red + (b.red - a.red) * f,
-                        green: a.green + (b.green - a.green) * f,
-                        blue: a.blue + (b.blue - a.blue) * f,
-                        alpha: a.alpha + (b.alpha - a.alpha) * f
-                    )
-                }
+        MotionPose(
+            scMotionAnimationPose(
+                animation: scAnimation,
+                t: t,
+                base: base.scPose,
+                baseFill: baseFill,
+                palette: palette?.scPalette
             )
-        } else {
-            baseFill
-        }
-
-        return MotionPose(
-            transform: transform,
-            opacity: opacity,
-            dashOffset: dashOffset,
-            blur: blur,
-            fillOverride: fillOverride
         )
-    }
-
-    private func interpolateChannel<Value>(
-        phase p: Double,
-        base: Value,
-        extract: (MotionKeyframe) -> Value?,
-        mix: (Value, Value, Double) -> Value
-    ) -> Value {
-        var stops: [(Double, Value)] = []
-        stops.reserveCapacity(keyframes.count + 2)
-        for kf in keyframes {
-            if let v = extract(kf) {
-                if let last = stops.last, abs(last.0 - kf.offset) < 1e-9 {
-                    stops[stops.count - 1] = (kf.offset, v)
-                } else {
-                    stops.append((kf.offset, v))
-                }
-            }
-        }
-        guard !stops.isEmpty else { return base }
-        if stops[0].0 > 1e-9 {
-            stops.insert((0, base), at: 0)
-        }
-        if stops[stops.count - 1].0 < 1 - 1e-9 {
-            stops.append((1, base))
-        }
-        if p <= stops[0].0 { return stops[0].1 }
-        if p >= stops[stops.count - 1].0 { return stops[stops.count - 1].1 }
-        for i in 1..<stops.count {
-            let a = stops[i - 1]
-            let b = stops[i]
-            if p <= b.0 || i == stops.count - 1 {
-                let span = b.0 - a.0
-                let raw = span > 0 ? (p - a.0) / span : 1
-                let eased = easing.apply(min(max(raw, 0), 1))
-                return mix(a.1, b.1, eased)
-            }
-        }
-        return base
     }
 }
 
@@ -435,136 +350,91 @@ public struct ActivitySceneTransitioner: Sendable, Equatable {
     /// Duration to coast virtual animation rate linearly to 0 when stopping (`WIND_DOWN_MS = 600`).
     public static let windDownDuration: Double = 0.6
 
-    public private(set) var current: ActivitySceneKind
-    public private(set) var previous: ActivitySceneKind?
-    public private(set) var pending: ActivitySceneKind?
-    public private(set) var shownAt: Double
-    public private(set) var fadeStartedAt: Double?
-    public private(set) var currentClock: Double
-    public private(set) var previousClock: Double
-    public private(set) var isStopping: Bool
-    public private(set) var windDownStartedAt: Double?
-    public private(set) var lastTickAt: Double
+    private var state: ScTransitionerState
+
+    public var current: ActivitySceneKind { ActivitySceneKind(rawValue: state.current) ?? .thinking }
+    public var previous: ActivitySceneKind? { state.previous.flatMap(ActivitySceneKind.init(rawValue:)) }
+    public var pending: ActivitySceneKind? { state.pending.flatMap(ActivitySceneKind.init(rawValue:)) }
+    public var shownAt: Double { state.shownAt }
+    public var fadeStartedAt: Double? { state.fadeStartedAt }
+    public var currentClock: Double { state.currentClock }
+    public var previousClock: Double { state.previousClock }
+    public var isStopping: Bool { state.isStopping }
+    public var windDownStartedAt: Double? { state.windDownStartedAt }
+    public var lastTickAt: Double { state.lastTickAt }
 
     public init(initial: ActivitySceneKind, at now: Double = 0) {
-        self.current = initial
-        self.previous = nil
-        self.pending = nil
-        self.shownAt = now
-        self.fadeStartedAt = nil
-        self.currentClock = 0
-        self.previousClock = 0
-        self.isStopping = false
-        self.windDownStartedAt = nil
-        self.lastTickAt = now
+        self.state = scTransitionerInit(initial: initial.rawValue, now: now)
     }
 
     public mutating func request(_ kind: ActivitySceneKind, at now: Double) {
-        advance(to: now)
-        if kind == current {
-            pending = nil
-            return
-        }
-        if now - shownAt >= Self.holdDuration {
-            commitTransition(to: kind, at: now)
-        } else {
-            pending = kind
-        }
+        state = scTransitionerRequest(state: state, kind: kind.rawValue, now: now)
     }
 
     public mutating func setStopping(_ stopping: Bool, at now: Double) {
-        advance(to: now)
-        guard stopping != isStopping else { return }
-        isStopping = stopping
-        windDownStartedAt = stopping ? now : nil
+        state = scTransitionerSetStopping(state: state, stopping: stopping, now: now)
     }
 
     public mutating func advance(to now: Double) {
-        let clampedNow = max(lastTickAt, now)
-        let virtualDelta = integratedVirtualDelta(from: lastTickAt, to: clampedNow)
-        currentClock += virtualDelta
-        if previous != nil {
-            previousClock += virtualDelta
-        }
-        lastTickAt = clampedNow
-
-        if let fadeStart = fadeStartedAt, clampedNow - fadeStart >= Self.fadeDuration {
-            previous = nil
-            fadeStartedAt = nil
-        }
-
-        if let nextKind = pending, clampedNow - shownAt >= Self.holdDuration {
-            let transitionAt = shownAt + Self.holdDuration
-            if nextKind == current {
-                pending = nil
-            } else {
-                // Advance crossfade age accurately if `now` overshot the hold boundary.
-                commitTransition(to: nextKind, at: transitionAt)
-                if let fadeStart = fadeStartedAt, clampedNow - fadeStart >= Self.fadeDuration {
-                    previous = nil
-                    fadeStartedAt = nil
-                }
-            }
-        }
+        state = scTransitionerAdvance(state: state, now: now)
     }
 
     /// Playback speed in `0...1` at wall time `now`.
     public func playbackRate(at now: Double) -> Double {
-        guard isStopping, let start = windDownStartedAt else { return 1 }
-        return max(0, 1 - max(0, now - start) / Self.windDownDuration)
+        scTransitionerPlaybackRate(state: state, now: now)
     }
 
     /// Opacity `0...1` of the incoming `current` layer at wall time `now`.
     public func currentOpacity(at now: Double) -> Double {
-        guard let fadeStart = fadeStartedAt else { return 1 }
-        let p = min(max((now - fadeStart) / Self.fadeDuration, 0), 1)
-        return MotionEasing.easeOut.apply(p)
+        scTransitionerCurrentOpacity(state: state, now: now)
     }
 
     /// Opacity `0...1` of the outgoing `previous` layer at wall time `now`.
     public func previousOpacity(at now: Double) -> Double {
-        guard previous != nil, let fadeStart = fadeStartedAt else { return 0 }
-        let p = min(max((now - fadeStart) / Self.fadeDuration, 0), 1)
-        return 1 - MotionEasing.easeOut.apply(p)
+        scTransitionerPreviousOpacity(state: state, now: now)
     }
 
     /// Subtle scale settle (`0.95 -> 1.0`) for the incoming `current` layer during crossfade.
     public func currentScale(at now: Double) -> Double {
-        guard let fadeStart = fadeStartedAt else { return 1 }
-        let p = min(max((now - fadeStart) / Self.fadeDuration, 0), 1)
-        return 0.95 + 0.05 * MotionEasing.motionEase.apply(p)
+        scTransitionerCurrentScale(state: state, now: now)
     }
 
     /// Subtle scale recede (`1.0 -> 0.98`) for the outgoing `previous` layer during crossfade.
     public func previousScale(at now: Double) -> Double {
-        guard previous != nil, let fadeStart = fadeStartedAt else { return 1 }
-        let p = min(max((now - fadeStart) / Self.fadeDuration, 0), 1)
-        return 1.0 - 0.02 * MotionEasing.easeOut.apply(p)
+        scTransitionerPreviousScale(state: state, now: now)
     }
+}
 
-    private mutating func commitTransition(to nextKind: ActivitySceneKind, at transitionAt: Double) {
-        previous = current
-        previousClock = currentClock
-        current = nextKind
-        currentClock = max(0, lastTickAt - transitionAt)
-        shownAt = transitionAt
-        fadeStartedAt = transitionAt
-        pending = nil
+private extension SceneColorToken {
+    var scColorToken: ScColorToken {
+        switch self {
+        case .accent: .accent
+        case .stateDone: .stateDone
+        case .stateProgress: .stateProgress
+        case .text: .text
+        case .textTertiary: .textTertiary
+        case .surface: .surface
+        case .surfaceRaised: .surfaceRaised
+        case .surfaceSunken: .surfaceSunken
+        case .borderSubtle: .borderSubtle
+        case .borderStrong: .borderStrong
+        }
     }
+}
 
-    /// Exact integral of `playbackRate(u)` over `[a, b]` so wind-down is frame-rate independent.
-    private func integratedVirtualDelta(from a: Double, to b: Double) -> Double {
-        guard b > a else { return 0 }
-        guard isStopping, let start = windDownStartedAt else { return b - a }
-        let end = start + Self.windDownDuration
-        if b <= start { return b - a }
-        if a >= end { return 0 }
-        let pre = max(0, start - a)
-        let u0 = max(a, start)
-        let u1 = min(b, end)
-        let r0 = max(0, 1 - (u0 - start) / Self.windDownDuration)
-        let r1 = max(0, 1 - (u1 - start) / Self.windDownDuration)
-        let decel = 0.5 * (r0 + r1) * (u1 - u0)
-        return pre + decel
+private extension ActivityScenePalette {
+    var scPalette: ScScenePalette {
+        ScScenePalette(
+            accent: accent,
+            stateDone: stateDone,
+            stateProgress: stateProgress,
+            text: text,
+            textTertiary: textTertiary,
+            surface: surface,
+            surfaceRaised: surfaceRaised,
+            surfaceSunken: surfaceSunken,
+            borderSubtle: borderSubtle,
+            borderStrong: borderStrong
+        )
     }
 }

@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// Constants matching `vesper-guest-proto` and `server/internal/runner/microvm/driver_darwin.go`.
+/// Constants matching `vesper-guest-proto` and `rust/crates/vesper-runner/src/microvm/vz_client.rs`.
 enum VesperVZConstants {
     static let defaultKernelCmdLine = "console=hvc0 root=/dev/vda ro init=/sbin/init loglevel=4 panic=-1"
     static let portReady: UInt32 = 1027
@@ -257,7 +257,7 @@ struct ConsoleOutputResult: Equatable, Sendable, Codable {
     let output: String
 }
 
-// MARK: - ConsoleRing (matching `driver_darwin.go` consoleRing)
+// MARK: - ConsoleRing
 
 /// Bounded thread-safe ring buffer capturing serial console diagnostics.
 final class ConsoleRing: @unchecked Sendable {

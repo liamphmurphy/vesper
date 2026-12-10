@@ -516,7 +516,14 @@ async fn design_render_validates_and_reports_an_unavailable_worker() {
     let Some(f) = fixture().await else { return };
     let app = router(f.state.clone());
     let cookie = sign_in(&app, &f).await;
-    let (_, cv) = make_canvas(&f, f.user, "design", "Landing", &design_body()).await;
+    let (_, cv) = make_canvas(
+        &f,
+        f.user,
+        "design",
+        "Landing",
+        &vesper_knowledge::design::starter("diagram").unwrap(),
+    )
+    .await;
     let base = format!("/api/v1/designs/{cv}/render");
 
     let (st, e) = call(
@@ -553,11 +560,17 @@ async fn design_render_validates_and_reports_an_unavailable_worker() {
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(e["field"], "page");
 
-    // No DESIGN_WORKER_TOKEN is set in tests: the renderer is unavailable.
-    let (st, e) = call(&app, Method::GET, &base, &cookie, None).await;
-    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{e}");
-    assert_eq!(e["code"], "internal");
-    assert!(e["message"].as_str().unwrap().contains("renderer"));
+    // The in-process Rust design engine renders directly without an external worker.
+    let req = Request::builder()
+        .uri(&base)
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["content-type"], "image/png");
+    let body_bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    assert!(body_bytes.len() > 8 && &body_bytes[1..4] == b"PNG");
 }
 
 #[tokio::test]

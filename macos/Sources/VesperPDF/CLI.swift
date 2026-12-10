@@ -1,6 +1,6 @@
 import AppKit
 
-/// `vesper-pdf`: the Go server's offline HTML-to-PDF renderer (server/internal/pdfrender).
+/// `vesper-pdf`: the Rust server's offline HTML-to-PDF renderer (rust/crates/vesper-comms/src/pdfrender).
 /// Reads one JSON request on stdin, writes `document.pdf` and `page-N.png` previews into
 /// the request's `out_dir`, and prints a JSON summary on stdout. Exit 2 means the request
 /// was rejected (message on stderr), exit 1 that rendering failed.
@@ -10,7 +10,7 @@ struct VesperPDFCLI {
     Usage: vesper-pdf < request.json
 
     Renders HTML to a paginated PDF with WebKit, offline and with page scripts off,
-    and rasterizes preview pages with PDFKit. See server/internal/pdfrender.
+    and rasterizes preview pages with PDFKit. See rust/crates/vesper-comms/src/pdfrender.
     """
 
     static func main() {

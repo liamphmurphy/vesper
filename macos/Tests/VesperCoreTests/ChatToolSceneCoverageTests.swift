@@ -4,8 +4,8 @@ import XCTest
 
 /// Every tool a chat can call is pictured by a scene of its own rather than the generic
 /// "working on it" one. `protocol/activity-scenes/chat-tools.json` is the server's chat and
-/// Space Coordinator MCP surface, kept current by `TestChatToolsFixture` in
-/// `server/internal/agentapi`, so a new server tool fails here until `statusOf` maps it.
+/// Space Coordinator MCP surface (`rust/crates/vesper-mcp`), so a new server tool fails here
+/// until `statusOf` maps it.
 final class ChatToolSceneCoverageTests: XCTestCase {
     private static let fixtureURL = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()

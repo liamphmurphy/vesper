@@ -598,10 +598,16 @@ impl Serialize for DesignNode {
 
         if self.node_type == DesignNodeType::Connector {
             if let Some(ref from) = self.from {
-                m.insert("from".to_string(), serde_json::to_value(from).unwrap());
+                m.insert(
+                    "from".to_string(),
+                    serde_json::to_value(from).map_err(serde::ser::Error::custom)?,
+                );
             }
             if let Some(ref to) = self.to {
-                m.insert("to".to_string(), serde_json::to_value(to).unwrap());
+                m.insert(
+                    "to".to_string(),
+                    serde_json::to_value(to).map_err(serde::ser::Error::custom)?,
+                );
             }
             if let Some(ref route) = self.route {
                 m.insert("route".to_string(), Value::String(route.clone()));
@@ -655,7 +661,10 @@ impl Serialize for DesignNode {
         if let Some(ref sz) = self.sizing
             && (sz.w.is_some() || sz.h.is_some())
         {
-            m.insert("sizing".to_string(), serde_json::to_value(sz).unwrap());
+            m.insert(
+                "sizing".to_string(),
+                serde_json::to_value(sz).map_err(serde::ser::Error::custom)?,
+            );
         }
         if self.absolute == Some(true) {
             m.insert("absolute".to_string(), Value::Bool(true));
@@ -665,14 +674,17 @@ impl Serialize for DesignNode {
         {
             m.insert(
                 "constraints".to_string(),
-                serde_json::to_value(con).unwrap(),
+                serde_json::to_value(con).map_err(serde::ser::Error::custom)?,
             );
         }
 
         match self.node_type {
             DesignNodeType::Frame | DesignNodeType::Component => {
                 if let Some(ref fill) = self.fill {
-                    m.insert("fill".to_string(), serde_json::to_value(fill).unwrap());
+                    m.insert(
+                        "fill".to_string(),
+                        serde_json::to_value(fill).map_err(serde::ser::Error::custom)?,
+                    );
                 }
                 if let Some(ref stroke) = self.stroke {
                     m.insert("stroke".to_string(), Value::String(upper_hex(stroke)));
@@ -684,7 +696,10 @@ impl Serialize for DesignNode {
                     m.insert("dash".to_string(), Value::String(dash.clone()));
                 }
                 let kids = self.children.as_deref().unwrap_or(&[]);
-                m.insert("children".to_string(), serde_json::to_value(kids).unwrap());
+                m.insert(
+                    "children".to_string(),
+                    serde_json::to_value(kids).map_err(serde::ser::Error::custom)?,
+                );
                 if let Some(r) = self.radius {
                     m.insert("radius".to_string(), json_num(round2(r)));
                 }
@@ -692,10 +707,16 @@ impl Serialize for DesignNode {
                     m.insert("clip".to_string(), Value::Bool(clip));
                 }
                 if let Some(mode) = self.mode {
-                    m.insert("mode".to_string(), serde_json::to_value(mode).unwrap());
+                    m.insert(
+                        "mode".to_string(),
+                        serde_json::to_value(mode).map_err(serde::ser::Error::custom)?,
+                    );
                 }
                 if let Some(ref al) = self.auto_layout {
-                    m.insert("auto_layout".to_string(), serde_json::to_value(al).unwrap());
+                    m.insert(
+                        "auto_layout".to_string(),
+                        serde_json::to_value(al).map_err(serde::ser::Error::custom)?,
+                    );
                 }
                 if let Some(ref preset) = self.preset {
                     m.insert("preset".to_string(), Value::String(preset.clone()));
@@ -705,7 +726,7 @@ impl Serialize for DesignNode {
                 {
                     m.insert(
                         "linked_tickets".to_string(),
-                        serde_json::to_value(lt).unwrap(),
+                        serde_json::to_value(lt).map_err(serde::ser::Error::custom)?,
                     );
                 }
                 if let Some(ref lp) = self.linked_paths
@@ -713,24 +734,33 @@ impl Serialize for DesignNode {
                 {
                     m.insert(
                         "linked_paths".to_string(),
-                        serde_json::to_value(lp).unwrap(),
+                        serde_json::to_value(lp).map_err(serde::ser::Error::custom)?,
                     );
                 }
             }
             DesignNodeType::Group => {
                 let kids = self.children.as_deref().unwrap_or(&[]);
-                m.insert("children".to_string(), serde_json::to_value(kids).unwrap());
+                m.insert(
+                    "children".to_string(),
+                    serde_json::to_value(kids).map_err(serde::ser::Error::custom)?,
+                );
             }
             DesignNodeType::Section => {
                 if let Some(DesignPaint::Color(ref hex)) = self.fill {
                     m.insert("fill".to_string(), Value::String(upper_hex(hex)));
                 }
                 let kids = self.children.as_deref().unwrap_or(&[]);
-                m.insert("children".to_string(), serde_json::to_value(kids).unwrap());
+                m.insert(
+                    "children".to_string(),
+                    serde_json::to_value(kids).map_err(serde::ser::Error::custom)?,
+                );
             }
             DesignNodeType::Shape => {
                 if let Some(ref fill) = self.fill {
-                    m.insert("fill".to_string(), serde_json::to_value(fill).unwrap());
+                    m.insert(
+                        "fill".to_string(),
+                        serde_json::to_value(fill).map_err(serde::ser::Error::custom)?,
+                    );
                 }
                 if let Some(ref stroke) = self.stroke {
                     m.insert("stroke".to_string(), Value::String(upper_hex(stroke)));
@@ -749,12 +779,18 @@ impl Serialize for DesignNode {
                     m.insert("radius".to_string(), json_num(round2(r)));
                 }
                 if let Some(ref st) = self.shape_text {
-                    m.insert("text".to_string(), serde_json::to_value(st).unwrap());
+                    m.insert(
+                        "text".to_string(),
+                        serde_json::to_value(st).map_err(serde::ser::Error::custom)?,
+                    );
                 }
             }
             DesignNodeType::Path => {
                 if let Some(ref fill) = self.fill {
-                    m.insert("fill".to_string(), serde_json::to_value(fill).unwrap());
+                    m.insert(
+                        "fill".to_string(),
+                        serde_json::to_value(fill).map_err(serde::ser::Error::custom)?,
+                    );
                 }
                 if let Some(ref stroke) = self.stroke {
                     m.insert("stroke".to_string(), Value::String(upper_hex(stroke)));
@@ -798,7 +834,7 @@ impl Serialize for DesignNode {
                 let paras = self.paragraphs.as_deref().unwrap_or(&default_paras);
                 m.insert(
                     "paragraphs".to_string(),
-                    serde_json::to_value(paras).unwrap(),
+                    serde_json::to_value(paras).map_err(serde::ser::Error::custom)?,
                 );
                 if let Some(ref valign) = self.valign {
                     m.insert("valign".to_string(), Value::String(valign.clone()));
@@ -813,7 +849,10 @@ impl Serialize for DesignNode {
                     m.insert("fit".to_string(), Value::String(fit.clone()));
                 }
                 if let Some(crop) = self.crop {
-                    m.insert("crop".to_string(), serde_json::to_value(crop).unwrap());
+                    m.insert(
+                        "crop".to_string(),
+                        serde_json::to_value(crop).map_err(serde::ser::Error::custom)?,
+                    );
                 }
                 if let Some(r) = self.radius {
                     m.insert("radius".to_string(), json_num(round2(r)));
@@ -830,7 +869,10 @@ impl Serialize for DesignNode {
                 if let Some(ref ov) = self.overrides
                     && !ov.is_empty()
                 {
-                    m.insert("overrides".to_string(), serde_json::to_value(ov).unwrap());
+                    m.insert(
+                        "overrides".to_string(),
+                        serde_json::to_value(ov).map_err(serde::ser::Error::custom)?,
+                    );
                 }
             }
             DesignNodeType::Sticky => {

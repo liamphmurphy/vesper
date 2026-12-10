@@ -5,12 +5,7 @@
 //!
 //! All UniFFI exports use the `Ds*` / `ds_*` prefix to avoid symbol collisions.
 
-pub mod edit_export;
-pub mod layout;
-pub mod metrics;
-pub mod router;
-pub mod schema;
-pub mod shapes;
+pub use vesper_design::{edit_export, layout, metrics, router, schema, shapes};
 
 #[cfg(test)]
 mod tests;

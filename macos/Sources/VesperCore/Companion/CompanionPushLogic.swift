@@ -1,7 +1,7 @@
 import Foundation
 import VesperClient
 
-/// Shared APNs category identifiers mirrored by `server/internal/push/notifier.go`.
+/// Shared APNs category identifiers mirrored by `rust/crates/vesper-realtime/src/push/dispatcher.rs`.
 public enum CompanionPushCategory {
     public static let approval = "VESPER_APPROVAL"
     public static let pushRequest = "VESPER_PUSH_REQUEST"

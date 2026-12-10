@@ -9,140 +9,244 @@ struct ChatRichMarkdownView: View {
     var foreground: Color = .primary
 
     var body: some View {
+        let blocks = MarkdownParser.parse(markdown, chat: true).blocks
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(parseBlocks(markdown).enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .code(let lang, let code):
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                renderBlock(block)
+            }
+        }
+    }
+
+    private func renderBlock(_ block: MarkdownBlock, inBlockquote: Bool = false) -> AnyView {
+        switch block {
+        case .code(let info, let code):
+            let lang = info.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+            return AnyView(
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(lang.isEmpty ? "code" : lang)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            UIPasteboard.general.string = code
+                        } label: {
+                            Label("Copy", systemImage: "doc.on.doc")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(code)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(10)
+                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            )
+
+        case .heading(let level, let inlines):
+            return AnyView(
+                inlineText(inlines)
+                    .font(level <= 1 ? .title3.bold() : (level == 2 ? .headline : .subheadline.bold()))
+                    .foregroundStyle(inBlockquote ? Color.secondary : foreground)
+                    .padding(.top, 2)
+            )
+
+        case .blockquote(let blocks):
+            return AnyView(
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color.secondary.opacity(0.45))
+                        .frame(width: 3)
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(lang.isEmpty ? "code" : lang)
-                                .font(.caption2.monospaced())
+                        ForEach(Array(blocks.enumerated()), id: \.offset) { _, child in
+                            renderBlock(child, inBlockquote: true)
+                        }
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+            )
+
+        case .paragraph(let inlines):
+            return AnyView(
+                inlineText(inlines)
+                    .font(inBlockquote ? .callout : .body)
+                    .foregroundStyle(inBlockquote ? Color.secondary : foreground)
+                    .textSelection(.enabled)
+            )
+
+        case .list(let list):
+            return AnyView(
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(list.items.enumerated()), id: \.offset) { idx, item in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(listMarker(for: item, ordered: list.ordered, index: list.start + idx))
+                                .font(inBlockquote ? .callout : .body)
                                 .foregroundStyle(.secondary)
-                            Spacer()
-                            Button {
-                                UIPasteboard.general.string = code
-                            } label: {
-                                Label("Copy", systemImage: "doc.on.doc")
-                                    .font(.caption2)
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(Array(item.blocks.enumerated()), id: \.offset) { _, child in
+                                    renderBlock(child, inBlockquote: inBlockquote)
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            Text(code)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.primary)
-                                .textSelection(.enabled)
                         }
                     }
-                    .padding(10)
-                    .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                }
+            )
 
-                case .heading(let level, let text):
-                    inlineMarkdown(text)
-                        .font(level <= 1 ? .title3.bold() : (level == 2 ? .headline : .subheadline.bold()))
-                        .foregroundStyle(foreground)
-                        .padding(.top, 2)
-
-                case .blockquote(let text):
-                    HStack(spacing: 8) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(Color.secondary.opacity(0.45))
-                            .frame(width: 3)
-                        inlineMarkdown(text)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+        case .table(let table):
+            return AnyView(
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                        if !table.header.isEmpty {
+                            GridRow {
+                                ForEach(Array(table.header.enumerated()), id: \.offset) { colIdx, cell in
+                                    Text(MarkdownTableExport.plainText(cell))
+                                        .font(.caption.bold())
+                                        .foregroundStyle(foreground)
+                                        .gridColumnAlignment(tableAlignment(for: colIdx, in: table))
+                                }
+                            }
+                            Divider()
+                        }
+                        ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
+                            GridRow {
+                                ForEach(Array(row.enumerated()), id: \.offset) { colIdx, cell in
+                                    Text(MarkdownTableExport.plainText(cell))
+                                        .font(.caption)
+                                        .foregroundStyle(foreground)
+                                        .gridColumnAlignment(tableAlignment(for: colIdx, in: table))
+                                }
+                            }
+                        }
                     }
-                    .padding(.vertical, 2)
+                    .padding(8)
+                }
+                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            )
 
-                case .paragraph(let text):
-                    inlineMarkdown(text)
-                        .font(.body)
+        case .math(let tex):
+            return AnyView(
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(tex)
+                        .font(.callout.monospaced())
                         .foregroundStyle(foreground)
                         .textSelection(.enabled)
                 }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            )
+
+        case .html(let html):
+            return AnyView(
+                Text(html)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            )
+
+        case .thematicBreak:
+            return AnyView(Divider())
+        }
+    }
+
+    private func listMarker(for item: MarkdownListItem, ordered: Bool, index: Int) -> String {
+        if let checked = item.checked {
+            return checked ? "☑︎" : "☐"
+        }
+        return ordered ? "\(index)." : "•"
+    }
+
+    private func tableAlignment(for column: Int, in table: MarkdownTable) -> HorizontalAlignment {
+        guard column < table.alignments.count, let alignment = table.alignments[column] else {
+            return .leading
+        }
+        switch alignment {
+        case .left: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+
+    private func inlineText(_ inlines: [MarkdownInline]) -> Text {
+        var result = AttributedString()
+        appendInlines(inlines, to: &result, attributes: AttributeContainer())
+        return Text(result)
+    }
+
+    private func appendInlines(
+        _ inlines: [MarkdownInline],
+        to output: inout AttributedString,
+        attributes: AttributeContainer
+    ) {
+        for inline in inlines {
+            switch inline {
+            case .text(let text):
+                output.append(AttributedString(text, attributes: attributes))
+
+            case .emphasis(let children):
+                var next = attributes
+                next.inlinePresentationIntent = (next.inlinePresentationIntent ?? []).union(.emphasized)
+                appendInlines(children, to: &output, attributes: next)
+
+            case .strong(let children):
+                var next = attributes
+                next.inlinePresentationIntent = (next.inlinePresentationIntent ?? []).union(.stronglyEmphasized)
+                appendInlines(children, to: &output, attributes: next)
+
+            case .strikethrough(let children):
+                var next = attributes
+                next.inlinePresentationIntent = (next.inlinePresentationIntent ?? []).union(.strikethrough)
+                appendInlines(children, to: &output, attributes: next)
+
+            case .code(let code):
+                var next = attributes
+                next.inlinePresentationIntent = (next.inlinePresentationIntent ?? []).union(.code)
+                output.append(AttributedString(code, attributes: next))
+
+            case .math(let tex):
+                var next = attributes
+                next.inlinePresentationIntent = (next.inlinePresentationIntent ?? []).union(.code)
+                output.append(AttributedString(tex, attributes: next))
+
+            case .link(let url, _, let children):
+                var next = attributes
+                if let safeURL = safeLinkURL(url) {
+                    next.link = safeURL
+                }
+                if children.isEmpty {
+                    output.append(AttributedString(url, attributes: next))
+                } else {
+                    appendInlines(children, to: &output, attributes: next)
+                }
+
+            case .image(let url, let alt, _):
+                output.append(AttributedString(alt.isEmpty ? url : alt, attributes: attributes))
+
+            case .lineBreak:
+                output.append(AttributedString("\n", attributes: attributes))
+
+            case .html(let html):
+                output.append(AttributedString(html, attributes: attributes))
+
+            case .footnoteReference(let number):
+                output.append(AttributedString("[\(number)]", attributes: attributes))
             }
         }
     }
 
-    @ViewBuilder
-    private func inlineMarkdown(_ text: String) -> some View {
-        if let attr = try? AttributedString(
-            markdown: text,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            Text(attr)
-        } else {
-            Text(text)
+    private func safeLinkURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" || scheme == "mailto" else {
+            return nil
         }
-    }
-
-    private enum Block {
-        case code(lang: String, body: String)
-        case heading(level: Int, text: String)
-        case blockquote(String)
-        case paragraph(String)
-    }
-
-    private func parseBlocks(_ md: String) -> [Block] {
-        let lines = md.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var blocks: [Block] = []
-        var para: [String] = []
-        var i = 0
-
-        func flushPara() {
-            let joined = para.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !joined.isEmpty { blocks.append(.paragraph(joined)) }
-            para.removeAll()
-        }
-
-        while i < lines.count {
-            let line = lines[i]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                flushPara()
-                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                var codeLines: [String] = []
-                i += 1
-                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                    codeLines.append(lines[i])
-                    i += 1
-                }
-                blocks.append(.code(lang: lang, body: codeLines.joined(separator: "\n")))
-                i += 1
-                continue
-            }
-            if trimmed.hasPrefix("#") {
-                let hashes = trimmed.prefix { $0 == "#" }
-                let rest = trimmed.dropFirst(hashes.count)
-                if rest.hasPrefix(" ") {
-                    flushPara()
-                    blocks.append(.heading(level: hashes.count, text: String(rest.dropFirst())))
-                    i += 1
-                    continue
-                }
-            }
-            if trimmed.hasPrefix("> ") {
-                flushPara()
-                var qLines: [String] = []
-                while i < lines.count && lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(">") {
-                    var q = lines[i].trimmingCharacters(in: .whitespaces)
-                    q.removeFirst()
-                    qLines.append(q.trimmingCharacters(in: .whitespaces))
-                    i += 1
-                }
-                blocks.append(.blockquote(qLines.joined(separator: "\n")))
-                continue
-            }
-            if trimmed.isEmpty {
-                flushPara()
-            } else {
-                para.append(line)
-            }
-            i += 1
-        }
-        flushPara()
-        return blocks
+        return url
     }
 }
 

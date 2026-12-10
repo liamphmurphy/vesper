@@ -7,6 +7,7 @@ members = [
     "vesper-transport",
     "vesper-tui",
     # Backend server crates and binaries.
+    "crates/vesper-design",
     "crates/vesper-proto",
     "crates/vesper-core",
     "crates/vesper-db",
@@ -56,6 +57,7 @@ await_holding_refcell_ref = "deny"
 
 [workspace.dependencies]
 vesper-codegraph = { path = "vesper-codegraph" }
+vesper-design = { path = "crates/vesper-design" }
 vesper-proto = { path = "crates/vesper-proto" }
 vesper-core = { path = "crates/vesper-core" }
 vesper-db = { path = "crates/vesper-db" }
@@ -95,6 +97,7 @@ quick-xml = "0.42"
 rand = "0.8"
 rcgen = "0.13"
 regex = "1"
+resvg = { version = "0.51", default-features = false, features = ["text", "fontdb", "raster-images"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2"] }
 rusqlite = { version = "0.32", features = ["bundled", "hooks", "backup", "functions", "chrono", "serde_json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

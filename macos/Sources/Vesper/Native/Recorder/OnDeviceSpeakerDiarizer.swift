@@ -62,15 +62,29 @@ struct SpeakerDiarizationSettings: Codable, Equatable, Sendable {
     }
 
     func clamped() -> SpeakerDiarizationSettings {
+        let out = peDiarizerClampSettings(
+            settings: PeDiarizationSettings(
+                similarityThreshold: similarityThreshold,
+                windowDurationSec: windowDurationSec,
+                hopDurationSec: hopDurationSec,
+                newClusterConfirmationWindows: Int64(newClusterConfirmationWindows),
+                hysteresisWindows: Int64(hysteresisWindows),
+                voiceActivityRmsThreshold: voiceActivityRMSThreshold,
+                maxSpeakers: Int64(maxSpeakers),
+                overlapThreshold: overlapThreshold,
+                labelCrosstalkAsMultiple: labelCrosstalkAsMultiple
+            )
+        )
         var copy = self
-        copy.similarityThreshold = min(0.90, max(0.15, copy.similarityThreshold))
-        copy.windowDurationSec = min(3.0, max(0.75, copy.windowDurationSec))
-        copy.hopDurationSec = min(copy.windowDurationSec, min(1.5, max(0.35, copy.hopDurationSec)))
-        copy.newClusterConfirmationWindows = min(4, max(1, copy.newClusterConfirmationWindows))
-        copy.hysteresisWindows = min(4, max(1, copy.hysteresisWindows))
-        copy.voiceActivityRMSThreshold = min(0.050, max(0.002, copy.voiceActivityRMSThreshold))
-        copy.maxSpeakers = min(12, max(1, copy.maxSpeakers))
-        copy.overlapThreshold = min(0.75, max(0.15, copy.overlapThreshold))
+        copy.similarityThreshold = out.similarityThreshold
+        copy.windowDurationSec = out.windowDurationSec
+        copy.hopDurationSec = out.hopDurationSec
+        copy.newClusterConfirmationWindows = Int(out.newClusterConfirmationWindows)
+        copy.hysteresisWindows = Int(out.hysteresisWindows)
+        copy.voiceActivityRMSThreshold = out.voiceActivityRmsThreshold
+        copy.maxSpeakers = Int(out.maxSpeakers)
+        copy.overlapThreshold = out.overlapThreshold
+        copy.labelCrosstalkAsMultiple = out.labelCrosstalkAsMultiple
         return copy
     }
 
@@ -547,84 +561,27 @@ final class OnDeviceSpeakerDiarizer: @unchecked Sendable {
         windowSamples: Int,
         overlapThreshold: Double
     ) -> WindowSegmentationAnalysis {
-        let frames = result.frames
-        guard !frames.isEmpty, result.samplesPerFrame > 0 else {
-            return WindowSegmentationAnalysis(
-                hasSpeech: false,
-                overlapRatio: 0,
-                isHeavyOverlap: false,
-                dominantSoloSpeaker: nil,
-                activeLocalSpeakers: 0
+        let ffiFrames = result.frames.map {
+            PeSegFrame(
+                silenceProbability: $0.silenceProbability,
+                overlapProbability: $0.overlapProbability,
+                soloLocalSpeaker: $0.soloLocalSpeaker.map(Int64.init),
+                soloConfidence: $0.soloConfidence,
+                activeSpeakerCount: Int64($0.activeSpeakerCount)
             )
         }
-
-        let evalFrameCount = max(1, min(frames.count, Int((Double(windowSamples) / result.samplesPerFrame).rounded())))
-        let startIdx = frames.count - evalFrameCount
-        let evalFrames = frames[startIdx..<frames.count]
-
-        var speechFrames = 0
-        var overlapFrames = 0
-        var soloCounts: [Int: Int] = [:]
-        var soloLastIndex: [Int: Int] = [:]
-        var maxSimultaneous = 0
-
-        for (offset, frame) in evalFrames.enumerated() {
-            if frame.activeSpeakerCount > maxSimultaneous {
-                maxSimultaneous = frame.activeSpeakerCount
-            }
-            guard frame.isSpeech else { continue }
-            speechFrames += 1
-            if frame.isOverlap {
-                overlapFrames += 1
-            } else if let solo = frame.soloLocalSpeaker {
-                soloCounts[solo, default: 0] += 1
-                soloLastIndex[solo] = offset
-            }
-        }
-
-        let speechFraction = Double(speechFrames) / Double(evalFrames.count)
-        guard speechFrames > 0, speechFraction >= 0.12 else {
-            return WindowSegmentationAnalysis(
-                hasSpeech: false,
-                overlapRatio: 0,
-                isHeavyOverlap: false,
-                dominantSoloSpeaker: nil,
-                activeLocalSpeakers: 0
-            )
-        }
-
-        let overlapRatio = Double(overlapFrames) / Double(speechFrames)
-        let isHeavyOverlap = overlapRatio >= overlapThreshold
-
-        // Pick the solo local speaker with the most frames in this window; if a second speaker
-        // spoke almost as much (>= 75% as many frames) and spoke *more recently*, prefer the more
-        // recent speaker so rapid turn handoffs switch promptly.
-        var dominantSolo: Int?
-        if let topCount = soloCounts.values.max(), topCount > 0 {
-            let contenderFloor = max(1, Int((Double(topCount) * 0.75).rounded(.down)))
-            dominantSolo = soloCounts
-                .filter { $0.value >= contenderFloor }
-                .max { lhs, rhs in
-                    let lLast = soloLastIndex[lhs.key] ?? -1
-                    let rLast = soloLastIndex[rhs.key] ?? -1
-                    if lLast != rLast {
-                        return lLast < rLast
-                    }
-                    return lhs.value < rhs.value
-                }?
-                .key
-        }
-
-        let estimatedSpeakers = isHeavyOverlap
-            ? max(2, maxSimultaneous)
-            : max(soloCounts.count > 1 ? 1 : (dominantSolo != nil ? 1 : 0), min(1, maxSimultaneous))
-
+        let analysis = peDiarizerAnalyzeSegmentationWindow(
+            frames: ffiFrames,
+            samplesPerFrame: result.samplesPerFrame,
+            windowSamples: Int64(windowSamples),
+            overlapThreshold: overlapThreshold
+        )
         return WindowSegmentationAnalysis(
-            hasSpeech: true,
-            overlapRatio: overlapRatio,
-            isHeavyOverlap: isHeavyOverlap,
-            dominantSoloSpeaker: dominantSolo,
-            activeLocalSpeakers: estimatedSpeakers
+            hasSpeech: analysis.hasSpeech,
+            overlapRatio: analysis.overlapRatio,
+            isHeavyOverlap: analysis.isHeavyOverlap,
+            dominantSoloSpeaker: analysis.dominantSoloSpeaker.map(Int.init),
+            activeLocalSpeakers: Int(analysis.activeLocalSpeakers)
         )
     }
 
@@ -637,49 +594,22 @@ final class OnDeviceSpeakerDiarizer: @unchecked Sendable {
         localSpeaker: Int,
         maxSamples: Int
     ) -> [Float] {
-        guard !continuousSamples.isEmpty,
-              !segmentation.frames.isEmpty,
-              segmentation.samplesPerFrame > 0,
-              maxSamples > 0
-        else {
-            return []
+        let ffiFrames = segmentation.frames.map {
+            PeSegFrame(
+                silenceProbability: $0.silenceProbability,
+                overlapProbability: $0.overlapProbability,
+                soloLocalSpeaker: $0.soloLocalSpeaker.map(Int64.init),
+                soloConfidence: $0.soloConfidence,
+                activeSpeakerCount: Int64($0.activeSpeakerCount)
+            )
         }
-
-        let totalSamples = continuousSamples.count
-        let spf = segmentation.samplesPerFrame
-        var ranges: [Range<Int>] = []
-        var collected = 0
-
-        for frameIdx in stride(from: segmentation.frames.count - 1, through: 0, by: -1) {
-            let frame = segmentation.frames[frameIdx]
-            guard frame.isSpeech, !frame.isOverlap, frame.soloLocalSpeaker == localSpeaker else {
-                continue
-            }
-            let rawStart = max(0, Int((Double(frameIdx) * spf).rounded(.down)))
-            let rawEnd = min(totalSamples, Int((Double(frameIdx + 1) * spf).rounded(.up)))
-            guard rawEnd > rawStart else { continue }
-
-            let needed = maxSamples - collected
-            let rangeStart = (rawEnd - rawStart) > needed ? (rawEnd - needed) : rawStart
-            let range = rangeStart..<rawEnd
-            if let last = ranges.last, range.upperBound == last.lowerBound {
-                ranges[ranges.count - 1] = range.lowerBound..<last.upperBound
-            } else {
-                ranges.append(range)
-            }
-            collected += range.count
-            if collected >= maxSamples {
-                break
-            }
-        }
-
-        guard collected > 0 else { return [] }
-        var out: [Float] = []
-        out.reserveCapacity(collected)
-        for range in ranges.reversed() {
-            out.append(contentsOf: continuousSamples[range])
-        }
-        return out
+        return peDiarizerExtractCleanSoloSamples(
+            continuousSamples: continuousSamples,
+            frames: ffiFrames,
+            samplesPerFrame: segmentation.samplesPerFrame,
+            localSpeaker: Int64(localSpeaker),
+            maxSamples: Int64(maxSamples)
+        )
     }
 
     // MARK: - Clustering & Overlap Protection
@@ -725,38 +655,8 @@ final class OnDeviceSpeakerDiarizer: @unchecked Sendable {
         vector: [Double],
         centroids: [[Double]]
     ) -> (isMixture: Bool, explainedEnergy: Double) {
-        guard centroids.count >= 2 else { return (false, 0) }
-        var scored: [(index: Int, sim: Double)] = []
-        scored.reserveCapacity(centroids.count)
-        for (idx, c) in centroids.enumerated() {
-            scored.append((idx, cosineSimilarity(vector, c)))
-        }
-        scored.sort { $0.sim > $1.sim }
-        let top1 = scored[0]
-        let top2 = scored[1]
-        guard top1.sim >= 0.22, top2.sim >= 0.22 else {
-            return (false, 0)
-        }
-
-        let u1 = centroids[top1.index]
-        let c2 = centroids[top2.index]
-        guard u1.count == vector.count, c2.count == vector.count else {
-            return (false, 0)
-        }
-
-        let dot12 = dotProduct(u1, c2)
-        var orth = [Double](repeating: 0, count: vector.count)
-        for i in 0..<vector.count {
-            orth[i] = c2[i] - dot12 * u1[i]
-        }
-        guard let u2 = l2Normalize(orth) else {
-            return (false, 0)
-        }
-
-        let p1 = dotProduct(vector, u1)
-        let p2 = dotProduct(vector, u2)
-        let explainedEnergy = min(1.0, max(0.0, p1 * p1 + p2 * p2))
-        return (explainedEnergy >= 0.65, explainedEnergy)
+        let result = peDiarizerIsLikelyTwoSpeakerMixture(vector: vector, centroids: centroids)
+        return (result.isMixture, result.explainedEnergy)
     }
 
     private static func clusterEmbedding(
@@ -988,55 +888,30 @@ final class OnDeviceSpeakerDiarizer: @unchecked Sendable {
     /// boundary pad). Returns `"Multiple"` when crosstalk meets or exceeds `overlapThreshold`
     /// across the segment's timeline samples (and `labelCrosstalkAsMultiple` is enabled).
     func dominantSpeakerLabel(from startMs: Int64, to endMs: Int64) -> String {
-        let low = min(startMs, endMs) - 250
-        let high = max(startMs, endMs) + 250
-        return state.withLock { st in
-            guard !st.timeline.isEmpty else { return st.currentLabel }
-            var counts: [String: Int] = [:]
-            var lastSeen: [String: Int64] = [:]
-            var total = 0
-            var overlapCount = 0
-
-            for entry in st.timeline.reversed() {
-                if entry.atMs < low {
-                    break
-                }
-                if entry.atMs <= high {
-                    total += 1
-                    if Self.isOverlapLabel(entry.label) {
-                        overlapCount += 1
-                    }
-                    counts[entry.label, default: 0] += 1
-                    if lastSeen[entry.label] == nil {
-                        lastSeen[entry.label] = entry.atMs
-                    }
-                }
-            }
-            guard total > 0 else { return st.currentLabel }
-
-            if st.settings.labelCrosstalkAsMultiple, overlapCount > 0 {
-                let overlapShare = Double(overlapCount) / Double(total)
-                if overlapShare >= max(0.35, st.settings.overlapThreshold) {
-                    return Self.overlapSpeakerLabel
-                }
-            }
-
-            let speakerCounts = st.settings.labelCrosstalkAsMultiple
-                ? counts
-                : counts.filter { !Self.isOverlapLabel($0.key) }
-
-            let chosen = speakerCounts.max { lhs, rhs in
-                if lhs.value != rhs.value {
-                    return lhs.value < rhs.value
-                }
-                return (lastSeen[lhs.key] ?? 0) < (lastSeen[rhs.key] ?? 0)
-            }?.key
-
-            if let chosen {
-                return chosen
-            }
-            return st.settings.labelCrosstalkAsMultiple ? st.currentLabel : st.lastRealSpeakerLabel
+        let snapshot: (
+            timeline: [PeTimelineEntry],
+            overlapThreshold: Double,
+            labelCrosstalkAsMultiple: Bool,
+            currentLabel: String,
+            lastRealSpeakerLabel: String
+        ) = state.withLock { st in
+            (
+                st.timeline.map { PeTimelineEntry(atMs: $0.atMs, label: $0.label) },
+                st.settings.overlapThreshold,
+                st.settings.labelCrosstalkAsMultiple,
+                st.currentLabel,
+                st.lastRealSpeakerLabel
+            )
         }
+        return peDiarizerDominantSpeakerLabel(
+            timeline: snapshot.timeline,
+            startMs: startMs,
+            endMs: endMs,
+            overlapThreshold: snapshot.overlapThreshold,
+            labelCrosstalkAsMultiple: snapshot.labelCrosstalkAsMultiple,
+            currentLabel: snapshot.currentLabel,
+            lastRealSpeakerLabel: snapshot.lastRealSpeakerLabel
+        )
     }
 
     /// Returns the ordered list of detected real speaker cluster labels (never includes `"Multiple"`).
@@ -1095,37 +970,11 @@ final class OnDeviceSpeakerDiarizer: @unchecked Sendable {
         }
     }
 
-    private static func dotProduct(_ a: [Double], _ b: [Double]) -> Double {
-        let count = min(a.count, b.count)
-        var sum = 0.0
-        for i in 0..<count {
-            sum += a[i] * b[i]
-        }
-        return sum
-    }
-
     private static func l2Normalize(_ vector: [Double]) -> [Double]? {
-        var normSq = 0.0
-        for v in vector {
-            guard v.isFinite else { return nil }
-            normSq += v * v
-        }
-        guard normSq > 1e-12 else { return nil }
-        let invNorm = 1.0 / sqrt(normSq)
-        return vector.map { $0 * invNorm }
+        peDiarizerL2Normalize(vector: vector)
     }
 
     static func cosineSimilarity(_ a: [Double], _ b: [Double]) -> Double {
-        guard a.count == b.count, !a.isEmpty else { return 0 }
-        var dot = 0.0
-        var normA = 0.0
-        var normB = 0.0
-        for i in 0..<a.count {
-            dot += a[i] * b[i]
-            normA += a[i] * a[i]
-            normB += b[i] * b[i]
-        }
-        guard normA > 0, normB > 0 else { return 0 }
-        return dot / (sqrt(normA) * sqrt(normB))
+        peDiarizerCosineSimilarity(a: a, b: b)
     }
 }

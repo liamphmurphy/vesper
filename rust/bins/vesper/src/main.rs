@@ -19,7 +19,6 @@
 mod app_wiring;
 mod commands;
 mod companion_tls;
-mod design_worker;
 mod harness_creds;
 mod logging;
 mod serve;
