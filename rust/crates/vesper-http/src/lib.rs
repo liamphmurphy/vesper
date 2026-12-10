@@ -110,6 +110,10 @@ pub struct AppState {
     /// Live microVM backend for custom apps (hot-swapped when runner boots).
     pub custom_app_vm:
         Arc<tokio::sync::RwLock<Option<Arc<dyn vesper_customapps::customapps::VmBackend>>>>,
+    /// Live OS-agnostic graphical desktop VM backend (hot-swapped when runner boots).
+    pub desktop_vm: Arc<
+        tokio::sync::RwLock<Option<Arc<dyn vesper_runner::engine::desktop_vm::DesktopVmBackend>>>,
+    >,
     /// Optional hook fired whenever the workspace nixpkgs rev is updated.
     pub nixpkgs_rev_hook: Arc<std::sync::RwLock<Option<NixpkgsRevHook>>>,
     /// Semantic search & embedding service.
@@ -212,6 +216,7 @@ impl AppState {
             nixpkgs_resolver: None,
             custom_app_nix_scratch_dir: None,
             custom_app_vm: Arc::new(tokio::sync::RwLock::new(None)),
+            desktop_vm: Arc::new(tokio::sync::RwLock::new(None)),
             nixpkgs_rev_hook: Arc::new(std::sync::RwLock::new(None)),
             semantic: None,
             folder_sync: None,

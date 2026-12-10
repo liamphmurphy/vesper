@@ -297,6 +297,24 @@ pub struct MicroVm {
     pub(crate) st: Arc<State>,
 }
 
+impl MicroVm {
+    /// Builds a [`crate::engine::desktop_vm::DesktopVmManager`] sharing this
+    /// backend's microVM driver, kernel, and state directory.
+    pub fn desktop_vm_manager(&self) -> Option<Arc<crate::engine::desktop_vm::DesktopVmManager>> {
+        let driver = self.cfg.driver.as_ref()?.clone();
+        let desktop_rootfs_path =
+            crate::engine::desktop_vm::resolve_desktop_rootfs_path(&self.cfg.rootfs_path);
+        Some(Arc::new(crate::engine::desktop_vm::DesktopVmManager::new(
+            crate::engine::desktop_vm::DesktopVmManagerConfig {
+                driver,
+                state_dir: self.cfg.state_dir.clone(),
+                kernel_path: self.cfg.kernel_path.clone(),
+                desktop_rootfs_path,
+            },
+        )))
+    }
+}
+
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }

@@ -15,6 +15,7 @@ vesper-core.workspace = true
 vesper-db.workspace = true
 vesper-realtime.workspace = true
 vesper-harness.workspace = true
+vesper-guest-proto.workspace = true
 vesper-runner.workspace = true
 vesper-knowledge.workspace = true
 vesper-comms.workspace = true
