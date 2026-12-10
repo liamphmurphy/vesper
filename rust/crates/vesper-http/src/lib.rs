@@ -16,6 +16,7 @@ pub mod chat_ports;
 pub mod error;
 mod events;
 mod health;
+mod mcp_extensions;
 mod middleware;
 mod owner;
 pub mod routes;
@@ -196,7 +197,12 @@ pub fn router(state: AppState) -> Router {
 /// Root handler plus optional Phase 3b domain routers merged before the
 /// middleware stack wraps the mux.
 pub fn router_with_domains(state: AppState, extra_domains: Vec<Router>) -> Router {
-    let mcp = vesper_mcp::router(state.mcp_deps.clone());
+    // Registered here, not in `AppState` setup, so builder settings such as
+    // `with_design_worker` are already applied.
+    let mcp = vesper_mcp::router(mcp_extensions::install_mcp_extensions(
+        &state,
+        state.mcp_deps.clone(),
+    ));
     let mut app = Router::new()
         .route(HEALTH_PATH, get(health::health))
         .route(SIGN_IN_PATH, get(signin::sign_in))

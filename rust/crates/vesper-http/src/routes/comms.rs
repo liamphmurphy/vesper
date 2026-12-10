@@ -492,7 +492,7 @@ where
     }
 }
 
-fn secret_box_from_env() -> Result<Option<SecretBox>, ApiError> {
+pub(crate) fn secret_box_from_env() -> Result<Option<SecretBox>, ApiError> {
     let raw = std::env::var("SECRETS_KEY").unwrap_or_default();
     SecretBox::new(&raw).map_err(|e| ApiError::internal("secrets key", e))
 }
@@ -521,7 +521,7 @@ fn media_service(state: &AppState) -> Result<MediaService, ApiError> {
     ))
 }
 
-fn mail_service(state: &AppState) -> Result<MailService, ApiError> {
+pub(crate) fn mail_service(state: &AppState) -> Result<MailService, ApiError> {
     let box_opt = secret_box_from_env()?.map(Arc::new);
     Ok(MailService::new(state.pool.clone(), box_opt))
 }
@@ -532,12 +532,12 @@ fn connectors_service(state: &AppState) -> Result<ConnectorsService, ApiError> {
         .map_err(ApiError::from)
 }
 
-fn calendar_service(state: &AppState) -> Result<CalendarService, ApiError> {
+pub(crate) fn calendar_service(state: &AppState) -> Result<CalendarService, ApiError> {
     let secrets = secrets_service(state)?;
     Ok(CalendarService::new(state.pool.clone(), secrets))
 }
 
-fn recordings_service(state: &AppState) -> Result<RecordingsService, ApiError> {
+pub(crate) fn recordings_service(state: &AppState) -> Result<RecordingsService, ApiError> {
     let mut svc = RecordingsService::new(state.pool.clone());
     svc.blobs = Some(Arc::clone(&state.blobs));
     svc.bucket = ARTIFACT_BUCKET.to_owned();
@@ -545,7 +545,7 @@ fn recordings_service(state: &AppState) -> Result<RecordingsService, ApiError> {
     Ok(svc)
 }
 
-fn msgbridge_service(state: &AppState) -> MsgBridgeService {
+pub(crate) fn msgbridge_service(state: &AppState) -> MsgBridgeService {
     MsgBridgeService::new(Some(state.pool.clone()), Vec::new())
 }
 

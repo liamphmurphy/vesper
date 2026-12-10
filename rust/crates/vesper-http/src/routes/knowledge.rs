@@ -479,7 +479,7 @@ fn artifact_service(state: &AppState) -> ArtifactService {
     }
 }
 
-fn wiki_service(state: &AppState) -> WikiService {
+pub(crate) fn wiki_service(state: &AppState) -> WikiService {
     WikiService::new(state.pool.clone(), artifact_service(state))
 }
 
@@ -499,7 +499,7 @@ fn slides_service(state: &AppState) -> SlidesService {
     crate::chat_ports::slides_service(state)
 }
 
-fn sheets_service(state: &AppState) -> SheetsService {
+pub(crate) fn sheets_service(state: &AppState) -> SheetsService {
     SheetsService::new(state.pool.clone())
 }
 
@@ -511,7 +511,7 @@ fn semantic_service(state: &AppState) -> SemanticService {
     SemanticService::new(state.pool.clone(), None)
 }
 
-fn home_service(state: &AppState) -> HomeService {
+pub(crate) fn home_service(state: &AppState) -> HomeService {
     HomeService::new(state.pool.clone())
 }
 

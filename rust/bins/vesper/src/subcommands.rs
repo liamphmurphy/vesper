@@ -1164,6 +1164,27 @@ async fn run_app_with_db(
     })
     .await;
 
+    // The MCP tools share the workers' stateful services (Go passes the same
+    // `Semantic`, `MsgBridge` and `FolderSync` to `agentapi.Deps`). The router
+    // fills in the stateless ones (`install_mcp_extensions`).
+    let mut mcp_deps = state.mcp_deps.clone();
+    if let Some(svc) = workers.semantic() {
+        mcp_deps = mcp_deps.with_extension(svc);
+    }
+    if let Some(svc) = workers.msg_bridge() {
+        mcp_deps = mcp_deps.with_extension(svc);
+    }
+    if let Some(svc) = workers.folder_sync() {
+        mcp_deps = mcp_deps.with_extension(svc);
+    }
+    // Go app.go: `pdfrender.Native{FontsDir: pdfFontsDir(workerDir)}`, the
+    // design worker's bundled fonts.
+    let mut pdf = vesper_comms::pdfrender::Native::new();
+    if let Some(dir) = &design_worker_dir {
+        pdf.fonts_dir = dir.join("fonts").to_string_lossy().into_owned();
+    }
+    state.mcp_deps = mcp_deps.with_extension(Arc::new(pdf));
+
     let local_leases = Arc::clone(&state.local_leases);
     // The runner starts scheduled tasks and advances workflows through the
     // API's configured service (Go `Scheduled` and `Workflows`).

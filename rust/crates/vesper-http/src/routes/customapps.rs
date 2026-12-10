@@ -233,7 +233,7 @@ pub fn router() -> Router<AppState> {
 // Service constructors & shared helpers
 // ---------------------------------------------------------------------------
 
-fn custom_apps_service(state: &AppState) -> CustomAppsService {
+pub(crate) fn custom_apps_service(state: &AppState) -> CustomAppsService {
     let mut svc = CustomAppsService::new(state.pool.clone());
     svc.media = Some(Media::new(
         state.pool.clone(),
@@ -245,7 +245,7 @@ fn custom_apps_service(state: &AppState) -> CustomAppsService {
     svc
 }
 
-fn db_studio_service(state: &AppState) -> DbStudioService {
+pub(crate) fn db_studio_service(state: &AppState) -> DbStudioService {
     DbStudioService::new(state.pool.clone(), None)
 }
 

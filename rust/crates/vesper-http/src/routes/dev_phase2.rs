@@ -2796,7 +2796,7 @@ fn wiki_service(state: &AppState) -> WikiService {
     WikiService::new(state.pool.clone(), artifacts)
 }
 
-fn folder_sync_service(state: &AppState) -> FolderSyncService {
+pub(crate) fn folder_sync_service(state: &AppState) -> FolderSyncService {
     FolderSyncService::new(wiki_service(state))
 }
 
