@@ -11,7 +11,6 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -30,9 +29,9 @@ use crate::core::{
 };
 use crate::gocompat::null_default;
 use crate::session::{
-    BoxedReader, BoxedWriter, LineWriter, PersistentSession, PersistentSessionHarness,
-    PolicyDecision, PolicyFn, SESSION_MAX_SCAN_BYTES, SessionCallbacks, SessionControl,
-    SessionHarness, SessionIo, check_policy,
+    BoxedWriter, LineReader, LineWriter, PersistentSession, PersistentSessionHarness,
+    PolicyDecision, PolicyFn, SessionCallbacks, SessionControl, SessionHarness, SessionIo,
+    check_policy,
 };
 
 pub(super) type Writer = LineWriter<BoxedWriter>;
@@ -46,61 +45,7 @@ const REQ_TURN: i64 = 4;
 /// back to replacing the turn.
 const STEER_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Reads newline-delimited stdout like Go's `bufio.Scanner` with
-/// `ScanLines`: the newline and a trailing `\r` are dropped, a final line
-/// without a newline still counts, and a line over
-/// `SESSION_MAX_SCAN_BYTES` is an error rather than unbounded memory.
-struct LineReader {
-    r: BufReader<BoxedReader>,
-}
-
-impl LineReader {
-    fn new(r: BoxedReader) -> LineReader {
-        LineReader {
-            r: BufReader::with_capacity(256 << 10, r),
-        }
-    }
-
-    async fn next_line(&mut self) -> Result<Option<Vec<u8>>, HarnessError> {
-        let mut line = Vec::new();
-        loop {
-            let buf = self.r.fill_buf().await?;
-            if buf.is_empty() {
-                return Ok((!line.is_empty()).then(|| trim_cr(line)));
-            }
-            let (take, found) = match buf.iter().position(|&c| c == b'\n') {
-                Some(i) => (i, true),
-                None => (buf.len(), false),
-            };
-            line.extend_from_slice(&buf[..take]);
-            self.r.consume(if found { take + 1 } else { take });
-            if line.len() > SESSION_MAX_SCAN_BYTES {
-                return Err(HarnessError::Protocol(
-                    "codex app-server line exceeds the session scan limit".into(),
-                ));
-            }
-            if found {
-                return Ok(Some(trim_cr(line)));
-            }
-        }
-    }
-
-    /// The next line, or `Cancelled` once the token fires.
-    async fn next(&mut self, cancel: &CancellationToken) -> Result<Option<Vec<u8>>, HarnessError> {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err(HarnessError::Cancelled),
-            line = self.next_line() => line,
-        }
-    }
-}
-
-fn trim_cr(mut line: Vec<u8>) -> Vec<u8> {
-    if line.last() == Some(&b'\r') {
-        line.pop();
-    }
-    line
-}
+const CODEX_READ_BUF_CAPACITY: usize = 256 << 10;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub(super) struct RpcError {
@@ -1034,7 +979,9 @@ impl SessionHarness for Codex {
                 expected: &expected,
                 handlers: &mut handlers,
             };
-            let out = run.drive(&cancel, LineReader::new(io.stdout)).await;
+            let out = run
+                .drive(&cancel, LineReader::with_capacity(CODEX_READ_BUF_CAPACITY, io.stdout))
+                .await;
             ctrl.close_all();
             let _ = w.close().await;
             drain(&mut handlers, &cancel).await;
@@ -1172,7 +1119,7 @@ impl PersistentSessionHarness for Codex {
             let w = Arc::new(LineWriter::new(io.stdin));
             let ctrl = Arc::new(CodexControl::new(w.clone(), 100));
             cb.control(ctrl.clone());
-            let mut reader = LineReader::new(io.stdout);
+            let mut reader = LineReader::with_capacity(CODEX_READ_BUF_CAPACITY, io.stdout);
             match open_thread(&cancel, &mut reader, &w, ws, turn, &cb, &expected).await {
                 Ok(thread_id) => {
                     ctrl.set_thread(&thread_id);

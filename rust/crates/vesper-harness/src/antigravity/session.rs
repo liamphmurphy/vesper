@@ -21,7 +21,7 @@ use base64::Engine;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -37,9 +37,9 @@ use crate::core::{
 };
 use crate::gocompat::null_default;
 use crate::session::{
-    BoxedReader, BoxedWriter, LineWriter, PersistentSession, PersistentSessionHarness,
-    PolicyDecision, PolicyFn, SESSION_MAX_SCAN_BYTES, SessionCallbacks, SessionControl,
-    SessionHarness, SessionIo, check_policy,
+    BoxedWriter, LineReader, LineWriter, PersistentSession, PersistentSessionHarness,
+    PolicyDecision, PolicyFn, SessionCallbacks, SessionControl, SessionHarness, SessionIo,
+    check_policy,
 };
 
 type Writer = Arc<LineWriter<BoxedWriter>>;
@@ -104,46 +104,6 @@ impl SessionControl for AgyControl {
 
 // ---------------------------------------------------------------- wire
 
-/// Splits stdout into lines as Go's `bufio.Scanner` does: a trailing `\r`
-/// dropped, a final unterminated line kept, and a line over
-/// `SESSION_MAX_SCAN_BYTES` an error.
-struct Lines {
-    r: BufReader<BoxedReader>,
-}
-
-impl Lines {
-    async fn next(&mut self) -> Result<Option<Vec<u8>>, HarnessError> {
-        let mut buf = Vec::new();
-        loop {
-            let chunk = self.r.fill_buf().await?;
-            if chunk.is_empty() {
-                return Ok((!buf.is_empty()).then(|| drop_cr(buf)));
-            }
-            let (take, done) = match chunk.iter().position(|&b| b == b'\n') {
-                Some(i) => (i, true),
-                None => (chunk.len(), false),
-            };
-            buf.extend_from_slice(&chunk[..take]);
-            self.r.consume(if done { take + 1 } else { take });
-            if buf.len() > SESSION_MAX_SCAN_BYTES {
-                return Err(HarnessError::Protocol(
-                    "bufio.Scanner: token too long".into(),
-                ));
-            }
-            if done {
-                return Ok(Some(drop_cr(buf)));
-            }
-        }
-    }
-}
-
-fn drop_cr(mut b: Vec<u8>) -> Vec<u8> {
-    if b.last() == Some(&b'\r') {
-        b.pop();
-    }
-    b
-}
-
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(super) struct RpcError {
     #[serde(default, deserialize_with = "null_default")]
@@ -193,7 +153,7 @@ struct LaunchFailureResult {
 /// One side of the JSON-RPC conversation.
 struct Conn {
     w: Writer,
-    lines: Lines,
+    lines: LineReader,
     next_id: i64,
     /// stdout ended or failed; a warm session is then dead.
     eof: bool,
@@ -203,9 +163,7 @@ impl Conn {
     fn new(io: SessionIo) -> Conn {
         Conn {
             w: Arc::new(LineWriter::new(io.stdin)),
-            lines: Lines {
-                r: BufReader::new(io.stdout),
-            },
+            lines: LineReader::new(io.stdout),
             next_id: 1,
             eof: false,
         }
@@ -221,16 +179,13 @@ impl Conn {
         &mut self,
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<u8>>, HarnessError> {
-        let line = tokio::select! {
-            _ = cancel.cancelled() => return Err(HarnessError::Cancelled),
-            line = self.lines.next() => line,
-        };
-        match line {
+        match self.lines.next(cancel).await {
             Ok(Some(l)) => Ok(Some(l)),
             Ok(None) => {
                 self.eof = true;
                 Ok(None)
             }
+            Err(HarnessError::Cancelled) => Err(HarnessError::Cancelled),
             Err(e) => {
                 self.eof = true;
                 Err(e)
@@ -1054,19 +1009,10 @@ async fn run_stream(
     let _ = stdin.shutdown().await;
     drop(stdin);
     let mut parser = AgyParser::new(model, h.prices.clone());
-    let mut lines = Lines {
-        r: BufReader::new(stdout),
-    };
+    let mut lines = LineReader::new(stdout);
     let mut seen_session = String::new();
     let mut last_context = 0;
-    loop {
-        let line = tokio::select! {
-            _ = cancel.cancelled() => return Err(HarnessError::Cancelled),
-            line = lines.next() => line?,
-        };
-        let Some(line) = line else {
-            break;
-        };
+    while let Some(line) = lines.next(&cancel).await? {
         cb.raw(&line);
         let evs = parser.line(&line);
         let res = parser.peek();
