@@ -3,7 +3,7 @@
 # on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic build build-rust build-rust-server reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic build build-rust build-rust-server vesper-tui reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -138,6 +138,9 @@ build-rust: ## Build release Rust sidecar binaries (vesper-sandbox, vesper-codeg
 
 build-rust-server: ## Build release Rust server binaries (vesper, fake-harness)
 	cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper -p fake-harness --bin fake-harness
+
+vesper-tui: ## Build and install the vesper-tui binary to ~/.cargo/bin
+	cargo install --path rust/vesper-tui
 
 build: build-rust-server build-rust ## Build Rust server and Rust sidecars
 
