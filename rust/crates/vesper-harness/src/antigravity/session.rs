@@ -31,9 +31,9 @@ use super::{
 };
 use crate::agentdef::{HARNESS_ANTIGRAVITY, OPTION_NO_TOOLS};
 use crate::core::{
-    ActivityPhase, ActivityTracker, Event, EventType, HarnessError, Invocation, Parser, PriceTable,
-    ReplyScanner, Turn, TurnResult, Workspace, agy_vesper_tool_name, clip, payload, thinking_event,
-    usage_limit,
+    ActivityPhase, ActivityTracker, Event, EventBody, HarnessError, Invocation, Parser, PriceTable,
+    ReplyScanner, ToolCallEvent, ToolResultEvent, Turn, TurnResult, Workspace,
+    agy_vesper_tool_name, clip, thinking_event, usage_limit,
 };
 use crate::gocompat::null_default;
 use crate::session::{
@@ -411,15 +411,12 @@ fn prompt_blocks(t: &Turn, no_tools: bool) -> Value {
 }
 
 fn started_event(model: &str, sid: &str) -> Event {
-    Event::new(
-        EventType::Lifecycle,
-        payload(json!({
-            "state": "harness_started",
-            "harness": HARNESS_ANTIGRAVITY,
-            "model": model,
-            "session_id": sid,
-        })),
-    )
+    EventBody::HarnessStarted {
+        harness: HARNESS_ANTIGRAVITY.into(),
+        model: model.to_string(),
+        session_id: sid.to_string(),
+    }
+    .into()
 }
 
 /// Sends session/prompt and returns its request id.
@@ -799,10 +796,14 @@ impl SessionState {
         }
         self.res.final_text = txt.clone();
         note_images(&mut self.res.images, &txt);
-        self.cb.event(Event::new(
-            EventType::Message,
-            payload(json!({"role": "assistant", "text": txt})),
-        ));
+        self.cb.event(
+            EventBody::AssistantMessage {
+                text: txt,
+                delta: None,
+                streaming: false,
+            }
+            .into(),
+        );
     }
 
     pub(super) fn fail(&mut self, msg: &str) {
@@ -810,10 +811,12 @@ impl SessionState {
         self.res.is_error = true;
         self.res.error = msg.to_string();
         self.res.usage_limited = self.res.usage_limited || usage_limit(msg);
-        self.cb.event(Event::new(
-            EventType::Error,
-            payload(json!({"message": msg})),
-        ));
+        self.cb.event(
+            EventBody::Error {
+                message: msg.to_string(),
+            }
+            .into(),
+        );
     }
 
     /// One session/update notification; `None` when its params didn't decode.
@@ -883,10 +886,18 @@ impl SessionState {
                     self.activity.reset();
                     self.res.usage.tool_calls += 1;
                     let input = canon.map_or(Value::Null, Value::Object);
-                    self.cb.event(Event::new(
-                        EventType::ToolCall,
-                        payload(json!({"id": id, "tool": tool, "input": input})),
-                    ));
+                    self.cb.event(
+                        EventBody::ToolCall(ToolCallEvent {
+                            id: id.clone(),
+                            tool: tool.clone(),
+                            input,
+                            status: None,
+                            subagent: false,
+                            context_tokens: None,
+                            denied_by_harness: false,
+                        })
+                        .into(),
+                    );
                 }
                 let ended = matches!(u.status.as_str(), "completed" | "failed" | "cancelled");
                 if ended && self.finished.insert(id.clone()) {
@@ -897,15 +908,18 @@ impl SessionState {
                     self.res
                         .usage
                         .add_tool_output(&tool, i64::try_from(output.len()).unwrap_or(i64::MAX));
-                    self.cb.event(Event::new(
-                        EventType::ToolResult,
-                        payload(json!({
-                            "id": id,
-                            "tool": tool,
-                            "is_error": is_err,
-                            "output": clip(&output, 4000),
-                        })),
-                    ));
+                    self.cb.event(
+                        EventBody::ToolResult(ToolResultEvent {
+                            id,
+                            tool,
+                            is_error: is_err,
+                            output: clip(&output, 4000),
+                            exit_code: None,
+                            links: Vec::new(),
+                            subagent: false,
+                        })
+                        .into(),
+                    );
                 }
             }
             "usage_update" if u.used > 0 => {
@@ -943,10 +957,12 @@ impl SessionState {
             self.cb.event(ev);
         }
         if self.res.is_error {
-            self.cb.event(Event::new(
-                EventType::Error,
-                payload(json!({"message": self.res.error})),
-            ));
+            self.cb.event(
+                EventBody::Error {
+                    message: self.res.error.clone(),
+                }
+                .into(),
+            );
         }
     }
 }

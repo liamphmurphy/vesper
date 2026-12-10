@@ -16,6 +16,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::core::EventType;
 use crate::agentdef::Resolved;
 
 // ---- a minimal HTTP/1.1 stub -------------------------------------------

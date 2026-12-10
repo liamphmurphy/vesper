@@ -35,8 +35,8 @@ use serde_json::Value;
 
 use crate::agentdef::{self, HARNESS_LOCAL, OPTION_NO_MCP, OPTION_NO_TOOLS};
 use crate::core::{
-    Event, EventType, Harness, HarnessError, Invocation, Parser, Payload, Turn, TurnResult,
-    Workspace, clip, usage_limit,
+    Event, EventBody, Harness, HarnessError, Invocation, Parser, ToolCallEvent, ToolResultEvent,
+    Turn, TurnResult, UsageEvent, Workspace, clip, usage_limit,
 };
 
 /// Adapts `vesper local-harness` to the `Harness` contract.
@@ -166,13 +166,19 @@ pub struct LocalParser {
 
 impl LocalParser {
     fn usage_event(&self) -> Event {
-        let mut p = Payload::new();
-        p.insert("input_tokens".into(), self.res.usage.input_tokens.into());
-        p.insert("output_tokens".into(), self.res.usage.output_tokens.into());
-        p.insert("cost_usd".into(), Value::from(0.0));
-        p.insert("cost_source".into(), "computed".into());
-        p.insert("cost_known".into(), true.into());
-        Event::new(EventType::Usage, p)
+        EventBody::Usage(UsageEvent {
+            input_tokens: self.res.usage.input_tokens,
+            output_tokens: self.res.usage.output_tokens,
+            cached_tokens: None,
+            cache_reported_input_tokens: None,
+            cost_usd: Some(0.0),
+            emit_null_cost: false,
+            cost_source: "computed".into(),
+            cost_known: true,
+            num_turns: None,
+            duration_ms: None,
+        })
+        .into()
     }
 
     fn mark_free(&mut self) {
@@ -200,12 +206,14 @@ impl Parser for LocalParser {
                 } else {
                     ev.model
                 };
-                let mut p = Payload::new();
-                p.insert("state".into(), "harness_started".into());
-                p.insert("harness".into(), HARNESS_LOCAL.into());
-                p.insert("model".into(), model.into());
-                p.insert("session_id".into(), self.res.session_id.clone().into());
-                vec![Event::new(EventType::Lifecycle, p)]
+                vec![
+                    EventBody::HarnessStarted {
+                        harness: HARNESS_LOCAL.into(),
+                        model,
+                        session_id: self.res.session_id.clone(),
+                    }
+                    .into(),
+                ]
             }
             "text_delta" => {
                 if ev.text.is_empty() {
@@ -213,12 +221,14 @@ impl Parser for LocalParser {
                 }
                 self.buf.push_str(&ev.text);
                 self.res.final_text.clone_from(&self.buf);
-                let mut p = Payload::new();
-                p.insert("role".into(), "assistant".into());
-                p.insert("text".into(), ev.text.clone().into());
-                p.insert("delta".into(), ev.text.into());
-                p.insert("streaming".into(), true.into());
-                vec![Event::new(EventType::Message, p)]
+                vec![
+                    EventBody::AssistantMessage {
+                        text: ev.text.clone(),
+                        delta: Some(ev.text),
+                        streaming: true,
+                    }
+                    .into(),
+                ]
             }
             "tool_call" => {
                 self.buf.clear();
@@ -231,11 +241,18 @@ impl Parser for LocalParser {
                     serde_json::from_str(&ev.tool_args)
                         .unwrap_or_else(|_| Value::String(ev.tool_args.clone()))
                 };
-                let mut p = Payload::new();
-                p.insert("id".into(), ev.tool_call_id.into());
-                p.insert("tool".into(), ev.tool_name.into());
-                p.insert("input".into(), input);
-                vec![Event::new(EventType::ToolCall, p)]
+                vec![
+                    EventBody::ToolCall(ToolCallEvent {
+                        id: ev.tool_call_id,
+                        tool: ev.tool_name,
+                        input,
+                        status: None,
+                        subagent: false,
+                        context_tokens: None,
+                        denied_by_harness: false,
+                    })
+                    .into(),
+                ]
             }
             "tool_result" => {
                 let tool = if ev.tool_name.is_empty() {
@@ -248,12 +265,18 @@ impl Parser for LocalParser {
                 };
                 let n = i64::try_from(ev.tool_output.len()).unwrap_or(i64::MAX);
                 self.res.usage.add_tool_output(&tool, n);
-                let mut p = Payload::new();
-                p.insert("id".into(), ev.tool_call_id.into());
-                p.insert("tool".into(), tool.into());
-                p.insert("is_error".into(), ev.is_error.into());
-                p.insert("output".into(), clip(&ev.tool_output, 4000).into());
-                vec![Event::new(EventType::ToolResult, p)]
+                vec![
+                    EventBody::ToolResult(ToolResultEvent {
+                        id: ev.tool_call_id,
+                        tool,
+                        is_error: ev.is_error,
+                        output: clip(&ev.tool_output, 4000),
+                        exit_code: None,
+                        links: Vec::new(),
+                        subagent: false,
+                    })
+                    .into(),
+                ]
             }
             "usage" => {
                 let Some(u) = ev.usage else {
@@ -285,10 +308,14 @@ impl Parser for LocalParser {
                 self.mark_free();
                 let mut out = Vec::with_capacity(2);
                 if !final_text.is_empty() {
-                    let mut p = Payload::new();
-                    p.insert("role".into(), "assistant".into());
-                    p.insert("text".into(), final_text.into());
-                    out.push(Event::new(EventType::Message, p));
+                    out.push(
+                        EventBody::AssistantMessage {
+                            text: final_text,
+                            delta: None,
+                            streaming: false,
+                        }
+                        .into(),
+                    );
                 }
                 out.push(self.usage_event());
                 out
@@ -304,9 +331,7 @@ impl Parser for LocalParser {
                 if usage_limit(&msg) {
                     self.res.usage_limited = true;
                 }
-                let mut p = Payload::new();
-                p.insert("message".into(), msg.into());
-                vec![Event::new(EventType::Error, p)]
+                vec![EventBody::Error { message: msg }.into()]
             }
             _ => Vec::new(),
         }

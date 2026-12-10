@@ -16,11 +16,11 @@ use serde_json::{Value, json};
 
 use crate::agentdef::{self, HARNESS_CLAUDE_CODE, Mode, OPTION_NO_MCP, OPTION_NO_TOOLS};
 use crate::core::{
-    ActivityPhase, ActivityTracker, Event, EventType, Harness, HarnessError, InlineImage,
-    Invocation, Parser, PolicyHook, ReplyScanner, TOOL_HOOK_PATH, TOOL_WEB_SEARCH, Turn,
-    TurnResult, Usage, VESPER_MCP_SERVER, Workspace, anthropic_model, claude_tool_name, clip,
-    hook_environment, hook_files, payload, scope_denied, search_result_links, thinking_event,
-    usage_limit,
+    ActivityPhase, ActivityTracker, Event, EventBody, Harness, HarnessError, InlineImage,
+    Invocation, Parser, PolicyHook, ReplyScanner, TOOL_HOOK_PATH, TOOL_WEB_SEARCH, ToolCallEvent,
+    ToolResultEvent, Turn, TurnResult, Usage, UsageEvent, VESPER_MCP_SERVER, Workspace,
+    anthropic_model, claude_tool_name, clip, hook_environment, hook_files, scope_denied,
+    search_result_links, thinking_event, usage_limit,
 };
 use crate::gocompat::null_default;
 use crate::session::{PersistentSessionHarness, SessionHarness, StrCallback};
@@ -580,10 +580,6 @@ struct TextPart {
     text: String,
 }
 
-fn event(kind: EventType, v: Value) -> Event {
-    Event::new(kind, payload(v))
-}
-
 /// Reads Claude Code's stream-json output, one line at a time.
 pub struct ClaudeParser {
     res: TurnResult,
@@ -669,10 +665,12 @@ impl ClaudeParser {
         if l.subtype != "init" {
             return Vec::new();
         }
-        let started = event(
-            EventType::Lifecycle,
-            json!({"state": "harness_started", "harness": HARNESS_CLAUDE_CODE, "model": l.model, "session_id": l.session_id}),
-        );
+        let started = EventBody::HarnessStarted {
+            harness: HARNESS_CLAUDE_CODE.into(),
+            model: l.model.clone(),
+            session_id: l.session_id.clone(),
+        }
+        .into();
         let failed = l
             .mcp_servers
             .iter()
@@ -684,10 +682,10 @@ impl ClaudeParser {
         match failed {
             Some((name, status)) => vec![
                 started,
-                event(
-                    EventType::Error,
-                    json!({"message": format!("MCP server {name} is {status}")}),
-                ),
+                EventBody::Error {
+                    message: format!("MCP server {name} is {status}"),
+                }
+                .into(),
             ],
             None => vec![started],
         }
@@ -705,10 +703,14 @@ impl ClaudeParser {
                 && !sub
             {
                 self.res.final_text = s.clone();
-                return vec![event(
-                    EventType::Message,
-                    json!({"role": "assistant", "text": s}),
-                )];
+                return vec![
+                    EventBody::AssistantMessage {
+                        text: s.clone(),
+                        delta: None,
+                        streaming: false,
+                    }
+                    .into(),
+                ];
             }
             return Vec::new();
         };
@@ -735,10 +737,14 @@ impl ClaudeParser {
                     // which arrives as the Agent tool's result: never the reply.
                     if assistant && !sub && !bl.text.trim().is_empty() {
                         self.activity.reset();
-                        out.push(event(
-                            EventType::Message,
-                            json!({"role": "assistant", "text": bl.text}),
-                        ));
+                        out.push(
+                            EventBody::AssistantMessage {
+                                text: bl.text.clone(),
+                                delta: None,
+                                streaming: false,
+                            }
+                            .into(),
+                        );
                         self.res.final_text = bl.text;
                     }
                 }
@@ -771,53 +777,54 @@ impl ClaudeParser {
         {
             self.search_queries.insert(bl.id.clone(), q.query);
         }
-        let mut pl = payload(json!({
-            "id": bl.id,
-            "tool": name,
-            "input": bl.input.unwrap_or(Value::Null),
-        }));
-        if sub {
+        let context_tokens = if sub {
             self.res.usage.subagent_tool_calls += 1;
-            pl.insert("subagent".into(), Value::Bool(true));
+            None
         } else {
             self.activity.reset();
             self.res.usage.tool_calls += 1;
-            if req_context > 0 {
-                // Per-call context growth, for run analysis.
-                pl.insert("context_tokens".into(), Value::from(req_context));
-            }
-        }
-        Event::new(EventType::ToolCall, pl)
+            // Per-call context growth, for run analysis.
+            (req_context > 0).then_some(req_context)
+        };
+        EventBody::ToolCall(ToolCallEvent {
+            id: bl.id,
+            tool: name,
+            input: bl.input.unwrap_or(Value::Null),
+            status: None,
+            subagent: sub,
+            context_tokens,
+            denied_by_harness: false,
+        })
+        .into()
     }
 
     fn tool_result(&mut self, bl: Block, sub: bool) -> Event {
         let text = block_text(bl.content.as_ref());
         let tool = self.tools.get(&bl.tool_use_id).cloned().unwrap_or_default();
-        let mut pl = payload(json!({
-            "id": bl.tool_use_id,
-            "tool": tool,
-            "is_error": bl.is_error,
-            "output": clip(&text, 4000),
-        }));
         // Parse WebSearch links before the 4,000-character clip so links past
         // the cut remain fetchable while failing closed on the recorded query.
-        if tool == TOOL_WEB_SEARCH
+        let links = if tool == TOOL_WEB_SEARCH
             && !bl.is_error
             && let Some(query) = self.search_queries.get(&bl.tool_use_id)
         {
-            let links = search_result_links(query, &text);
-            if !links.is_empty() {
-                pl.insert("links".into(), Value::from(links));
-            }
-        }
-        if sub {
-            // A sub agent's results never enter the main context.
-            pl.insert("subagent".into(), Value::Bool(true));
+            search_result_links(query, &text)
         } else {
+            Vec::new()
+        };
+        if !sub {
             self.activity.reset();
             self.res.usage.add_tool_output(&tool, text.len() as i64);
         }
-        Event::new(EventType::ToolResult, pl)
+        EventBody::ToolResult(ToolResultEvent {
+            id: bl.tool_use_id,
+            tool,
+            is_error: bl.is_error,
+            output: clip(&text, 4000),
+            exit_code: None,
+            links,
+            subagent: sub,
+        })
+        .into()
     }
 
     fn result_line(&mut self, l: Line) -> Vec<Event> {
@@ -843,8 +850,7 @@ impl ClaudeParser {
             u.output_tokens = wu.output_tokens;
         }
         u.cost_source = "unknown".into();
-        let mut cost = Value::Null;
-        if let Some(total) = l.total_cost_usd {
+        let cost_usd = if let Some(total) = l.total_cost_usd {
             // Token counts are per process, but total_cost_usd covers the
             // whole session, earlier resumed turns included.
             let mut base = self.baseline.session_cost_usd;
@@ -855,37 +861,48 @@ impl ClaudeParser {
             u.cost_source = "harness".into();
             u.session_id = self.res.session_id.clone();
             u.session_cost_usd = total;
-            cost = Value::from(u.cost_usd);
-        }
-        let mut out = vec![event(
-            EventType::Usage,
-            json!({
-                "input_tokens": u.input_tokens,
-                "output_tokens": u.output_tokens,
-                "cached_tokens": u.cached_tokens,
-                "cache_reported_input_tokens": u.cache_reported_input_tokens,
-                "cost_usd": cost,
-                "cost_source": u.cost_source,
-                "cost_known": l.total_cost_usd.is_some(),
-                "num_turns": l.num_turns,
-                "duration_ms": l.duration_ms,
-            }),
-        )];
+            Some(u.cost_usd)
+        } else {
+            None
+        };
+        let mut out = vec![
+            EventBody::Usage(UsageEvent {
+                input_tokens: u.input_tokens,
+                output_tokens: u.output_tokens,
+                cached_tokens: Some(u.cached_tokens),
+                cache_reported_input_tokens: Some(u.cache_reported_input_tokens),
+                cost_usd,
+                emit_null_cost: true,
+                cost_source: u.cost_source.clone(),
+                cost_known: l.total_cost_usd.is_some(),
+                num_turns: Some(l.num_turns),
+                duration_ms: Some(l.duration_ms),
+            })
+            .into(),
+        ];
         for d in &l.permission_denials {
             if let Some(den) = go_unmarshal::<Denial>(Some(d)) {
-                out.push(event(
-                    EventType::ToolCall,
-                    json!({
-                        "id": den.tool_use_id,
-                        "tool": den.tool_name,
-                        "input": den.tool_input.unwrap_or(Value::Null),
-                        "denied_by_harness": true,
-                    }),
-                ));
+                out.push(
+                    EventBody::ToolCall(ToolCallEvent {
+                        id: den.tool_use_id,
+                        tool: den.tool_name,
+                        input: den.tool_input.unwrap_or(Value::Null),
+                        status: None,
+                        subagent: false,
+                        context_tokens: None,
+                        denied_by_harness: true,
+                    })
+                    .into(),
+                );
             }
         }
         if l.is_error {
-            out.push(event(EventType::Error, json!({"message": self.res.error})));
+            out.push(
+                EventBody::Error {
+                    message: self.res.error.clone(),
+                }
+                .into(),
+            );
         }
         out
     }

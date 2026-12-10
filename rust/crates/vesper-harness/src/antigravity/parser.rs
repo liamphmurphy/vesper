@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use super::{antigravity_tool, note_images, raw_text};
 use crate::agentdef::HARNESS_ANTIGRAVITY;
 use crate::core::{
-    ActivityPhase, ActivityTracker, Event, EventType, Parser, PriceTable, ReplyScanner, TurnResult,
-    agy_vesper_tool_name, apply_computed_cost, clip, payload, usage_limit,
+    ActivityPhase, ActivityTracker, Event, EventBody, Parser, PriceTable, ReplyScanner,
+    ToolCallEvent, ToolResultEvent, TurnResult, UsageEvent, agy_vesper_tool_name,
+    apply_computed_cost, clip, usage_limit,
 };
 use crate::gocompat::null_default;
 
@@ -281,10 +282,18 @@ impl AgyParser {
                     self.activity.reset();
                     self.res.usage.tool_calls += 1;
                     let input = canon.map_or(Value::Null, Value::Object);
-                    out.push(Event::new(
-                        EventType::ToolCall,
-                        payload(json!({"id": id, "tool": tool, "input": input})),
-                    ));
+                    out.push(
+                        EventBody::ToolCall(ToolCallEvent {
+                            id: id.clone(),
+                            tool: tool.clone(),
+                            input,
+                            status: None,
+                            subagent: false,
+                            context_tokens: None,
+                            denied_by_harness: false,
+                        })
+                        .into(),
+                    );
                 }
                 if let (true, Some(info)) = (ended, &s.tool_info) {
                     self.activity.reset();
@@ -293,15 +302,18 @@ impl AgyParser {
                         None => (raw_text(&info.output), false),
                     };
                     note_images(&mut self.res.images, &output);
-                    out.push(Event::new(
-                        EventType::ToolResult,
-                        payload(json!({
-                            "id": id,
-                            "tool": tool,
-                            "is_error": is_err,
-                            "output": clip(&output, 4000),
-                        })),
-                    ));
+                    out.push(
+                        EventBody::ToolResult(ToolResultEvent {
+                            id,
+                            tool,
+                            is_error: is_err,
+                            output: clip(&output, 4000),
+                            exit_code: None,
+                            links: Vec::new(),
+                            subagent: false,
+                        })
+                        .into(),
+                    );
                 }
             }
             _ => {}
@@ -319,10 +331,14 @@ impl AgyParser {
         self.saw_text = true;
         note_images(&mut self.res.images, &text);
         self.res.final_text = text.clone();
-        vec![Event::new(
-            EventType::Message,
-            payload(json!({"role": "assistant", "text": text})),
-        )]
+        vec![
+            EventBody::AssistantMessage {
+                text,
+                delta: None,
+                streaming: false,
+            }
+            .into(),
+        ]
     }
 
     /// Counts one model request. agy's input_tokens leave out the cache reads
@@ -341,10 +357,12 @@ impl AgyParser {
         self.res.is_error = true;
         self.res.error = msg.to_string();
         self.res.usage_limited = self.res.usage_limited || usage_limit(msg);
-        vec![Event::new(
-            EventType::Error,
-            payload(json!({"message": msg})),
-        )]
+        vec![
+            EventBody::Error {
+                message: msg.to_string(),
+            }
+            .into(),
+        ]
     }
 
     fn finish(&mut self, env: Envelope) -> Vec<Event> {
@@ -366,10 +384,14 @@ impl AgyParser {
             self.saw_text = true;
             self.res.final_text = env.response.clone();
             note_images(&mut self.res.images, &env.response);
-            out.push(Event::new(
-                EventType::Message,
-                payload(json!({"role": "assistant", "text": env.response})),
-            ));
+            out.push(
+                EventBody::AssistantMessage {
+                    text: env.response,
+                    delta: None,
+                    streaming: false,
+                }
+                .into(),
+            );
         }
         // Only the steps count: result.usage also holds a resumed
         // conversation's earlier turns, and no step usage means no request
@@ -419,18 +441,19 @@ pub(super) fn usage_event(
         u.context_tokens = c;
     }
     let known = apply_computed_cost(model, u, prices);
-    let mut p = payload(json!({
-        "input_tokens": u.input_tokens,
-        "output_tokens": u.output_tokens,
-        "cached_tokens": u.cached_tokens,
-        "cache_reported_input_tokens": u.cache_reported_input_tokens,
-        "cost_source": u.cost_source,
-        "cost_known": known,
-    }));
-    if known {
-        p.insert("cost_usd".into(), Value::from(u.cost_usd));
-    }
-    Event::new(EventType::Usage, p)
+    EventBody::Usage(UsageEvent {
+        input_tokens: u.input_tokens,
+        output_tokens: u.output_tokens,
+        cached_tokens: Some(u.cached_tokens),
+        cache_reported_input_tokens: Some(u.cache_reported_input_tokens),
+        cost_usd: known.then_some(u.cost_usd),
+        emit_null_cost: false,
+        cost_source: u.cost_source.clone(),
+        cost_known: known,
+        num_turns: None,
+        duration_ms: None,
+    })
+    .into()
 }
 
 impl Parser for AgyParser {
@@ -463,15 +486,14 @@ impl Parser for AgyParser {
                     .filter(|m| !m.is_empty())
                     .unwrap_or(&self.model)
                     .to_string();
-                vec![Event::new(
-                    EventType::Lifecycle,
-                    payload(json!({
-                        "state": "harness_started",
-                        "harness": HARNESS_ANTIGRAVITY,
-                        "model": model,
-                        "session_id": self.res.session_id,
-                    })),
-                )]
+                vec![
+                    EventBody::HarnessStarted {
+                        harness: HARNESS_ANTIGRAVITY.into(),
+                        model,
+                        session_id: self.res.session_id.clone(),
+                    }
+                    .into(),
+                ]
             }
             "step_update" => match l.step_update {
                 Some(s) => self.step(s),

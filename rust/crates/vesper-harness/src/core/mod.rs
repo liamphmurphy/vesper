@@ -10,6 +10,7 @@
 //! and isn't part of this module.
 
 mod activity;
+mod event;
 mod limits;
 mod plan;
 mod pricing;
@@ -19,6 +20,7 @@ mod tool_hook;
 mod tools;
 
 pub use activity::*;
+pub use event::*;
 pub use limits::*;
 pub use plan::*;
 pub use pricing::*;
@@ -167,6 +169,11 @@ pub struct Event {
 impl Event {
     pub fn new(kind: EventType, payload: Payload) -> Event {
         Event { kind, payload }
+    }
+
+    /// Decodes this event into its typed [`EventBody`], if canonical.
+    pub fn as_body(&self) -> Option<EventBody> {
+        EventBody::from_event(self)
     }
 
     /// The payload's string field, or "".
@@ -324,10 +331,12 @@ pub fn thinking_event(text: &str) -> Option<Event> {
     if text.is_empty() {
         return None;
     }
-    let mut p = Payload::new();
-    p.insert("kind".into(), Value::from("thinking"));
-    p.insert("text".into(), Value::from(clip(text, THINKING_CLIP)));
-    Some(Event::new(EventType::Message, p))
+    Some(
+        EventBody::Thinking {
+            text: clip(text, THINKING_CLIP),
+        }
+        .into(),
+    )
 }
 
 /// Shortens long tool output for the event stream at a UTF-8 boundary; the
