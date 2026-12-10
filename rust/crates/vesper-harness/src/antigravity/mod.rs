@@ -26,13 +26,11 @@
 
 mod hook;
 mod launch;
-mod ojson;
 mod parser;
 mod session;
 
 pub use hook::{AGY_STOP_WAIT_DEFAULT_SECS, AgyHookEnv, agy_policy};
 pub use launch::{LaunchError, agy_launch_main, prepare_launch};
-pub use ojson::{OMap, OValue};
 pub use parser::AgyParser;
 pub use session::AgyControl;
 
@@ -40,17 +38,17 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::agentdef::{
     self, HARNESS_ANTIGRAVITY, OPTION_IMAGE_GENERATION, OPTION_NO_MCP, OPTION_NO_TOOLS,
     OPTION_SUBAGENTS, OPTION_WEB_SEARCH, Resolved,
 };
 use crate::core::{
-    Harness, HarnessError, Invocation, Parser, PolicyHook, PriceTable, Turn, VESPER_MCP_SERVER,
-    Workspace, hook_command_environment, hook_environment_at, scope_allowed, shell_quote,
+    Harness, HarnessCapabilities, HarnessError, ImageInputSupport, Invocation, Parser, PolicyHook,
+    PriceTable, SteerMode, Turn, VESPER_MCP_SERVER, Workspace, hook_command_environment,
+    hook_environment_at, scope_allowed, shell_quote,
 };
-use crate::gocompat::go_json_string;
 use crate::session::{PersistentSessionHarness, SessionHarness};
 use crate::skills::skill_files_for;
 
@@ -256,7 +254,7 @@ fn build_config(ws: &Workspace, t: &Turn) -> Result<ConfigBuild, HarnessError> {
         &hook_command,
         &Value::Object(settings),
         &Value::Object(servers),
-    );
+    )?;
 
     // agy 1.5.8 lists .agents/skills/*/SKILL.md to the model.
     let mut files = skill_files_for(&spec.skills, HARNESS_ANTIGRAVITY);
@@ -265,7 +263,7 @@ fn build_config(ws: &Workspace, t: &Turn) -> Result<ConfigBuild, HarnessError> {
         files.insert(policy_rel, AGY_POLICY_SCRIPT.to_vec());
         files.insert(AGY_LAUNCH_PATH.to_string(), AGY_LAUNCH_SCRIPT.to_vec());
     }
-    files.insert(config_rel.clone(), body.into_bytes());
+    files.insert(config_rel.clone(), body);
     Ok(ConfigBuild {
         env,
         files,
@@ -274,9 +272,7 @@ fn build_config(ws: &Workspace, t: &Turn) -> Result<ConfigBuild, HarnessError> {
     })
 }
 
-/// `.vesper-run/agy-config.json` byte for byte as Go's `json.MarshalIndent`
-/// of its `agyConfig` struct writes it (field order, `omitempty`, HTML-safe
-/// string escapes).
+/// `.vesper-run/agy-config.json` document consumed by `agy-launch` / `agy_launch.py`.
 fn config_json(
     install: bool,
     isolated_home: bool,
@@ -284,66 +280,17 @@ fn config_json(
     hook_command: &str,
     settings: &Value,
     servers: &Value,
-) -> String {
-    let mut out = String::from("{\n");
-    out.push_str(&format!("  \"install\": {install},\n"));
+) -> Result<Vec<u8>, HarnessError> {
+    let mut obj = Map::new();
+    obj.insert("install".into(), Value::Bool(install));
     if isolated_home {
-        out.push_str("  \"isolated_home\": true,\n");
+        obj.insert("isolated_home".into(), Value::Bool(true));
     }
-    out.push_str(&format!(
-        "  \"token_env\": {},\n",
-        go_json_string(token_env)
-    ));
-    out.push_str(&format!(
-        "  \"hook_command\": {},\n",
-        go_json_string(hook_command)
-    ));
-    out.push_str("  \"settings\": ");
-    go_indent(&mut out, settings, 1);
-    out.push_str(",\n  \"mcp_servers\": ");
-    go_indent(&mut out, servers, 1);
-    out.push_str("\n}");
-    out
-}
-
-/// Go's `json.MarshalIndent(v, "", "  ")` of a value built from maps
-/// (sorted keys, as `serde_json::Map` keeps them) and slices.
-fn go_indent(out: &mut String, v: &Value, depth: usize) {
-    let pad = |n: usize| "  ".repeat(n);
-    match v {
-        Value::Array(a) if !a.is_empty() => {
-            out.push_str("[\n");
-            for (i, item) in a.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(",\n");
-                }
-                out.push_str(&pad(depth + 1));
-                go_indent(out, item, depth + 1);
-            }
-            out.push('\n');
-            out.push_str(&pad(depth));
-            out.push(']');
-        }
-        Value::Object(m) if !m.is_empty() => {
-            out.push_str("{\n");
-            for (i, (k, item)) in m.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(",\n");
-                }
-                out.push_str(&pad(depth + 1));
-                out.push_str(&go_json_string(k));
-                out.push_str(": ");
-                go_indent(out, item, depth + 1);
-            }
-            out.push('\n');
-            out.push_str(&pad(depth));
-            out.push('}');
-        }
-        Value::Array(_) => out.push_str("[]"),
-        Value::Object(_) => out.push_str("{}"),
-        Value::String(s) => out.push_str(&go_json_string(s)),
-        other => out.push_str(&other.to_string()),
-    }
+    obj.insert("token_env".into(), Value::from(token_env));
+    obj.insert("hook_command".into(), Value::from(hook_command));
+    obj.insert("settings".into(), settings.clone());
+    obj.insert("mcp_servers".into(), servers.clone());
+    Ok(serde_json::to_vec_pretty(&Value::Object(obj))?)
 }
 
 /// The permission rules a spec rules out regardless of the hook. Deny >
@@ -390,7 +337,7 @@ pub fn deny_rules(spec: &Resolved) -> Vec<&'static str> {
 
 /// Points agy at reference images, which its stream input can't carry (text
 /// blocks only): it opens them with its file viewer.
-fn image_note(images: &[String]) -> String {
+fn image_note(images: &[&str]) -> String {
     if images.is_empty() {
         return String::new();
     }
@@ -412,7 +359,7 @@ fn prompt_text(t: &Turn, no_tools: bool) -> String {
         };
     }
     if !no_tools {
-        let note = image_note(&t.images);
+        let note = image_note(&t.image_paths());
         if !note.is_empty() {
             prompt.push_str("\n\n");
             prompt.push_str(&note);
@@ -496,6 +443,16 @@ impl Harness for Antigravity {
         HARNESS_ANTIGRAVITY
     }
 
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            sessions: true,
+            persistent_sessions: true,
+            steer_mode: SteerMode::ExternalClaim,
+            images: ImageInputSupport::Both,
+            reports_context_tokens: true,
+        }
+    }
+
     fn invocation(&self, ws: &Workspace, turn: &Turn) -> Result<Invocation, HarnessError> {
         self.stream_invocation(ws, turn)
     }
@@ -543,15 +500,47 @@ const PATH_KEYS: [&str; 7] = [
     "SearchPath",
 ];
 
+/// JSON truthiness matching Python's `bool(v)` used by the hook and launcher.
+pub(super) fn json_truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+    }
+}
+
+/// JSON value type label for launcher diagnostics.
+pub(super) fn json_type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
+fn json_obj<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
+    entries
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect()
+}
+
 /// The first of `keys` whose value is a non-empty string.
-fn first_str(args: Option<&OMap>, keys: &[&str]) -> String {
+fn first_str(args: Option<&Map<String, Value>>, keys: &[&str]) -> String {
     let Some(args) = args else {
         return String::new();
     };
     keys.iter()
         .find_map(|k| {
-            args.get(k)
-                .and_then(OValue::as_str)
+            args.get(*k)
+                .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
         })
         .unwrap_or_default()
@@ -561,29 +550,31 @@ fn first_str(args: Option<&OMap>, keys: &[&str]) -> String {
 /// Renames one of agy's tool calls to the names Claude Code's events and
 /// Vesper's policy use, so the activity scenes and CheckTool need no second
 /// vocabulary. Unknown tools keep their name (CheckTool then requires
-/// tests:run for them). The input keeps member order, as the Python hook
-/// sent it; `None` stands for Go's nil map. The parser and the hook share
-/// this one mapping (Go kept two copies in sync with a test).
-pub fn antigravity_tool(name: &str, args: Option<&OMap>) -> (String, Option<OMap>) {
-    let s = |keys: &[&str]| OValue::String(first_str(args, keys));
+/// tests:run for them). `None` stands for no input map. The parser and the
+/// hook share this one mapping.
+pub fn antigravity_tool(
+    name: &str,
+    args: Option<&Map<String, Value>>,
+) -> (String, Option<Map<String, Value>>) {
+    let s = |keys: &[&str]| Value::String(first_str(args, keys));
     // The names agy 1.5.8 declares to the model come first; the others are
     // its internal names (init's tool list), kept in case a step reports one.
     match name {
         "run_command" => {
-            let mut out = OMap::from([("command", s(&["CommandLine", "command", "cmd"]))]);
+            let mut out = json_obj([("command", s(&["CommandLine", "command", "cmd"]))]);
             let desc = first_str(args, &["toolSummary", "description"]);
             if !desc.is_empty() {
-                out.insert("description", OValue::String(desc));
+                out.insert("description".into(), Value::String(desc));
             }
             ("Bash".into(), Some(out))
         }
         "read_file" | "view_file" | "view_file_outline" => (
             "Read".into(),
-            Some(OMap::from([("file_path", s(&PATH_KEYS))])),
+            Some(json_obj([("file_path", s(&PATH_KEYS))])),
         ),
         "write_file" | "write_to_file" | "create_file" => (
             "Write".into(),
-            Some(OMap::from([("file_path", s(&PATH_KEYS))])),
+            Some(json_obj([("file_path", s(&PATH_KEYS))])),
         ),
         "call_mcp_tool" => {
             // Every MCP tool goes through this one: name it as Claude Code
@@ -595,7 +586,7 @@ pub fn antigravity_tool(name: &str, args: Option<&OMap>) -> (String, Option<OMap
             }
             let input = args
                 .and_then(|a| a.get("Arguments"))
-                .and_then(OValue::as_object)
+                .and_then(Value::as_object)
                 .cloned();
             (format!("mcp__{server}__{tool}"), input)
         }
@@ -603,44 +594,44 @@ pub fn antigravity_tool(name: &str, args: Option<&OMap>) -> (String, Option<OMap
         | "run_workflow" => {
             // Native orchestration tools, which Vesper's policy refuses in
             // favor of Vesper MCP run_subagent.
-            let mut out = OMap::from([(
+            let mut out = json_obj([(
                 "description",
                 s(&["Role", "Name", "TypeName", "action", "Description"]),
             )]);
             if name == "invoke_subagent" {
                 let st = first_str(args, &["TypeName"]);
                 if !st.is_empty() {
-                    out.insert("subagent_type", OValue::String(st));
+                    out.insert("subagent_type".into(), Value::String(st));
                 }
             }
             ("Agent".into(), Some(out))
         }
         "replace_file_content" | "multi_replace_file_content" | "edit_file" => (
             "Edit".into(),
-            Some(OMap::from([("file_path", s(&PATH_KEYS))])),
+            Some(json_obj([("file_path", s(&PATH_KEYS))])),
         ),
-        "list_dir" => ("LS".into(), Some(OMap::from([("path", s(&PATH_KEYS))]))),
+        "list_dir" => ("LS".into(), Some(json_obj([("path", s(&PATH_KEYS))]))),
         "grep_search" => (
             "Grep".into(),
-            Some(OMap::from([
+            Some(json_obj([
                 ("pattern", s(&["Query", "query", "pattern"])),
                 ("path", s(&PATH_KEYS)),
             ])),
         ),
         "find_by_name" => (
             "Glob".into(),
-            Some(OMap::from([
+            Some(json_obj([
                 ("pattern", s(&["Pattern", "pattern"])),
                 ("path", s(&PATH_KEYS)),
             ])),
         ),
         "search_web" => (
             "WebSearch".into(),
-            Some(OMap::from([("query", s(&["query", "Query"]))])),
+            Some(json_obj([("query", s(&["query", "Query"]))])),
         ),
         "read_url_content" => (
             "WebFetch".into(),
-            Some(OMap::from([("url", s(&["Url", "url", "URL"]))])),
+            Some(json_obj([("url", s(&["Url", "url", "URL"]))])),
         ),
         _ => match AGY_MCP_NAME.captures(name).and_then(|c| c.get(1)) {
             Some(rest) => (format!("mcp__{}", rest.as_str()), args.cloned()),
@@ -649,24 +640,13 @@ pub fn antigravity_tool(name: &str, args: Option<&OMap>) -> (String, Option<OMap
     }
 }
 
-/// `antigravity_tool` over a `serde_json` object, for event payloads and
-/// the in-process policy (both sort keys, as Go's maps do).
-fn antigravity_tool_serde(
-    name: &str,
-    args: Option<&serde_json::Map<String, Value>>,
-) -> (String, Option<serde_json::Map<String, Value>>) {
-    let args = args.map(OMap::from_serde);
-    let (tool, input) = antigravity_tool(name, args.as_ref());
-    (tool, input.map(|m| m.to_serde()))
-}
-
 /// A tool's output as text: a JSON string unquoted, null as "", anything
-/// else as JSON.
-fn raw_text(v: &OValue) -> String {
+/// else as compact JSON.
+fn raw_text(v: &Value) -> String {
     match v {
-        OValue::String(s) => s.clone(),
-        OValue::Null => String::new(),
-        other => other.go_compact(),
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
     }
 }
 

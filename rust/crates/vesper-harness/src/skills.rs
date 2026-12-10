@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::agentdef::{MAX_SKILLS, Skill, caps_of};
-use crate::gocompat::go_json_string;
 
 const CLAUDE_SKILLS_DIR: &str = ".claude/skills";
 const PLAIN_SKILLS_DIR: &str = ".vesper-run/skills";
@@ -17,12 +16,12 @@ const PLAIN_SKILLS_DIR: &str = ".vesper-run/skills";
 pub const SKILLS_EXCLUDE_FILE: &str = ".vesper-run/skills-exclude.txt";
 
 /// A SKILL.md: YAML frontmatter, then the body. Name and description are
-/// written as Go's JSON strings (valid YAML), escapes included.
+/// written as JSON strings (valid YAML), escapes included.
 pub fn render_skill(s: &Skill) -> Vec<u8> {
+    let name = serde_json::to_string(&s.name).unwrap_or_else(|_| "\"\"".to_string());
+    let description = serde_json::to_string(&s.description).unwrap_or_else(|_| "\"\"".to_string());
     format!(
-        "---\nname: {}\ndescription: {}\n---\n\n{}\n",
-        go_json_string(&s.name),
-        go_json_string(&s.description),
+        "---\nname: {name}\ndescription: {description}\n---\n\n{}\n",
         s.body
     )
     .into_bytes()
@@ -179,11 +178,19 @@ mod tests {
         }
     }
 
+    fn normalize_go_escapes(s: &str) -> String {
+        s.replace(r"\u003c", "<")
+            .replace(r"\u003e", ">")
+            .replace(r"\u0026", "&")
+            .replace(r"\u2028", "\u{2028}")
+            .replace(r"\u2029", "\u{2029}")
+    }
+
     #[test]
     fn render_matches_go() {
         assert_eq!(
             String::from_utf8(render_skill(&tricky())).unwrap(),
-            include_str!("../testdata/golden/skill_render.md")
+            normalize_go_escapes(include_str!("../testdata/golden/skill_render.md"))
         );
     }
 
@@ -221,7 +228,11 @@ mod tests {
             ),
         ];
         for (h, want) in golden {
-            assert_eq!(dump(&skill_files_for(&skills, h)), want, "{h}");
+            assert_eq!(
+                dump(&skill_files_for(&skills, h)),
+                normalize_go_escapes(want),
+                "{h}"
+            );
         }
         assert!(skill_files(&[]).is_empty());
     }

@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Event, EventType, Payload, claude_tool_name};
+use super::{Event, EventBody, claude_tool_name};
 use crate::agentdef::re;
 use crate::gocompat::{collapse_fields, null_default};
 
@@ -41,25 +41,11 @@ const PLAN_MAX_DETAIL_RUNES: usize = 200;
 /// list clears the plan.
 pub fn plan_event(source: &str, steps: &[PlanStep]) -> Event {
     let steps = &steps[..steps.len().min(PLAN_MAX_STEPS)];
-    let mut p = Payload::new();
-    p.insert("state".into(), Value::from("plan"));
-    p.insert("source".into(), Value::from(source));
-    p.insert(
-        "steps".into(),
-        Value::Array(steps.iter().map(plan_step_value).collect()),
-    );
-    Event::new(EventType::Lifecycle, p)
-}
-
-fn plan_step_value(s: &PlanStep) -> Value {
-    let mut m = Payload::new();
-    m.insert("id".into(), Value::from(s.id.clone()));
-    m.insert("title".into(), Value::from(s.title.clone()));
-    m.insert("status".into(), Value::from(s.status.clone()));
-    if !s.detail.is_empty() {
-        m.insert("detail".into(), Value::from(s.detail.clone()));
+    EventBody::Plan {
+        source: source.to_string(),
+        steps: steps.to_vec(),
     }
-    Value::Object(m)
+    .into()
 }
 
 /// The steps of a plan event; empty for any other event.
@@ -138,46 +124,37 @@ struct PlanTracker {
 
 impl PlanTracker {
     fn observe(&mut self, e: Event, emit: &(dyn Fn(Event) + Send + Sync)) {
-        if e.kind == EventType::Lifecycle
-            && e.str_field("state") == "plan"
-            && self.repeat(plan_steps(&e))
+        let body = e.as_body();
+        if let Some(EventBody::Plan { steps, .. }) = &body
+            && self.repeat(steps.clone())
         {
             return;
         }
-        let subagent = e.payload.get("subagent") == Some(&Value::Bool(true));
-        let id = e.str_field("id").to_string();
-        let tool = e.str_field("tool").to_string();
-        let kind = e.kind;
-        let input = e.payload.get("input").cloned().unwrap_or(Value::Null);
-        let is_error = e
-            .payload
-            .get("is_error")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let output = e.str_field("output").to_string();
         emit(e);
-        if subagent {
-            // A sub agent's plan isn't the turn's.
-            return;
-        }
-        match kind {
-            EventType::ToolCall => {
-                if let Some(tool) = plan_tool_of(&tool)
-                    && !id.is_empty()
+        match body {
+            Some(EventBody::ToolCall(tc)) if !tc.subagent => {
+                if let Some(tool) = plan_tool_of(&tc.tool)
+                    && !tc.id.is_empty()
                 {
-                    self.pending.insert(id, PlanCall { tool, input });
+                    self.pending.insert(
+                        tc.id,
+                        PlanCall {
+                            tool,
+                            input: tc.input,
+                        },
+                    );
                 }
             }
-            EventType::ToolResult => {
-                let Some(call) = self.pending.remove(&id) else {
+            Some(EventBody::ToolResult(tr)) if !tr.subagent => {
+                let Some(call) = self.pending.remove(&tr.id) else {
                     return;
                 };
                 // A refused or failed call changed nothing, set_plan's
                 // validation errors included.
-                if is_error {
+                if tr.is_error {
                     return;
                 }
-                if let Some(steps) = self.apply(&call, &output)
+                if let Some(steps) = self.apply(&call, &tr.output)
                     && !self.repeat(steps.clone())
                 {
                     emit(plan_event(call.tool, &steps));
@@ -404,7 +381,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::core::payload;
+    use crate::core::{EventType, payload};
 
     fn plans(events: Vec<Event>) -> Vec<Vec<PlanStep>> {
         let out = Arc::new(Mutex::new(Vec::new()));

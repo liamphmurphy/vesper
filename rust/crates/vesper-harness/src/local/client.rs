@@ -3,9 +3,9 @@
 //! the Apple FoundationModels bridge), ported from
 //! `server/internal/localmodel/client.go`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -242,6 +242,37 @@ pub struct StreamEvent {
     pub model: String,
 }
 
+/// Thread-safe FIFO queue of mid-turn steering messages injected between
+/// iterations of [`Client::run_agent_loop`].
+#[derive(Clone, Debug, Default)]
+pub struct SteerQueue {
+    inner: Arc<Mutex<VecDeque<String>>>,
+}
+
+impl SteerQueue {
+    pub fn new() -> SteerQueue {
+        SteerQueue::default()
+    }
+
+    /// Enqueues a mid-turn steering message; blank messages are ignored.
+    pub fn push(&self, message: impl Into<String>) {
+        let msg = message.into();
+        if msg.trim().is_empty() {
+            return;
+        }
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(msg);
+    }
+
+    /// Drains all queued steering messages in arrival order.
+    pub fn drain(&self) -> Vec<String> {
+        let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        q.drain(..).collect()
+    }
+}
+
 /// Configures `run_agent_loop`.
 #[derive(Clone, Default)]
 pub struct AgentLoopRequest {
@@ -254,6 +285,8 @@ pub struct AgentLoopRequest {
     pub tools: Vec<ToolDefinition>,
     /// None answers every tool call with an error result.
     pub tool_executor: Option<Arc<dyn ToolExecutor>>,
+    /// Optional queue of mid-turn steering messages delivered between iterations.
+    pub steer: Option<SteerQueue>,
     /// 0 means the default (12).
     pub max_iterations: usize,
     pub temperature: Option<f64>,
@@ -717,10 +750,29 @@ impl Client {
         let mut total = TokenUsage::default();
         let mut last_content = String::new();
 
+        let drain_steers = |messages: &mut Vec<ChatMessage>| -> bool {
+            let Some(q) = &req.steer else {
+                return false;
+            };
+            let steers = q.drain();
+            if steers.is_empty() {
+                return false;
+            }
+            for s in steers {
+                messages.push(ChatMessage {
+                    role: "user".into(),
+                    content: s,
+                    ..ChatMessage::default()
+                });
+            }
+            true
+        };
+
         for iter in 1..=max_iter {
             if cancel.is_cancelled() {
                 return Err(HarnessError::Cancelled);
             }
+            drain_steers(&mut messages);
             let completion_req = ChatCompletionRequest {
                 base_url: req.base_url.clone(),
                 api_key: req.api_key.clone(),
@@ -773,6 +825,9 @@ impl Client {
             });
 
             if comp.tool_calls.is_empty() {
+                if drain_steers(&mut messages) && iter < max_iter {
+                    continue;
+                }
                 on_event(StreamEvent {
                     text: last_content.clone(),
                     usage: Some(total),

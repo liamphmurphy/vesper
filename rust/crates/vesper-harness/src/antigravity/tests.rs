@@ -80,12 +80,11 @@ fn acp_updates_match_go() {
             let raw = u.as_str().unwrap();
             st.handle_update(updates(&[raw]).pop().flatten());
         }
-        let finish: OValue =
-            serde_json::from_str(g["finish"].as_str().unwrap()).unwrap_or_default();
+        let finish: Value = serde_json::from_str(g["finish"].as_str().unwrap()).unwrap_or_default();
         let rpc_err = (!g["rpc_error"].is_null()).then(|| RpcError {
             code: g["rpc_error"]["code"].as_i64().unwrap(),
             message: g["rpc_error"]["message"].as_str().unwrap().into(),
-            data: OValue::from_serde(&g["rpc_error"]["data"]),
+            data: g["rpc_error"]["data"].clone(),
         });
         st.finish_prompt(&finish, rpc_err.as_ref());
         let evs = c.events.lock().unwrap().clone();
@@ -127,13 +126,10 @@ fn tool_names_in_events() {
     }
     // Every MCP tool arrives through call_mcp_tool; the policy must see it as
     // that server's tool, or a read-only chat is refused its own tools.
-    let args: OValue = serde_json::from_value(
-        json!({"ServerName": "vesper", "ToolName": "list_tickets", "Arguments": {"q": "x"}}),
-    )
-    .unwrap();
+    let args = json!({"ServerName": "vesper", "ToolName": "list_tickets", "Arguments": {"q": "x"}});
     let (tool, input) = antigravity_tool("call_mcp_tool", args.as_object());
     assert_eq!(tool, "mcp__vesper__list_tickets");
-    assert_eq!(input.unwrap().get("q"), Some(&OValue::from("x")));
+    assert_eq!(input.unwrap().get("q"), Some(&Value::from("x")));
     // Unknown tools without arguments keep Go's nil input.
     assert_eq!(antigravity_tool("browser_subagent", None).1, None);
 }

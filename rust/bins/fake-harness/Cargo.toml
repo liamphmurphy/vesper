@@ -15,6 +15,7 @@ base64.workspace = true
 libc = "0.2"
 regex.workspace = true
 reqwest = { workspace = true, features = ["blocking"] }
+rustls.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

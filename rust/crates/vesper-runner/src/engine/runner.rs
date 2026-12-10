@@ -602,13 +602,11 @@ impl Runner {
         }
         let session = c.run.harness_session_id.clone().unwrap_or_default();
         let mut input_images = Vec::new();
-        let mut input_paths = Vec::new();
         if c.run.purpose == PURPOSE_WORKFLOW {
             match self.workflow_turn_images(ctx, &c).await {
-                Ok((img_files, img_paths, inline)) => {
+                Ok((img_files, attachments)) => {
                     files.extend(img_files);
-                    input_paths = img_paths;
-                    input_images = inline;
+                    input_images = attachments;
                 }
                 Err(failure) => {
                     self.finish_turn_empty(turn).await;
@@ -688,8 +686,7 @@ impl Runner {
             spec: turn_spec.clone(),
             prompt,
             session_id: session.clone(),
-            images: input_paths,
-            inline_images: input_images,
+            images: input_images,
             ..Turn::default()
         };
         let inv = match sh.session_invocation(&ws, &h_turn) {

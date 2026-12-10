@@ -62,38 +62,6 @@ pub fn go_is_print(c: char) -> bool {
         | 0xfffe | 0xffff)
 }
 
-/// Go's `json.Marshal` of a string: HTML-safe escaping (`<`, `>`, `&` as
-/// six-character unicode escapes), `\b`/`\f` short escapes, and U+2028/U+2029
-/// escaped, exactly as encoding/json writes them.
-pub fn go_json_string(s: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            '<' | '>' | '&' => out.push_str(&format!("\\u00{:02x}", c as u32)),
-            c if (c as u32) < 0x20 => {
-                let b = c as usize;
-                out.push_str("\\u00");
-                out.push(HEX[b >> 4] as char);
-                out.push(HEX[b & 0xf] as char);
-            }
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 /// `strings.Join(strings.Fields(s), " ")`: collapses every run of Unicode
 /// white space to one space and trims the ends. Rust's `split_whitespace`
 /// uses the same White_Space set as Go's `unicode.IsSpace`.
@@ -217,14 +185,6 @@ mod tests {
         ];
         let got: String = inputs.iter().map(|s| go_quote(s) + "\n").collect();
         assert_eq!(got, include_str!("../testdata/golden/go_quote.txt"));
-    }
-
-    #[test]
-    fn json_string_matches_go() {
-        assert_eq!(
-            go_json_string("Use <when> & \"q\" \u{2028} \t\u{08}\u{0c}\u{01} é \\"),
-            "\"Use \\u003cwhen\\u003e \\u0026 \\\"q\\\" \\u2028 \\t\\b\\f\\u0001 é \\\\\""
-        );
     }
 
     #[test]

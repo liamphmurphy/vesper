@@ -6,7 +6,6 @@
 //! answer the CLI's `hook_callback` / `can_use_tool` control requests
 //! in-process (see `session`).
 
-mod gojson;
 mod session;
 
 use std::collections::BTreeMap;
@@ -17,11 +16,11 @@ use serde_json::{Value, json};
 
 use crate::agentdef::{self, HARNESS_CLAUDE_CODE, Mode, OPTION_NO_MCP, OPTION_NO_TOOLS};
 use crate::core::{
-    ActivityPhase, ActivityTracker, Event, EventType, Harness, HarnessError, InlineImage,
-    Invocation, Parser, PolicyHook, ReplyScanner, TOOL_HOOK_PATH, TOOL_WEB_SEARCH, Turn,
-    TurnResult, Usage, VESPER_MCP_SERVER, Workspace, anthropic_model, claude_tool_name, clip,
-    hook_environment, hook_files, payload, scope_denied, search_result_links, thinking_event,
-    usage_limit,
+    ActivityPhase, ActivityTracker, Event, EventBody, Harness, HarnessCapabilities, HarnessError,
+    ImageInputSupport, InlineImage, Invocation, Parser, PolicyHook, ReplyScanner, SteerMode,
+    TOOL_HOOK_PATH, TOOL_WEB_SEARCH, ToolCallEvent, ToolResultEvent, Turn, TurnResult, Usage,
+    UsageEvent, VESPER_MCP_SERVER, Workspace, anthropic_model, claude_tool_name, clip,
+    hook_environment, hook_files, scope_denied, search_result_links, thinking_event, usage_limit,
 };
 use crate::gocompat::null_default;
 use crate::session::{PersistentSessionHarness, SessionHarness, StrCallback};
@@ -212,7 +211,7 @@ fn build_config(
     let input_file = config_path(&t.config_tag, "claude-input.jsonl");
 
     let mut files = skill_files_for(&spec.skills, HARNESS_CLAUDE_CODE);
-    files.insert(mcp_file.clone(), mcp_config(&servers).into_bytes());
+    files.insert(mcp_file.clone(), mcp_config(&servers)?);
     if command_hook {
         files.extend(hook_files(ws, TOOL_HOOK_PATH, PolicyHook::Check));
         let command = env
@@ -221,10 +220,7 @@ fn build_config(
         let settings = json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
             {"type": "command", "command": command, "timeout": 20}
         ]}]}});
-        files.insert(
-            settings_file.clone(),
-            gojson::marshal(&settings).into_bytes(),
-        );
+        files.insert(settings_file.clone(), serde_json::to_vec(&settings)?);
     } else {
         files.insert(settings_file.clone(), b"{}".to_vec());
     }
@@ -241,34 +237,20 @@ fn build_config(
     })
 }
 
-/// The `--mcp-config` document exactly as Go's `json.MarshalIndent` writes
-/// it: servers sorted by name, each entry's fields in struct order (type,
-/// url, headers), Go's HTML-safe string escaping.
-fn mcp_config(servers: &BTreeMap<String, McpEntry>) -> String {
-    if servers.is_empty() {
-        return "{\n  \"mcpServers\": {}\n}".to_string();
+/// The `--mcp-config` document: servers sorted by name with each server's
+/// HTTP endpoint and optional bearer header.
+fn mcp_config(servers: &BTreeMap<String, McpEntry>) -> Result<Vec<u8>, HarnessError> {
+    let mut entries = serde_json::Map::new();
+    for (name, e) in servers {
+        let mut obj = serde_json::Map::new();
+        obj.insert("type".into(), Value::from("http"));
+        obj.insert("url".into(), Value::from(e.url.as_str()));
+        if let Some(bearer) = &e.bearer {
+            obj.insert("headers".into(), json!({"Authorization": bearer}));
+        }
+        entries.insert(name.clone(), Value::Object(obj));
     }
-    let q = crate::gocompat::go_json_string;
-    let entries: Vec<String> = servers
-        .iter()
-        .map(|(name, e)| {
-            let mut fields = vec![
-                "      \"type\": \"http\"".to_string(),
-                format!("      \"url\": {}", q(&e.url)),
-            ];
-            if let Some(bearer) = &e.bearer {
-                fields.push(format!(
-                    "      \"headers\": {{\n        \"Authorization\": {}\n      }}",
-                    q(bearer)
-                ));
-            }
-            format!("    {}: {{\n{}\n    }}", q(name), fields.join(",\n"))
-        })
-        .collect();
-    format!(
-        "{{\n  \"mcpServers\": {{\n{}\n  }}\n}}",
-        entries.join(",\n")
-    )
+    Ok(serde_json::to_vec_pretty(&json!({"mcpServers": entries}))?)
 }
 
 /// The flags both invocations end with: tool rules, partial messages, resume,
@@ -347,6 +329,16 @@ impl Harness for ClaudeCode {
         HARNESS_CLAUDE_CODE
     }
 
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            sessions: true,
+            persistent_sessions: true,
+            steer_mode: SteerMode::Push,
+            images: ImageInputSupport::InlineBytes,
+            reports_context_tokens: true,
+        }
+    }
+
     fn invocation(&self, ws: &Workspace, t: &Turn) -> Result<Invocation, HarnessError> {
         let mut c = build_config(ws, t, true)?;
         let mut argv = args(&["claude", "-p"]);
@@ -368,10 +360,11 @@ impl Harness for ClaudeCode {
         // Skip the host's user settings (see `stdio_invocation`).
         argv.extend(args(&["--setting-sources", "project,local"]));
         append_common_flags(&mut argv, &c, t);
-        if !t.inline_images.is_empty() {
-            let mut input = gojson::marshal(&user_message(&t.prompt, &t.inline_images));
-            input.push('\n');
-            c.files.insert(c.input_file.clone(), input.into_bytes());
+        let inline = t.inline_images();
+        if !inline.is_empty() {
+            let mut input = serde_json::to_vec(&user_message(&t.prompt, &inline))?;
+            input.push(b'\n');
+            c.files.insert(c.input_file.clone(), input);
             // Images need the stream-json message form, read from stdin
             // (checked against claude 2.1.311), so the prompt moves out of
             // the arguments.
@@ -408,7 +401,7 @@ impl Harness for ClaudeCode {
 
 /// One user message: the plain prompt, or a text block followed by the
 /// images as base64 content blocks.
-pub(crate) fn user_message(prompt: &str, images: &[InlineImage]) -> Value {
+pub(crate) fn user_message(prompt: &str, images: &[&InlineImage]) -> Value {
     if images.is_empty() {
         return json!({"type": "user", "message": {"role": "user", "content": prompt}});
     }
@@ -595,10 +588,6 @@ struct TextPart {
     text: String,
 }
 
-fn event(kind: EventType, v: Value) -> Event {
-    Event::new(kind, payload(v))
-}
-
 /// Reads Claude Code's stream-json output, one line at a time.
 pub struct ClaudeParser {
     res: TurnResult,
@@ -684,10 +673,12 @@ impl ClaudeParser {
         if l.subtype != "init" {
             return Vec::new();
         }
-        let started = event(
-            EventType::Lifecycle,
-            json!({"state": "harness_started", "harness": HARNESS_CLAUDE_CODE, "model": l.model, "session_id": l.session_id}),
-        );
+        let started = EventBody::HarnessStarted {
+            harness: HARNESS_CLAUDE_CODE.into(),
+            model: l.model.clone(),
+            session_id: l.session_id.clone(),
+        }
+        .into();
         let failed = l
             .mcp_servers
             .iter()
@@ -699,10 +690,10 @@ impl ClaudeParser {
         match failed {
             Some((name, status)) => vec![
                 started,
-                event(
-                    EventType::Error,
-                    json!({"message": format!("MCP server {name} is {status}")}),
-                ),
+                EventBody::Error {
+                    message: format!("MCP server {name} is {status}"),
+                }
+                .into(),
             ],
             None => vec![started],
         }
@@ -720,10 +711,14 @@ impl ClaudeParser {
                 && !sub
             {
                 self.res.final_text = s.clone();
-                return vec![event(
-                    EventType::Message,
-                    json!({"role": "assistant", "text": s}),
-                )];
+                return vec![
+                    EventBody::AssistantMessage {
+                        text: s.clone(),
+                        delta: None,
+                        streaming: false,
+                    }
+                    .into(),
+                ];
             }
             return Vec::new();
         };
@@ -750,10 +745,14 @@ impl ClaudeParser {
                     // which arrives as the Agent tool's result: never the reply.
                     if assistant && !sub && !bl.text.trim().is_empty() {
                         self.activity.reset();
-                        out.push(event(
-                            EventType::Message,
-                            json!({"role": "assistant", "text": bl.text}),
-                        ));
+                        out.push(
+                            EventBody::AssistantMessage {
+                                text: bl.text.clone(),
+                                delta: None,
+                                streaming: false,
+                            }
+                            .into(),
+                        );
                         self.res.final_text = bl.text;
                     }
                 }
@@ -786,53 +785,54 @@ impl ClaudeParser {
         {
             self.search_queries.insert(bl.id.clone(), q.query);
         }
-        let mut pl = payload(json!({
-            "id": bl.id,
-            "tool": name,
-            "input": bl.input.unwrap_or(Value::Null),
-        }));
-        if sub {
+        let context_tokens = if sub {
             self.res.usage.subagent_tool_calls += 1;
-            pl.insert("subagent".into(), Value::Bool(true));
+            None
         } else {
             self.activity.reset();
             self.res.usage.tool_calls += 1;
-            if req_context > 0 {
-                // Per-call context growth, for run analysis.
-                pl.insert("context_tokens".into(), Value::from(req_context));
-            }
-        }
-        Event::new(EventType::ToolCall, pl)
+            // Per-call context growth, for run analysis.
+            (req_context > 0).then_some(req_context)
+        };
+        EventBody::ToolCall(ToolCallEvent {
+            id: bl.id,
+            tool: name,
+            input: bl.input.unwrap_or(Value::Null),
+            status: None,
+            subagent: sub,
+            context_tokens,
+            denied_by_harness: false,
+        })
+        .into()
     }
 
     fn tool_result(&mut self, bl: Block, sub: bool) -> Event {
         let text = block_text(bl.content.as_ref());
         let tool = self.tools.get(&bl.tool_use_id).cloned().unwrap_or_default();
-        let mut pl = payload(json!({
-            "id": bl.tool_use_id,
-            "tool": tool,
-            "is_error": bl.is_error,
-            "output": clip(&text, 4000),
-        }));
         // Parse WebSearch links before the 4,000-character clip so links past
         // the cut remain fetchable while failing closed on the recorded query.
-        if tool == TOOL_WEB_SEARCH
+        let links = if tool == TOOL_WEB_SEARCH
             && !bl.is_error
             && let Some(query) = self.search_queries.get(&bl.tool_use_id)
         {
-            let links = search_result_links(query, &text);
-            if !links.is_empty() {
-                pl.insert("links".into(), Value::from(links));
-            }
-        }
-        if sub {
-            // A sub agent's results never enter the main context.
-            pl.insert("subagent".into(), Value::Bool(true));
+            search_result_links(query, &text)
         } else {
+            Vec::new()
+        };
+        if !sub {
             self.activity.reset();
             self.res.usage.add_tool_output(&tool, text.len() as i64);
         }
-        Event::new(EventType::ToolResult, pl)
+        EventBody::ToolResult(ToolResultEvent {
+            id: bl.tool_use_id,
+            tool,
+            is_error: bl.is_error,
+            output: clip(&text, 4000),
+            exit_code: None,
+            links,
+            subagent: sub,
+        })
+        .into()
     }
 
     fn result_line(&mut self, l: Line) -> Vec<Event> {
@@ -858,8 +858,7 @@ impl ClaudeParser {
             u.output_tokens = wu.output_tokens;
         }
         u.cost_source = "unknown".into();
-        let mut cost = Value::Null;
-        if let Some(total) = l.total_cost_usd {
+        let cost_usd = if let Some(total) = l.total_cost_usd {
             // Token counts are per process, but total_cost_usd covers the
             // whole session, earlier resumed turns included.
             let mut base = self.baseline.session_cost_usd;
@@ -870,37 +869,48 @@ impl ClaudeParser {
             u.cost_source = "harness".into();
             u.session_id = self.res.session_id.clone();
             u.session_cost_usd = total;
-            cost = Value::from(u.cost_usd);
-        }
-        let mut out = vec![event(
-            EventType::Usage,
-            json!({
-                "input_tokens": u.input_tokens,
-                "output_tokens": u.output_tokens,
-                "cached_tokens": u.cached_tokens,
-                "cache_reported_input_tokens": u.cache_reported_input_tokens,
-                "cost_usd": cost,
-                "cost_source": u.cost_source,
-                "cost_known": l.total_cost_usd.is_some(),
-                "num_turns": l.num_turns,
-                "duration_ms": l.duration_ms,
-            }),
-        )];
+            Some(u.cost_usd)
+        } else {
+            None
+        };
+        let mut out = vec![
+            EventBody::Usage(UsageEvent {
+                input_tokens: u.input_tokens,
+                output_tokens: u.output_tokens,
+                cached_tokens: Some(u.cached_tokens),
+                cache_reported_input_tokens: Some(u.cache_reported_input_tokens),
+                cost_usd,
+                emit_null_cost: true,
+                cost_source: u.cost_source.clone(),
+                cost_known: l.total_cost_usd.is_some(),
+                num_turns: Some(l.num_turns),
+                duration_ms: Some(l.duration_ms),
+            })
+            .into(),
+        ];
         for d in &l.permission_denials {
             if let Some(den) = go_unmarshal::<Denial>(Some(d)) {
-                out.push(event(
-                    EventType::ToolCall,
-                    json!({
-                        "id": den.tool_use_id,
-                        "tool": den.tool_name,
-                        "input": den.tool_input.unwrap_or(Value::Null),
-                        "denied_by_harness": true,
-                    }),
-                ));
+                out.push(
+                    EventBody::ToolCall(ToolCallEvent {
+                        id: den.tool_use_id,
+                        tool: den.tool_name,
+                        input: den.tool_input.unwrap_or(Value::Null),
+                        status: None,
+                        subagent: false,
+                        context_tokens: None,
+                        denied_by_harness: true,
+                    })
+                    .into(),
+                );
             }
         }
         if l.is_error {
-            out.push(event(EventType::Error, json!({"message": self.res.error})));
+            out.push(
+                EventBody::Error {
+                    message: self.res.error.clone(),
+                }
+                .into(),
+            );
         }
         out
     }

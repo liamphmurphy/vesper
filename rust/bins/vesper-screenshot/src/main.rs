@@ -183,6 +183,7 @@ fn take_value(
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut stdout = io::stdout();
     let mut stderr = io::stderr();

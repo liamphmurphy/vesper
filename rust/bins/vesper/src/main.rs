@@ -144,6 +144,10 @@ const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 fn main() -> ExitCode {
     logging::init();
+    // Install aws-lc-rs as the process-wide rustls provider so all TLS 1.3
+    // connections (companion HTTPS, mail, reqwest, WebSockets) negotiate
+    // hybrid post-quantum X25519MLKEM768 key exchange.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse_from(normalize_go_flags(std::env::args()));
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .thread_stack_size(WORKER_STACK_BYTES)

@@ -980,9 +980,9 @@ struct KnowledgeTextView: NSViewRepresentable {
         }
 
         private func mergeRanges(_ ranges: [NSRange], maxLength: Int) -> [NSRange] {
-            let clamped = ranges.compactMap { clamped($0, length: maxLength) }
-            guard clamped.count > 1 else { return clamped }
-            let sorted = clamped.sorted { $0.location < $1.location }
+            let bounded = ranges.compactMap { self.clamped($0, length: maxLength) }
+            guard bounded.count > 1 else { return bounded }
+            let sorted = bounded.sorted { $0.location < $1.location }
             var merged: [NSRange] = [sorted[0]]
             for next in sorted.dropFirst() {
                 let last = merged[merged.count - 1]

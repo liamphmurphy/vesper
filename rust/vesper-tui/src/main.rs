@@ -84,6 +84,7 @@ enum Commands {
 
 #[tokio::main]
 async fn main() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     if let Err(err) = run().await {
         eprintln!("vesper-tui: {err}");
         std::process::exit(1);

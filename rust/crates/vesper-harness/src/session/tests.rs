@@ -173,3 +173,33 @@ async fn local_spawner_refuses_escapes_and_relative_dirs() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn line_reader_strips_cr_keeps_final_line_and_cancels() {
+    let input = b"{\"a\":1}\r\n{\"b\":2}\n{\"tail\":3}";
+    let mut reader = LineReader::new(&input[..]);
+    let cancel = CancellationToken::new();
+    assert_eq!(
+        reader.next(&cancel).await.unwrap(),
+        Some(br#"{"a":1}"#.to_vec())
+    );
+    assert_eq!(
+        reader.next(&cancel).await.unwrap(),
+        Some(br#"{"b":2}"#.to_vec())
+    );
+    assert_eq!(
+        reader.next(&cancel).await.unwrap(),
+        Some(br#"{"tail":3}"#.to_vec())
+    );
+    assert_eq!(reader.next(&cancel).await.unwrap(), None);
+
+    // Cancellation interrupts a blocked read.
+    let (_writer, rx) = tokio::io::duplex(64);
+    let mut blocked = LineReader::new(rx);
+    let tok = CancellationToken::new();
+    tok.cancel();
+    assert!(matches!(
+        blocked.next(&tok).await,
+        Err(HarnessError::Cancelled)
+    ));
+}

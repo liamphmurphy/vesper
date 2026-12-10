@@ -1532,32 +1532,13 @@ struct DesignPresentScreen: View {
                 }
 
             if let frameNode, let frameBox, let laid {
-                GeometryReader { geo in
-                    let k = max(0.01, min((geo.size.width - 32) / max(1, frameBox.w), (geo.size.height - 88) / max(1, frameBox.h)))
-                    let w = max(1, frameBox.w * k)
-                    let h = max(1, frameBox.h * k)
-                    ZStack(alignment: .topLeading) {
-                        DesignFrameCanvas(ops: frameNode.ops, box: frameBox, background: laid.background, images: assetCache.images)
-                            .frame(width: w, height: h)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                            .shadow(color: .black.opacity(0.45), radius: 24)
-
-                        ForEach(hotspots.filter { $0.trigger != "after-delay" }) { link in
-                            if let hb = laid.boxes[link.from] {
-                                Rectangle()
-                                    .fill(showHints ? Color.accentColor.opacity(0.28) : Color.clear)
-                                    .overlay(Rectangle().stroke(showHints ? Color.accentColor : Color.clear, lineWidth: 1.5))
-                                    .frame(width: max(0, hb.w * k), height: max(0, hb.h * k))
-                                    .offset(x: (hb.x - frameBox.x) * k, y: (hb.y - frameBox.y) * k)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { if link.trigger == "click" { navigate(to: link.to, startId: start?.id) } }
-                                    .onHover { over in if over && link.trigger == "hover" { navigate(to: link.to, startId: start?.id) } }
-                            }
-                        }
-                    }
-                    .frame(width: w, height: h)
-                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                }
+                prototypeStage(
+                    frameNode: frameNode,
+                    frameBox: frameBox,
+                    laid: laid,
+                    hotspots: hotspots,
+                    startId: start?.id
+                )
             } else if design != nil {
                 Text("This design has no frames to present.").foregroundStyle(.white.opacity(0.7))
             } else {
@@ -1641,6 +1622,79 @@ struct DesignPresentScreen: View {
             if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
             context.store.stopObserving(refRequest.key)
         }
+    }
+
+    @ViewBuilder
+    private func prototypeStage(
+        frameNode: DesignLaidNode,
+        frameBox: DesignBox,
+        laid: DesignLaidPage,
+        hotspots: [DesignLink],
+        startId: String?
+    ) -> some View {
+        let interactiveHotspots = hotspots.filter { $0.trigger != "after-delay" }
+        GeometryReader { geo in
+            let scale = prototypeScale(for: geo.size, frameBox: frameBox)
+            let width = max(CGFloat(1), CGFloat(frameBox.w) * scale)
+            let height = max(CGFloat(1), CGFloat(frameBox.h) * scale)
+            ZStack(alignment: .topLeading) {
+                DesignFrameCanvas(
+                    ops: frameNode.ops,
+                    box: frameBox,
+                    background: laid.background,
+                    images: assetCache.images
+                )
+                .frame(width: width, height: height)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .shadow(color: .black.opacity(0.45), radius: 24)
+
+                ForEach(interactiveHotspots) { link in
+                    if let hb = laid.boxes[link.from] {
+                        prototypeHotspotOverlay(
+                            link: link,
+                            hotspotBox: hb,
+                            frameBox: frameBox,
+                            scale: scale,
+                            startId: startId
+                        )
+                    }
+                }
+            }
+            .frame(width: width, height: height)
+            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+        }
+    }
+
+    private func prototypeScale(for containerSize: CGSize, frameBox: DesignBox) -> CGFloat {
+        let widthScale = (containerSize.width - 32) / max(CGFloat(1), CGFloat(frameBox.w))
+        let heightScale = (containerSize.height - 88) / max(CGFloat(1), CGFloat(frameBox.h))
+        return max(CGFloat(0.01), min(widthScale, heightScale))
+    }
+
+    @ViewBuilder
+    private func prototypeHotspotOverlay(
+        link: DesignLink,
+        hotspotBox hb: DesignBox,
+        frameBox: DesignBox,
+        scale: CGFloat,
+        startId: String?
+    ) -> some View {
+        let width = max(CGFloat(0), CGFloat(hb.w) * scale)
+        let height = max(CGFloat(0), CGFloat(hb.h) * scale)
+        let offsetX = CGFloat(hb.x - frameBox.x) * scale
+        let offsetY = CGFloat(hb.y - frameBox.y) * scale
+        Rectangle()
+            .fill(showHints ? Color.accentColor.opacity(0.28) : Color.clear)
+            .overlay(Rectangle().stroke(showHints ? Color.accentColor : Color.clear, lineWidth: 1.5))
+            .frame(width: width, height: height)
+            .offset(x: offsetX, y: offsetY)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if link.trigger == "click" { navigate(to: link.to, startId: startId) }
+            }
+            .onHover { over in
+                if over && link.trigger == "hover" { navigate(to: link.to, startId: startId) }
+            }
     }
 
     private func navigate(to targetId: String, startId: String?) {
