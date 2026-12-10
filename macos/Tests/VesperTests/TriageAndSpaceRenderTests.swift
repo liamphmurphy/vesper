@@ -110,6 +110,7 @@ struct TriageAndSpaceRenderTests {
             instructions: "Any work I request should end in a PR; don't wait for me to ask.",
             knowledgeCount: 5, memoryCount: 4, name: "Vesper",
             persona: API.ChatSpacePersonaRef(color: "#0a84ff", id: "p-judy", name: "Judy"), personaId: "p-judy",
+            prGates: PRGateConfigDisplay.presetPolicy(.standard),
             repoCount: 1, sourceCount: 3, spaceMemory: true,
             updatedAt: "2026-12-06T11:00:00Z"
         ), for: API.getChatSpace(spaceId: spaceId))

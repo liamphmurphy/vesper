@@ -111,4 +111,148 @@ public enum PRGateConfigDisplay {
             maxRemediationAttempts: report.maxRemediationAttempts.map(Int64.init)
         )
     }
+
+    public static func enabledGateLabels(_ g: API.PersonaPRGates) -> [String] {
+        var out: [String] = []
+        if g.prContract == true { out.append("PR contract") }
+        if g.cleanWorktree == true { out.append("Clean worktree") }
+        if g.diffBudget == true { out.append("Diff budget") }
+        if g.testPaired == true { out.append("Test-paired") }
+        if g.noSecretsAndPatterns == true { out.append("Secrets & patterns") }
+        if g.build == true { out.append("Build") }
+        if g.lint == true { out.append("Lint") }
+        if g.tests == true { out.append("Tests") }
+        if g.codegenSync == true { out.append("Codegen sync") }
+        if g.noUnwiredExports == true { out.append("No unwired exports") }
+        return out
+    }
+
+    public static func presetPolicy(_ preset: API.PRGatePreset) -> API.PersonaPRGates {
+        switch preset {
+        case .fast:
+            return API.PersonaPRGates(
+                autoRemediate: true,
+                blockAutoPush: true,
+                build: false,
+                cleanWorktree: true,
+                codegenSync: false,
+                diffBudget: false,
+                draftExempt: true,
+                lint: false,
+                maxChangedFiles: 15,
+                maxChangedLines: 600,
+                maxRemediationAttempts: defaultMaxRemediationAttempts,
+                maxTitleLength: 72,
+                noSecretsAndPatterns: true,
+                noUnwiredExports: false,
+                prContract: true,
+                preset: .fast,
+                requireOverride: true,
+                requiredSections: defaultRequiredSections,
+                runMode: .always,
+                testPaired: false,
+                tests: false
+            )
+        case .standard:
+            return API.PersonaPRGates(
+                autoRemediate: true,
+                blockAutoPush: true,
+                build: true,
+                cleanWorktree: true,
+                codegenSync: false,
+                diffBudget: true,
+                draftExempt: true,
+                lint: true,
+                maxChangedFiles: 15,
+                maxChangedLines: 600,
+                maxRemediationAttempts: defaultMaxRemediationAttempts,
+                maxTitleLength: 72,
+                noSecretsAndPatterns: true,
+                noUnwiredExports: false,
+                prContract: true,
+                preset: .standard,
+                requireOverride: true,
+                requiredSections: defaultRequiredSections,
+                runMode: .always,
+                testPaired: true,
+                tests: true
+            )
+        case .strict:
+            return API.PersonaPRGates(
+                autoRemediate: true,
+                blockAutoPush: true,
+                build: true,
+                cleanWorktree: true,
+                codegenSync: true,
+                diffBudget: true,
+                draftExempt: true,
+                lint: true,
+                maxChangedFiles: 12,
+                maxChangedLines: 400,
+                maxRemediationAttempts: defaultMaxRemediationAttempts,
+                maxTitleLength: 72,
+                noSecretsAndPatterns: true,
+                noUnwiredExports: true,
+                prContract: true,
+                preset: .strict,
+                requireOverride: true,
+                requiredSections: defaultRequiredSections,
+                runMode: .always,
+                testPaired: true,
+                tests: true
+            )
+        default:
+            return API.PersonaPRGates(
+                autoRemediate: true,
+                blockAutoPush: true,
+                build: false,
+                cleanWorktree: false,
+                codegenSync: false,
+                diffBudget: false,
+                draftExempt: true,
+                lint: false,
+                maxChangedFiles: 15,
+                maxChangedLines: 600,
+                maxRemediationAttempts: defaultMaxRemediationAttempts,
+                maxTitleLength: 72,
+                noSecretsAndPatterns: false,
+                noUnwiredExports: false,
+                prContract: false,
+                preset: .off,
+                requireOverride: true,
+                requiredSections: defaultRequiredSections,
+                runMode: .always,
+                testPaired: false,
+                tests: false
+            )
+        }
+    }
+
+    /// Prompt sent to a Space persona when the person clicks "Set up with persona"
+    /// in Space PR Quality Gates so the persona audits the Space's repos/CI and
+    /// proposes Space-level floor gates via `propose_pr_gate_settings`.
+    public static func spaceSetupPrompt(
+        spaceName: String,
+        repoUrls: [String],
+        currentPolicy: API.PersonaPRGates?
+    ) -> String {
+        var lines: [String] = []
+        if repoUrls.isEmpty {
+            lines.append("Help me set up Space-level PR quality gates for \"\(spaceName)\" so every persona working in this Space enforces the same minimum verification floor.")
+            lines.append("Inspect the Space's instructions, linked Knowledge, and `get_pr_gate_config`, then call `propose_pr_gate_settings` with `space_pr_gates` (and explain which preset/toggles fit best, or ask me first if our workflow preferences aren't clear).")
+        } else {
+            let repoList = repoUrls.joined(separator: ", ")
+            lines.append("Help me configure Space-level PR quality gates for \"\(spaceName)\" across its repositories (\(repoList)) so every persona working in this Space matches CI before pushing.")
+            lines.append("Call `get_pr_gate_config` and `infer_repo_gates`, and inspect CI workflows (e.g. `.github/workflows/*.yml`) and `.vesper/gates.yaml` so we catch build, lint, test, and pattern issues locally before GitHub CI runs.")
+            lines.append("Then call `propose_pr_gate_settings` with `space_pr_gates` (and repository gate settings if anything is missing or out of sync with CI) and a concise summary so I can review and approve on the card.")
+        }
+        if let currentPolicy {
+            let enabled = enabledGateLabels(currentPolicy)
+            let preset = detectedPreset(for: currentPolicy).rawValue
+            if !enabled.isEmpty {
+                lines.append("Current Space PR gates: \(preset) (\(enabled.count)/10 active: \(enabled.joined(separator: ", "))). Keep what makes sense and recommend tightening or adding any gaps.")
+            }
+        }
+        return lines.joined(separator: "\n\n")
+    }
 }
