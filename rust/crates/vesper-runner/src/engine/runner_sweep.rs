@@ -219,6 +219,21 @@ impl Runner {
             );
         }
 
+        let st_desktops = Arc::clone(&storage);
+        if let Ok(Ok((dt_freed, dt_removed))) =
+            tokio::task::spawn_blocking(move || st_desktops.reap_stale_desktop_artifacts(grace))
+                .await
+            && dt_removed > 0
+        {
+            freed_total = freed_total.saturating_add(dt_freed);
+            reaped_count += dt_removed;
+            tracing::info!(
+                removed = dt_removed,
+                freed_bytes = dt_freed,
+                "reaped stale desktop VM temp artifacts"
+            );
+        }
+
         if reaped_count > 0 {
             tracing::info!(
                 reaped = reaped_count,

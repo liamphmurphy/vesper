@@ -278,6 +278,7 @@ pub(crate) struct State {
     pub(crate) usage_sem: tokio::sync::Semaphore,
     pub(crate) dev_vms:
         StdMutex<HashMap<uuid::Uuid, crate::engine::microvm_dev_workspace::DevWorkspaceVm>>,
+    pub(crate) desktop_manager: StdMutex<Option<Arc<crate::engine::desktop_vm::DesktopVmManager>>>,
     pub(crate) custom_apps:
         StdMutex<HashMap<uuid::Uuid, Arc<crate::engine::microvm_customapp::CustomAppVm>>>,
     pub(crate) custom_app_rpc: StdMutex<Option<Router>>,
@@ -298,20 +299,86 @@ pub struct MicroVm {
 }
 
 impl MicroVm {
-    /// Builds a [`crate::engine::desktop_vm::DesktopVmManager`] sharing this
-    /// backend's microVM driver, kernel, and state directory.
+    /// Builds (or returns the shared) [`crate::engine::desktop_vm::DesktopVmManager`]
+    /// reusing this backend's driver, kernel, state directory, hardened vsock
+    /// `Egress`, pull-through `CacheStore`, `git.vesper.internal`, and Nix config.
     pub fn desktop_vm_manager(&self) -> Option<Arc<crate::engine::desktop_vm::DesktopVmManager>> {
+        let mut slot = lock(&self.st.desktop_manager);
+        if let Some(existing) = slot.as_ref() {
+            return Some(Arc::clone(existing));
+        }
         let driver = self.cfg.driver.as_ref()?.clone();
         let desktop_rootfs_path =
             crate::engine::desktop_vm::resolve_desktop_rootfs_path(&self.cfg.rootfs_path);
-        Some(Arc::new(crate::engine::desktop_vm::DesktopVmManager::new(
+        let runtime = self.vm_runtime_services();
+        let mgr = Arc::new(crate::engine::desktop_vm::DesktopVmManager::new(
             crate::engine::desktop_vm::DesktopVmManagerConfig {
                 driver,
                 state_dir: self.cfg.state_dir.clone(),
                 kernel_path: self.cfg.kernel_path.clone(),
                 desktop_rootfs_path,
+                runtime: Some(runtime),
             },
-        )))
+        ));
+        *slot = Some(Arc::clone(&mgr));
+        Some(mgr)
+    }
+
+    /// Extracts shared host runtime services (`Egress`, `CacheStore` drives,
+    /// `nix.conf` / `registry.json` / `.cargo/config.toml`, CA certs, and dev
+    /// shell env) for reuse by unified Desktop/Workspace VMs.
+    pub(crate) fn vm_runtime_services(&self) -> super::vm_runtime::VmRuntimeServices {
+        let api_handler = self.api_handler();
+        let cache_handler = self.cache_handler();
+        let git_handler = self.cfg.git_handler.clone();
+        let resolver = self.cfg.resolver.clone();
+        let test_upstreams = self.cfg.test_upstreams.clone();
+        let egress_factory: Arc<dyn Fn() -> Arc<Egress> + Send + Sync> = Arc::new(move || {
+            Arc::new(Egress::new(EgressConfig {
+                api_handler: api_handler.clone(),
+                cache_handler: cache_handler.clone(),
+                git_handler: git_handler.clone(),
+                resolver: resolver.clone(),
+                test_upstreams: test_upstreams.clone(),
+                ..EgressConfig::default()
+            }))
+        });
+        let cache_drives = self
+            .cfg
+            .cache_store
+            .as_ref()
+            .map(|cs| cache_drives(cs))
+            .unwrap_or_default();
+        let mut bootstrap_files: Vec<FileWrite> = self
+            .nix_conf_file_write()
+            .into_iter()
+            .chain(self.nix_registry_file_write())
+            .chain(self.cargo_config_file_write())
+            .collect();
+        if let Some(ca_write) = self.ca_bundle_file_write() {
+            bootstrap_files.push(ca_write);
+        }
+        super::vm_runtime::VmRuntimeServices {
+            egress_factory,
+            cache_drives,
+            bootstrap_files,
+            shell_env: self.dev_shell_env(),
+            extra_ca_certs: self.cfg.extra_ca_certs.clone(),
+            start_nix_daemon: true,
+        }
+    }
+
+    fn ca_bundle_file_write(&self) -> Option<FileWrite> {
+        if self.cfg.extra_ca_certs.is_empty() {
+            return None;
+        }
+        Some(FileWrite {
+            path: GUEST_CA_BUNDLE_PATH.to_string(),
+            data: self.cfg.extra_ca_certs.clone(),
+            mode: 0o644,
+            uid: 0,
+            gid: 0,
+        })
     }
 }
 
@@ -557,6 +624,7 @@ impl MicroVm {
                     crate::engine::microvm_utility::MAX_CONCURRENT_LISTINGS,
                 ),
                 dev_vms: StdMutex::new(HashMap::new()),
+                desktop_manager: StdMutex::new(None),
                 custom_apps: StdMutex::new(HashMap::new()),
                 custom_app_rpc: StdMutex::new(None),
                 playgrounds: StdMutex::new(HashMap::new()),
@@ -904,6 +972,11 @@ impl MicroVm {
             .entry(run_id.to_string())
             .or_insert_with(|| RunVm::new(run_id))
             .clone()
+    }
+
+    pub(crate) async fn running_run_vm(&self, run_id: &str) -> Option<Arc<dyn Vm>> {
+        let rvm = lock(&self.st.runs).vms.get(run_id).cloned()?;
+        rvm.st.lock().await.vm.clone()
     }
 
     pub(crate) async fn acquire_vm(
@@ -1739,6 +1812,10 @@ impl MicroVm {
         self.close_spares().await;
         if let Some(m) = &self.cfg.macos {
             m.close().await;
+        }
+        let desktop_mgr = lock(&self.st.desktop_manager).take();
+        if let Some(mgr) = desktop_mgr {
+            mgr.stop_all().await;
         }
         self.cleanup(&CancellationToken::new()).await
     }
@@ -2632,6 +2709,10 @@ impl super::storage::RunnerStorageBackend for MicroVm {
         Ok((freed, removed))
     }
 
+    fn reap_stale_desktop_artifacts(&self, grace: Duration) -> io::Result<(u64, usize)> {
+        super::vm_runtime::reap_desktop_temp_artifacts(&self.cfg.state_dir, grace)
+    }
+
     fn storage_breakdown(&self, runs_budget_bytes: u64) -> super::storage::RunnerStorageReport {
         let cache_dir = self.cfg.cache_store.as_ref().map(|c| c.dir().to_path_buf());
         let vm_dir = self.cfg.rootfs_path.parent().map(Path::to_path_buf);
@@ -2683,6 +2764,10 @@ impl super::storage::RunnerStorageBackend for MicroVm {
                 if let Ok((sf, sr)) = self.reap_stale_spares(Duration::ZERO) {
                     freed_bytes = freed_bytes.saturating_add(sf);
                     removed_items += sr;
+                }
+                if let Ok((df, dr)) = self.reap_stale_desktop_artifacts(Duration::ZERO) {
+                    freed_bytes = freed_bytes.saturating_add(df);
+                    removed_items += dr;
                 }
             }
             other => {

@@ -8,13 +8,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
-use vesper_guest_proto::ExecReq;
+use vesper_guest_proto::{ExecReq, PORT_DISPLAY, StartDesktopReq};
 
 use super::microvm_backend::{MicroVm, RunVm, guest_err, or_cancelled, path_clean, path_join};
 use super::microvm_dev_workspace::{GuestPty, collect_output, term_size};
 use super::sandbox_shared::{DevPty, RunPtyBackend, ScriptOutcome, WORKSPACE_PATH};
 use crate::microvm::Vm;
-use crate::microvm::driver::BoxFuture;
+use crate::microvm::driver::{BoxFuture, ByteStream};
 
 const MAX_GIT_OUTPUT: usize = 256 << 10;
 
@@ -89,6 +89,43 @@ impl MicroVm {
         let b = self.clone();
         let release: BoxFuture<'static, ()> = Box::pin(async move { b.release_vm(&rvm).await });
         Ok(Box::new(GuestPty::new(rp, Some(release), true)?))
+    }
+
+    /// Lazily attaches a live `PORT_DISPLAY` stream to an already-running chat
+    /// run microVM without ever spinning up a separate VM. Fails cleanly if
+    /// the run VM is not running or does not have a desktop compositor installed.
+    pub async fn open_run_display_stream(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        width: u32,
+        height: u32,
+        scale_x100: u16,
+    ) -> io::Result<Box<dyn ByteStream>> {
+        let vm = self.running_run_vm(run_id).await.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("run microVM {run_id} is not currently running"),
+            )
+        })?;
+        let req = StartDesktopReq {
+            width: if width == 0 { 1280 } else { width },
+            height: if height == 0 { 800 } else { height },
+            scale_x100: if scale_x100 == 0 { 200 } else { scale_x100 },
+            session_cmd: String::new(),
+        };
+        or_cancelled(ctx, async {
+            vm.client().start_desktop(&req).await.map_err(guest_err)
+        })
+        .await?;
+        or_cancelled(ctx, async {
+            tokio::time::timeout(Duration::from_secs(5), vm.dial_vsock(PORT_DISPLAY))
+                .await
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "timed out dialing PORT_DISPLAY")
+                })?
+        })
+        .await
     }
 
     /// Runs a short non-interactive git command inside the chat run's microVM
