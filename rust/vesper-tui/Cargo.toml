@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Terminal-native Rust shell for Vesper (chat, coding, MCP activity, vim composer)."
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "vesper-tui"
 path = "src/main.rs"

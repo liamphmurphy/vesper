@@ -804,13 +804,17 @@ pub fn em_mermaid_render(
     source: String,
     palette: EmVizPalette,
 ) -> Result<EmMermaidDrawing, EmMermaidError> {
-    match em_mermaid_plan(source.clone(), palette.clone())? {
-        EmMermaidPlan::Direct { drawing } => Ok(drawing),
-        EmMermaidPlan::Layered { diagram, input } => {
-            let laid = em_mermaid_layout_graph(input, diagram)?;
-            em_mermaid_render_layered(source, palette, laid)
-        }
-    }
+    crate::ffi_guard::catch_ffi_result(
+        "em_mermaid_render",
+        || match em_mermaid_plan(source.clone(), palette.clone())? {
+            EmMermaidPlan::Direct { drawing } => Ok(drawing),
+            EmMermaidPlan::Layered { diagram, input } => {
+                let laid = em_mermaid_layout_graph(input, diagram)?;
+                em_mermaid_render_layered(source, palette, laid)
+            }
+        },
+        |message| EmMermaidError::Syntax { line: 0, message },
+    )
 }
 
 /// Finishes rendering a layered Mermaid diagram once `MermaidLayered.layout` has produced
@@ -821,29 +825,35 @@ pub fn em_mermaid_render_layered(
     palette: EmVizPalette,
     layout: EmGraphLayout,
 ) -> Result<EmMermaidDrawing, EmMermaidError> {
-    let doc = EmMermaidSource::parse(&source)?;
-    let theme = EmMermaidTheme::from_palette(&palette);
-    match doc.keyword.as_str() {
-        "flowchart" | "graph" | "flowchart-elk" => {
-            let parsed = flowchart::MermaidFlowchart::parse(&doc)?;
-            Ok(parsed.draw_with_layout(&layout, &theme, doc.title.as_deref()))
-        }
-        "stateDiagram" | "stateDiagram-v2" => {
-            let parsed = state::MermaidState::parse(&doc)?;
-            Ok(parsed.draw_with_layout(&layout, &theme, doc.title.as_deref()))
-        }
-        "classDiagram" | "classDiagram-v2" => {
-            let parsed = MermaidClass::parse(&doc)?;
-            Ok(parsed.draw_with_layout(&layout, &theme, doc.title.as_deref()))
-        }
-        "erDiagram" => {
-            let parsed = MermaidER::parse(&doc)?;
-            Ok(parsed.draw_with_layout(&layout, &theme, doc.title.as_deref()))
-        }
-        other => Err(EmMermaidError::UnsupportedDiagram {
-            keyword: other.to_string(),
-        }),
-    }
+    crate::ffi_guard::catch_ffi_result(
+        "em_mermaid_render_layered",
+        || {
+            let doc = EmMermaidSource::parse(&source)?;
+            let theme = EmMermaidTheme::from_palette(&palette);
+            match doc.keyword.as_str() {
+                "flowchart" | "graph" | "flowchart-elk" => {
+                    let parsed = flowchart::MermaidFlowchart::parse(&doc)?;
+                    Ok(parsed.draw_with_layout(&layout, &theme, doc.title.as_deref()))
+                }
+                "stateDiagram" | "stateDiagram-v2" => {
+                    let parsed = state::MermaidState::parse(&doc)?;
+                    Ok(parsed.draw_with_layout(&layout, &theme, doc.title.as_deref()))
+                }
+                "classDiagram" | "classDiagram-v2" => {
+                    let parsed = MermaidClass::parse(&doc)?;
+                    Ok(parsed.draw_with_layout(&layout, &theme, doc.title.as_deref()))
+                }
+                "erDiagram" => {
+                    let parsed = MermaidER::parse(&doc)?;
+                    Ok(parsed.draw_with_layout(&layout, &theme, doc.title.as_deref()))
+                }
+                other => Err(EmMermaidError::UnsupportedDiagram {
+                    keyword: other.to_string(),
+                }),
+            }
+        },
+        |message| EmMermaidError::Syntax { line: 0, message },
+    )
 }
 
 // MARK: - Fine-grained exports for Swift adapter parity & unit tests

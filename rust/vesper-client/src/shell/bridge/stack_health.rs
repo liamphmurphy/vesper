@@ -430,6 +430,28 @@ pub fn sh_br_stack_derive_for_host(
     input: ShBrStackHealthInput,
     host: ShBrHostCapabilities,
 ) -> ShBrStackHealth {
+    crate::ffi_guard::catch_ffi_unwind(
+        "sh_br_stack_derive_for_host",
+        || stack_derive_for_host_impl(input, host),
+        |message| ShBrStackHealth {
+            phase: ShBrStackPhase::Error,
+            title: "Stack status unavailable".to_string(),
+            message,
+            next_step: Some("Restart Vesper or inspect the stack logs.".to_string()),
+            download_fraction: None,
+            actions: vec![ShBrStackAction::Restart, ShBrStackAction::Logs],
+            downloaded_bytes: None,
+            total_bytes: None,
+            download_bytes_per_second: None,
+            is_verifying_image: false,
+        },
+    )
+}
+
+fn stack_derive_for_host_impl(
+    input: ShBrStackHealthInput,
+    host: ShBrHostCapabilities,
+) -> ShBrStackHealth {
     let mk = |phase, title: String, message: String, next_step: Option<String>, actions| {
         ShBrStackHealth {
             phase,

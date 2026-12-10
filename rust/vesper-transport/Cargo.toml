@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Shared async HTTP, SSE, and auth/pairing transport for Rust Vesper shells (TUI, CLI, future Linux GUI)."
 
+[lints]
+workspace = true
+
 [dependencies]
 futures-util = "0.3"
 http = "1"
