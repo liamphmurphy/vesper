@@ -452,6 +452,7 @@ struct DynamicState {
     git_handler: Option<Router>,
     playground_handler: Option<Router>,
     mac_handler: Option<Router>,
+    mac_handler_state: Option<bool>,
     app_rpc_handler: Option<Router>,
     allow_public: Option<GateFn>,
     allow_cache_upstream: Option<GateFn>,
@@ -507,6 +508,7 @@ impl Egress {
                 build_cache_scope: None,
                 git_handler: cfg.git_handler,
                 playground_handler: cfg.playground_handler,
+                mac_handler_state: cfg.mac_handler.as_ref().map(|_| true),
                 mac_handler: cfg.mac_handler,
                 app_rpc_handler: cfg.app_rpc_handler,
                 allow_public: cfg.allow_public,
@@ -576,7 +578,17 @@ impl Egress {
 
     pub fn set_mac_handler(&self, handler: Option<Router>) {
         let mut st = self.dyn_state.write().unwrap_or_else(|e| e.into_inner());
+        st.mac_handler_state = Some(handler.is_some());
         st.mac_handler = handler;
+    }
+
+    /// Returns whether `mac_handler` has been configured on this VM egress
+    /// (`Some(true)` enabled, `Some(false)` explicitly disabled, `None` unset).
+    pub fn mac_handler_state(&self) -> Option<bool> {
+        self.dyn_state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .mac_handler_state
     }
 
     pub fn set_app_rpc_handler(&self, handler: Option<Router>) {
