@@ -211,71 +211,73 @@ impl Service {
         let source_settings = self
             .load_source_settings_map(q.workspace_id, q.user_id)
             .await;
-        let kind_filter: HashSet<&str> = q
+        let kind_filter: HashSet<String> = q
             .kinds
-            .iter()
-            .map(String::as_str)
+            .into_iter()
             .filter(|k| valid_source_kind(k))
             .collect();
-
-        let is_visible = |e: &SemanticEmbedding| -> bool {
-            if !kind_filter.is_empty() && !kind_filter.contains(e.source_kind.as_str()) {
-                return false;
-            }
-            if e.source_kind == KIND_CHAT && e.source_id == q.chat_id {
-                return false;
-            }
-            if !entry_visible_to_user(e, q.user_id, Some(q.user_id), false, &mem_owner) {
-                return false;
-            }
-            source_setting_allows(&source_settings, e, q.is_local_model)
-        };
 
         let mut selected: Vec<RecalledItem> = Vec::new();
         let mut used_keys: HashSet<SourceKey> = HashSet::new();
         let mut used_chars = 0usize;
 
         // 1. Always include pinned sources first (if still visible & not muted).
-        let mut by_key_first: HashMap<SourceKey, &Entry> = HashMap::new();
-        for e in &entries {
-            let k = (e.source_kind.clone(), e.source_id);
-            if !by_key_first.contains_key(&k) && is_visible(e) {
-                by_key_first.insert(k, e);
+        if !pin_order.is_empty() {
+            let pin_set: HashSet<(&str, Uuid)> =
+                pin_order.iter().map(|(k, id)| (k.as_str(), *id)).collect();
+            let mut by_key_first: HashMap<(&str, Uuid), &Entry> =
+                HashMap::with_capacity(pin_set.len());
+            for e in &entries {
+                let k = (e.source_kind.as_str(), e.source_id);
+                if pin_set.contains(&k)
+                    && !by_key_first.contains_key(&k)
+                    && recall_entry_visible(
+                        e,
+                        &kind_filter,
+                        q.chat_id,
+                        q.user_id,
+                        &mem_owner,
+                        &source_settings,
+                        q.is_local_model,
+                    )
+                {
+                    by_key_first.insert(k, e);
+                }
             }
-        }
-        for k in &pin_order {
-            if muted.contains(k) || used_keys.contains(k) || selected.len() >= max_items {
-                continue;
+            for k in &pin_order {
+                if muted.contains(k) || used_keys.contains(k) || selected.len() >= max_items {
+                    continue;
+                }
+                let Some(e) = by_key_first.get(&(k.0.as_str(), k.1)) else {
+                    continue;
+                };
+                let (href, sub) = related_href_and_subtitle(e);
+                let mut snippet = clip_snippet(&e.snippet, 480);
+                if snippet.is_empty() {
+                    snippet.clone_from(&e.title);
+                }
+                let item = RecalledItem {
+                    kind: e.source_kind.clone(),
+                    id: e.source_id.to_string(),
+                    title: e.title.clone(),
+                    subtitle: sub,
+                    snippet,
+                    href,
+                    score: 1.0,
+                    pinned: true,
+                    pin_scope: pinned_scope.get(k).cloned().unwrap_or_default(),
+                    reason: "pinned".to_owned(),
+                    untrusted: e.source_kind == KIND_MAIL,
+                };
+                if used_chars + item.snippet.len() + item.title.len() > max_chars
+                    && !selected.is_empty()
+                {
+                    break;
+                }
+                used_chars += item.snippet.len() + item.title.len();
+                used_keys.insert(k.clone());
+                selected.push(item);
             }
-            let Some(e) = by_key_first.get(k) else {
-                continue;
-            };
-            let (href, sub) = related_href_and_subtitle(e);
-            let mut snippet = clip_snippet(&e.snippet, 480);
-            if snippet.is_empty() {
-                snippet.clone_from(&e.title);
-            }
-            let item = RecalledItem {
-                kind: e.source_kind.clone(),
-                id: e.source_id.to_string(),
-                title: e.title.clone(),
-                subtitle: sub,
-                snippet,
-                href,
-                score: 1.0,
-                pinned: true,
-                pin_scope: pinned_scope.get(k).cloned().unwrap_or_default(),
-                reason: "pinned".to_owned(),
-                untrusted: e.source_kind == KIND_MAIL,
-            };
-            if used_chars + item.snippet.len() + item.title.len() > max_chars
-                && !selected.is_empty()
-            {
-                break;
-            }
-            used_chars += item.snippet.len() + item.title.len();
-            used_keys.insert(k.clone());
-            selected.push(item);
         }
 
         // 2. Local semantic recall over cached float16 vectors.
@@ -287,115 +289,151 @@ impl Service {
             if !prompt_stems.is_empty() || !prompt_concepts.is_empty() {
                 // An embedding failure leaves the recall to the pinned items.
                 if let Ok(Some((q_vec, emb_model))) = self.embed_query(&prompt).await {
-                    model = emb_model;
-                    let idf = self.workspace_idf(q.workspace_id, &entries);
-                    let now = Utc::now();
+                    model = emb_model.clone();
+                    let cached_idf = self.cached_idf(q.workspace_id);
+                    let chat_id = q.chat_id;
+                    let user_id = q.user_id;
+                    let is_local_model = q.is_local_model;
+                    let already_indexed_memory_ids = q.already_indexed_memory_ids;
 
-                    struct Candidate {
-                        item: RecalledItem,
-                        rank_score: f64,
-                        key: SourceKey,
-                    }
-                    let mut best: HashMap<SourceKey, Candidate> = HashMap::new();
+                    let (next_selected, built_idf) = tokio::task::spawn_blocking(move || {
+                        let (idf, built_idf) = match cached_idf {
+                            Some(idf) => (idf, None),
+                            None => {
+                                let built =
+                                    Arc::new(build_corpus_idf(entries.iter().map(|e| e.as_ref())));
+                                (built.clone(), Some(built))
+                            }
+                        };
+                        let now = Utc::now();
+                        let used_view: HashSet<(&str, Uuid)> =
+                            used_keys.iter().map(|(k, id)| (k.as_str(), *id)).collect();
+                        let muted_view: HashSet<(&str, Uuid)> =
+                            muted.iter().map(|(k, id)| (k.as_str(), *id)).collect();
 
-                    for e in &entries {
-                        if e.model != model || e.dim as usize != q_vec.len() {
-                            continue;
+                        struct Candidate {
+                            item: RecalledItem,
+                            rank_score: f64,
                         }
-                        let k = (e.source_kind.clone(), e.source_id);
-                        if used_keys.contains(&k) || muted.contains(&k) || !is_visible(e) {
-                            continue;
-                        }
-                        let sim = f64::from(dot_f16(&q_vec, &e.vector_f16));
-                        if sim < MIN_AUTO_RAG_SIMILARITY {
-                            continue;
-                        }
+                        let mut best: HashMap<(&str, Uuid), Candidate> = HashMap::new();
 
-                        // Corpus-IDF lexical + multi-term concept
-                        // corroboration prevents stray single-word collisions
-                        // and anisotropic prose hubs from polluting
-                        // unrelated turns.
-                        let (lex, corroborated) = corroboration_score(
-                            &prompt_stems,
-                            &prompt_concepts,
-                            &e.title,
-                            &e.snippet,
-                            Some(idf.as_ref()),
-                        );
-                        let min_sim = auto_rag_min_similarity(&model, lex, corroborated);
-                        if sim < min_sim {
-                            continue;
-                        }
-
-                        let age_days = ((now - e.source_updated).num_milliseconds() as f64
-                            / 3_600_000.0
-                            / 24.0)
-                            .max(0.0);
-                        let recency_boost = 0.015 * (-age_days / 90.0).exp();
-                        let mut tail_boost = 0.0;
-                        let mut reason = "semantic";
-                        if e.source_kind == KIND_MEMORY
-                            && let Some(indexed) = &q.already_indexed_memory_ids
-                        {
-                            if !indexed.contains(&e.source_id) {
-                                tail_boost = 0.06;
-                                reason = "memory_tail";
-                            } else if sim < min_sim + 0.10 {
-                                // Already listed in the 50-item summary index;
-                                // require a stronger match to inject again.
+                        for e in &entries {
+                            if e.model != emb_model || e.dim as usize != q_vec.len() {
                                 continue;
                             }
-                        }
-                        let rank_score = sim + 0.18 * lex + recency_boost + tail_boost;
+                            let sim = f64::from(dot_f16(&q_vec, &e.vector_f16));
+                            if sim < MIN_AUTO_RAG_SIMILARITY {
+                                continue;
+                            }
+                            let k = (e.source_kind.as_str(), e.source_id);
+                            if used_view.contains(&k)
+                                || muted_view.contains(&k)
+                                || !recall_entry_visible(
+                                    e,
+                                    &kind_filter,
+                                    chat_id,
+                                    user_id,
+                                    &mem_owner,
+                                    &source_settings,
+                                    is_local_model,
+                                )
+                            {
+                                continue;
+                            }
 
-                        if best.get(&k).is_none_or(|cur| rank_score > cur.rank_score) {
-                            let (href, sub) = related_href_and_subtitle(e);
-                            best.insert(
-                                k.clone(),
-                                Candidate {
-                                    key: k,
-                                    rank_score,
-                                    item: RecalledItem {
-                                        kind: e.source_kind.clone(),
-                                        id: e.source_id.to_string(),
-                                        title: e.title.clone(),
-                                        subtitle: sub,
-                                        snippet: clip_snippet(&e.snippet, 420),
-                                        href,
-                                        score: (sim * 1000.0).round() / 1000.0,
-                                        pinned: false,
-                                        pin_scope: String::new(),
-                                        reason: reason.to_owned(),
-                                        untrusted: e.source_kind == KIND_MAIL,
-                                    },
-                                },
+                            // Corpus-IDF lexical + multi-term concept
+                            // corroboration prevents stray single-word collisions
+                            // and anisotropic prose hubs from polluting
+                            // unrelated turns.
+                            let (lex, corroborated) = corroboration_score(
+                                &prompt_stems,
+                                &prompt_concepts,
+                                &e.title,
+                                &e.snippet,
+                                Some(idf.as_ref()),
                             );
-                        }
-                    }
+                            let min_sim = auto_rag_min_similarity(&emb_model, lex, corroborated);
+                            if sim < min_sim {
+                                continue;
+                            }
 
-                    let mut ranked: Vec<Candidate> = best.into_values().collect();
-                    ranked.sort_by(|a, b| {
-                        cmp_f64(b.rank_score, a.rank_score).then_with(|| a.item.id.cmp(&b.item.id))
-                    });
+                            let age_days = ((now - e.source_updated).num_milliseconds() as f64
+                                / 3_600_000.0
+                                / 24.0)
+                                .max(0.0);
+                            let recency_boost = 0.015 * (-age_days / 90.0).exp();
+                            let mut tail_boost = 0.0;
+                            let mut reason = "semantic";
+                            if e.source_kind == KIND_MEMORY
+                                && let Some(indexed) = &already_indexed_memory_ids
+                            {
+                                if !indexed.contains(&e.source_id) {
+                                    tail_boost = 0.06;
+                                    reason = "memory_tail";
+                                } else if sim < min_sim + 0.10 {
+                                    // Already listed in the 50-item summary index;
+                                    // require a stronger match to inject again.
+                                    continue;
+                                }
+                            }
+                            let rank_score = sim + 0.18 * lex + recency_boost + tail_boost;
 
-                    let mut per_kind: HashMap<String, usize> = HashMap::new();
-                    const MAX_PER_KIND: usize = 3;
-                    for c in ranked {
-                        if selected.len() >= max_items {
-                            break;
+                            if best.get(&k).is_none_or(|cur| rank_score > cur.rank_score) {
+                                let (href, sub) = related_href_and_subtitle(e);
+                                best.insert(
+                                    k,
+                                    Candidate {
+                                        rank_score,
+                                        item: RecalledItem {
+                                            kind: e.source_kind.clone(),
+                                            id: e.source_id.to_string(),
+                                            title: e.title.clone(),
+                                            subtitle: sub,
+                                            snippet: clip_snippet(&e.snippet, 420),
+                                            href,
+                                            score: (sim * 1000.0).round() / 1000.0,
+                                            pinned: false,
+                                            pin_scope: String::new(),
+                                            reason: reason.to_owned(),
+                                            untrusted: e.source_kind == KIND_MAIL,
+                                        },
+                                    },
+                                );
+                            }
                         }
-                        if per_kind.get(&c.item.kind).copied().unwrap_or(0) >= MAX_PER_KIND {
-                            continue;
+
+                        let mut ranked: Vec<Candidate> = best.into_values().collect();
+                        ranked.sort_by(|a, b| {
+                            cmp_f64(b.rank_score, a.rank_score)
+                                .then_with(|| a.item.id.cmp(&b.item.id))
+                        });
+
+                        let mut per_kind: HashMap<String, usize> = HashMap::new();
+                        const MAX_PER_KIND: usize = 3;
+                        for c in ranked {
+                            if selected.len() >= max_items {
+                                break;
+                            }
+                            if per_kind.get(&c.item.kind).copied().unwrap_or(0) >= MAX_PER_KIND {
+                                continue;
+                            }
+                            let item_chars = c.item.title.len() + c.item.snippet.len() + 40;
+                            if used_chars + item_chars > max_chars && !selected.is_empty() {
+                                continue;
+                            }
+                            used_chars += item_chars;
+                            *per_kind.entry(c.item.kind.clone()).or_insert(0) += 1;
+                            selected.push(c.item);
                         }
-                        let item_chars = c.item.title.len() + c.item.snippet.len() + 40;
-                        if used_chars + item_chars > max_chars && !selected.is_empty() {
-                            continue;
-                        }
-                        used_chars += item_chars;
-                        *per_kind.entry(c.item.kind.clone()).or_insert(0) += 1;
-                        used_keys.insert(c.key);
-                        selected.push(c.item);
+                        (selected, built_idf)
+                    })
+                    .await
+                    .map_err(AppError::internal)?;
+
+                    if let Some(new_idf) = built_idf {
+                        self.store_idf(q.workspace_id, new_idf);
                     }
+                    selected = next_selected;
                 }
             }
         }
@@ -468,6 +506,7 @@ impl Service {
     }
 
     /// The workspace's corpus IDF, cached until its vectors change.
+    #[allow(dead_code)]
     pub(crate) fn workspace_idf(&self, ws: Uuid, entries: &[Entry]) -> Arc<CorpusIdf> {
         if let Some(idf) = self.cached_idf(ws) {
             return idf;
@@ -476,6 +515,27 @@ impl Service {
         self.store_idf(ws, idf.clone());
         idf
     }
+}
+
+fn recall_entry_visible(
+    e: &SemanticEmbedding,
+    kind_filter: &HashSet<String>,
+    chat_id: Uuid,
+    user_id: Uuid,
+    mem_owner: &Owner,
+    source_settings: &HashMap<String, vesper_db::models::SemanticSourceSetting>,
+    is_local_model: bool,
+) -> bool {
+    if !kind_filter.is_empty() && !kind_filter.contains(e.source_kind.as_str()) {
+        return false;
+    }
+    if e.source_kind == KIND_CHAT && e.source_id == chat_id {
+        return false;
+    }
+    if !entry_visible_to_user(e, user_id, Some(user_id), false, mem_owner) {
+        return false;
+    }
+    source_setting_allows(source_settings, e, is_local_model)
 }
 
 /// Formats recalled local context items as a compact per-turn XML block
@@ -894,6 +954,10 @@ pub(crate) struct CorpusIdf {
 }
 
 impl CorpusIdf {
+    pub(crate) fn doc_count(&self) -> usize {
+        self.doc_count
+    }
+
     pub(crate) fn weight(&self, stem: &str) -> f64 {
         if self.doc_count < 4 || self.max_idf <= 0.0 {
             return 1.0;
@@ -1197,5 +1261,105 @@ mod tests {
             "{xml}"
         );
         assert!(xml.ends_with("</relevant_context>"));
+    }
+
+    #[tokio::test]
+    async fn recall_for_turn_empty_vs_non_empty_pin_order() {
+        use crate::semantic::embedder::LocalConceptEmbedder;
+        use crate::semantic::service::KIND_PAGE;
+        use crate::semantic::test_support::setup;
+
+        let Some(fx) = setup().await else { return };
+        let (ws, me) = (fx.ws, fx.me);
+
+        let auth_page = fx
+            .page(
+                me,
+                "Security/Passkey Guide",
+                "WebAuthn Passkey Guide",
+                "Use WebAuthn passkeys and HttpOnly cookies for zero-trust SSO authentication.",
+                "private",
+            )
+            .await;
+        let pin_page = fx
+            .page(
+                me,
+                "Hobbies/Sourdough",
+                "Sourdough Hydration Notes",
+                "Maintain 75 percent hydration with bulk fermentation at room temperature.",
+                "private",
+            )
+            .await;
+
+        let sem = Service::new(fx.pool().clone(), Some(Arc::new(LocalConceptEmbedder)));
+        sem.index_workspace(ws, 0).await.expect("index");
+        let chat_id = fx.chat(me, "Auth chat", false, &[]).await;
+
+        // 1. Empty pin_order: only the semantically matching auth page is recalled.
+        let unpinned = sem
+            .recall_for_turn(RecallQuery {
+                workspace_id: ws,
+                user_id: me,
+                chat_id,
+                prompt: "How should we configure WebAuthn passkeys for SSO?".into(),
+                ..RecallQuery::default()
+            })
+            .await
+            .expect("unpinned recall");
+        assert!(
+            unpinned
+                .items
+                .iter()
+                .any(|i| i.id == auth_page.to_string() && !i.pinned),
+            "expected auth page recalled without pins, got {:?}",
+            unpinned.items
+        );
+        assert!(
+            !unpinned.items.iter().any(|i| i.id == pin_page.to_string()),
+            "unrelated page must not be recalled when unpinned, got {:?}",
+            unpinned.items
+        );
+        assert!(
+            sem.cached_idf(ws).is_some(),
+            "recall_for_turn should store built CorpusIdf in cache"
+        );
+
+        // 2. Non-empty pin_order: pinned page appears first, semantic hit matches identically.
+        store::upsert_chat_context_preference(
+            fx.pool(),
+            ws,
+            me,
+            Some(chat_id),
+            KIND_PAGE,
+            pin_page,
+            "pin",
+        )
+        .await
+        .expect("pin");
+
+        let pinned = sem
+            .recall_for_turn(RecallQuery {
+                workspace_id: ws,
+                user_id: me,
+                chat_id,
+                prompt: "How should we configure WebAuthn passkeys for SSO?".into(),
+                ..RecallQuery::default()
+            })
+            .await
+            .expect("pinned recall");
+        assert!(
+            pinned
+                .items
+                .first()
+                .is_some_and(|i| i.id == pin_page.to_string() && i.pinned && i.pin_scope == "chat"),
+            "expected pinned page first, got {:?}",
+            pinned.items
+        );
+        let unpinned_sem: Vec<_> = unpinned.items.iter().filter(|i| !i.pinned).collect();
+        let pinned_sem: Vec<_> = pinned.items.iter().filter(|i| !i.pinned).collect();
+        assert_eq!(
+            pinned_sem, unpinned_sem,
+            "semantic hits should match identically with or without pins"
+        );
     }
 }
