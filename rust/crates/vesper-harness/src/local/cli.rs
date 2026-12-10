@@ -22,7 +22,7 @@ use crate::gocompat::go_quote;
 /// tools (request_packages, run_subagents, run_pr_gates) behave the same on
 /// local models.
 const DEFAULT_LOCAL_MCP_TIMEOUT: Duration = Duration::from_secs(2400);
-const DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434/v1";
+pub(super) const DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434/v1";
 
 /// The MCP request timeout: `VESPER_LOCAL_MCP_TIMEOUT_SEC` when it's a
 /// positive integer, else 2400s.
@@ -152,11 +152,11 @@ fn parse_flags(args: &[String]) -> Result<Flags, HarnessError> {
 
 /// Runs a tool call through the MCP session, enforcing read-only mode on
 /// tools the model names even when they weren't advertised.
-struct McpExecutor {
-    session: Arc<McpSession>,
-    readonly: bool,
-    allowed: BTreeSet<String>,
-    cancel: CancellationToken,
+pub(super) struct McpExecutor {
+    pub(super) session: Arc<McpSession>,
+    pub(super) readonly: bool,
+    pub(super) allowed: BTreeSet<String>,
+    pub(super) cancel: CancellationToken,
 }
 
 impl ToolExecutor for McpExecutor {
@@ -185,7 +185,7 @@ impl ToolExecutor for McpExecutor {
 
 /// Connects to Vesper's MCP endpoint and lists its tools; any failure means
 /// a turn without tools, as in Go.
-async fn connect_tools(
+pub(super) async fn connect_tools(
     mcp_url: &str,
     token: &str,
     timeout: Duration,

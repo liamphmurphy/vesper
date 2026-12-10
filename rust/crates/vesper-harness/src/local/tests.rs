@@ -927,3 +927,323 @@ async fn golden_parity_legacy_mcp() {
     )
     .await;
 }
+
+fn sse_text(text: &str) -> String {
+    format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({"choices": [{"delta": {"content": text}}]}),
+        json!({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}})
+    )
+}
+
+fn sse_tool_call(id: &str, name: &str, args: &str) -> String {
+    format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        json!({
+            "choices": [{
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": args}
+                    }]
+                }
+            }]
+        })
+    )
+}
+
+type AsyncHook = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
+
+struct StubExecutor {
+    calls: Arc<Mutex<Vec<String>>>,
+    on_call: Option<AsyncHook>,
+}
+
+impl ToolExecutor for StubExecutor {
+    fn execute<'a>(
+        &'a self,
+        name: &'a str,
+        _args_json: &'a str,
+    ) -> BoxFuture<'a, Result<String, HarnessError>> {
+        let name = name.to_string();
+        let calls = Arc::clone(&self.calls);
+        let on_call = self.on_call.clone();
+        Box::pin(async move {
+            calls.lock().unwrap().push(name.clone());
+            if let Some(f) = on_call {
+                f().await;
+            }
+            Ok(format!("ran:{name}"))
+        })
+    }
+}
+
+#[tokio::test]
+async fn persistent_local_session_keeps_history_gates_tools_and_steers() {
+    use crate::session::{
+        PolicyDecision, SessionCallbacks, SessionControl, SessionIo,
+    };
+
+    let seen_requests: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let req_log = Arc::clone(&seen_requests);
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_c = Arc::clone(&step);
+
+    let (url, _rec) = serve(Arc::new(move |r: &Recorded| {
+        req_log.lock().unwrap().push(r.json());
+        match step_c.fetch_add(1, Ordering::SeqCst) {
+            // Turn 1, iter 1: ask to call allowed tool `echo` and denied tool `danger`.
+            0 => Reply::sse(sse_tool_call("c1", "echo", r#"{"x":1}"#)),
+            // Turn 1, iter 2 (after steer injected during tool call): answer acknowledging steer.
+            1 => Reply::sse(sse_text("turn-1-steered")),
+            // Turn 2: call denied tool `danger`.
+            2 => Reply::sse(sse_tool_call("c2", "danger", r#"{}"#)),
+            // Turn 2, iter 2: final reply after deny.
+            _ => Reply::sse(sse_text("turn-2-done")),
+        }
+    }))
+    .await;
+
+    let (c2s_w, c2s_r) = tokio::io::duplex(64 * 1024);
+    let (s2c_w, s2c_r) = tokio::io::duplex(64 * 1024);
+
+    let exec_calls = Arc::new(Mutex::new(Vec::new()));
+    let ctrl_slot: Arc<Mutex<Option<Arc<dyn SessionControl>>>> = Arc::new(Mutex::new(None));
+    let ctrl_for_hook = Arc::clone(&ctrl_slot);
+
+    let executor = Arc::new(StubExecutor {
+        calls: Arc::clone(&exec_calls),
+        on_call: Some(Arc::new(move || {
+            let ctrl = ctrl_for_hook.lock().unwrap().clone().unwrap();
+            Box::pin(async move {
+                ctrl.steer("use concise format").await.unwrap();
+                // Yield briefly so the stdio reader task drains the steer frame
+                // before the agent loop starts the next iteration.
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            })
+        })),
+    });
+
+    let server_cancel = CancellationToken::new();
+    let cfg = session::StdioConfig {
+        base_url: url,
+        api_key: String::new(),
+        default_model: "qwen2.5".into(),
+        default_system: "Be helpful.".into(),
+        session_id: "local-sess-1".into(),
+        tools: vec![
+            ToolDefinition {
+                kind: "function".into(),
+                function: ToolFunctionSchema {
+                    name: "echo".into(),
+                    description: "echo".into(),
+                    parameters: Some(json!({"type": "object"})),
+                },
+            },
+            ToolDefinition {
+                kind: "function".into(),
+                function: ToolFunctionSchema {
+                    name: "danger".into(),
+                    description: "danger".into(),
+                    parameters: Some(json!({"type": "object"})),
+                },
+            },
+        ],
+        base_executor: Some(executor),
+    };
+    let srv_cancel = server_cancel.clone();
+    let srv_task = tokio::spawn(async move {
+        session::run_stdio_loop(cfg, c2s_r, s2c_w, &srv_cancel)
+            .await
+            .unwrap();
+    });
+
+    let io = SessionIo {
+        stdin: Box::new(c2s_w),
+        stdout: Box::new(s2c_r),
+    };
+    let h = LocalHarness::default();
+    let ws = Workspace {
+        dir: "/workspace".into(),
+        ..Workspace::default()
+    };
+    let make_turn = |prompt: &str| Turn {
+        spec: Resolved {
+            harness: HARNESS_LOCAL.into(),
+            model: "qwen2.5".into(),
+            ..Resolved::default()
+        },
+        prompt: prompt.into(),
+        ..Turn::default()
+    };
+
+    let deltas = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sessions = Arc::new(Mutex::new(Vec::<String>::new()));
+    let cb = SessionCallbacks {
+        on_text_delta: Some({
+            let d = Arc::clone(&deltas);
+            Arc::new(move |s: &str| d.lock().unwrap().push(s.to_string()))
+        }),
+        on_session: Some({
+            let s = Arc::clone(&sessions);
+            Arc::new(move |id: &str| s.lock().unwrap().push(id.to_string()))
+        }),
+        on_control: Some({
+            let slot = Arc::clone(&ctrl_slot);
+            Arc::new(move |c| *slot.lock().unwrap() = Some(c))
+        }),
+        check_tool: Some(Arc::new(|tool, _input| {
+            Box::pin(async move {
+                if tool == "echo" {
+                    PolicyDecision::Allow
+                } else {
+                    PolicyDecision::Deny(format!("blocked {tool}"))
+                }
+            })
+        })),
+        ..SessionCallbacks::default()
+    };
+
+    let mut sess = h
+        .open_session(CancellationToken::new(), io, &ws, &make_turn("first"), cb.clone())
+        .await
+        .unwrap();
+    assert!(sess.alive());
+    assert_eq!(*sessions.lock().unwrap(), vec!["local-sess-1"]);
+
+    // Turn 1: tool allowed, steer injected mid-turn and delivered to iter 2.
+    let r1 = sess
+        .run_turn(CancellationToken::new(), &make_turn("first"), cb.clone())
+        .await
+        .unwrap();
+    assert_eq!(r1.final_text, "turn-1-steered");
+    assert_eq!(r1.session_id, "local-sess-1");
+    assert!(sess.alive());
+
+    // Turn 2: reuses warm session history; `danger` is denied before inner executor runs.
+    let r2 = sess
+        .run_turn(CancellationToken::new(), &make_turn("second"), cb)
+        .await
+        .unwrap();
+    assert_eq!(r2.final_text, "turn-2-done");
+    assert!(sess.alive());
+
+    sess.close().await.unwrap();
+    assert!(!sess.alive());
+    server_cancel.cancel();
+    let _ = srv_task.await;
+
+    // Only `echo` actually executed; `danger` was blocked by fail-closed policy.
+    assert_eq!(*exec_calls.lock().unwrap(), vec!["echo"]);
+
+    // Verify Turn 1 iter 2 received the pushed steer message, and Turn 2 carried Turn 1 history.
+    let reqs = seen_requests.lock().unwrap();
+    assert_eq!(reqs.len(), 4);
+    let iter2_msgs = reqs[1]["messages"].as_array().unwrap();
+    assert!(
+        iter2_msgs
+            .iter()
+            .any(|m| m["role"] == "user" && m["content"] == "use concise format"),
+        "steer missing from iter 2 messages: {iter2_msgs:?}"
+    );
+    let turn2_msgs = reqs[2]["messages"].as_array().unwrap();
+    assert!(
+        turn2_msgs
+            .iter()
+            .any(|m| m["role"] == "assistant" && m["content"] == "turn-1-steered"),
+        "warm history missing in turn 2: {turn2_msgs:?}"
+    );
+    assert!(deltas.lock().unwrap().iter().any(|d| d == "turn-1-steered"));
+}
+
+#[tokio::test]
+async fn local_session_interrupt_ends_active_turn_cleanly() {
+    use crate::session::{SessionCallbacks, SessionControl, SessionIo};
+
+    let (url, _rec) = serve(Arc::new(move |_r: &Recorded| {
+        let mut r = Reply::sse("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n");
+        r.hold = true;
+        r
+    }))
+    .await;
+
+    let (c2s_w, c2s_r) = tokio::io::duplex(64 * 1024);
+    let (s2c_w, s2c_r) = tokio::io::duplex(64 * 1024);
+    let server_cancel = CancellationToken::new();
+    let cfg = session::StdioConfig {
+        base_url: url,
+        api_key: String::new(),
+        default_model: "qwen2.5".into(),
+        default_system: String::new(),
+        session_id: "local-int-1".into(),
+        tools: Vec::new(),
+        base_executor: None,
+    };
+    let srv_cancel = server_cancel.clone();
+    let srv_task = tokio::spawn(async move {
+        let _ = session::run_stdio_loop(cfg, c2s_r, s2c_w, &srv_cancel).await;
+    });
+
+    let ctrl_slot: Arc<Mutex<Option<Arc<dyn SessionControl>>>> = Arc::new(Mutex::new(None));
+    let got_delta = Arc::new(tokio::sync::Notify::new());
+    let cb = SessionCallbacks {
+        on_text_delta: Some({
+            let n = Arc::clone(&got_delta);
+            Arc::new(move |_| n.notify_one())
+        }),
+        on_control: Some({
+            let slot = Arc::clone(&ctrl_slot);
+            Arc::new(move |c| *slot.lock().unwrap() = Some(c))
+        }),
+        ..SessionCallbacks::default()
+    };
+
+    let io = SessionIo {
+        stdin: Box::new(c2s_w),
+        stdout: Box::new(s2c_r),
+    };
+    let h = LocalHarness::default();
+    let ws = Workspace::default();
+    let turn = Turn {
+        spec: Resolved {
+            harness: HARNESS_LOCAL.into(),
+            model: "qwen2.5".into(),
+            ..Resolved::default()
+        },
+        prompt: "stream forever".into(),
+        ..Turn::default()
+    };
+
+    let mut sess = h
+        .open_session(CancellationToken::new(), io, &ws, &turn, cb.clone())
+        .await
+        .unwrap();
+
+    let interrupter = tokio::spawn({
+        let slot = Arc::clone(&ctrl_slot);
+        let got_delta = Arc::clone(&got_delta);
+        async move {
+            got_delta.notified().await;
+            let ctrl = slot.lock().unwrap().clone().unwrap();
+            ctrl.interrupt().await.unwrap();
+        }
+    });
+
+    let res = tokio::time::timeout(
+        Duration::from_secs(5),
+        sess.run_turn(CancellationToken::new(), &turn, cb),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    interrupter.await.unwrap();
+    assert!(res.is_error, "interrupted turn should report error");
+    assert!(res.error.contains("canceled"), "error: {}", res.error);
+    assert!(sess.alive(), "warm session survives a turn interrupt");
+
+    sess.close().await.unwrap();
+    server_cancel.cancel();
+    let _ = srv_task.await;
+}

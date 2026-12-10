@@ -16,6 +16,7 @@
 mod cli;
 mod client;
 mod mcp;
+mod session;
 #[cfg(test)]
 mod tests;
 
@@ -23,11 +24,12 @@ pub use cli::{is_read_only_tool, local_mcp_timeout, run_cli};
 pub use client::{
     APPLE_FOUNDATION_TOKEN_ENV, AgentLoopRequest, AgentLoopResult, ChatCompletionRequest,
     ChatCompletionResult, ChatMessage, Client, DiscoveredModel, KIND_APPLE_FOUNDATION, KIND_MLX,
-    KIND_OLLAMA, KIND_OPENAI_COMPAT, StreamDelta, StreamEvent, TokenUsage, ToolCall,
+    KIND_OLLAMA, KIND_OPENAI_COMPAT, SteerQueue, StreamDelta, StreamEvent, TokenUsage, ToolCall,
     ToolCallFunction, ToolDefinition, ToolExecutor, ToolFunctionSchema, effective_api_key,
     effective_api_key_with, error_message, is_loopback_url, validate_local_base_url,
 };
 pub use mcp::{McpSession, McpTool, McpToolAnnotations};
+pub use session::{LocalControl, run_stdio_cli};
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -39,6 +41,7 @@ use crate::core::{
     Parser, SteerMode, ToolCallEvent, ToolResultEvent, Turn, TurnResult, UsageEvent, Workspace,
     clip, usage_limit,
 };
+use crate::session::{PersistentSessionHarness, SessionHarness};
 
 /// Adapts `vesper local-harness` to the `Harness` contract.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,22 +72,13 @@ fn local_prompt_file(tag: &str) -> String {
     }
 }
 
-impl Harness for LocalHarness {
-    fn name(&self) -> &'static str {
-        HARNESS_LOCAL
-    }
-
-    fn capabilities(&self) -> HarnessCapabilities {
-        HarnessCapabilities {
-            sessions: false,
-            persistent_sessions: false,
-            steer_mode: SteerMode::None,
-            images: ImageInputSupport::None,
-            reports_context_tokens: false,
-        }
-    }
-
-    fn invocation(&self, ws: &Workspace, t: &Turn) -> Result<Invocation, HarnessError> {
+impl LocalHarness {
+    pub(super) fn build_invocation(
+        &self,
+        ws: &Workspace,
+        t: &Turn,
+        stdio: bool,
+    ) -> Result<Invocation, HarnessError> {
         let bin = match self.binary.trim() {
             "" => "vesper",
             b => b,
@@ -100,7 +94,6 @@ impl Harness for LocalHarness {
         let no_mcp = no_tools || opt(OPTION_NO_MCP) == "true";
         let readonly = opt("readonly") == "true";
 
-        let prompt_rel = local_prompt_file(&t.config_tag);
         let mut env = BTreeMap::new();
         env.insert("VESPER_LOCAL_MODEL".to_string(), model.to_string());
         if !base_url.is_empty() {
@@ -135,12 +128,15 @@ impl Harness for LocalHarness {
             env.insert("VESPER_LOCAL_READONLY".into(), "1".into());
         }
 
-        let mut argv = vec![
-            bin.to_string(),
-            "local-harness".into(),
-            "--prompt-file".into(),
-            prompt_rel.clone(),
-        ];
+        let mut argv = vec![bin.to_string(), "local-harness".into()];
+        let mut files = BTreeMap::new();
+        if stdio {
+            argv.push("--stdio".into());
+        } else {
+            let prompt_rel = local_prompt_file(&t.config_tag);
+            argv.extend(["--prompt-file".into(), prompt_rel.clone()]);
+            files.insert(prompt_rel, t.prompt.as_bytes().to_vec());
+        }
         if !model.is_empty() {
             argv.extend(["--model".into(), model.to_string()]);
         }
@@ -151,16 +147,39 @@ impl Harness for LocalHarness {
             argv.extend(["--session".into(), t.session_id.clone()]);
         }
 
-        let mut files = BTreeMap::new();
-        files.insert(prompt_rel, t.prompt.as_bytes().to_vec());
         Ok(Invocation { argv, env, files })
+    }
+}
+
+impl Harness for LocalHarness {
+    fn name(&self) -> &'static str {
+        HARNESS_LOCAL
+    }
+
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            sessions: true,
+            persistent_sessions: true,
+            steer_mode: SteerMode::Push,
+            images: ImageInputSupport::None,
+            reports_context_tokens: false,
+        }
+    }
+
+    fn invocation(&self, ws: &Workspace, t: &Turn) -> Result<Invocation, HarnessError> {
+        self.build_invocation(ws, t, false)
     }
 
     fn new_parser(&self, model: &str) -> Box<dyn Parser + Send> {
-        Box::new(LocalParser {
-            model: model.to_string(),
-            ..LocalParser::default()
-        })
+        Box::new(LocalParser::new(model))
+    }
+
+    fn as_session(&self) -> Option<&dyn SessionHarness> {
+        Some(self)
+    }
+
+    fn as_persistent(&self) -> Option<&dyn PersistentSessionHarness> {
+        Some(self)
     }
 }
 
@@ -176,6 +195,17 @@ pub struct LocalParser {
 }
 
 impl LocalParser {
+    pub fn new(model: &str) -> LocalParser {
+        LocalParser {
+            model: model.to_string(),
+            ..LocalParser::default()
+        }
+    }
+
+    pub(super) fn set_session_id(&mut self, sid: &str) {
+        self.res.session_id = sid.to_string();
+    }
+
     fn usage_event(&self) -> Event {
         EventBody::Usage(UsageEvent {
             input_tokens: self.res.usage.input_tokens,
