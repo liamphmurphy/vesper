@@ -42,6 +42,7 @@ pub use error::ApiError;
 pub use health::Pinger;
 pub use middleware::CompanionAuth;
 pub use signin::{SIGN_IN_PAGE, SIGN_IN_PATH};
+pub use vesper_mcp::{ApplicationServices, ApplicationServicesConfig};
 
 /// Everything the handlers share. Cheap to clone.
 #[derive(Clone)]
@@ -51,6 +52,7 @@ pub struct AppState {
     pub blobs: Arc<blob::Store>,
     pub runs: Arc<RunsService>,
     pub local_leases: Arc<LocalLeaseCoordinator>,
+    pub services: Arc<ApplicationServices>,
     pub mcp_deps: vesper_mcp::Deps,
     pub cli_auth: Arc<routes::companion_auth::CliAuthStore>,
     pub version: Arc<str>,
@@ -80,9 +82,17 @@ impl AppState {
     ) -> Self {
         let version: Arc<str> = version.into();
         let runs = Arc::new(RunsService::new(pool.clone()));
-        let mcp_deps = vesper_mcp::Deps::new(pool.clone(), Arc::clone(&runs), hub.clone())
-            .with_blobs(Arc::clone(&blobs))
-            .with_version(Arc::clone(&version));
+        let services = Arc::new(ApplicationServices::new(
+            ApplicationServicesConfig::new(pool.clone()).with_blobs(Some(Arc::clone(&blobs))),
+        ));
+        let mcp_deps = vesper_mcp::Deps::new_with_services(
+            pool.clone(),
+            Arc::clone(&runs),
+            hub.clone(),
+            Arc::clone(&services),
+        )
+        .with_blobs(Arc::clone(&blobs))
+        .with_version(Arc::clone(&version));
         let checks: Vec<(String, Arc<dyn Pinger>)> = vec![
             ("postgres".to_owned(), Arc::new(pool.clone())),
             ("s3".to_owned(), Arc::clone(&blobs) as Arc<dyn Pinger>),
@@ -93,6 +103,7 @@ impl AppState {
             blobs,
             runs,
             local_leases: Arc::new(LocalLeaseCoordinator::default()),
+            services,
             mcp_deps,
             cli_auth: Arc::new(routes::companion_auth::CliAuthStore::default()),
             version,
@@ -111,9 +122,33 @@ impl AppState {
         public_url: impl Into<Arc<str>>,
         web_url: impl Into<Arc<str>>,
     ) -> Self {
-        self.public_url = public_url.into();
-        self.web_url = web_url.into();
+        let public_url: Arc<str> = public_url.into();
+        let web_url: Arc<str> = web_url.into();
+        let updated = Arc::new(
+            (*self.services)
+                .clone()
+                .with_public_url(self.pool.clone(), public_url.as_ref()),
+        );
+        self.services = Arc::clone(&updated);
+        self.mcp_deps.services = updated;
+        self.public_url = public_url;
+        self.web_url = web_url;
         self
+    }
+
+    #[must_use]
+    pub fn with_services(mut self, services: Arc<ApplicationServices>) -> Self {
+        self.services = Arc::clone(&services);
+        self.mcp_deps.services = services;
+        self
+    }
+
+    #[must_use]
+    pub fn with_config(mut self, cfg: ApplicationServicesConfig) -> Self {
+        let public_url = Arc::clone(&cfg.public_url);
+        let services = Arc::new(ApplicationServices::new(cfg));
+        self.public_url = public_url;
+        self.with_services(services)
     }
 
     #[must_use]
@@ -193,4 +228,60 @@ pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
     ];
     out.extend(routes::registered_openapi_routes());
     out
+}
+
+#[cfg(test)]
+mod services_di_tests {
+    use std::sync::Arc;
+
+    use sqlx::postgres::PgPoolOptions;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn app_state_and_mcp_deps_share_single_application_services() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
+            .expect("lazy pool");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let blobs = Arc::new(blob::Store::with_dir(tmp.path(), Vec::new()));
+        let hub = Hub::new();
+
+        let state = AppState::new(pool.clone(), hub, blobs, "0.1.0-test");
+        assert!(Arc::ptr_eq(&state.services, &state.mcp_deps.services));
+        assert!(state.services.connectors.is_some());
+
+        let updated = state.with_urls("https://vesper.example.com", "https://vesper.example.com");
+        assert!(Arc::ptr_eq(&updated.services, &updated.mcp_deps.services));
+        assert!(updated.services.connectors.is_some());
+
+        let custom_cfg =
+            ApplicationServicesConfig::new(pool).with_public_url("https://custom.example.com");
+        let reconfigured = updated.with_config(custom_cfg);
+        assert!(Arc::ptr_eq(
+            &reconfigured.services,
+            &reconfigured.mcp_deps.services
+        ));
+        assert_eq!(
+            reconfigured.public_url.as_ref(),
+            "https://custom.example.com"
+        );
+    }
+
+    #[tokio::test]
+    async fn artifacts_and_wiki_futures_are_send_without_run_local() {
+        fn assert_send<T: Send>(_: &T) {}
+
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
+            .expect("lazy pool");
+        let services = ApplicationServices::new(ApplicationServicesConfig::new(pool));
+        let actor = vesper_knowledge::artifacts::Actor {
+            kind: "user".to_owned(),
+            id: uuid::Uuid::nil(),
+        };
+        let input = vesper_knowledge::artifacts::NewArtifact::default();
+        let fut = services.artifacts.create(uuid::Uuid::nil(), &actor, input);
+        assert_send(&fut);
+    }
 }

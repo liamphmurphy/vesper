@@ -42,7 +42,7 @@ use vesper_dev::browserext::{
     ServiceError as BrowserExtServiceError, classify_action_gate, element_display_label,
     is_sensitive_input, untrusted,
 };
-use vesper_dev::checkpoints::{CheckpointError, Service as CheckpointsService};
+use vesper_dev::checkpoints::CheckpointError;
 use vesper_dev::evals::{
     CreateSuiteInput, EvalCase, RunInput as EvalRunInput, Service as EvalsService,
     builtin_preset_summaries,
@@ -60,7 +60,6 @@ use vesper_dev::warroom::{
     RecordOutcomeInput, Service as WarRoomService, SuggestPanelInput,
 };
 use vesper_harness::agentdef::Service as ProjectService;
-use vesper_knowledge::wiki::folder_sync::FolderSyncService;
 use vesper_runner::agents::tokens::Caller;
 use vesper_runner::personas::store::get_persona;
 use vesper_runner::runs::attachments::{
@@ -109,7 +108,7 @@ const RESERVED_SECRET_HEADERS: &[&str] = &[
 
 /// Configurable polling intervals and timeouts for Co-Pilot browser tools
 /// (`browser_observe`, `browser_act`). Tests can attach an override via
-/// [`Deps::with_extension`].
+/// [`Deps::with_browser_copilot_timing`].
 #[derive(Clone, Copy, Debug)]
 pub struct BrowserCoPilotTiming {
     pub poll_interval: Duration,
@@ -130,9 +129,7 @@ impl Default for BrowserCoPilotTiming {
 }
 
 fn copilot_timing(deps: &Deps) -> BrowserCoPilotTiming {
-    deps.extension::<BrowserCoPilotTiming>()
-        .map(|t| *t)
-        .unwrap_or_default()
+    deps.browser_copilot_timing
 }
 
 // ---------------------------------------------------------------------------
@@ -1153,8 +1150,7 @@ async fn pr_workbench_github_token(deps: &Deps, ws: Uuid) -> Result<String, McpE
 }
 
 fn github_pr_service(deps: &Deps) -> Arc<GitHubPrService> {
-    deps.extension::<GitHubPrService>()
-        .unwrap_or_else(|| Arc::new(GitHubPrService::default()))
+    Arc::clone(&deps.services.github_pr)
 }
 
 #[derive(Deserialize)]
@@ -1555,8 +1551,7 @@ async fn draft_pr_thread_reply_tool(ctx: ToolContext, args: Value) -> Result<Val
 // ---------------------------------------------------------------------------
 
 fn war_room_service(deps: &Deps) -> Arc<WarRoomService> {
-    deps.extension::<WarRoomService>()
-        .unwrap_or_else(|| Arc::new(WarRoomService::new(deps.pool.clone())))
+    Arc::clone(&deps.services.war_room)
 }
 
 #[derive(FromRow)]
@@ -2442,8 +2437,7 @@ async fn browser_act_tool(ctx: ToolContext, args: Value) -> Result<Value, McpErr
 // ---------------------------------------------------------------------------
 
 fn evals_service(deps: &Deps) -> Arc<EvalsService> {
-    deps.extension::<EvalsService>()
-        .unwrap_or_else(|| Arc::new(EvalsService::new(deps.pool.clone())))
+    Arc::clone(&deps.services.evals)
 }
 
 async fn list_eval_suites_tool(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
@@ -2583,8 +2577,7 @@ async fn compare_eval_runs_tool(ctx: ToolContext, args: Value) -> Result<Value, 
 // ---------------------------------------------------------------------------
 
 fn skill_proposals_service(deps: &Deps) -> Arc<SkillProposalsService> {
-    deps.extension::<SkillProposalsService>()
-        .unwrap_or_else(|| Arc::new(SkillProposalsService::new(Some(deps.pool.clone()))))
+    Arc::clone(&deps.services.skill_proposals)
 }
 
 fn chat_speaker_persona_id(chat: &ChatSession) -> Option<Uuid> {
@@ -3055,10 +3048,7 @@ async fn list_turn_checkpoints_tool(ctx: ToolContext, args: Value) -> Result<Val
     if chat_id.is_nil() {
         return Err(McpError::invalid("chat_id: chat_id is required"));
     }
-    let svc = ctx
-        .deps
-        .extension::<CheckpointsService>()
-        .unwrap_or_else(|| Arc::new(CheckpointsService::new(Some(ctx.deps.pool.clone()), "")));
+    let svc = &ctx.deps.services.checkpoints;
     let items = svc
         .list_by_chat(ctx.caller.agent.workspace_id, chat_id)
         .await
@@ -3072,9 +3062,7 @@ async fn list_turn_checkpoints_tool(ctx: ToolContext, args: Value) -> Result<Val
 
 async fn list_folder_syncs_tool(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
     let scope = workflow_chat_scope(&ctx.deps, &ctx.caller, "list_folder_syncs").await?;
-    let Some(svc) = ctx.deps.extension::<FolderSyncService>() else {
-        return Ok(json!({ "syncs": [] }));
-    };
+    let svc = &ctx.deps.services.folder_sync;
     let items = svc
         .list_syncs(ctx.caller.agent.workspace_id, scope.user_id)
         .await?;
@@ -3091,16 +3079,10 @@ async fn sync_folder_now_tool(ctx: ToolContext, args: Value) -> Result<Value, Mc
     let input: SyncFolderNowIn = parse_args(args)?;
     let sync_id = Uuid::parse_str(input.sync_id.trim())
         .map_err(|_| McpError::invalid("sync_id: must be a UUID"))?;
-    let Some(svc) = ctx.deps.extension::<FolderSyncService>() else {
-        return Err(McpError::conflict("folder sync isn't available"));
-    };
-    let ws = ctx.caller.agent.workspace_id;
-    let uid = scope.user_id;
-    let handle = tokio::runtime::Handle::current();
-    let (view, report) =
-        tokio::task::spawn_blocking(move || handle.block_on(svc.sync_now(ws, uid, sync_id)))
-            .await
-            .map_err(|e| McpError::internal(format!("sync_folder_now task failed: {e}")))??;
+    let svc = &ctx.deps.services.folder_sync;
+    let (view, report) = svc
+        .sync_now(ctx.caller.agent.workspace_id, scope.user_id, sync_id)
+        .await?;
     Ok(json!({ "sync": view, "report": report }))
 }
 

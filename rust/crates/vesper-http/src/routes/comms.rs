@@ -37,11 +37,7 @@ use vesper_comms::mail::queries::{count_mail_contacts, count_pending_mail_triage
 use vesper_comms::mail::radar::{CreateFollowupInput, UpdateFollowupInput};
 use vesper_comms::mail::service::{RuleInput, Service as MailService, UpsertAccountInput};
 use vesper_comms::mail::types::DEFAULT_TRIAGE_POLICY;
-use vesper_comms::media::providers::gemini;
-use vesper_comms::media::{
-    Capability, ProviderView, ProvidersSnapshot, Registry as MediaRegistry,
-    Service as MediaService, register_local_mlx_placeholder,
-};
+use vesper_comms::media::{Capability, ProviderView, ProvidersSnapshot, Service as MediaService};
 use vesper_comms::msgbridge::{
     Config as MsgBridgeConfig, InboundMessage, Service as MsgBridgeService,
 };
@@ -51,7 +47,6 @@ use vesper_comms::recordings::{
     TranscriptSegment, UpdateInput as UpdateRecordingInput, UpsertVoiceprintInput,
 };
 use vesper_core::error::AppError;
-use vesper_core::secrets::SecretBox;
 use vesper_db::models::{Connector, MailAccount, MailRule, MailTriageLog};
 use vesper_proto::error::ErrorCode;
 
@@ -489,61 +484,34 @@ where
     }
 }
 
-fn secret_box_from_env() -> Result<Option<SecretBox>, ApiError> {
-    let raw = std::env::var("SECRETS_KEY").unwrap_or_default();
-    SecretBox::new(&raw).map_err(|e| ApiError::internal("secrets key", e))
+fn media_service(state: &AppState) -> Result<Arc<MediaService>, ApiError> {
+    Ok(Arc::clone(&state.services.media))
 }
 
-fn secrets_service(state: &AppState) -> Result<vesper_db::secrets::Service, ApiError> {
-    let box_opt = secret_box_from_env()?;
-    Ok(vesper_db::secrets::Service::new(
-        state.pool.clone(),
-        box_opt.map(Arc::new),
-    ))
+fn mail_service(state: &AppState) -> Result<Arc<MailService>, ApiError> {
+    Ok(Arc::clone(&state.services.mail))
 }
 
-fn default_media_registry() -> Arc<MediaRegistry> {
-    let reg = MediaRegistry::new();
-    gemini::register(&reg, gemini::Options::default());
-    register_local_mlx_placeholder(&reg);
-    Arc::new(reg)
+fn connectors_service(state: &AppState) -> Result<Arc<ConnectorsService>, ApiError> {
+    state.services.connectors.clone().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Conflict,
+            "connectors service is unavailable for this public URL",
+        )
+    })
 }
 
-fn media_service(state: &AppState) -> Result<MediaService, ApiError> {
-    let secrets = secrets_service(state)?;
-    Ok(MediaService::new(
-        state.pool.clone(),
-        Some(secrets),
-        Some(default_media_registry()),
-    ))
+fn calendar_service(state: &AppState) -> Result<Arc<CalendarService>, ApiError> {
+    Ok(Arc::clone(&state.services.calendar))
 }
 
-fn mail_service(state: &AppState) -> Result<MailService, ApiError> {
-    let box_opt = secret_box_from_env()?.map(Arc::new);
-    Ok(MailService::new(state.pool.clone(), box_opt))
+fn recordings_service(state: &AppState) -> Result<Arc<RecordingsService>, ApiError> {
+    Ok(Arc::clone(&state.services.recordings))
 }
 
-fn connectors_service(state: &AppState) -> Result<ConnectorsService, ApiError> {
-    let box_opt = secret_box_from_env()?.map(Arc::new);
-    ConnectorsService::new(state.pool.clone(), box_opt, state.public_url.as_ref())
-        .map_err(ApiError::from)
-}
-
-fn calendar_service(state: &AppState) -> Result<CalendarService, ApiError> {
-    let secrets = secrets_service(state)?;
-    Ok(CalendarService::new(state.pool.clone(), secrets))
-}
-
-fn recordings_service(state: &AppState) -> Result<RecordingsService, ApiError> {
-    let mut svc = RecordingsService::new(state.pool.clone());
-    svc.blobs = Some(Arc::clone(&state.blobs));
-    svc.bucket = ARTIFACT_BUCKET.to_owned();
-    svc.calendar = Some(Arc::new(calendar_service(state)?));
-    Ok(svc)
-}
-
-fn msgbridge_service(state: &AppState) -> MsgBridgeService {
-    MsgBridgeService::new(Some(state.pool.clone()), Vec::new())
+fn msgbridge_service(state: &AppState) -> Arc<MsgBridgeService> {
+    Arc::clone(&state.services.msg_bridge)
 }
 
 fn json_no_store<T: Serialize + ?Sized>(status: StatusCode, value: &T) -> Response {

@@ -35,20 +35,14 @@ use vesper_comms::mail::service::{RuleInput, Service as MailService};
 use vesper_comms::mail::types::SearchQuery;
 use vesper_comms::media::{
     MAX_MUSIC_LYRICS_RUNES, MAX_MUSIC_PROMPT_RUNES, MAX_MUSIC_TITLE_RUNES, MusicLength,
-    MusicRunner, StartChatMusicInput,
+    StartChatMusicInput,
 };
-use vesper_comms::msgbridge::Service as MsgBridgeService;
-use vesper_comms::pdfrender::{
-    Margins, Native as NativePdfRenderer, PdfRenderError, Request as PdfRequest,
-};
+use vesper_comms::pdfrender::{Margins, PdfRenderError, Request as PdfRequest};
 use vesper_comms::recordings::{
     ActionItem, ListFilter as RecordingListFilter, MatchSpeakersInput, MeetingAttendee,
     Service as RecordingsService, SpeakerClusterInput, UpdateInput as RecordingUpdateInput,
 };
-use vesper_comms::transcript::{
-    self, DEFAULT_MAX_CHARS as TRANSCRIPT_DEFAULT_MAX_CHARS, YouTube as YouTubeTranscripts,
-};
-use vesper_knowledge::wiki::Service as WikiService;
+use vesper_comms::transcript::{self, DEFAULT_MAX_CHARS as TRANSCRIPT_DEFAULT_MAX_CHARS};
 use vesper_knowledge::wiki::embeds::attachment_ref;
 use vesper_runner::agents::tokens::Caller;
 use vesper_runner::runs::attachments::chat_attachment_name;
@@ -761,9 +755,7 @@ async fn require_mail_chat_scope(
     caller: &Caller,
     tool_name: &str,
 ) -> Result<(Arc<MailService>, ChatScope), McpError> {
-    let svc = deps
-        .extension::<MailService>()
-        .ok_or_else(|| McpError::conflict("Mail Butler is not available on this server"))?;
+    let svc = Arc::clone(&deps.services.mail);
     let scope = chat_scope_for(deps, caller).await?.ok_or_else(|| {
         McpError::conflict(format!("{tool_name} only works in a chat with a person"))
     })?;
@@ -1811,8 +1803,7 @@ fn register_calendar(reg: &mut ToolRegistry) {
 }
 
 fn require_calendar(deps: &Deps) -> Result<Arc<CalendarService>, McpError> {
-    deps.extension::<CalendarService>()
-        .ok_or_else(|| McpError::conflict("Calendar & Reminders service is not configured"))
+    Ok(Arc::clone(&deps.services.calendar))
 }
 
 fn parse_flexible(field: &str, raw: &str) -> Result<Option<(DateTime<Utc>, bool)>, McpError> {
@@ -2734,8 +2725,7 @@ fn register_recordings(reg: &mut ToolRegistry) {
 }
 
 fn require_recordings(deps: &Deps) -> Result<Arc<RecordingsService>, McpError> {
-    deps.extension::<RecordingsService>()
-        .ok_or_else(|| McpError::conflict("Meeting Recorder service is not configured"))
+    Ok(Arc::clone(&deps.services.recordings))
 }
 
 #[derive(Deserialize)]
@@ -3569,10 +3559,7 @@ async fn generate_music(ctx: ToolContext, args: Value) -> Result<Value, McpError
         _ => return Err(McpError::invalid("length: use clip or full")),
     };
     let run_id = require_audio_chat(&ctx.deps, &ctx.caller).await?;
-    let runner = ctx
-        .deps
-        .extension::<MusicRunner>()
-        .ok_or_else(|| McpError::conflict("music generation is not available on this server"))?;
+    let runner = Arc::clone(&ctx.deps.services.music);
     let (run, chat, turn) = ctx
         .deps
         .runs
@@ -3882,19 +3869,12 @@ async fn render_pdf(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
             "preview_pages: request at most 4 preview pages at a time",
         ));
     }
-    let renderer = ctx
-        .deps
-        .extension::<NativePdfRenderer>()
-        .ok_or_else(|| McpError::conflict("the PDF renderer isn't configured on this server"))?;
+    let renderer = Arc::clone(&ctx.deps.services.pdf_renderer);
     if !input.preview_only && ctx.deps.blobs.is_none() {
         return Err(McpError::conflict("saving files isn't available here"));
     }
     let wiki = if input.attach_to_knowledge {
-        Some(
-            ctx.deps
-                .extension::<WikiService>()
-                .ok_or_else(|| McpError::conflict("Knowledge storage isn't available here"))?,
-        )
+        Some(Arc::clone(&ctx.deps.services.wiki))
     } else {
         None
     };
@@ -4028,8 +4008,7 @@ async fn get_video_transcript(ctx: ToolContext, args: Value) -> Result<Value, Mc
         ));
     }
     let id = transcript::video_id(&input.url)?;
-    let custom_yt = ctx.deps.extension::<YouTubeTranscripts>();
-    let yt: &YouTubeTranscripts = custom_yt.as_deref().unwrap_or_else(|| transcript::shared());
+    let yt = &ctx.deps.services.youtube;
     let t = yt.fetch(&id, &input.language).await?;
     let rendered = transcript::render(
         &t.lines,
@@ -4112,9 +4091,7 @@ fn register_msgbridge(reg: &mut ToolRegistry) {
 }
 
 async fn list_messaging_bridges(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
-    let Some(svc) = ctx.deps.extension::<MsgBridgeService>() else {
-        return Ok(json!({ "enabled": false, "transports": [] }));
-    };
+    let svc = &ctx.deps.services.msg_bridge;
     let ws = ctx.caller.agent.workspace_id;
     let cfg = svc.get_config(ws).await?;
     let pending = svc.list_pending_triage(ws).await?;
@@ -4142,10 +4119,7 @@ struct SendChannelNotificationIn {
 
 async fn send_channel_notification(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: SendChannelNotificationIn = parse_args(args)?;
-    let svc = ctx
-        .deps
-        .extension::<MsgBridgeService>()
-        .ok_or_else(|| McpError::conflict("Messaging bridge is not configured on this server."))?;
+    let svc = &ctx.deps.services.msg_bridge;
     let body = input.body.trim();
     if body.is_empty() {
         return Err(McpError::invalid("body: body is required"));

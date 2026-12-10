@@ -3,6 +3,7 @@
 //! Ported from `server/internal/httpapi/{github_reviews,playgrounds,dev_workspace,war_room,browser_extension,browser_copilot,evals,skill_proposals,checkpoints,folder_sync,packs}.go`.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -22,24 +23,20 @@ use vesper_dev::browserext::{
     ServiceError as BrowserExtError, SetCoPilotParams, Snapshot as BrowserSnapshot,
     StartInput as BrowserStartInput,
 };
-use vesper_dev::checkpoints::{
-    CaptureRequest as CheckpointCaptureRequest, CheckpointError, Service as CheckpointsService,
-};
+use vesper_dev::checkpoints::{CaptureRequest as CheckpointCaptureRequest, CheckpointError};
 use vesper_dev::devworkspace;
 use vesper_dev::evals::{
-    Assertion as EvalAssertion, CreateSuiteInput, RunInput as EvalRunInput,
-    Service as EvalsService, UpdateSuiteInput, builtin_preset_summaries,
+    Assertion as EvalAssertion, CreateSuiteInput, RunInput as EvalRunInput, UpdateSuiteInput,
+    builtin_preset_summaries,
 };
 use vesper_dev::githubpr::review_requests::Service as ReviewRequestsService;
 use vesper_dev::packs::{self, ExistingInventory, Pack, PackCustomApp, SCHEMA_VERSION_V1};
 use vesper_dev::playground::Spec as PlaygroundSpec;
 use vesper_dev::skillproposals::{
-    ActiveSkill, EnqueueMiningJobRequest, MiningPayload, ProposeRequest,
-    Service as SkillProposalsService, normalize_scope,
+    ActiveSkill, EnqueueMiningJobRequest, MiningPayload, ProposeRequest, normalize_scope,
 };
 use vesper_dev::warroom::{
-    CommitDecisionInput, CreateSessionInput, PHASE_ALL, RecordOutcomeInput,
-    Service as WarRoomService, SuggestPanelInput,
+    CommitDecisionInput, CreateSessionInput, PHASE_ALL, RecordOutcomeInput, SuggestPanelInput,
 };
 use vesper_harness::agentdef::Skill as AgentSkill;
 use vesper_knowledge::wiki::{
@@ -356,24 +353,6 @@ fn map_db_err(what: &str, err: sqlx::Error) -> ApiError {
         ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "not found")
     } else {
         ApiError::internal(what, err)
-    }
-}
-
-async fn run_local<F, Fut, T>(f: F) -> T
-where
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = T>,
-    T: Send + 'static,
-{
-    let handle = tokio::runtime::Handle::current();
-    match tokio::task::spawn_blocking(move || {
-        let local = tokio::task::LocalSet::new();
-        handle.block_on(local.run_until(f()))
-    })
-    .await
-    {
-        Ok(v) => v,
-        Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
 }
 
@@ -1085,7 +1064,7 @@ async fn open_dev_workspace_branch(
 
 async fn list_war_room_sessions(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
-    let svc = WarRoomService::new(state.pool.clone());
+    let svc = &state.services.war_room;
     let sessions = svc.list_sessions(user.workspace_id, user.id, 100).await?;
     Ok(no_store_json(
         StatusCode::OK,
@@ -1107,7 +1086,7 @@ async fn create_war_room_session(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let req: CreateWarRoomSessionBody = read_json(body, MAX_JSON_BODY).await?;
-    let svc = WarRoomService::new(state.pool.clone());
+    let svc = &state.services.war_room;
     let sess = svc
         .create_session(user.workspace_id, user.id, req.input)
         .await?;
@@ -1133,7 +1112,7 @@ async fn get_war_room_session(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let session_id = parse_uuid(&id, "id")?;
-    let svc = WarRoomService::new(state.pool.clone());
+    let svc = &state.services.war_room;
     let detail = svc
         .get_session(user.workspace_id, user.id, session_id)
         .await?;
@@ -1147,7 +1126,7 @@ async fn delete_war_room_session(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let session_id = parse_uuid(&id, "id")?;
-    let svc = WarRoomService::new(state.pool.clone());
+    let svc = &state.services.war_room;
     svc.delete_session(user.workspace_id, user.id, session_id)
         .await?;
     state.hub.publish(&json!({
@@ -1173,7 +1152,7 @@ async fn run_war_room_session(
     let user = acting_user(&ext)?;
     let session_id = parse_uuid(&id, "id")?;
     let req: RunWarRoomBody = read_optional_json(body, 256 << 10).await?;
-    let svc = WarRoomService::new(state.pool.clone());
+    let svc = &state.services.war_room;
     let detail = svc
         .enqueue_deliberation(user.workspace_id, user.id, session_id, &req.phase)
         .await?;
@@ -1194,7 +1173,7 @@ async fn commit_war_room_session(
     let user = acting_user(&ext)?;
     let session_id = parse_uuid(&id, "id")?;
     let req: CommitDecisionInput = read_json(body, MAX_JSON_BODY).await?;
-    let svc = WarRoomService::new(state.pool.clone());
+    let svc = &state.services.war_room;
     let entry = svc
         .commit_decision(user.workspace_id, user.id, Some(session_id), req)
         .await?;
@@ -1218,7 +1197,7 @@ async fn list_war_room_decisions(
     Query(q): Query<StatusQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let svc = WarRoomService::new(state.pool.clone());
+    let svc = &state.services.war_room;
     let decisions = svc
         .list_decisions(user.workspace_id, user.id, q.status.trim())
         .await?;
@@ -1242,7 +1221,7 @@ async fn create_war_room_decision(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let req: CreateWarRoomDecisionBody = read_json(body, MAX_JSON_BODY).await?;
-    let svc = WarRoomService::new(state.pool.clone());
+    let svc = &state.services.war_room;
     let entry = svc
         .commit_decision(
             user.workspace_id,
@@ -1260,7 +1239,7 @@ async fn create_war_room_decision(
 
 async fn list_due_war_room_decisions(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
-    let svc = WarRoomService::new(state.pool.clone());
+    let svc = &state.services.war_room;
     let decisions = svc.list_due_decisions(user.workspace_id, user.id).await?;
     Ok(no_store_json(
         StatusCode::OK,
@@ -1277,7 +1256,7 @@ async fn record_war_room_decision_outcome(
     let user = acting_user(&ext)?;
     let decision_id = parse_uuid(&id, "id")?;
     let req: RecordOutcomeInput = read_json(body, 1 << 20).await?;
-    let svc = WarRoomService::new(state.pool.clone());
+    let svc = &state.services.war_room;
     let entry = svc
         .record_outcome(user.workspace_id, user.id, decision_id, req)
         .await?;
@@ -1291,7 +1270,7 @@ async fn record_war_room_decision_outcome(
 
 async fn get_war_room_calibration(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
-    let svc = WarRoomService::new(state.pool.clone());
+    let svc = &state.services.war_room;
     let stats = svc
         .get_calibration_stats(user.workspace_id, user.id)
         .await?;
@@ -1305,7 +1284,7 @@ async fn suggest_war_room_panel(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let req: SuggestPanelInput = read_json(body, 1 << 20).await?;
-    let svc = WarRoomService::new(state.pool.clone());
+    let svc = &state.services.war_room;
     let panel = svc.suggest_panel(user.workspace_id, user.id, req).await?;
     Ok(no_store_json(StatusCode::OK, &panel))
 }
@@ -1881,27 +1860,22 @@ async fn browser_extension_clip(
             props.insert("source_site".to_owned(), json!(site));
             props.insert("clipped_from".to_owned(), json!("safari"));
 
-            let state_c = state.clone();
-            let title_c = title.clone();
-            let url_c = req.url.clone();
-            let saved = run_local(move || async move {
-                let wiki = wiki_service(&state_c);
-                wiki.save_as_user(
+            let wiki = wiki_service(&state);
+            let saved = wiki
+                .save_as_user(
                     ws,
                     user_id,
                     WikiSave {
                         auto_path: true,
                         folder: CLIPPINGS_FOLDER.to_owned(),
-                        title: Some(title_c.clone()),
-                        body: browserext::clip_body(&title_c, &url_c, &sel),
+                        title: Some(title.clone()),
+                        body: browserext::clip_body(&title, &req.url, &sel),
                         properties: Some(props),
                         mode: "create".to_owned(),
                         ..Default::default()
                     },
                 )
-                .await
-            })
-            .await?;
+                .await?;
             Ok(no_store_json(
                 StatusCode::CREATED,
                 &json!({
@@ -2161,7 +2135,7 @@ async fn takeover_browser_copilot(
 
 async fn list_eval_suites(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
-    let svc = EvalsService::new(state.pool.clone());
+    let svc = &state.services.evals;
     let suites = svc.list_suites(user.workspace_id, user.id).await?;
     Ok(no_store_json(
         StatusCode::OK,
@@ -2182,7 +2156,7 @@ struct CreateEvalSuiteBody {
 async fn create_eval_suite(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
     let req: CreateEvalSuiteBody = read_json(body, MAX_JSON_BODY).await?;
-    let svc = EvalsService::new(state.pool.clone());
+    let svc = &state.services.evals;
     if let Some(preset_id) = req
         .preset
         .as_deref()
@@ -2212,7 +2186,7 @@ async fn get_eval_suite(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let suite_id = parse_uuid(&id, "id")?;
-    let svc = EvalsService::new(state.pool.clone());
+    let svc = &state.services.evals;
     let suite = svc.get_suite(user.workspace_id, user.id, suite_id).await?;
     Ok(no_store_json(StatusCode::OK, &suite))
 }
@@ -2226,7 +2200,7 @@ async fn update_eval_suite(
     let user = acting_user(&ext)?;
     let suite_id = parse_uuid(&id, "id")?;
     let req: UpdateSuiteInput = read_json(body, MAX_JSON_BODY).await?;
-    let svc = EvalsService::new(state.pool.clone());
+    let svc = &state.services.evals;
     let suite = svc
         .update_suite(user.workspace_id, user.id, suite_id, req)
         .await?;
@@ -2240,7 +2214,7 @@ async fn delete_eval_suite(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let suite_id = parse_uuid(&id, "id")?;
-    let svc = EvalsService::new(state.pool.clone());
+    let svc = &state.services.evals;
     svc.delete_suite(user.workspace_id, user.id, suite_id)
         .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -2274,7 +2248,7 @@ async fn capture_eval_chat(
             "chat_id",
         ));
     }
-    let svc = EvalsService::new(state.pool.clone());
+    let svc = &state.services.evals;
     let (suite, eval_case) = svc
         .capture_from_chat(
             user.workspace_id,
@@ -2299,7 +2273,7 @@ async fn list_eval_runs(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let suite_id = parse_uuid(&id, "id")?;
-    let svc = EvalsService::new(state.pool.clone());
+    let svc = &state.services.evals;
     let runs = svc.list_runs(user.workspace_id, user.id, suite_id).await?;
     Ok(no_store_json(StatusCode::OK, &json!({ "runs": runs })))
 }
@@ -2313,7 +2287,7 @@ async fn execute_eval_run(
     let user = acting_user(&ext)?;
     let suite_id = parse_uuid(&id, "id")?;
     let req: EvalRunInput = read_json(body, 256 << 10).await?;
-    let svc = EvalsService::new(state.pool.clone());
+    let svc = &state.services.evals;
     let detail = svc
         .execute_run(user.workspace_id, user.id, suite_id, req)
         .await?;
@@ -2327,7 +2301,7 @@ async fn get_eval_run(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let run_id = parse_uuid(&run_id, "runId")?;
-    let svc = EvalsService::new(state.pool.clone());
+    let svc = &state.services.evals;
     let detail = svc.get_run(user.workspace_id, user.id, run_id).await?;
     Ok(no_store_json(StatusCode::OK, &detail))
 }
@@ -2339,7 +2313,7 @@ async fn delete_eval_run(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let run_id = parse_uuid(&run_id, "runId")?;
-    let svc = EvalsService::new(state.pool.clone());
+    let svc = &state.services.evals;
     svc.delete_run(user.workspace_id, user.id, run_id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -2360,7 +2334,7 @@ async fn compare_eval_runs(
     let user = acting_user(&ext)?;
     let baseline = parse_uuid(&q.baseline, "baseline")?;
     let candidate = parse_uuid(&q.candidate, "candidate")?;
-    let svc = EvalsService::new(state.pool.clone());
+    let svc = &state.services.evals;
     let cmp = svc
         .compare_runs(user.workspace_id, user.id, baseline, candidate)
         .await?;
@@ -2377,7 +2351,7 @@ async fn list_skill_proposals(
     Query(q): Query<StatusQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let svc = SkillProposalsService::new(Some(state.pool.clone()));
+    let svc = &state.services.skill_proposals;
     let items = svc.list(user.workspace_id, &q.status).await?;
     Ok(json_response(
         StatusCode::OK,
@@ -2393,7 +2367,7 @@ async fn approve_skill_proposal(
     let user = acting_user(&ext)?;
     let prop_id = parse_uuid(&id, "id")?;
     let ws = user.workspace_id;
-    let svc = SkillProposalsService::new(Some(state.pool.clone()));
+    let svc = &state.services.skill_proposals;
 
     let p = svc
         .resolve(ws, prop_id, true, Some(|_prop: &_| Ok(())))
@@ -2444,7 +2418,7 @@ async fn reject_skill_proposal(
     let user = acting_user(&ext)?;
     let prop_id = parse_uuid(&id, "id")?;
     let req: RejectSkillProposalBody = read_optional_json(body, 64 << 10).await?;
-    let svc = SkillProposalsService::new(Some(state.pool.clone()));
+    let svc = &state.services.skill_proposals;
     let p = svc
         .resolve_with_reason(
             user.workspace_id,
@@ -2479,7 +2453,7 @@ async fn run_skill_curator_pass(
     } else {
         req.scope.as_str()
     };
-    let svc = SkillProposalsService::new(Some(state.pool.clone()));
+    let svc = &state.services.skill_proposals;
     let created = svc
         .run_curator_pass(user.workspace_id, scope, &req.target_id, &req.skills)
         .await?;
@@ -2503,7 +2477,7 @@ async fn list_active_skills(
     Query(q): Query<ActiveSkillsQuery>,
 ) -> Handled {
     let user = acting_user(&ext)?;
-    let svc = SkillProposalsService::new(Some(state.pool.clone()));
+    let svc = &state.services.skill_proposals;
     let skills = svc
         .list_active_skills(user.workspace_id, &q.scope, &q.target_id)
         .await?;
@@ -2517,7 +2491,7 @@ async fn disable_active_skill(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let skill_id = parse_uuid(&id, "id")?;
-    let svc = SkillProposalsService::new(Some(state.pool.clone()));
+    let svc = &state.services.skill_proposals;
     svc.disable_active_skill_by_id(user.workspace_id, skill_id)
         .await?;
     Ok(json_response(
@@ -2548,7 +2522,7 @@ async fn list_skill_mining_jobs(
         None => None,
     };
     let limit = q.limit.filter(|&n| n > 0 && n <= 100).unwrap_or(20);
-    let svc = SkillProposalsService::new(Some(state.pool.clone()));
+    let svc = &state.services.skill_proposals;
     let jobs = svc
         .list_mining_jobs(user.workspace_id, chat_id, limit)
         .await?;
@@ -2600,7 +2574,7 @@ async fn trigger_skill_mining_job(
         ));
     }
 
-    let svc = SkillProposalsService::new(Some(state.pool.clone()));
+    let svc = &state.services.skill_proposals;
     let (job, created) = svc
         .enqueue_mining_job(EnqueueMiningJobRequest {
             workspace_id: ws,
@@ -2635,7 +2609,7 @@ async fn list_chat_checkpoints(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let chat_id = parse_uuid(&id, "id")?;
-    let svc = CheckpointsService::new(Some(state.pool.clone()), "");
+    let svc = &state.services.checkpoints;
     let items = svc
         .list_by_chat(user.workspace_id, chat_id)
         .await
@@ -2667,7 +2641,7 @@ async fn create_chat_checkpoint(
     let user = acting_user(&ext)?;
     let chat_id = parse_uuid(&id, "id")?;
     let req: CreateCheckpointBody = read_json(body, MAX_JSON_BODY).await?;
-    let svc = CheckpointsService::new(Some(state.pool.clone()), "");
+    let svc = &state.services.checkpoints;
     let cp = svc
         .capture_pre_turn(CheckpointCaptureRequest {
             workspace_id: user.workspace_id,
@@ -2690,7 +2664,7 @@ async fn preview_checkpoint_rollback(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let cp_id = parse_uuid(&id, "id")?;
-    let svc = CheckpointsService::new(Some(state.pool.clone()), "");
+    let svc = &state.services.checkpoints;
     let cp = svc
         .get(user.workspace_id, cp_id)
         .await
@@ -2717,7 +2691,7 @@ async fn rollback_checkpoint(
     let user = acting_user(&ext)?;
     let cp_id = parse_uuid(&id, "id")?;
     let req: RollbackCheckpointBody = read_optional_json(body, 256 << 10).await?;
-    let svc = CheckpointsService::new(Some(state.pool.clone()), "");
+    let svc = &state.services.checkpoints;
     let cp = svc
         .get(user.workspace_id, cp_id)
         .await
@@ -2735,17 +2709,12 @@ async fn rollback_checkpoint(
 // 10. Folder Syncs
 // ---------------------------------------------------------------------------
 
-fn wiki_service(state: &AppState) -> WikiService {
-    let artifacts = vesper_knowledge::artifacts::Service {
-        pool: state.pool.clone(),
-        blobs: Some(state.blobs.clone()),
-        bucket: "artifacts".to_owned(),
-    };
-    WikiService::new(state.pool.clone(), artifacts)
+fn wiki_service(state: &AppState) -> Arc<WikiService> {
+    Arc::clone(&state.services.wiki)
 }
 
-fn folder_sync_service(state: &AppState) -> FolderSyncService {
-    FolderSyncService::new(wiki_service(state))
+fn folder_sync_service(state: &AppState) -> Arc<FolderSyncService> {
+    Arc::clone(&state.services.folder_sync)
 }
 
 async fn list_folder_syncs(State(state): State<AppState>, ext: Extensions) -> Handled {
@@ -2760,19 +2729,15 @@ async fn create_folder_sync(State(state): State<AppState>, ext: Extensions, body
     let ws = user.workspace_id;
     let uid = user.id;
     let req: FolderSyncCreateInput = read_json(body, MAX_JSON_BODY).await?;
-    let (created, report) = run_local(move || async move {
-        let svc = folder_sync_service(&state);
-        let mut created = svc.create_sync(ws, uid, req).await?;
-        let mut report = None;
-        if created.enabled
-            && let Ok((synced, rep)) = svc.sync_now(ws, uid, created.id).await
-        {
-            created = synced;
-            report = Some(rep);
-        }
-        Ok::<_, vesper_core::error::AppError>((created, report))
-    })
-    .await?;
+    let svc = folder_sync_service(&state);
+    let mut created = svc.create_sync(ws, uid, req).await?;
+    let mut report = None;
+    if created.enabled
+        && let Ok((synced, rep)) = svc.sync_now(ws, uid, created.id).await
+    {
+        created = synced;
+        report = Some(rep);
+    }
     Ok(json_response(
         StatusCode::CREATED,
         &json!({ "sync": created, "report": report }),
@@ -2816,10 +2781,8 @@ async fn sync_folder_sync_now(
     let ws = user.workspace_id;
     let uid = user.id;
     let sync_id = parse_uuid(&id, "id")?;
-    let (updated, report) =
-        run_local(
-            move || async move { folder_sync_service(&state).sync_now(ws, uid, sync_id).await },
-        )
+    let (updated, report) = folder_sync_service(&state)
+        .sync_now(ws, uid, sync_id)
         .await?;
     Ok(json_response(
         StatusCode::OK,
@@ -2861,12 +2824,9 @@ async fn resolve_folder_sync_conflict(
     let uid = user.id;
     let cid = parse_uuid(&conflict_id, "conflict_id")?;
     let req: ResolveConflictBody = read_json(body, 64 << 10).await?;
-    let resolved = run_local(move || async move {
-        folder_sync_service(&state)
-            .resolve_conflict(ws, uid, cid, &req.resolution)
-            .await
-    })
-    .await?;
+    let resolved = folder_sync_service(&state)
+        .resolve_conflict(ws, uid, cid, &req.resolution)
+        .await?;
     Ok(json_response(StatusCode::OK, &resolved))
 }
 
@@ -2930,7 +2890,7 @@ async fn install_pack(State(state): State<AppState>, ext: Extensions, body: Body
         ));
     }
 
-    let sp_svc = SkillProposalsService::new(Some(state.pool.clone()));
+    let sp_svc = &state.services.skill_proposals;
     let mut staged_skills = Vec::new();
     for sk in &pack.skills {
         let target = if sk.target_handle.trim().is_empty() {

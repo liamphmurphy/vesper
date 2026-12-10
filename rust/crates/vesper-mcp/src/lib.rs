@@ -4,16 +4,14 @@
 //!
 //! Phase 3a implements the transport, auth/profile gating, Code Mode, and the
 //! Phase 0/1 tool modules whose backing services are already ported in
-//! `vesper-runner`. Phase 3b domain crates (`vesper-knowledge`, `vesper-comms`,
-//! `vesper-customapps`, `vesper-dev`) plug their tools in through
-//! [`ToolRegistry::register_domain`] and [`Deps::with_extension`] without
-//! modifying this crate's core.
+//! `vesper-runner`. Domain services are wired at compile time via
+//! [`ApplicationServices`] on [`Deps`].
 
 pub mod error;
+pub mod services;
 pub mod tools;
 pub mod transport;
 
-use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -29,6 +27,9 @@ use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
 
 use crate::error::McpError;
+pub use crate::services::{ApplicationServices, ApplicationServicesConfig};
+use crate::tools::dev_phase2::BrowserCoPilotTiming;
+use crate::tools::dev_tools::DevToolsTiming;
 
 /// Async tool handler signature invoked by both MCP `tools/call` and REST
 /// `POST /api/v1/agent/tools/{name}`.
@@ -138,8 +139,8 @@ impl ToolRegistry {
 
 /// Shared dependencies injected into MCP and Agent REST handlers.
 ///
-/// Mirrors Go's `agentapi.Deps`, with an `extensions` type-map so Phase 3b
-/// domain services can be attached cleanly without altering this struct.
+/// Mirrors Go's `agentapi.Deps`, with compile-time [`ApplicationServices`]
+/// shared with `vesper-http`'s `AppState`.
 #[derive(Clone)]
 pub struct Deps {
     pub pool: PgPool,
@@ -150,11 +151,27 @@ pub struct Deps {
     pub sandbox_bin: Option<String>,
     pub version: Arc<str>,
     pub registry: Arc<ToolRegistry>,
-    extensions: Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+    pub services: Arc<ApplicationServices>,
+    pub dev_tools_timing: DevToolsTiming,
+    pub browser_copilot_timing: BrowserCoPilotTiming,
 }
 
 impl Deps {
     pub fn new(pool: PgPool, runs: Arc<RunsService>, hub: Hub) -> Self {
+        let services = Arc::new(ApplicationServices::new(ApplicationServicesConfig::new(
+            pool.clone(),
+        )));
+        Self::new_with_services(pool, runs, hub, services)
+    }
+
+    /// Creates [`Deps`] sharing a pre-constructed [`ApplicationServices`]
+    /// container (e.g. from `vesper-http`'s `AppState`).
+    pub fn new_with_services(
+        pool: PgPool,
+        runs: Arc<RunsService>,
+        hub: Hub,
+        services: Arc<ApplicationServices>,
+    ) -> Self {
         Self {
             pool,
             runs,
@@ -164,7 +181,9 @@ impl Deps {
             sandbox_bin: None,
             version: Arc::from("0.1.0"),
             registry: Arc::new(ToolRegistry::default_phase3a()),
-            extensions: Arc::new(HashMap::new()),
+            services,
+            dev_tools_timing: DevToolsTiming::default(),
+            browser_copilot_timing: BrowserCoPilotTiming::default(),
         }
     }
 
@@ -198,20 +217,22 @@ impl Deps {
         self
     }
 
-    /// Attaches an opaque Phase 3b domain service retrievable via [`Deps::extension`].
     #[must_use]
-    pub fn with_extension<T: Send + Sync + 'static>(mut self, svc: Arc<T>) -> Self {
-        let mut map = (*self.extensions).clone();
-        map.insert(TypeId::of::<T>(), svc);
-        self.extensions = Arc::new(map);
+    pub fn with_services(mut self, services: Arc<ApplicationServices>) -> Self {
+        self.services = services;
         self
     }
 
-    /// Retrieves a Phase 3b domain service previously registered with [`Deps::with_extension`].
-    pub fn extension<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
-        self.extensions
-            .get(&TypeId::of::<T>())
-            .and_then(|v| Arc::clone(v).downcast::<T>().ok())
+    #[must_use]
+    pub fn with_dev_tools_timing(mut self, timing: DevToolsTiming) -> Self {
+        self.dev_tools_timing = timing;
+        self
+    }
+
+    #[must_use]
+    pub fn with_browser_copilot_timing(mut self, timing: BrowserCoPilotTiming) -> Self {
+        self.browser_copilot_timing = timing;
+        self
     }
 }
 

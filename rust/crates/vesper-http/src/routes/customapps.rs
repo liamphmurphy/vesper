@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use vesper_core::httpclient::{SafeClientOptions, safe_client};
 use vesper_customapps::customapps::{
-    Capabilities, CreateInput, HlsRelay, Manifest, McpCallContext, Media, MediaBlobs, Mounts, Nix,
+    Capabilities, CreateInput, HlsRelay, Manifest, McpCallContext, Media, MediaBlobs, Mounts,
     Service as CustomAppsService, SqlStatement, UpdateInput, classify_sql, classify_sql_batch,
     mode_for,
 };
@@ -224,20 +224,12 @@ pub fn router() -> Router<AppState> {
 // Service constructors & shared helpers
 // ---------------------------------------------------------------------------
 
-fn custom_apps_service(state: &AppState) -> CustomAppsService {
-    let mut svc = CustomAppsService::new(state.pool.clone());
-    svc.media = Some(Media::new(
-        state.pool.clone(),
-        Arc::clone(&state.blobs) as Arc<dyn MediaBlobs>,
-        ARTIFACT_BUCKET,
-    ));
-    svc.hls_relay = Some(HlsRelay::new());
-    svc.nix = Some(Nix::new(state.pool.clone()));
-    svc
+fn custom_apps_service(state: &AppState) -> Arc<CustomAppsService> {
+    Arc::clone(&state.services.custom_apps)
 }
 
-fn db_studio_service(state: &AppState) -> DbStudioService {
-    DbStudioService::new(state.pool.clone(), None)
+fn db_studio_service(state: &AppState) -> Arc<DbStudioService> {
+    Arc::clone(&state.services.db_studio)
 }
 
 fn no_store_json<T: Serialize + ?Sized>(status: StatusCode, value: &T) -> Response {
@@ -731,12 +723,9 @@ async fn get_custom_app_image(
         ));
     }
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(3))
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| ApiError::internal("build image client", e))?;
-    let resp = client
+    let resp = state
+        .services
+        .http_client
         .get(parsed.as_str())
         .header(header::USER_AGENT, "Vesper")
         .send()

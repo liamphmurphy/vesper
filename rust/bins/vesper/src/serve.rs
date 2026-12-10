@@ -15,7 +15,7 @@ use vesper_core::blob;
 use vesper_core::config::Config;
 use vesper_core::secrets::SecretBox;
 use vesper_db::identity;
-use vesper_http::{AppState, router, session};
+use vesper_http::{AppState, ApplicationServices, ApplicationServicesConfig, router, session};
 use vesper_realtime::hub::Hub;
 
 use crate::commands::{Shutdown, connect, go_duration, sign_in_link};
@@ -50,9 +50,8 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
         tracing::info!(demo = cfg.seed, "seeded first workspace");
     }
 
-    // Nothing in Phase 0 stores secrets, but a bad SECRETS_KEY must still
-    // stop the server, as it does Go's.
-    if SecretBox::new(&cfg.secrets_key)?.is_none() {
+    let secret_box = SecretBox::new(&cfg.secrets_key)?.map(Arc::new);
+    if secret_box.is_none() {
         tracing::warn!("SECRETS_KEY is not set: storing secrets is disabled");
     }
 
@@ -66,8 +65,15 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
             "VESPER_NO_SIGNIN is on: the API serves anyone who reaches it as the local user, without signing in"
         );
     }
+    let services_cfg = ApplicationServicesConfig::new(pool.clone())
+        .with_blobs(Some(Arc::clone(&blobs)))
+        .with_secrets_key(secret_box)
+        .with_public_url(cfg.public_url.as_str())
+        .with_artifact_bucket(cfg.blob.artifact_bucket.clone());
+    let services = Arc::new(ApplicationServices::try_new(services_cfg)?);
     let mut state = AppState::new(pool.clone(), hub.clone(), blobs, cfg.version.as_str())
-        .with_urls(cfg.public_url.as_str(), cfg.web_url.as_str());
+        .with_urls(cfg.public_url.as_str(), cfg.web_url.as_str())
+        .with_services(services);
     state.anonymous_api = cfg.no_sign_in;
 
     let listener = bind(&cfg.addr).await?;
