@@ -193,8 +193,12 @@ async fn person_facing_api_requires_browser_session() {
     }
 
     let cookie = sign_in(&f).await;
-    // Signed in, an unported person-facing route reaches Go's mux 404.
-    let resp = get(&app, "/api/v1/bootstrap", Some(&cookie)).await;
+    // Signed in, ported person-facing routes succeed and unknown routes reach the 404 fallback.
+    assert_eq!(
+        get(&app, "/api/v1/bootstrap", Some(&cookie)).await.status(),
+        StatusCode::OK
+    );
+    let resp = get(&app, "/api/v1/does-not-exist", Some(&cookie)).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         resp.headers()[header::CONTENT_TYPE],
@@ -313,7 +317,7 @@ async fn first_run_setup_claims_the_instance_once() {
     );
     assert_eq!(
         get(&app, "/api/v1/bootstrap", Some(&cookie)).await.status(),
-        StatusCode::NOT_FOUND
+        StatusCode::OK
     );
     assert_eq!(
         status(&app, Some(&cookie)).await,
@@ -601,7 +605,7 @@ async fn anonymous_api_skips_the_session_check() {
     let app = f.app();
     assert_eq!(
         get(&app, "/api/v1/bootstrap", None).await.status(),
-        StatusCode::NOT_FOUND
+        StatusCode::OK
     );
     assert_eq!(status(&app, None).await["signed_in"], true);
     // Cross-origin writes are refused even so.
@@ -653,13 +657,13 @@ async fn companion_bearer_tokens() {
         "companion access is disabled"
     );
     let resp = call(f.app(), "/api/v1/bootstrap", bearer(&cli)).await;
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(resp.status(), StatusCode::OK);
     let resp = call(f.app(), "/api/v1/bootstrap", bearer("vcd_unknown")).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
     f.state.companion_enabled = true;
     let resp = call(f.app(), "/api/v1/bootstrap", bearer(&phone)).await;
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(resp.status(), StatusCode::OK);
     let resp = call(f.app(), "/api/v1/bootstrap", bearer("vcd_unknown")).await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
