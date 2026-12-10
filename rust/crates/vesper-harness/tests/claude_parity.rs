@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use vesper_harness::agentdef::Resolved;
 use vesper_harness::claude::ClaudeCode;
 use vesper_harness::core::{
-    Event, Harness, InlineImage, TOOL_HOOK_PATH, Turn, TurnResult, Usage, Workspace,
+    Event, Harness, ImageAttachment, TOOL_HOOK_PATH, Turn, TurnResult, Usage, Workspace,
 };
 use vesper_harness::session::SessionHarness;
 
@@ -156,18 +156,19 @@ fn cases() -> Vec<Case> {
                     session_id: s(&t["session_id"]),
                     system_append: s(&t["system_append"]),
                     config_tag: s(&t["config_tag"]),
-                    inline_images: t["inline_images"]
+                    images: t["inline_images"]
                         .as_array()
                         .unwrap()
                         .iter()
-                        .map(|im| InlineImage {
-                            media_type: s(&im["media_type"]),
-                            data: base64::engine::general_purpose::STANDARD
-                                .decode(s(&im["data"]))
-                                .unwrap(),
+                        .map(|im| {
+                            ImageAttachment::inline(
+                                s(&im["media_type"]),
+                                base64::engine::general_purpose::STANDARD
+                                    .decode(s(&im["data"]))
+                                    .unwrap(),
+                            )
                         })
                         .collect(),
-                    ..Turn::default()
                 },
                 invocation: c["invocation"].clone(),
                 session_invocation: c["session_invocation"].clone(),

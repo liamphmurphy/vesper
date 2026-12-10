@@ -412,7 +412,7 @@ pub fn warm_session_eligible(
     {
         return false;
     }
-    if h.as_persistent().is_none() {
+    if !h.capabilities().persistent_sessions || h.as_persistent().is_none() {
         return false;
     }
     if c.chat_repo_at_start

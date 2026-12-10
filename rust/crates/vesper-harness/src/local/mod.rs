@@ -35,8 +35,9 @@ use serde_json::Value;
 
 use crate::agentdef::{self, HARNESS_LOCAL, OPTION_NO_MCP, OPTION_NO_TOOLS};
 use crate::core::{
-    Event, EventBody, Harness, HarnessError, Invocation, Parser, ToolCallEvent, ToolResultEvent,
-    Turn, TurnResult, UsageEvent, Workspace, clip, usage_limit,
+    Event, EventBody, Harness, HarnessCapabilities, HarnessError, ImageInputSupport, Invocation,
+    Parser, SteerMode, ToolCallEvent, ToolResultEvent, Turn, TurnResult, UsageEvent, Workspace,
+    clip, usage_limit,
 };
 
 /// Adapts `vesper local-harness` to the `Harness` contract.
@@ -71,6 +72,16 @@ fn local_prompt_file(tag: &str) -> String {
 impl Harness for LocalHarness {
     fn name(&self) -> &'static str {
         HARNESS_LOCAL
+    }
+
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            sessions: false,
+            persistent_sessions: false,
+            steer_mode: SteerMode::None,
+            images: ImageInputSupport::None,
+            reports_context_tokens: false,
+        }
     }
 
     fn invocation(&self, ws: &Workspace, t: &Turn) -> Result<Invocation, HarnessError> {

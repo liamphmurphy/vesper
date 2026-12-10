@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use serde_json::json;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{OPTION_IMAGE_GENERATION, OPTION_IMAGE_MODEL, caps_of};
-use vesper_harness::core::{InlineImage, TurnResult, Usage};
+use vesper_harness::core::{ImageAttachment, InlineImage, TurnResult, Usage};
 
 use super::chat::GeneratedImage;
 use super::chat_images::{
@@ -57,12 +57,11 @@ impl Runner {
     /// as real image inputs, and the outbox of a step that makes them. An
     /// `Err` ends the step with its message: one asked to judge an image
     /// must not carry on without seeing it.
-    #[allow(clippy::type_complexity)]
     pub async fn workflow_turn_images(
         &self,
         _ctx: &Ctx,
         c: &RunCtx,
-    ) -> Result<(HashMap<String, Vec<u8>>, Vec<String>, Vec<InlineImage>), AppError> {
+    ) -> Result<(HashMap<String, Vec<u8>>, Vec<ImageAttachment>), AppError> {
         let mut files = HashMap::new();
         if c.spec.option(OPTION_IMAGE_GENERATION) == "true" {
             // The directory the step may write to; dot files are never
@@ -86,8 +85,7 @@ impl Runner {
                 "Couldn't load the images from earlier steps: no attachment storage is configured.",
             ));
         }
-        let mut paths = Vec::new();
-        let mut inline = Vec::new();
+        let mut attachments = Vec::new();
         let mut total: i64 = 0;
         for (i, im) in images.iter().enumerate() {
             let body = match self.read_attachment(&im.blob_key).await {
@@ -112,13 +110,15 @@ impl Runner {
             }
             let p = format!("{WORKFLOW_IMAGE_DIR}{}{ext}", i + 1);
             files.insert(p.clone(), body.clone());
-            paths.push(p);
-            inline.push(InlineImage {
-                media_type: im.content_type.clone(),
-                data: body,
-            });
+            attachments.push(ImageAttachment::with_inline(
+                p,
+                InlineImage {
+                    media_type: im.content_type.clone(),
+                    data: body,
+                },
+            ));
         }
-        Ok((files, paths, inline))
+        Ok((files, attachments))
     }
 
     /// Stores what an image step left in its outbox. An `Err` is why the
@@ -330,8 +330,8 @@ impl Runner {
             self.end(ctx, c, "failed", &msg, VERB_RUN_FAILED).await;
         };
 
-        let input_images = match self.workflow_turn_images(ctx, c).await {
-            Ok((_, _, inline)) => inline,
+        let input_images: Vec<InlineImage> = match self.workflow_turn_images(ctx, c).await {
+            Ok((_, attachments)) => attachments.into_iter().filter_map(|a| a.inline).collect(),
             Err(f) => return fail(f.to_string()).await,
         };
         let Some(media) = &self.media else {

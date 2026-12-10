@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use vesper_harness::agentdef::Resolved;
 use vesper_harness::antigravity::Antigravity;
-use vesper_harness::core::{Event, HarnessError, InlineImage, Turn, Workspace};
+use vesper_harness::core::{Event, HarnessError, ImageAttachment, InlineImage, Turn, Workspace};
 use vesper_harness::session::{
     PersistentSessionHarness, PolicyDecision, PolicyFn, SessionCallbacks, SessionHarness, SessionIo,
 };
@@ -223,11 +223,13 @@ async fn acp_turn_asks_the_policy() {
         spec: spec(&[("effort", "high")]),
         prompt: "hi".into(),
         system_append: "Be brief.".into(),
-        images: vec!["ref.png".into()],
-        inline_images: vec![InlineImage {
-            media_type: "image/png".into(),
-            data: vec![1, 2, 3],
-        }],
+        images: vec![ImageAttachment::with_inline(
+            "ref.png",
+            InlineImage {
+                media_type: "image/png".into(),
+                data: vec![1, 2, 3],
+            },
+        )],
         ..Turn::default()
     };
     let w = ws();

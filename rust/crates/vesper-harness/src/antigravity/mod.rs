@@ -45,8 +45,9 @@ use crate::agentdef::{
     OPTION_SUBAGENTS, OPTION_WEB_SEARCH, Resolved,
 };
 use crate::core::{
-    Harness, HarnessError, Invocation, Parser, PolicyHook, PriceTable, Turn, VESPER_MCP_SERVER,
-    Workspace, hook_command_environment, hook_environment_at, scope_allowed, shell_quote,
+    Harness, HarnessCapabilities, HarnessError, ImageInputSupport, Invocation, Parser, PolicyHook,
+    PriceTable, SteerMode, Turn, VESPER_MCP_SERVER, Workspace, hook_command_environment,
+    hook_environment_at, scope_allowed, shell_quote,
 };
 use crate::session::{PersistentSessionHarness, SessionHarness};
 use crate::skills::skill_files_for;
@@ -336,7 +337,7 @@ pub fn deny_rules(spec: &Resolved) -> Vec<&'static str> {
 
 /// Points agy at reference images, which its stream input can't carry (text
 /// blocks only): it opens them with its file viewer.
-fn image_note(images: &[String]) -> String {
+fn image_note(images: &[&str]) -> String {
     if images.is_empty() {
         return String::new();
     }
@@ -358,7 +359,7 @@ fn prompt_text(t: &Turn, no_tools: bool) -> String {
         };
     }
     if !no_tools {
-        let note = image_note(&t.images);
+        let note = image_note(&t.image_paths());
         if !note.is_empty() {
             prompt.push_str("\n\n");
             prompt.push_str(&note);
@@ -440,6 +441,16 @@ impl Antigravity {
 impl Harness for Antigravity {
     fn name(&self) -> &'static str {
         HARNESS_ANTIGRAVITY
+    }
+
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            sessions: true,
+            persistent_sessions: true,
+            steer_mode: SteerMode::ExternalClaim,
+            images: ImageInputSupport::Both,
+            reports_context_tokens: true,
+        }
     }
 
     fn invocation(&self, ws: &Workspace, turn: &Turn) -> Result<Invocation, HarnessError> {

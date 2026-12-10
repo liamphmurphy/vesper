@@ -20,12 +20,12 @@ use crate::agentdef::{
     Resolved, caps_of,
 };
 use crate::core::{
-    ActivityPhase, ActivityTracker, CodexPlanItem, Event, EventBody, Harness, HarnessError,
-    Invocation, Parser, PolicyHook, PriceTable, ReplyScanner, TOOL_HOOK_PATH, TOOL_SHELL,
-    TOOL_WEB_SEARCH, ToolCallEvent, ToolResultEvent, Turn, TurnResult, Usage, UsageEvent,
-    VESPER_MCP_SERVER, Workspace, apply_computed_cost, clip, codex_plan, hook_command_environment,
-    hook_environment_at, hook_files, mcp_tool_name, plan_event, scope_allowed, thinking_event,
-    usage_limit,
+    ActivityPhase, ActivityTracker, CodexPlanItem, Event, EventBody, Harness, HarnessCapabilities,
+    HarnessError, ImageInputSupport, Invocation, Parser, PolicyHook, PriceTable, ReplyScanner,
+    SteerMode, TOOL_HOOK_PATH, TOOL_SHELL, TOOL_WEB_SEARCH, ToolCallEvent, ToolResultEvent, Turn,
+    TurnResult, Usage, UsageEvent, VESPER_MCP_SERVER, Workspace, apply_computed_cost, clip,
+    codex_plan, hook_command_environment, hook_environment_at, hook_files, mcp_tool_name,
+    plan_event, scope_allowed, thinking_event, usage_limit,
 };
 use crate::gocompat::{go_quote, null_default};
 use crate::session::{PersistentSessionHarness, SessionHarness};
@@ -292,16 +292,27 @@ impl Harness for Codex {
         HARNESS_CODEX
     }
 
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            sessions: true,
+            persistent_sessions: true,
+            steer_mode: SteerMode::Push,
+            images: ImageInputSupport::FilePath,
+            reports_context_tokens: false,
+        }
+    }
+
     fn invocation(&self, ws: &Workspace, t: &Turn) -> Result<Invocation, HarnessError> {
         let b = build_codex_config(ws, t, false)?;
         let spec = &t.spec;
         let mut opts: Vec<String> = Vec::new();
-        if !t.images.is_empty() {
+        let image_paths = t.image_paths();
+        if !image_paths.is_empty() {
             // --image takes several comma-separated files (exec and exec
             // resume, codex-cli 0.167.0) and keeps consuming values, so it
             // goes first: the flags after it end the list before the
             // positional prompt.
-            opts.extend(["--image".to_string(), t.images.join(",")]);
+            opts.extend(["--image".to_string(), image_paths.join(",")]);
         }
         opts.extend(
             [

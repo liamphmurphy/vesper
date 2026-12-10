@@ -15,7 +15,8 @@ use tokio_util::sync::CancellationToken;
 use vesper_harness::agentdef::{Mode, Resolved, ResolvedScope, Source};
 use vesper_harness::codex::Codex;
 use vesper_harness::core::{
-    Event, EventType, Harness, HarnessError, PriceTable, Turn, TurnResult, Usage, Workspace,
+    Event, EventType, Harness, HarnessError, ImageAttachment, PriceTable, Turn, TurnResult, Usage,
+    Workspace,
 };
 use vesper_harness::session::{
     PersistentSessionHarness, PolicyDecision, PolicyFn, SessionCallbacks, SessionControl,
@@ -405,7 +406,11 @@ async fn codex_run_session_matches_go() {
         prompt: "fix it".into(),
         session_id: "t-old".into(),
         system_append: "Be brief.".into(),
-        images: vec!["a.png".into(), "/abs/b.png".into(), "../up/c.png".into()],
+        images: vec![
+            ImageAttachment::path("a.png"),
+            ImageAttachment::path("/abs/b.png"),
+            ImageAttachment::path("../up/c.png"),
+        ],
         ..Turn::default()
     };
     let (io, c2s, s2c) = pipes();
@@ -510,7 +515,7 @@ async fn codex_persistent_session_matches_go() {
         let turn = Turn {
             spec: spec.clone(),
             prompt: prompt.into(),
-            images: images.clone(),
+            images: images.iter().cloned().map(ImageAttachment::path).collect(),
             ..Turn::default()
         };
         let res = sess

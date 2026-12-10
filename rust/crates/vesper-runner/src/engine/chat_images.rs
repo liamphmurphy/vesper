@@ -23,7 +23,7 @@ use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
     HARNESS_ANTIGRAVITY, HARNESS_CODEX, Mode, OPTION_IMAGE_GENERATION, Resolved, caps_of,
 };
-use vesper_harness::core::{Turn, TurnResult, Usage, Workspace};
+use vesper_harness::core::{ImageAttachment, Turn, TurnResult, Usage, Workspace};
 use vesper_harness::gocompat::go_quote;
 use vesper_harness::registry::for_configured;
 use vesper_harness::session::StrCallback;
@@ -555,7 +555,11 @@ impl Runner {
                 image_step_reference_prompt(&refs),
                 job.prompt
             ),
-            images: refs.images(),
+            images: refs
+                .images()
+                .into_iter()
+                .map(ImageAttachment::path)
+                .collect(),
             ..Turn::default()
         };
         let inv = match sh.session_invocation(&ws, &h_turn) {

@@ -88,16 +88,68 @@ pub struct Turn {
     pub prompt: String,
     /// Resume this harness session when set.
     pub session_id: String,
-    /// Files (relative to `Workspace::dir`) attached to the prompt as image
-    /// inputs. Only Codex takes them; other harnesses ignore them.
-    pub images: Vec<String>,
-    /// The same pictures for Claude Code, which takes them as content blocks
-    /// in its first message rather than as file arguments.
-    pub inline_images: Vec<InlineImage>,
+    /// Images attached to the prompt. Each attachment may carry a
+    /// workspace-relative file path (used by Codex and Antigravity), inline
+    /// encoded bytes (used by Claude Code and Antigravity ACP), or both.
+    pub images: Vec<ImageAttachment>,
     /// Per-turn instructions appended without touching AGENTS.md.
     pub system_append: String,
     /// Isolates generated temp config filenames when turns share a workspace.
     pub config_tag: String,
+}
+
+impl Turn {
+    /// Workspace-relative or absolute paths of all attached images that have one.
+    pub fn image_paths(&self) -> Vec<&str> {
+        self.images
+            .iter()
+            .filter_map(|im| im.path.as_deref().filter(|p| !p.is_empty()))
+            .collect()
+    }
+
+    /// Inline encoded images for adapters that send base64 content blocks.
+    pub fn inline_images(&self) -> Vec<&InlineImage> {
+        self.images
+            .iter()
+            .filter_map(|im| im.inline.as_ref())
+            .collect()
+    }
+}
+
+/// An image attached to a [`Turn`], carrying a workspace file path, inline
+/// encoded bytes, or both so callers don't split attachments by harness.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImageAttachment {
+    /// Workspace-relative (or absolute) path to the image file, if written to disk.
+    pub path: Option<String>,
+    /// Encoded image bytes, if loaded in memory.
+    pub inline: Option<InlineImage>,
+}
+
+impl ImageAttachment {
+    pub fn path(path: impl Into<String>) -> ImageAttachment {
+        ImageAttachment {
+            path: Some(path.into()),
+            inline: None,
+        }
+    }
+
+    pub fn inline(media_type: impl Into<String>, data: Vec<u8>) -> ImageAttachment {
+        ImageAttachment {
+            path: None,
+            inline: Some(InlineImage {
+                media_type: media_type.into(),
+                data,
+            }),
+        }
+    }
+
+    pub fn with_inline(path: impl Into<String>, inline: InlineImage) -> ImageAttachment {
+        ImageAttachment {
+            path: Some(path.into()),
+            inline: Some(inline),
+        }
+    }
 }
 
 /// An image delivered as bytes.
@@ -105,6 +157,42 @@ pub struct Turn {
 pub struct InlineImage {
     pub media_type: String,
     pub data: Vec<u8>,
+}
+
+/// How a harness receives mid-turn steering messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SteerMode {
+    /// Mid-turn steering is not supported.
+    #[default]
+    None,
+    /// Steers are pushed over the active stdio session via `SessionControl::steer`.
+    Push,
+    /// The harness claims pending steers externally through Vesper's hook/MCP endpoints.
+    ExternalClaim,
+}
+
+/// Which image attachment form a harness accepts on turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageInputSupport {
+    #[default]
+    None,
+    /// Workspace file paths (`ImageAttachment::path`).
+    FilePath,
+    /// Inline base64 content blocks (`ImageAttachment::inline`).
+    InlineBytes,
+    /// Both workspace paths and inline content blocks.
+    Both,
+}
+
+/// Declarative summary of what a [`Harness`] adapter supports, replacing
+/// scattered runtime probes across runners and clients.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HarnessCapabilities {
+    pub sessions: bool,
+    pub persistent_sessions: bool,
+    pub steer_mode: SteerMode,
+    pub images: ImageInputSupport,
+    pub reports_context_tokens: bool,
 }
 
 /// What the runner executes.
@@ -306,6 +394,9 @@ pub trait Parser {
 pub trait Harness: Send + Sync {
     /// The `agentdef` harness name, e.g. "claude-code".
     fn name(&self) -> &'static str;
+    /// Declarative adapter capabilities (sessions, persistence, steering,
+    /// image inputs, and context-token reporting).
+    fn capabilities(&self) -> HarnessCapabilities;
     fn invocation(&self, ws: &Workspace, turn: &Turn) -> Result<Invocation, HarnessError>;
     fn new_parser(&self, model: &str) -> Box<dyn Parser + Send>;
     fn as_session(&self) -> Option<&dyn SessionHarness> {

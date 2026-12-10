@@ -16,11 +16,11 @@ use serde_json::{Value, json};
 
 use crate::agentdef::{self, HARNESS_CLAUDE_CODE, Mode, OPTION_NO_MCP, OPTION_NO_TOOLS};
 use crate::core::{
-    ActivityPhase, ActivityTracker, Event, EventBody, Harness, HarnessError, InlineImage,
-    Invocation, Parser, PolicyHook, ReplyScanner, TOOL_HOOK_PATH, TOOL_WEB_SEARCH, ToolCallEvent,
-    ToolResultEvent, Turn, TurnResult, Usage, UsageEvent, VESPER_MCP_SERVER, Workspace,
-    anthropic_model, claude_tool_name, clip, hook_environment, hook_files, scope_denied,
-    search_result_links, thinking_event, usage_limit,
+    ActivityPhase, ActivityTracker, Event, EventBody, Harness, HarnessCapabilities, HarnessError,
+    ImageInputSupport, InlineImage, Invocation, Parser, PolicyHook, ReplyScanner, SteerMode,
+    TOOL_HOOK_PATH, TOOL_WEB_SEARCH, ToolCallEvent, ToolResultEvent, Turn, TurnResult, Usage,
+    UsageEvent, VESPER_MCP_SERVER, Workspace, anthropic_model, claude_tool_name, clip,
+    hook_environment, hook_files, scope_denied, search_result_links, thinking_event, usage_limit,
 };
 use crate::gocompat::null_default;
 use crate::session::{PersistentSessionHarness, SessionHarness, StrCallback};
@@ -332,6 +332,16 @@ impl Harness for ClaudeCode {
         HARNESS_CLAUDE_CODE
     }
 
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            sessions: true,
+            persistent_sessions: true,
+            steer_mode: SteerMode::Push,
+            images: ImageInputSupport::InlineBytes,
+            reports_context_tokens: true,
+        }
+    }
+
     fn invocation(&self, ws: &Workspace, t: &Turn) -> Result<Invocation, HarnessError> {
         let mut c = build_config(ws, t, true)?;
         let mut argv = args(&["claude", "-p"]);
@@ -353,8 +363,9 @@ impl Harness for ClaudeCode {
         // Skip the host's user settings (see `stdio_invocation`).
         argv.extend(args(&["--setting-sources", "project,local"]));
         append_common_flags(&mut argv, &c, t);
-        if !t.inline_images.is_empty() {
-            let mut input = serde_json::to_vec(&user_message(&t.prompt, &t.inline_images))?;
+        let inline = t.inline_images();
+        if !inline.is_empty() {
+            let mut input = serde_json::to_vec(&user_message(&t.prompt, &inline))?;
             input.push(b'\n');
             c.files.insert(c.input_file.clone(), input);
             // Images need the stream-json message form, read from stdin
@@ -393,7 +404,7 @@ impl Harness for ClaudeCode {
 
 /// One user message: the plain prompt, or a text block followed by the
 /// images as base64 content blocks.
-pub(crate) fn user_message(prompt: &str, images: &[InlineImage]) -> Value {
+pub(crate) fn user_message(prompt: &str, images: &[&InlineImage]) -> Value {
     if images.is_empty() {
         return json!({"type": "user", "message": {"role": "user", "content": prompt}});
     }

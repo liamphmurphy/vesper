@@ -359,7 +359,7 @@ impl ClaudeCode {
                             }
                             if !sent_prompt {
                                 sent_prompt = true;
-                                w.write_json(&user_message(&t.prompt, &t.inline_images))
+                                w.write_json(&user_message(&t.prompt, &t.inline_images()))
                                     .await
                                     .map_err(|e| {
                                         HarnessError::Protocol(format!(
@@ -560,7 +560,7 @@ impl PersistentSession for ClaudePersistentSession {
             cb.control(self.ctrl.clone());
             if let Err(e) = self
                 .w
-                .write_json(&user_message(&t.prompt, &t.inline_images))
+                .write_json(&user_message(&t.prompt, &t.inline_images()))
                 .await
             {
                 let _ = self.close().await;

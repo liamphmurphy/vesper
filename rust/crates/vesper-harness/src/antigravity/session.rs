@@ -400,7 +400,7 @@ async fn set_option(
 
 fn prompt_blocks(t: &Turn, no_tools: bool) -> Value {
     let mut blocks = vec![json!({"type": "text", "text": prompt_text(t, no_tools)})];
-    for im in &t.inline_images {
+    for im in t.inline_images() {
         blocks.push(json!({
             "type": "image",
             "mimeType": im.media_type,

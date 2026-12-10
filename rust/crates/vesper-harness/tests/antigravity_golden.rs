@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 
 use vesper_harness::agentdef::Resolved;
 use vesper_harness::antigravity::{AGY_LAUNCH_PATH, Antigravity};
-use vesper_harness::core::{Event, Harness, Invocation, Turn, TurnResult, Workspace, limit_reset};
+use vesper_harness::core::{
+    Event, Harness, ImageAttachment, Invocation, Turn, TurnResult, Workspace, limit_reset,
+};
 use vesper_harness::session::SessionHarness;
 
 fn event_json(evs: &[Event]) -> Value {
@@ -184,11 +186,10 @@ fn cases() -> Vec<Case> {
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .map(s)
+                        .map(|v| ImageAttachment::path(s(v)))
                         .collect(),
                     system_append: s(&t["system_append"]),
                     config_tag: s(&t["config_tag"]),
-                    ..Turn::default()
                 },
                 invocation: g["invocation"].clone(),
                 session_invocation: g["session_invocation"].clone(),

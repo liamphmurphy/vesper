@@ -278,11 +278,11 @@ pub(super) fn validate_codex_hooks(raw: &[u8], expected_command: &str) -> Result
 /// extra writable root (exec gets it from --add-dir).
 pub(super) fn turn_start_params(ws: &Workspace, t: &Turn, thread_id: &str) -> Value {
     let mut inputs = vec![json!({"type": "text", "text": t.prompt})];
-    for im in &t.images {
+    for im in t.image_paths() {
         let path = if !im.starts_with('/') && !ws.dir.is_empty() {
             join_path(&ws.dir, im)
         } else {
-            im.clone()
+            im.to_string()
         };
         inputs.push(json!({"type": "localImage", "path": path}));
     }

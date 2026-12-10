@@ -87,19 +87,26 @@ async fn a_step_gets_the_images_of_earlier_steps() {
     workflow(&e, chat, c.run.id, &store).await;
     let r = with_store(&e, Arc::clone(&store));
 
-    let (files, paths, inline) = r.workflow_turn_images(&e.ctx, &c).await.unwrap();
-    assert_eq!(paths, vec![".vesper-run/workflow-images/1.png"]);
+    let (files, attachments) = r.workflow_turn_images(&e.ctx, &c).await.unwrap();
+    assert_eq!(
+        attachments
+            .iter()
+            .filter_map(|a| a.path.as_deref())
+            .collect::<Vec<_>>(),
+        vec![".vesper-run/workflow-images/1.png"]
+    );
     assert_eq!(files[".vesper-run/workflow-images/1.png"], PNG);
     assert!(!files.contains_key(".vesper-run/outbox/.keep"));
+    let inline = attachments[0].inline.as_ref().unwrap();
     assert_eq!(
-        (inline[0].media_type.as_str(), inline[0].data.as_slice()),
+        (inline.media_type.as_str(), inline.data.as_slice()),
         ("image/png", PNG)
     );
 
     c.spec
         .harness_options
         .insert(OPTION_IMAGE_GENERATION.into(), "true".into());
-    let (files, _, _) = r.workflow_turn_images(&e.ctx, &c).await.unwrap();
+    let (files, _) = r.workflow_turn_images(&e.ctx, &c).await.unwrap();
     assert!(files.contains_key(".vesper-run/outbox/.keep"));
 
     let err = e.runner.workflow_turn_images(&e.ctx, &c).await.unwrap_err();
