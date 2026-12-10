@@ -14,6 +14,7 @@ commands:
       run: make build-rust-server
       when_changed:
         - "rust/**"
+        - "rust-toolchain.toml"
         - "migrations/**"
         - "api/openapi.yaml"
       timeout_seconds: 600
@@ -29,7 +30,9 @@ commands:
         - "api/openapi.yaml"
         - "rust/vesper-client/**"
         - "rust/crates/vesper-design/**"
+        - "rust/crates/vesper-proto/**"
         - "rust/Cargo.lock"
+        - "rust-toolchain.toml"
         - "scripts/build-rust-apple.sh"
       timeout_seconds: 900
     - name: iOS Simulator build
@@ -45,7 +48,9 @@ commands:
         - "api/openapi.yaml"
         - "rust/vesper-client/**"
         - "rust/crates/vesper-design/**"
+        - "rust/crates/vesper-proto/**"
         - "rust/Cargo.lock"
+        - "rust-toolchain.toml"
         - "scripts/build-rust-apple.sh"
       timeout_seconds: 900
 
@@ -60,6 +65,7 @@ commands:
       run: make lint-rust
       when_changed:
         - "rust/**"
+        - "rust-toolchain.toml"
       timeout_seconds: 600
     - name: Vendor-agnostic tooling lint
       run: make lint-vendor-agnostic
@@ -76,6 +82,7 @@ commands:
       run: make test-rust
       when_changed:
         - "rust/**"
+        - "rust-toolchain.toml"
         - "migrations/**"
         - "protocol/markdown/**"
         - "api/openapi.yaml"
@@ -92,7 +99,9 @@ commands:
         - "api/openapi.yaml"
         - "rust/vesper-client/**"
         - "rust/crates/vesper-design/**"
+        - "rust/crates/vesper-proto/**"
         - "rust/Cargo.lock"
+        - "rust-toolchain.toml"
         - "scripts/build-rust-apple.sh"
       timeout_seconds: 900
 
@@ -120,6 +129,20 @@ forbidden_patterns:
       - "macos/Sources/VesperCore/Settings/SubagentTierRulesLogic.swift"
       - "macos/Sources/VesperCore/API/EvalsAPI.swift"
     message: Do not gate Vesper UI features on a specific vendor harness (.claudeCode, .codex, .antigravity). Drive UI behavior from vendor-agnostic server capabilities instead.
+
+  - id: no-vesper-internal-hosts
+    name: No *.vesper.internal proxy hostnames in committed files
+    pattern: '[A-Za-z0-9-]+\.vesper\.internal\b'
+    exclude_paths:
+      - "rust/crates/vesper-runner/**"
+      - "rust/crates/vesper-guest-proto/**"
+      - "rust/crates/vesper-core/src/config.rs"
+      - "rust/crates/vesper-customapps/src/customapps/rpc_broker.rs"
+      - "rust/bins/vesper-mac/**"
+      - "rust/bins/vesper/src/subcommands.rs"
+      - "docs/**"
+      - ".vesper/gates.yaml"
+    message: Do not commit Vesper microVM internal hostnames (*.vesper.internal, e.g. cache.vesper.internal in lockfiles or configs) — they cannot resolve outside a Vesper microVM and break CI.
 
 test_globs:
   - "rust/**/tests.rs"

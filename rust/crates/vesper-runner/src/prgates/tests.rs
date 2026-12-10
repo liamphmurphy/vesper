@@ -582,3 +582,71 @@ fn unified_diff_and_clip_tail() {
     assert_eq!(clip_tail("  abcdef  ", 3), "…\ndef");
     assert_eq!(clip_tail("abc", 0), "abc");
 }
+
+#[test]
+fn repo_gates_yaml_blocks_vesper_internal_hosts() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("repo root");
+    let raw = std::fs::read(repo_root.join(".vesper/gates.yaml")).expect("read .vesper/gates.yaml");
+    let cfg = parse_yaml(&raw).expect("parse .vesper/gates.yaml");
+
+    for path in ["package-lock.json", "rust/Cargo.lock"] {
+        let leaked = [DiffFile {
+            path: path.into(),
+            patch: "@@ -1 +1 @@\n+\"resolved\": \"http://cache.vesper.internal/npm/mermaid/-/mermaid-12.4.1.tgz\"\n"
+                .into(),
+            ..DiffFile::default()
+        }];
+        let res = check_secrets_and_patterns(&cfg, &leaked);
+        assert_eq!(
+            res.status, STATUS_FAILED,
+            "expected *.vesper.internal in {path} to fail: {}",
+            res.detail
+        );
+    }
+
+    let allowed = [DiffFile {
+        path: "rust/crates/vesper-runner/src/microvm/cache.rs".into(),
+        patch: "@@ -1 +1 @@\n+const HOST: &str = \"cache.vesper.internal\";\n".into(),
+        ..DiffFile::default()
+    }];
+    assert_eq!(
+        check_secrets_and_patterns(&cfg, &allowed).status,
+        STATUS_PASSED
+    );
+}
+
+#[test]
+fn test_mac_changed_triggers_full_suite_for_rust_ffi_paths() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("repo root");
+    let script = repo_root.join("scripts/test-mac-changed.sh");
+
+    for path in [
+        "rust/vesper-client/src/lib.rs",
+        "rust/crates/vesper-design/src/lib.rs",
+        "rust/crates/vesper-proto/src/lib.rs",
+        "rust/Cargo.lock",
+        "scripts/build-rust-apple.sh",
+    ] {
+        let out = std::process::Command::new("bash")
+            .arg(&script)
+            .arg("--list")
+            .current_dir(repo_root)
+            .env("VESPER_CHANGED_FILES", path)
+            .output()
+            .expect("run test-mac-changed.sh");
+        assert!(out.status.success(), "script failed for {path}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "ALL",
+            "expected full macOS suite for {path}"
+        );
+    }
+}

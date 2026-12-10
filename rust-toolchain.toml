@@ -1,0 +1,6 @@
+# Pinned to match the Space Nix toolchain (rustc 1.99.1) so GitHub Actions,
+# developer Macs, and Vesper microVMs run the exact same rustc, clippy, and rustfmt.
+# Update this channel together with the Space nixpkgs pin.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
