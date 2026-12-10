@@ -6,7 +6,11 @@
 //! `macos/Sources/Vesper/Native/Desktop/` stays a thin GPU presentation shell.
 
 use std::fmt;
+use std::io::{Cursor as IoCursor, Read};
 use std::sync::{Arc, Mutex};
+
+use flate2::read::ZlibDecoder;
+use image::{ColorType, ImageFormat};
 
 const DISPLAY_PROTO_VERSION: u16 = 1;
 const DISPLAY_HEADER_SIZE: usize = 6;
@@ -16,8 +20,12 @@ const MAX_TILES_PER_FRAME: usize = 1024;
 
 // Capability bits (mirrors vesper-guest-proto::display).
 const CAP_RAW_BGRA: u32 = 1 << 0;
+const CAP_ZLIB_BGRA: u32 = 1 << 1;
+const CAP_JPEG: u32 = 1 << 2;
+const CAP_WEBP: u32 = 1 << 3;
 const CAP_RESIZE: u32 = 1 << 4;
 const CAP_CLIPBOARD: u32 = 1 << 5;
+const CAP_AUDIO_OPUS: u32 = 1 << 6;
 
 // Server -> Client message types.
 const MSG_SERVER_HELLO: u8 = 0x01;
@@ -70,6 +78,14 @@ pub enum DtServerEvent {
     },
     Clipboard {
         mime_type: String,
+        data: Vec<u8>,
+    },
+    AudioPacket {
+        timestamp_us: u64,
+        sample_rate: u32,
+        channels: u8,
+        /// `0` = Opus, `1` = PCM S16LE.
+        codec: u8,
         data: Vec<u8>,
     },
     Pong {
@@ -263,32 +279,91 @@ impl DtDesktopDecoder {
                         return Err(invalid("tile exceeds framebuffer bounds"));
                     }
 
-                    // PR 2 handles RawBgra (0); PR 3 adds remote JPEG/WebP codecs.
-                    if encoding == 0 {
-                        let row_bytes = (tw as usize)
-                            .checked_mul(4)
-                            .ok_or_else(|| invalid("tile row overflow"))?;
-                        if (stride as usize) < row_bytes {
-                            return Err(invalid("tile stride smaller than width*4"));
+                    match encoding {
+                        // RawBgra (0)
+                        0 => {
+                            blit_bgra_tile(
+                                &mut st.pixels,
+                                fb_stride,
+                                tx,
+                                ty,
+                                tw,
+                                th,
+                                stride,
+                                data,
+                            )?;
+                            dirty_rects.push(DtTileRect {
+                                x: tx,
+                                y: ty,
+                                width: tw,
+                                height: th,
+                            });
                         }
-                        let needed = (stride as usize)
-                            .checked_mul(th as usize)
-                            .ok_or_else(|| invalid("tile size overflow"))?;
-                        if data.len() < needed {
-                            return Err(invalid("raw tile data truncated"));
+                        // ZlibBgra (1)
+                        1 => {
+                            let expected = (stride as usize)
+                                .checked_mul(th as usize)
+                                .ok_or_else(|| invalid("zlib tile size overflow"))?;
+                            if expected > MAX_DISPLAY_FRAME_SIZE {
+                                return Err(invalid("zlib tile exceeds max size"));
+                            }
+                            let mut raw_buf = Vec::with_capacity(expected);
+                            let mut dec = ZlibDecoder::new(data);
+                            dec.read_to_end(&mut raw_buf)
+                                .map_err(|_| invalid("invalid zlib tile payload"))?;
+                            blit_bgra_tile(
+                                &mut st.pixels,
+                                fb_stride,
+                                tx,
+                                ty,
+                                tw,
+                                th,
+                                stride,
+                                &raw_buf,
+                            )?;
+                            dirty_rects.push(DtTileRect {
+                                x: tx,
+                                y: ty,
+                                width: tw,
+                                height: th,
+                            });
                         }
-                        for row in 0..(th as usize) {
-                            let src_off = row * (stride as usize);
-                            let dst_off = ((ty as usize) + row) * fb_stride + (tx as usize) * 4;
-                            st.pixels[dst_off..dst_off + row_bytes]
-                                .copy_from_slice(&data[src_off..src_off + row_bytes]);
+                        // Jpeg (2) | Webp (3)
+                        2 | 3 => {
+                            let fmt = if encoding == 2 {
+                                ImageFormat::Jpeg
+                            } else {
+                                ImageFormat::WebP
+                            };
+                            let img = image::load_from_memory_with_format(data, fmt)
+                                .map_err(|_| invalid("failed to decode compressed tile"))?
+                                .to_rgba8();
+                            if img.width() != tw || img.height() != th {
+                                return Err(invalid("decoded tile dimension mismatch"));
+                            }
+                            let rgba = img.as_raw();
+                            let row_pixels = tw as usize;
+                            for row in 0..(th as usize) {
+                                let dst_off =
+                                    ((ty as usize) + row) * fb_stride + (tx as usize) * 4;
+                                let src_off = row * row_pixels * 4;
+                                for px in 0..row_pixels {
+                                    let s = src_off + px * 4;
+                                    let d = dst_off + px * 4;
+                                    st.pixels[d] = rgba[s + 2]; // B
+                                    st.pixels[d + 1] = rgba[s + 1]; // G
+                                    st.pixels[d + 2] = rgba[s]; // R
+                                    st.pixels[d + 3] = rgba[s + 3]; // A
+                                }
+                            }
+                            dirty_rects.push(DtTileRect {
+                                x: tx,
+                                y: ty,
+                                width: tw,
+                                height: th,
+                            });
                         }
-                        dirty_rects.push(DtTileRect {
-                            x: tx,
-                            y: ty,
-                            width: tw,
-                            height: th,
-                        });
+                        _ => {}
                     }
                 }
                 Ok(DtServerEvent::FrameUpdated {
@@ -325,7 +400,23 @@ impl DtDesktopDecoder {
                     .map_err(|_| invalid("non-utf8 error notice"))?;
                 Ok(DtServerEvent::ErrorNotice { code, message })
             }
-            MSG_CURSOR_SHAPE | MSG_AUDIO_PACKET => Ok(DtServerEvent::Ignored),
+            MSG_AUDIO_PACKET => {
+                let timestamp_us = c.u64()?;
+                let sample_rate = c.u32()?;
+                let channels = c.u8()?;
+                let codec = c.u8()?;
+                let _reserved = c.u16()?;
+                let data_len = c.u32()? as usize;
+                let data = c.take(data_len)?.to_vec();
+                Ok(DtServerEvent::AudioPacket {
+                    timestamp_us,
+                    sample_rate,
+                    channels,
+                    codec,
+                    data,
+                })
+            }
+            MSG_CURSOR_SHAPE => Ok(DtServerEvent::Ignored),
             other => Err(invalid(format!(
                 "unknown server message type 0x{other:02x}"
             ))),
@@ -359,6 +450,63 @@ impl DtDesktopDecoder {
         }
         out
     }
+
+    /// Encodes the current BGRA8888 framebuffer as a PNG image (used by Send Frame to Chat).
+    pub fn framebuffer_png(&self) -> Result<Vec<u8>, DtDecodeError> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.width == 0 || st.height == 0 || st.pixels.is_empty() {
+            return Err(invalid("framebuffer is empty"));
+        }
+        let mut rgba = Vec::with_capacity(st.pixels.len());
+        for px in st.pixels.chunks_exact(4) {
+            rgba.push(px[2]); // R
+            rgba.push(px[1]); // G
+            rgba.push(px[0]); // B
+            rgba.push(px[3]); // A
+        }
+        let mut out = IoCursor::new(Vec::new());
+        image::write_buffer_with_format(
+            &mut out,
+            &rgba,
+            st.width,
+            st.height,
+            ColorType::Rgba8,
+            ImageFormat::Png,
+        )
+        .map_err(|e| invalid(format!("png encode failed: {e}")))?;
+        Ok(out.into_inner())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blit_bgra_tile(
+    fb: &mut [u8],
+    fb_stride: usize,
+    tx: u32,
+    ty: u32,
+    tw: u32,
+    th: u32,
+    stride: u32,
+    data: &[u8],
+) -> Result<(), DtDecodeError> {
+    let row_bytes = (tw as usize)
+        .checked_mul(4)
+        .ok_or_else(|| invalid("tile row overflow"))?;
+    if (stride as usize) < row_bytes {
+        return Err(invalid("tile stride smaller than width*4"));
+    }
+    let needed = (stride as usize)
+        .checked_mul(th as usize)
+        .ok_or_else(|| invalid("tile size overflow"))?;
+    if data.len() < needed {
+        return Err(invalid("raw tile data truncated"));
+    }
+    for row in 0..(th as usize) {
+        let src_off = row * (stride as usize);
+        let dst_off = ((ty as usize) + row) * fb_stride + (tx as usize) * 4;
+        fb[dst_off..dst_off + row_bytes].copy_from_slice(&data[src_off..src_off + row_bytes]);
+    }
+    Ok(())
 }
 
 fn validate_dims(width: u32, height: u32) -> Result<(), DtDecodeError> {
@@ -400,14 +548,36 @@ fn wrap_client_msg(msg_type: u8, payload: &[u8]) -> Vec<u8> {
 /// Encodes a `ClientHello` handshake requesting `RawBgra` at the given Retina geometry.
 #[uniffi::export]
 pub fn dt_encode_client_hello(width: u32, height: u32, scale_x100: u16) -> Vec<u8> {
+    dt_encode_client_hello_with_options(width, height, scale_x100, 0, true)
+}
+
+/// Encodes a `ClientHello` handshake with explicit preferred tile encoding
+/// (`0` = RawBgra, `1` = ZlibBgra, `2` = Jpeg, `3` = Webp) and optional audio capture.
+#[uniffi::export]
+pub fn dt_encode_client_hello_with_options(
+    width: u32,
+    height: u32,
+    scale_x100: u16,
+    preferred_encoding: u8,
+    enable_audio: bool,
+) -> Vec<u8> {
+    let enc = if preferred_encoding <= 3 {
+        preferred_encoding
+    } else {
+        0
+    };
+    let mut caps = CAP_RAW_BGRA | CAP_ZLIB_BGRA | CAP_JPEG | CAP_WEBP | CAP_RESIZE | CAP_CLIPBOARD;
+    if enable_audio {
+        caps |= CAP_AUDIO_OPUS;
+    }
     let mut p = Vec::with_capacity(18);
     p.extend_from_slice(&DISPLAY_PROTO_VERSION.to_be_bytes());
     p.extend_from_slice(&width.clamp(320, MAX_DISPLAY_DIMENSION).to_be_bytes());
     p.extend_from_slice(&height.clamp(240, MAX_DISPLAY_DIMENSION).to_be_bytes());
     p.extend_from_slice(&scale_x100.clamp(100, 300).to_be_bytes());
-    p.push(0); // TileEncoding::RawBgra
+    p.push(enc);
     p.push(0); // reserved
-    p.extend_from_slice(&(CAP_RAW_BGRA | CAP_RESIZE | CAP_CLIPBOARD).to_be_bytes());
+    p.extend_from_slice(&caps.to_be_bytes());
     wrap_client_msg(MSG_CLIENT_HELLO, &p)
 }
 
@@ -540,6 +710,23 @@ pub fn dt_pty_ws_url(base_url: String, desktop_id: String, cols: u16, rows: u16)
     Some(format!(
         "{ws_base}/api/v1/desktops/{id}/pty?cols={c}&rows={r}"
     ))
+}
+
+/// Converts a Step Into Run terminal URL (e.g. `http://127.0.0.1:41234` or
+/// `ws://127.0.0.1:41234/ws`) into its sibling `/display` binary WebSocket URL.
+#[uniffi::export]
+pub fn dt_step_into_run_display_ws_url(terminal_url: String) -> Option<String> {
+    let ws_base = ws_base_url(&terminal_url)?;
+    let trimmed = ws_base
+        .split('?')
+        .next()
+        .unwrap_or(&ws_base)
+        .trim_end_matches('/');
+    let root = trimmed.strip_suffix("/ws").unwrap_or(trimmed);
+    if root.is_empty() {
+        return None;
+    }
+    Some(format!("{root}/display"))
 }
 
 fn ws_base_url(base_url: &str) -> Option<String> {
@@ -777,5 +964,111 @@ mod tests {
         let ping = dt_encode_ping(42);
         assert_eq!(ping[0], MSG_PING);
         assert_eq!(u32::from_be_bytes([ping[2], ping[3], ping[4], ping[5]]), 8);
+
+        assert_eq!(
+            dt_step_into_run_display_ws_url("http://127.0.0.1:49100".into()),
+            Some("ws://127.0.0.1:49100/display".into())
+        );
+        assert_eq!(
+            dt_step_into_run_display_ws_url("wss://host.ts.net:49100/ws?cols=120".into()),
+            Some("wss://host.ts.net:49100/display".into())
+        );
+
+        let hello_wan = dt_encode_client_hello_with_options(1920, 1080, 200, 2, true);
+        assert_eq!(hello_wan[0], MSG_CLIENT_HELLO);
+        assert_eq!(hello_wan[DISPLAY_HEADER_SIZE + 12], 2); // Jpeg
+    }
+
+    #[test]
+    fn decodes_zlib_jpeg_webp_audio_and_exports_png() {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        let dec = DtDesktopDecoder::new();
+        let bgra = vec![
+            0x20, 0x40, 0x80, 0xFF, 0x20, 0x40, 0x80, 0xFF, // row 0
+            0x10, 0x30, 0x90, 0xFF, 0x10, 0x30, 0x90, 0xFF, // row 1
+        ];
+        // ZlibBgra tile
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+        z.write_all(&bgra).unwrap();
+        let zbytes = z.finish().unwrap();
+
+        let make_frame = |enc: u8, stride: u32, payload: &[u8]| {
+            let mut ft = Vec::new();
+            ft.extend_from_slice(&1u64.to_be_bytes());
+            ft.extend_from_slice(&100u64.to_be_bytes());
+            ft.extend_from_slice(&2u32.to_be_bytes());
+            ft.extend_from_slice(&2u32.to_be_bytes());
+            ft.extend_from_slice(&100u16.to_be_bytes());
+            ft.extend_from_slice(&1u16.to_be_bytes());
+            ft.extend_from_slice(&0u32.to_be_bytes());
+            ft.extend_from_slice(&0u32.to_be_bytes());
+            ft.extend_from_slice(&2u32.to_be_bytes());
+            ft.extend_from_slice(&2u32.to_be_bytes());
+            ft.extend_from_slice(&stride.to_be_bytes());
+            ft.push(enc);
+            ft.push(0);
+            ft.extend_from_slice(&0u16.to_be_bytes());
+            ft.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            ft.extend_from_slice(payload);
+            build_server_envelope(MSG_FRAME_TILES, &ft)
+        };
+
+        dec.apply_server_frame(make_frame(1, 8, &zbytes)).unwrap();
+        assert_eq!(dec.copy_region_bgra(0, 0, 2, 2), bgra);
+
+        let png = dec.framebuffer_png().unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // JPEG tile
+        let rgb = vec![0x80, 0x40, 0x20, 0x80, 0x40, 0x20, 0x90, 0x30, 0x10, 0x90, 0x30, 0x10];
+        let mut jpg_buf = IoCursor::new(Vec::new());
+        image::write_buffer_with_format(&mut jpg_buf, &rgb, 2, 2, ColorType::Rgb8, ImageFormat::Jpeg)
+            .unwrap();
+        dec.apply_server_frame(make_frame(2, 0, &jpg_buf.into_inner()))
+            .unwrap();
+
+        // WebP tile
+        let rgba = vec![
+            0x80, 0x40, 0x20, 0xFF, 0x80, 0x40, 0x20, 0xFF, 0x90, 0x30, 0x10, 0xFF, 0x90, 0x30,
+            0x10, 0xFF,
+        ];
+        let mut webp_buf = IoCursor::new(Vec::new());
+        image::write_buffer_with_format(
+            &mut webp_buf,
+            &rgba,
+            2,
+            2,
+            ColorType::Rgba8,
+            ImageFormat::WebP,
+        )
+        .unwrap();
+        dec.apply_server_frame(make_frame(3, 0, &webp_buf.into_inner()))
+            .unwrap();
+
+        // Audio packet
+        let mut ap = Vec::new();
+        ap.extend_from_slice(&555u64.to_be_bytes());
+        ap.extend_from_slice(&48_000u32.to_be_bytes());
+        ap.push(2); // stereo
+        ap.push(1); // PCM S16LE
+        ap.extend_from_slice(&0u16.to_be_bytes());
+        ap.extend_from_slice(&4u32.to_be_bytes());
+        ap.extend_from_slice(&[1, 2, 3, 4]);
+        let ev = dec
+            .apply_server_frame(build_server_envelope(MSG_AUDIO_PACKET, &ap))
+            .unwrap();
+        assert_eq!(
+            ev,
+            DtServerEvent::AudioPacket {
+                timestamp_us: 555,
+                sample_rate: 48_000,
+                channels: 2,
+                codec: 1,
+                data: vec![1, 2, 3, 4],
+            }
+        );
     }
 }

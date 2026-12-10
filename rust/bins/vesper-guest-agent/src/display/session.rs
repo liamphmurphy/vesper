@@ -3,16 +3,22 @@
 //! backpressure, and dispatches live resize, pointer, keyboard, clipboard, and
 //! ping requests.
 
+use std::io::{Cursor as IoCursor, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use tokio::io::{AsyncRead, AsyncWrite};
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+use image::codecs::jpeg::JpegEncoder;
+use image::{ColorType, ImageEncoder, ImageFormat};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use vesper_guest_proto::display::{
-    DISPLAY_PROTO_VERSION, DisplayClientMsg, DisplayServerMsg, FrameTiles, PixelFormat, ScrollAxis,
+    AudioCodec, CAP_AUDIO_OPUS, CAP_JPEG, CAP_WEBP, CAP_ZLIB_BGRA, DISPLAY_PROTO_VERSION,
+    DisplayClientMsg, DisplayServerMsg, FrameTiles, PixelFormat, ScrollAxis, Tile, TileEncoding,
     read_client_msg, write_server_msg,
 };
 
@@ -20,6 +26,11 @@ use crate::display::wayland::{DisplayBackend, DisplayGeometry};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const ADAPTIVE_JPEG_QUALITY: u8 = 78;
+const AUDIO_SAMPLE_RATE: u32 = 48_000;
+const AUDIO_CHANNELS: u8 = 2;
+/// 20ms stereo 16-bit PCM packet = 48000 * 2 * 2 / 50 = 3840 bytes.
+const AUDIO_PACKET_BYTES: usize = 3840;
 
 /// Internal command queued from the async reader task to the dedicated blocking
 /// Wayland worker thread.
@@ -85,8 +96,16 @@ pub async fn serve_display_conn<C>(
             width,
             height,
             scale_x100,
-            ..
-        })) => (proto_version, width, height, scale_x100),
+            preferred_encoding,
+            capabilities: client_caps,
+        })) => (
+            proto_version,
+            width,
+            height,
+            scale_x100,
+            preferred_encoding,
+            client_caps,
+        ),
         Ok(Ok(_)) => {
             let _ = write_server_msg(
                 &mut writer,
@@ -108,7 +127,7 @@ pub async fn serve_display_conn<C>(
         }
     };
 
-    let (client_ver, req_w, req_h, req_scale) = hello;
+    let (client_ver, req_w, req_h, req_scale, preferred_encoding, client_caps) = hello;
     if client_ver != DISPLAY_PROTO_VERSION {
         let _ = write_server_msg(
             &mut writer,
@@ -125,7 +144,8 @@ pub async fn serve_display_conn<C>(
 
     // Apply initial geometry if the backend supports resize.
     let (geom, caps) = {
-        let initial_caps = backend.capabilities();
+        let initial_caps =
+            backend.capabilities() | CAP_ZLIB_BGRA | CAP_JPEG | CAP_WEBP | CAP_AUDIO_OPUS;
         let geom = if req_w > 0 && req_h > 0 {
             match backend.resize(req_w, req_h, req_scale.max(100)) {
                 Ok(g) => g,
@@ -156,13 +176,27 @@ pub async fn serve_display_conn<C>(
 
     // Bounded outbound channels:
     // - `ctrl_tx`: control messages (Pong, Clipboard, ErrorNotice) are never dropped.
+    // - `audio_tx`: capacity 8 (~160ms) so audio stays low-latency without stalling frames.
     // - `frame_tx`: capacity 2 so slow WAN clients trigger stale-frame dropping
     //   instead of unbounded guest memory growth.
     let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<DisplayServerMsg>(32);
+    let (audio_tx, mut audio_rx) = mpsc::channel::<DisplayServerMsg>(8);
     let (frame_tx, mut frame_rx) = mpsc::channel::<DisplayServerMsg>(2);
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<WorkerCmd>(128);
     let session_cancel = cancel.child_token();
     let keyframe_needed = Arc::new(AtomicBool::new(true));
+
+    // Optional guest audio monitor capture (PipeWire `pw-cat` -> PCM S16LE packets)
+    // when the client advertises audio support. Silently exits if no audio server exists.
+    let audio_task = if (client_caps & CAP_AUDIO_OPUS) != 0 {
+        let audio_cancel = session_cancel.clone();
+        let tx = audio_tx.clone();
+        Some(tokio::spawn(async move {
+            pump_guest_audio(tx, audio_cancel).await;
+        }))
+    } else {
+        None
+    };
 
     // Writer task serializes all outbound frames onto the socket.
     let writer_cancel = session_cancel.clone();
@@ -172,6 +206,7 @@ pub async fn serve_display_conn<C>(
                 biased;
                 () = writer_cancel.cancelled() => break,
                 msg = ctrl_rx.recv() => msg,
+                msg = audio_rx.recv() => msg,
                 msg = frame_rx.recv() => msg,
             };
             let Some(msg) = next_msg else {
@@ -189,8 +224,12 @@ pub async fn serve_display_conn<C>(
     let worker_ctrl_tx = ctrl_tx.clone();
     let worker_frame_tx = frame_tx.clone();
     let worker_keyframe = Arc::clone(&keyframe_needed);
+    let can_adapt_jpeg = (client_caps & CAP_JPEG) != 0;
     let worker_task = tokio::task::spawn_blocking(move || {
         let mut seq: u64 = 0;
+        let mut active_encoding = preferred_encoding;
+        let mut drop_streak: u32 = 0;
+        let mut smooth_streak: u32 = 0;
         let mut last_capture = std::time::Instant::now()
             .checked_sub(FRAME_INTERVAL)
             .unwrap_or_else(std::time::Instant::now);
@@ -265,18 +304,41 @@ pub async fn serve_display_conn<C>(
                     Ok(Some(captured)) => {
                         worker_keyframe.store(false, Ordering::SeqCst);
                         seq = seq.saturating_add(1);
+                        let tiles = encode_tiles(captured.tiles, active_encoding);
                         let msg = DisplayServerMsg::FrameTiles(FrameTiles {
                             seq,
                             timestamp_us: captured.timestamp_us,
                             width: captured.width,
                             height: captured.height,
                             scale_x100: captured.scale_x100,
-                            tiles: captured.tiles,
+                            tiles,
                         });
                         // Drop stale frames if the outbound channel is full (backpressure),
-                        // but preserve keyframe requests so the next capture sends a clean full frame.
-                        if worker_frame_tx.try_send(msg).is_err() && need_kf {
-                            worker_keyframe.store(true, Ordering::SeqCst);
+                        // preserve keyframe requests, and adapt down to JPEG on sustained
+                        // WAN congestion when the viewer advertised CAP_JPEG.
+                        if worker_frame_tx.try_send(msg).is_err() {
+                            if need_kf {
+                                worker_keyframe.store(true, Ordering::SeqCst);
+                            }
+                            smooth_streak = 0;
+                            drop_streak = drop_streak.saturating_add(1);
+                            if can_adapt_jpeg
+                                && drop_streak >= 3
+                                && matches!(
+                                    active_encoding,
+                                    TileEncoding::RawBgra | TileEncoding::ZlibBgra
+                                )
+                            {
+                                active_encoding = TileEncoding::Jpeg;
+                                drop_streak = 0;
+                            }
+                        } else {
+                            drop_streak = 0;
+                            smooth_streak = smooth_streak.saturating_add(1);
+                            if smooth_streak >= 120 && active_encoding != preferred_encoding {
+                                active_encoding = preferred_encoding;
+                                smooth_streak = 0;
+                            }
                         }
                     }
                     Ok(None) => {}
@@ -410,7 +472,233 @@ pub async fn serve_display_conn<C>(
     let _ = cmd_tx.try_send(WorkerCmd::Shutdown);
     drop(cmd_tx);
     drop(ctrl_tx);
+    drop(audio_tx);
     drop(frame_tx);
+    if let Some(task) = audio_task {
+        let _ = task.await;
+    }
     let _ = worker_task.await;
     let _ = writer_task.await;
+}
+
+/// Re-encodes `RawBgra` tiles into the negotiated wire codec (`ZlibBgra`, `Jpeg`, or `Webp`),
+/// falling back cleanly to the original raw tile if encoding fails or produces a larger buffer.
+pub(crate) fn encode_tiles(tiles: Vec<Tile>, target: TileEncoding) -> Vec<Tile> {
+    if target == TileEncoding::RawBgra {
+        return tiles;
+    }
+    tiles
+        .into_iter()
+        .map(|tile| encode_one_tile(tile, target))
+        .collect()
+}
+
+fn encode_one_tile(tile: Tile, target: TileEncoding) -> Tile {
+    if tile.encoding != TileEncoding::RawBgra || tile.width == 0 || tile.height == 0 {
+        return tile;
+    }
+    match target {
+        TileEncoding::RawBgra => tile,
+        TileEncoding::ZlibBgra => {
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+            if enc.write_all(&tile.data).is_ok()
+                && let Ok(compressed) = enc.finish()
+                && compressed.len() < tile.data.len()
+            {
+                return Tile {
+                    encoding: TileEncoding::ZlibBgra,
+                    data: Bytes::from(compressed),
+                    ..tile
+                };
+            }
+            tile
+        }
+        TileEncoding::Jpeg => {
+            let Some(rgb) = bgra_tile_to_rgb(&tile) else {
+                return tile;
+            };
+            let mut out = Vec::new();
+            let enc = JpegEncoder::new_with_quality(&mut out, ADAPTIVE_JPEG_QUALITY);
+            if enc
+                .write_image(&rgb, tile.width, tile.height, ColorType::Rgb8.into())
+                .is_ok()
+                && !out.is_empty()
+            {
+                return Tile {
+                    stride: 0,
+                    encoding: TileEncoding::Jpeg,
+                    data: Bytes::from(out),
+                    ..tile
+                };
+            }
+            tile
+        }
+        TileEncoding::Webp => {
+            let Some(rgba) = bgra_tile_to_rgba(&tile) else {
+                return tile;
+            };
+            let mut out = IoCursor::new(Vec::new());
+            if image::write_buffer_with_format(
+                &mut out,
+                &rgba,
+                tile.width,
+                tile.height,
+                ColorType::Rgba8,
+                ImageFormat::WebP,
+            )
+            .is_ok()
+            {
+                let bytes = out.into_inner();
+                if !bytes.is_empty() {
+                    return Tile {
+                        stride: 0,
+                        encoding: TileEncoding::Webp,
+                        data: Bytes::from(bytes),
+                        ..tile
+                    };
+                }
+            }
+            tile
+        }
+    }
+}
+
+fn bgra_tile_to_rgb(tile: &Tile) -> Option<Vec<u8>> {
+    let w = usize::try_from(tile.width).ok()?;
+    let h = usize::try_from(tile.height).ok()?;
+    let stride = usize::try_from(tile.stride).ok()?;
+    let row_bytes = w.checked_mul(4)?;
+    if stride < row_bytes || tile.data.len() < stride.checked_mul(h)? {
+        return None;
+    }
+    let mut rgb = Vec::with_capacity(w.checked_mul(h)?.checked_mul(3)?);
+    for row in 0..h {
+        let base = row * stride;
+        let line = tile.data.get(base..base + row_bytes)?;
+        for px in line.chunks_exact(4) {
+            rgb.push(px[2]); // R
+            rgb.push(px[1]); // G
+            rgb.push(px[0]); // B
+        }
+    }
+    Some(rgb)
+}
+
+fn bgra_tile_to_rgba(tile: &Tile) -> Option<Vec<u8>> {
+    let w = usize::try_from(tile.width).ok()?;
+    let h = usize::try_from(tile.height).ok()?;
+    let stride = usize::try_from(tile.stride).ok()?;
+    let row_bytes = w.checked_mul(4)?;
+    if stride < row_bytes || tile.data.len() < stride.checked_mul(h)? {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(w.checked_mul(h)?.checked_mul(4)?);
+    for row in 0..h {
+        let base = row * stride;
+        let line = tile.data.get(base..base + row_bytes)?;
+        for px in line.chunks_exact(4) {
+            rgba.push(px[2]); // R
+            rgba.push(px[1]); // G
+            rgba.push(px[0]); // B
+            rgba.push(px[3]); // A
+        }
+    }
+    Some(rgba)
+}
+
+/// Captures PipeWire default monitor audio as 48 kHz stereo S16LE PCM packets
+/// whenever `pw-cat` is present in the guest desktop image. Silently exits if
+/// PipeWire is unavailable so minimal rootfs images remain unaffected.
+async fn pump_guest_audio(tx: mpsc::Sender<DisplayServerMsg>, cancel: CancellationToken) {
+    let mut cmd = tokio::process::Command::new("pw-cat");
+    cmd.args([
+        "--record",
+        "--raw",
+        "--rate",
+        "48000",
+        "--channels",
+        "2",
+        "--format",
+        "s16",
+        "-",
+    ])
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::null());
+    let Ok(mut child) = cmd.spawn() else {
+        return;
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.start_kill();
+        return;
+    };
+    let mut buf = vec![0u8; AUDIO_PACKET_BYTES];
+    loop {
+        let read_res = tokio::select! {
+            () = cancel.cancelled() => break,
+            res = stdout.read(&mut buf) => res,
+        };
+        match read_res {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let pkt = DisplayServerMsg::AudioPacket {
+                    timestamp_us: now_us(),
+                    sample_rate: AUDIO_SAMPLE_RATE,
+                    channels: AUDIO_CHANNELS,
+                    codec: AudioCodec::PcmS16Le,
+                    data: Bytes::copy_from_slice(&buf[..n]),
+                };
+                // Drop oldest/overflow audio smoothly rather than stalling display frames.
+                let _ = tx.try_send(pkt);
+            }
+        }
+    }
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+}
+
+#[cfg(test)]
+mod codec_tests {
+    use super::*;
+
+    fn sample_tile() -> Tile {
+        let w = 16u32;
+        let h = 16u32;
+        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                bgra.push(((x * 16) & 0xff) as u8); // B
+                bgra.push(((y * 16) & 0xff) as u8); // G
+                bgra.push(0x90); // R
+                bgra.push(0xff); // A
+            }
+        }
+        Tile {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+            stride: w * 4,
+            encoding: TileEncoding::RawBgra,
+            data: Bytes::from(bgra),
+        }
+    }
+
+    #[test]
+    fn encodes_zlib_jpeg_and_webp_tiles() {
+        let raw = sample_tile();
+        let zlib = encode_one_tile(raw.clone(), TileEncoding::ZlibBgra);
+        assert_eq!(zlib.encoding, TileEncoding::ZlibBgra);
+        assert!(zlib.data.len() < raw.data.len());
+
+        let jpeg = encode_one_tile(raw.clone(), TileEncoding::Jpeg);
+        assert_eq!(jpeg.encoding, TileEncoding::Jpeg);
+        assert_eq!(jpeg.stride, 0);
+        assert!(jpeg.data.starts_with(&[0xff, 0xd8]));
+
+        let webp = encode_one_tile(raw, TileEncoding::Webp);
+        assert_eq!(webp.encoding, TileEncoding::Webp);
+        assert_eq!(webp.stride, 0);
+        assert!(webp.data.starts_with(b"RIFF"));
+    }
 }
