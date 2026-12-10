@@ -281,14 +281,70 @@ struct MarkdownView: View {
 }
 
 /// The last parse, so a body re-evaluation (find, hover, a store update) doesn't parse again.
+/// During streaming, caches the parsed blocks of any stable top-level prefix so 40 Hz ticks only
+/// re-parse the active trailing block instead of the entire growing reply.
 @MainActor
 final class ParsedMarkdown {
     private var key: (markdown: String, chat: Bool, citations: [Int])?
     private var document = MarkdownDocument(blocks: [])
+    private var stablePrefix = ""
+    private var stableBlocks: [MarkdownBlock] = []
+    private var stableChat = false
+    private var stableCitations: [Int] = []
 
     func document(_ markdown: String, chat: Bool, citations: [Int]) -> MarkdownDocument {
         if let key, key.markdown == markdown, key.chat == chat, key.citations == citations { return document }
-        document = MarkdownParser.parse(markdown, chat: chat, citations: citations)
+
+        if !stablePrefix.isEmpty,
+           chat == stableChat,
+           citations == stableCitations,
+           markdown.hasPrefix(stablePrefix) {
+            let tail = String(markdown.dropFirst(stablePrefix.count))
+            if !tail.contains("[^") && !tail.contains("]:") {
+                let tailSplit = Int(mdSplitStableStreamingPrefix(markdown: tail))
+                let liveTail: String
+                if tailSplit > 0, tailSplit <= tail.utf8.count {
+                    let splitIdx = tail.utf8.index(tail.utf8.startIndex, offsetBy: tailSplit)
+                    let newlyStable = String(tail[..<splitIdx])
+                    liveTail = String(tail[splitIdx...])
+                    let newlyStableDoc = MarkdownParser.parse(newlyStable, chat: chat, citations: citations)
+                    stableBlocks.append(contentsOf: newlyStableDoc.blocks)
+                    stablePrefix.append(newlyStable)
+                } else {
+                    liveTail = tail
+                }
+                let liveDoc = liveTail.isEmpty
+                    ? MarkdownDocument(blocks: [])
+                    : MarkdownParser.parse(liveTail, chat: chat, citations: citations)
+                document = MarkdownDocument(
+                    blocks: stableBlocks + liveDoc.blocks,
+                    footnotes: liveDoc.footnotes
+                )
+                key = (markdown, chat, citations)
+                return document
+            }
+        }
+
+        let split = Int(mdSplitStableStreamingPrefix(markdown: markdown))
+        if split > 0, split <= markdown.utf8.count {
+            let splitIdx = markdown.utf8.index(markdown.utf8.startIndex, offsetBy: split)
+            let prefix = String(markdown[..<splitIdx])
+            let tail = String(markdown[splitIdx...])
+            let prefixDoc = MarkdownParser.parse(prefix, chat: chat, citations: citations)
+            let tailDoc = MarkdownParser.parse(tail, chat: chat, citations: citations)
+            stablePrefix = prefix
+            stableBlocks = prefixDoc.blocks
+            stableChat = chat
+            stableCitations = citations
+            document = MarkdownDocument(
+                blocks: prefixDoc.blocks + tailDoc.blocks,
+                footnotes: tailDoc.footnotes
+            )
+        } else {
+            stablePrefix = ""
+            stableBlocks = []
+            document = MarkdownParser.parse(markdown, chat: chat, citations: citations)
+        }
         key = (markdown, chat, citations)
         return document
     }

@@ -32,6 +32,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use futures_util::future::BoxFuture;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
@@ -378,6 +379,11 @@ pub trait CodeGraphIndex: Send + Sync {
     fn query_definition(&self, q: &DefinitionQuery) -> DefinitionResult;
     fn query_callers(&self, q: &CallersQuery) -> CallersResult;
     fn query_search<'a>(&'a self, ctx: &'a Ctx, q: &'a SearchQuery) -> BoxFuture<'a, SearchResult>;
+    /// Optional synchronous search entry point so callers with an `Arc<dyn CodeGraphIndex>`
+    /// can offload CPU-bound search work via `tokio::task::spawn_blocking`.
+    fn query_search_blocking(&self, _q: &SearchQuery) -> Option<SearchResult> {
+        None
+    }
     /// Tightest non-package declaration enclosing `line` (1-based) in `file`.
     fn enclosing_symbol(&self, _file: &str, _line: usize) -> Option<EnclosingSymbolRef> {
         None
@@ -426,6 +432,9 @@ struct LruCacheInner {
     /// Keys ordered from most-recently used (front) to least-recently used (back).
     order: Vec<String>,
     items: HashMap<String, Arc<dyn CodeGraphIndex>>,
+    /// Latest dirty working-tree overlay per base `repo_key@commit`, keyed by
+    /// SHA-256 fingerprint of sorted dirty contents and deleted paths.
+    overlays: HashMap<String, ([u8; 32], Arc<dyn CodeGraphIndex>)>,
 }
 
 /// Bounded, thread-safe LRU cache of base commit indexes keyed by
@@ -452,6 +461,7 @@ impl CodeGraphCache {
                 max_entries: cap,
                 order: Vec::with_capacity(cap),
                 items: HashMap::with_capacity(cap),
+                overlays: HashMap::with_capacity(cap),
             }),
         }
     }
@@ -474,6 +484,7 @@ impl CodeGraphCache {
             return;
         }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.overlays.remove(key);
         if let Some(pos) = inner.order.iter().position(|k| k == key) {
             let k = inner.order.remove(pos);
             inner.order.insert(0, k);
@@ -485,9 +496,65 @@ impl CodeGraphCache {
         while inner.order.len() > inner.max_entries {
             if let Some(oldest) = inner.order.pop() {
                 inner.items.remove(&oldest);
+                inner.overlays.remove(&oldest);
             }
         }
     }
+
+    pub fn get_overlay(
+        &self,
+        key: &str,
+        fingerprint: &[u8; 32],
+    ) -> Option<Arc<dyn CodeGraphIndex>> {
+        if key.is_empty() {
+            return None;
+        }
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (fp, idx) = inner.overlays.get(key)?;
+        if fp == fingerprint {
+            Some(Arc::clone(idx))
+        } else {
+            None
+        }
+    }
+
+    pub fn put_overlay(&self, key: &str, fingerprint: [u8; 32], idx: Arc<dyn CodeGraphIndex>) {
+        if key.is_empty() {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.items.contains_key(key) {
+            inner.overlays.insert(key.to_string(), (fingerprint, idx));
+        }
+    }
+}
+
+fn overlay_fingerprint(dirty: &[FileEntry], deleted: &[String]) -> [u8; 32] {
+    let mut dirty_sorted: Vec<(&str, &[u8])> = dirty
+        .iter()
+        .map(|f| (f.path.as_str(), f.content.as_slice()))
+        .collect();
+    dirty_sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+    let mut deleted_sorted: Vec<&str> = deleted.iter().map(String::as_str).collect();
+    deleted_sorted.sort_unstable();
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"dirty:");
+    hasher.update((dirty_sorted.len() as u64).to_le_bytes());
+    for (path, content) in dirty_sorted {
+        hasher.update((path.len() as u64).to_le_bytes());
+        hasher.update(path.as_bytes());
+        hasher.update((content.len() as u64).to_le_bytes());
+        hasher.update(content);
+    }
+    hasher.update(b"deleted:");
+    hasher.update((deleted_sorted.len() as u64).to_le_bytes());
+    for path in deleted_sorted {
+        hasher.update((path.len() as u64).to_le_bytes());
+        hasher.update(path.as_bytes());
+    }
+    hasher.finalize().into()
 }
 
 // ---------------------------------------------------------------------------
@@ -782,7 +849,11 @@ impl Runner {
                     "symbols" => {
                         let params: SymbolsQuery = decode_job_params(&job.params)
                             .map_err(|e| format!("invalid symbols params: {e}"))?;
-                        let mut res = idx.query_symbols(&params);
+                        let idx_clone = Arc::clone(&idx);
+                        let mut res =
+                            tokio::task::spawn_blocking(move || idx_clone.query_symbols(&params))
+                                .await
+                                .map_err(|e| format!("codegraph symbols task failed: {e}"))?;
                         res.cache_hit = cache_hit;
                         serde_json::to_value(res)
                             .map_err(|e| format!("marshal codegraph result: {e}"))
@@ -790,19 +861,40 @@ impl Runner {
                     "definition" => {
                         let params: DefinitionQuery = decode_job_params(&job.params)
                             .map_err(|e| format!("invalid definition params: {e}"))?;
-                        serde_json::to_value(idx.query_definition(&params))
+                        let idx_clone = Arc::clone(&idx);
+                        let res = tokio::task::spawn_blocking(move || {
+                            idx_clone.query_definition(&params)
+                        })
+                        .await
+                        .map_err(|e| format!("codegraph definition task failed: {e}"))?;
+                        serde_json::to_value(res)
                             .map_err(|e| format!("marshal codegraph result: {e}"))
                     }
                     "callers" => {
                         let params: CallersQuery = decode_job_params(&job.params)
                             .map_err(|e| format!("invalid callers params: {e}"))?;
-                        serde_json::to_value(idx.query_callers(&params))
+                        let idx_clone = Arc::clone(&idx);
+                        let res =
+                            tokio::task::spawn_blocking(move || idx_clone.query_callers(&params))
+                                .await
+                                .map_err(|e| format!("codegraph callers task failed: {e}"))?;
+                        serde_json::to_value(res)
                             .map_err(|e| format!("marshal codegraph result: {e}"))
                     }
                     "search" => {
                         let params: SearchQuery = decode_job_params(&job.params)
                             .map_err(|e| format!("invalid search params: {e}"))?;
-                        let mut res = idx.query_search(qctx, &params).await;
+                        let idx_clone = Arc::clone(&idx);
+                        let params_clone = params.clone();
+                        let blocking = tokio::task::spawn_blocking(move || {
+                            idx_clone.query_search_blocking(&params_clone)
+                        })
+                        .await
+                        .map_err(|e| format!("codegraph search task failed: {e}"))?;
+                        let mut res = match blocking {
+                            Some(r) => r,
+                            None => idx.query_search(qctx, &params).await,
+                        };
                         res.cache_hit = cache_hit;
                         serde_json::to_value(res)
                             .map_err(|e| format!("marshal codegraph result: {e}"))
@@ -824,7 +916,7 @@ impl Runner {
         dir: &str,
         env: &HashMap<String, String>,
     ) -> Result<(Arc<dyn CodeGraphIndex>, bool), String> {
-        let Some(engine) = self.code_graph.as_deref() else {
+        let Some(engine) = self.code_graph.as_ref().map(Arc::clone) else {
             return Err("codegraph engine not configured".to_string());
         };
         let repo_key = format!("{ws}:{dir}");
@@ -836,9 +928,9 @@ impl Runner {
             }
             let (commit, dirty, deleted) = git_state_local(ctx, &root).await;
             let fetcher = LocalFetcher { root };
-            return resolve_code_graph_with_fetchers(
+            return resolve_code_graph_with_engine(
                 ctx,
-                engine,
+                EngineRef::Shared(engine),
                 &self.code_graph_cache,
                 &repo_key,
                 &commit,
@@ -869,9 +961,9 @@ git -c core.quotepath=false status --porcelain -uall 2>/dev/null || true\n";
             dir,
             env,
         };
-        resolve_code_graph_with_fetchers(
+        resolve_code_graph_with_engine(
             ctx,
-            engine,
+            EngineRef::Shared(engine),
             &self.code_graph_cache,
             &repo_key,
             &commit,
@@ -1103,7 +1195,7 @@ PY
         let (hits, truncated) =
             parse_ripgrep_json(exec_out.grep_raw.as_bytes(), DEFAULT_MAX_RAW_GREP_HITS);
         let (dirty, deleted) = parse_git_porcelain_paths(&exec_out.status_out);
-        let idx = match self.code_graph.as_deref() {
+        let idx = match self.code_graph.as_ref().map(Arc::clone) {
             Some(cg) => {
                 let repo_key = format!("{ws}:{dir}");
                 let fetcher = ExecFetcher {
@@ -1112,9 +1204,9 @@ PY
                     dir,
                     env,
                 };
-                match resolve_code_graph_with_fetchers(
+                match resolve_code_graph_with_engine(
                     ctx,
-                    cg,
+                    EngineRef::Shared(cg),
                     &self.code_graph_cache,
                     &repo_key,
                     &exec_out.commit,
@@ -1328,6 +1420,30 @@ PY
 // ---------------------------------------------------------------------------
 // Commit-cache & overlay resolution (Go `resolveCodeGraphWithFetchers`)
 
+enum EngineRef<'a> {
+    Borrowed(&'a dyn CodeGraphEngine),
+    Shared(Arc<dyn CodeGraphEngine>),
+}
+
+impl EngineRef<'_> {
+    async fn build_from_files(
+        &self,
+        commit: &str,
+        files: Vec<FileEntry>,
+    ) -> Result<Arc<dyn CodeGraphIndex>, String> {
+        match self {
+            Self::Shared(engine) => {
+                let engine = Arc::clone(engine);
+                let commit = commit.to_string();
+                tokio::task::spawn_blocking(move || engine.build_from_files(&commit, &files))
+                    .await
+                    .map_err(|e| format!("codegraph build task failed: {e}"))
+            }
+            Self::Borrowed(engine) => Ok(engine.build_from_files(commit, &files)),
+        }
+    }
+}
+
 /// Resolves the effective index for `repo_key`@`commit` using `cache` and
 /// `fetch`, reconstructing and caching the clean HEAD base on a dirty cold miss
 /// so uncommitted edits never poison the commit cache.
@@ -1335,6 +1451,30 @@ PY
 pub async fn resolve_code_graph_with_fetchers(
     ctx: &Ctx,
     engine: &dyn CodeGraphEngine,
+    cache: &CodeGraphCache,
+    repo_key: &str,
+    commit: &str,
+    dirty: &[String],
+    deleted: &[String],
+    fetch: &dyn CodeGraphFetcher,
+) -> Result<(Arc<dyn CodeGraphIndex>, bool), String> {
+    resolve_code_graph_with_engine(
+        ctx,
+        EngineRef::Borrowed(engine),
+        cache,
+        repo_key,
+        commit,
+        dirty,
+        deleted,
+        fetch,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_code_graph_with_engine(
+    ctx: &Ctx,
+    engine: EngineRef<'_>,
     cache: &CodeGraphCache,
     repo_key: &str,
     commit: &str,
@@ -1367,13 +1507,24 @@ pub async fn resolve_code_graph_with_fetchers(
         };
         let overlay_deleted =
             merge_missing_dirty_as_deleted(&supported_dirty, &dirty_entries, &supported_deleted);
-        return Ok((base.overlay(&dirty_entries, &overlay_deleted), true));
+        let fp = overlay_fingerprint(&dirty_entries, &overlay_deleted);
+        if let Some(cached) = cache.get_overlay(&key, &fp) {
+            return Ok((cached, true));
+        }
+        let base_clone = Arc::clone(&base);
+        let overlaid = tokio::task::spawn_blocking(move || {
+            base_clone.overlay(&dirty_entries, &overlay_deleted)
+        })
+        .await
+        .map_err(|e| format!("codegraph overlay task failed: {e}"))?;
+        cache.put_overlay(&key, fp, Arc::clone(&overlaid));
+        return Ok((overlaid, true));
     }
 
     let disk_entries = fetch.read_all(ctx).await?;
 
     if supported_dirty.is_empty() && supported_deleted.is_empty() {
-        let base = engine.build_from_files(commit, &disk_entries);
+        let base = engine.build_from_files(commit, disk_entries).await?;
         if !key.is_empty() {
             cache.put(&key, Arc::clone(&base));
         }
@@ -1422,17 +1573,26 @@ pub async fn resolve_code_graph_with_fetchers(
         }
 
         clean_entries.extend(head_entries);
-        let base = engine.build_from_files(commit, &clean_entries);
+        let base = engine.build_from_files(commit, clean_entries).await?;
         cache.put(&key, Arc::clone(&base));
         let overlay_deleted =
             merge_missing_dirty_as_deleted(&supported_dirty, &dirty_entries, &supported_deleted);
-        return Ok((base.overlay(&dirty_entries, &overlay_deleted), false));
+        let fp = overlay_fingerprint(&dirty_entries, &overlay_deleted);
+        let base_clone = Arc::clone(&base);
+        let overlaid = tokio::task::spawn_blocking(move || {
+            base_clone.overlay(&dirty_entries, &overlay_deleted)
+        })
+        .await
+        .map_err(|e| format!("codegraph overlay task failed: {e}"))?;
+        cache.put_overlay(&key, fp, Arc::clone(&overlaid));
+        return Ok((overlaid, false));
     }
 
     // Without a clean HEAD base (no commit or git cat-file unavailable), return
     // the working-tree index uncached so we never poison the commit cache.
     let wt_idx = engine
-        .build_from_files(commit, &disk_entries)
+        .build_from_files(commit, disk_entries)
+        .await?
         .with_dirty_files(changed_paths.len());
     Ok((wt_idx, false))
 }

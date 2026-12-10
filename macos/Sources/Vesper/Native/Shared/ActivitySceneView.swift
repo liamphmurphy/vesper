@@ -220,17 +220,17 @@ struct ActivitySceneView: View {
             if stopping { initial.setStopping(true, at: now) }
             box.transitioner = initial
         }
-        box.transitioner?.advance(to: now)
+        let blend = box.transitioner!.advanceFrame(to: now)
         let tr = box.transitioner!
         return SceneFrame(
             current: tr.current,
             currentClock: tr.currentClock,
-            currentOpacity: tr.currentOpacity(at: now),
-            currentScale: tr.currentScale(at: now),
+            currentOpacity: blend.currentOpacity,
+            currentScale: blend.currentScale,
             previous: tr.previous,
             previousClock: tr.previousClock,
-            previousOpacity: tr.previousOpacity(at: now),
-            previousScale: tr.previousScale(at: now)
+            previousOpacity: blend.previousOpacity,
+            previousScale: blend.previousScale
         )
     }
 

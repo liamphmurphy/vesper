@@ -5,6 +5,8 @@
 //! and ambiguous opener prefixes, strips silent fences (`followups`), and peeks live metadata
 //! (title, subtype, byte/line counts, and milestone chips) from unclosed rich-block fences.
 
+use std::sync::{Arc, Mutex};
+
 const RICH_FENCE_LANGUAGES: &[&str] = &[
     // Core visualization & interactive fences
     "chart",
@@ -154,6 +156,29 @@ fn streaming_prepare_for_display_impl(raw: &str) -> RbStreamingMarkdownDisplay {
         };
     }
 
+    // Fast path: if the buffer contains no 3+ fence opener anywhere, avoid allocating `Vec<&str>`
+    // and only check the final line for a 1–2 char partial fence delimiter.
+    if !raw.contains("```") && !raw.contains("~~~") {
+        if !raw.ends_with('\n') {
+            let last_line_start = raw.rfind('\n').map_or(0, |i| i + 1);
+            if is_partial_fence_delimiter_only(&raw[last_line_start..]) {
+                let prefix = if last_line_start == 0 {
+                    String::new()
+                } else {
+                    raw[..last_line_start - 1].trim_end().to_string()
+                };
+                return RbStreamingMarkdownDisplay {
+                    markdown: prefix,
+                    pending_rich_block: None,
+                };
+            }
+        }
+        return RbStreamingMarkdownDisplay {
+            markdown: raw.to_string(),
+            pending_rich_block: None,
+        };
+    }
+
     let lines: Vec<&str> = raw.split('\n').collect();
     let mut visible_lines: Vec<&str> = Vec::with_capacity(lines.len());
     let mut open_fence_char: Option<char> = None;
@@ -291,6 +316,325 @@ fn streaming_prepare_for_display_impl(raw: &str) -> RbStreamingMarkdownDisplay {
     RbStreamingMarkdownDisplay {
         markdown: base,
         pending_rich_block: None,
+    }
+}
+
+/// Incremental fence scanner used by `CsStreamStore` and `RbStreamingDisplayBuffer` so
+/// preparing streaming markdown scans only newly appended lines (O(|delta|)) rather than
+/// re-splitting and scanning the entire growing reply from line 0 on every flush/tick.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StreamingFenceState {
+    scanned_bytes: usize,
+    visible_prefix: String,
+    has_visible_lines: bool,
+    open_fence: Option<OpenFenceState>,
+    stripped_silent_fence: bool,
+}
+
+#[derive(Debug, Clone)]
+struct OpenFenceState {
+    ch: char,
+    len: usize,
+    lang: String,
+    visible_byte_start: usize,
+    body_raw_start: usize,
+}
+
+impl StreamingFenceState {
+    pub(crate) fn reset(&mut self) {
+        self.scanned_bytes = 0;
+        self.visible_prefix.clear();
+        self.has_visible_lines = false;
+        self.open_fence = None;
+        self.stripped_silent_fence = false;
+    }
+
+    fn push_visible_line(&mut self, line: &str) {
+        if self.has_visible_lines {
+            self.visible_prefix.push('\n');
+        }
+        self.visible_prefix.push_str(line);
+        self.has_visible_lines = true;
+    }
+
+    pub(crate) fn advance(&mut self, raw: &str) {
+        if raw.len() < self.scanned_bytes {
+            self.reset();
+        }
+        while let Some(rel_nl) = raw[self.scanned_bytes..].find('\n') {
+            let line = &raw[self.scanned_bytes..self.scanned_bytes + rel_nl];
+            let next_pos = self.scanned_bytes + rel_nl + 1;
+            self.process_complete_line(line, next_pos);
+            self.scanned_bytes = next_pos;
+        }
+    }
+
+    fn process_complete_line(&mut self, line: &str, next_pos: usize) {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if let Some(first) = trimmed.chars().next()
+            && (first == '`' || first == '~')
+        {
+            let run_len = trimmed.bytes().take_while(|&b| b == first as u8).count();
+            if run_len >= 3 {
+                let rest = trim_horizontal_whitespace(&trimmed[run_len..]);
+                if let Some(active) = &self.open_fence {
+                    if first == active.ch && run_len >= active.len && rest.is_empty() {
+                        if is_silent_fence(&active.lang) {
+                            self.stripped_silent_fence = true;
+                        } else {
+                            self.push_visible_line(line);
+                        }
+                        self.open_fence = None;
+                        return;
+                    }
+                } else if !(first == '`' && rest.contains('`')) {
+                    let lang = rest
+                        .split_whitespace()
+                        .next()
+                        .map(str::to_lowercase)
+                        .unwrap_or_default();
+                    let visible_byte_start = self.visible_prefix.len();
+                    if !is_silent_fence(&lang) {
+                        self.push_visible_line(line);
+                    }
+                    self.open_fence = Some(OpenFenceState {
+                        ch: first,
+                        len: run_len,
+                        lang,
+                        visible_byte_start,
+                        body_raw_start: next_pos,
+                    });
+                    return;
+                }
+            }
+        }
+        if self
+            .open_fence
+            .as_ref()
+            .is_none_or(|active| !is_silent_fence(&active.lang))
+        {
+            self.push_visible_line(line);
+        }
+    }
+
+    pub(crate) fn prepare(&self, raw: &str) -> RbStreamingMarkdownDisplay {
+        if raw.is_empty() {
+            return RbStreamingMarkdownDisplay {
+                markdown: String::new(),
+                pending_rich_block: None,
+            };
+        }
+
+        let trailing = &raw[self.scanned_bytes..];
+        let trimmed_trailing = trailing.trim_start_matches([' ', '\t']);
+        let trailing_fence = trimmed_trailing
+            .chars()
+            .next()
+            .filter(|&c| c == '`' || c == '~')
+            .and_then(|first| {
+                let run_len = trimmed_trailing
+                    .bytes()
+                    .take_while(|&b| b == first as u8)
+                    .count();
+                (run_len >= 3).then(|| {
+                    let rest = trim_horizontal_whitespace(&trimmed_trailing[run_len..]);
+                    (first, run_len, rest)
+                })
+            });
+
+        // Case 1: A fence was already open before `trailing`.
+        if let Some(active) = &self.open_fence {
+            // Does `trailing` close the active fence?
+            if let Some((first, run_len, rest)) = trailing_fence
+                && first == active.ch
+                && run_len >= active.len
+                && rest.is_empty()
+            {
+                let was_silent = is_silent_fence(&active.lang);
+                let stripped = self.stripped_silent_fence || was_silent;
+                if stripped {
+                    let mut out = self.visible_prefix.clone();
+                    if !was_silent {
+                        if self.has_visible_lines {
+                            out.push('\n');
+                        }
+                        out.push_str(trailing);
+                    }
+                    return RbStreamingMarkdownDisplay {
+                        markdown: out.trim_end().to_string(),
+                        pending_rich_block: None,
+                    };
+                }
+                return RbStreamingMarkdownDisplay {
+                    markdown: raw.to_string(),
+                    pending_rich_block: None,
+                };
+            }
+
+            if is_silent_fence(&active.lang) {
+                return RbStreamingMarkdownDisplay {
+                    markdown: self.visible_prefix[..active.visible_byte_start]
+                        .trim_end()
+                        .to_string(),
+                    pending_rich_block: None,
+                };
+            }
+
+            if is_rich_fence(&active.lang) {
+                let prefix = self.visible_prefix[..active.visible_byte_start]
+                    .trim_end()
+                    .to_string();
+                let raw_body = &raw[active.body_raw_start..];
+                let pending = inspect_pending_rich_block_impl(&active.lang, raw_body);
+                return RbStreamingMarkdownDisplay {
+                    markdown: prefix,
+                    pending_rich_block: Some(pending),
+                };
+            }
+
+            // Regular open code block: auto-close so syntax highlighting streams cleanly.
+            let mut base = if self.stripped_silent_fence {
+                let mut out = self.visible_prefix.clone();
+                if self.has_visible_lines {
+                    out.push('\n');
+                }
+                out.push_str(trailing);
+                out
+            } else {
+                raw.to_string()
+            };
+            if !base.ends_with('\n') {
+                base.push('\n');
+            }
+            for _ in 0..active.len {
+                base.push(active.ch);
+            }
+            return RbStreamingMarkdownDisplay {
+                markdown: base,
+                pending_rich_block: None,
+            };
+        }
+
+        // Case 2: No fence was open before `trailing`, check if `trailing` opens one.
+        if let Some((first, run_len, rest)) = trailing_fence
+            && !(first == '`' && rest.contains('`'))
+        {
+            let lang = rest
+                .split_whitespace()
+                .next()
+                .map(str::to_lowercase)
+                .unwrap_or_default();
+            if is_silent_fence(&lang) {
+                return RbStreamingMarkdownDisplay {
+                    markdown: self.visible_prefix.trim_end().to_string(),
+                    pending_rich_block: None,
+                };
+            }
+            if is_rich_fence(&lang) {
+                let prefix = self.visible_prefix.trim_end().to_string();
+                let pending = inspect_pending_rich_block_impl(&lang, "");
+                return RbStreamingMarkdownDisplay {
+                    markdown: prefix,
+                    pending_rich_block: Some(pending),
+                };
+            }
+            let single_token = !rest.chars().any(char::is_whitespace);
+            if lang.is_empty() || (single_token && is_potential_rich_fence_prefix(&lang)) {
+                return RbStreamingMarkdownDisplay {
+                    markdown: self.visible_prefix.trim_end().to_string(),
+                    pending_rich_block: None,
+                };
+            }
+            let mut base = if self.stripped_silent_fence {
+                let mut out = self.visible_prefix.clone();
+                if self.has_visible_lines {
+                    out.push('\n');
+                }
+                out.push_str(trailing);
+                out
+            } else {
+                raw.to_string()
+            };
+            if !base.ends_with('\n') {
+                base.push('\n');
+            }
+            for _ in 0..run_len {
+                base.push(first);
+            }
+            return RbStreamingMarkdownDisplay {
+                markdown: base,
+                pending_rich_block: None,
+            };
+        }
+
+        // Case 3: No open fence anywhere.
+        if !raw.ends_with('\n') && is_partial_fence_delimiter_only(trailing) {
+            return RbStreamingMarkdownDisplay {
+                markdown: self.visible_prefix.trim_end().to_string(),
+                pending_rich_block: None,
+            };
+        }
+        if self.stripped_silent_fence {
+            let mut out = self.visible_prefix.clone();
+            if self.has_visible_lines {
+                out.push('\n');
+            }
+            out.push_str(trailing);
+            return RbStreamingMarkdownDisplay {
+                markdown: out.trim_end().to_string(),
+                pending_rich_block: None,
+            };
+        }
+        RbStreamingMarkdownDisplay {
+            markdown: raw.to_string(),
+            pending_rich_block: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct DisplayBufferInner {
+    raw: String,
+    fence: StreamingFenceState,
+}
+
+/// Stateful UniFFI streaming markdown display buffer for the 40 Hz pacer.
+/// Accepts appended chunks (or full resets) and scans only newly completed lines per tick.
+#[derive(Default, uniffi::Object)]
+pub struct RbStreamingDisplayBuffer {
+    inner: Mutex<DisplayBufferInner>,
+}
+
+#[uniffi::export]
+impl RbStreamingDisplayBuffer {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn reset(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.raw.clear();
+        inner.fence.reset();
+    }
+
+    pub fn append_and_prepare(&self, chunk: String) -> RbStreamingMarkdownDisplay {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !chunk.is_empty() {
+            inner.raw.push_str(&chunk);
+            let inner_ref = &mut *inner;
+            inner_ref.fence.advance(&inner_ref.raw);
+        }
+        inner.fence.prepare(&inner.raw)
+    }
+
+    pub fn replace_and_prepare(&self, raw: String) -> RbStreamingMarkdownDisplay {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.raw = raw;
+        inner.fence.reset();
+        let inner_ref = &mut *inner;
+        inner_ref.fence.advance(&inner_ref.raw);
+        inner.fence.prepare(&inner.raw)
     }
 }
 
@@ -1528,5 +1872,30 @@ mod tests {
         );
         assert_eq!(hero.chips[1], chip("items", "stories (1)", true));
         assert_eq!(hero.chips[2], chip("links", "links", true));
+    }
+
+    #[test]
+    fn incremental_display_buffer_matches_full_prepare_character_by_character() {
+        let cases = [
+            "Hello world\n\nSecond paragraph with `inline` code.",
+            "Intro line\n```swift\nlet x = 1\n```\nAfter code",
+            "Intro\n```chart\n{\"type\":\"bar\",\"title\":\"Sales\"}\n```\nDone",
+            "Answer body\n\n```followups\n- Next | detail | prompt\n```\n",
+            "Before\n```followups\n- A | b | c\n```\nMiddle\n~~~rust\nfn main() {}\n~~~\nEnd",
+            "Partial fence\n``",
+            "Ambiguous opener\n```ch",
+        ];
+        for sample in cases {
+            let buf = RbStreamingDisplayBuffer::new();
+            let mut prefix = String::new();
+            for ch in sample.chars() {
+                prefix.push(ch);
+                let mut chunk = String::new();
+                chunk.push(ch);
+                let got = buf.append_and_prepare(chunk);
+                let want = rb_streaming_prepare_for_display(prefix.clone());
+                assert_eq!(got, want, "mismatch on prefix: {prefix:?}");
+            }
+        }
     }
 }

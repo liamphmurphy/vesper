@@ -727,6 +727,10 @@ impl CodeGraphIndex for Index {
         Box::pin(async move { res })
     }
 
+    fn query_search_blocking(&self, q: &SearchQuery) -> Option<SearchResult> {
+        Some(self.query_search_sync(q))
+    }
+
     fn enclosing_symbol(&self, file: &str, line: usize) -> Option<EnclosingSymbolRef> {
         self.enclosing_symbol_at(file, line)
     }
@@ -1145,6 +1149,7 @@ struct Bm25Doc {
     doc_len: f64,
     tf: HashMap<String, f64>,
     embed_txt: String,
+    embed_vec: OnceLock<[f32; LOCAL_CODE_EMBED_DIM]>,
 }
 
 struct LexicalSearchIndex {
@@ -1204,6 +1209,7 @@ fn build_lexical_search_index(symbols: &[Symbol]) -> LexicalSearchIndex {
             doc_len,
             tf,
             embed_txt: symbol_embed_text(sym),
+            embed_vec: OnceLock::new(),
         });
     }
 
@@ -1281,7 +1287,7 @@ fn rank_semantic_docs_local(
         let Some(d) = li.docs.get(doc_idx) else {
             continue;
         };
-        let d_vec = embed_local_code(&d.embed_txt);
+        let d_vec = d.embed_vec.get_or_init(|| embed_local_code(&d.embed_txt));
         let sim: f64 = q_vec
             .iter()
             .zip(d_vec.iter())
@@ -1370,52 +1376,67 @@ fn search_kind_multiplier(kind: &str) -> f64 {
 
 fn embed_local_code(text: &str) -> [f32; LOCAL_CODE_EMBED_DIM] {
     let mut vec = [0.0f32; LOCAL_CODE_EMBED_DIM];
-    let tokens = tokenize_code_text(text);
+    let (tokens, head_end) = match text.find('\n') {
+        Some(nl) if nl > 0 => {
+            let mut head = tokenize_code_text(&text[..nl]);
+            let head_end = head.len();
+            head.extend(tokenize_code_text(&text[nl + 1..]));
+            (head, head_end)
+        }
+        _ => (tokenize_code_text(text), 0),
+    };
     if tokens.is_empty() {
         return vec;
     }
-    let head_end = match text.find('\n') {
-        Some(nl) if nl > 0 => tokenize_code_text(&text[..nl]).len(),
-        _ => 0,
-    };
     let concepts = code_concept_index();
+    let mut ngram_buf = [0u8; 128];
 
     for (idx, stem) in tokens.iter().enumerate() {
         let weight: f32 = if idx < head_end { 1.4 } else { 1.0 };
-        add_sketch_feature(&mut vec, &format!("w:{stem}"), weight);
+        let stem_bytes = stem.as_bytes();
+        add_sketch_feature_parts(&mut vec, &[b"w:", stem_bytes], weight);
         if let Some(cs) = concepts.get(stem.as_str()) {
             for &c in cs {
-                add_sketch_feature(&mut vec, &format!("c:{c}"), weight * 1.2);
+                add_sketch_feature_parts(&mut vec, &[b"c:", c.as_bytes()], weight * 1.2);
             }
         }
-        if stem.len() >= 4 {
-            let padded = format!("^{stem}$");
-            let bytes = padded.as_bytes();
-            if padded.is_ascii() {
-                for i in 0..=bytes.len().saturating_sub(3) {
-                    if let Ok(s) = std::str::from_utf8(&bytes[i..i + 3]) {
-                        add_sketch_feature(&mut vec, &format!("g3:{s}"), weight * 0.20);
-                    }
-                }
-                for i in 0..=bytes.len().saturating_sub(4) {
-                    if let Ok(s) = std::str::from_utf8(&bytes[i..i + 4]) {
-                        add_sketch_feature(&mut vec, &format!("g4:{s}"), weight * 0.16);
-                    }
-                }
+        if stem.len() >= 4 && stem.is_ascii() {
+            let padded_len = stem_bytes.len() + 2;
+            let mut overflow_buf: Vec<u8>;
+            let bytes: &[u8] = if padded_len <= ngram_buf.len() {
+                ngram_buf[0] = b'^';
+                ngram_buf[1..1 + stem_bytes.len()].copy_from_slice(stem_bytes);
+                ngram_buf[1 + stem_bytes.len()] = b'$';
+                &ngram_buf[..padded_len]
+            } else {
+                overflow_buf = Vec::with_capacity(padded_len);
+                overflow_buf.push(b'^');
+                overflow_buf.extend_from_slice(stem_bytes);
+                overflow_buf.push(b'$');
+                &overflow_buf
+            };
+            for i in 0..=bytes.len().saturating_sub(3) {
+                add_sketch_feature_parts(&mut vec, &[b"g3:", &bytes[i..i + 3]], weight * 0.20);
+            }
+            for i in 0..=bytes.len().saturating_sub(4) {
+                add_sketch_feature_parts(&mut vec, &[b"g4:", &bytes[i..i + 4]], weight * 0.16);
             }
         }
         if let Some(next) = tokens.get(idx + 1) {
-            add_sketch_feature(&mut vec, &format!("bi:{stem}_{next}"), weight * 0.55);
+            add_sketch_feature_parts(
+                &mut vec,
+                &[b"bi:", stem_bytes, b"_", next.as_bytes()],
+                weight * 0.55,
+            );
         }
     }
     normalize_vec(&mut vec);
     vec
 }
 
-fn add_sketch_feature(vec: &mut [f32; LOCAL_CODE_EMBED_DIM], key: &str, weight: f32) {
-    let h1 = fnv64a_hash(key.as_bytes());
-    let s_key = format!("s:{key}");
-    let h2 = fnv64a_hash(s_key.as_bytes());
+fn add_sketch_feature_parts(vec: &mut [f32; LOCAL_CODE_EMBED_DIM], parts: &[&[u8]], weight: f32) {
+    let h1 = fnv64a_parts(0xcbf2_9ce4_8422_2325, parts);
+    let h2 = fnv64a_parts(fnv64a_step(0xcbf2_9ce4_8422_2325, b"s:"), parts);
 
     let idx1 = (h1 as usize) % LOCAL_CODE_EMBED_DIM;
     let sign1 = if (h1 >> 63) & 1 == 1 { -1.0 } else { 1.0 };
@@ -1426,11 +1447,17 @@ fn add_sketch_feature(vec: &mut [f32; LOCAL_CODE_EMBED_DIM], key: &str, weight: 
     vec[idx2] += sign2 * weight * 0.5;
 }
 
-fn fnv64a_hash(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+fn fnv64a_step(mut hash: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
         hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn fnv64a_parts(mut hash: u64, parts: &[&[u8]]) -> u64 {
+    for part in parts {
+        hash = fnv64a_step(hash, part);
     }
     hash
 }
@@ -1936,4 +1963,121 @@ fn unique_strings(input: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_fnv64a(bytes: &[u8]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    fn reference_embed_local_code(text: &str) -> [f32; LOCAL_CODE_EMBED_DIM] {
+        let mut vec = [0.0f32; LOCAL_CODE_EMBED_DIM];
+        let tokens = tokenize_code_text(text);
+        if tokens.is_empty() {
+            return vec;
+        }
+        let head_end = match text.find('\n') {
+            Some(nl) if nl > 0 => tokenize_code_text(&text[..nl]).len(),
+            _ => 0,
+        };
+        let concepts = code_concept_index();
+        let mut add = |key: &str, weight: f32| {
+            let h1 = reference_fnv64a(key.as_bytes());
+            let h2 = reference_fnv64a(format!("s:{key}").as_bytes());
+            let idx1 = (h1 as usize) % LOCAL_CODE_EMBED_DIM;
+            let sign1 = if (h1 >> 63) & 1 == 1 { -1.0 } else { 1.0 };
+            vec[idx1] += sign1 * weight;
+            let idx2 = (h2 as usize) % LOCAL_CODE_EMBED_DIM;
+            let sign2 = if (h2 >> 63) & 1 == 1 { -1.0 } else { 1.0 };
+            vec[idx2] += sign2 * weight * 0.5;
+        };
+        for (idx, stem) in tokens.iter().enumerate() {
+            let weight: f32 = if idx < head_end { 1.4 } else { 1.0 };
+            add(&format!("w:{stem}"), weight);
+            if let Some(cs) = concepts.get(stem.as_str()) {
+                for &c in cs {
+                    add(&format!("c:{c}"), weight * 1.2);
+                }
+            }
+            if stem.len() >= 4 {
+                let padded = format!("^{stem}$");
+                if padded.is_ascii() {
+                    let bytes = padded.as_bytes();
+                    for i in 0..=bytes.len().saturating_sub(3) {
+                        add(
+                            &format!("g3:{}", std::str::from_utf8(&bytes[i..i + 3]).unwrap()),
+                            weight * 0.20,
+                        );
+                    }
+                    for i in 0..=bytes.len().saturating_sub(4) {
+                        add(
+                            &format!("g4:{}", std::str::from_utf8(&bytes[i..i + 4]).unwrap()),
+                            weight * 0.16,
+                        );
+                    }
+                }
+            }
+            if let Some(next) = tokens.get(idx + 1) {
+                add(&format!("bi:{stem}_{next}"), weight * 0.55);
+            }
+        }
+        normalize_vec(&mut vec);
+        vec
+    }
+
+    #[test]
+    fn embed_local_code_zero_alloc_matches_reference_bit_for_bit() {
+        let samples = [
+            "AuthService.RevokeSessionToken (auth service revoke session token) method in auth/session.rs\nRevokes active bearer cookies and OAuth tokens",
+            "single line query without newline",
+            "supercalifragilisticexpialidocious_identifier_longer_than_128_bytes_abcdefghijklmnopqrstuvwxyz_0123456789_abcdefghijklmnopqrstuvwxyz_extra_tail",
+            "",
+        ];
+        for sample in samples {
+            let got = embed_local_code(sample);
+            let want = reference_embed_local_code(sample);
+            assert_eq!(got, want, "mismatch for sample: {sample:?}");
+        }
+    }
+
+    #[test]
+    fn query_search_caches_per_doc_embeddings_across_queries() {
+        let files = vec![
+            FileEntry {
+                path: "src/auth.rs".to_string(),
+                content: b"pub fn revoke_browser_cookie(id: &str) {}\npub fn refresh_token() {}\n"
+                    .to_vec(),
+            },
+            FileEntry {
+                path: "src/db.rs".to_string(),
+                content: b"pub fn run_migration() {}\n".to_vec(),
+            },
+        ];
+        let idx = Index::build_from_files("deadbeef", &files);
+        let q = SearchQuery {
+            query: "revoke cookie".to_string(),
+            kind: String::new(),
+            path_prefix: String::new(),
+            include_tests: Some(true),
+            limit: 10,
+        };
+        let r1 = idx.query_search_sync(&q);
+        let r2 = idx.query_search_sync(&q);
+        assert_eq!(r1.results.len(), r2.results.len());
+        assert!(!r1.results.is_empty());
+        assert_eq!(r1.results[0].symbol.name, "revoke_browser_cookie");
+        let li = idx.search_index.get().expect("search index initialized");
+        assert!(
+            li.docs.iter().all(|d| d.embed_vec.get().is_some()),
+            "expected all candidate doc embeddings to be cached after first search"
+        );
+    }
 }

@@ -7,6 +7,7 @@
 //! `fmt.Sprint` of decoded JSON values is reproduced by [`go_sprint`].
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,7 @@ use vesper_core::error::AppError;
 use vesper_db::models::{SemanticEmbedding, SemanticSourceSetting};
 
 use super::f16::{decode_vector, dot_f16, normalize};
-use super::recall::{corroboration_score, query_features};
+use super::recall::{build_corpus_idf, corroboration_score, query_features};
 use super::rrf::{Chunk, chunk_markdown, clip_snippet, cmp_f64};
 use super::service::{
     DEFAULT_CHUNK_CHARS, DEFAULT_CHUNK_OVERLAP, DocMeta, Entry, IndexPass, KIND_CHAT, KIND_LIBRARY,
@@ -547,13 +548,13 @@ impl Service {
         } else {
             q.limit
         };
-        let mut allowed: Vec<&str> = Vec::new();
+        let mut allowed: Vec<&'static str> = Vec::new();
         if q.kinds.is_empty() {
             allowed.extend(ALL_SOURCE_KINDS);
         } else {
             for k in &q.kinds {
                 let k = k.trim();
-                if let Some(known) = ALL_SOURCE_KINDS.iter().find(|a| **a == k) {
+                if let Some(&known) = ALL_SOURCE_KINDS.iter().find(|a| **a == k) {
                     allowed.push(known);
                 }
             }
@@ -585,68 +586,95 @@ impl Service {
             space_id: q.space_id,
         };
 
-        let min_sim = min_search_similarity(&model);
-        let idf = self.workspace_idf(q.workspace_id, &entries);
-        let (stems, concepts) = query_features(&query);
-        let low_query = query.to_lowercase();
+        let cached_idf = self.cached_idf(q.workspace_id);
+        let user_id = q.user_id;
+        let space_id = q.space_id;
+        let include_agent = q.include_agent;
+        let respect_settings = q.respect_settings;
+        let is_local_model = q.is_local_model;
 
-        let mut best: HashMap<(String, Uuid), Match> = HashMap::new();
-        for e in &entries {
-            if !allowed.contains(&e.source_kind.as_str())
-                || e.model != model
-                || e.dim as usize != q_vec.len()
-            {
-                continue;
-            }
-            if let (Some(want), Some(have)) = (q.space_id, e.space_id)
-                && want != have
-            {
-                continue;
-            }
-            if !entry_visible_to_user(e, q.user_id, Some(q.user_id), q.include_agent, &mem_owner) {
-                continue;
-            }
-            if q.respect_settings && !source_setting_allows(&settings, e, q.is_local_model) {
-                continue;
-            }
-            let sim = f64::from(dot_f16(&q_vec, &e.vector_f16));
-            let (lex, _) =
-                corroboration_score(&stems, &concepts, &e.title, &e.snippet, Some(idf.as_ref()));
-            // Allow strong exact title/text hits even on sparse concept vectors.
-            let title_match = e.title.to_lowercase().contains(&low_query);
-            if sim < min_sim && lex < 0.25 && !title_match {
-                continue;
-            }
-            let mut combined = sim + 0.22 * lex;
-            if title_match {
-                combined += 0.20;
-            }
-            let k = (e.source_kind.clone(), e.source_id);
-            if best.get(&k).is_none_or(|cur| combined > cur.score) {
-                best.insert(
-                    k,
-                    Match {
-                        kind: e.source_kind.clone(),
-                        id: e.source_id,
-                        title: e.title.clone(),
-                        path: e.path.clone(),
-                        snippet: e.snippet.clone(),
-                        score: combined,
-                        memory_type: e.memory_type.clone(),
-                        audience: e.audience.clone(),
-                        source_updated: e.source_updated,
-                    },
+        let (out, built_idf) = tokio::task::spawn_blocking(move || {
+            let (idf, built_idf) = match cached_idf {
+                Some(idf) => (idf, None),
+                None => {
+                    let built = Arc::new(build_corpus_idf(entries.iter().map(|e| e.as_ref())));
+                    (built.clone(), Some(built))
+                }
+            };
+            let min_sim = min_search_similarity(&model);
+            let (stems, concepts) = query_features(&query);
+            let low_query = query.to_lowercase();
+
+            let mut best: HashMap<(&str, Uuid), Match> = HashMap::new();
+            for e in &entries {
+                if !allowed.contains(&e.source_kind.as_str())
+                    || e.model != model
+                    || e.dim as usize != q_vec.len()
+                {
+                    continue;
+                }
+                if let (Some(want), Some(have)) = (space_id, e.space_id)
+                    && want != have
+                {
+                    continue;
+                }
+                if !entry_visible_to_user(e, user_id, Some(user_id), include_agent, &mem_owner) {
+                    continue;
+                }
+                if respect_settings && !source_setting_allows(&settings, e, is_local_model) {
+                    continue;
+                }
+                let sim = f64::from(dot_f16(&q_vec, &e.vector_f16));
+                let (lex, _) = corroboration_score(
+                    &stems,
+                    &concepts,
+                    &e.title,
+                    &e.snippet,
+                    Some(idf.as_ref()),
                 );
+                // Allow strong exact title/text hits even on sparse concept vectors.
+                let title_match = contains_ignore_case(&e.title, &low_query);
+                if sim < min_sim && lex < 0.25 && !title_match {
+                    continue;
+                }
+                let mut combined = sim + 0.22 * lex;
+                if title_match {
+                    combined += 0.20;
+                }
+                let k = (e.source_kind.as_str(), e.source_id);
+                if best.get(&k).is_none_or(|cur| combined > cur.score) {
+                    best.insert(
+                        k,
+                        Match {
+                            kind: e.source_kind.clone(),
+                            id: e.source_id,
+                            title: e.title.clone(),
+                            path: e.path.clone(),
+                            snippet: e.snippet.clone(),
+                            score: combined,
+                            memory_type: e.memory_type.clone(),
+                            audience: e.audience.clone(),
+                            source_updated: e.source_updated,
+                        },
+                    );
+                }
             }
-        }
 
-        let mut out: Vec<Match> = best.into_values().collect();
-        out.sort_by(|a, b| {
-            cmp_f64(b.score, a.score)
-                .then_with(|| b.source_updated.cmp(&a.source_updated))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        out.truncate(limit);
+            let mut out: Vec<Match> = best.into_values().collect();
+            out.sort_by(|a, b| {
+                cmp_f64(b.score, a.score)
+                    .then_with(|| b.source_updated.cmp(&a.source_updated))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            out.truncate(limit);
+            (out, built_idf)
+        })
+        .await
+        .map_err(AppError::internal)?;
+
+        if let Some(new_idf) = built_idf {
+            self.store_idf(q.workspace_id, new_idf);
+        }
         Ok(out)
     }
 
@@ -1015,4 +1043,121 @@ fn non_empty_slice<'a>(items: &[&'a str]) -> Vec<&'a str> {
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+/// Case-insensitive substring match avoiding heap allocations on ASCII inputs.
+/// `needle_lower` must already be lowercased.
+pub(crate) fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let n = needle_lower.as_bytes();
+        let h = haystack.as_bytes();
+        if n.len() > h.len() {
+            return false;
+        }
+        return h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::semantic::embedder::LocalConceptEmbedder;
+    use crate::semantic::test_support::setup;
+
+    #[test]
+    fn contains_ignore_case_ascii_and_unicode_parity() {
+        let cases = [
+            // ASCII cases
+            ("Kubernetes Telemetry Runbook", ""),
+            ("Kubernetes Telemetry Runbook", "kubernetes"),
+            ("Kubernetes Telemetry Runbook", "telemetry"),
+            ("Kubernetes Telemetry Runbook", "runbook"),
+            (
+                "Kubernetes Telemetry Runbook",
+                "KUBERNETES TELEMETRY RUNBOOK",
+            ),
+            ("Short", "much longer needle"),
+            ("OAuth Passkey", "webauthn"),
+            ("", "abc"),
+            ("", ""),
+            // Unicode cases
+            ("Café Résumé Notes", "café"),
+            ("Café Résumé Notes", "RÉSUMÉ"),
+            ("ÜBER Architecture", "über"),
+            ("Große Straße Guide", "straße"),
+            ("İstanbul Deployment", "istanbul"),
+            ("日本語テスト文書", "テスト"),
+            ("🚀 Launch Checklist", "launch"),
+        ];
+        for (haystack, needle) in cases {
+            let needle_lower = needle.to_lowercase();
+            let expected = haystack.to_lowercase().contains(&needle_lower);
+            let actual = contains_ignore_case(haystack, &needle_lower);
+            assert_eq!(
+                actual, expected,
+                "mismatch for haystack={haystack:?} needle={needle:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn search_workspace_spawn_blocking_preserves_ranking_and_caches_idf() {
+        let Some(fx) = setup().await else { return };
+        let (ws, me) = (fx.ws, fx.me);
+
+        let title_hit = fx
+            .page(
+                me,
+                "Infra/Raft Consensus",
+                "Raft Consensus Protocol",
+                "Leader election and log replication across distributed nodes.",
+                "private",
+            )
+            .await;
+        let body_hit = fx
+            .page(
+                me,
+                "Infra/Storage Notes",
+                "Distributed Storage Overview",
+                "Uses raft consensus for metadata quorum replication.",
+                "private",
+            )
+            .await;
+
+        let sem = Service::new(fx.pool().clone(), Some(Arc::new(LocalConceptEmbedder)));
+        sem.index_workspace(ws, 0).await.expect("index");
+        assert!(sem.cached_idf(ws).is_none());
+
+        let matches = sem
+            .search_workspace(WorkspaceSearchQuery {
+                workspace_id: ws,
+                user_id: me,
+                query: "Raft Consensus".into(),
+                limit: 10,
+                ..WorkspaceSearchQuery::default()
+            })
+            .await
+            .expect("search_workspace");
+
+        assert!(
+            matches.len() >= 2,
+            "expected both pages in matches, got {matches:?}"
+        );
+        assert_eq!(
+            matches[0].id, title_hit,
+            "exact title match must rank first, got {matches:?}"
+        );
+        assert!(
+            matches.iter().any(|m| m.id == body_hit),
+            "expected body match {body_hit} in results, got {matches:?}"
+        );
+        assert!(
+            sem.cached_idf(ws).is_some(),
+            "search_workspace should store newly built CorpusIdf in cache"
+        );
+    }
 }

@@ -1322,20 +1322,12 @@ pub(crate) async fn to_chats(
     let ws = user.workspace_id;
     let pool = &state.pool;
 
-    let ws_default_rollover = q_runner::workspace_default_auto_rollover(pool, ws)
-        .await
-        .map_err(|e| db_err("workspace default auto rollover", e))?
-        .flatten();
-
-    let agent_rows = agent_store::list_all_agents(pool, ws)
-        .await
-        .map_err(|e| db_err("list all agents", e))?;
-    let agents_by_id: HashMap<Uuid, &agent_store::Agent> =
-        agent_rows.iter().map(|a| (a.id, a)).collect();
-
     let ids: Vec<Uuid> = chats.iter().map(|c| c.id).collect();
     let mut failed_ids = Vec::new();
     let mut persona_ids = Vec::new();
+    let mut space_ids = Vec::new();
+    let mut budget_chat_ids = Vec::new();
+    let mut run_ids = Vec::new();
     let mut push_persona = |id: Option<Uuid>| {
         if let Some(pid) = id
             && !persona_ids.contains(&pid)
@@ -1349,11 +1341,135 @@ pub(crate) async fn to_chats(
         }
         push_persona(c.persona_id);
         push_persona(c.speaker_persona_id);
+        if let Some(sid) = c.space_id
+            && !space_ids.contains(&sid)
+        {
+            space_ids.push(sid);
+        }
+        if c.parent_coordinator_chat_id.is_some() || c.token_budget_cap.is_some() {
+            budget_chat_ids.push(c.id);
+        }
+        if let Some(rid) = c.current_run_id {
+            run_ids.push(rid);
+        }
     }
 
-    let joined = q_chat::chat_participants(pool, &ids)
-        .await
-        .map_err(|e| db_err("chat participants", e))?;
+    let ws_rollover_fut = async {
+        q_runner::workspace_default_auto_rollover(pool, ws)
+            .await
+            .map_err(|e| db_err("workspace default auto rollover", e))
+    };
+    let agents_fut = async {
+        agent_store::list_all_agents(pool, ws)
+            .await
+            .map_err(|e| db_err("list all agents", e))
+    };
+    let joined_fut = async {
+        q_chat::chat_participants(pool, &ids)
+            .await
+            .map_err(|e| db_err("chat participants", e))
+    };
+    let counts_fut = async {
+        q_chat::chat_message_counts(pool, &ids)
+            .await
+            .map_err(|e| db_err("chat message counts", e))
+    };
+    let spaces_fut = async {
+        if space_ids.is_empty() {
+            Ok(Vec::new())
+        } else {
+            q_spaces::chat_spaces_by_ids(pool, &space_ids, ws, user.id)
+                .await
+                .map_err(|e| db_err("chat spaces by ids", e))
+        }
+    };
+    let space_stats_fut = async {
+        if space_ids.is_empty() {
+            Ok(Vec::new())
+        } else {
+            q_spaces::chat_space_stats(pool, &space_ids)
+                .await
+                .map_err(|e| db_err("chat space stats", e))
+        }
+    };
+    let tokens_fut = async {
+        if budget_chat_ids.is_empty() {
+            Ok(Vec::new())
+        } else {
+            q_coord::chat_tokens_by_chat_ids(pool, &budget_chat_ids)
+                .await
+                .map_err(|e| db_err("chat tokens by chat ids", e))
+        }
+    };
+    let paths_fut = async {
+        if run_ids.is_empty() {
+            Ok(Vec::new())
+        } else {
+            q_runner::run_workspace_host_paths(pool, &run_ids)
+                .await
+                .map_err(|e| db_err("run workspace host paths", e))
+        }
+    };
+    let ctx_tokens_fut = async {
+        if run_ids.is_empty() {
+            Ok(Vec::new())
+        } else {
+            q_runner::run_context_tokens(pool, &run_ids)
+                .await
+                .map_err(|e| db_err("run context tokens", e))
+        }
+    };
+    let errs_fut = async {
+        if failed_ids.is_empty() {
+            Ok(Vec::new())
+        } else {
+            q_chat::chat_last_errors(pool, &failed_ids)
+                .await
+                .map_err(|e| db_err("chat last errors", e))
+        }
+    };
+    let repos_fut = async {
+        query_chat_repositories_for_chats(pool, &ids)
+            .await
+            .map_err(|e| db_err("chat repositories for chats", e))
+    };
+    let sched_fut = async {
+        q_sched::scheduled_tasks_for_chats(pool, ws, user.id, &ids)
+            .await
+            .map_err(|e| db_err("scheduled tasks for chats", e))
+    };
+
+    let (
+        ws_default_rollover,
+        agent_rows,
+        joined,
+        count_rows,
+        sp_rows,
+        stats,
+        tok_rows,
+        path_rows,
+        ctx_rows,
+        errs,
+        repo_rows,
+        sched_rows,
+    ) = tokio::try_join!(
+        ws_rollover_fut,
+        agents_fut,
+        joined_fut,
+        counts_fut,
+        spaces_fut,
+        space_stats_fut,
+        tokens_fut,
+        paths_fut,
+        ctx_tokens_fut,
+        errs_fut,
+        repos_fut,
+        sched_fut,
+    )?;
+    let ws_default_rollover = ws_default_rollover.flatten();
+    let agents_by_id: HashMap<Uuid, &agent_store::Agent> =
+        agent_rows.iter().map(|a| (a.id, a)).collect();
+
     let mut guests: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     for j in joined {
         guests.entry(j.chat_id).or_default().push(j.persona_id);
@@ -1370,32 +1486,15 @@ pub(crate) async fn to_chats(
         }
     }
 
-    let count_rows = q_chat::chat_message_counts(pool, &ids)
-        .await
-        .map_err(|e| db_err("chat message counts", e))?;
     let counts: HashMap<Uuid, (i32, i32)> = count_rows
         .into_iter()
         .map(|r| (r.session_id, (r.n, r.unread)))
         .collect();
 
     // Spaces & coordinator map
-    let mut space_ids = Vec::new();
-    for c in chats {
-        if let Some(sid) = c.space_id
-            && !space_ids.contains(&sid)
-        {
-            space_ids.push(sid);
-        }
-    }
     let mut spaces: HashMap<Uuid, ChatSpaceRefDto> = HashMap::new();
     let mut coord_by_space: HashMap<Uuid, Uuid> = HashMap::new();
     if !space_ids.is_empty() {
-        let sp_rows = q_spaces::chat_spaces_by_ids(pool, &space_ids, ws, user.id)
-            .await
-            .map_err(|e| db_err("chat spaces by ids", e))?;
-        let stats = q_spaces::chat_space_stats(pool, &space_ids)
-            .await
-            .map_err(|e| db_err("chat space stats", e))?;
         let source_counts: HashMap<Uuid, i32> = stats
             .into_iter()
             .map(|st| (st.id, st.source_count))
@@ -1419,55 +1518,28 @@ pub(crate) async fn to_chats(
     }
 
     // Token budgets
-    let budget_chat_ids: Vec<Uuid> = chats
-        .iter()
-        .filter(|c| c.parent_coordinator_chat_id.is_some() || c.token_budget_cap.is_some())
-        .map(|c| c.id)
-        .collect();
     let mut tokens_by_chat: HashMap<Uuid, i64> = HashMap::new();
-    if !budget_chat_ids.is_empty() {
-        let tok_rows = q_coord::chat_tokens_by_chat_ids(pool, &budget_chat_ids)
-            .await
-            .map_err(|e| db_err("chat tokens by chat ids", e))?;
-        for r in tok_rows {
-            tokens_by_chat.insert(r.chat_id, r.total_tokens);
-        }
+    for r in tok_rows {
+        tokens_by_chat.insert(r.chat_id, r.total_tokens);
     }
 
     // Current run workspace paths and context tokens
-    let run_ids: Vec<Uuid> = chats.iter().filter_map(|c| c.current_run_id).collect();
     let mut paths: HashMap<Uuid, String> = HashMap::new();
+    for r in path_rows {
+        paths.insert(r.id, r.path);
+    }
     let mut ctx_tokens: HashMap<Uuid, i64> = HashMap::new();
-    if !run_ids.is_empty() {
-        let path_rows = q_runner::run_workspace_host_paths(pool, &run_ids)
-            .await
-            .map_err(|e| db_err("run workspace host paths", e))?;
-        for r in path_rows {
-            paths.insert(r.id, r.path);
-        }
-        let ctx_rows = q_runner::run_context_tokens(pool, &run_ids)
-            .await
-            .map_err(|e| db_err("run context tokens", e))?;
-        for r in ctx_rows {
-            ctx_tokens.insert(r.id, r.context_tokens);
-        }
+    for r in ctx_rows {
+        ctx_tokens.insert(r.id, r.context_tokens);
     }
 
     // Last errors for failed chats
     let mut reasons: HashMap<Uuid, String> = HashMap::new();
-    if !failed_ids.is_empty() {
-        let errs = q_chat::chat_last_errors(pool, &failed_ids)
-            .await
-            .map_err(|e| db_err("chat last errors", e))?;
-        for e in errs {
-            reasons.insert(e.session_id, e.body_md);
-        }
+    for e in errs {
+        reasons.insert(e.session_id, e.body_md);
     }
 
     // Repositories
-    let repo_rows = query_chat_repositories_for_chats(pool, &ids)
-        .await
-        .map_err(|e| db_err("chat repositories for chats", e))?;
     let mut repos_by_chat: HashMap<Uuid, Vec<ChatRepositoryDto>> = HashMap::new();
     for r in repo_rows {
         repos_by_chat
@@ -1481,9 +1553,6 @@ pub(crate) async fn to_chats(
     }
 
     // Scheduled tasks
-    let sched_rows = q_sched::scheduled_tasks_for_chats(pool, ws, user.id, &ids)
-        .await
-        .map_err(|e| db_err("scheduled tasks for chats", e))?;
     let mut sched_by_chat: HashMap<Uuid, ChatScheduledTaskSummaryDto> = HashMap::new();
     for sr in sched_rows {
         let last_run_state = (!sr.last_run_state.is_empty()).then(|| sr.last_run_state.clone());

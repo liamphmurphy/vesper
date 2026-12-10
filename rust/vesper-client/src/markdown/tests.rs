@@ -277,3 +277,61 @@ fn footnotes_are_numbered_by_first_reference_and_unreferenced_ones_dropped() {
     );
     assert_eq!(doc.footnotes[1].number, 2);
 }
+
+#[test]
+fn streaming_prefix_split_matches_full_markdown_parse() {
+    let sample = "# Title\n\nFirst paragraph with **bold** and [1].\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\n## Next\n\n- item 1\n- item 2\n\nFinal paragraph after list.\n\n$$\nx^2 + y^2 = z^2\n$$\n\nClosing line.";
+    let mut stable_prefix = String::new();
+    let mut stable_blocks: Vec<MdBlock> = Vec::new();
+    let mut prefix = String::new();
+
+    for line in sample.split_inclusive('\n') {
+        prefix.push_str(line);
+        let full = parse_markdown(prefix.clone(), true, vec![1]);
+        let split = split_stable_streaming_prefix(&prefix);
+        if split > 0 {
+            let p_doc = parse_markdown(prefix[..split].to_string(), true, vec![1]);
+            let t_doc = parse_markdown(prefix[split..].to_string(), true, vec![1]);
+            let mut combined = p_doc.blocks;
+            combined.extend(t_doc.blocks);
+            assert_eq!(
+                combined, full.blocks,
+                "single split mismatch at: {prefix:?}"
+            );
+        }
+
+        // Simulate incremental prefix extension like `ParsedMarkdown`.
+        let tail = &prefix[stable_prefix.len()..];
+        let tail_split = split_stable_streaming_prefix(tail);
+        if tail_split > 0 {
+            let newly_stable = &tail[..tail_split];
+            stable_blocks.extend(parse_markdown(newly_stable.to_string(), true, vec![1]).blocks);
+            stable_prefix.push_str(newly_stable);
+        }
+        let live_tail = &prefix[stable_prefix.len()..];
+        let mut incremental = stable_blocks.clone();
+        if !live_tail.is_empty() {
+            incremental.extend(parse_markdown(live_tail.to_string(), true, vec![1]).blocks);
+        }
+        assert_eq!(
+            incremental, full.blocks,
+            "incremental parse mismatch at: {prefix:?}"
+        );
+    }
+    assert!(
+        !stable_prefix.is_empty(),
+        "expected streaming prefix to advance over multi-block sample"
+    );
+
+    // Reference links and footnotes disable splitting (return 0) so definitions never break.
+    assert_eq!(
+        split_stable_streaming_prefix(
+            "See [link][ref]\n\nParagraph 2\n\n[ref]: https://example.com"
+        ),
+        0
+    );
+    assert_eq!(
+        split_stable_streaming_prefix("Text[^1]\n\nMore text\n\n[^1]: Note"),
+        0
+    );
+}

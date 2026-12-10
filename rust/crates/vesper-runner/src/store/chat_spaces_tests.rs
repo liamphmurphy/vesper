@@ -516,6 +516,90 @@ async fn knowledge_links() {
             .unwrap(),
         Some(2)
     );
+
+    // Batched prefix counts match single-prefix queries, including empty and 0-hit prefixes.
+    assert!(
+        count_notes_in_folder_prefixes(p, e.ws, Some(e.me), &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let batch = count_notes_in_folder_prefixes(
+        p,
+        e.ws,
+        Some(e.me),
+        &[
+            "Guides".to_string(),
+            "GuidesX".to_string(),
+            "Missing".to_string(),
+            "Guides".to_string(),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch.get("Guides").copied(), Some(2));
+    assert_eq!(batch.get("GuidesX").copied(), Some(1));
+    assert_eq!(batch.get("Missing").copied(), Some(0));
+
+    // Batched sources across multiple spaces match per-space queries and preserve order.
+    assert!(
+        list_chat_space_sources_by_space_ids(p, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let s1 = e.space("BatchSourcesA").await;
+    let s2 = e.space("BatchSourcesB").await;
+    let src1 = create_chat_space_source(
+        p,
+        &CreateChatSpaceSourceParams {
+            space_id: s1.id,
+            kind: "link".to_string(),
+            title: "S1 Note".to_string(),
+            url: Some("https://example.com/1".to_string()),
+            body: "hello".to_string(),
+            filename: None,
+            content_type: "text/html".to_string(),
+            size_bytes: 5,
+            blob_key: None,
+            tokens: 2,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let src2 = create_chat_space_source(
+        p,
+        &CreateChatSpaceSourceParams {
+            space_id: s2.id,
+            kind: "link".to_string(),
+            title: "S2 Note".to_string(),
+            url: Some("https://example.com/2".to_string()),
+            body: "world".to_string(),
+            filename: None,
+            content_type: "text/html".to_string(),
+            size_bytes: 5,
+            blob_key: None,
+            tokens: 2,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let batched_sources = list_chat_space_sources_by_space_ids(p, &[s1.id, s2.id])
+        .await
+        .unwrap();
+    assert_eq!(batched_sources.len(), 2);
+    assert!(
+        batched_sources
+            .iter()
+            .any(|s| s.id == src1.id && s.space_id == s1.id)
+    );
+    assert!(
+        batched_sources
+            .iter()
+            .any(|s| s.id == src2.id && s.space_id == s2.id)
+    );
 }
 
 #[tokio::test]

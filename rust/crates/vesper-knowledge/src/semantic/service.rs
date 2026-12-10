@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -160,11 +160,63 @@ pub(crate) struct ChunkKey {
 
 pub(crate) type Entry = Arc<SemanticEmbedding>;
 
+/// Immutable `Arc`-backed snapshot of a workspace's cached embedding entries.
+/// Cloning is O(1) and safe to move into `tokio::task::spawn_blocking`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EntrySnapshot(Arc<Vec<Entry>>);
+
+impl EntrySnapshot {
+    pub(crate) fn new(entries: Vec<Entry>) -> Self {
+        Self(Arc::new(entries))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn as_arc(&self) -> &Arc<Vec<Entry>> {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for EntrySnapshot {
+    type Target = [Entry];
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_slice()
+    }
+}
+
+impl<'a> IntoIterator for &'a EntrySnapshot {
+    type Item = &'a Entry;
+    type IntoIter = std::slice::Iter<'a, Entry>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 #[derive(Default)]
 struct WsCache {
     loaded: bool,
     entries: HashMap<ChunkKey, Entry>,
+    snapshot: Option<EntrySnapshot>,
     idf: Option<Arc<super::recall::CorpusIdf>>,
+    idf_dirty_ops: usize,
+}
+
+impl WsCache {
+    fn mark_idf_dirty(&mut self) {
+        self.idf_dirty_ops += 1;
+        let should_invalidate = match &self.idf {
+            None => true,
+            Some(idf) => {
+                let doc_count = idf.doc_count();
+                doc_count < 32 || self.idf_dirty_ops >= (doc_count / 20).max(1)
+            }
+        };
+        if should_invalidate {
+            self.idf = None;
+            self.idf_dirty_ops = 0;
+        }
+    }
 }
 
 /// A chunk waiting for its embedding.
@@ -182,6 +234,7 @@ pub struct Service {
     blob_bucket: String,
     throttled: AtomicBool,
     caches: RwLock<HashMap<Uuid, WsCache>>,
+    load_locks: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Mutable state of one [`Service::index_workspace`] pass.
@@ -290,6 +343,7 @@ impl Service {
             blob_bucket: String::new(),
             throttled: AtomicBool::new(false),
             caches: RwLock::new(HashMap::new()),
+            load_locks: Mutex::new(HashMap::new()),
         }
     }
 
@@ -348,15 +402,62 @@ impl Service {
         }
     }
 
+    fn ws_load_lock(&self, ws: Uuid) -> Arc<tokio::sync::Mutex<()>> {
+        let mut g = match self.load_locks.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.entry(ws)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
     /// Hydrates a workspace's float16 vectors from Postgres into RAM on first
-    /// use and returns a snapshot of them.
-    pub(crate) async fn ensure_loaded(&self, ws: Uuid) -> Result<Vec<Entry>, AppError> {
+    /// use and returns an O(1) `Arc`-backed snapshot of them. Concurrent
+    /// cold-cache callers for the same workspace share a single DB read.
+    pub(crate) async fn ensure_loaded(&self, ws: Uuid) -> Result<EntrySnapshot, AppError> {
+        // Fast path: cache is loaded and has a current snapshot.
         {
             let g = self.caches_read();
-            if let Some(c) = g.get(&ws).filter(|c| c.loaded) {
-                return Ok(c.entries.values().cloned().collect());
+            if let Some(snap) = g
+                .get(&ws)
+                .filter(|c| c.loaded)
+                .and_then(|c| c.snapshot.clone())
+            {
+                return Ok(snap);
             }
         }
+        // Cache may already be loaded with a stale/cleared snapshot after a
+        // mutation; rebuild the snapshot in memory without touching Postgres.
+        {
+            let mut g = self.caches_write();
+            if let Some(c) = g.get_mut(&ws).filter(|c| c.loaded) {
+                if let Some(snap) = &c.snapshot {
+                    return Ok(snap.clone());
+                }
+                let snap = EntrySnapshot::new(c.entries.values().cloned().collect());
+                c.snapshot = Some(snap.clone());
+                return Ok(snap);
+            }
+        }
+
+        // Singleflight cold-cache hydration per workspace.
+        let load_lock = self.ws_load_lock(ws);
+        let _load_guard = load_lock.lock().await;
+
+        // Re-check after acquiring the per-workspace lock.
+        {
+            let mut g = self.caches_write();
+            if let Some(c) = g.get_mut(&ws).filter(|c| c.loaded) {
+                if let Some(snap) = &c.snapshot {
+                    return Ok(snap.clone());
+                }
+                let snap = EntrySnapshot::new(c.entries.values().cloned().collect());
+                c.snapshot = Some(snap.clone());
+                return Ok(snap);
+            }
+        }
+
         let rows = store::list_semantic_embeddings(&self.pool, ws).await?;
         let rows: Vec<Entry> = rows.into_iter().map(Arc::new).collect();
         let entries: HashMap<ChunkKey, Entry> = rows
@@ -372,15 +473,18 @@ impl Service {
                 )
             })
             .collect();
+        let snap = EntrySnapshot::new(rows);
         self.caches_write().insert(
             ws,
             WsCache {
                 loaded: true,
                 entries,
+                snapshot: Some(snap.clone()),
                 idf: None,
+                idf_dirty_ops: 0,
             },
         );
-        Ok(rows)
+        Ok(snap)
     }
 
     fn cache_set(&self, ws: Uuid, row: SemanticEmbedding) {
@@ -396,7 +500,8 @@ impl Service {
             },
             Arc::new(row),
         );
-        c.idf = None;
+        c.snapshot = None;
+        c.mark_idf_dirty();
     }
 
     pub(crate) fn cache_delete_from(&self, ws: Uuid, kind: &str, id: Uuid, from_chunk: i32) {
@@ -404,9 +509,13 @@ impl Service {
         let Some(c) = g.get_mut(&ws).filter(|c| c.loaded) else {
             return;
         };
+        let before = c.entries.len();
         c.entries
             .retain(|k, _| !(k.kind == kind && k.id == id && k.chunk >= from_chunk));
-        c.idf = None;
+        if c.entries.len() != before {
+            c.snapshot = None;
+            c.mark_idf_dirty();
+        }
     }
 
     fn invalidate_cache(&self, ws: Uuid) {
@@ -421,6 +530,7 @@ impl Service {
     pub(crate) fn store_idf(&self, ws: Uuid, idf: Arc<super::recall::CorpusIdf>) {
         if let Some(c) = self.caches_write().get_mut(&ws).filter(|c| c.loaded) {
             c.idf = Some(idf);
+            c.idf_dirty_ops = 0;
         }
     }
 
@@ -1183,4 +1293,155 @@ pub(crate) fn top_matches(mut out: Vec<Match>, limit: usize) -> Vec<Match> {
     });
     out.truncate(limit);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::semantic::recall::build_corpus_idf;
+    use crate::semantic::test_support::setup;
+
+    fn dummy_embedding(
+        ws: Uuid,
+        kind: &str,
+        id: Uuid,
+        chunk: i32,
+        title: &str,
+    ) -> SemanticEmbedding {
+        SemanticEmbedding {
+            workspace_id: ws,
+            source_kind: kind.to_owned(),
+            source_id: id,
+            chunk_index: chunk,
+            owner_user_id: None,
+            audience: "shared".to_owned(),
+            persona_id: None,
+            space_id: None,
+            memory_type: String::new(),
+            title: title.to_owned(),
+            path: String::new(),
+            snippet: "sample snippet".to_owned(),
+            content_hash: String::new(),
+            model: "local-concept-v1".to_owned(),
+            dim: 0,
+            vector_f16: Vec::new(),
+            source_updated: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn ws_cache_idf_dirty_invalidation_thresholds() {
+        let ws = Uuid::new_v4();
+        // Small corpus (< 32 docs): every mutation invalidates IDF immediately.
+        let small_docs: Vec<SemanticEmbedding> = (0..10)
+            .map(|i| dummy_embedding(ws, KIND_PAGE, Uuid::new_v4(), 0, &format!("Doc {i}")))
+            .collect();
+        let small_idf = Arc::new(build_corpus_idf(&small_docs));
+        let mut cache = WsCache {
+            loaded: true,
+            entries: HashMap::new(),
+            snapshot: None,
+            idf: Some(small_idf),
+            idf_dirty_ops: 0,
+        };
+        cache.mark_idf_dirty();
+        assert!(
+            cache.idf.is_none(),
+            "small corpus (<32 docs) must invalidate IDF on every mutation"
+        );
+
+        // Large corpus (100 docs): threshold = 100 / 20 = 5 mutations.
+        let large_docs: Vec<SemanticEmbedding> = (0..100)
+            .map(|i| dummy_embedding(ws, KIND_PAGE, Uuid::new_v4(), 0, &format!("Doc {i}")))
+            .collect();
+        let large_idf = Arc::new(build_corpus_idf(&large_docs));
+        cache.idf = Some(large_idf);
+        cache.idf_dirty_ops = 0;
+        for _ in 0..4 {
+            cache.mark_idf_dirty();
+            assert!(
+                cache.idf.is_some(),
+                "large corpus should keep IDF cached below dirty threshold"
+            );
+        }
+        cache.mark_idf_dirty();
+        assert!(
+            cache.idf.is_none(),
+            "large corpus should invalidate IDF once dirty threshold is reached"
+        );
+        assert_eq!(cache.idf_dirty_ops, 0);
+    }
+
+    #[tokio::test]
+    async fn ensure_loaded_snapshot_reuse_invalidation_and_singleflight() {
+        let Some(fx) = setup().await else { return };
+        let (ws, me) = (fx.ws, fx.me);
+
+        fx.page(
+            me,
+            "Perf/Snapshot A",
+            "Snapshot Test A",
+            "Singleflight cache hydration and snapshot reuse test content.",
+            "private",
+        )
+        .await;
+        fx.page(
+            me,
+            "Perf/Snapshot B",
+            "Snapshot Test B",
+            "Second document for snapshot invalidation testing.",
+            "private",
+        )
+        .await;
+
+        let sem = Arc::new(Service::new(
+            fx.pool().clone(),
+            Some(Arc::new(LocalConceptEmbedder)),
+        ));
+        sem.index_workspace(ws, 0).await.expect("index");
+
+        // Force a cold cache and fire 8 concurrent ensure_loaded calls.
+        sem.invalidate_cache(ws);
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let s = sem.clone();
+            handles.push(tokio::spawn(async move { s.ensure_loaded(ws).await }));
+        }
+        let mut snaps = Vec::new();
+        for h in handles {
+            snaps.push(h.await.expect("join").expect("ensure_loaded"));
+        }
+        assert!(snaps[0].len() >= 2);
+        for s in &snaps[1..] {
+            assert!(
+                Arc::ptr_eq(snaps[0].as_arc(), s.as_arc()),
+                "concurrent cold-cache ensure_loaded callers must share the exact same Arc snapshot"
+            );
+        }
+
+        // Subsequent warm-cache hit reuses the exact same Arc.
+        let warm = sem.ensure_loaded(ws).await.expect("warm");
+        assert!(Arc::ptr_eq(snaps[0].as_arc(), warm.as_arc()));
+
+        // cache_set invalidates the snapshot; next ensure_loaded builds a new Arc and reuses it.
+        let extra_id = Uuid::new_v4();
+        sem.cache_set(ws, dummy_embedding(ws, KIND_PAGE, extra_id, 0, "Extra"));
+        let after_set = sem.ensure_loaded(ws).await.expect("after_set");
+        assert!(!Arc::ptr_eq(warm.as_arc(), after_set.as_arc()));
+        assert_eq!(after_set.len(), warm.len() + 1);
+        let after_set_again = sem.ensure_loaded(ws).await.expect("after_set_again");
+        assert!(Arc::ptr_eq(after_set.as_arc(), after_set_again.as_arc()));
+
+        // No-op cache_delete_from keeps the existing snapshot intact.
+        sem.cache_delete_from(ws, KIND_PAGE, extra_id, 99);
+        let after_noop_del = sem.ensure_loaded(ws).await.expect("after_noop_del");
+        assert!(Arc::ptr_eq(after_set.as_arc(), after_noop_del.as_arc()));
+
+        // Real cache_delete_from invalidates the snapshot and removes the chunk.
+        sem.cache_delete_from(ws, KIND_PAGE, extra_id, 0);
+        let after_del = sem.ensure_loaded(ws).await.expect("after_del");
+        assert!(!Arc::ptr_eq(after_set.as_arc(), after_del.as_arc()));
+        assert_eq!(after_del.len(), warm.len());
+    }
 }
