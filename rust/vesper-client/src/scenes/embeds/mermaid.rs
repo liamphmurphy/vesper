@@ -11,8 +11,10 @@ pub mod shapes;
 pub mod state;
 pub mod svg;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+
+use crate::layout::{ElkEdge, ElkGraph, ElkLabel, ElkNode, elk_layout_graph};
 
 use super::svg::{EmVizPalette, em_viz_palette_dark, em_viz_palette_is_dark, em_viz_palette_light};
 
@@ -233,6 +235,15 @@ impl EmGraphDirection {
             _ => None,
         }
     }
+
+    pub fn elk_name(self) -> &'static str {
+        match self {
+            Self::Down => "DOWN",
+            Self::Up => "UP",
+            Self::Right => "RIGHT",
+            Self::Left => "LEFT",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -429,6 +440,374 @@ pub fn em_mermaid_plan(
         other => Err(EmMermaidError::UnsupportedDiagram {
             keyword: other.to_string(),
         }),
+    }
+}
+
+/// Runs layered ELK layout on a Mermaid `EmGraphInput` and returns positioned nodes, clusters,
+/// orthogonal edges, and edge labels.
+#[uniffi::export]
+pub fn em_mermaid_layout_graph(
+    input: EmGraphInput,
+    diagram: String,
+) -> Result<EmGraphLayout, EmMermaidError> {
+    if input.nodes.len() + input.clusters.len() > MAX_NODES {
+        return Err(EmMermaidError::TooLarge);
+    }
+    if input.edges.len() > MAX_EDGES {
+        return Err(EmMermaidError::TooLarge);
+    }
+
+    // ELK ids are namespaced so a node and a cluster can't collide, and edges are numbered.
+    let nid = |id: &str| format!("n\u{1F}{id}");
+    let cid = |id: &str| format!("c\u{1F}{id}");
+    let cluster_ids: HashSet<&str> = input.clusters.iter().map(|c| c.id.as_str()).collect();
+    let ref_id = |id: &str| {
+        if cluster_ids.contains(id) {
+            cid(id)
+        } else {
+            nid(id)
+        }
+    };
+
+    // Children keep their declaration order (nodes and clusters interleaved), which ELK's
+    // model-order strategy then respects.
+    let mut kids: HashMap<&str, Vec<(i64, Option<usize>, Option<usize>)>> = HashMap::new();
+    for (i, n) in input.nodes.iter().enumerate() {
+        kids.entry(n.parent.as_deref().unwrap_or(""))
+            .or_default()
+            .push((n.seq, Some(i), None));
+    }
+    for (i, c) in input.clusters.iter().enumerate() {
+        kids.entry(c.parent.as_deref().unwrap_or(""))
+            .or_default()
+            .push((c.seq, None, Some(i)));
+    }
+
+    fn build_children<'a>(
+        parent: &'a str,
+        input: &'a EmGraphInput,
+        kids: &HashMap<&'a str, Vec<(i64, Option<usize>, Option<usize>)>>,
+        visiting: &mut HashSet<&'a str>,
+    ) -> Vec<ElkNode> {
+        if !visiting.insert(parent) {
+            return Vec::new();
+        }
+        let mut items = kids.get(parent).cloned().unwrap_or_default();
+        items.sort_by_key(|item| item.0);
+        let result = items
+            .into_iter()
+            .map(|(_, node_idx, cluster_idx)| {
+                if let Some(i) = node_idx {
+                    let n = &input.nodes[i];
+                    return ElkNode {
+                        id: format!("n\u{1F}{}", n.id),
+                        x: None,
+                        y: None,
+                        width: Some(n.size.width.ceil()),
+                        height: Some(n.size.height.ceil()),
+                        ports: None,
+                        children: None,
+                        edges: None,
+                        labels: None,
+                        layout_options: None,
+                    };
+                }
+                let c = &input.clusters[cluster_idx.unwrap_or(0)];
+                let inner = build_children(&c.id, input, kids, visiting);
+                let is_empty = inner.is_empty();
+                let mut layout_options = HashMap::with_capacity(3);
+                layout_options.insert(
+                    "elk.padding".into(),
+                    format!(
+                        "[top={},left=14,bottom=14,right=14]",
+                        svg::svg_num(c.header)
+                    ),
+                );
+                layout_options.insert("elk.nodeSize.constraints".into(), "[MINIMUM_SIZE]".into());
+                layout_options.insert(
+                    "elk.nodeSize.minimum".into(),
+                    format!(
+                        "({},{})",
+                        svg::svg_num(c.min_width),
+                        svg::svg_num(c.header + 20.0)
+                    ),
+                );
+                ElkNode {
+                    id: format!("c\u{1F}{}", c.id),
+                    x: None,
+                    y: None,
+                    width: is_empty.then_some(c.min_width),
+                    height: is_empty.then_some(c.header + 20.0),
+                    ports: None,
+                    children: (!is_empty).then_some(inner),
+                    edges: None,
+                    labels: None,
+                    layout_options: Some(layout_options),
+                }
+            })
+            .collect();
+        visiting.remove(parent);
+        result
+    }
+
+    let mut visiting = HashSet::new();
+    let children = build_children("", &input, &kids, &mut visiting);
+
+    let edges: Vec<ElkEdge> = input
+        .edges
+        .iter()
+        .map(|e| ElkEdge {
+            id: e.id.clone(),
+            sources: vec![ref_id(&e.source)],
+            targets: vec![ref_id(&e.target)],
+            labels: e.label.map(|sz| {
+                // elkjs only reserves room for a label that has text, and only centres
+                // it on the edge when `inline` is set on the label itself.
+                let mut opts = HashMap::with_capacity(1);
+                opts.insert("elk.edgeLabels.inline".into(), "true".into());
+                vec![ElkLabel {
+                    width: sz.width.ceil(),
+                    height: sz.height.ceil(),
+                    text: Some(" ".into()),
+                    layout_options: Some(opts),
+                    x: None,
+                    y: None,
+                }]
+            }),
+            sections: None,
+            layout_options: None,
+        })
+        .collect();
+
+    let mut root_opts = HashMap::with_capacity(20);
+    root_opts.insert("elk.algorithm".into(), "layered".into());
+    root_opts.insert("elk.direction".into(), input.direction.elk_name().into());
+    root_opts.insert("elk.hierarchyHandling".into(), "INCLUDE_CHILDREN".into());
+    root_opts.insert("elk.edgeRouting".into(), "ORTHOGONAL".into());
+    root_opts.insert("elk.json.shapeCoords".into(), "ROOT".into());
+    root_opts.insert("elk.json.edgeCoords".into(), "ROOT".into());
+    root_opts.insert(
+        "elk.padding".into(),
+        "[top=0,left=0,bottom=0,right=0]".into(),
+    );
+    root_opts.insert(
+        "elk.layered.considerModelOrder.strategy".into(),
+        "NODES_AND_EDGES".into(),
+    );
+    root_opts.insert(
+        "elk.layered.nodePlacement.bk.fixedAlignment".into(),
+        "BALANCED".into(),
+    );
+    root_opts.insert("elk.edgeLabels.placement".into(), "CENTER".into());
+    root_opts.insert("elk.edgeLabels.inline".into(), "true".into());
+    root_opts.insert(
+        "elk.spacing.nodeNode".into(),
+        svg::svg_num(input.node_spacing),
+    );
+    root_opts.insert(
+        "elk.layered.spacing.nodeNodeBetweenLayers".into(),
+        svg::svg_num(input.layer_spacing),
+    );
+    root_opts.insert("elk.spacing.edgeNode".into(), "16".into());
+    root_opts.insert("elk.spacing.edgeEdge".into(), "12".into());
+    root_opts.insert(
+        "elk.layered.spacing.edgeNodeBetweenLayers".into(),
+        "18".into(),
+    );
+    root_opts.insert(
+        "elk.layered.spacing.edgeEdgeBetweenLayers".into(),
+        "12".into(),
+    );
+    root_opts.insert("elk.spacing.edgeLabel".into(), "4".into());
+    root_opts.insert("elk.spacing.labelNode".into(), "6".into());
+    root_opts.insert("elk.randomSeed".into(), "1".into());
+
+    let root = ElkGraph {
+        id: "root".into(),
+        x: None,
+        y: None,
+        width: None,
+        height: None,
+        layout_options: Some(root_opts),
+        children,
+        edges,
+    };
+
+    let laid = elk_layout_graph(root)
+        .map_err(|_| EmMermaidError::UnsupportedDiagram { keyword: diagram })?;
+
+    let mut nodes: Vec<EmLayoutRectEntry> = Vec::new();
+    let mut clusters: Vec<EmLayoutRectEntry> = Vec::new();
+    fn visit(
+        n: &ElkNode,
+        nodes: &mut Vec<EmLayoutRectEntry>,
+        clusters: &mut Vec<EmLayoutRectEntry>,
+    ) {
+        let r = EmMermaidRect {
+            x: n.x.unwrap_or(0.0),
+            y: n.y.unwrap_or(0.0),
+            width: n.width.unwrap_or(0.0),
+            height: n.height.unwrap_or(0.0),
+        };
+        if let Some(id) = n.id.strip_prefix("n\u{1F}") {
+            nodes.push(EmLayoutRectEntry {
+                id: id.to_string(),
+                rect: r,
+            });
+        }
+        if let Some(id) = n.id.strip_prefix("c\u{1F}") {
+            clusters.push(EmLayoutRectEntry {
+                id: id.to_string(),
+                rect: r,
+            });
+        }
+        if let Some(children) = &n.children {
+            for c in children {
+                visit(c, nodes, clusters);
+            }
+        }
+    }
+    for c in &laid.children {
+        visit(c, &mut nodes, &mut clusters);
+    }
+
+    let mut out_edges: Vec<EmLayoutEdgeEntry> = Vec::new();
+    let mut out_labels: Vec<EmLayoutRectEntry> = Vec::new();
+    for e in &laid.edges {
+        let mut pts: Vec<EmMermaidPoint> = Vec::new();
+        if let Some(sections) = &e.sections {
+            for s in sections {
+                let mut push_pt = |p: EmMermaidPoint| {
+                    if pts.last() != Some(&p) {
+                        pts.push(p);
+                    }
+                };
+                push_pt(EmMermaidPoint {
+                    x: s.start_point.x,
+                    y: s.start_point.y,
+                });
+                if let Some(bends) = &s.bend_points {
+                    for b in bends {
+                        push_pt(EmMermaidPoint { x: b.x, y: b.y });
+                    }
+                }
+                push_pt(EmMermaidPoint {
+                    x: s.end_point.x,
+                    y: s.end_point.y,
+                });
+            }
+        }
+        // ELK places each label in the room it reserved on the edge. A position that isn't on
+        // the routed edge (a label at its container's origin) falls back to halfway along it,
+        // as mermaid places labels.
+        if let Some(l) = e.labels.as_ref().and_then(|ls| ls.first()) {
+            let center_on_edge = match (l.x, l.y) {
+                (Some(x), Some(y)) => {
+                    let center = EmMermaidPoint {
+                        x: x + l.width / 2.0,
+                        y: y + l.height / 2.0,
+                    };
+                    polyline_distance(center, &pts) <= l.width.max(l.height) / 2.0 + 2.0
+                }
+                _ => false,
+            };
+            if center_on_edge {
+                out_labels.push(EmLayoutRectEntry {
+                    id: e.id.clone(),
+                    rect: EmMermaidRect {
+                        x: l.x.unwrap_or(0.0),
+                        y: l.y.unwrap_or(0.0),
+                        width: l.width,
+                        height: l.height,
+                    },
+                });
+            } else if let Some(mid) = polyline_midpoint(&pts) {
+                out_labels.push(EmLayoutRectEntry {
+                    id: e.id.clone(),
+                    rect: EmMermaidRect {
+                        x: mid.x - l.width / 2.0,
+                        y: mid.y - l.height / 2.0,
+                        width: l.width,
+                        height: l.height,
+                    },
+                });
+            }
+        }
+        out_edges.push(EmLayoutEdgeEntry {
+            id: e.id.clone(),
+            points: pts,
+        });
+    }
+
+    Ok(EmGraphLayout {
+        nodes,
+        clusters,
+        edges: out_edges,
+        labels: out_labels,
+        size: EmMermaidSize {
+            width: laid.width.unwrap_or(0.0),
+            height: laid.height.unwrap_or(0.0),
+        },
+    })
+}
+
+/// The point halfway along a polyline by length; `None` for one with no points.
+fn polyline_midpoint(pts: &[EmMermaidPoint]) -> Option<EmMermaidPoint> {
+    let first = *pts.first()?;
+    let lengths: Vec<f64> = pts
+        .windows(2)
+        .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
+        .collect();
+    let mut remaining: f64 = lengths.iter().sum::<f64>() / 2.0;
+    for (i, &len) in lengths.iter().enumerate() {
+        if remaining <= len && len > 0.0 {
+            let t = remaining / len;
+            let a = pts[i];
+            let b = pts[i + 1];
+            return Some(EmMermaidPoint {
+                x: a.x + (b.x - a.x) * t,
+                y: a.y + (b.y - a.y) * t,
+            });
+        }
+        remaining -= len;
+    }
+    Some(pts.last().copied().unwrap_or(first))
+}
+
+/// The shortest distance from `p` to a polyline; infinite for one with no points.
+fn polyline_distance(p: EmMermaidPoint, pts: &[EmMermaidPoint]) -> f64 {
+    let Some(&first) = pts.first() else {
+        return f64::INFINITY;
+    };
+    let mut best = (p.x - first.x).hypot(p.y - first.y);
+    for w in pts.windows(2) {
+        let a = w[0];
+        let b = w[1];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 {
+            (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        best = best.min((p.x - (a.x + dx * t)).hypot(p.y - (a.y + dy * t)));
+    }
+    best
+}
+
+/// Parses, lays out (if layered), and renders any supported Mermaid diagram in a single FFI call.
+#[uniffi::export]
+pub fn em_mermaid_render(
+    source: String,
+    palette: EmVizPalette,
+) -> Result<EmMermaidDrawing, EmMermaidError> {
+    match em_mermaid_plan(source.clone(), palette.clone())? {
+        EmMermaidPlan::Direct { drawing } => Ok(drawing),
+        EmMermaidPlan::Layered { diagram, input } => {
+            let laid = em_mermaid_layout_graph(input, diagram)?;
+            em_mermaid_render_layered(source, palette, laid)
+        }
     }
 }
 
@@ -816,6 +1195,95 @@ flowchart LR
         let huge = format!("flowchart TD\n{}", "A --> B\n".repeat(MAX_SOURCE / 8 + 1));
         assert_eq!(
             em_mermaid_plan(huge, em_viz_palette_light()).unwrap_err(),
+            EmMermaidError::TooLarge
+        );
+    }
+
+    #[test]
+    fn render_end_to_end_layered_diagrams_and_errors() {
+        let flow = r#"---
+title: Pipeline
+---
+flowchart LR
+  subgraph CI
+    A[Build] -->|ok| B{Tests?}
+  end
+  B -. fail .-> C((Alert))
+  classDef bad fill:#fde2e2,stroke:#c0392b
+  class C bad"#;
+        let flow_drawing = em_mermaid_render(flow.into(), em_viz_palette_light()).unwrap();
+        assert!(
+            flow_drawing
+                .svg
+                .contains("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+        );
+        assert!(flow_drawing.texts.contains(&"Pipeline".to_string()));
+        assert!(flow_drawing.texts.contains(&"Build".to_string()));
+        assert!(flow_drawing.texts.contains(&"ok".to_string()));
+        assert!(flow_drawing.texts.contains(&"fail".to_string()));
+        assert_eq!(flow_drawing.node_frames.len(), 3);
+
+        let state = r#"stateDiagram-v2
+  [*] --> Idle
+  Idle --> Working : start
+  Working --> [*]
+  note right of Idle : ready"#;
+        let state_drawing = em_mermaid_render(state.into(), em_viz_palette_dark()).unwrap();
+        assert!(state_drawing.texts.contains(&"Idle".to_string()));
+        assert!(state_drawing.texts.contains(&"Working".to_string()));
+        assert!(state_drawing.texts.contains(&"start".to_string()));
+        assert!(state_drawing.texts.contains(&"ready".to_string()));
+
+        let class_src = r#"classDiagram
+  Animal <|-- Duck
+  class Duck {
+    +String beakColor
+    +quack()
+  }"#;
+        let class_drawing = em_mermaid_render(class_src.into(), em_viz_palette_light()).unwrap();
+        assert!(class_drawing.texts.contains(&"Animal".to_string()));
+        assert!(class_drawing.texts.contains(&"Duck".to_string()));
+        assert!(class_drawing.texts.contains(&"+quack()".to_string()));
+
+        let er_src = r#"erDiagram
+  CUSTOMER ||--o{ ORDER : places
+  CUSTOMER {
+    uuid id PK
+    string email UK "login"
+  }"#;
+        let er_drawing = em_mermaid_render(er_src.into(), em_viz_palette_light()).unwrap();
+        assert!(er_drawing.texts.contains(&"CUSTOMER".to_string()));
+        assert!(er_drawing.texts.contains(&"ORDER".to_string()));
+        assert!(er_drawing.texts.contains(&"places".to_string()));
+
+        // Direct diagram still works through em_mermaid_render.
+        let pie = "pie\n  \"A\" : 10\n  \"B\" : 20";
+        let pie_drawing = em_mermaid_render(pie.into(), em_viz_palette_light()).unwrap();
+        assert!(pie_drawing.svg.contains("<svg "));
+
+        // Unsupported diagram error.
+        assert_eq!(
+            em_mermaid_render("journey\n  title Day".into(), em_viz_palette_light()).unwrap_err(),
+            EmMermaidError::UnsupportedDiagram {
+                keyword: "journey".into()
+            }
+        );
+
+        // Layout size limits.
+        let mut too_many_nodes = EmGraphInput::new(EmGraphDirection::Down);
+        for i in 0..=MAX_NODES {
+            too_many_nodes.add_node(EmGraphNode {
+                id: format!("n{i}"),
+                size: EmMermaidSize {
+                    width: 40.0,
+                    height: 20.0,
+                },
+                parent: None,
+                seq: 0,
+            });
+        }
+        assert_eq!(
+            em_mermaid_layout_graph(too_many_nodes, "flowchart".into()).unwrap_err(),
             EmMermaidError::TooLarge
         );
     }

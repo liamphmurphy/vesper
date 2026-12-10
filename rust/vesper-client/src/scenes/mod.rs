@@ -3,9 +3,11 @@
 
 pub mod catalog;
 pub mod character;
+pub mod character_animator;
 pub mod designs;
 pub mod embeds;
 pub mod mockup_svg;
+pub mod motion;
 pub mod node_graph;
 pub mod slides;
 pub mod svg_path;
