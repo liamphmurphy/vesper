@@ -121,9 +121,12 @@ pub struct RunnerConfig {
     pub macos: MacOsGuests,
 }
 
-/// Configures the macOS guest VMs runs reach with `mac`.
+/// Configures the macOS build backend (`mac`): host `sandbox-exec` or guest VMs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacOsGuests {
+    /// `sandbox`, `vm`, `auto`, or `off` (`RUNNER_MACOS_MODE`).
+    /// Default is `sandbox` on macOS (falls back cleanly when unavailable in `auto`).
+    pub mode: String,
     /// Golden image directory; empty means `macos-golden` in the VM dir.
     pub image_dir: String,
     /// How many may run at once (0–2; Apple allows 2 per Mac). 0 = off.
@@ -263,6 +266,7 @@ impl RunnerConfig {
             checkpoint_retry_ttl: Duration::ZERO,
             max_runs_disk_gb: 0,
             macos: MacOsGuests {
+                mode: String::new(),
                 image_dir: String::new(),
                 max_vms: 0,
                 idle_ttl: Duration::ZERO,
@@ -400,6 +404,14 @@ impl RunnerConfig {
 }
 
 fn load_macos_guests(env: &Env<'_>, host_cpus: usize) -> Result<MacOsGuests, ConfigError> {
+    let raw_mode = env.str("RUNNER_MACOS_MODE", "sandbox");
+    let mode = raw_mode.trim().to_ascii_lowercase();
+    if !matches!(mode.as_str(), "sandbox" | "vm" | "auto" | "off") {
+        return Err(err(format!(
+            "config: RUNNER_MACOS_MODE={} must be sandbox, vm, auto, or off",
+            go_quote(&raw_mode)
+        )));
+    }
     let image_dir = env.str("RUNNER_MACOS_IMAGE_DIR", "");
     let user = env.str("RUNNER_MACOS_USER", "admin");
     if !image_dir.is_empty() && !Path::new(&image_dir).is_absolute() {
@@ -427,6 +439,7 @@ fn load_macos_guests(env: &Env<'_>, host_cpus: usize) -> Result<MacOsGuests, Con
         return Err(err("config: RUNNER_MACOS_MEMORY_MB must be at least 4096"));
     }
     Ok(MacOsGuests {
+        mode,
         image_dir,
         max_vms,
         idle_ttl: secs(idle),
@@ -838,6 +851,7 @@ mod tests {
         assert_eq!(
             m,
             MacOsGuests {
+                mode: "sandbox".into(),
                 image_dir: String::new(),
                 max_vms: 2,
                 idle_ttl: Duration::from_secs(600),
@@ -856,6 +870,7 @@ mod tests {
         );
         for (key, bad) in [
             ("RUNNER_MACOS_VMS", "3"),
+            ("RUNNER_MACOS_MODE", "invalid"),
             ("RUNNER_MACOS_IDLE_TTL_S", "5"),
             ("RUNNER_MACOS_MEMORY_MB", "1024"),
             ("RUNNER_MACOS_IMAGE_DIR", "golden"),

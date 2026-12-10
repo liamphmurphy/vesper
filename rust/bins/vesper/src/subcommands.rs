@@ -415,7 +415,7 @@ async fn build_microvm_backend_with_rootfs(
     .map(Arc::new);
     let extra_ca_certs =
         wiring::load_extra_ca_certs_list(&cfg.runner.extra_ca_files, ignore_extra_ca_errors)?;
-    let macos = wiring::build_macos_guests(&cfg.runner.macos, vm_dir, Arc::clone(&driver));
+    let macos = wiring::build_macos_backend(&cfg.runner.macos, vm_dir, Arc::clone(&driver));
 
     let mut mv_cfg = MicroVmConfig {
         driver: Some(driver),

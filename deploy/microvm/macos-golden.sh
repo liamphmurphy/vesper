@@ -105,6 +105,10 @@ install -o root -g wheel -m 0644 /tmp/dev.vesper.guest-agent.plist /Library/Laun
 rm -f /tmp/vesper-guest-agent /tmp/dev.vesper.guest-agent.plist /tmp/vesper-golden-setup.sh
 # A build VM never sleeps, and Xcode is ready before the first build.
 pmset -a sleep 0 displaysleep 0 disksleep 0 >/dev/null 2>&1 || true
+# Disable Spotlight indexing and local Time Machine snapshots so APFS-on-APFS
+# guest disks do not suffer background write amplification if VM mode is used.
+mdutil -a -i off >/dev/null 2>&1 || true
+tmutil disablelocal >/dev/null 2>&1 || true
 if command -v xcodebuild >/dev/null 2>&1; then
   xcodebuild -license accept >/dev/null 2>&1 || true
   xcodebuild -runFirstLaunch >/dev/null 2>&1 || true

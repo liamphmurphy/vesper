@@ -1496,11 +1496,16 @@ fn push_policy_row_to_json(r: &sqlx::postgres::PgRow) -> Value {
     let repo_url: String = r.try_get("repo_url").unwrap_or_default();
     let auto_push: bool = r.try_get("auto_push").unwrap_or(false);
     let gate_storage: String = r.try_get("gate_storage").unwrap_or_default();
+    let allow_host_mac_sandbox: bool = r.try_get("allow_host_mac_sandbox").unwrap_or(true);
     let gate_config_val: Value = r.try_get("gate_config").unwrap_or_else(|_| json!({}));
     let parsed_cfg = parse_repo_config_json(&gate_config_val);
     let mut obj = serde_json::Map::new();
     obj.insert("repository".into(), json!(repo_url));
     obj.insert("auto_push".into(), json!(auto_push));
+    obj.insert(
+        "allow_host_mac_sandbox".into(),
+        json!(allow_host_mac_sandbox),
+    );
     obj.insert(
         "gate_storage".into(),
         json!(normalize_gate_storage(&gate_storage)),
@@ -1518,7 +1523,7 @@ async fn list_repository_push_policies(State(state): State<AppState>, ext: Exten
     let rows = sqlx::query(
         "SELECT * FROM repository_push_policies \
          WHERE workspace_id = $1 AND user_id = $2 \
-           AND (auto_push OR gate_config <> '{}'::jsonb OR gate_storage <> 'unset') \
+           AND (auto_push OR NOT allow_host_mac_sandbox OR gate_config <> '{}'::jsonb OR gate_storage <> 'unset') \
          ORDER BY repo_url",
     )
     .bind(u.workspace_id)
@@ -1540,6 +1545,7 @@ struct SetRepositoryPushPolicyBody {
     auto_push: bool,
     gate_storage: Option<String>,
     gate_config: Option<RepoConfig>,
+    allow_host_mac_sandbox: Option<bool>,
 }
 
 async fn set_repository_push_policy(
@@ -1589,12 +1595,13 @@ async fn set_repository_push_policy(
     };
 
     let row = sqlx::query(
-        "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, gate_storage, updated_at) \
-         VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '{}'::jsonb), COALESCE($6::text, 'unset'), now()) \
+        "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, gate_storage, allow_host_mac_sandbox, updated_at) \
+         VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '{}'::jsonb), COALESCE($6::text, 'unset'), COALESCE($7::boolean, true), now()) \
          ON CONFLICT (user_id, repo_url) DO UPDATE SET \
            auto_push = EXCLUDED.auto_push, \
            gate_config = COALESCE($5::jsonb, repository_push_policies.gate_config), \
            gate_storage = COALESCE($6::text, repository_push_policies.gate_storage), \
+           allow_host_mac_sandbox = COALESCE($7::boolean, repository_push_policies.allow_host_mac_sandbox), \
            updated_at = now() \
          RETURNING *",
     )
@@ -1604,6 +1611,7 @@ async fn set_repository_push_policy(
     .bind(req.auto_push)
     .bind(gate_cfg_json)
     .bind(gate_storage)
+    .bind(req.allow_host_mac_sandbox)
     .fetch_one(&state.pool)
     .await
     .map_err(|e| ApiError::internal("set repository push policy", e))?;

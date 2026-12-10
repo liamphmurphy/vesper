@@ -5887,6 +5887,7 @@ dependencies = [
  "sha2",
  "socket2",
  "sqlx",
+ "tar",
  "tempfile",
  "thiserror",
  "tokio",

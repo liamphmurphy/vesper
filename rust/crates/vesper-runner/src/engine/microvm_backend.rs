@@ -38,10 +38,20 @@ use super::backend::{
     CLAUDE_AUTH_SCOPE_ENV, CODEX_AUTH_ENV, CODEX_AUTH_SCOPE_ENV, ExecSpec, HostFolders, Process,
     ProcessReader, ProcessWriter,
 };
+use super::mac_backend::MacBackend;
 use super::microvm_hostfolders::{
     ensure_host_workspace, ensure_safe_host_git_config, host_workspace_path, run_dir,
 };
 use super::microvm_macos::MACOS_ENV;
+
+/// Host-only env carrying the attached repository URL/key for per-repo caches
+/// (macOS sandbox cache and Rust build cache). Never forwarded into guest VMs.
+pub const HOST_REPO_KEY_ENV: &str = "VESPER_HOST_REPO_KEY";
+
+/// Host-only env controlling whether host `sandbox-exec` macOS builds are
+/// permitted for the current run's repository (`"0"` = untrusted, VM fallback
+/// or refuse; `"1"`/unset = trusted). Never forwarded into guest VMs.
+pub const HOST_ALLOW_MAC_SANDBOX_ENV: &str = "VESPER_HOST_ALLOW_MAC_SANDBOX";
 use super::microvm_spare::{
     PausedAt, SPARE_BOOT_TIMEOUT, SpareVm, SpareWarmer, discard_spare, idle_memory_mb, spares_dir,
     take_spare,
@@ -200,8 +210,9 @@ pub struct MicroVmConfig {
     pub custom_app_max_vms: usize,
     pub custom_app_idle_pause_delay: Duration,
     pub custom_app_idle_stop_ttl: Duration,
-    /// Gives `mac` a macOS guest in each run's processes; nil leaves it off.
-    pub macos: Option<Arc<super::microvm_macos::MacOsGuests>>,
+    /// Gives `mac` a macOS backend (host `sandbox-exec` or guest VM) in each
+    /// run's processes; `None` leaves it off.
+    pub macos: Option<Arc<dyn MacBackend>>,
 }
 
 /// A run's VM and the timers that wind it down.
@@ -422,6 +433,8 @@ pub fn host_only_env(k: &str) -> bool {
             | "GITHUB_TOKEN"
             | "GIT_PAT"
             | SSH_KEY_ENV
+            | HOST_REPO_KEY_ENV
+            | HOST_ALLOW_MAC_SANDBOX_ENV
     )
 }
 
@@ -675,7 +688,7 @@ impl MicroVm {
 
         self.stop_run_vm(ctx, run_id).await;
         if let Some(m) = &self.cfg.macos {
-            m.stop(run_id).await;
+            m.remove_run(run_id).await;
         }
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -1399,6 +1412,16 @@ impl MicroVm {
             gp.rewrite_instead_of_env(&mut env, &self.cfg.git_rewrite_from);
         }
         let pg_proxy_set = self.attach_playground_proxy(&spec, &mut env, eg.as_ref());
+        let repo_key = spec
+            .env
+            .get(HOST_REPO_KEY_ENV)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        let allow_host_mac_sandbox = spec
+            .env
+            .get(HOST_ALLOW_MAC_SANDBOX_ENV)
+            .map(|s| s.trim() != "0" && !s.eq_ignore_ascii_case("false"))
+            .unwrap_or(true);
         if spec.env.get(MACOS_ENV).is_some_and(|v| v == "0") {
             // A caller that opts out (a persona without `mac`) gets neither
             // the variable nor the handler.
@@ -1407,7 +1430,7 @@ impl MicroVm {
                 eg.set_mac_handler(None);
             }
         } else if let (Some(m), Some(eg)) = (&self.cfg.macos, &eg) {
-            eg.set_mac_handler(Some(m.handler(run_id)));
+            eg.set_mac_handler(Some(m.handler(run_id, repo_key, allow_host_mac_sandbox)));
             env.insert(MACOS_ENV.to_string(), "1".to_string());
         }
 

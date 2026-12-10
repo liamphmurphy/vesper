@@ -76,6 +76,8 @@ pub mod war_room;
 pub mod warm_session;
 pub mod workflow_images;
 // MicroVM backend (Phase 1c).
+pub mod mac_backend;
+pub mod mac_sandbox;
 pub mod microvm_backend;
 pub mod microvm_customapp;
 pub mod microvm_dev_workspace;
