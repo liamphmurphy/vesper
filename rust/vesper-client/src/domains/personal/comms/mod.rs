@@ -6,8 +6,10 @@ pub mod compose;
 pub(crate) mod date_util;
 pub mod mail;
 pub mod map_anchor;
+pub mod meeting_bleed;
 pub mod places;
 pub mod recordings;
+pub mod speaker_diarizer;
 
 /// Coarse JSON FFI entry point for all Personal Comms & Maps operations:
 /// Mail Client, Mail Compose, Calendar & Reminders, Saved Places, Recordings,

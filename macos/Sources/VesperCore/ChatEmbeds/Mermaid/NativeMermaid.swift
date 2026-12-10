@@ -38,26 +38,12 @@ public enum NativeMermaid {
 
     /// The SVG and what was drawn, for tests.
     static func render(_ source: String, palette: VizPalette) throws(NativeMermaidError) -> MermaidDrawing {
-        let plan: EmMermaidPlan
         do {
-            plan = try emMermaidPlan(source: source, palette: palette)
+            return try emMermaidRender(source: source, palette: palette)
         } catch let e as EmMermaidError {
             throw NativeMermaidError(e)
         } catch {
             throw .unsupportedDiagram("")
-        }
-        switch plan {
-        case .direct(let drawing):
-            return drawing
-        case .layered(let diagram, let emInput):
-            let laid = try MermaidLayered.layout(emInput, diagram: diagram)
-            do {
-                return try emMermaidRenderLayered(source: source, palette: palette, layout: laid)
-            } catch let e as EmMermaidError {
-                throw NativeMermaidError(e)
-            } catch {
-                throw .unsupportedDiagram(diagram)
-            }
         }
     }
 }

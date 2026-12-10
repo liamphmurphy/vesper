@@ -3,7 +3,7 @@ import Foundation
 import VesperClient
 
 // Port of the backup inspect/import helpers in desktop/src/stack.ts. The bundled `vesper` binary does
-// the work (`vesper app-import`, server/cmd/vesper/app_import.go); this builds its arguments and
+// the work (`vesper app-import`, `rust/bins/vesper/src/commands.rs`); this builds its arguments and
 // environment and reads what it prints.
 
 /// What `vesper app-import -inspect` prints about a backup archive.

@@ -1,8 +1,8 @@
 name: ci
 
-# Backend, design-worker and Mac app tests, as independent jobs. Every job calls
+# Backend and Mac app tests, as independent jobs. Every job calls
 # the shared Makefile targets (`make lint-macos`, `make lint-vendor-agnostic`,
-# `make lint-rust`, `make test-rust`, `make test-worker`, `make test-mac`),
+# `make lint-rust`, `make test-rust`, `make test-mac`),
 # which `.vesper/gates.yaml` and personas also invoke so a red CI job
 # reproduces locally with one command.
 #
@@ -70,19 +70,6 @@ jobs:
           workspaces: rust
       - name: Lint and test the Rust workspace
         run: make lint-rust test-rust
-
-  design-worker:
-    name: design-worker tests
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: design-worker/package-lock.json
-      - run: make test-worker
 
   # The native Mac app's logic (macos/Sources/VesperCore) and its AppKit target. No stack is needed:
   # the integration test that starts the real stack only runs with VESPER_STACK_IT=1. macOS runners

@@ -143,3 +143,41 @@ async fn worker_client() {
         other => panic!("a 400 carries the worker's message: {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn worker_local_renders_layouts_inspects_and_imports() {
+    let w = Worker::local(None);
+    assert!(w.available());
+
+    let body = r##"{"schema":1,"mode":"light","token_sets":{},"assets":{},"links":[],"pages":[{"id":"p_one","name":"One","children":[{"id":"n_box","type":"frame","name":"Card","x":10,"y":20,"w":120,"h":60,"fill":"#FFFFFF","children":[]}]}]}"##;
+    let rendered = w
+        .render(&RenderRequest {
+            body: body.to_owned(),
+            ..RenderRequest::default()
+        })
+        .await
+        .expect("local render");
+    assert!(rendered.w >= 120 && rendered.h >= 60);
+    assert_eq!(&rendered.png[1..4], b"PNG");
+
+    let pages = w.layout(body, "p_one").await.expect("local layout");
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].boxes["n_box"].w, 120.0);
+
+    let inspected = w
+        .inspect(body, "n_box", "tailwind")
+        .await
+        .expect("local inspect");
+    assert_eq!(inspected["node"]["id"], "n_box");
+
+    let imported = w
+        .import(&super::worker::ImportRequest {
+            body: body.to_owned(),
+            page: "p_one".to_owned(),
+            mermaid: Some("flowchart LR\n  A[Start] --> B[Done]".to_owned()),
+            ..Default::default()
+        })
+        .await
+        .expect("local import");
+    assert_eq!(imported.node.expect("node")["type"], "section");
+}

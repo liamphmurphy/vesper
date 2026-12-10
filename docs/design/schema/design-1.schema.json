@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://vesper.dev/schemas/design-1.json",
   "title": "Vesper design body, schema 1",
-  "description": "The body of a chat_canvases row with kind = design. Structural rules only; the semantic rules (unique ids, references that resolve, caps) are listed in docs/design/ADR-designs.md §3.1 and checked by poc/validate.mjs, and later by server/internal/design and web/lib/designs/schema.ts.",
+  "description": "The body of a chat_canvases row with kind = design. Structural rules only; the semantic rules (unique ids, references that resolve, caps) are listed in docs/design/ADR-designs.md §3.1 and checked by poc/validate.mjs and rust/crates/vesper-knowledge/src/design.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "mode", "pages", "assets", "links", "token_sets"],

@@ -15,7 +15,7 @@ The app's data is `~/Library/Application Support/vesper-desktop` (one Postgres d
 Vesper at a time). `VESPER_USER_DATA_DIR` points the app somewhere else.
 
 `scripts/gen-icon.mjs` and `scripts/gen-tray-icons.mjs` regenerate `Resources/AppIcon.icns` and
-`Resources/tray/` from `design-worker/assets/logo.svg` (they use `@resvg/resvg-js` from `design-worker/node_modules`).
+`Resources/tray/` from `assets/logo.svg` (using `@resvg/resvg-js`).
 
 ## Signing with a stable identity
 
@@ -59,7 +59,7 @@ make mac-app
 
 When `VESPER_CODESIGN_IDENTITY` starts with `Developer ID `, `macos/scripts/build-app.sh`
 automatically enables Hardened Runtime (`--options runtime`), secure timestamps (`--timestamp`),
-and per-binary entitlements (`macos/Resources/Vesper.entitlements`, `macos/Resources/Node.entitlements`,
+and per-binary entitlements (`macos/Resources/Vesper.entitlements`,
 and `deploy/microvm/vz.entitlements` for `bin/vesper`).
 
 - **DMG notarization:** store a `notarytool` profile once (`xcrun notarytool store-credentials vesper-notary …`)

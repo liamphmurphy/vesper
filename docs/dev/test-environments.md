@@ -22,7 +22,7 @@ with nothing added to the repository, while damage stays inside containers.
 
 1. **Fail instead of skip.** DB-backed tests fail inside a run
    (`LAZYAGENTS_RUN_ID`) or on CI when there's no database.
-2. **A Docker API per turn, through a sandboxing proxy** (`runner/docker_proxy.go`).
+2. **A Docker API per turn, through a sandboxing proxy** (`rust/bins/vesper-guest-agent` and `rust/crates/vesper-runner/src/engine/microvm_docker.rs`).
    Any image is allowed; the line held is the container boundary. The proxy
    forwards an allowlist of Engine calls, rebuilds `HostConfig` from fields that
    only shape the container, refuses anything that reaches the host
@@ -31,10 +31,10 @@ with nothing added to the repository, while damage stays inside containers.
    scopes every call to that label. Ports publish on the turn network's gateway
    only. Identity is the socket: one per turn, in a directory turns can
    traverse but not list.
-3. **Nix as the tool installer** (`runner/docker_nix.go`), through one
+3. **Nix as the tool installer** (`rust/bins/vesper-guest-agent/src/nix.rs`), through one
    `nix-daemon` per runner on a shared store volume, so turns keep their
    sandbox and installs are cached across runs.
-4. **A recipe per repository, inferred then learned** (`internal/testenv`,
+4. **A recipe per repository, inferred then learned** (`rust/crates/vesper-runner/src/testenv`,
    table `test_environments`). Inference reads CI service containers (then
    well-known backing services in compose files); learning adds the Nix
    packages each turn's profile holds, read from the stopped container. People

@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import VesperClient
 
-// MARK: - Slides Schema (parity with server/internal/deck and web/lib/slides/schema.ts)
+// MARK: - Slides Schema (parity with rust/crates/vesper-knowledge/src/deck)
 
 public enum SlideConstants {
     public static let width: Double = 1920

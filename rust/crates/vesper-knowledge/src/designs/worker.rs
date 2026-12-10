@@ -1,29 +1,39 @@
-//! Port of `server/internal/designs/worker.go`: the client of the Node design
-//! worker (`design-worker/lib/designs/worker.ts`), which renders a design body
-//! to a PNG and computes settled node boxes.
+//! Designs render/layout/inspect/import backend.
 //!
-//! Go passes a `context.Context` and returns `ctx.Err()` when it ends; Rust
-//! callers cancel by dropping the future, so there is no such error here.
+//! Defaults to the in-process Rust engine (`vesper-design`, using `resvg` for
+//! PNG rasterization and pure-Rust layout/inspect/Mermaid/SVG import). An
+//! optional HTTP client mode (`Worker::new(url, token)`) remains available for
+//! explicit overrides and tests.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::sync::Semaphore;
 use vesper_core::error::AppError;
+use vesper_design::render::{self as design_render, ImportInput, RenderError, RenderInput};
 
 use crate::design;
 
 /// Bounds one call to the worker.
 pub const WORKER_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The most of a reply the client reads.
+/// Bounds one in-process render/layout/inspect/import task.
+const LOCAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Maximum concurrent in-process renders (matches the former Node worker).
+const LOCAL_MAX_CONCURRENT: usize = 4;
+
+/// The most of a remote reply the client reads.
 const MAX_REPLY: usize = 64 << 20;
 
 /// Why a worker call failed.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkerError {
-    /// The worker can't be reached or isn't configured (Go `ErrUnavailable`).
+    /// The worker can't be reached, is busy, or isn't configured.
     /// Callers degrade ("render unavailable") rather than fail the request.
     #[error("the design renderer is unavailable{}", .0.as_deref().map(|d| format!(": {d}")).unwrap_or_default())]
     Unavailable(Option<String>),
@@ -54,16 +64,35 @@ pub struct RejectedError {
     pub message: String,
 }
 
-/// The design worker's client.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
+enum Backend {
+    Local {
+        font_dir: Option<PathBuf>,
+        slots: Arc<Semaphore>,
+    },
+    Remote {
+        url: String,
+        token: String,
+        client: Option<reqwest::Client>,
+    },
+}
+
+/// The design renderer/worker backend.
+#[derive(Debug, Clone)]
 pub struct Worker {
-    /// `DESIGN_WORKER_URL`.
+    /// Optional remote `DESIGN_WORKER_URL` (empty in local mode).
     pub url: String,
-    /// `DESIGN_WORKER_TOKEN`; unset means unavailable.
+    /// Optional remote `DESIGN_WORKER_TOKEN` (empty in local mode).
     pub token: String,
-    /// The pause before the one retry of a busy (503) worker; zero means 400 ms.
+    /// The pause before the one retry of a busy (503) remote worker; zero means 400 ms.
     pub backoff: Duration,
-    client: Option<reqwest::Client>,
+    backend: Backend,
+}
+
+impl Default for Worker {
+    fn default() -> Self {
+        Self::local(None)
+    }
 }
 
 /// A node's box in page coordinates.
@@ -104,8 +133,8 @@ pub struct Rendered {
     pub h: i64,
 }
 
-/// `design_import`'s input to the worker: Mermaid or SVG text for a page of
-/// the design in `body`, at (`x`, `y`) or right of the page's content.
+/// `design_import`'s input: Mermaid or SVG text for a page of the design in
+/// `body`, at (`x`, `y`) or right of the page's content.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ImportRequest {
     pub body: String,
@@ -137,27 +166,79 @@ struct Reply {
     body: Vec<u8>,
 }
 
+fn map_render_err(err: RenderError) -> WorkerError {
+    match err {
+        RenderError::BadRequest(message) => WorkerError::Rejected(RejectedError {
+            status: 400,
+            message,
+        }),
+        RenderError::RenderFailed(msg) => WorkerError::outage(msg),
+    }
+}
+
+async fn run_local<T, F>(slots: &Arc<Semaphore>, f: F) -> Result<T, WorkerError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, RenderError> + Send + 'static,
+{
+    let permit = Arc::clone(slots)
+        .try_acquire_owned()
+        .map_err(|_| WorkerError::outage("the renderer is busy; try again shortly"))?;
+    let task = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        f()
+    });
+    match tokio::time::timeout(LOCAL_TIMEOUT, task).await {
+        Ok(Ok(Ok(val))) => Ok(val),
+        Ok(Ok(Err(err))) => Err(map_render_err(err)),
+        Ok(Err(join_err)) => Err(WorkerError::outage(join_err)),
+        Err(_) => Err(WorkerError::Rejected(RejectedError {
+            status: 504,
+            message: "the render took too long".to_owned(),
+        })),
+    }
+}
+
 impl Worker {
-    pub fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
+    /// Creates an in-process Rust design engine backed by `vesper-design`.
+    pub fn local(font_dir: Option<PathBuf>) -> Self {
         Self {
-            url: url.into(),
-            token: token.into(),
-            ..Self::default()
+            url: String::new(),
+            token: String::new(),
+            backoff: Duration::ZERO,
+            backend: Backend::Local {
+                font_dir,
+                slots: Arc::new(Semaphore::new(LOCAL_MAX_CONCURRENT)),
+            },
         }
     }
 
-    /// Reports whether calls can be attempted at all: `vesper app` leaves the
-    /// URL empty when it found no design worker to start.
+    /// Creates a remote HTTP design worker client.
+    pub fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
+        let url = url.into();
+        let token = token.into();
+        Self {
+            url: url.clone(),
+            token: token.clone(),
+            backoff: Duration::ZERO,
+            backend: Backend::Remote {
+                url,
+                token,
+                client: None,
+            },
+        }
+    }
+
+    /// Reports whether calls can be attempted at all.
     pub fn available(&self) -> bool {
-        !self.token.is_empty() && !self.url.is_empty()
+        match &self.backend {
+            Backend::Local { .. } => true,
+            Backend::Remote { url, token, .. } => !token.is_empty() && !url.is_empty(),
+        }
     }
 
-    fn base(&self) -> &str {
-        self.url.trim_end_matches('/')
-    }
-
-    fn http(&self) -> Result<reqwest::Client, WorkerError> {
-        if let Some(c) = &self.client {
+    fn http(client: &Option<reqwest::Client>) -> Result<reqwest::Client, WorkerError> {
+        if let Some(c) = client {
             return Ok(c.clone());
         }
         reqwest::Client::builder()
@@ -167,23 +248,27 @@ impl Worker {
     }
 
     async fn post(&self, path: &str, input: &impl Serialize) -> Result<Reply, WorkerError> {
-        if !self.available() {
+        let Backend::Remote { url, token, client } = &self.backend else {
+            return Err(WorkerError::Unavailable(None));
+        };
+        if token.is_empty() || url.is_empty() {
             return Err(WorkerError::Unavailable(None));
         }
         let raw =
             serde_json::to_vec(input).map_err(|e| WorkerError::Other(AppError::internal(e)))?;
-        let client = self.http()?;
+        let client = Self::http(client)?;
         let backoff = if self.backoff.is_zero() {
             Duration::from_millis(400)
         } else {
             self.backoff
         };
+        let base = url.trim_end_matches('/');
         let mut attempt = 0;
         loop {
             let res = client
-                .post(format!("{}{path}", self.base()))
+                .post(format!("{base}{path}"))
                 .header("Content-Type", "application/json")
-                .header("Authorization", format!("Bearer {}", self.token))
+                .header("Authorization", format!("Bearer {token}"))
                 .body(raw.clone())
                 .send()
                 .await
@@ -214,6 +299,25 @@ impl Worker {
 
     /// Draws a design, a page or one node as a PNG.
     pub async fn render(&self, input: &RenderRequest) -> Result<Rendered, WorkerError> {
+        if let Backend::Local { font_dir, slots } = &self.backend {
+            let req = RenderInput {
+                body: input.body.clone(),
+                node: (!input.node.is_empty()).then(|| input.node.clone()),
+                page: (!input.page.is_empty()).then(|| input.page.clone()),
+                scale: input.scale,
+                assets: input.assets.clone(),
+            };
+            let font_dir = font_dir.clone();
+            let out = run_local(slots, move || {
+                design_render::render_png(&req, font_dir.as_deref())
+            })
+            .await?;
+            return Ok(Rendered {
+                png: out.png,
+                w: i64::from(out.width),
+                h: i64::from(out.height),
+            });
+        }
         let res = self.post("/render", input).await?;
         if res.status != 200 {
             return Err(failure(&res));
@@ -229,6 +333,35 @@ impl Worker {
     /// Computes settled node boxes in page coordinates, for every page or for
     /// one.
     pub async fn layout(&self, body: &str, page: &str) -> Result<Vec<LaidPage>, WorkerError> {
+        if let Backend::Local { slots, .. } = &self.backend {
+            let body = body.to_owned();
+            let page = (!page.is_empty()).then(|| page.to_owned());
+            let pages = run_local(slots, move || {
+                design_render::layout_boxes(&body, page.as_deref())
+            })
+            .await?;
+            return Ok(pages
+                .into_iter()
+                .map(|p| LaidPage {
+                    id: p.id,
+                    boxes: p
+                        .boxes
+                        .into_iter()
+                        .map(|(k, b)| {
+                            (
+                                k,
+                                design::Box {
+                                    x: b.x,
+                                    y: b.y,
+                                    w: b.w,
+                                    h: b.h,
+                                },
+                            )
+                        })
+                        .collect(),
+                })
+                .collect());
+        }
         let mut input = HashMap::from([("body", body)]);
         if !page.is_empty() {
             input.insert("page", page);
@@ -246,15 +379,23 @@ impl Worker {
             .map_err(|_| WorkerError::outage("unreadable layout reply"))
     }
 
-    /// A node's Inspect output (`design-worker/lib/designs/inspect.ts`): code
-    /// for `target` css, tailwind or react, with spacing, type, tokens and
-    /// assets.
+    /// A node's Inspect output (`vesper-design::inspect`): code for `target`
+    /// css, tailwind or react, with spacing, type, tokens and assets.
     pub async fn inspect(
         &self,
         body: &str,
         node: &str,
         target: &str,
     ) -> Result<Map<String, Value>, WorkerError> {
+        if let Backend::Local { slots, .. } = &self.backend {
+            let body = body.to_owned();
+            let node = node.to_owned();
+            let target = target.to_owned();
+            return run_local(slots, move || {
+                design_render::inspect_node(&body, &node, &target)
+            })
+            .await;
+        }
         let input = HashMap::from([("body", body), ("node", node), ("target", target)]);
         let res = self.post("/inspect", &input).await?;
         if res.status != 200 {
@@ -264,9 +405,24 @@ impl Worker {
             .map_err(|_| WorkerError::outage("unreadable inspect reply"))
     }
 
-    /// Turns Mermaid or SVG text into a node for the page. Text the worker
+    /// Turns Mermaid or SVG text into a node for the page. Text the renderer
     /// can't import comes back as [`WorkerError::Rejected`] naming the problem.
     pub async fn import(&self, input: &ImportRequest) -> Result<Imported, WorkerError> {
+        if let Backend::Local { slots, .. } = &self.backend {
+            let req = ImportInput {
+                body: input.body.clone(),
+                page: input.page.clone(),
+                x: input.x,
+                y: input.y,
+                mermaid: input.mermaid.clone(),
+                svg: input.svg.clone(),
+            };
+            let out = run_local(slots, move || design_render::import_node(&req)).await?;
+            return Ok(Imported {
+                node: Some(out.node),
+                warnings: out.warnings,
+            });
+        }
         let res = self.post("/import", input).await?;
         if res.status != 200 {
             return Err(failure(&res));
@@ -278,7 +434,7 @@ impl Worker {
     }
 }
 
-/// Turns a non-200 reply into an error.
+/// Turns a non-200 remote reply into an error.
 fn failure(res: &Reply) -> WorkerError {
     #[derive(Deserialize, Default)]
     struct Msg {
@@ -295,6 +451,5 @@ fn failure(res: &Reply) -> WorkerError {
             message: m.message,
         });
     }
-    // 401 (wrong token), 503 (still busy after the retry), 5xx: not the design's fault.
     WorkerError::outage(format!("worker answered {} {}", res.status, m.message))
 }

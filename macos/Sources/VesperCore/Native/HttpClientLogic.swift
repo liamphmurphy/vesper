@@ -145,7 +145,7 @@ public enum HttpClientLogic {
     }
 
     /// Counts effective enabled headers inherited from the workspace and ancestor folders, matching
-    /// the server's case-insensitive override rules (`ResolveInheritance` in runner.go).
+    /// the server's case-insensitive override rules (`rust/crates/vesper-http/src/routes/customapps/httpclient.rs`).
     public static func inheritedEnabledHeaderCount(bundle: HttpWorkspaceBundle, folderId: String?) -> Int {
         Int(enTlHttpInheritedEnabledHeaderCount(
             workspaceHeaders: bundle.workspace.defaultHeaders.map(rustKeyValue),

@@ -13,11 +13,13 @@ split alias mapping, transition timings, and animation durations/easings/directi
 
 ## Chat tools
 
-`chat-tools.json` lists every MCP tool a chat or Space Coordinator can call. `TestChatToolsFixture`
-(`server/internal/agentapi`) keeps it equal to the server's `chatTools` and `coordinatorTools`, and
-`ChatToolSceneCoverageTests` fails for any tool in it that `ChatTurnActivity.statusOf` leaves on the
-generic "working on it" scene. After adding a chat tool, regenerate the list and give the tool a scene:
+`chat-tools.json` lists every MCP tool a chat or Space Coordinator can call. The Rust server's
+MCP tool registry (`rust/crates/vesper-mcp`) defines `chat` and `coordinator` tools, and
+`ChatToolSceneCoverageTests` (plus `rust/vesper-client/src/store/turn_activity/tests.rs`) fails
+for any tool in `chat-tools.json` that `ChatTurnActivity.statusOf` leaves on the generic
+"working on it" scene. After adding a chat tool, update `chat-tools.json` and give the tool a
+scene, then verify with:
 
 ```bash
-cd server && go test ./internal/agentapi -run TestChatToolsFixture -update
+make test-rust && make -C macos test
 ```

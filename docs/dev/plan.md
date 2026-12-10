@@ -13,7 +13,7 @@ The design shows run time, tool calls, tokens, spend, "Pause agent", "View run l
 **Decision: Vesper is the control plane. Agents are defined in Vesper and run on a harness of your choice.**
 
 - An **agent definition** (identity, role, instructions, harness, model, scopes, budget, MCP servers) is a core entity. It doesn't depend on any harness, and each project can override parts of it (§6).
-- The **runner** is a Go worker that resolves the definition for a ticket's project, prepares an isolated workspace, and launches the agent headless through a **harness adapter**. v1 ships adapters for **Claude Code** and **Codex**, so the abstraction is tested against two real harnesses from the start.
+- The **runner** is a Rust worker (`rust/crates/vesper-runner`, `rust/bins/vesper`) that resolves the definition for a ticket's project, prepares an isolated workspace, and launches the agent headless through a **harness adapter**. v1 ships adapters for **Claude Code** and **Codex**, so the abstraction is tested against two real harnesses from the start.
 - Every agent, managed or not, talks back through the same **Agent API**, offered as an MCP server and as plain REST. Through it agents claim tickets, post plans, update steps, attach artifacts and request approval.
 - **Unmanaged ("bring your own") sessions** are still supported. Someone running Claude Code locally can attach to an agent definition with its token, and it gets that identity, scopes and instructions. The UI labels these sessions *unmanaged* because we can't enforce budgets or isolation on them.
 
@@ -23,26 +23,26 @@ The design shows run time, tool calls, tokens, spend, "Pause agent", "View run l
 
 | Layer | Choice | Notes |
 |---|---|---|
-| Frontend | **Next.js (App Router) + TypeScript + Tailwind v4** | A pure UI layer. All business logic stays in Go, with no Server Actions and no DB access from Next. |
-| UI primitives | Radix UI (popover, dialog, dropdown, tooltip), `cmdk` for ⌘K | Unstyled and accessible. We style them with tokens. |
-| Data fetching | TanStack Query + generated typed client (`openapi-typescript` + `openapi-fetch`) | SSE events invalidate queries. |
-| Backend | **Go 1.25**, `net/http` (1.22+ pattern routing) or `chi` | One binary that serves the REST API, MCP, SSE and background workers. |
-| API contract | **OpenAPI 3.0.3, spec-first** (`api/openapi.yaml`) → `oapi-codegen` (Go strict server) and `openapi-typescript` (web) | One source of truth, so the two sides can't drift. 3.0 rather than 3.1 because oapi-codegen's 3.1 support is incomplete. |
-| DB access | `pgx/v5` + **sqlc** | Typed SQL, no ORM. |
-| Migrations | **goose**, embedded in the binary, run on startup (or via `api migrate`) | |
-| Background jobs | **River** (Postgres-backed queue) | Handles outline extraction, stats rollups, notifications and later the runner. No Redis. |
-| Realtime | Postgres `LISTEN/NOTIFY` → Go SSE hub → browser | Enough for a single node. Swap in NATS or Redis only if we scale out. |
+| Frontend | **Native Swift macOS/iOS apps (`macos/`, `ios/`) + `rust/vesper-client`** | A pure UI layer over the Rust server API, with portable client logic in `rust/vesper-client`. |
+| UI primitives | SwiftUI / AppKit | Native views styled with design tokens. |
+| Data fetching | Generated Swift `VesperAPI` client (`api/openapi.yaml`) + `QueryStore` | SSE events invalidate queries. |
+| Backend | **Rust** (`axum`, `tokio`, `rust/bins/vesper`, `rust/crates/*`) | One binary that serves the REST API, MCP, SSE and background workers. |
+| API contract | **OpenAPI, spec-first** (`api/openapi.yaml`) → generated Swift `VesperAPI` + Rust contract tests (`rust/crates/vesper-http`) | One source of truth, so the two sides can't drift. |
+| DB access | `sqlx` (`rust/crates/vesper-db`) | Typed SQL, no ORM. |
+| Migrations | SQL migrations in `migrations/`, embedded in `rust/crates/vesper-db`, run on startup (or via `vesper migrate`) | |
+| Background jobs | Postgres-backed workers (`rust/crates/vesper-runner`, `rust/bins/vesper`) | Handles outline extraction, stats rollups, notifications and the runner. No Redis. |
+| Realtime | Postgres `LISTEN/NOTIFY` → Rust SSE hub (`rust/crates/vesper-realtime`) → clients | Enough for a single node. Swap in NATS or Redis only if we scale out. |
 | Database | **Postgres 17** | Also covers full-text search (`tsvector`) for ⌘K and artifact search. |
-| Object storage | **SeaweedFS** (S3 gateway) | Accessed only through the S3 API (`aws-sdk-go-v2`), so it can be swapped for MinIO, Garage or AWS S3 by changing config. |
-| MCP | `github.com/modelcontextprotocol/go-sdk`, streamable HTTP at `/mcp` | Agents point their MCP config at it with a bearer token. |
-| Runner | Go (same binary, `lazyagents runner`) + Docker Engine API | One container per run. Harness CLIs are baked into a `lazyagents/agent-base` image. |
+| Object storage | Local blob store (`BLOB_DIR`, `rust/crates/vesper-core/src/blob.rs`) | One directory per bucket. |
+| MCP | `rust/crates/vesper-mcp`, streamable HTTP at `/mcp` | Agents point their MCP config at it with a bearer token. |
+| Runner | Rust (same binary, `vesper runner`, `rust/crates/vesper-runner`) + Apple Virtualization microVMs | One microVM per run. Harness CLIs are baked into the guest image. |
 | Edge | **Caddy** | One origin: `/` → web, `/api`, `/mcp`, `/events` → api. Gives cookies with no CORS and no SSE buffering problems. |
 
 ### Feedback on the proposed stack
 
-1. **Next.js, Tailwind, Go and Postgres are all good choices.** The main risk is letting Next.js become a second backend, so we make it a pure client of the Go API from day one.
-2. **SeaweedFS is fine, but most artifacts aren't blobs.** PRDs, specs, ADRs and reports are markdown that we need to version, diff, search, split into an outline (with per-section citation counts) and feed to agents. **Store markdown bodies in Postgres** (`artifact_versions.body`). Use SeaweedFS for binary uploads (design files, images, PDFs), run logs and large agent outputs. This removes a whole class of consistency problems.
-3. **Write the OpenAPI spec first.** With a Go backend and a TS frontend, a hand-maintained client will drift within a week.
+1. **Keep the UI a pure client of the Rust API.** All business logic stays in `rust/crates/*`, with no direct DB access from the UI.
+2. **Most artifacts aren't blobs.** PRDs, specs, ADRs and reports are markdown that we need to version, diff, search, split into an outline (with per-section citation counts) and feed to agents. **Store markdown bodies in Postgres** (`artifact_versions.body`). Use the blob store for binary uploads (design files, images, PDFs), run logs and large agent outputs. This removes a whole class of consistency problems.
+3. **Write the OpenAPI spec first.** With a Rust backend and a Swift client, a hand-maintained client will drift within a week.
 4. **No Redis or Kafka for now.** Postgres can do the queue (River), pub/sub (NOTIFY) and search, so compose stays at six containers (the five services plus the runner).
 5. **Make MCP a top-level surface, not an afterthought.** For a tracker built for agents, the Agent API is the product. The UI is how humans supervise it.
 6. **Add Caddy as a reverse proxy** so the browser sees a single origin. It's tiny and saves a lot of trouble with CORS, cookies and SSE.
@@ -56,25 +56,28 @@ LazyAgents/
 ├── PLAN.md
 ├── docker-compose.yml          # full stack: docker compose up → http://localhost:8080
 ├── docker-compose.dev.yml      # infra only (postgres, seaweedfs) for local hot reload
-├── Makefile                    # make dev / gen / test / seed / reset
+├── Makefile                    # make dev / build-rust-server / test-rust / mac-app
 ├── .env.example
 ├── api/
 │   └── openapi.yaml            # REST contract (source of truth)
-├── server/                     # Go module
-│   ├── cmd/lazyagents/         # main: serve | migrate | seed | runner
-│   ├── internal/
-│   │   ├── http/               # handlers (generated interfaces + impl), middleware, SSE hub
-│   │   ├── mcp/                # MCP tools → domain services
-│   │   ├── domain/             # services: tickets, epics, agents, artifacts, approvals, activity
-│   │   ├── store/              # sqlc queries + generated code
-│   │   ├── blob/               # S3 client wrapper (SeaweedFS)
-│   │   ├── jobs/               # River workers
-│   │   ├── agentdef/           # definition schema, project-override merge, snapshotting
-│   │   ├── runner/             # run lifecycle, workspace prep, container mgmt, credential injection
-│   │   │   └── harness/        # Harness interface + adapters: claudecode/, codex/
-│   │   └── auth/               # sessions (humans), API tokens (agents)
-│   ├── migrations/             # goose SQL
-│   └── Dockerfile
+├── migrations/                 # SQL migrations (embedded in rust/crates/vesper-db)
+├── rust/                       # Rust workspace
+│   ├── bins/
+│   │   ├── vesper/             # main binary: serve | migrate | app | runner | export | import
+│   │   ├── fake-harness/       # test/playground stand-in harness
+│   │   └── vesper-guest-agent/ # microVM guest PID 1 agent
+│   ├── crates/
+│   │   ├── vesper-http/        # Axum HTTP handlers, middleware, SSE endpoints
+│   │   ├── vesper-mcp/         # MCP tools → domain services
+│   │   ├── vesper-core/        # config, auth, secrets, blob store, embedded Postgres
+│   │   ├── vesper-db/          # sqlx pool, migrations, seeding, identity
+│   │   ├── vesper-realtime/    # SSE hub, LISTEN/NOTIFY broker, APNs push
+│   │   ├── vesper-knowledge/   # pages, links, bases, outlines, designs, decks
+│   │   ├── vesper-comms/       # mail, calendar, recordings, media, pdfrender
+│   │   ├── vesper-dev/         # github PR workbench, warroom, transfer, playgrounds, evals
+│   │   ├── vesper-runner/      # run lifecycle, microVM backend, scheduler, guards
+│   │   └── vesper-harness/     # Harness trait + adapters: claude, codex, antigravity
+│   └── vesper-client/          # portable client core (UniFFI for macOS/iOS)
 ├── web/                        # Next.js app
 │   ├── app/                    # routes: /, /tickets, /tickets/[key], /epics, /agents, /artifacts, /inbox
 │   ├── components/             # ui/ (primitives), domain/ (TicketRow, AgentAvatar, StatusGlyph…)
@@ -364,9 +367,9 @@ Harness API keys and `SECRETS_KEY` are set in `.env`. The app works without harn
 Each phase ends with something you can demo.
 
 **Phase 0: Scaffold** (1–2 days) ✅ *done, but `docker compose up` hasn't been run yet*
-- Monorepo layout, Go module, Next.js app, Makefile, `.env.example`
-- docker-compose with postgres, seaweedfs, api, web and caddy up and healthy (runner added in Phase 5), Caddy routing, migrations running on boot
-- OpenAPI codegen wired into both Go and TS (`make gen`), plus CI running lint, test and build
+- Monorepo layout, Rust workspace (`rust/`), Makefile, `.env.example`
+- Local Postgres, API, migrations running on boot
+- OpenAPI contract wired into Swift `VesperAPI` and Rust contract tests (`make test-rust`), plus CI running lint, test and build
 - *Exit:* `docker compose up` serves a placeholder page that calls `/api/v1/health`
 
 **Phase 1: Design system and shell** ✅ *done*
@@ -430,10 +433,10 @@ Each phase ends with something you can demo.
 
 ## 10. Testing
 
-- **Go:** unit tests for domain services and definition merging (especially the rule that scopes can only tighten). Integration tests against real Postgres and SeaweedFS (testcontainers or the dev compose), covering MCP tool contracts and the approval and signal flows.
-- **Harness adapters:** recorded stream fixtures from real Claude Code and Codex runs, kept in `testdata/`, feed the `Parse` tests. A fake harness binary emits scripted streams so runner lifecycle tests (approval → resume, pause, budget kill, restart recovery) run without API keys. A nightly opt-in smoke test uses real keys.
-- **Web:** component tests for glyphs and avatars (state ↔ shape mapping). Playwright e2e for the main flows: triage, assign, approve.
-- **Contract:** CI fails if `make gen` produces a diff, so the generated clients always match the spec.
+- **Rust (`make test-rust`):** unit tests for domain services and definition merging (especially the rule that scopes can only tighten). Integration tests against real Postgres (`TEST_DATABASE_URL`), covering MCP tool contracts and the approval and signal flows.
+- **Harness adapters:** recorded stream fixtures from real Claude Code, Codex and Antigravity runs feed the `vesper-harness` parser tests. `rust/bins/fake-harness` emits scripted streams so runner lifecycle tests (approval → resume, pause, budget kill, restart recovery) run without API keys.
+- **macOS/iOS:** Swift tests (`make -C macos test`) cover UI/ViewModel behavior and end-to-end FFI integration with `rust/vesper-client`.
+- **Contract:** Rust contract tests (`rust/crates/vesper-http/tests/openapi_contract.rs`) and generated `VesperAPI` keep server and client in sync with `api/openapi.yaml`.
 
 ---
 

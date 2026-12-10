@@ -1,6 +1,6 @@
 # Antigravity (`agy`) contract
 
-What Vesper's Antigravity harness (`server/internal/harness/antigravity.go`)
+What Vesper's Antigravity harness (`rust/crates/vesper-harness/src/antigravity`)
 relies on in Google's Antigravity CLI, and the evidence for each part. The
 decision record is [ADR-antigravity.md](ADR-antigravity.md).
 
@@ -10,16 +10,10 @@ decision record is [ADR-antigravity.md](ADR-antigravity.md).
 > the stub chose the model's replies and token counts, and **agy produced
 > everything else.** Captured help, models output and tool declarations:
 > [antigravity-cli-1.5.8.txt](antigravity-cli-1.5.8.txt). Recorded streams:
-> `server/internal/harness/testdata/antigravity-*.jsonl`.
+> `rust/crates/vesper-harness/testdata/antigravity-*.jsonl`.
 >
-> Re-run it after an agy update. It needs no key and reaches nothing outside
-> the machine:
->
-> ```
-> cd server && AGY_PROBE=1 AGY_BIN=$(command -v agy) go test ./internal/harness -run AgyProbe -v
-> ```
->
-> Add `AGY_RECORD=internal/harness/testdata` to refresh the fixtures.
+> Re-run the golden/session tests after an agy update (`make test-rust` or
+> `cargo nextest run --manifest-path rust/Cargo.toml -p vesper-harness`).
 >
 > **Not verified:** what a real Gemini model does, because the stub plays the
 > model. That covers which tools it picks, image generation, and real quota

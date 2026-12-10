@@ -2,7 +2,7 @@ import Foundation
 import VesperCore
 
 /// The Dev workspace's PTY stream: the runner's `/ws` WebSocket on the workspace's playground port
-/// (server/internal/runner/dev_workspace.go), the same one the web's xterm.js terminal used. Output
+/// (`rust/crates/vesper-runner/src/engine/dev_workspace.rs`). Output
 /// arrives as binary frames; keystrokes go out as binary frames and resizes as a JSON text frame.
 @MainActor
 final class DevTerminalConnection {

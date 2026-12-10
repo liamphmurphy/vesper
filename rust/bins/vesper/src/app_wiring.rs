@@ -816,10 +816,28 @@ pub fn origins(urls: &[&str]) -> Vec<String> {
     out
 }
 
-/// Returns the bundled fonts directory inside `design-worker` (`<worker_dir>/fonts`),
-/// matching `pdfFontsDir` in `server/cmd/vesper/app.go`.
-pub fn pdf_fonts_dir(worker_dir: Option<&Path>) -> Option<PathBuf> {
-    worker_dir.map(|dir| dir.join("fonts"))
+/// Resolves the bundled fonts directory containing `designs/` and `slides/` TTFs:
+/// 1. `VESPER_FONTS_DIR` environment variable
+/// 2. `<exe_dir>/../fonts` and `<exe_dir>/fonts`
+/// 3. `assets/fonts` (relative to the current working directory)
+pub fn resolve_fonts_dir(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let env_dir = std::env::var("VESPER_FONTS_DIR").ok();
+    resolve_fonts_dir_with(env_dir.as_deref(), exe_dir)
+}
+
+fn resolve_fonts_dir_with(env_dir: Option<&str>, exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(d) = env_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        candidates.push(PathBuf::from(d));
+    }
+    if let Some(dir) = exe_dir {
+        if let Some(parent) = dir.parent() {
+            candidates.push(parent.join("fonts"));
+        }
+        candidates.push(dir.join("fonts"));
+    }
+    candidates.push(PathBuf::from("assets").join("fonts"));
+    candidates.into_iter().find(|dir| dir.is_dir())
 }
 
 #[cfg(test)]
@@ -879,11 +897,22 @@ mod tests {
     }
 
     #[test]
-    fn pdf_fonts_dir_appends_fonts() {
-        assert_eq!(pdf_fonts_dir(None), None);
+    fn resolve_fonts_dir_prefers_env_then_exe_parent() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let env_dir = tmp.path().join("env-fonts");
+        let exe_dir = tmp.path().join("bundle/bin");
+        let bundle_fonts = tmp.path().join("bundle/fonts");
+        std::fs::create_dir_all(&env_dir).expect("mkdir env");
+        std::fs::create_dir_all(&exe_dir).expect("mkdir exe");
+        std::fs::create_dir_all(&bundle_fonts).expect("mkdir bundle");
+
         assert_eq!(
-            pdf_fonts_dir(Some(Path::new("/app/design-worker"))),
-            Some(PathBuf::from("/app/design-worker/fonts"))
+            resolve_fonts_dir_with(Some(env_dir.to_str().unwrap_or("")), Some(&exe_dir)),
+            Some(env_dir)
+        );
+        assert_eq!(
+            resolve_fonts_dir_with(None, Some(&exe_dir)),
+            Some(bundle_fonts)
         );
     }
 }

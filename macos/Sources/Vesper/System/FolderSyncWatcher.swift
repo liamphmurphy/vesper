@@ -5,7 +5,7 @@ import VesperCore
 /// Watches mounted local Markdown / Obsidian folders with macOS FSEvents and
 /// triggers immediate two-way Knowledge syncs when local files change.
 ///
-/// The Go server also runs a 15-second fallback polling loop; this watcher gives
+/// The Rust server also runs a 15-second fallback polling loop; this watcher gives
 /// sub-second responsiveness when editing notes in Neovim, Obsidian, or any
 /// desktop editor on macOS.
 @MainActor

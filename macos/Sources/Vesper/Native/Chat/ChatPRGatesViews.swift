@@ -1700,10 +1700,5 @@ private struct FlowChipWrap: View {
 }
 
 private func formatGateDuration(_ ms: Int) -> String {
-    if ms < 1000 { return "\(ms)ms" }
-    let secs = Double(ms) / 1000.0
-    if secs < 60 { return String(format: "%.1fs", secs) }
-    let m = Int(secs) / 60
-    let rem = Int(secs) % 60
-    return "\(m)m \(rem)s"
+    PRGatePipeline.duration(ms)
 }

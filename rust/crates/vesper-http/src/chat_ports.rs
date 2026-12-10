@@ -171,16 +171,24 @@ pub fn design_worker_endpoint(
     )
 }
 
-/// A Designs service wired to the design worker and the blob store. Without
-/// a token the renderer is unavailable, which `render_design` reports as a 503.
+/// A Designs service wired to the in-process Rust design engine (or an
+/// explicit remote worker override when configured) and the blob store.
 pub fn designs_renderer(state: &AppState) -> DesignsService {
-    let (url, token) = design_worker_endpoint(
-        state.design_worker.as_ref(),
-        std::env::var("DESIGN_WORKER_URL").ok(),
-        std::env::var("DESIGN_WORKER_TOKEN").ok(),
-    );
     let mut svc = designs_service(state);
-    svc.worker = Some(Arc::new(DesignWorker::new(url, token)));
+    let worker = if let Some((url, token)) = state.design_worker.as_ref() {
+        DesignWorker::new(url.as_ref(), token.as_ref())
+    } else if let (Ok(url), Ok(token)) = (
+        std::env::var("DESIGN_WORKER_URL"),
+        std::env::var("DESIGN_WORKER_TOKEN"),
+    ) && !url.trim().is_empty()
+        && !token.trim().is_empty()
+    {
+        DesignWorker::new(url, token)
+    } else {
+        let font_dir = state.pdf_fonts_dir.as_deref().map(|d| d.join("designs"));
+        DesignWorker::local(font_dir)
+    };
+    svc.worker = Some(Arc::new(worker));
     svc.blobs = Some(Arc::clone(&state.blobs));
     svc.bucket = ARTIFACT_BUCKET.to_owned();
     svc

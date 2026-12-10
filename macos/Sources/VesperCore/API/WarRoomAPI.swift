@@ -3,7 +3,7 @@ import VesperClient
 
 // MARK: - Models
 
-/// Snapshot of a persona participating in a War Room deliberation (`server/internal/warroom/types.go`).
+/// Snapshot of a persona participating in a War Room deliberation (`rust/crates/vesper-dev/src/warroom/types.rs`).
 
 /// Input payload for a session-scoped temporary persona created just for one War Room.
 extension WarRoomEphemeralPersonaInput {
@@ -56,7 +56,7 @@ extension WarRoomPersonaPrescienceStat: Identifiable {
 
 // MARK: - API Operations
 
-/// Endpoints for Blind War Room & Calibrated Decision Ledger (`server/internal/httpapi/war_room.go`).
+/// Endpoints for Blind War Room & Calibrated Decision Ledger (`rust/crates/vesper-http/src/routes/dev_phase2.rs`).
 public enum WarRoomAPI {
     public static let sessionsInvalidation = QueryInvalidation(prefixes: [["war-room", "sessions"]])
     public static let decisionsInvalidation = QueryInvalidation(prefixes: [

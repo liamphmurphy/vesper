@@ -381,7 +381,7 @@ public enum OnboardingLogic {
     ]
 
     /// The hidden setup chat's initial message. `(Vesper setup)` is also recognised by
-    /// `server/cmd/fake-harness` (`fakeSetupPersona`), which proposes a persona in reply.
+    /// `rust/bins/fake-harness`, which proposes a persona in reply.
     public static func draftPrompt(_ description: String) -> String {
         shWsOnboardingDraftPrompt(description: description)
     }

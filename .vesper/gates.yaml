@@ -17,11 +17,6 @@ commands:
         - "migrations/**"
         - "api/openapi.yaml"
       timeout_seconds: 600
-    - name: Design worker typecheck
-      run: make lint-worker
-      when_changed:
-        - "design-worker/**"
-      timeout_seconds: 180
     - name: macOS Swift build
       run: |
         if [ "${VESPER_MACOS:-}" = "1" ]; then
@@ -33,6 +28,7 @@ commands:
         - "macos/**"
         - "api/openapi.yaml"
         - "rust/vesper-client/**"
+        - "rust/crates/vesper-design/**"
         - "rust/Cargo.lock"
         - "scripts/build-rust-apple.sh"
       timeout_seconds: 900
@@ -48,6 +44,7 @@ commands:
         - "macos/Sources/VesperCore/**"
         - "api/openapi.yaml"
         - "rust/vesper-client/**"
+        - "rust/crates/vesper-design/**"
         - "rust/Cargo.lock"
         - "scripts/build-rust-apple.sh"
       timeout_seconds: 900
@@ -83,11 +80,6 @@ commands:
         - "protocol/markdown/**"
         - "api/openapi.yaml"
       timeout_seconds: 900
-    - name: Design worker tests
-      run: make test-worker
-      when_changed:
-        - "design-worker/**"
-      timeout_seconds: 180
     - name: Changed macOS Swift tests
       run: |
         if [ "${VESPER_MACOS:-}" = "1" ]; then
@@ -99,6 +91,7 @@ commands:
         - "macos/**"
         - "api/openapi.yaml"
         - "rust/vesper-client/**"
+        - "rust/crates/vesper-design/**"
         - "rust/Cargo.lock"
         - "scripts/build-rust-apple.sh"
       timeout_seconds: 900
@@ -133,4 +126,3 @@ test_globs:
   - "rust/**/*_tests.rs"
   - "rust/**/tests/**/*.rs"
   - "macos/Tests/**/*.swift"
-  - "design-worker/lib/*.test.mjs"

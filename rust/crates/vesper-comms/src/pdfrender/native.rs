@@ -112,21 +112,23 @@ impl Native {
     }
 
     /// Finds the bundled fonts: `fonts_dir`, then `VESPER_PDF_FONTS_DIR`, then
-    /// a checkout's `design-worker/fonts`. Empty means documents fall back to
-    /// system fonts.
+    /// `VESPER_FONTS_DIR`, then a checkout's `assets/fonts`. Empty means
+    /// documents fall back to system fonts.
     pub fn resolve_fonts_dir(&self) -> String {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if !self.fonts_dir.is_empty() {
             candidates.push(PathBuf::from(&self.fonts_dir));
         }
-        if let Ok(env) = std::env::var("VESPER_PDF_FONTS_DIR") {
-            let trimmed = env.trim();
-            if !trimmed.is_empty() {
-                candidates.push(PathBuf::from(trimmed));
+        for var in ["VESPER_PDF_FONTS_DIR", "VESPER_FONTS_DIR"] {
+            if let Ok(env) = std::env::var(var) {
+                let trimmed = env.trim();
+                if !trimmed.is_empty() {
+                    candidates.push(PathBuf::from(trimmed));
+                }
             }
         }
-        candidates.push(PathBuf::from("design-worker").join("fonts"));
-        candidates.push(PathBuf::from("..").join("design-worker").join("fonts"));
+        candidates.push(PathBuf::from("assets").join("fonts"));
+        candidates.push(PathBuf::from("..").join("assets").join("fonts"));
 
         let first_font = BUNDLED_FONTS.first().map_or("", |f| f.path);
         for dir in candidates {

@@ -49,7 +49,6 @@ use vesper_runner::vmdeps::{ChannelResolver, DEFAULT_NIXPKGS_REV, HydraChannelRe
 
 use crate::commands::{Shutdown, connect};
 use crate::companion_tls::CompanionTlsServer;
-use crate::design_worker::{self, DesignWorkerProcess};
 use crate::harness_creds::{
     WorkspaceSecrets, configure_auth_savers, configure_runner, configure_runs,
 };
@@ -577,11 +576,19 @@ pub async fn run_runner(shutdown: Shutdown) -> anyhow::Result<()> {
     };
 
     let media_svc = wiring::build_media_service(pool.clone(), secrets_svc);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let fonts_dir = crate::app_wiring::resolve_fonts_dir(exe_dir.as_deref());
     let mut designs_svc = vesper_knowledge::designs::Service::new(pool.clone(), None);
     if !cfg.design_worker_url.trim().is_empty() && !cfg.design_worker_token.trim().is_empty() {
         designs_svc.worker = Some(Arc::new(vesper_knowledge::designs::Worker::new(
             cfg.design_worker_url.clone(),
             cfg.design_worker_token.clone(),
+        )));
+    } else {
+        designs_svc.worker = Some(Arc::new(vesper_knowledge::designs::Worker::local(
+            fonts_dir.as_deref().map(|d| d.join("designs")),
         )));
     }
     designs_svc.blobs = Some(Arc::clone(&blobs));
@@ -1150,31 +1157,7 @@ async fn run_app_with_db(
     });
 
     let bg_cancel = shutdown_token(shutdown.clone());
-
-    let design_worker_dir = design_worker::resolve_design_worker_dir(exe_dir);
-    let mut design_worker: Option<DesignWorkerProcess> = None;
-    if let Some(worker_dir) = &design_worker_dir {
-        let token = design_worker::random_hex_16();
-        let log_path = data_dir.join("logs").join("design-worker.log");
-        match DesignWorkerProcess::start(worker_dir, exe_dir, token, Some(&log_path)).await {
-            Ok(proc) => {
-                tracing::info!(
-                    url = %proc.url(),
-                    port = proc.port(),
-                    dir = %worker_dir.display(),
-                    "design worker ready"
-                );
-                design_worker = Some(proc);
-            }
-            Err(err) => {
-                tracing::warn!(
-                    err = %err,
-                    dir = %worker_dir.display(),
-                    "design worker failed to start; continuing without design worker"
-                );
-            }
-        }
-    }
+    let fonts_dir = crate::app_wiring::resolve_fonts_dir(exe_dir);
 
     let secret_box = SecretBox::new(cfg.secrets_key.trim())
         .ok()
@@ -1198,12 +1181,9 @@ async fn run_app_with_db(
         None,
     ));
     let nixpkgs_resolver: Arc<dyn ChannelResolver> = Arc::new(HydraChannelResolver::new());
-    let design_worker_client = design_worker.as_ref().map(|dw| {
-        Arc::new(vesper_knowledge::designs::Worker::new(
-            dw.url().to_string(),
-            dw.token().to_string(),
-        ))
-    });
+    let design_worker_client = Some(Arc::new(vesper_knowledge::designs::Worker::local(
+        fonts_dir.as_deref().map(|d| d.join("designs")),
+    )));
 
     // Mirrors the runner below: microVM runs need the harness's stored key,
     // and a runner lists a plan login's models.
@@ -1226,11 +1206,6 @@ async fn run_app_with_db(
     .with_custom_app_nix_scratch_dir(data_dir.join("custom-app-nix"))
     .with_artifact_bucket(cfg.blob.artifact_bucket.as_str());
     state.anonymous_api = false;
-    // Go hands the supervised worker's URL and token to the API
-    // (`Server.DesignWorker`), so rendering works without env vars.
-    if let Some(dw) = &design_worker {
-        state = state.with_design_worker(dw.url(), dw.token());
-    }
     state.companion_enabled = args
         .companion_addr
         .as_deref()
@@ -1255,8 +1230,8 @@ async fn run_app_with_db(
     if let Some(sb) = &secret_box {
         state = state.with_secret_box(Arc::clone(sb));
     }
-    if let Some(fonts_dir) = wiring::pdf_fonts_dir(design_worker_dir.as_deref()) {
-        state = state.with_pdf_fonts_dir(fonts_dir);
+    if let Some(fonts_dir) = &fonts_dir {
+        state = state.with_pdf_fonts_dir(fonts_dir.clone());
     }
     if let Some(sem) = workers.semantic() {
         state = state.with_semantic(sem);
@@ -1571,7 +1546,6 @@ async fn run_app_with_db(
     tracing::info!(
         url = %base_url,
         data_dir = %data_dir.display(),
-        design_worker_url = design_worker.as_ref().map(DesignWorkerProcess::url),
         companion_addr = companion_server.as_ref().map(|s| s.local_addr().to_string()),
         companion_fingerprint = companion_server.as_ref().map(CompanionTlsServer::fingerprint_sha256),
         "vesper app ready"
@@ -1591,9 +1565,6 @@ async fn run_app_with_db(
     }
     if let Some(handle) = runner_task {
         let _ = tokio::time::timeout(Duration::from_secs(35), handle).await;
-    }
-    if let Some(dw) = design_worker {
-        dw.stop().await;
     }
     speech_broker.close();
     hub.close();
