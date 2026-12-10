@@ -3,7 +3,7 @@
 # headless design worker on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen-check test test-server-changed test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-server lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic build build-server build-rust build-rust-server reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-macos lint-worker lint-vendor-agnostic build build-rust build-rust-server reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -62,26 +62,7 @@ worker-deps: $(WORKER_DEPS) ## Install design-worker dependencies if the lockfil
 worker: worker-deps ## Run the headless design & PDF worker
 	cd design-worker && DESIGN_WORKER_TOKEN=$${DESIGN_WORKER_TOKEN:-vesper-local-design-worker} npm run dev
 
-# Transition compatibility targets: kept solely so base-branch `.vesper/gates.yaml`
-# succeeds during the Go-removal PR; can be removed in a follow-up once main uses
-# the Rust-only gates config.
-gen-check:
-	@if [ -d server ]; then \
-	  (cd server && go generate ./... && sqlc generate) && \
-	  (git diff --exit-code -- server/internal/api server/internal/store || \
-	    (echo "generated code is stale: run 'make gen' and commit" && exit 1)); \
-	else \
-	  echo "Go server removed; Rust checks run via build-rust / lint-rust / test-rust"; \
-	fi
-
 test: test-rust test-worker ## Run Rust workspace and design-worker tests
-
-test-server-changed:
-	@if [ -d server ]; then \
-	  scripts/test-server-changed.sh; \
-	else \
-	  echo "Go server removed; Rust checks run via build-rust / lint-rust / test-rust"; \
-	fi
 
 test-worker: worker-deps ## Typecheck the design worker and run its unit tests
 	cd design-worker && npm run typecheck
@@ -119,20 +100,6 @@ build-ios: build-rust-apple ## Build the iOS companion app, share extension, and
 	xcodebuild -project ios/VesperCompanion.xcodeproj -scheme VesperCompanion \
 	  -destination 'generic/platform=iOS Simulator' \
 	  ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
-
-# Transition compatibility target for base-branch `.vesper/gates.yaml` during the Go-removal PR.
-lint-server:
-	@if [ -d server ]; then \
-	  cd server && go vet ./... && \
-	  unformatted="$$(gofmt -l cmd internal)" && \
-	  if [ -n "$$unformatted" ]; then \
-	    echo "Unformatted Go files (run 'gofmt -w cmd internal'):"; \
-	    echo "$$unformatted"; \
-	    exit 1; \
-	  fi; \
-	else \
-	  echo "Go server removed; Rust checks run via build-rust / lint-rust / test-rust"; \
-	fi
 
 lint-macos: ## Check macOS/iOS Swift sources for @main in main.swift and VesperCore Rust-boundary lock
 	@bad=""; \
@@ -180,14 +147,6 @@ lint-vendor-agnostic: ## Verify new Vesper tooling and features are vendor-agnos
 	@scripts/lint-vendor-agnostic.sh
 
 lint: lint-rust lint-macos lint-worker lint-vendor-agnostic ## Run all static lint and formatting checks
-
-# Transition compatibility target for base-branch `.vesper/gates.yaml` during the Go-removal PR.
-build-server:
-	@if [ -d server ]; then \
-	  cd server && go build ./...; \
-	else \
-	  echo "Go server removed; Rust checks run via build-rust / lint-rust / test-rust"; \
-	fi
 
 build-rust: ## Build release Rust sidecar binaries (vesper-sandbox, vesper-codegraph)
 	cargo build --manifest-path rust/Cargo.toml --release --bins
