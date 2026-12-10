@@ -53,6 +53,8 @@ pub const RICH_REPLY_BLOCKS: &[&str] = &[
     "workout",
     "recipe",
     "itinerary",
+    "briefing",
+    "hero",
     "statblock",
     "initiative",
     "handout",
@@ -142,7 +144,7 @@ mod tests {
 
     #[test]
     fn one_event_per_block_and_none_inside_code() {
-        for tag in ["gallery", "map", "scene", "code-tour"] {
+        for tag in ["gallery", "map", "scene", "code-tour", "briefing", "hero"] {
             let evs = ReplyScanner::new().feed(&format!("Intro\n```{tag}\n{{}}\n```\n"));
             assert_eq!(evs.len(), 1, "{tag}");
             assert_eq!(evs[0].str_field("kind"), tag);

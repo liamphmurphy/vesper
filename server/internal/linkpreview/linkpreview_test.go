@@ -418,3 +418,25 @@ func TestPreviewableExtractsGalleryProductAndSourcesWithCap(t *testing.T) {
 		t.Fatalf("expected cap %d, got %d", MaxPreviewURLsPerMessage, len(capped))
 	}
 }
+
+func TestPreviewableExtractsBriefingAndHeroURLs(t *testing.T) {
+	md := strings.Join([]string{
+		"```briefing",
+		`{"title":"Today","items":[{"headline":"Lead","url":"https://news.example/lead","image":"https://cdn.example/lead.jpg"},{"headline":"Second","link":"https://news.example/second","image":"3F2504E0-4F89-11D3-9A0C-0305E82C3301"}]}`,
+		"```",
+		"```hero",
+		`{"headline":"Single spotlight","url":"https://blog.example/spotlight","imageUrl":"https://cdn.example/spot.png"}`,
+		"```",
+	}, "\n")
+	got := Previewable(md)
+	want := []Recommendation{
+		{URL: "https://cdn.example/lead.jpg", Note: "Lead"},
+		{URL: "https://news.example/lead", Note: "Lead"},
+		{URL: "https://news.example/second", Note: "Second"},
+		{URL: "https://cdn.example/spot.png", Note: "Single spotlight"},
+		{URL: "https://blog.example/spotlight", Note: "Single spotlight"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}

@@ -13,7 +13,7 @@ import (
 var richBlockTags = []string{
 	"run", "stacktrace", "changeset", "flame", "logs", "cron", "code-tour",
 	"estimate", "decision", "positions", "palette", "gauge", "annotate",
-	"ask", "quiz", "week", "workout", "recipe", "itinerary",
+	"ask", "quiz", "week", "workout", "recipe", "itinerary", "briefing",
 	"statblock", "initiative", "handout", "scene",
 }
 
