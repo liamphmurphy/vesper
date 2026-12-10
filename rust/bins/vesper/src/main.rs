@@ -24,6 +24,7 @@ mod logging;
 mod serve;
 mod subcommands;
 mod vz;
+mod wiring;
 mod workers;
 
 use std::process::ExitCode;

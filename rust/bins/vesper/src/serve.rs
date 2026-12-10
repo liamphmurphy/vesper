@@ -33,6 +33,17 @@ pub async fn serve(shutdown: Shutdown) -> anyhow::Result<()> {
     result
 }
 
+/// Fails push requests a previous process left in `pushing` (it crashed or
+/// restarted mid-ship), so their cards offer a retry instead of spinning
+/// forever. Best effort: a failure here must not stop the server.
+pub(crate) async fn recover_interrupted_pushes(pool: &PgPool) {
+    match vesper_dev::pushreq::fail_interrupted(pool).await {
+        Ok(0) => {}
+        Ok(n) => tracing::warn!(count = n, "failed push requests interrupted by a restart"),
+        Err(err) => tracing::warn!(err = %err, "recover interrupted push requests"),
+    }
+}
+
 async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<()> {
     let blobs = Arc::new(blob::Store::new(&cfg.blob));
     tokio::time::timeout(Duration::from_secs(60), blobs.ensure_buckets())
@@ -50,6 +61,7 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
     if created {
         tracing::info!(demo = cfg.seed, "seeded first workspace");
     }
+    recover_interrupted_pushes(&pool).await;
 
     // Nothing in Phase 0 stores secrets, but a bad SECRETS_KEY must still
     // stop the server, as it does Go's.
