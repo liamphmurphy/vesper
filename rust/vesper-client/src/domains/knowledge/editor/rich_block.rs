@@ -362,6 +362,8 @@ mod tests {
     #[test]
     fn classifies_supported_and_excludes_chat_only_fences() {
         assert!(is_supported_fence_info(Some("statblock")));
+        assert!(is_supported_fence_info(Some("briefing")));
+        assert!(is_supported_fence_info(Some("hero")));
         assert!(is_supported_fence_info(Some("mermaid")));
         assert!(is_supported_fence_info(Some("base")));
         assert!(is_supported_fence_info(Some("sheet-range")));

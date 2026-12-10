@@ -173,7 +173,7 @@ Developing Vesper's Rust server headless? `make dev` starts a local Postgres (`m
 
 ### Terminal client (`vesper-tui`)
 
-`vesper-tui` is a standalone Rust terminal client for macOS and Linux (`tmux` / SSH / NixOS) that connects to a local or Tailscale Vesper server with full chat, coding, MCP activity, push/proposal approvals, engineering rich blocks (`diff`, `run`, `changeset`, `logs`), a Plan/Run Trace drawer, and a vim modal composer (`Ctrl-G` opens `$EDITOR`).
+`vesper-tui` is a standalone Rust terminal client for macOS and Linux (`tmux` / SSH / NixOS) that connects to a local or Tailscale Vesper server with the borderless Atelier UI, full mouse click and scroll-wheel support, collapsible Spaces/Chats sidebar, inline interactive push/choice/workflow approvals, engineering rich blocks (`diff`, `run`, `changeset`, `logs`), a Plan/Run Trace drawer, and a multiline composer (Standard by default, opt-in Vim mode, `Ctrl-G` opens `$EDITOR`).
 
 **Install (separate from the `.dmg`):**
 
@@ -201,7 +201,7 @@ vesper-tui --url http://127.0.0.1:8000 --no-auth
 vesper-tui
 ```
 
-**Keybindings:** `Ctrl-K` fuzzy Space/Chat switcher (`Ctrl-N` new chat) · `Ctrl-P` persona · `Ctrl-H` harness · `Ctrl-O` repo · `Ctrl-A` approvals & interactive prompts · `Ctrl-B` Plan/Trace drawer (`Tab` switches tabs) · `Ctrl-T` toggle activity feed · `Ctrl-G` edit draft in `$EDITOR` · `y` copy latest reply via OSC 52 · `Ctrl-C` cancel active turn (twice to quit).
+**Mouse & Keybindings:** Click any sidebar chat, Space filter pill, header control, inline approval button, composer chip, or bottom keycap, and scroll any pane with the mouse wheel. Keyboard: `Ctrl-K` unified Command Palette (`Tab` switches Chats/Actions/Personas/Harnesses/Repos) · `/` Actions palette (empty composer) · `Ctrl-N` new chat · `Alt+1–9` jump to sidebar chat · `Ctrl-L` toggle sidebar · `Ctrl-P` persona · `Ctrl-H` harness · `Ctrl-O` repo · `Ctrl-A` approvals & prompts (`a`/`r`/`d` inline) · `Ctrl-B` Plan/Trace drawer (`Tab` switches tabs) · `Ctrl-T` toggle activity feed · `Ctrl-G` `$EDITOR` · `y` copy reply via OSC 52 · `F1` / `?` all shortcuts · `Ctrl-C` cancel turn (twice to quit).
 
 ### Current scope
 

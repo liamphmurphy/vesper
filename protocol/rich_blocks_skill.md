@@ -180,6 +180,14 @@ Use it for travel plans. `days` is required; each needs `items`, and each item n
 {"title":"Lisbon long weekend","days":[{"date":"2027-03-12","label":"Arrive","items":[{"time":"14:05","title":"Land at LIS","kind":"flight","place":"Lisbon Airport","lat":38.7742,"lon":-9.1342,"confirmation":"QX7K2P"},{"time":"16:00","title":"Check in","kind":"stay","place":"Alfama","lat":38.7114,"lon":-9.1302}]},{"date":"2027-03-13","label":"Belém","items":[{"time":"10:00","title":"Jerónimos Monastery","kind":"sight","lat":38.6979,"lon":-9.2068},{"time":"13:00","title":"Lunch","kind":"food","note":"Somewhere without a queue"}]}]}
 ```
 
+#### briefing: editorial hero cards and news roundups
+
+Use it for news roundups, daily digests, release highlights or a single visual spotlight (`hero` is accepted as an alias for the fence tag). `items` is required (1 to 20 entries; or put a single item's fields directly at the top level for a one-card spotlight). Each item needs `headline`; `summary`, `tag`, `source`, `meta` (such as `"2h ago"`), `url`, `image` (an `https://` image URL or a Library/attachment id), `accent` (`blue`, `indigo`, `purple`, `teal`, `green`, `amber`, `orange`, `red`, `pink`, `slate` or `#RRGGBB`), `icon` (an SF Symbol for the fallback banner) and `highlights` (up to 5 short takeaways) are optional. `title`, `subtitle` and `layout` (`hero`, the default with a featured card and selector strip, or `grid`) are optional. When an item includes `url` and omits `image`, Vesper fetches and proxies the article's OpenGraph hero image server-side; when no image is available, the card renders an accent-tinted editorial banner.
+
+```briefing
+{"title":"Morning briefing","subtitle":"Top stories · Dec 9","items":[{"headline":"Orbital telescope spots atmosphere on nearby rocky exoplanet","summary":"Spectroscopy confirms water vapor and nitrogen bands around a temperate world 31 light-years away.","tag":"Science","source":"Nature","meta":"2h ago","url":"https://www.nature.com/articles/example","accent":"indigo","icon":"sparkles","highlights":["First high-confidence nitrogen signature on a rocky world","Follow-up transit window opens next month"]},{"headline":"Grid-scale sodium-ion storage crosses cost parity","summary":"New utility deployments hit $58/kWh installed, easing lithium supply bottlenecks for peak-shaving plants.","tag":"Energy","source":"Reuters","meta":"4h ago","url":"https://www.reuters.com/business/energy/example","accent":"teal","icon":"bolt.fill"}]}
+```
+
 ### Tabletop and story
 
 #### statblock: a D&D 2024 creature, spell or item

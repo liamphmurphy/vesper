@@ -207,6 +207,45 @@ impl ApprovalModal {
             },
         }
     }
+
+    pub fn submit_ask(&self) -> ApprovalAction {
+        match self {
+            ApprovalModal::Ask { spec, values, .. } => {
+                ApprovalAction::SendReply(format_ask_reply(spec, values))
+            }
+            _ => ApprovalAction::None,
+        }
+    }
+
+    pub fn select_ask_field(&mut self, idx: usize) {
+        if let ApprovalModal::Ask {
+            spec, field_idx, ..
+        } = self
+            && idx < spec.fields.len()
+        {
+            *field_idx = idx;
+        }
+    }
+
+    pub fn pick_choice(&mut self, idx: usize) -> ApprovalAction {
+        if let ApprovalModal::Choices { card, selected } = self
+            && let Some(opt) = card.options.get(idx)
+        {
+            *selected = idx;
+            return ApprovalAction::SendReply(opt.label.clone());
+        }
+        ApprovalAction::None
+    }
+
+    pub fn confirm_workflow(&self) -> ApprovalAction {
+        match self {
+            ApprovalModal::WorkflowRun(wf) => ApprovalAction::StartWorkflow {
+                workflow_id: wf.workflow_id.clone(),
+                input: wf.input.clone(),
+            },
+            _ => ApprovalAction::None,
+        }
+    }
 }
 
 fn format_ask_reply(spec: &RbAsk, values: &[String]) -> String {
