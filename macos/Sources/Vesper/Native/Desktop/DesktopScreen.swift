@@ -13,7 +13,11 @@ struct DesktopScreen: View {
     @State private var errorMessage: String?
     @State private var filter = "all"
     @State private var showNewSheet = false
+    @State private var showOverlaySheet = false
     @State private var actionPending = false
+    @State private var viewMode: VmViewMode = .desktop
+    @State private var terminalModel = DevTerminalModel()
+    @State private var terminalReconnectSeq = 0
     @State private var connection = DesktopConnection()
     @State private var connectedDesktopId: String?
     @State private var popoutWindow: NSWindow?
@@ -41,6 +45,9 @@ struct DesktopScreen: View {
         .background(theme.palette.background)
         .task(id: context.match.path) {
             await refreshFleet()
+            if let desktop = selectedDesktop {
+                viewMode = desktop.defaultMode == "terminal" && !desktop.desktopActive ? .terminal : .desktop
+            }
             syncConnectionForSelection()
         }
         .onAppear {
@@ -51,16 +58,41 @@ struct DesktopScreen: View {
             syncConnectionForSelection()
         }
         .onChange(of: selectedId) { _, _ in
+            if let desktop = selectedDesktop {
+                viewMode = desktop.defaultMode == "terminal" && !desktop.desktopActive ? .terminal : .desktop
+            }
             updateChromeAndSidebar()
+            syncConnectionForSelection()
+        }
+        .onChange(of: viewMode) { _, _ in
             syncConnectionForSelection()
         }
         .onDisappear {
             connection.close()
+            terminalModel.socket.close()
             connectedDesktopId = nil
         }
         .sheet(isPresented: $showNewSheet) {
-            NewDesktopSheet(capabilities: fleet.capabilities) { name, os, cpus, memMb, autoStart in
-                Task { await createDesktop(name: name, os: os, cpus: cpus, memMb: memMb, autoStart: autoStart) }
+            NewDesktopSheet(capabilities: fleet.capabilities) { name, os, defaultMode, cpus, memMb, nixPackages, hostShares, autoStart in
+                Task {
+                    await createDesktop(
+                        name: name,
+                        os: os,
+                        defaultMode: defaultMode,
+                        cpus: cpus,
+                        memMb: memMb,
+                        nixPackages: nixPackages,
+                        hostShares: hostShares,
+                        autoStart: autoStart
+                    )
+                }
+            }
+        }
+        .sheet(isPresented: $showOverlaySheet) {
+            if let desktop = selectedDesktop {
+                DevOverlaySheet(desktop: desktop) { pkgs, zshrc, tmuxConf in
+                    Task { await syncDevOverlay(desktop.id, nixPackages: pkgs, zshrc: zshrc, tmuxConf: tmuxConf) }
+                }
             }
         }
     }
@@ -73,28 +105,20 @@ struct DesktopScreen: View {
         let isInteractive = desktop.controlMode != "watch"
 
         return VStack(spacing: 0) {
-            // Top Control Bar (Option 2 v2)
+            // Top Control Bar (Option 2 v2 + unified Desktop | Terminal switcher)
             HStack(spacing: 10) {
-                // GUI | Terminal switcher
-                HStack(spacing: 2) {
-                    Text("GUI")
-                        .font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(p.selected, in: RoundedRectangle(cornerRadius: 5))
-                        .foregroundStyle(p.text)
-                    Button("Terminal") {
-                        context.navigate("/dev")
+                VmModeSwitcherPill(
+                    mode: viewMode,
+                    desktopEnabled: true,
+                    desktopHelp: desktop.desktopActive
+                        ? "Live Wayland Metal canvas (PORT_DISPLAY)"
+                        : "Lazily starts Wayland (labwc) on demand and mounts Metal canvas"
+                ) { next in
+                    viewMode = next
+                    if next == .desktop && isRunning && !desktop.desktopActive {
+                        Task { await ensureDesktopSession(desktop.id) }
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11))
-                    .foregroundStyle(p.secondaryText)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
                 }
-                .padding(2)
-                .background(p.background, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
 
                 Text(desktop.name)
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
@@ -110,6 +134,14 @@ struct DesktopScreen: View {
                 // Explicit 3-state control pill: You | Watch | Co-Pilot
                 controlModePicker(desktop)
 
+                if isRunning {
+                    Button("Dev Overlay") {
+                        showOverlaySheet = true
+                    }
+                    .disabled(actionPending)
+                    .help("Sync Nix packages, .zshrc, and tmux config into this VM")
+                }
+
                 Button("Checkpoint") {
                     Task { await createSnapshot(desktop) }
                 }
@@ -122,7 +154,7 @@ struct DesktopScreen: View {
                 Button("Pop Out ↗") {
                     openPopoutWindow(desktop)
                 }
-                .disabled(!isRunning)
+                .disabled(!isRunning || viewMode != .desktop)
 
                 if isRunning {
                     Button("Stop") {
@@ -158,16 +190,21 @@ struct DesktopScreen: View {
                 .overlay(alignment: .bottom) { Rectangle().fill(p.border).frame(height: 1) }
             }
 
-            // Live Metal Viewport (or Stopped State)
+            // Live Unified Stage (Metal Desktop or SwiftTerm PTY)
             if isRunning {
-                DesktopCanvasView(
-                    connection: connection,
+                VmModeStageView(
+                    mode: viewMode,
+                    desktopId: desktop.id,
+                    desktopConnection: connection,
+                    terminalModel: terminalModel,
+                    terminalReconnectSeq: terminalReconnectSeq,
                     interactive: isInteractive,
+                    client: context.store.client,
                     onTakeOver: {
                         Task { await setControlMode(desktop.id, mode: "you") }
-                    }
+                    },
+                    onToggleFullscreen: {}
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: osSymbol(desktop.os))
@@ -479,6 +516,8 @@ struct DesktopScreen: View {
     private func syncConnectionForSelection() {
         guard let desktop = selectedDesktop,
               desktop.state == "running",
+              viewMode == .desktop,
+              desktop.desktopActive,
               let client = context.store.client else {
             if connectedDesktopId != nil {
                 connection.close()
@@ -498,6 +537,38 @@ struct DesktopScreen: View {
         )
     }
 
+    private func ensureDesktopSession(_ id: String) async {
+        guard let client = context.store.client else { return }
+        actionPending = true
+        defer { actionPending = false }
+        do {
+            _ = try await client.request("POST", "/api/v1/desktops/\(id)/desktop-session", timeout: 30)
+            await refreshFleet()
+            syncConnectionForSelection()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func syncDevOverlay(_ id: String, nixPackages: [String], zshrc: String, tmuxConf: String) async {
+        guard let client = context.store.client else { return }
+        actionPending = true
+        defer { actionPending = false }
+        let payload: [String: Any] = [
+            "nix_packages": nixPackages,
+            "custom_zshrc": zshrc,
+            "custom_tmux_conf": tmuxConf,
+        ]
+        do {
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            _ = try await client.request("POST", "/api/v1/desktops/\(id)/dev-overlay", body: body, timeout: 120)
+            await refreshFleet()
+            terminalReconnectSeq += 1
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     private func refreshFleet() async {
         guard let client = context.store.client else { return }
         loading = true
@@ -510,15 +581,27 @@ struct DesktopScreen: View {
         }
     }
 
-    private func createDesktop(name: String, os: String, cpus: Int, memMb: Int64, autoStart: Bool) async {
+    private func createDesktop(
+        name: String,
+        os: String,
+        defaultMode: String,
+        cpus: Int,
+        memMb: Int64,
+        nixPackages: [String],
+        hostShares: [String],
+        autoStart: Bool
+    ) async {
         guard let client = context.store.client else { return }
         actionPending = true
         defer { actionPending = false }
         let payload: [String: Any] = [
             "name": name,
             "os": os,
+            "default_mode": defaultMode,
             "cpus": cpus,
             "memory_mb": memMb,
+            "nix_packages": nixPackages,
+            "host_shares": hostShares,
             "auto_start": autoStart,
         ]
         do {
@@ -706,26 +789,34 @@ private struct DesktopSidebarView: View {
 private struct NewDesktopSheet: View {
     @Environment(\.dismiss) private var dismiss
     let capabilities: DesktopCapabilitiesDTO
-    let onCreate: (String, String, Int, Int64, Bool) -> Void
+    let onCreate: (String, String, String, Int, Int64, [String], [String], Bool) -> Void
 
     @State private var name = "ubuntu-dev-gui"
     @State private var os = "linux"
+    @State private var defaultMode = "desktop"
     @State private var cpus = 4
     @State private var memoryGb = 4
+    @State private var nixPackagesRaw = ""
+    @State private var hostSharesRaw = ""
     @State private var autoStart = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("New Desktop MicroVM")
+            Text("New Desktop / Workspace VM")
                 .font(.system(size: 16, weight: .semibold))
 
             TextField("Name", text: $name)
                 .textFieldStyle(.roundedBorder)
 
             Picker("Guest OS", selection: $os) {
-                Text("Linux (Wayland · labwc)").tag("linux")
+                Text("Linux (Wayland · labwc + Nix PTY)").tag("linux")
                 Text("macOS (Planned · PR 4)").tag("macos")
                 Text("Windows 11 ARM64 (Planned · PR 5)").tag("windows")
+            }
+
+            Picker("Default Mode", selection: $defaultMode) {
+                Text("Desktop (Wayland + Terminal)").tag("desktop")
+                Text("Terminal-Only (Headless · Lazy GUI)").tag("terminal")
             }
 
             HStack {
@@ -733,6 +824,12 @@ private struct NewDesktopSheet: View {
                 Spacer()
                 Stepper("RAM: \(memoryGb) GB", value: $memoryGb, in: 2...16, step: 2)
             }
+
+            TextField("Nix packages (comma-separated, optional)", text: $nixPackagesRaw)
+                .textFieldStyle(.roundedBorder)
+
+            TextField("Host VirtIOFS folders (comma-separated abs paths, optional)", text: $hostSharesRaw)
+                .textFieldStyle(.roundedBorder)
 
             Toggle("Start immediately (Solo mode)", isOn: $autoStart)
 
@@ -746,7 +843,15 @@ private struct NewDesktopSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Create") {
-                    onCreate(name, os, cpus, Int64(memoryGb) * 1024, autoStart)
+                    let pkgs = nixPackagesRaw
+                        .split(separator: ",")
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    let shares = hostSharesRaw
+                        .split(separator: ",")
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    onCreate(name, os, defaultMode, cpus, Int64(memoryGb) * 1024, pkgs, shares, autoStart)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -754,6 +859,53 @@ private struct NewDesktopSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 400)
+        .frame(width: 440)
+    }
+}
+
+private struct DevOverlaySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let desktop: DesktopVmDTO
+    let onSync: ([String], String, String) -> Void
+
+    @State private var nixPackagesRaw: String
+    @State private var customZshrc = ""
+    @State private var customTmuxConf = ""
+
+    init(desktop: DesktopVmDTO, onSync: @escaping ([String], String, String) -> Void) {
+        self.desktop = desktop
+        self.onSync = onSync
+        _nixPackagesRaw = State(initialValue: desktop.nixPackages.joined(separator: ", "))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Sync Dev Overlay — \(desktop.name)")
+                .font(.system(size: 15, weight: .semibold))
+            Text("Install Nix packages into the shared profile and sync dotfiles inside this VM.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            TextField("Nix packages (e.g. ripgrep, neovim, fd)", text: $nixPackagesRaw)
+                .textFieldStyle(.roundedBorder)
+            TextField("Custom ~/.zshrc snippet (optional)", text: $customZshrc)
+                .textFieldStyle(.roundedBorder)
+            TextField("Custom ~/.tmux.conf snippet (optional)", text: $customTmuxConf)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Sync Overlay") {
+                    let pkgs = nixPackagesRaw
+                        .split(separator: ",")
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    onSync(pkgs, customZshrc, customTmuxConf)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 }

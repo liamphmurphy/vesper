@@ -301,7 +301,7 @@ async fn pump_terminal_ws(
     open_pty: OpenPtyFn,
 ) {
     let cancel = CancellationToken::new();
-    let mut pty = match open_pty(cancel.clone(), cols, rows).await {
+    let pty = match open_pty(cancel.clone(), cols, rows).await {
         Ok(pty) => pty,
         Err(err) => {
             let msg = format!("\r\n{attach_err_prefix}{err}\r\n");
@@ -310,7 +310,21 @@ async fn pump_terminal_ws(
             return;
         }
     };
+    pump_pty_websocket_with_cancel(ws, pty, cancel).await;
+}
 
+/// Bridges an already-upgraded WebSocket (SwiftTerm / `DevTerminalConnection`
+/// wire format: binary frames = PTY I/O, JSON `{"type":"resize",...}` frames =
+/// terminal resize) to an interactive [`DevPty`] without mutex contention.
+pub async fn pump_pty_websocket(ws: WebSocket, pty: Box<dyn DevPty>) {
+    pump_pty_websocket_with_cancel(ws, pty, CancellationToken::new()).await;
+}
+
+async fn pump_pty_websocket_with_cancel(
+    mut ws: WebSocket,
+    mut pty: Box<dyn DevPty>,
+    cancel: CancellationToken,
+) {
     let mut buf = vec![0u8; 32 * 1024];
     loop {
         tokio::select! {

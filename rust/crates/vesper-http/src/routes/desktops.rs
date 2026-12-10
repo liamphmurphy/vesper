@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{Extensions, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, patch, post};
@@ -20,9 +20,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use vesper_guest_proto::display::{DISPLAY_HEADER_SIZE, MAX_DISPLAY_FRAME_SIZE};
 use vesper_proto::error::ErrorCode;
 use vesper_runner::engine::desktop_vm::{
-    CreateDesktopSpec, DesktopCapabilities, DesktopControlMode, DesktopOs, DesktopSnapshotInfo,
-    DesktopVmBackend, DesktopVmInfo,
+    CreateDesktopSpec, DesktopCapabilities, DesktopControlMode, DesktopDevOverlayReq, DesktopOs,
+    DesktopScriptResult, DesktopSnapshotInfo, DesktopVmBackend, DesktopVmInfo,
 };
+use vesper_runner::engine::dev_workspace::pump_pty_websocket;
 use vesper_runner::microvm::driver::ByteStream;
 
 use crate::error::ApiError;
@@ -43,7 +44,21 @@ pub fn router() -> Router<AppState> {
             "/api/v1/desktops/{id}/snapshots/{snapshot_id}/restore",
             post(restore_snapshot),
         )
+        .route(
+            "/api/v1/desktops/{id}/desktop-session",
+            post(ensure_desktop_session),
+        )
+        .route("/api/v1/desktops/{id}/dev-overlay", post(sync_dev_overlay))
+        .route("/api/v1/desktops/{id}/pty", get(pty_desktop))
         .route("/api/v1/desktops/{id}/stream", get(stream_desktop))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PtyQuery {
+    #[serde(default)]
+    cols: u16,
+    #[serde(default)]
+    rows: u16,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -220,6 +235,51 @@ async fn restore_snapshot(
     Ok(Json(info))
 }
 
+async fn ensure_desktop_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ext: Extensions,
+) -> Result<Json<DesktopVmInfo>, ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let info = backend
+        .ensure_desktop_session(&id)
+        .await
+        .map_err(map_backend_err)?;
+    Ok(Json(info))
+}
+
+async fn sync_dev_overlay(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ext: Extensions,
+    Json(req): Json<DesktopDevOverlayReq>,
+) -> Result<Json<DesktopScriptResult>, ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let res = backend
+        .sync_dev_overlay(&id, req)
+        .await
+        .map_err(map_backend_err)?;
+    Ok(Json(res))
+}
+
+async fn pty_desktop(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<PtyQuery>,
+    ext: Extensions,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let pty = backend
+        .open_pty(&id, q.cols, q.rows)
+        .await
+        .map_err(map_backend_err)?;
+    Ok(ws.on_upgrade(move |socket| pump_pty_websocket(socket, pty)))
+}
+
 async fn stream_desktop(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -317,7 +377,8 @@ mod tests {
         TileEncoding, encode_client_msg, encode_server_msg, read_client_msg, write_server_msg,
     };
     use vesper_realtime::hub::Hub;
-    use vesper_runner::engine::desktop_vm::{DesktopTransportKind, DesktopVmState};
+    use vesper_runner::engine::desktop_vm::{DesktopMode, DesktopTransportKind, DesktopVmState};
+    use vesper_runner::engine::sandbox_shared::DevPty;
     use vesper_runner::microvm::driver::BoxFuture;
 
     struct MockDesktopBackend {
@@ -360,11 +421,15 @@ mod tests {
                     transport: DesktopTransportKind::Vsock,
                     state: DesktopVmState::Running,
                     control_mode: DesktopControlMode::You,
+                    default_mode: spec.default_mode,
+                    desktop_active: spec.default_mode == DesktopMode::Desktop,
                     width: 1280,
                     height: 800,
                     scale_x100: 200,
                     cpus: 4,
                     memory_mb: 4096,
+                    nix_packages: spec.nix_packages,
+                    host_shares: spec.host_shares,
                     chat_id: spec.chat_id,
                     created_at: Utc::now(),
                     error: None,
@@ -470,6 +535,48 @@ mod tests {
             })
         }
 
+        fn ensure_desktop_session(&self, id: &str) -> BoxFuture<'_, Result<DesktopVmInfo, String>> {
+            let id = id.to_owned();
+            Box::pin(async move {
+                let mut g = self.vm.lock().await;
+                let vm = g
+                    .as_mut()
+                    .filter(|v| v.id == id)
+                    .ok_or_else(|| "not found".to_owned())?;
+                vm.desktop_active = true;
+                Ok(vm.clone())
+            })
+        }
+
+        fn open_pty(
+            &self,
+            _id: &str,
+            _cols: u16,
+            _rows: u16,
+        ) -> BoxFuture<'_, Result<Box<dyn DevPty>, String>> {
+            Box::pin(async move { Err("pty not mocked in unit test".into()) })
+        }
+
+        fn sync_dev_overlay(
+            &self,
+            id: &str,
+            req: DesktopDevOverlayReq,
+        ) -> BoxFuture<'_, Result<DesktopScriptResult, String>> {
+            let id = id.to_owned();
+            Box::pin(async move {
+                let mut g = self.vm.lock().await;
+                let vm = g
+                    .as_mut()
+                    .filter(|v| v.id == id)
+                    .ok_or_else(|| "not found".to_owned())?;
+                vm.nix_packages = req.nix_packages;
+                Ok(DesktopScriptResult {
+                    output: "synced".into(),
+                    exit_code: 0,
+                })
+            })
+        }
+
         fn open_display_stream(
             &self,
             _id: &str,
@@ -550,6 +657,26 @@ mod tests {
             .uri("/api/v1/desktops/dt-1/control")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"control_mode":"watch"}"#))
+            .unwrap();
+        req.extensions_mut().insert(test_user.clone());
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Lazily ensure desktop session and sync dev overlay.
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/desktops/dt-1/desktop-session")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(test_user.clone());
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/desktops/dt-1/dev-overlay")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"nix_packages":["ripgrep"]}"#))
             .unwrap();
         req.extensions_mut().insert(test_user);
         let resp = app.clone().oneshot(req).await.unwrap();

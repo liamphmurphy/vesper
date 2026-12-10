@@ -519,21 +519,43 @@ pub fn dt_macos_modifiers_to_xkb(
 /// Builds the authenticated WebSocket stream URL for `/api/v1/desktops/{id}/stream`.
 #[uniffi::export]
 pub fn dt_stream_ws_url(base_url: String, desktop_id: String) -> Option<String> {
-    let trimmed = base_url.trim().trim_end_matches('/');
+    let ws_base = ws_base_url(&base_url)?;
     let id = desktop_id.trim();
-    if trimmed.is_empty() || id.is_empty() {
+    if id.is_empty() {
         return None;
     }
-    let ws_base = if let Some(rest) = trimmed.strip_prefix("https://") {
-        format!("wss://{rest}")
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
-        format!("ws://{rest}")
-    } else if trimmed.starts_with("wss://") || trimmed.starts_with("ws://") {
-        trimmed.to_string()
-    } else {
-        return None;
-    };
     Some(format!("{ws_base}/api/v1/desktops/{id}/stream"))
+}
+
+/// Builds the authenticated WebSocket PTY URL for `/api/v1/desktops/{id}/pty`.
+#[uniffi::export]
+pub fn dt_pty_ws_url(base_url: String, desktop_id: String, cols: u16, rows: u16) -> Option<String> {
+    let ws_base = ws_base_url(&base_url)?;
+    let id = desktop_id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let c = cols.max(20);
+    let r = rows.max(8);
+    Some(format!(
+        "{ws_base}/api/v1/desktops/{id}/pty?cols={c}&rows={r}"
+    ))
+}
+
+fn ws_base_url(base_url: &str) -> Option<String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        Some(format!("wss://{rest}"))
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        Some(format!("ws://{rest}"))
+    } else if trimmed.starts_with("wss://") || trimmed.starts_with("ws://") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
 }
 
 /// Maps Apple hardware `CGKeyCode` (Carbon `kVK_*`) to Linux `evdev` keycodes
@@ -746,6 +768,10 @@ mod tests {
         assert_eq!(
             dt_stream_ws_url("https://vesper.tail.ts.net".into(), "dt-2".into()),
             Some("wss://vesper.tail.ts.net/api/v1/desktops/dt-2/stream".into())
+        );
+        assert_eq!(
+            dt_pty_ws_url("http://127.0.0.1:8000/".into(), "dt-1".into(), 120, 36),
+            Some("ws://127.0.0.1:8000/api/v1/desktops/dt-1/pty?cols=120&rows=36".into())
         );
 
         let ping = dt_encode_ping(42);

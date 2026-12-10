@@ -1161,6 +1161,9 @@ async fn space_pr_gates_enforce_floor_when_persona_gates_are_off() {
     .expect("Space floor auto-remediation must run when persona gates are off");
     assert_eq!((plan.attempt, plan.max_attempts), (1, 2));
     drop(conn);
+    e.finish().await;
+}
+
 // Rust commands across build (server + macOS/iOS FFI), lint, and tests must
 // never overlap in the same microVM, while build still completes before tests.
 #[tokio::test]

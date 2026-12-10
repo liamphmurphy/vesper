@@ -101,6 +101,13 @@ pub trait RunnerStorageBackend: Send + Sync {
     /// whose mtime is older than `grace`. Returns `(freed_bytes, removed_count)`.
     fn reap_stale_spares(&self, grace: Duration) -> io::Result<(u64, usize)>;
 
+    /// Reaps stale temporary files (`*.tmp`, `*.restore`) and incomplete orphan
+    /// directories under `StateDir/desktops/` older than `grace`, never removing
+    /// valid user desktops or named APFS snapshots.
+    fn reap_stale_desktop_artifacts(&self, _grace: Duration) -> io::Result<(u64, usize)> {
+        Ok((0, 0))
+    }
+
     /// Computes physical vs apparent storage breakdown across runner categories.
     fn storage_breakdown(&self, runs_budget_bytes: u64) -> RunnerStorageReport;
 
@@ -141,6 +148,8 @@ pub fn inspect_state_dir_storage(
     runs_budget_bytes: u64,
 ) -> RunnerStorageReport {
     let runs_dir = state_dir.join("runs");
+    let desktops_dir = state_dir.join("desktops");
+    let custom_apps_dir = state_dir.join("custom-apps");
     let mac_sandbox_dir = state_dir.join("mac-sandbox");
     let cache_root = cache_dir
         .map(Path::to_path_buf)
@@ -160,6 +169,16 @@ pub fn inspect_state_dir_storage(
     }
 
     let runs = category_usage("runs", &runs_dir, Some(count_direct_entries(&runs_dir)));
+    let desktops = category_usage(
+        "desktops",
+        &desktops_dir,
+        Some(count_direct_entries(&desktops_dir)),
+    );
+    let custom_apps = category_usage(
+        "custom_apps",
+        &custom_apps_dir,
+        Some(count_direct_entries(&custom_apps_dir)),
+    );
     let mac_sandbox = category_usage(
         "mac_sandbox",
         &mac_sandbox_dir,
@@ -193,7 +212,12 @@ pub fn inspect_state_dir_storage(
     let vm_images_path = if let Some(vd) = vm_dir {
         // Avoid double-counting if vm_dir == state_dir.
         if vd != state_dir {
-            for name in ["vmlinux", "rootfs.ext4", "macos-golden"] {
+            for name in [
+                "vmlinux",
+                "rootfs.ext4",
+                "desktop-base.erofs",
+                "macos-golden",
+            ] {
                 if let Ok(u) = disk_usage(&vd.join(name)) {
                     vm_usage.allocated_bytes =
                         vm_usage.allocated_bytes.saturating_add(u.allocated_bytes);
@@ -203,7 +227,12 @@ pub fn inspect_state_dir_storage(
                 }
             }
         } else {
-            for name in ["vmlinux", "rootfs.ext4", "macos-golden"] {
+            for name in [
+                "vmlinux",
+                "rootfs.ext4",
+                "desktop-base.erofs",
+                "macos-golden",
+            ] {
                 if let Ok(u) = disk_usage(&state_dir.join(name)) {
                     vm_usage.allocated_bytes =
                         vm_usage.allocated_bytes.saturating_add(u.allocated_bytes);
@@ -228,6 +257,8 @@ pub fn inspect_state_dir_storage(
     let runs_over_budget = runs_budget_bytes > 0 && runs.physical_bytes > runs_budget_bytes;
     let categories = vec![
         runs,
+        desktops,
+        custom_apps,
         mac_sandbox,
         pull_through,
         cache_build,
@@ -462,6 +493,50 @@ mod tests {
             .find(|c| c.category == "cache_git")
             .expect("git");
         assert!(git.physical_bytes > 0);
+
+        // Verify unified desktops, custom_apps, and desktop-base.erofs accounting.
+        std::fs::create_dir_all(tmp.path().join("desktops/dt-1")).expect("mkdir desktops");
+        std::fs::write(
+            tmp.path().join("desktops/dt-1/overlay.ext4"),
+            vec![5u8; 32 << 10],
+        )
+        .expect("desktop overlay");
+        std::fs::create_dir_all(tmp.path().join("custom-apps/app-1")).expect("mkdir apps");
+        std::fs::write(
+            tmp.path().join("custom-apps/app-1/workspace.ext4"),
+            vec![6u8; 16 << 10],
+        )
+        .expect("app disk");
+        std::fs::write(tmp.path().join("desktop-base.erofs"), vec![7u8; 64 << 10])
+            .expect("desktop image");
+        let report2 = inspect_state_dir_storage(tmp.path(), None, Some(tmp.path()), 1024);
+        assert!(
+            report2
+                .categories
+                .iter()
+                .find(|c| c.category == "desktops")
+                .expect("desktops cat")
+                .physical_bytes
+                > 0
+        );
+        assert!(
+            report2
+                .categories
+                .iter()
+                .find(|c| c.category == "custom_apps")
+                .expect("custom_apps cat")
+                .physical_bytes
+                > 0
+        );
+        assert!(
+            report2
+                .categories
+                .iter()
+                .find(|c| c.category == "vm_images")
+                .expect("vm_images cat")
+                .physical_bytes
+                >= 64 << 10
+        );
 
         let text = format_storage_report(&report);
         assert!(text.contains("OVER BUDGET"));

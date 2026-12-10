@@ -106,7 +106,7 @@ pub fn sh_ws_apps_tool_entries(
     dev_workspace_enabled: bool,
     include_secondary: bool,
 ) -> Vec<ShWsToolEntry> {
-    let mut tools = vec![
+    let tools = vec![
         ShWsToolEntry {
             href: "/mission".into(),
             label: "Mission Control".into(),
@@ -174,14 +174,10 @@ pub fn sh_ws_apps_tool_entries(
             tier: "secondary".into(),
         },
     ];
-    if dev_workspace_enabled {
-        tools.push(ShWsToolEntry {
-            href: "/dev".into(),
-            label: "Dev workspace".into(),
-            icon: "terminal".into(),
-            tier: "secondary".into(),
-        });
-    }
+    // Standalone /dev workspaces are unified under /desktops (Terminal | Desktop
+    // per VM). Keep the parameter for FFI stability; /dev/chat/:chatId remains
+    // the Step Into Run deep link.
+    let _ = dev_workspace_enabled;
     if include_secondary {
         tools
     } else {

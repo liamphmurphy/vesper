@@ -85,6 +85,10 @@ final class DesktopViewerTests: XCTestCase {
             dtStreamWsUrl(baseUrl: "http://127.0.0.1:8000", desktopId: "dt-1"),
             "ws://127.0.0.1:8000/api/v1/desktops/dt-1/stream"
         )
+        XCTAssertEqual(
+            dtPtyWsUrl(baseUrl: "http://127.0.0.1:8000", desktopId: "dt-1", cols: 120, rows: 36),
+            "ws://127.0.0.1:8000/api/v1/desktops/dt-1/pty?cols=120&rows=36"
+        )
     }
 
     func testDesktopListDTODecodesServerJSON() throws {
@@ -104,11 +108,15 @@ final class DesktopViewerTests: XCTestCase {
               "transport": "vsock",
               "state": "running",
               "control_mode": "you",
+              "default_mode": "terminal",
+              "desktop_active": false,
               "width": 1280,
               "height": 800,
               "scale_x100": 200,
               "cpus": 4,
               "memory_mb": 4096,
+              "nix_packages": ["ripgrep", "neovim"],
+              "host_shares": ["/tmp/project"],
               "created_at": "2026-12-10T20:00:00Z",
               "snapshots": [
                 {
@@ -127,6 +135,10 @@ final class DesktopViewerTests: XCTestCase {
         XCTAssertEqual(decoded.capabilities.plannedOs, ["macos", "windows"])
         XCTAssertEqual(decoded.desktops.count, 1)
         XCTAssertEqual(decoded.desktops[0].controlMode, "you")
+        XCTAssertEqual(decoded.desktops[0].defaultMode, "terminal")
+        XCTAssertFalse(decoded.desktops[0].desktopActive)
+        XCTAssertEqual(decoded.desktops[0].nixPackages, ["ripgrep", "neovim"])
+        XCTAssertEqual(decoded.desktops[0].hostShares, ["/tmp/project"])
         XCTAssertEqual(decoded.desktops[0].snapshots.first?.name, "clean-boot")
     }
 }

@@ -10,7 +10,7 @@
 //! HTTP API, WebSocket bridge, or native Swift `MTKView` UI.
 
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,9 +19,14 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use uuid::Uuid;
-use vesper_guest_proto::{PORT_DISPLAY, StartDesktopReq};
+use vesper_guest_proto::{ExecReq, PORT_DISPLAY, StartDesktopReq};
 
+use crate::engine::dev_workspace::{DEV_TERMINAL_LANG, RepoSpec};
 use crate::engine::disk;
+use crate::engine::microvm_dev_workspace::{DEV_PROFILE_PATH, GuestPty, collect_output, term_size};
+use crate::engine::sandbox_shared::{DevPty, HOME_PATH, WORKSPACE_PATH};
+use crate::engine::vm_runtime::{self, VmRuntimeServices};
+use crate::microvm::Egress;
 use crate::microvm::driver::{BoxFuture, ByteStream, DriveSpec, Driver, Vm, VmConfig};
 
 const DEFAULT_WIDTH: u32 = 1280;
@@ -72,6 +77,42 @@ pub enum DesktopControlMode {
     CoPilot,
 }
 
+/// Default initial interaction mode for a unified desktop/workspace VM.
+///
+/// `Terminal` boots without launching `labwc` (`desktop_active = false`, zero
+/// compositor overhead) and lazily invokes `OP_START_DESKTOP` only when the
+/// user switches to Desktop mode or opens `/stream`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DesktopMode {
+    #[default]
+    Desktop,
+    Terminal,
+}
+
+/// Request to apply a Nix / dotfiles / repository overlay inside a unified VM
+/// (replaces the standalone `/dev` workspace provisioning pipeline).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DesktopDevOverlayReq {
+    #[serde(default)]
+    pub nix_packages: Vec<String>,
+    #[serde(default)]
+    pub custom_zshrc: String,
+    #[serde(default)]
+    pub custom_tmux_conf: String,
+    #[serde(default)]
+    pub custom_gitconfig: String,
+    #[serde(default)]
+    pub repos: Vec<RepoSpec>,
+}
+
+/// Combined output and exit status from an in-VM provisioning script.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopScriptResult {
+    pub output: String,
+    pub exit_code: i32,
+}
+
 /// Lifecycle state of a desktop VM.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -102,11 +143,19 @@ pub struct DesktopVmInfo {
     pub transport: DesktopTransportKind,
     pub state: DesktopVmState,
     pub control_mode: DesktopControlMode,
+    #[serde(default)]
+    pub default_mode: DesktopMode,
+    #[serde(default)]
+    pub desktop_active: bool,
     pub width: u32,
     pub height: u32,
     pub scale_x100: u16,
     pub cpus: u32,
     pub memory_mb: u64,
+    #[serde(default)]
+    pub nix_packages: Vec<String>,
+    #[serde(default)]
+    pub host_shares: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -135,6 +184,8 @@ pub struct CreateDesktopSpec {
     #[serde(default)]
     pub os: DesktopOs,
     #[serde(default)]
+    pub default_mode: DesktopMode,
+    #[serde(default)]
     pub width: u32,
     #[serde(default)]
     pub height: u32,
@@ -144,6 +195,10 @@ pub struct CreateDesktopSpec {
     pub cpus: u32,
     #[serde(default)]
     pub memory_mb: u64,
+    #[serde(default)]
+    pub nix_packages: Vec<String>,
+    #[serde(default)]
+    pub host_shares: Vec<String>,
     #[serde(default)]
     pub chat_id: Option<String>,
     #[serde(default)]
@@ -179,6 +234,22 @@ pub trait DesktopVmBackend: Send + Sync {
         id: &str,
         snapshot_id: &str,
     ) -> BoxFuture<'_, Result<DesktopVmInfo, String>>;
+    /// Lazily starts the guest Wayland compositor (`OP_START_DESKTOP`) if the
+    /// VM is running in terminal-first mode without an active display session.
+    fn ensure_desktop_session(&self, id: &str) -> BoxFuture<'_, Result<DesktopVmInfo, String>>;
+    /// Opens an interactive vsock PTY (`tmux` / `bash -l`) inside a running VM.
+    fn open_pty(
+        &self,
+        id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> BoxFuture<'_, Result<Box<dyn DevPty>, String>>;
+    /// Applies Nix packages, dotfiles, and git repo sync inside a running VM.
+    fn sync_dev_overlay(
+        &self,
+        id: &str,
+        req: DesktopDevOverlayReq,
+    ) -> BoxFuture<'_, Result<DesktopScriptResult, String>>;
     /// Opens a raw binary `PORT_DISPLAY` byte stream to a running desktop VM.
     fn open_display_stream(&self, id: &str) -> BoxFuture<'_, Result<Box<dyn ByteStream>, String>>;
 }
@@ -190,12 +261,16 @@ pub struct DesktopVmManagerConfig {
     pub state_dir: PathBuf,
     pub kernel_path: PathBuf,
     pub desktop_rootfs_path: PathBuf,
+    /// Shared runner egress, pull-through caches, CA certs, and Nix config.
+    pub runtime: Option<VmRuntimeServices>,
 }
 
 struct ManagedDesktop {
     info: DesktopVmInfo,
     session_cmd: String,
     vm: Option<Arc<dyn Vm>>,
+    /// Keeps the hardened vsock egress alive for the VM's lifetime.
+    _egress: Option<Arc<Egress>>,
 }
 
 /// Manages persistent graphical desktop microVMs under `{state_dir}/desktops/{id}/`.
@@ -224,12 +299,14 @@ impl DesktopVmManager {
                     ) {
                         info.state = DesktopVmState::Stopped;
                     }
+                    info.desktop_active = false;
                     initial.insert(
                         info.id.clone(),
                         ManagedDesktop {
                             info,
                             session_cmd: String::new(),
                             vm: None,
+                            _egress: None,
                         },
                     );
                 }
@@ -266,38 +343,69 @@ impl DesktopVmManager {
     }
 
     fn ensure_overlay_disk(&self, id: &str) -> Result<PathBuf, String> {
-        let dir = self.vm_dir(id);
-        fs::create_dir_all(&dir).map_err(|e| format!("create desktop dir: {e}"))?;
         let path = self.overlay_path(id);
-        if path.exists() {
-            return Ok(path);
+        vm_runtime::ensure_sparse_ext4_disk(&path, DEFAULT_OVERLAY_BYTES, "vesper-home")
+    }
+
+    fn guest_shell_env(&self) -> HashMap<String, String> {
+        let mut env = self
+            .cfg
+            .runtime
+            .as_ref()
+            .map(VmRuntimeServices::base_env)
+            .unwrap_or_default();
+        env.entry("HOME".into())
+            .or_insert_with(|| HOME_PATH.to_owned());
+        env.entry("USER".into())
+            .or_insert_with(|| "node".to_owned());
+        env.entry("LOGNAME".into())
+            .or_insert_with(|| "node".to_owned());
+        env.entry("TMPDIR".into())
+            .or_insert_with(|| "/tmp".to_owned());
+        env.entry("LANG".into())
+            .or_insert_with(|| DEV_TERMINAL_LANG.to_owned());
+        env.entry("NIX_REMOTE".into())
+            .or_insert_with(|| "daemon".to_owned());
+        env.entry("PATH".into()).or_insert_with(|| {
+            format!(
+                "{DEV_PROFILE_PATH}/bin:{HOME_PATH}/.nix-profile/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/nix/var/nix/profiles/default/bin"
+            )
+        });
+        env
+    }
+
+    /// Stops every currently running desktop VM (called on runner shutdown).
+    pub async fn stop_all(&self) {
+        let running: Vec<(Arc<dyn Vm>, bool)> = {
+            let mut guard = self.desktops.lock().await;
+            let mut list = Vec::new();
+            for entry in guard.values_mut() {
+                if let Some(vm) = entry.vm.take() {
+                    list.push((vm, entry.info.desktop_active));
+                    entry.info.state = DesktopVmState::Stopped;
+                    entry.info.desktop_active = false;
+                    entry._egress = None;
+                    let _ = self.persist_info(&entry.info);
+                }
+            }
+            list
+        };
+        for (vm, had_desktop) in running {
+            let pre = had_desktop.then(|| {
+                let c = vm.client();
+                async move {
+                    let _ = c.stop_desktop().await;
+                }
+            });
+            vm_runtime::stop_vm_bounded(&vm, pre, Duration::from_secs(3)).await;
         }
-        let f = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(true)
-            .open(&path)
-            .map_err(|e| format!("create overlay disk: {e}"))?;
-        f.set_len(DEFAULT_OVERLAY_BYTES)
-            .map_err(|e| format!("size overlay disk: {e}"))?;
-        drop(f);
-        // Best-effort host ext4 format when mkfs.ext4 is present; on hosts
-        // without it (or in unit tests using MemDriver), keep the sparse file.
-        if let Some(mkfs) = find_mkfs_ext4() {
-            let _ = std::process::Command::new(mkfs)
-                .args(["-L", "vesper-home", "-F", "-q"])
-                .arg(&path)
-                .status();
-        }
-        Ok(path)
     }
 
     async fn boot_linux_vm(
         &self,
         info: &DesktopVmInfo,
         session_cmd: &str,
-    ) -> Result<Arc<dyn Vm>, String> {
+    ) -> Result<(Arc<dyn Vm>, Option<Arc<Egress>>, bool), String> {
         if !self.cfg.kernel_path.exists() {
             return Err(format!(
                 "microVM kernel missing at {} — run deploy/microvm/build-images.sh --kernel",
@@ -311,6 +419,25 @@ impl DesktopVmManager {
             ));
         }
         let overlay = self.ensure_overlay_disk(&info.id)?;
+        let mut drives = vec![
+            DriveSpec {
+                path: self.cfg.desktop_rootfs_path.clone(),
+                read_only: true,
+            },
+            DriveSpec {
+                path: overlay,
+                read_only: false,
+            },
+        ];
+        let mut listeners = HashMap::new();
+        let egress = self.cfg.runtime.as_ref().map(|rt| {
+            drives.extend(rt.cache_drives.iter().cloned());
+            let eg = rt.build_egress();
+            listeners = eg.listeners();
+            eg
+        });
+        let shares = vm_runtime::build_host_virtiofs_shares(&info.host_shares)?;
+
         let vm_cfg = VmConfig {
             kernel_path: self.cfg.kernel_path.clone(),
             command_line: "console=hvc0 root=/dev/vda ro rootfstype=erofs init=/sbin/init quiet"
@@ -318,18 +445,9 @@ impl DesktopVmManager {
             macos: None,
             cpus: info.cpus.clamp(1, 16),
             memory_bytes: info.memory_mb.clamp(512, 65536) << 20,
-            drives: vec![
-                DriveSpec {
-                    path: self.cfg.desktop_rootfs_path.clone(),
-                    read_only: true,
-                },
-                DriveSpec {
-                    path: overlay,
-                    read_only: false,
-                },
-            ],
-            shares: Vec::new(),
-            listeners: HashMap::new(),
+            drives,
+            shares,
+            listeners,
             boot_timeout: Duration::from_secs(20),
         };
         let vm = self
@@ -339,18 +457,32 @@ impl DesktopVmManager {
             .await
             .map_err(|e| format!("boot desktop microVM: {e}"))?;
 
-        let client = vm.client();
-        let req = StartDesktopReq {
-            width: info.width,
-            height: info.height,
-            scale_x100: info.scale_x100,
-            session_cmd: session_cmd.to_owned(),
-        };
-        if let Err(e) = client.start_desktop(&req).await {
+        if let Some(rt) = &self.cfg.runtime
+            && let Err(e) = vm_runtime::bootstrap_guest_runtime(&vm, rt).await
+        {
             let _ = vm.stop().await;
-            return Err(format!("start guest Wayland compositor: {e}"));
+            return Err(e);
         }
-        Ok(vm)
+
+        // Terminal-first VMs keep OP_START_DESKTOP strictly lazy (zero labwc
+        // CPU/RAM until the user switches to Desktop mode or opens /stream).
+        let desktop_active = if info.default_mode == DesktopMode::Desktop {
+            let client = vm.client();
+            let req = StartDesktopReq {
+                width: info.width,
+                height: info.height,
+                scale_x100: info.scale_x100,
+                session_cmd: session_cmd.to_owned(),
+            };
+            if let Err(e) = client.start_desktop(&req).await {
+                let _ = vm.stop().await;
+                return Err(format!("start guest Wayland compositor: {e}"));
+            }
+            true
+        } else {
+            false
+        };
+        Ok((vm, egress, desktop_active))
     }
 }
 
@@ -419,6 +551,9 @@ impl DesktopVmBackend for DesktopVmManager {
             } else {
                 trimmed.chars().take(64).collect()
             };
+            // Validate requested host VirtIOFS shares up front before creating disk state.
+            let _ = vm_runtime::build_host_virtiofs_shares(&spec.host_shares)?;
+
             let info = DesktopVmInfo {
                 id: id.clone(),
                 name,
@@ -426,6 +561,8 @@ impl DesktopVmBackend for DesktopVmManager {
                 transport: spec.os.default_transport(),
                 state: DesktopVmState::Stopped,
                 control_mode: DesktopControlMode::You,
+                default_mode: spec.default_mode,
+                desktop_active: false,
                 width: if spec.width == 0 {
                     DEFAULT_WIDTH
                 } else {
@@ -451,6 +588,8 @@ impl DesktopVmBackend for DesktopVmManager {
                 } else {
                     spec.memory_mb.clamp(512, 32768)
                 },
+                nix_packages: spec.nix_packages,
+                host_shares: spec.host_shares,
                 chat_id: spec.chat_id,
                 created_at: Utc::now(),
                 error: None,
@@ -467,6 +606,7 @@ impl DesktopVmBackend for DesktopVmManager {
                         info: info.clone(),
                         session_cmd: spec.session_cmd,
                         vm: None,
+                        _egress: None,
                     },
                 );
             }
@@ -496,7 +636,7 @@ impl DesktopVmBackend for DesktopVmManager {
             };
 
             match self.boot_linux_vm(&snapshot_info, &session_cmd).await {
-                Ok(vm) => {
+                Ok((vm, egress, desktop_active)) => {
                     let mut guard = self.desktops.lock().await;
                     let Some(entry) = guard.get_mut(&id) else {
                         drop(guard);
@@ -504,7 +644,9 @@ impl DesktopVmBackend for DesktopVmManager {
                         return Err(format!("desktop {id} was deleted during startup"));
                     };
                     entry.vm = Some(vm);
+                    entry._egress = egress;
                     entry.info.state = DesktopVmState::Running;
+                    entry.info.desktop_active = desktop_active;
                     entry.info.error = None;
                     let updated = entry.info.clone();
                     let _ = self.persist_info(&updated);
@@ -514,7 +656,9 @@ impl DesktopVmBackend for DesktopVmManager {
                     let mut guard = self.desktops.lock().await;
                     if let Some(entry) = guard.get_mut(&id) {
                         entry.vm = None;
+                        entry._egress = None;
                         entry.info.state = DesktopVmState::Error;
+                        entry.info.desktop_active = false;
                         entry.info.error = Some(err.clone());
                         let _ = self.persist_info(&entry.info);
                     }
@@ -527,18 +671,25 @@ impl DesktopVmBackend for DesktopVmManager {
     fn stop_desktop(&self, id: &str) -> BoxFuture<'_, Result<DesktopVmInfo, String>> {
         let id = id.to_owned();
         Box::pin(async move {
-            let vm = {
+            let (vm, had_desktop) = {
                 let mut guard = self.desktops.lock().await;
                 let entry = guard
                     .get_mut(&id)
                     .ok_or_else(|| format!("desktop {id} not found"))?;
                 entry.info.state = DesktopVmState::Stopping;
-                entry.vm.take()
+                let had_desktop = entry.info.desktop_active;
+                entry.info.desktop_active = false;
+                entry._egress = None;
+                (entry.vm.take(), had_desktop)
             };
             if let Some(vm) = vm {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(3), vm.client().stop_desktop()).await;
-                let _ = vm.stop().await;
+                let pre = had_desktop.then(|| {
+                    let c = vm.client();
+                    async move {
+                        let _ = c.stop_desktop().await;
+                    }
+                });
+                vm_runtime::stop_vm_bounded(&vm, pre, Duration::from_secs(3)).await;
             }
             let mut guard = self.desktops.lock().await;
             let entry = guard
@@ -674,13 +825,7 @@ impl DesktopVmBackend for DesktopVmManager {
                 return Err(format!("snapshot file {} missing", snap_path.display()));
             }
             let overlay = self.overlay_path(&id);
-            let tmp_overlay = self.vm_dir(&id).join("overlay.ext4.restore");
-            disk::clone_file(&snap_path, &tmp_overlay)
-                .map_err(|e| format!("restore APFS snapshot: {e}"))?;
-            fs::rename(&tmp_overlay, &overlay).map_err(|e| {
-                let _ = fs::remove_file(&tmp_overlay);
-                format!("commit restored overlay: {e}")
-            })?;
+            vm_runtime::atomic_clone_replace(&snap_path, &overlay)?;
 
             if was_running {
                 self.start_desktop(&id).await
@@ -694,9 +839,147 @@ impl DesktopVmBackend for DesktopVmManager {
         })
     }
 
+    fn ensure_desktop_session(&self, id: &str) -> BoxFuture<'_, Result<DesktopVmInfo, String>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            let (vm, req) = {
+                let guard = self.desktops.lock().await;
+                let entry = guard
+                    .get(&id)
+                    .ok_or_else(|| format!("desktop {id} not found"))?;
+                let vm = entry
+                    .vm
+                    .clone()
+                    .ok_or_else(|| format!("desktop {id} is not running"))?;
+                if entry.info.desktop_active {
+                    return Ok(entry.info.clone());
+                }
+                let req = StartDesktopReq {
+                    width: entry.info.width,
+                    height: entry.info.height,
+                    scale_x100: entry.info.scale_x100,
+                    session_cmd: entry.session_cmd.clone(),
+                };
+                (vm, req)
+            };
+            vm.client()
+                .start_desktop(&req)
+                .await
+                .map_err(|e| format!("start guest Wayland compositor: {e}"))?;
+            let mut guard = self.desktops.lock().await;
+            let entry = guard
+                .get_mut(&id)
+                .ok_or_else(|| format!("desktop {id} not found"))?;
+            entry.info.desktop_active = true;
+            let updated = entry.info.clone();
+            let _ = self.persist_info(&updated);
+            Ok(updated)
+        })
+    }
+
+    fn open_pty(
+        &self,
+        id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> BoxFuture<'_, Result<Box<dyn DevPty>, String>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            let vm = {
+                let guard = self.desktops.lock().await;
+                let entry = guard
+                    .get(&id)
+                    .ok_or_else(|| format!("desktop {id} not found"))?;
+                entry
+                    .vm
+                    .clone()
+                    .ok_or_else(|| format!("desktop {id} is not running"))?
+            };
+            let (r_cols, r_rows) = term_size(i32::from(cols), i32::from(rows), 120, 36);
+            let mut env = self.guest_shell_env();
+            env.insert("TERM".into(), "xterm-256color".into());
+            let cmd = "if command -v tmux >/dev/null 2>&1; then exec tmux -u new-session -A -s main; fi; exec bash -l";
+            let rp = vm
+                .client()
+                .start_exec(&ExecReq {
+                    argv: vec!["sh".into(), "-c".into(), cmd.to_owned()],
+                    env: env.into_iter().collect(),
+                    dir: WORKSPACE_PATH.to_owned(),
+                    uid: 1000,
+                    gid: 1000,
+                    tty: true,
+                    rows: r_rows,
+                    cols: r_cols,
+                    ..ExecReq::default()
+                })
+                .await
+                .map_err(|e| format!("open guest PTY: {e}"))?;
+            let pty = GuestPty::new(rp, None, false).map_err(|e| format!("init guest PTY: {e}"))?;
+            Ok(Box::new(pty) as Box<dyn DevPty>)
+        })
+    }
+
+    fn sync_dev_overlay(
+        &self,
+        id: &str,
+        req: DesktopDevOverlayReq,
+    ) -> BoxFuture<'_, Result<DesktopScriptResult, String>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            let vm = {
+                let guard = self.desktops.lock().await;
+                let entry = guard
+                    .get(&id)
+                    .ok_or_else(|| format!("desktop {id} not found"))?;
+                entry
+                    .vm
+                    .clone()
+                    .ok_or_else(|| format!("desktop {id} is not running"))?
+            };
+            let script = build_dev_overlay_script(&req);
+            let env = self.guest_shell_env();
+            let mut rp = vm
+                .client()
+                .start_exec(&ExecReq {
+                    argv: vec!["sh".into(), "-c".into(), script],
+                    env: env.into_iter().collect(),
+                    dir: WORKSPACE_PATH.to_owned(),
+                    uid: 1000,
+                    gid: 1000,
+                    ..ExecReq::default()
+                })
+                .await
+                .map_err(|e| format!("start dev overlay script: {e}"))?;
+            let _ = rp.stdin().close().await;
+            let out = tokio::time::timeout(
+                Duration::from_secs(10 * 60),
+                collect_output(rp.take_stdout(), rp.take_stderr(), 2 << 20),
+            )
+            .await
+            .map_err(|_| "dev overlay sync timed out".to_owned())?;
+            let exit = rp
+                .wait()
+                .await
+                .map_err(|e| format!("wait dev overlay script: {e}"))?;
+            if !req.nix_packages.is_empty() {
+                let mut guard = self.desktops.lock().await;
+                if let Some(entry) = guard.get_mut(&id) {
+                    entry.info.nix_packages = req.nix_packages;
+                    let _ = self.persist_info(&entry.info);
+                }
+            }
+            Ok(DesktopScriptResult {
+                output: String::from_utf8_lossy(&out).into_owned(),
+                exit_code: i32::try_from(exit.code).unwrap_or(-1),
+            })
+        })
+    }
+
     fn open_display_stream(&self, id: &str) -> BoxFuture<'_, Result<Box<dyn ByteStream>, String>> {
         let id = id.to_owned();
         Box::pin(async move {
+            // Ensure Wayland compositor is started lazily before dialing PORT_DISPLAY.
+            let _ = self.ensure_desktop_session(&id).await?;
             let vm = {
                 let guard = self.desktops.lock().await;
                 let entry = guard
@@ -715,18 +998,70 @@ impl DesktopVmBackend for DesktopVmManager {
     }
 }
 
-fn find_mkfs_ext4() -> Option<PathBuf> {
-    for candidate in [
-        "/sbin/mkfs.ext4",
-        "/usr/sbin/mkfs.ext4",
-        "/usr/bin/mkfs.ext4",
-    ] {
-        let p = Path::new(candidate);
-        if p.exists() {
-            return Some(p.to_path_buf());
-        }
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn build_dev_overlay_script(req: &DesktopDevOverlayReq) -> String {
+    let mut lines = vec![
+        "set -eu".to_owned(),
+        format!("mkdir -p {WORKSPACE_PATH} {HOME_PATH}"),
+    ];
+    if !req.custom_zshrc.is_empty() {
+        lines.push(format!(
+            "printf '%s' {} > {HOME_PATH}/.zshrc",
+            sh_quote(&req.custom_zshrc)
+        ));
     }
-    None
+    if !req.custom_tmux_conf.is_empty() {
+        lines.push(format!(
+            "printf '%s' {} > {HOME_PATH}/.tmux.conf",
+            sh_quote(&req.custom_tmux_conf)
+        ));
+    }
+    if !req.custom_gitconfig.is_empty() {
+        lines.push(format!(
+            "printf '%s' {} > {HOME_PATH}/.gitconfig",
+            sh_quote(&req.custom_gitconfig)
+        ));
+    }
+    let clean_pkgs: Vec<String> = req
+        .nix_packages
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'#'))
+        })
+        .map(|p| {
+            if p.contains('#') {
+                sh_quote(p)
+            } else {
+                sh_quote(&format!("nixpkgs#{p}"))
+            }
+        })
+        .collect();
+    if !clean_pkgs.is_empty() {
+        lines.push(format!(
+            "if command -v nix >/dev/null 2>&1; then nix profile install --profile {DEV_PROFILE_PATH} {}; fi",
+            clean_pkgs.join(" ")
+        ));
+    }
+    for repo in &req.repos {
+        let url = repo.repo_url.trim();
+        let dir = repo.directory.trim();
+        if url.is_empty() || dir.is_empty() || dir.contains("..") || dir.starts_with('/') {
+            continue;
+        }
+        let target = format!("{WORKSPACE_PATH}/{dir}");
+        lines.push(format!(
+            "if [ -d {t}/.git ]; then git -C {t} fetch --prune || true; else git clone {u} {t}; fi",
+            t = sh_quote(&target),
+            u = sh_quote(url)
+        ));
+    }
+    lines.join("\n")
 }
 
 /// Resolves the default `desktop-base.erofs` image path adjacent to `agent-base.erofs`
@@ -747,27 +1082,33 @@ pub fn resolve_desktop_rootfs_path(agent_rootfs_path: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::microvm::driver::MemDriver;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use vesper_guest_proto::{
-        FRAME_REQ, OP_START_DESKTOP, OP_STOP_DESKTOP, OP_SYNC_AND_DROP_CACHES, PORT_RPC, Request,
-        StartDesktopResp, read_frame, write_response,
+        ExecExit, FRAME_EXEC_EXIT, FRAME_REQ, FRAME_STDOUT, Frame, OP_EXEC_START, OP_START_DESKTOP,
+        OP_STOP_DESKTOP, OP_SYNC_AND_DROP_CACHES, PORT_RPC, Request, StartDesktopResp, read_frame,
+        write_frame, write_response,
     };
 
-    fn setup_mem_manager(tmp: &Path) -> DesktopVmManager {
+    fn setup_mem_manager(tmp: &Path) -> (DesktopVmManager, Arc<AtomicUsize>) {
         let kernel = tmp.join("vmlinux");
         let rootfs = tmp.join("desktop-base.erofs");
         fs::write(&kernel, b"fake-kernel").unwrap();
         fs::write(&rootfs, b"fake-desktop-erofs").unwrap();
 
+        let desktop_starts = Arc::new(AtomicUsize::new(0));
+        let starts_clone = Arc::clone(&desktop_starts);
         let driver = Arc::new(MemDriver::new());
         driver.listen(
             PORT_RPC,
-            Arc::new(|mut stream| {
+            Arc::new(move |mut stream| {
+                let starts_clone = Arc::clone(&starts_clone);
                 tokio::spawn(async move {
                     let f = read_frame(&mut stream).await.unwrap();
                     assert_eq!(f.frame_type, FRAME_REQ);
                     let req: Request = serde_json::from_slice(&f.data).unwrap();
                     match req.op.as_str() {
                         OP_START_DESKTOP => {
+                            starts_clone.fetch_add(1, Ordering::SeqCst);
                             let resp = StartDesktopResp {
                                 wayland_display: "wayland-0".into(),
                                 width: 1280,
@@ -783,6 +1124,44 @@ mod tests {
                             write_response::<_, ()>(&mut stream, f.id, None)
                                 .await
                                 .unwrap();
+                        }
+                        OP_EXEC_START => {
+                            let exec_req: ExecReq =
+                                serde_json::from_str(req.v.unwrap().get()).unwrap();
+                            write_response::<_, ()>(&mut stream, f.id, None)
+                                .await
+                                .unwrap();
+                            let reply = if exec_req.tty {
+                                b"pty-ready\n".to_vec()
+                            } else {
+                                b"overlay-synced\n".to_vec()
+                            };
+                            write_frame(
+                                &mut stream,
+                                &Frame {
+                                    frame_type: FRAME_STDOUT,
+                                    id: f.id,
+                                    data: reply.into(),
+                                },
+                            )
+                            .await
+                            .unwrap();
+                            let exit = serde_json::to_vec(&ExecExit {
+                                code: 0,
+                                error: String::new(),
+                                oom_killed: false,
+                            })
+                            .unwrap();
+                            write_frame(
+                                &mut stream,
+                                &Frame {
+                                    frame_type: FRAME_EXEC_EXIT,
+                                    id: f.id,
+                                    data: exit.into(),
+                                },
+                            )
+                            .await
+                            .unwrap();
                         }
                         other => panic!("unexpected RPC op {other}"),
                     }
@@ -801,18 +1180,20 @@ mod tests {
             }),
         );
 
-        DesktopVmManager::new(DesktopVmManagerConfig {
+        let mgr = DesktopVmManager::new(DesktopVmManagerConfig {
             driver,
             state_dir: tmp.join("state"),
             kernel_path: kernel,
             desktop_rootfs_path: rootfs,
-        })
+            runtime: None,
+        });
+        (mgr, desktop_starts)
     }
 
     #[tokio::test]
     async fn desktop_lifecycle_control_mode_snapshots_and_stream() {
         let tmp = tempfile::tempdir().unwrap();
-        let mgr = setup_mem_manager(tmp.path());
+        let (mgr, desktop_starts) = setup_mem_manager(tmp.path());
 
         // Rejects macOS / Windows cleanly until PR 4 / PR 5 while keeping enum OS-agnostic.
         assert!(
@@ -871,9 +1252,75 @@ mod tests {
         assert_eq!(restored.state, DesktopVmState::Running);
 
         // Stop and delete cleanly.
+        assert_eq!(desktop_starts.load(Ordering::SeqCst), 2); // initial boot + post-restore boot
         let stopped = mgr.stop_desktop(&vm.id).await.unwrap();
         assert_eq!(stopped.state, DesktopVmState::Stopped);
+        assert!(!stopped.desktop_active);
         mgr.delete_desktop(&vm.id).await.unwrap();
         assert!(mgr.list_desktops().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn terminal_mode_keeps_desktop_lazy_opens_pty_and_syncs_overlay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mgr, desktop_starts) = setup_mem_manager(tmp.path());
+
+        // Boot a Terminal-first unified workspace VM: zero OP_START_DESKTOP calls.
+        let vm = mgr
+            .create_desktop(CreateDesktopSpec {
+                name: "nix-dev-box".into(),
+                os: DesktopOs::Linux,
+                default_mode: DesktopMode::Terminal,
+                auto_start: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(vm.state, DesktopVmState::Running);
+        assert_eq!(vm.default_mode, DesktopMode::Terminal);
+        assert!(!vm.desktop_active);
+        assert_eq!(desktop_starts.load(Ordering::SeqCst), 0);
+
+        // Open interactive vsock PTY directly without starting Wayland.
+        let mut pty = mgr.open_pty(&vm.id, 120, 36).await.unwrap();
+        use tokio::io::AsyncReadExt;
+        let mut out = vec![0u8; 32];
+        let n = pty.read(&mut out).await.unwrap();
+        assert_eq!(&out[..n], b"pty-ready\n");
+        let _ = pty.close().await;
+        assert_eq!(desktop_starts.load(Ordering::SeqCst), 0);
+
+        // Apply Nix / dotfiles / repo overlay script.
+        let sync = mgr
+            .sync_dev_overlay(
+                &vm.id,
+                DesktopDevOverlayReq {
+                    nix_packages: vec!["ripgrep".into(), "neovim".into()],
+                    custom_zshrc: "export EDITOR=nvim\n".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(sync.exit_code, 0);
+        assert_eq!(sync.output, "overlay-synced\n");
+        let updated = mgr.get_desktop(&vm.id).await.unwrap();
+        assert_eq!(updated.nix_packages, vec!["ripgrep", "neovim"]);
+
+        // Switching to Desktop mode lazily invokes OP_START_DESKTOP once and dials PORT_DISPLAY.
+        let mut stream = mgr.open_display_stream(&vm.id).await.unwrap();
+        use tokio::io::AsyncWriteExt;
+        stream.write_all(b"lazy").await.unwrap();
+        let mut echoed = [0u8; 4];
+        stream.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(&echoed, b"lazy");
+        assert_eq!(desktop_starts.load(Ordering::SeqCst), 1);
+        assert!(mgr.get_desktop(&vm.id).await.unwrap().desktop_active);
+
+        mgr.stop_all().await;
+        assert_eq!(
+            mgr.get_desktop(&vm.id).await.unwrap().state,
+            DesktopVmState::Stopped
+        );
     }
 }

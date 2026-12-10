@@ -175,12 +175,39 @@ final class DevTerminalNSView: TerminalView {
     }
 }
 
-/// Hosts the SwiftTerm view; a new `id` (port or Reconnect) makes a fresh emulator and socket.
+/// Hosts the SwiftTerm view; a new `id` (port, desktop PTY URL, or Reconnect) makes a fresh emulator and socket.
 struct DevTerminalRepresentable: NSViewRepresentable {
     let model: DevTerminalModel
-    let port: Int
+    let port: Int?
+    let desktopId: String?
     let client: APIClient?
     let onFullscreenShortcut: () -> Void
+
+    init(
+        model: DevTerminalModel,
+        port: Int,
+        client: APIClient?,
+        onFullscreenShortcut: @escaping () -> Void
+    ) {
+        self.model = model
+        self.port = port
+        self.desktopId = nil
+        self.client = client
+        self.onFullscreenShortcut = onFullscreenShortcut
+    }
+
+    init(
+        model: DevTerminalModel,
+        desktopId: String,
+        client: APIClient?,
+        onFullscreenShortcut: @escaping () -> Void
+    ) {
+        self.model = model
+        self.port = nil
+        self.desktopId = desktopId
+        self.client = client
+        self.onFullscreenShortcut = onFullscreenShortcut
+    }
 
     func makeCoordinator() -> DevTerminalCoordinator { DevTerminalCoordinator(model: model) }
 
@@ -188,7 +215,11 @@ struct DevTerminalRepresentable: NSViewRepresentable {
         let view = DevTerminalNSView()
         view.terminalDelegate = context.coordinator
         view.onFullscreenShortcut = onFullscreenShortcut
-        model.attach(view, port: port, client: client)
+        if let desktopId {
+            model.attach(view, desktopId: desktopId, client: client)
+        } else if let port {
+            model.attach(view, port: port, client: client)
+        }
         return view
     }
 
