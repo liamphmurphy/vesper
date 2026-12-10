@@ -41,8 +41,8 @@ pub mod service;
 pub(crate) mod store;
 
 pub use embedder::{
-    Embedder, EmbedderClosed, LocalConceptEmbedder, NativeMacEmbedder, SwappableEmbedder,
-    default_embedder, default_embedder_for_data_dir,
+    Embedder, EmbedderClosed, HttpEmbedder, LocalConceptEmbedder, NativeMacEmbedder,
+    SwappableEmbedder, default_embedder, default_embedder_for_data_dir,
 };
 pub use f16::{
     decode_vector, dot_f16, encode_vector, float16_to_float32, float32_to_float16, normalize,

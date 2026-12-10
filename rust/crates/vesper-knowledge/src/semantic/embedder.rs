@@ -13,7 +13,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -167,6 +169,9 @@ pub async fn default_embedder_for_data_dir(data_dir: &Path) -> Arc<SwappableEmbe
     let concept = || Arc::new(SwappableEmbedder::new(Some(Arc::new(LocalConceptEmbedder))));
     if backend == "local-concept" {
         return concept();
+    }
+    if let Some(http) = HttpEmbedder::from_env() {
+        return Arc::new(SwappableEmbedder::new(Some(Arc::new(http))));
     }
     if !cfg!(target_os = "macos") {
         return concept();
@@ -746,6 +751,212 @@ pub(crate) static CONCEPT_INDEX: LazyLock<HashMap<String, Vec<&'static str>>> =
     });
 
 // -----------------------------------------------------------------------------
+// HTTP Neural Embedder (OpenAI `/v1/embeddings` and Ollama `/api/embed`)
+// -----------------------------------------------------------------------------
+
+/// Default model name used by [`HttpEmbedder::from_env`] when
+/// `VESPER_EMBED_MODEL` is unset.
+pub const DEFAULT_HTTP_EMBED_MODEL: &str = "nomic-embed-text";
+
+const HTTP_EMBED_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Neural embedder backed by an HTTP embedding endpoint such as Ollama
+/// (`/api/embed`, `/api/embeddings`) or an OpenAI-compatible server
+/// (`/v1/embeddings`). Works on both Linux and macOS.
+pub struct HttpEmbedder {
+    url: String,
+    model: String,
+    api_key: Option<String>,
+    client: reqwest::Client,
+    dim: AtomicUsize,
+}
+
+impl HttpEmbedder {
+    /// Creates an [`HttpEmbedder`] reusing a single [`reqwest::Client`].
+    pub fn new(url: impl Into<String>, model: impl Into<String>, api_key: Option<String>) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(HTTP_EMBED_TIMEOUT)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let api_key = api_key
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty());
+        Self {
+            url: url.into().trim().to_owned(),
+            model: model.into().trim().to_owned(),
+            api_key,
+            client,
+            dim: AtomicUsize::new(0),
+        }
+    }
+
+    /// Reads `VESPER_EMBED_URL`, `VESPER_EMBED_MODEL` (default
+    /// `nomic-embed-text`), and optional `VESPER_EMBED_API_KEY`.
+    pub fn from_env() -> Option<Self> {
+        let url = env_trimmed("VESPER_EMBED_URL");
+        if url.is_empty() {
+            return None;
+        }
+        let model = {
+            let m = env_trimmed("VESPER_EMBED_MODEL");
+            if m.is_empty() {
+                DEFAULT_HTTP_EMBED_MODEL.to_owned()
+            } else {
+                m
+            }
+        };
+        let api_key = {
+            let k = env_trimmed("VESPER_EMBED_API_KEY");
+            if k.is_empty() { None } else { Some(k) }
+        };
+        Some(Self::new(url, model, api_key))
+    }
+
+    fn is_legacy_ollama_single_endpoint(&self) -> bool {
+        self.url.trim_end_matches('/').ends_with("/api/embeddings")
+    }
+
+    async fn post_json(&self, body: &serde_json::Value) -> Result<serde_json::Value, AppError> {
+        let mut req = self.client.post(&self.url).json(body);
+        if let Some(ref key) = self.api_key {
+            req = req.bearer_auth(key);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| AppError::internal(format!("http-embedder request failed: {e}")))?;
+        let status = resp.status();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| AppError::internal(format!("http-embedder read body failed: {e}")))?;
+        if !status.is_success() {
+            let snippet: String = text.chars().take(512).collect();
+            return Err(AppError::internal(format!(
+                "http-embedder HTTP {status}: {snippet}"
+            )));
+        }
+        serde_json::from_str(&text)
+            .map_err(|e| AppError::internal(format!("http-embedder invalid JSON: {e}")))
+    }
+
+    async fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let raw_vectors: Vec<Vec<f32>> = if self.is_legacy_ollama_single_endpoint() {
+            let mut out = Vec::with_capacity(texts.len());
+            for text in texts {
+                let body = serde_json::json!({
+                    "model": self.model,
+                    "prompt": text,
+                });
+                let val = self.post_json(&body).await?;
+                let parsed: OllamaSingleEmbedResponse = serde_json::from_value(val)
+                    .map_err(|e| AppError::internal(format!("http-embedder decode: {e}")))?;
+                if parsed.embedding.is_empty() {
+                    return Err(AppError::internal(
+                        "http-embedder: empty embedding from /api/embeddings",
+                    ));
+                }
+                out.push(parsed.embedding);
+            }
+            out
+        } else {
+            let body = serde_json::json!({
+                "model": self.model,
+                "input": texts,
+            });
+            let val = self.post_json(&body).await?;
+            parse_batch_embedding_response(val, texts.len())?
+        };
+
+        if let Some(first) = raw_vectors.first()
+            && !first.is_empty()
+        {
+            self.dim.store(first.len(), AtomicOrdering::Relaxed);
+        }
+
+        Ok(raw_vectors.iter().map(|v| normalize(v)).collect())
+    }
+}
+
+#[derive(Deserialize)]
+struct OpenAiEmbedData {
+    #[serde(default)]
+    index: usize,
+    embedding: Vec<f32>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiEmbedResponse {
+    data: Vec<OpenAiEmbedData>,
+}
+
+#[derive(Deserialize)]
+struct OllamaBatchEmbedResponse {
+    embeddings: Vec<Vec<f32>>,
+}
+
+#[derive(Deserialize)]
+struct OllamaSingleEmbedResponse {
+    #[serde(default)]
+    embedding: Vec<f32>,
+}
+
+fn parse_batch_embedding_response(
+    val: serde_json::Value,
+    expected: usize,
+) -> Result<Vec<Vec<f32>>, AppError> {
+    let vecs = if val.get("data").is_some() {
+        let mut parsed: OpenAiEmbedResponse = serde_json::from_value(val)
+            .map_err(|e| AppError::internal(format!("http-embedder decode OpenAI: {e}")))?;
+        parsed.data.sort_by_key(|d| d.index);
+        parsed
+            .data
+            .into_iter()
+            .map(|d| d.embedding)
+            .collect::<Vec<_>>()
+    } else if val.get("embeddings").is_some() {
+        let parsed: OllamaBatchEmbedResponse = serde_json::from_value(val)
+            .map_err(|e| AppError::internal(format!("http-embedder decode Ollama: {e}")))?;
+        parsed.embeddings
+    } else {
+        return Err(AppError::internal(
+            "http-embedder: response missing 'data' (OpenAI) or 'embeddings' (Ollama)",
+        ));
+    };
+
+    if vecs.len() != expected {
+        return Err(AppError::internal(format!(
+            "http-embedder: expected {expected} vectors, got {}",
+            vecs.len()
+        )));
+    }
+    if vecs.iter().any(Vec::is_empty) {
+        return Err(AppError::internal(
+            "http-embedder: response contained an empty embedding vector",
+        ));
+    }
+    Ok(vecs)
+}
+
+impl Embedder for HttpEmbedder {
+    fn model(&self) -> String {
+        self.model.clone()
+    }
+
+    fn dim(&self) -> usize {
+        self.dim.load(AtomicOrdering::Relaxed)
+    }
+
+    fn embed<'a>(&'a self, texts: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>, AppError>> {
+        Box::pin(self.embed_batch(texts))
+    }
+}
+
+// -----------------------------------------------------------------------------
 // Native macOS NaturalLanguage Embedder (`vesper-embed` JSONL stdio helper)
 // -----------------------------------------------------------------------------
 
@@ -1281,5 +1492,138 @@ for line in sys.stdin:
             }
             other => panic!("expected EmbedderClosed, got {other:?}"),
         }
+    }
+
+    async fn spawn_mock_embed_server(
+        status_line: &'static str,
+        body: String,
+        expected_auth: Option<&'static str>,
+        expected_path: &'static str,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let handle = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.expect("read");
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req.starts_with(&format!("POST {expected_path} HTTP/1.1")),
+                "unexpected request: {req}"
+            );
+            if let Some(auth) = expected_auth {
+                assert!(
+                    req.to_ascii_lowercase()
+                        .contains(&format!("authorization: bearer {auth}")),
+                    "missing auth header: {req}"
+                );
+            }
+            let resp = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.expect("write");
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn http_embedder_supports_openai_format_and_auth() {
+        let body = serde_json::json!({
+            "data": [
+                { "index": 1, "embedding": [0.0, 4.0] },
+                { "index": 0, "embedding": [3.0, 0.0] }
+            ]
+        })
+        .to_string();
+        let (addr, server) =
+            spawn_mock_embed_server("200 OK", body, Some("tok-123"), "/v1/embeddings").await;
+
+        let emb = HttpEmbedder::new(
+            format!("http://{addr}/v1/embeddings"),
+            "text-embedding-3-small",
+            Some("tok-123".to_owned()),
+        );
+        assert_eq!(emb.model(), "text-embedding-3-small");
+        let vecs = emb
+            .embed(&["first".to_owned(), "second".to_owned()])
+            .await
+            .expect("openai embed");
+        assert_eq!(emb.dim(), 2);
+        assert_eq!(vecs.len(), 2);
+        // Sorted by index and L2-normalized.
+        assert!((vecs[0][0] - 1.0).abs() < 1e-5 && vecs[0][1].abs() < 1e-5);
+        assert!(vecs[1][0].abs() < 1e-5 && (vecs[1][1] - 1.0).abs() < 1e-5);
+        server.await.expect("server");
+    }
+
+    #[tokio::test]
+    async fn http_embedder_supports_ollama_embed_and_embeddings_formats() {
+        // 1. Ollama /api/embed (batch).
+        let body = serde_json::json!({
+            "embeddings": [[3.0, 4.0], [0.0, 5.0]]
+        })
+        .to_string();
+        let (addr, server) = spawn_mock_embed_server("200 OK", body, None, "/api/embed").await;
+        let emb = HttpEmbedder::new(format!("http://{addr}/api/embed"), "nomic-embed-text", None);
+        let vecs = emb
+            .embed(&["a".to_owned(), "b".to_owned()])
+            .await
+            .expect("ollama batch embed");
+        assert_eq!(emb.dim(), 2);
+        assert!((vecs[0][0] - 0.6).abs() < 1e-5 && (vecs[0][1] - 0.8).abs() < 1e-5);
+        assert!(vecs[1][0].abs() < 1e-5 && (vecs[1][1] - 1.0).abs() < 1e-5);
+        server.await.expect("server");
+
+        // 2. Ollama /api/embeddings (legacy single-prompt).
+        let body2 = serde_json::json!({ "embedding": [0.0, 2.0] }).to_string();
+        let (addr2, server2) =
+            spawn_mock_embed_server("200 OK", body2, None, "/api/embeddings").await;
+        let emb2 = HttpEmbedder::new(
+            format!("http://{addr2}/api/embeddings"),
+            "nomic-embed-text",
+            None,
+        );
+        let vecs2 = emb2
+            .embed(&["solo".to_owned()])
+            .await
+            .expect("ollama single embed");
+        assert_eq!(vecs2.len(), 1);
+        assert!(vecs2[0][0].abs() < 1e-5 && (vecs2[0][1] - 1.0).abs() < 1e-5);
+        server2.await.expect("server2");
+    }
+
+    #[tokio::test]
+    async fn http_embedder_reports_http_and_shape_errors() {
+        let (addr, server) = spawn_mock_embed_server(
+            "503 Service Unavailable",
+            "model loading".to_owned(),
+            None,
+            "/v1/embeddings",
+        )
+        .await;
+        let emb = HttpEmbedder::new(format!("http://{addr}/v1/embeddings"), "m", None);
+        let err = emb
+            .embed(&["hello".to_owned()])
+            .await
+            .expect_err("503 fails");
+        assert!(err.to_string().contains("503"), "{err}");
+        server.await.expect("server");
+
+        // Count mismatch error.
+        let bad_body = serde_json::json!({ "embeddings": [[1.0, 0.0]] }).to_string();
+        let (addr2, server2) =
+            spawn_mock_embed_server("200 OK", bad_body, None, "/api/embed").await;
+        let emb2 = HttpEmbedder::new(format!("http://{addr2}/api/embed"), "m", None);
+        let err2 = emb2
+            .embed(&["one".to_owned(), "two".to_owned()])
+            .await
+            .expect_err("count mismatch");
+        assert!(err2.to_string().contains("expected 2 vectors"), "{err2}");
+        server2.await.expect("server2");
     }
 }
