@@ -3,6 +3,8 @@
 //! Pure CSS easing evaluation, per-channel keyframe interpolation, animation phase computation,
 //! and the activity-scene hold/crossfade/wind-down state machine.
 
+use std::sync::Arc;
+
 use crate::scenes::catalog::{
     ScAnimation, ScColorToken, ScDirection, ScEasing, ScFillMode, ScKeyframe, ScTransform,
 };
@@ -327,14 +329,11 @@ pub fn sc_motion_animation_pose(
     }
 }
 
-fn interpolate_channel<Value: Copy>(
+fn compile_channel_stops<Value: Copy>(
     keyframes: &[ScKeyframe],
-    easing: ScEasing,
-    p: f64,
     base: Value,
     extract: impl Fn(&ScKeyframe) -> Option<Value>,
-    mix: impl Fn(Value, Value, f64) -> Value,
-) -> Value {
+) -> Vec<(f64, Value)> {
     let mut stops: Vec<(f64, Value)> = Vec::with_capacity(keyframes.len() + 2);
     for kf in keyframes {
         if let Some(v) = extract(kf) {
@@ -343,29 +342,43 @@ fn interpolate_channel<Value: Copy>(
             {
                 *last = (kf.offset, v);
             } else {
+                if stops.is_empty() && kf.offset > 1e-9 {
+                    stops.push((0.0, base));
+                }
                 stops.push((kf.offset, v));
             }
         }
     }
     if stops.is_empty() {
-        return base;
-    }
-    if stops[0].0 > 1e-9 {
-        stops.insert(0, (0.0, base));
+        return stops;
     }
     if stops[stops.len() - 1].0 < 1.0 - 1e-9 {
         stops.push((1.0, base));
     }
+    stops
+}
+
+fn eval_compiled_stops<Value: Copy>(
+    stops: &[(f64, Value)],
+    easing: ScEasing,
+    p: f64,
+    base: Value,
+    mix: impl Fn(Value, Value, f64) -> Value,
+) -> Value {
+    if stops.is_empty() {
+        return base;
+    }
     if p <= stops[0].0 {
         return stops[0].1;
     }
-    if p >= stops[stops.len() - 1].0 {
-        return stops[stops.len() - 1].1;
+    let last = stops.len() - 1;
+    if p >= stops[last].0 {
+        return stops[last].1;
     }
     for i in 1..stops.len() {
         let a = stops[i - 1];
         let b = stops[i];
-        if p <= b.0 || i == stops.len() - 1 {
+        if p <= b.0 || i == last {
             let span = b.0 - a.0;
             let raw = if span > 0.0 { (p - a.0) / span } else { 1.0 };
             let eased = sc_motion_easing_apply(easing, raw.clamp(0.0, 1.0));
@@ -373,6 +386,251 @@ fn interpolate_channel<Value: Copy>(
         }
     }
     base
+}
+
+fn interpolate_channel<Value: Copy>(
+    keyframes: &[ScKeyframe],
+    easing: ScEasing,
+    p: f64,
+    base: Value,
+    extract: impl Fn(&ScKeyframe) -> Option<Value>,
+    mix: impl Fn(Value, Value, f64) -> Value,
+) -> Value {
+    let stops = compile_channel_stops(keyframes, base, extract);
+    eval_compiled_stops(&stops, easing, p, base, mix)
+}
+
+/// Input specification for one animated node in a compiled scene motion plan.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ScSceneAnimSlot {
+    pub animation: ScAnimation,
+    pub base: ScMotionPose,
+    pub base_fill_token: Option<ScColorToken>,
+}
+
+struct CompiledAnimSlot {
+    duration: f64,
+    delay: f64,
+    easing: ScEasing,
+    direction: ScDirection,
+    fill_mode: ScFillMode,
+    base: ScMotionPose,
+    base_fill_token: Option<ScColorToken>,
+    transform_stops: Vec<(f64, ScTransform)>,
+    opacity_stops: Vec<(f64, f64)>,
+    dash_offset_stops: Vec<(f64, f64)>,
+    blur_stops: Vec<(f64, f64)>,
+    fill_stops: Vec<(f64, Option<ScColorToken>)>,
+}
+
+impl CompiledAnimSlot {
+    fn new(slot: ScSceneAnimSlot) -> Self {
+        let kf = &slot.animation.keyframes;
+        let transform_stops = compile_channel_stops(kf, slot.base.transform(), |k| k.transform);
+        let opacity_stops = compile_channel_stops(kf, slot.base.opacity, |k| k.opacity);
+        let dash_offset_stops = compile_channel_stops(kf, slot.base.dash_offset, |k| k.dash_offset);
+        let blur_stops = compile_channel_stops(kf, slot.base.blur, |k| k.blur);
+        let fill_stops = compile_channel_stops(kf, slot.base_fill_token, |k| k.fill.map(Some));
+        Self {
+            duration: slot.animation.duration,
+            delay: slot.animation.delay,
+            easing: slot.animation.easing,
+            direction: slot.animation.direction,
+            fill_mode: slot.animation.fill_mode,
+            base: slot.base,
+            base_fill_token: slot.base_fill_token,
+            transform_stops,
+            opacity_stops,
+            dash_offset_stops,
+            blur_stops,
+            fill_stops,
+        }
+    }
+
+    fn phase(&self, t: f64) -> Option<f64> {
+        if self.duration <= 0.0 {
+            return None;
+        }
+        let elapsed = t - self.delay;
+        if elapsed < 0.0 {
+            return match self.fill_mode {
+                ScFillMode::Backwards | ScFillMode::Both => Some(match self.direction {
+                    ScDirection::Reverse | ScDirection::AlternateReverse => 1.0,
+                    ScDirection::Normal | ScDirection::Alternate => 0.0,
+                }),
+                ScFillMode::None | ScFillMode::Forwards => None,
+            };
+        }
+        let raw_iter = elapsed / self.duration;
+        let iter_index = raw_iter.floor() as i64;
+        let frac = raw_iter - (iter_index as f64);
+        Some(match self.direction {
+            ScDirection::Normal => frac,
+            ScDirection::Reverse => 1.0 - frac,
+            ScDirection::Alternate => {
+                if iter_index % 2 == 0 {
+                    frac
+                } else {
+                    1.0 - frac
+                }
+            }
+            ScDirection::AlternateReverse => {
+                if iter_index % 2 == 0 {
+                    1.0 - frac
+                } else {
+                    frac
+                }
+            }
+        })
+    }
+
+    fn evaluate(&self, t: f64, palette: &ScScenePalette) -> ScMotionPose {
+        let Some(p) = self.phase(t) else {
+            return self.base;
+        };
+        let transform = eval_compiled_stops(
+            &self.transform_stops,
+            self.easing,
+            p,
+            self.base.transform(),
+            sc_motion_transform_mix,
+        );
+        let opacity = eval_compiled_stops(
+            &self.opacity_stops,
+            self.easing,
+            p,
+            self.base.opacity,
+            |a, b, f| a + (b - a) * f,
+        );
+        let dash_offset = eval_compiled_stops(
+            &self.dash_offset_stops,
+            self.easing,
+            p,
+            self.base.dash_offset,
+            |a, b, f| a + (b - a) * f,
+        );
+        let blur = eval_compiled_stops(
+            &self.blur_stops,
+            self.easing,
+            p,
+            self.base.blur,
+            |a, b, f| a + (b - a) * f,
+        );
+        let fill_override = if self.fill_stops.is_empty() {
+            self.base_fill_token.map(|tok| palette.resolve(tok))
+        } else {
+            eval_compiled_fill_stops(&self.fill_stops, self.easing, p, palette)
+        };
+        ScMotionPose {
+            tx: transform.tx,
+            ty: transform.ty,
+            rot: transform.rot,
+            sx: transform.sx,
+            sy: transform.sy,
+            opacity,
+            dash_offset,
+            blur,
+            fill_override,
+        }
+    }
+}
+
+fn eval_compiled_fill_stops(
+    stops: &[(f64, Option<ScColorToken>)],
+    easing: ScEasing,
+    p: f64,
+    palette: &ScScenePalette,
+) -> Option<ShNavRgba> {
+    if stops.is_empty() {
+        return None;
+    }
+    if p <= stops[0].0 {
+        return stops[0].1.map(|tok| palette.resolve(tok));
+    }
+    let last = stops.len() - 1;
+    if p >= stops[last].0 {
+        return stops[last].1.map(|tok| palette.resolve(tok));
+    }
+    for i in 1..stops.len() {
+        let a = stops[i - 1];
+        let b = stops[i];
+        if p <= b.0 || i == last {
+            let span = b.0 - a.0;
+            let raw = if span > 0.0 { (p - a.0) / span } else { 1.0 };
+            let f = sc_motion_easing_apply(easing, raw.clamp(0.0, 1.0));
+            let ca = a.1.map(|tok| palette.resolve(tok));
+            let cb = b.1.map(|tok| palette.resolve(tok));
+            return match (ca, cb) {
+                (Some(a), Some(b)) => Some(ShNavRgba {
+                    red: a.red + (b.red - a.red) * f,
+                    green: a.green + (b.green - a.green) * f,
+                    blue: a.blue + (b.blue - a.blue) * f,
+                    alpha: a.alpha + (b.alpha - a.alpha) * f,
+                }),
+                _ => {
+                    if f < 0.5 {
+                        ca
+                    } else {
+                        cb
+                    }
+                }
+            };
+        }
+    }
+    stops[last].1.map(|tok| palette.resolve(tok))
+}
+
+/// Pre-compiled evaluator for all animated nodes in an `ActivitySceneDefinition`.
+/// Built once per scene kind and called once per display-link frame across FFI.
+#[derive(uniffi::Object)]
+pub struct ScSceneMotionEvaluator {
+    slots: Vec<CompiledAnimSlot>,
+}
+
+#[uniffi::export]
+impl ScSceneMotionEvaluator {
+    #[uniffi::constructor]
+    pub fn new(slots: Vec<ScSceneAnimSlot>) -> Arc<Self> {
+        Arc::new(Self {
+            slots: slots.into_iter().map(CompiledAnimSlot::new).collect(),
+        })
+    }
+
+    pub fn evaluate_frame(&self, t: f64, palette: ScScenePalette) -> Vec<ScMotionPose> {
+        self.slots
+            .iter()
+            .map(|slot| slot.evaluate(t, &palette))
+            .collect()
+    }
+}
+
+/// Combined result of advancing `ScTransitionerState` and reading all frame blend parameters
+/// in a single FFI round-trip.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ScTransitionerFrame {
+    pub state: ScTransitionerState,
+    pub current_opacity: f64,
+    pub current_scale: f64,
+    pub previous_opacity: f64,
+    pub previous_scale: f64,
+}
+
+/// Advances the transitioner to `now` and returns the updated state together with all four
+/// crossfade blend values in one FFI call.
+#[uniffi::export]
+pub fn sc_transitioner_advance_frame(state: ScTransitionerState, now: f64) -> ScTransitionerFrame {
+    let next = sc_transitioner_advance(state, now);
+    let current_opacity = transitioner_current_opacity_ref(&next, now);
+    let current_scale = transitioner_current_scale_ref(&next, now);
+    let previous_opacity = transitioner_previous_opacity_ref(&next, now);
+    let previous_scale = transitioner_previous_scale_ref(&next, now);
+    ScTransitionerFrame {
+        state: next,
+        current_opacity,
+        current_scale,
+        previous_opacity,
+        previous_scale,
+    }
 }
 
 // MARK: - Activity Scene Transitioner Exports
@@ -477,9 +735,7 @@ pub fn sc_transitioner_playback_rate(state: ScTransitionerState, now: f64) -> f6
     (1.0 - (now - start).max(0.0) / WIND_DOWN_DURATION).max(0.0)
 }
 
-/// Opacity `0...1` of the incoming `current` layer at wall time `now`.
-#[uniffi::export]
-pub fn sc_transitioner_current_opacity(state: ScTransitionerState, now: f64) -> f64 {
+fn transitioner_current_opacity_ref(state: &ScTransitionerState, now: f64) -> f64 {
     let Some(fade_start) = state.fade_started_at else {
         return 1.0;
     };
@@ -487,9 +743,7 @@ pub fn sc_transitioner_current_opacity(state: ScTransitionerState, now: f64) -> 
     sc_motion_easing_apply(ScEasing::EaseOut, p)
 }
 
-/// Opacity `0...1` of the outgoing `previous` layer at wall time `now`.
-#[uniffi::export]
-pub fn sc_transitioner_previous_opacity(state: ScTransitionerState, now: f64) -> f64 {
+fn transitioner_previous_opacity_ref(state: &ScTransitionerState, now: f64) -> f64 {
     if state.previous.is_none() {
         return 0.0;
     }
@@ -500,9 +754,7 @@ pub fn sc_transitioner_previous_opacity(state: ScTransitionerState, now: f64) ->
     1.0 - sc_motion_easing_apply(ScEasing::EaseOut, p)
 }
 
-/// Subtle scale settle (`0.95 -> 1.0`) for the incoming `current` layer during crossfade.
-#[uniffi::export]
-pub fn sc_transitioner_current_scale(state: ScTransitionerState, now: f64) -> f64 {
+fn transitioner_current_scale_ref(state: &ScTransitionerState, now: f64) -> f64 {
     let Some(fade_start) = state.fade_started_at else {
         return 1.0;
     };
@@ -510,9 +762,7 @@ pub fn sc_transitioner_current_scale(state: ScTransitionerState, now: f64) -> f6
     0.95 + 0.05 * sc_motion_easing_apply(MOTION_EASE, p)
 }
 
-/// Subtle scale recede (`1.0 -> 0.98`) for the outgoing `previous` layer during crossfade.
-#[uniffi::export]
-pub fn sc_transitioner_previous_scale(state: ScTransitionerState, now: f64) -> f64 {
+fn transitioner_previous_scale_ref(state: &ScTransitionerState, now: f64) -> f64 {
     if state.previous.is_none() {
         return 1.0;
     }
@@ -521,6 +771,30 @@ pub fn sc_transitioner_previous_scale(state: ScTransitionerState, now: f64) -> f
     };
     let p = ((now - fade_start) / FADE_DURATION).clamp(0.0, 1.0);
     1.0 - 0.02 * sc_motion_easing_apply(ScEasing::EaseOut, p)
+}
+
+/// Opacity `0...1` of the incoming `current` layer at wall time `now`.
+#[uniffi::export]
+pub fn sc_transitioner_current_opacity(state: ScTransitionerState, now: f64) -> f64 {
+    transitioner_current_opacity_ref(&state, now)
+}
+
+/// Opacity `0...1` of the outgoing `previous` layer at wall time `now`.
+#[uniffi::export]
+pub fn sc_transitioner_previous_opacity(state: ScTransitionerState, now: f64) -> f64 {
+    transitioner_previous_opacity_ref(&state, now)
+}
+
+/// Subtle scale settle (`0.95 -> 1.0`) for the incoming `current` layer during crossfade.
+#[uniffi::export]
+pub fn sc_transitioner_current_scale(state: ScTransitionerState, now: f64) -> f64 {
+    transitioner_current_scale_ref(&state, now)
+}
+
+/// Subtle scale recede (`1.0 -> 0.98`) for the outgoing `previous` layer during crossfade.
+#[uniffi::export]
+pub fn sc_transitioner_previous_scale(state: ScTransitionerState, now: f64) -> f64 {
+    transitioner_previous_scale_ref(&state, now)
 }
 
 fn commit_transition(state: &mut ScTransitionerState, next_kind: String, transition_at: f64) {
@@ -793,5 +1067,105 @@ mod tests {
         assert!((fill.red - 0.5).abs() < 1e-6);
         assert!((fill.green - 0.5).abs() < 1e-6);
         assert!((fill.blue - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn compiled_evaluator_and_advance_frame_match_individual_calls() {
+        let black = ShNavRgba {
+            red: 0.0,
+            green: 0.0,
+            blue: 0.0,
+            alpha: 1.0,
+        };
+        let accent = ShNavRgba {
+            red: 1.0,
+            green: 0.4,
+            blue: 0.2,
+            alpha: 1.0,
+        };
+        let palette = ScScenePalette {
+            accent,
+            state_done: black,
+            state_progress: black,
+            text: black,
+            text_tertiary: black,
+            surface: black,
+            surface_raised: black,
+            surface_sunken: black,
+            border_subtle: black,
+            border_strong: black,
+        };
+        let anim1 = ScAnimation {
+            name: "float".into(),
+            duration: 2.0,
+            delay: 0.25,
+            easing: ScEasing::EaseInOut,
+            direction: ScDirection::Alternate,
+            fill_mode: ScFillMode::Backwards,
+            keyframes: vec![kf(0.5, Some(-4.0), Some(0.5))],
+        };
+        let anim2 = ScAnimation {
+            name: "fill".into(),
+            duration: 1.5,
+            delay: 0.0,
+            easing: ScEasing::Linear,
+            direction: ScDirection::Normal,
+            fill_mode: ScFillMode::None,
+            keyframes: vec![ScKeyframe {
+                offset: 1.0,
+                transform: None,
+                opacity: None,
+                dash_offset: None,
+                blur: None,
+                fill: Some(ScColorToken::Accent),
+            }],
+        };
+        let evaluator = ScSceneMotionEvaluator::new(vec![
+            ScSceneAnimSlot {
+                animation: anim1.clone(),
+                base: default_pose(),
+                base_fill_token: None,
+            },
+            ScSceneAnimSlot {
+                animation: anim2.clone(),
+                base: default_pose(),
+                base_fill_token: Some(ScColorToken::Surface),
+            },
+        ]);
+        for t in [0.0, 0.1, 0.75, 1.5, 3.25] {
+            let batched = evaluator.evaluate_frame(t, palette);
+            let p1 =
+                sc_motion_animation_pose(anim1.clone(), t, default_pose(), None, Some(palette));
+            let p2 = sc_motion_animation_pose(
+                anim2.clone(),
+                t,
+                default_pose(),
+                Some(palette.resolve(ScColorToken::Surface)),
+                Some(palette),
+            );
+            assert_eq!(batched, vec![p1, p2], "mismatch at t={t}");
+        }
+
+        let mut s = sc_transitioner_init("thinking".into(), 0.0);
+        s = sc_transitioner_request(s, "writing-code".into(), 0.2);
+        let frame = sc_transitioner_advance_frame(s.clone(), 0.92);
+        let expected_state = sc_transitioner_advance(s, 0.92);
+        assert_eq!(frame.state, expected_state);
+        assert_eq!(
+            frame.current_opacity,
+            sc_transitioner_current_opacity(expected_state.clone(), 0.92)
+        );
+        assert_eq!(
+            frame.current_scale,
+            sc_transitioner_current_scale(expected_state.clone(), 0.92)
+        );
+        assert_eq!(
+            frame.previous_opacity,
+            sc_transitioner_previous_opacity(expected_state.clone(), 0.92)
+        );
+        assert_eq!(
+            frame.previous_scale,
+            sc_transitioner_previous_scale(expected_state, 0.92)
+        );
     }
 }

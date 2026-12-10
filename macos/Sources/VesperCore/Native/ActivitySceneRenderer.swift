@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 import os
+import VesperClient
 
 /// CoreGraphics renderer shared by SwiftUI `ActivitySceneView` and `ActivitySceneTests` bitmap snapshots.
 public enum ActivitySceneRenderer {
@@ -27,8 +28,106 @@ public enum ActivitySceneRenderer {
         let font: CTFont
     }
 
+    private struct CompiledScenePlan: @unchecked Sendable {
+        let evaluator: ScSceneMotionEvaluator
+        let hasRoot: Bool
+    }
+
     private static let paperSheenCache = OSAllocatedUnfairLock<[PaperSheenKey: SendableGradientBox]>(initialState: [:])
     private static let fontCache = OSAllocatedUnfairLock<[FontCacheKey: SendableFontBox]>(initialState: [:])
+    private static let motionPlanCache = OSAllocatedUnfairLock<[ActivitySceneKind: CompiledScenePlan]>(initialState: [:])
+
+    private static func compiledMotionPlan(for def: ActivitySceneDefinition) -> CompiledScenePlan {
+        if let cached = motionPlanCache.withLock({ $0[def.kind] }) {
+            return cached
+        }
+        var slots: [ScSceneAnimSlot] = []
+        let hasRoot: Bool
+        if let rootAnim = def.rootAnimation {
+            slots.append(ScSceneAnimSlot(
+                animation: rootAnim.scAnimation,
+                base: MotionPose().scPose,
+                baseFillToken: nil
+            ))
+            hasRoot = true
+        } else {
+            hasRoot = false
+        }
+        collectAnimSlots(in: def.nodes, into: &slots)
+        let plan = CompiledScenePlan(
+            evaluator: ScSceneMotionEvaluator(slots: slots),
+            hasRoot: hasRoot
+        )
+        motionPlanCache.withLock { $0[def.kind] = plan }
+        return plan
+    }
+
+    private static func collectAnimSlots(in nodes: [SceneNode], into slots: inout [ScSceneAnimSlot]) {
+        for node in nodes {
+            switch node {
+            case .viewport(_, _, _, _, let children):
+                collectAnimSlots(in: children, into: &slots)
+            case .group(let style, let children):
+                if let anim = style.animation {
+                    let base = MotionPose(
+                        transform: style.baseTransform,
+                        opacity: style.opacity,
+                        dashOffset: style.baseDashOffset
+                    )
+                    slots.append(ScSceneAnimSlot(
+                        animation: anim.scAnimation,
+                        base: base.scPose,
+                        baseFillToken: style.fill?.scColorToken
+                    ))
+                }
+                collectAnimSlots(in: children, into: &slots)
+            case .text(_, _, _, _, _, _, _, let style):
+                if let anim = style.animation {
+                    let base = MotionPose(
+                        transform: style.baseTransform,
+                        opacity: style.opacity,
+                        dashOffset: style.baseDashOffset
+                    )
+                    slots.append(ScSceneAnimSlot(
+                        animation: anim.scAnimation,
+                        base: base.scPose,
+                        baseFillToken: style.fill?.scColorToken
+                    ))
+                }
+            case .rect, .circle, .ellipse, .line, .polyline, .polygon, .path:
+                if let style = leafStyle(for: node), let anim = style.animation {
+                    let base = MotionPose(
+                        transform: style.baseTransform,
+                        opacity: style.opacity,
+                        dashOffset: style.baseDashOffset
+                    )
+                    slots.append(ScSceneAnimSlot(
+                        animation: anim.scAnimation,
+                        base: base.scPose,
+                        baseFillToken: style.fill?.scColorToken
+                    ))
+                }
+            }
+        }
+    }
+
+    private static func countAnimatedNodes(in nodes: [SceneNode]) -> Int {
+        var count = 0
+        for node in nodes {
+            switch node {
+            case .viewport(_, _, _, _, let children):
+                count += countAnimatedNodes(in: children)
+            case .group(let style, let children):
+                if style.animation != nil { count += 1 }
+                count += countAnimatedNodes(in: children)
+            case .text(_, _, _, _, _, _, _, let style):
+                if style.animation != nil { count += 1 }
+            case .rect, .circle, .ellipse, .line, .polyline, .polygon, .path:
+                if let style = leafStyle(for: node), style.animation != nil { count += 1 }
+            }
+        }
+        return count
+    }
 
     /// Renders `kind` into a Y-down `CGContext` (SwiftUI `Canvas` / SVG coordinate system).
     public static func render(
@@ -60,10 +159,23 @@ public enum ActivitySceneRenderer {
         let dx = (size.width - vb.width * scale) * 0.5
         let dy = (size.height - vb.height * scale) * 0.5
 
-        let blurRadius: Double = if !reduceMotion, let rootAnim = def.rootAnimation {
-            rootAnim.pose(at: t).blur
+        let poses: [ScMotionPose]
+        let rootPoseOffset: Int
+        let blurRadius: Double
+        if !reduceMotion {
+            let plan = compiledMotionPlan(for: def)
+            poses = plan.evaluator.evaluateFrame(t: t, palette: palette.scPalette)
+            if plan.hasRoot, let rootPose = poses.first {
+                blurRadius = rootPose.blur
+                rootPoseOffset = 1
+            } else {
+                blurRadius = 0
+                rootPoseOffset = 0
+            }
         } else {
-            0
+            poses = []
+            rootPoseOffset = 0
+            blurRadius = 0
         }
 
         ctx.saveGState()
@@ -82,7 +194,8 @@ public enum ActivitySceneRenderer {
         if blurRadius > 0.05,
            let blurred = renderBlurredBitmap(
                nodes: def.nodes,
-               at: t,
+               poses: poses,
+               initialPoseIndex: rootPoseOffset,
                palette: palette,
                reduceMotion: reduceMotion,
                size: size,
@@ -101,8 +214,9 @@ public enum ActivitySceneRenderer {
 
         ctx.translateBy(x: dx, y: dy)
         ctx.scaleBy(x: scale, y: scale)
+        var poseIndex = rootPoseOffset
         for node in def.nodes {
-            renderNode(node, at: t, palette: palette, reduceMotion: reduceMotion, in: ctx)
+            renderNode(node, poses: poses, poseIndex: &poseIndex, palette: palette, reduceMotion: reduceMotion, in: ctx)
         }
     }
 
@@ -147,7 +261,8 @@ public enum ActivitySceneRenderer {
 
     private static func renderNode(
         _ node: SceneNode,
-        at t: Double,
+        poses: [ScMotionPose],
+        poseIndex: inout Int,
         palette: ActivityScenePalette,
         reduceMotion: Bool,
         in ctx: CGContext
@@ -158,13 +273,18 @@ public enum ActivitySceneRenderer {
             ctx.clip(to: CGRect(x: x, y: y, width: width, height: height))
             ctx.translateBy(x: x, y: y)
             for child in children {
-                renderNode(child, at: t, palette: palette, reduceMotion: reduceMotion, in: ctx)
+                renderNode(child, poses: poses, poseIndex: &poseIndex, palette: palette, reduceMotion: reduceMotion, in: ctx)
             }
             ctx.restoreGState()
 
         case .group(let style, let children):
-            let pose = resolvedPose(for: style, at: t, palette: palette, reduceMotion: reduceMotion)
-            guard pose.opacity > 0.001, abs(pose.sx) >= 1e-4, abs(pose.sy) >= 1e-4 else { return }
+            let pose = resolvedPose(for: style, poses: poses, poseIndex: &poseIndex, reduceMotion: reduceMotion)
+            guard pose.opacity > 0.001, abs(pose.sx) >= 1e-4, abs(pose.sy) >= 1e-4 else {
+                if !reduceMotion {
+                    poseIndex += countAnimatedNodes(in: children)
+                }
+                return
+            }
 
             ctx.saveGState()
             defer { ctx.restoreGState() }
@@ -180,11 +300,11 @@ public enum ActivitySceneRenderer {
                 if usesLayer { ctx.endTransparencyLayer() }
             }
             for child in children {
-                renderNode(child, at: t, palette: palette, reduceMotion: reduceMotion, in: ctx)
+                renderNode(child, poses: poses, poseIndex: &poseIndex, palette: palette, reduceMotion: reduceMotion, in: ctx)
             }
 
         case .text(let x, let y, let string, let fontSize, let fontWeight, let anchor, let fill, let style):
-            let pose = resolvedPose(for: style, at: t, palette: palette, reduceMotion: reduceMotion)
+            let pose = resolvedPose(for: style, poses: poses, poseIndex: &poseIndex, reduceMotion: reduceMotion)
             guard pose.opacity > 0.001, abs(pose.sx) >= 1e-4, abs(pose.sy) >= 1e-4 else { return }
 
             ctx.saveGState()
@@ -213,9 +333,9 @@ public enum ActivitySceneRenderer {
             CTLineDraw(line, ctx)
 
         case .rect, .circle, .ellipse, .line, .polyline, .polygon, .path:
-            guard let style = leafStyle(for: node),
-                  let path = leafPath(for: node) else { return }
-            let pose = resolvedPose(for: style, at: t, palette: palette, reduceMotion: reduceMotion)
+            guard let style = leafStyle(for: node) else { return }
+            let pose = resolvedPose(for: style, poses: poses, poseIndex: &poseIndex, reduceMotion: reduceMotion)
+            guard let path = leafPath(for: node) else { return }
             guard pose.opacity > 0.001, abs(pose.sx) >= 1e-4, abs(pose.sy) >= 1e-4 else { return }
 
             ctx.saveGState()
@@ -298,21 +418,19 @@ public enum ActivitySceneRenderer {
 
     private static func resolvedPose(
         for style: SceneStyle,
-        at t: Double,
-        palette: ActivityScenePalette,
+        poses: [ScMotionPose],
+        poseIndex: inout Int,
         reduceMotion: Bool
     ) -> MotionPose {
-        let base = MotionPose(
+        if !reduceMotion, style.animation != nil, poseIndex < poses.count {
+            let scPose = poses[poseIndex]
+            poseIndex += 1
+            return MotionPose(scPose)
+        }
+        return MotionPose(
             transform: style.baseTransform,
             opacity: style.opacity,
             dashOffset: style.baseDashOffset
-        )
-        guard !reduceMotion, let anim = style.animation else { return base }
-        return anim.pose(
-            at: t,
-            base: base,
-            baseFill: style.fill.map { palette.resolve($0) },
-            palette: palette
         )
     }
 
@@ -532,7 +650,8 @@ public enum ActivitySceneRenderer {
 
     private static func renderBlurredBitmap(
         nodes: [SceneNode],
-        at t: Double,
+        poses: [ScMotionPose],
+        initialPoseIndex: Int,
         palette: ActivityScenePalette,
         reduceMotion: Bool,
         size: CGSize,
@@ -561,8 +680,9 @@ public enum ActivitySceneRenderer {
             tmp.scaleBy(x: 1, y: -1)
             tmp.translateBy(x: dx, y: dy)
             tmp.scaleBy(x: scale, y: scale)
+            var poseIndex = initialPoseIndex
             for node in nodes {
-                renderNode(node, at: t, palette: palette, reduceMotion: reduceMotion, in: tmp)
+                renderNode(node, poses: poses, poseIndex: &poseIndex, palette: palette, reduceMotion: reduceMotion, in: tmp)
             }
             return true
         }

@@ -163,7 +163,7 @@ extension CharacterMotion {
 /// don't match the state are hidden; animations start at time 0 with `animation-delay`
 /// (`data-delay`), `fill-mode: none`, normal direction and infinite iterations; `currentColor`
 /// is the persona's colour. `PersonaCharacterWebKitParityTests` holds the two to the same pixels.
-public final class PersonaCharacterRig: Sendable {
+public final class PersonaCharacterRig: @unchecked Sendable {
     /// The pivot CSS gives every character element (`transform-origin: 32px 34px`).
     static let defaultOrigin = CGPoint(x: 32, y: 34)
 
@@ -184,6 +184,7 @@ public final class PersonaCharacterRig: Sendable {
 
     public let document: MockupSVGDocument
     let plans: [CharacterState: StatePlan]
+    private let rigEvaluator: ScCharRigEvaluator
 
     /// `nil` when the sanitizer rejects the SVG, which the web view showed as a blank page.
     public init?(svg: String, color: String) {
@@ -194,24 +195,40 @@ public final class PersonaCharacterRig: Sendable {
         self.document = document
 
         var plans: [CharacterState: StatePlan] = [:]
+        var partSpecs: [ScCharPartSpec] = []
         for state in CharacterState.allCases {
             var plan = StatePlan()
             for element in elements {
                 let style = PersonaCharacterSanitizer.resolveCharacterNodeStyle(element.attrs, state: state)
                 if style.hidden { plan.hidden.append(element.path) }
                 guard let spec = style.motion?.spec else { continue }
+                let origin = Self.origin(style.transformOrigin)
+                let delay = Self.seconds(style.animationDelay)
+                let duration = spec.duration * (style.speedMultiplier.flatMap(Double.init) ?? 1)
+                let underlyingOpacity = document.node(at: element.path)?.style.opacity ?? 1
                 plan.animated.append(AnimatedPart(
                     path: element.path,
                     spec: spec,
-                    origin: Self.origin(style.transformOrigin),
-                    delay: Self.seconds(style.animationDelay),
-                    duration: spec.duration * (style.speedMultiplier.flatMap(Double.init) ?? 1),
-                    underlyingOpacity: document.node(at: element.path)?.style.opacity ?? 1
+                    origin: origin,
+                    delay: delay,
+                    duration: duration,
+                    underlyingOpacity: underlyingOpacity
+                ))
+                partSpecs.append(ScCharPartSpec(
+                    state: state,
+                    path: element.path,
+                    spec: spec.scSpec,
+                    originX: origin.x,
+                    originY: origin.y,
+                    delay: delay,
+                    duration: duration,
+                    underlyingOpacity: underlyingOpacity
                 ))
             }
             plans[state] = plan
         }
         self.plans = plans
+        self.rigEvaluator = ScCharRigEvaluator(parts: partSpecs)
     }
 
     /// Whether anything moves in `state`, so a view can skip its display-link timeline.
@@ -223,17 +240,16 @@ public final class PersonaCharacterRig: Sendable {
     public func overrides(for state: CharacterState, at t: TimeInterval) -> [String: MockupSVGNodeOverride] {
         guard let plan = plans[state] else { return [:] }
         var out: [String: MockupSVGNodeOverride] = [:]
+        out.reserveCapacity(plan.hidden.count + plan.animated.count)
         for path in plan.hidden { out[path] = MockupSVGNodeOverride(opacity: 0) }
-        for part in plan.animated {
-            let local = t - part.delay
-            // Before a positive delay the animation doesn't apply (fill-mode none).
-            guard local >= 0, part.duration > 0 else { continue }
-            let progress = (local / part.duration).truncatingRemainder(dividingBy: 1)
-            let sample = part.spec.sample(at: progress, underlyingOpacity: part.underlyingOpacity)
-            out[part.path] = MockupSVGNodeOverride(
-                transform: CharacterTransformFunction.affine(sample.transform, origin: part.origin),
-                opacity: sample.opacity
-            )
+        if !plan.animated.isEmpty {
+            for pose in rigEvaluator.evaluateFrame(state: state, t: t) {
+                let m = pose.affine
+                out[pose.path] = MockupSVGNodeOverride(
+                    transform: CGAffineTransform(a: m.a, b: m.b, c: m.c, d: m.d, tx: m.tx, ty: m.ty),
+                    opacity: pose.opacity
+                )
+            }
         }
         return out
     }

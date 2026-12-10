@@ -3,6 +3,10 @@
 //! Pure CSS cubic-bezier solver (Newton + bisection to 1e-9), the 18 character motion specs,
 //! function-by-function transform list interpolation, and Y-down affine composition about a pivot.
 
+use std::sync::Arc;
+
+use crate::scenes::character::ScCharacterState;
+
 /// CSS easing function used by persona character keyframes.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
 pub enum ScCharTiming {
@@ -441,33 +445,37 @@ pub fn sc_char_motion_spec(motion_raw: String) -> Option<ScCharMotionSpec> {
     }
 }
 
-/// Samples a motion spec at `progress` (`0..<1`) of an iteration.
-/// `underlying_opacity` is the element's `opacity` attribute, which an implicit stop holds.
-#[uniffi::export]
-pub fn sc_char_sample_motion(
-    spec: ScCharMotionSpec,
-    progress: f64,
+fn normalize_char_stops(
+    keyframes: Vec<ScCharKeyframe>,
     underlying_opacity: f64,
-) -> ScCharSample {
-    let fades = spec.keyframes.iter().any(|k| k.opacity.is_some());
-    let mut stops = spec.keyframes;
-    if stops.first().map(|k| k.offset) != Some(0.0) {
-        stops.insert(
-            0,
-            ScCharKeyframe {
-                offset: 0.0,
-                transform: Vec::new(),
-                opacity: fades.then_some(underlying_opacity),
-            },
-        );
+) -> Vec<ScCharKeyframe> {
+    let fades = keyframes.iter().any(|k| k.opacity.is_some());
+    let needs_start = keyframes.first().map(|k| k.offset) != Some(0.0);
+    let needs_end = keyframes.last().map(|k| k.offset) != Some(1.0);
+    let mut stops =
+        Vec::with_capacity(keyframes.len() + usize::from(needs_start) + usize::from(needs_end));
+    if needs_start {
+        stops.push(ScCharKeyframe {
+            offset: 0.0,
+            transform: Vec::new(),
+            opacity: fades.then_some(underlying_opacity),
+        });
     }
-    if stops.last().map(|k| k.offset) != Some(1.0) {
+    stops.extend(keyframes);
+    if needs_end {
         stops.push(ScCharKeyframe {
             offset: 1.0,
             transform: Vec::new(),
             opacity: fades.then_some(underlying_opacity),
         });
     }
+    stops
+}
+
+fn find_char_stop_bracket(
+    stops: &[ScCharKeyframe],
+    progress: f64,
+) -> (&ScCharKeyframe, &ScCharKeyframe, f64) {
     let mut i = 0usize;
     while i + 2 < stops.len() && stops[i + 1].offset <= progress {
         i += 1;
@@ -480,6 +488,19 @@ pub fn sc_char_sample_motion(
     } else {
         1.0
     };
+    (a, b, local)
+}
+
+/// Samples a motion spec at `progress` (`0..<1`) of an iteration.
+/// `underlying_opacity` is the element's `opacity` attribute, which an implicit stop holds.
+#[uniffi::export]
+pub fn sc_char_sample_motion(
+    spec: ScCharMotionSpec,
+    progress: f64,
+    underlying_opacity: f64,
+) -> ScCharSample {
+    let stops = normalize_char_stops(spec.keyframes, underlying_opacity);
+    let (a, b, local) = find_char_stop_bracket(&stops, progress);
     let p = sc_char_timing_value(spec.timing, local);
     let len = a.transform.len().max(b.transform.len());
     let transform = (0..len)
@@ -516,6 +537,113 @@ pub fn sc_char_transform_affine(
         m = m.concatenating(f.affine());
     }
     m.concatenating(ScCharAffine::translation(origin_x, origin_y))
+}
+
+/// Input specification for one animated element in a compiled persona character rig.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ScCharPartSpec {
+    pub state: ScCharacterState,
+    pub path: String,
+    pub spec: ScCharMotionSpec,
+    pub origin_x: f64,
+    pub origin_y: f64,
+    pub delay: f64,
+    pub duration: f64,
+    pub underlying_opacity: f64,
+}
+
+/// Evaluated transform and opacity override for one animated element on a single frame.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ScCharPartPose {
+    pub path: String,
+    pub affine: ScCharAffine,
+    pub opacity: Option<f64>,
+}
+
+struct CompiledCharPart {
+    path: String,
+    timing: ScCharTiming,
+    stops: Vec<ScCharKeyframe>,
+    origin_x: f64,
+    origin_y: f64,
+    delay: f64,
+    duration: f64,
+}
+
+impl CompiledCharPart {
+    fn evaluate(&self, t: f64) -> Option<ScCharPartPose> {
+        let local_t = t - self.delay;
+        if local_t < 0.0 || self.duration <= 0.0 {
+            return None;
+        }
+        let progress = (local_t / self.duration) % 1.0;
+        let (a, b, local) = find_char_stop_bracket(&self.stops, progress);
+        let p = sc_char_timing_value(self.timing, local);
+        let len = a.transform.len().max(b.transform.len());
+        let mut m = ScCharAffine::translation(-self.origin_x, -self.origin_y);
+        for idx in (0..len).rev() {
+            let from = if idx < a.transform.len() {
+                a.transform[idx]
+            } else {
+                b.transform[idx].identity()
+            };
+            let to = if idx < b.transform.len() {
+                b.transform[idx]
+            } else {
+                a.transform[idx].identity()
+            };
+            m = m.concatenating(from.interpolated(to, p).affine());
+        }
+        let affine = m.concatenating(ScCharAffine::translation(self.origin_x, self.origin_y));
+        let opacity = match (a.opacity, b.opacity) {
+            (Some(oa), Some(ob)) => Some(oa + (ob - oa) * p),
+            _ => None,
+        };
+        Some(ScCharPartPose {
+            path: self.path.clone(),
+            affine,
+            opacity,
+        })
+    }
+}
+
+/// Pre-compiled evaluator for all animated parts of a `PersonaCharacterRig`.
+/// Built once per rig and called once per display-link frame across FFI.
+#[derive(uniffi::Object)]
+pub struct ScCharRigEvaluator {
+    plans: Vec<(ScCharacterState, Vec<CompiledCharPart>)>,
+}
+
+#[uniffi::export]
+impl ScCharRigEvaluator {
+    #[uniffi::constructor]
+    pub fn new(parts: Vec<ScCharPartSpec>) -> Arc<Self> {
+        let mut plans: Vec<(ScCharacterState, Vec<CompiledCharPart>)> = Vec::new();
+        for part in parts {
+            let compiled = CompiledCharPart {
+                path: part.path,
+                timing: part.spec.timing,
+                stops: normalize_char_stops(part.spec.keyframes, part.underlying_opacity),
+                origin_x: part.origin_x,
+                origin_y: part.origin_y,
+                delay: part.delay,
+                duration: part.duration,
+            };
+            if let Some((_, list)) = plans.iter_mut().find(|(s, _)| *s == part.state) {
+                list.push(compiled);
+            } else {
+                plans.push((part.state, vec![compiled]));
+            }
+        }
+        Arc::new(Self { plans })
+    }
+
+    pub fn evaluate_frame(&self, state: ScCharacterState, t: f64) -> Vec<ScCharPartPose> {
+        let Some((_, parts)) = self.plans.iter().find(|(s, _)| *s == state) else {
+            return Vec::new();
+        };
+        parts.iter().filter_map(|part| part.evaluate(t)).collect()
+    }
 }
 
 #[cfg(test)]
@@ -751,5 +879,58 @@ mod tests {
 
         let shrink = sc_char_transform_affine(vec![F::scale(0.5)], ox, oy);
         assert_point(apply_point(shrink, 40.0, 34.0), (36.0, 34.0));
+    }
+
+    #[test]
+    fn compiled_rig_evaluator_matches_individual_sampling_and_affine() {
+        let wave = sc_char_motion_spec("wave".into()).unwrap();
+        let shadow = sc_char_motion_spec("shadow".into()).unwrap();
+        let evaluator = ScCharRigEvaluator::new(vec![
+            ScCharPartSpec {
+                state: ScCharacterState::Idle,
+                path: "0/1".into(),
+                spec: wave.clone(),
+                origin_x: 32.0,
+                origin_y: 34.0,
+                delay: 0.1,
+                duration: wave.duration,
+                underlying_opacity: 1.0,
+            },
+            ScCharPartSpec {
+                state: ScCharacterState::Idle,
+                path: "0/2".into(),
+                spec: shadow.clone(),
+                origin_x: 32.0,
+                origin_y: 50.0,
+                delay: -0.5,
+                duration: shadow.duration,
+                underlying_opacity: 0.4,
+            },
+        ]);
+
+        // Before positive delay on 0/1, only 0/2 evaluates.
+        let early = evaluator.evaluate_frame(ScCharacterState::Idle, 0.05);
+        assert_eq!(early.len(), 1);
+        assert_eq!(early[0].path, "0/2");
+
+        // After delay, both match sc_char_sample_motion + sc_char_transform_affine.
+        for t in [0.25, 1.37, 3.8] {
+            let poses = evaluator.evaluate_frame(ScCharacterState::Idle, t);
+            assert_eq!(poses.len(), 2);
+
+            let p1 = ((t - 0.1) / wave.duration) % 1.0;
+            let s1 = sc_char_sample_motion(wave.clone(), p1, 1.0);
+            let a1 = sc_char_transform_affine(s1.transform, 32.0, 34.0);
+            assert_eq!(poses[0].path, "0/1");
+            assert_eq!(poses[0].affine, a1);
+            assert_eq!(poses[0].opacity, s1.opacity);
+
+            let p2 = ((t + 0.5) / shadow.duration) % 1.0;
+            let s2 = sc_char_sample_motion(shadow.clone(), p2, 0.4);
+            let a2 = sc_char_transform_affine(s2.transform, 32.0, 50.0);
+            assert_eq!(poses[1].path, "0/2");
+            assert_eq!(poses[1].affine, a2);
+            assert_eq!(poses[1].opacity, s2.opacity);
+        }
     }
 }

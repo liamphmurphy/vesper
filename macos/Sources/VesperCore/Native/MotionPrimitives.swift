@@ -379,6 +379,23 @@ public struct ActivitySceneTransitioner: Sendable, Equatable {
         state = scTransitionerAdvance(state: state, now: now)
     }
 
+    /// Advances to `now` and returns all four crossfade blend values in a single FFI round-trip.
+    public mutating func advanceFrame(to now: Double) -> (
+        currentOpacity: Double,
+        currentScale: Double,
+        previousOpacity: Double,
+        previousScale: Double
+    ) {
+        let frame = scTransitionerAdvanceFrame(state: state, now: now)
+        state = frame.state
+        return (
+            currentOpacity: frame.currentOpacity,
+            currentScale: frame.currentScale,
+            previousOpacity: frame.previousOpacity,
+            previousScale: frame.previousScale
+        )
+    }
+
     /// Playback speed in `0...1` at wall time `now`.
     public func playbackRate(at now: Double) -> Double {
         scTransitionerPlaybackRate(state: state, now: now)
@@ -405,7 +422,7 @@ public struct ActivitySceneTransitioner: Sendable, Equatable {
     }
 }
 
-private extension SceneColorToken {
+extension SceneColorToken {
     var scColorToken: ScColorToken {
         switch self {
         case .accent: .accent
@@ -422,7 +439,7 @@ private extension SceneColorToken {
     }
 }
 
-private extension ActivityScenePalette {
+extension ActivityScenePalette {
     var scPalette: ScScenePalette {
         ScScenePalette(
             accent: accent,
