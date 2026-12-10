@@ -42,7 +42,8 @@ fn catalog() -> Vec<Profile> {
                 "read_", "list_", "get_", "search_", "query_", "code_", "codegraph_",
                 "db_inspect_", "db_run_readonly_", "page_outline", "knowledge_graph",
                 "find_free_slots", "whoami", "recall_context", "playground_status",
-                "browser_snapshot", "browser_observe", "mail_list_", "mail_read_",
+                "browser_snapshot", "browser_observe", "desktop_observe", "desktop_screenshot",
+                "mail_list_", "mail_read_",
                 "mail_search", "sheet_list", "sheet_read", "sheet_evaluate_",
                 "design_list", "design_read", "design_outline", "design_inspect",
                 "canvas_list", "canvas_read", "http_list_", "http_get_",
@@ -53,7 +54,7 @@ fn catalog() -> Vec<Profile> {
             blocked_prefixes: [
                 "create_", "update_", "delete_", "write_", "patch_", "move_",
                 "propose_", "request_push", "request_packages", "custom_app_sql", "send_",
-                "mail_move_", "mail_create_", "mail_delete_", "browser_act", "run_", "prune_",
+                "mail_move_", "mail_create_", "mail_delete_", "browser_act", "desktop_act", "run_", "prune_",
             ]
             .into_iter()
             .map(String::from)
@@ -72,7 +73,7 @@ fn catalog() -> Vec<Profile> {
             blocked_prefixes: [
                 "delete_", "move_", "request_push", "request_packages", "custom_app_sql",
                 "mail_move_", "mail_delete_", "mail_create_rule", "mail_create_mailbox",
-                "send_channel_notification", "browser_act", "start_playground",
+                "send_channel_notification", "browser_act", "desktop_act", "start_playground",
                 "sync_custom_app_nix_profile", "update_custom_app", "create_custom_app",
                 "prune_runner_storage",
             ]

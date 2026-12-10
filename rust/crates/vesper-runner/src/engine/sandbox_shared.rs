@@ -101,6 +101,23 @@ pub trait RunPtyBackend: Send + Sync {
         work_dir: &'a str,
         script: &'a str,
     ) -> BoxFuture<'a, ScriptOutcome>;
+    /// Lazily attaches a live `PORT_DISPLAY` byte stream to an already-running
+    /// chat run microVM without ever spinning up a separate VM.
+    fn open_run_display_stream<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        _run_id: &'a str,
+        _width: u32,
+        _height: u32,
+        _scale_x100: u16,
+    ) -> BoxFuture<'a, io::Result<Box<dyn crate::microvm::driver::ByteStream>>> {
+        Box::pin(async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "live GUI display stream is not available on this run backend",
+            ))
+        })
+    }
 }
 
 /// Ends a turn's Docker API or services; safe to call more than once.

@@ -24,6 +24,7 @@ use sqlx::PgPool;
 use vesper_core::blob;
 use vesper_realtime::hub::Hub;
 use vesper_runner::agents::tokens::Caller;
+use vesper_runner::engine::desktop_vm::DesktopVmBackend;
 use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
 
@@ -161,6 +162,7 @@ pub struct Deps {
     pub services: Arc<ApplicationServices>,
     pub codegraph_provider: Option<Arc<dyn CodeGraphMcpProvider>>,
     pub connector_caller: Option<Arc<dyn ConnectorCallProvider>>,
+    pub desktop_vm: Option<Arc<tokio::sync::RwLock<Option<Arc<dyn DesktopVmBackend>>>>>,
     pub dev_tools_timing: DevToolsTiming,
     pub browser_copilot_timing: BrowserCoPilotTiming,
 }
@@ -194,6 +196,7 @@ impl Deps {
             services,
             codegraph_provider: None,
             connector_caller: None,
+            desktop_vm: None,
             dev_tools_timing: DevToolsTiming::default(),
             browser_copilot_timing: BrowserCoPilotTiming::default(),
         }
@@ -266,6 +269,15 @@ impl Deps {
     #[must_use]
     pub fn with_browser_copilot_timing(mut self, timing: BrowserCoPilotTiming) -> Self {
         self.browser_copilot_timing = timing;
+        self
+    }
+
+    #[must_use]
+    pub fn with_desktop_vm(
+        mut self,
+        desktop_vm: Arc<tokio::sync::RwLock<Option<Arc<dyn DesktopVmBackend>>>>,
+    ) -> Self {
+        self.desktop_vm = Some(desktop_vm);
         self
     }
 }
