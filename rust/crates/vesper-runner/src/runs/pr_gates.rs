@@ -19,8 +19,9 @@ use crate::personas::prgates_policy::Policy;
 use crate::personas::service::{self as personas, Owner};
 use crate::personas::store::Persona;
 use crate::store::chat::{bump_chat_revision, chat_session_for_run, lock_chat_session};
+use crate::store::chat_spaces::{get_chat_space, list_chat_spaces, set_chat_space_pr_gates};
 use crate::store::code_review::{get_push_request, set_repository_gate_config};
-use crate::store::models::{ChatMessage, ChatRepository, PrGateProposal};
+use crate::store::models::{ChatMessage, ChatRepository, ChatSpace, PrGateProposal};
 use crate::store::personas::set_persona_pr_gates;
 use crate::store::pr_gates::{
     CreatePRGateProposalParams, count_pending_pr_gate_proposals, create_pr_gate_proposal,
@@ -75,6 +76,8 @@ pub trait PrGatesEngine: Send + Sync {
 pub struct PrGateProposalInput {
     pub persona_name: String,
     pub pr_gates: Option<Policy>,
+    pub space_name: String,
+    pub space_pr_gates: Option<Policy>,
     pub repository: String,
     /// Go `*prgates.RepoConfig`, as the document the persona submitted.
     pub repo_config: Option<Value>,
@@ -82,11 +85,12 @@ pub struct PrGateProposalInput {
     pub summary: String,
 }
 
-/// The decided proposal and any updated persona.
+/// The decided proposal and any updated persona or space.
 #[derive(Clone, Debug)]
 pub struct PrGateProposalDecision {
     pub proposal: PrGateProposal,
     pub target_persona: Option<Persona>,
+    pub target_space: Option<ChatSpace>,
 }
 
 /// Go's `strings.EqualFold`, compared character by character under simple
@@ -147,6 +151,46 @@ fn resolve_gate_target(
     ))
 }
 
+/// Which Space a PR gate proposal targets: the named/UUID space, else the
+/// chat's Space.
+async fn resolve_space_gate_target(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    chat: &crate::store::models::ChatSession,
+    space_name: &str,
+) -> Result<ChatSpace, AppError> {
+    let want = space_name.trim();
+    if !want.is_empty() {
+        if let Ok(id) = Uuid::parse_str(want)
+            && let Some(sp) = get_chat_space(&mut **tx, id, chat.workspace_id, chat.created_by)
+                .await
+                .map_err(db)?
+        {
+            return Ok(sp);
+        }
+        let spaces = list_chat_spaces(&mut **tx, chat.workspace_id, chat.created_by)
+            .await
+            .map_err(db)?;
+        if let Some(sp) = spaces.into_iter().find(|s| equal_fold(s.name.trim(), want)) {
+            return Ok(sp);
+        }
+        return Err(AppError::invalid(
+            "space",
+            format!("no Space named {}; pick one of your Spaces", quote(want)),
+        ));
+    }
+    if let Some(space_id) = chat.space_id
+        && let Some(sp) = get_chat_space(&mut **tx, space_id, chat.workspace_id, chat.created_by)
+            .await
+            .map_err(db)?
+    {
+        return Ok(sp);
+    }
+    Err(AppError::invalid(
+        "space",
+        "this chat isn't in a Space; specify which Space these PR gate settings are for (pass space)",
+    ))
+}
+
 impl Service {
     fn pr_gates_engine(&self) -> Result<&dyn PrGatesEngine, AppError> {
         self.pr_gates_engine.as_deref().ok_or_else(|| {
@@ -155,21 +199,29 @@ impl Service {
     }
 
     /// Validates and records an approval-gated PR quality gates
-    /// configuration proposal for a persona and/or repository.
+    /// configuration proposal for a persona, space, and/or repository.
     pub async fn propose_pr_gate_settings(
         &self,
         ws: Uuid,
         run_id: Uuid,
         input: PrGateProposalInput,
-    ) -> Result<(PrGateProposal, Option<Persona>), AppError> {
+    ) -> Result<(PrGateProposal, Option<Persona>, Option<ChatSpace>), AppError> {
         let raw_storage = input.gate_storage.trim();
-        if input.pr_gates.is_none() && input.repo_config.is_none() && raw_storage.is_empty() {
+        if input.pr_gates.is_none()
+            && input.space_pr_gates.is_none()
+            && input.repo_config.is_none()
+            && raw_storage.is_empty()
+        {
             return Err(AppError::invalid(
                 "proposal",
-                "provide pr_gates (for a persona), repo_config, and/or gate_storage (for a repository)",
+                "provide pr_gates (for a persona), space_pr_gates (for a Space), repo_config, and/or gate_storage (for a repository)",
             ));
         }
         let pr_gates_raw = match &input.pr_gates {
+            Some(p) => Some(p.marshal_json_value()?),
+            None => None,
+        };
+        let space_pr_gates_raw = match &input.space_pr_gates {
             Some(p) => Some(p.marshal_json_value()?),
             None => None,
         };
@@ -213,6 +265,14 @@ impl Service {
             target = Some(t);
         }
 
+        let mut target_space: Option<ChatSpace> = None;
+        let mut target_space_id = None;
+        if input.space_pr_gates.is_some() {
+            let sp = resolve_space_gate_target(&mut tx, &chat, &input.space_name).await?;
+            target_space_id = Some(sp.id);
+            target_space = Some(sp);
+        }
+
         let mut repo_ptr: Option<String> = None;
         if input.repo_config.is_some() || proposed_storage.is_some() {
             let repos = crate::store::repositories::chat_repositories(&mut *tx, chat.id)
@@ -228,9 +288,15 @@ impl Service {
             repo_ptr = Some(repo_url.clone());
         }
 
-        supersede_pending_pr_gate_proposals(&mut *tx, chat.id, target_id, repo_ptr.as_deref())
-            .await
-            .map_err(db)?;
+        supersede_pending_pr_gate_proposals(
+            &mut *tx,
+            chat.id,
+            target_id,
+            target_space_id,
+            repo_ptr.as_deref(),
+        )
+        .await
+        .map_err(db)?;
         let n = one(count_pending_pr_gate_proposals(&mut *tx, chat.id).await)?;
         if n >= MAX_PENDING_PR_GATE_PROPOSALS {
             return Err(AppError::conflict(format!(
@@ -250,6 +316,8 @@ impl Service {
                 proposed_by,
                 target_persona_id: target_id,
                 proposed_pr_gates: pr_gates_raw,
+                target_space_id,
+                proposed_space_pr_gates: space_pr_gates_raw,
                 repository: repo_ptr,
                 proposed_repo_cfg: repo_cfg_raw,
                 proposed_gate_storage: proposed_storage,
@@ -260,7 +328,7 @@ impl Service {
         one(bump_chat_revision(&mut *tx, chat.id).await)?;
         sync_coordinator_child_state(&mut tx, chat.id).await?;
         tx.commit().await.map_err(db)?;
-        Ok((out, target))
+        Ok((out, target, target_space))
     }
 
     /// Lists PR gate configuration proposals in a chat, oldest first.
@@ -314,6 +382,7 @@ impl Service {
         }
 
         let mut target_persona = None;
+        let mut target_space = None;
         let mut next_state = "declined";
         if approve {
             next_state = "approved";
@@ -326,6 +395,15 @@ impl Service {
                     .ok_or_else(|| AppError::conflict("the target persona no longer exists"))?;
                 personas::notify_chats(&mut tx, updated.id).await?;
                 target_persona = Some(updated);
+            }
+            if let (Some(space_id), Some(gates)) =
+                (prop.target_space_id, prop.proposed_space_pr_gates.as_ref())
+            {
+                let updated = set_chat_space_pr_gates(&mut *tx, gates, space_id, ws, user)
+                    .await
+                    .map_err(db)?
+                    .ok_or_else(|| AppError::conflict("the target Space no longer exists"))?;
+                target_space = Some(updated);
             }
             if let Some(repo) = prop.repository.as_deref().map(str::trim)
                 && !repo.is_empty()
@@ -354,6 +432,7 @@ impl Service {
         Ok(PrGateProposalDecision {
             proposal: decided,
             target_persona,
+            target_space,
         })
     }
 

@@ -75,7 +75,10 @@ use crate::prgates::{
 };
 use crate::runs::chat_personas::chat_speaker_id;
 use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
+use crate::runs::spaces::chat_space_of;
 use crate::store::chat::chat_session_for_run;
+use crate::store::chat::get_chat_session;
+use crate::store::chat_spaces::get_chat_space_by_id;
 use crate::store::code_review::{
     add_chat_work_branch, get_repository_push_policy, set_push_request_draft_pr,
     update_push_request_gate_report,
@@ -868,7 +871,7 @@ impl Runner {
         workflows_changed: bool,
         base: &dyn PushGateBase,
     ) -> Option<Value> {
-        let mut policy = preset_policy(PRESET_OFF);
+        let mut persona_policy = preset_policy(PRESET_OFF);
         let mut persona_name = String::new();
         if let Some(pid) = req.persona_id
             && let Ok(Some(persona)) = cancellable(ctx, async {
@@ -878,9 +881,27 @@ impl Runner {
             })
             .await
         {
-            policy = parse_policy(&persona.pr_gates);
+            persona_policy = parse_policy(&persona.pr_gates);
             persona_name = persona.name;
         }
+        let mut space_policy = preset_policy(PRESET_OFF);
+        if let Ok(Some(chat)) = cancellable(ctx, async {
+            get_chat_session(&self.pool, req.chat_id, req.workspace_id)
+                .await
+                .map_err(db)
+        })
+        .await
+            && let Some(space_id) = chat.space_id
+            && let Ok(Some(space)) = cancellable(ctx, async {
+                get_chat_space_by_id(&self.pool, space_id).await.map_err(db)
+            })
+            .await
+            && space.workspace_id == chat.workspace_id
+            && space.user_id == chat.created_by
+        {
+            space_policy = parse_policy(&space.pr_gates);
+        }
+        let mut policy = Policy::merge_floor(&space_policy, &persona_policy);
         let diff_files = code_changes_to_diff_files(changes);
         let changed: Vec<String> = diff_files.iter().map(|f| f.path.clone()).collect();
         let workflows_changed = workflows_changed || diff_modifies_workflows(&changed);
@@ -3254,6 +3275,10 @@ pub async fn plan_pr_gate_remediation(
         .await
         .map_err(db)?;
     let next_attempt = i64::from(count_remediations(&triggers)) + 1;
+    let space_policy = chat_space_of(conn, chat)
+        .await?
+        .map(|sp| parse_policy(&sp.pr_gates))
+        .unwrap_or_else(|| preset_policy(PRESET_OFF));
     let fallback = chat_speaker_id(chat);
     let mut policies: HashMap<Uuid, Policy> = HashMap::new();
     let mut targets = Vec::new();
@@ -3268,22 +3293,23 @@ pub async fn plan_pr_gate_remediation(
         if !can_auto_remediate(&rep) {
             continue;
         }
-        let Some(pid) = pr.persona_id.or(fallback) else {
-            continue;
+        let persona_pol = match pr.persona_id.or(fallback) {
+            Some(pid) => match policies.get(&pid) {
+                Some(p) => p.clone(),
+                None => {
+                    let p = match get_persona(&mut *conn, pid, chat.workspace_id, chat.created_by)
+                        .await
+                    {
+                        Ok(Some(persona)) => parse_policy(&persona.pr_gates),
+                        _ => preset_policy(PRESET_OFF),
+                    };
+                    policies.insert(pid, p.clone());
+                    p
+                }
+            },
+            None => preset_policy(PRESET_OFF),
         };
-        let pol = match policies.get(&pid) {
-            Some(p) => p.clone(),
-            None => {
-                let Ok(Some(persona)) =
-                    get_persona(&mut *conn, pid, chat.workspace_id, chat.created_by).await
-                else {
-                    continue;
-                };
-                let p = parse_policy(&persona.pr_gates);
-                policies.insert(pid, p.clone());
-                p
-            }
-        };
+        let pol = Policy::merge_floor(&space_policy, &persona_pol);
         if !pol.any_enabled() || !pol.auto_remediates() {
             continue;
         }

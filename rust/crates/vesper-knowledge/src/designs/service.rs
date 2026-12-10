@@ -47,7 +47,7 @@ pub const MAX_ASSET_EDGE: u32 = 4096;
 pub(super) const MAX_SUMMARY: usize = 500;
 const MAX_REASON: usize = 500;
 
-const SPACE_COLUMNS: &str = "id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps";
+const SPACE_COLUMNS: &str = "id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates";
 const VERSION_COLUMNS: &str = "id, canvas_id, seq, body, note, author_type, author_id, created_at";
 
 pub(super) fn db(e: sqlx::Error) -> AppError {

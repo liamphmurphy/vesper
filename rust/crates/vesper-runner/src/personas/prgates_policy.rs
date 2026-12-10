@@ -552,6 +552,142 @@ impl Policy {
             self.max_remediation_attempts
         }
     }
+
+    /// Combines a Space-level floor policy with a persona's own policy.
+    ///
+    /// Floor semantics: a Space sets the minimum rigor for every persona working
+    /// in it. A persona can strengthen gates or tighten limits beyond the Space's
+    /// floor, but can never weaken or disable a gate the Space requires.
+    pub fn merge_floor(space: &Policy, persona: &Policy) -> Policy {
+        if !space.any_enabled() {
+            return persona.clone();
+        }
+        if !persona.any_enabled() {
+            return space.clone();
+        }
+
+        let pr_contract = space.pr_contract || persona.pr_contract;
+        let max_title_length = match (space.pr_contract, persona.pr_contract) {
+            (true, true) => {
+                let s = if space.max_title_length > 0 {
+                    space.max_title_length
+                } else {
+                    DEFAULT_MAX_TITLE_LENGTH
+                };
+                let p = if persona.max_title_length > 0 {
+                    persona.max_title_length
+                } else {
+                    DEFAULT_MAX_TITLE_LENGTH
+                };
+                s.min(p)
+            }
+            (true, false) => space.max_title_length,
+            (false, true) => persona.max_title_length,
+            (false, false) => DEFAULT_MAX_TITLE_LENGTH,
+        };
+        let required_sections = match (space.pr_contract, persona.pr_contract) {
+            (true, true) => {
+                let mut merged = Vec::new();
+                let space_secs = if space.required_sections.is_empty() {
+                    default_sections()
+                } else {
+                    space.required_sections.clone()
+                };
+                let persona_secs = if persona.required_sections.is_empty() {
+                    default_sections()
+                } else {
+                    persona.required_sections.clone()
+                };
+                for sec in space_secs.into_iter().chain(persona_secs) {
+                    let s = sec.trim();
+                    if !s.is_empty()
+                        && merged.len() < 12
+                        && !merged.iter().any(|e: &String| eq_fold(e, s))
+                    {
+                        merged.push(s.to_owned());
+                    }
+                }
+                merged
+            }
+            (true, false) => space.required_sections.clone(),
+            (false, true) => persona.required_sections.clone(),
+            (false, false) => default_sections(),
+        };
+
+        let diff_budget = space.diff_budget || persona.diff_budget;
+        let (max_changed_lines, max_changed_files) = match (space.diff_budget, persona.diff_budget)
+        {
+            (true, true) => {
+                let sl = if space.max_changed_lines > 0 {
+                    space.max_changed_lines
+                } else {
+                    DEFAULT_MAX_CHANGED_LINES
+                };
+                let pl = if persona.max_changed_lines > 0 {
+                    persona.max_changed_lines
+                } else {
+                    DEFAULT_MAX_CHANGED_LINES
+                };
+                let sf = if space.max_changed_files > 0 {
+                    space.max_changed_files
+                } else {
+                    DEFAULT_MAX_CHANGED_FILES
+                };
+                let pf = if persona.max_changed_files > 0 {
+                    persona.max_changed_files
+                } else {
+                    DEFAULT_MAX_CHANGED_FILES
+                };
+                (sl.min(pl), sf.min(pf))
+            }
+            (true, false) => (space.max_changed_lines, space.max_changed_files),
+            (false, true) => (persona.max_changed_lines, persona.max_changed_files),
+            (false, false) => (DEFAULT_MAX_CHANGED_LINES, DEFAULT_MAX_CHANGED_FILES),
+        };
+
+        let auto_remediate = space.auto_remediates() || persona.auto_remediates();
+        let max_remediation_attempts = match (space.auto_remediates(), persona.auto_remediates()) {
+            (true, true) => space
+                .effective_max_remediation_attempts()
+                .max(persona.effective_max_remediation_attempts()),
+            (true, false) => space.effective_max_remediation_attempts(),
+            (false, true) => persona.effective_max_remediation_attempts(),
+            (false, false) => DEFAULT_MAX_REMEDIATION_ATTEMPTS,
+        };
+
+        let run_mode = if space.run_mode == RUN_MODE_ASK || persona.run_mode == RUN_MODE_ASK {
+            RUN_MODE_ASK.to_owned()
+        } else {
+            String::new()
+        };
+
+        let mut merged = Policy {
+            preset: String::new(),
+            pr_contract,
+            required_sections,
+            max_title_length,
+            clean_worktree: space.clean_worktree || persona.clean_worktree,
+            diff_budget,
+            max_changed_lines,
+            max_changed_files,
+            draft_exempt: Some(space.is_draft_exempt() && persona.is_draft_exempt()),
+            test_paired: space.test_paired || persona.test_paired,
+            no_secrets_and_patterns: space.no_secrets_and_patterns
+                || persona.no_secrets_and_patterns,
+            build: space.build || persona.build,
+            lint: space.lint || persona.lint,
+            tests: space.tests || persona.tests,
+            codegen_sync: space.codegen_sync || persona.codegen_sync,
+            no_unwired_exports: space.no_unwired_exports || persona.no_unwired_exports,
+            block_auto_push: Some(space.blocks_auto_push() || persona.blocks_auto_push()),
+            require_override: Some(space.requires_override() || persona.requires_override()),
+            auto_remediate: Some(auto_remediate),
+            max_remediation_attempts,
+            run_mode,
+        };
+        let _ = merged.normalize();
+        merged
+    }
 }
 
 /// Decodes a stored policy (Go `ParsePolicy`): the Off policy for empty,
@@ -731,5 +867,42 @@ mod tests {
         .marshal_json_value()
         .unwrap_err();
         assert_eq!(err.to_string(), "pr_gates.run_mode: must be always or ask");
+    }
+
+    #[test]
+    fn merge_floor_enforces_space_minimum_and_persona_tightening() {
+        let off = preset_policy(PRESET_OFF);
+        let fast = preset_policy(PRESET_FAST);
+        let std = preset_policy(PRESET_STANDARD);
+        let strict = preset_policy(PRESET_STRICT);
+
+        // Off Space leaves Persona unchanged.
+        assert_eq!(Policy::merge_floor(&off, &fast), fast);
+        // Off Persona inherits Space floor.
+        assert_eq!(Policy::merge_floor(&std, &off), std);
+
+        // Space Standard + Persona Strict => Strict (persona strengthens Space floor).
+        assert_eq!(Policy::merge_floor(&std, &strict), strict);
+
+        // Space Standard + Persona Custom (build=false, draft_exempt=false, tighter lines=250)
+        // keeps build=true from Space floor while taking persona's stricter draft_exempt & line cap.
+        let mut custom_persona = preset_policy(PRESET_STANDARD);
+        custom_persona.build = false;
+        custom_persona.draft_exempt = Some(false);
+        custom_persona.max_changed_lines = 250;
+        custom_persona.required_sections.push("Rollback".into());
+        custom_persona.normalize().unwrap();
+
+        let merged = Policy::merge_floor(&std, &custom_persona);
+        assert!(merged.build, "Space floor must keep build enabled");
+        assert!(merged.lint && merged.tests);
+        assert!(
+            !merged.is_draft_exempt(),
+            "stricter draft_exempt=false must win"
+        );
+        assert_eq!(merged.max_changed_lines, 250);
+        assert_eq!(merged.max_changed_files, 15);
+        assert!(merged.required_sections.iter().any(|s| s == "Rollback"));
+        assert_eq!(merged.preset, PRESET_CUSTOM);
     }
 }

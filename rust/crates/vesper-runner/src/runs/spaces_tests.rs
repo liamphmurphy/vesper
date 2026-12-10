@@ -53,6 +53,7 @@ fn space(name: &str) -> ChatSpace {
         coordinator_thread_budget_tokens: None,
         coordinator_max_parallel: 4,
         vm_deps: serde_json::json!({}),
+        pr_gates: serde_json::json!({}),
     }
 }
 
@@ -231,4 +232,17 @@ fn live_context_renders_repos_and_knowledge() {
     ] {
         assert!(got.contains(want), "lacks {want:?}:\n{got}");
     }
+}
+
+#[test]
+fn space_section_renders_space_pr_quality_gates_floor() {
+    let mut sp = space("Vesper");
+    sp.pr_gates = serde_json::json!({ "preset": "standard" });
+    let got = space_section(Some(&sp), &[]);
+    assert!(got.contains("### Space PR quality gates"), "got:\n{got}");
+    assert!(
+        got.contains("`standard` preset, 8/10 gates active"),
+        "got:\n{got}"
+    );
+    assert!(got.contains("propose_pr_gate_settings"), "got:\n{got}");
 }

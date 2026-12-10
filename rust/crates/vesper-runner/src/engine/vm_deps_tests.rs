@@ -709,6 +709,7 @@ async fn chat_test_environment_script_includes_space_packages_without_repo() {
             connector_ids: Vec::new(),
             space_memory: true,
             vm_deps: Some(space_cfg),
+            pr_gates: None,
         },
     )
     .await
