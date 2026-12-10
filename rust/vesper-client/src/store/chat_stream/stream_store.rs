@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use crate::rich_blocks::streaming::{RbStreamingMarkdownDisplay, rb_streaming_prepare_for_display};
+use crate::rich_blocks::streaming::{
+    RbStreamingMarkdownDisplay, StreamingFenceState, rb_streaming_prepare_for_display,
+};
 
 use super::{parse_rfc3339_epoch, trim_ws_nl};
 
@@ -56,6 +58,39 @@ pub struct CsApplyDeltaResult {
     pub should_flush_now: bool,
     pub evicted_chat_ids: Vec<String>,
     pub turn: Option<CsTurnSnapshot>,
+}
+
+/// Lightweight per-delta turn update returned by `apply_delta_incremental` to avoid cloning
+/// and copying the entire accumulated `raw_text` and `closed_segments` across UniFFI on every
+/// streamed token.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CsTurnDeltaMeta {
+    pub chat_id: String,
+    pub run_id: String,
+    pub turn_id: String,
+    /// `Some(...)` only when the turn was newly created, reset, or switched (`turn_changed`);
+    /// `None` on normal appends so the shell appends `delta.delta` locally in O(|delta|).
+    pub raw_text_override: Option<String>,
+    /// `Some(...)` only when `closed_segments` changed (reset or turn switch).
+    pub closed_segments_override: Option<Vec<String>>,
+    pub display: Option<RbStreamingMarkdownDisplay>,
+    pub is_done: bool,
+    pub updated_at_epoch: f64,
+    pub segment_started_at_epoch: Option<f64>,
+    pub segment_generation: i64,
+    pub raw_text_revision: u64,
+    pub has_any_text: bool,
+    pub is_drafting_prose: bool,
+    pub last_seq: i64,
+}
+
+/// Result of `CsStreamStore::apply_delta_incremental`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CsIncrementalDeltaResult {
+    pub applied: bool,
+    pub should_flush_now: bool,
+    pub evicted_chat_ids: Vec<String>,
+    pub turn: Option<CsTurnDeltaMeta>,
 }
 
 /// Serialized persisted run event passed into `merged_event_indices`.
@@ -120,6 +155,9 @@ struct TurnState {
     run_id: String,
     turn_id: String,
     raw_text: String,
+    raw_char_count: usize,
+    has_non_ws_raw: bool,
+    fence_state: StreamingFenceState,
     is_done: bool,
     updated_at_epoch: f64,
     segment_started_at_epoch: Option<f64>,
@@ -138,6 +176,9 @@ impl TurnState {
             run_id,
             turn_id,
             raw_text: String::new(),
+            raw_char_count: 0,
+            has_non_ws_raw: false,
+            fence_state: StreamingFenceState::default(),
             is_done: false,
             updated_at_epoch: now_epoch,
             segment_started_at_epoch: None,
@@ -168,13 +209,39 @@ impl TurnState {
             last_seq: self.last_seq,
         }
     }
+
+    fn delta_meta(
+        &self,
+        include_raw_text: bool,
+        include_closed_segments: bool,
+        display: Option<RbStreamingMarkdownDisplay>,
+    ) -> CsTurnDeltaMeta {
+        CsTurnDeltaMeta {
+            chat_id: self.chat_id.clone(),
+            run_id: self.run_id.clone(),
+            turn_id: self.turn_id.clone(),
+            raw_text_override: include_raw_text.then(|| self.raw_text.clone()),
+            closed_segments_override: include_closed_segments.then(|| self.closed_segments.clone()),
+            display,
+            is_done: self.is_done,
+            updated_at_epoch: self.updated_at_epoch,
+            segment_started_at_epoch: self.segment_started_at_epoch,
+            segment_generation: self.segment_generation,
+            raw_text_revision: self.raw_text_revision,
+            has_any_text: self.has_any_text,
+            is_drafting_prose: self.is_drafting_prose,
+            last_seq: self.last_seq,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 struct StreamedReplyRecord {
     run_id: String,
     turn_id: String,
-    trimmed_text: String,
+    /// `None` while the turn is still live in `turns` (avoiding per-token full-string copies);
+    /// materialized once when the turn completes, clears, or evicts.
+    trimmed_text: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -236,153 +303,77 @@ impl CsStreamStore {
         force_flush: bool,
     ) -> CsApplyDeltaResult {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-
-        if !delta.turn_id.is_empty() && inner.completed_turn_ids.contains(&delta.turn_id) {
+        let Some((should_flush_now, evicted_chat_ids, display)) =
+            apply_delta_locked(&mut inner, &delta, now_epoch, force_flush)
+        else {
             return CsApplyDeltaResult {
                 applied: false,
                 should_flush_now: false,
                 evicted_chat_ids: Vec::new(),
                 turn: None,
             };
-        }
-
-        let chat_id = delta.chat_id.clone();
-        if !inner.turns.contains_key(&chat_id) {
-            inner.turns.insert(
-                chat_id.clone(),
-                TurnState::new(
-                    chat_id.clone(),
-                    delta.run_id.clone(),
-                    delta.turn_id.clone(),
-                    now_epoch,
-                ),
-            );
-        }
-
-        touch_lru(&chat_id, &mut inner.stream_order);
-        let mut evicted_chat_ids = Vec::new();
-        while inner.stream_order.len() > MAX_TRACKED_STREAMS {
-            let evicted = inner.stream_order.remove(0);
-            if inner.turns.remove(&evicted).is_some() {
-                evicted_chat_ids.push(evicted);
-            }
-        }
-
-        let (applied, should_flush_now, snapshot, raw_text_for_record, turn_run_id, turn_turn_id) = {
-            let turn = inner.turns.get_mut(&chat_id).expect("turn inserted above");
-            let turn_changed = !delta.turn_id.is_empty() && delta.turn_id != turn.turn_id;
-            if !turn_changed && delta.seq > 0 && delta.seq <= turn.last_seq {
-                return CsApplyDeltaResult {
-                    applied: false,
-                    should_flush_now: false,
-                    evicted_chat_ids,
-                    turn: None,
-                };
-            }
-
-            if delta.reset || turn_changed {
-                if turn_changed {
-                    turn.closed_segments.clear();
-                    turn.has_any_text = false;
-                } else {
-                    let closing = trim_ws_nl(&turn.raw_text);
-                    if !closing.is_empty() {
-                        turn.closed_segments.push(closing.to_string());
-                    }
-                }
-                turn.raw_text.clear();
-                turn.is_drafting_prose = false;
-                turn.is_done = false;
-                turn.run_id = delta.run_id.clone();
-                turn.turn_id = delta.turn_id.clone();
-                turn.segment_started_at_epoch = None;
-                turn.segment_generation = turn.segment_generation.wrapping_add(1);
-                if turn_changed {
-                    turn.last_seq = 0;
-                }
-            }
-
-            if delta.seq > 0 {
-                turn.last_seq = delta.seq;
-            }
-
-            let was_empty = turn.raw_text.is_empty();
-            if !delta.delta.is_empty() {
-                if turn.segment_started_at_epoch.is_none() {
-                    turn.segment_started_at_epoch = Some(now_epoch);
-                }
-                turn.raw_text.push_str(&delta.delta);
-                if !turn.has_any_text && !trim_ws_nl(&delta.delta).is_empty() {
-                    turn.has_any_text = true;
-                }
-                if !turn.is_drafting_prose
-                    && (turn.raw_text.chars().count() >= DRAFTING_RIBBON_THRESHOLD
-                        || turn.raw_text.contains("\n\n"))
-                {
-                    turn.is_drafting_prose = true;
-                }
-            }
-            if delta.done {
-                turn.is_done = true;
-            }
-            turn.raw_text_revision = turn.raw_text_revision.wrapping_add(1);
-            turn.updated_at_epoch = now_epoch;
-
-            let should_flush_now = delta.reset || was_empty || delta.done || force_flush;
-            let display = if should_flush_now {
-                Some(rb_streaming_prepare_for_display(turn.raw_text.clone()))
-            } else {
-                None
-            };
-            (
-                true,
-                should_flush_now,
-                turn.snapshot(display),
-                turn.raw_text.clone(),
-                turn.run_id.clone(),
-                turn.turn_id.clone(),
-            )
         };
-
-        let trimmed = trim_ws_nl(&raw_text_for_record);
-        if !trimmed.is_empty() {
-            inner.last_streamed_replies.insert(
-                chat_id.clone(),
-                StreamedReplyRecord {
-                    run_id: turn_run_id,
-                    turn_id: turn_turn_id,
-                    trimmed_text: trimmed.to_string(),
-                },
-            );
-            touch_lru(&chat_id, &mut inner.last_streamed_reply_order);
-            while inner.last_streamed_reply_order.len() > MAX_TRACKED_STREAMED_REPLIES {
-                let evicted = inner.last_streamed_reply_order.remove(0);
-                inner.last_streamed_replies.remove(&evicted);
-            }
-        } else if delta.reset
-            && delta.delta.is_empty()
-            && let Some(prev) = inner.last_streamed_replies.get(&chat_id)
-            && (prev.turn_id == delta.turn_id || delta.turn_id.is_empty())
-        {
-            inner.last_streamed_replies.remove(&chat_id);
-            remove_lru(&chat_id, &mut inner.last_streamed_reply_order);
-        }
-
+        let snapshot = inner
+            .turns
+            .get(&delta.chat_id)
+            .map(|turn| turn.snapshot(display));
         CsApplyDeltaResult {
-            applied,
+            applied: snapshot.is_some(),
             should_flush_now,
             evicted_chat_ids,
-            turn: Some(snapshot),
+            turn: snapshot,
         }
     }
 
-    /// Prepares the current `RbStreamingMarkdownDisplay` for `chat_id`.
+    /// Incremental variant of `apply_delta` that avoids cloning and copying the full accumulated
+    /// `raw_text` and `closed_segments` across UniFFI on every streamed token.
+    pub fn apply_delta_incremental(
+        &self,
+        delta: CsDeltaInput,
+        now_epoch: f64,
+        force_flush: bool,
+    ) -> CsIncrementalDeltaResult {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let is_new = !inner.turns.contains_key(&delta.chat_id);
+        let prev_turn_id = inner
+            .turns
+            .get(&delta.chat_id)
+            .map(|t| t.turn_id.clone())
+            .unwrap_or_default();
+        let turn_changed = !delta.turn_id.is_empty() && !is_new && delta.turn_id != prev_turn_id;
+        let include_raw = is_new || delta.reset || turn_changed;
+        let include_closed = is_new || delta.reset || turn_changed;
+
+        let Some((should_flush_now, evicted_chat_ids, display)) =
+            apply_delta_locked(&mut inner, &delta, now_epoch, force_flush)
+        else {
+            return CsIncrementalDeltaResult {
+                applied: false,
+                should_flush_now: false,
+                evicted_chat_ids: Vec::new(),
+                turn: None,
+            };
+        };
+        let meta = inner
+            .turns
+            .get(&delta.chat_id)
+            .map(|turn| turn.delta_meta(include_raw, include_closed, display));
+        CsIncrementalDeltaResult {
+            applied: meta.is_some(),
+            should_flush_now,
+            evicted_chat_ids,
+            turn: meta,
+        }
+    }
+
+    /// Prepares the current `RbStreamingMarkdownDisplay` for `chat_id` using its incremental
+    /// fence scanner (O(1) line scan on flush instead of re-splitting the entire reply).
     pub fn flush_turn(&self, chat_id: String) -> Option<RbStreamingMarkdownDisplay> {
-        let raw_text = {
-            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.turns.get(&chat_id).map(|t| t.raw_text.clone())
-        }?;
-        Some(rb_streaming_prepare_for_display(raw_text))
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .turns
+            .get(&chat_id)
+            .map(|t| t.fence_state.prepare(&t.raw_text))
     }
 
     /// Applies an ephemeral pushed `run.event` frame, coalescing PR gate progress ticks,
@@ -538,10 +529,12 @@ impl CsStreamStore {
                 return true;
             }
         }
-        if let Some(record) = inner.last_streamed_replies.get(&chat_id) {
+        if let Some(record) = inner.last_streamed_replies.get(&chat_id)
+            && let Some(trimmed) = record.trimmed_text.as_deref()
+        {
             let run_matches =
                 record.run_id.is_empty() || msg_run_id.is_empty() || record.run_id == msg_run_id;
-            if run_matches && matches_streamed_text(&record.trimmed_text, persisted) {
+            if run_matches && matches_streamed_text(trimmed, persisted) {
                 return true;
             }
         }
@@ -672,9 +665,170 @@ pub fn cs_should_keep_live_turn_mounted(
 
 // MARK: - Internal Helpers
 
+fn apply_delta_locked(
+    inner: &mut StreamStoreInner,
+    delta: &CsDeltaInput,
+    now_epoch: f64,
+    force_flush: bool,
+) -> Option<(bool, Vec<String>, Option<RbStreamingMarkdownDisplay>)> {
+    if !delta.turn_id.is_empty() && inner.completed_turn_ids.contains(&delta.turn_id) {
+        return None;
+    }
+
+    let chat_id = delta.chat_id.clone();
+    if !inner.turns.contains_key(&chat_id) {
+        inner.turns.insert(
+            chat_id.clone(),
+            TurnState::new(
+                chat_id.clone(),
+                delta.run_id.clone(),
+                delta.turn_id.clone(),
+                now_epoch,
+            ),
+        );
+    }
+
+    touch_lru(&chat_id, &mut inner.stream_order);
+    let mut evicted_chat_ids = Vec::new();
+    while inner.stream_order.len() > MAX_TRACKED_STREAMS {
+        let evicted = inner.stream_order.remove(0);
+        if let Some(evicted_turn) = inner.turns.remove(&evicted) {
+            materialize_streamed_reply_locked(inner, &evicted, &evicted_turn);
+            evicted_chat_ids.push(evicted);
+        }
+    }
+
+    let (should_flush_now, display, has_non_ws_raw, turn_run_id, turn_turn_id) = {
+        let turn = inner.turns.get_mut(&chat_id).expect("turn inserted above");
+        let turn_changed = !delta.turn_id.is_empty() && delta.turn_id != turn.turn_id;
+        if !turn_changed && delta.seq > 0 && delta.seq <= turn.last_seq {
+            return None;
+        }
+
+        if delta.reset || turn_changed {
+            if turn_changed {
+                turn.closed_segments.clear();
+                turn.has_any_text = false;
+            } else {
+                let closing = trim_ws_nl(&turn.raw_text);
+                if !closing.is_empty() {
+                    turn.closed_segments.push(closing.to_string());
+                }
+            }
+            turn.raw_text.clear();
+            turn.raw_char_count = 0;
+            turn.has_non_ws_raw = false;
+            turn.fence_state.reset();
+            turn.is_drafting_prose = false;
+            turn.is_done = false;
+            turn.run_id = delta.run_id.clone();
+            turn.turn_id = delta.turn_id.clone();
+            turn.segment_started_at_epoch = None;
+            turn.segment_generation = turn.segment_generation.wrapping_add(1);
+            if turn_changed {
+                turn.last_seq = 0;
+            }
+        }
+
+        if delta.seq > 0 {
+            turn.last_seq = delta.seq;
+        }
+
+        let was_empty = turn.raw_text.is_empty();
+        if !delta.delta.is_empty() {
+            if turn.segment_started_at_epoch.is_none() {
+                turn.segment_started_at_epoch = Some(now_epoch);
+            }
+            let prev_ended_with_nl = turn.raw_text.ends_with('\n');
+            turn.raw_text.push_str(&delta.delta);
+            turn.raw_char_count += delta.delta.chars().count();
+            turn.fence_state.advance(&turn.raw_text);
+            if !turn.has_non_ws_raw && !trim_ws_nl(&delta.delta).is_empty() {
+                turn.has_non_ws_raw = true;
+                turn.has_any_text = true;
+            }
+            if !turn.is_drafting_prose
+                && (turn.raw_char_count >= DRAFTING_RIBBON_THRESHOLD
+                    || delta.delta.contains("\n\n")
+                    || (prev_ended_with_nl && delta.delta.starts_with('\n')))
+            {
+                turn.is_drafting_prose = true;
+            }
+        }
+        if delta.done {
+            turn.is_done = true;
+        }
+        turn.raw_text_revision = turn.raw_text_revision.wrapping_add(1);
+        turn.updated_at_epoch = now_epoch;
+
+        let should_flush_now = delta.reset || was_empty || delta.done || force_flush;
+        let display = if should_flush_now {
+            Some(turn.fence_state.prepare(&turn.raw_text))
+        } else {
+            None
+        };
+        (
+            should_flush_now,
+            display,
+            turn.has_non_ws_raw,
+            turn.run_id.clone(),
+            turn.turn_id.clone(),
+        )
+    };
+
+    if has_non_ws_raw {
+        // Keep a lightweight active placeholder in `last_streamed_replies` without copying
+        // `raw_text` on every token; `was_streamed` checks the live turn directly, and
+        // `materialize_streamed_reply_locked` snapshots the trimmed text once on clear/evict.
+        inner.last_streamed_replies.insert(
+            chat_id.clone(),
+            StreamedReplyRecord {
+                run_id: turn_run_id,
+                turn_id: turn_turn_id,
+                trimmed_text: None,
+            },
+        );
+        touch_lru(&chat_id, &mut inner.last_streamed_reply_order);
+        while inner.last_streamed_reply_order.len() > MAX_TRACKED_STREAMED_REPLIES {
+            let evicted = inner.last_streamed_reply_order.remove(0);
+            inner.last_streamed_replies.remove(&evicted);
+        }
+    } else if delta.reset
+        && delta.delta.is_empty()
+        && let Some(prev) = inner.last_streamed_replies.get(&chat_id)
+        && (prev.turn_id == delta.turn_id || delta.turn_id.is_empty())
+    {
+        inner.last_streamed_replies.remove(&chat_id);
+        remove_lru(&chat_id, &mut inner.last_streamed_reply_order);
+    }
+
+    Some((should_flush_now, evicted_chat_ids, display))
+}
+
+fn materialize_streamed_reply_locked(
+    inner: &mut StreamStoreInner,
+    chat_id: &str,
+    turn: &TurnState,
+) {
+    if !turn.has_non_ws_raw {
+        return;
+    }
+    if let Some(rec) = inner.last_streamed_replies.get_mut(chat_id)
+        && rec.trimmed_text.is_none()
+    {
+        let trimmed = trim_ws_nl(&turn.raw_text);
+        if !trimmed.is_empty() {
+            rec.run_id.clone_from(&turn.run_id);
+            rec.turn_id.clone_from(&turn.turn_id);
+            rec.trimmed_text = Some(trimmed.to_string());
+        }
+    }
+}
+
 fn clear_turn_locked(inner: &mut StreamStoreInner, chat_id: &str, mark_completed: bool) -> bool {
     remove_lru(chat_id, &mut inner.stream_order);
     if let Some(existing) = inner.turns.remove(chat_id) {
+        materialize_streamed_reply_locked(inner, chat_id, &existing);
         if mark_completed {
             mark_turn_completed_locked(inner, &existing.turn_id);
         }
@@ -1168,6 +1322,61 @@ mod tests {
         ));
         assert!(cs_should_keep_live_turn_mounted(
             false, true, false, true, false
+        ));
+    }
+
+    #[test]
+    fn incremental_delta_omits_full_raw_text_on_append_and_preserves_was_streamed() {
+        let store = CsStreamStore::new();
+        let r1 = store.apply_delta_incremental(
+            delta("c1", "r1", "t1", 1, "Hello ", false, false),
+            1.0,
+            false,
+        );
+        assert!(r1.applied);
+        let t1 = r1.turn.unwrap();
+        assert_eq!(t1.raw_text_override.as_deref(), Some("Hello "));
+        assert_eq!(t1.closed_segments_override, Some(Vec::new()));
+
+        // Normal append does NOT echo raw_text or closed_segments back across FFI.
+        let r2 = store.apply_delta_incremental(
+            delta("c1", "r1", "t1", 2, "world!\n\nMore prose", false, false),
+            1.1,
+            false,
+        );
+        assert!(r2.applied);
+        let t2 = r2.turn.unwrap();
+        assert_eq!(t2.raw_text_override, None);
+        assert_eq!(t2.closed_segments_override, None);
+        assert!(t2.is_drafting_prose);
+
+        // Incremental flush_turn matches full rb_streaming_prepare_for_display.
+        let flushed = store.flush_turn("c1".to_string()).unwrap();
+        assert_eq!(
+            flushed,
+            rb_streaming_prepare_for_display("Hello world!\n\nMore prose".to_string())
+        );
+
+        // Reset echoes new raw_text and closed_segments.
+        let r3 = store.apply_delta_incremental(
+            delta("c1", "r1", "t1", 3, "Final answer", true, true),
+            2.0,
+            false,
+        );
+        let t3 = r3.turn.unwrap();
+        assert_eq!(t3.raw_text_override.as_deref(), Some("Final answer"));
+        assert_eq!(
+            t3.closed_segments_override,
+            Some(vec!["Hello world!\n\nMore prose".to_string()])
+        );
+
+        // Clearing the turn materializes last_streamed_replies so was_streamed still hits.
+        assert!(store.clear("c1".to_string()));
+        assert!(store.was_streamed(
+            "c1".to_string(),
+            "assistant".to_string(),
+            Some("r1".to_string()),
+            "Final answer".to_string()
         ));
     }
 }

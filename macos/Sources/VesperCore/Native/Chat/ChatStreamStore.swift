@@ -139,7 +139,7 @@ public enum ChatStreamingMarkdownLogic {
         mapPending(rbStreamingInspectPendingRichBlock(kind: kind, rawBody: bodyLines.joined(separator: "\n")))
     }
 
-    static func mapDisplay(_ raw: RbStreamingMarkdownDisplay) -> StreamingMarkdownDisplay {
+    public static func mapDisplay(_ raw: RbStreamingMarkdownDisplay) -> StreamingMarkdownDisplay {
         StreamingMarkdownDisplay(
             markdown: raw.markdown,
             pendingRichBlock: raw.pendingRichBlock.map(mapPending)
@@ -196,35 +196,49 @@ public final class ChatStreamingTurn {
     @ObservationIgnored public private(set) var rawText = ""
     @ObservationIgnored public private(set) var lastSeq = 0
     @ObservationIgnored private let throttleInterval: Duration
+    @ObservationIgnored private weak var storeCore: CsStreamStore?
     @ObservationIgnored private var pendingFlush: Task<Void, Never>?
 
-    init(chatId: String, runId: String, turnId: String, throttleInterval: Duration) {
+    init(
+        chatId: String,
+        runId: String,
+        turnId: String,
+        throttleInterval: Duration,
+        storeCore: CsStreamStore? = nil
+    ) {
         self.chatId = chatId
         self.runId = runId
         self.turnId = turnId
         self.throttleInterval = throttleInterval
+        self.storeCore = storeCore
     }
 
-    func apply(snapshot: CsTurnSnapshot, shouldFlushNow: Bool) {
-        if runId != snapshot.runId { runId = snapshot.runId }
-        if turnId != snapshot.turnId { turnId = snapshot.turnId }
-        if isDone != snapshot.isDone { isDone = snapshot.isDone }
-        updatedAt = Date(timeIntervalSince1970: snapshot.updatedAtEpoch)
-        let nextStarted = snapshot.segmentStartedAtEpoch.map { Date(timeIntervalSince1970: $0) }
+    func apply(meta: CsTurnDeltaMeta, appendedDelta: String, shouldFlushNow: Bool) {
+        if runId != meta.runId { runId = meta.runId }
+        if turnId != meta.turnId { turnId = meta.turnId }
+        if isDone != meta.isDone { isDone = meta.isDone }
+        updatedAt = Date(timeIntervalSince1970: meta.updatedAtEpoch)
+        let nextStarted = meta.segmentStartedAtEpoch.map { Date(timeIntervalSince1970: $0) }
         if segmentStartedAt != nextStarted { segmentStartedAt = nextStarted }
-        let nextGen = Int(snapshot.segmentGeneration)
+        let nextGen = Int(meta.segmentGeneration)
         if segmentGeneration != nextGen { segmentGeneration = nextGen }
-        rawTextRevision = snapshot.rawTextRevision
-        if closedSegments != snapshot.closedSegments { closedSegments = snapshot.closedSegments }
-        if hasAnyText != snapshot.hasAnyText { hasAnyText = snapshot.hasAnyText }
-        if isDraftingProse != snapshot.isDraftingProse { isDraftingProse = snapshot.isDraftingProse }
-        rawText = snapshot.rawText
-        lastSeq = Int(snapshot.lastSeq)
+        rawTextRevision = meta.rawTextRevision
+        if let closedOverride = meta.closedSegmentsOverride, closedSegments != closedOverride {
+            closedSegments = closedOverride
+        }
+        if hasAnyText != meta.hasAnyText { hasAnyText = meta.hasAnyText }
+        if isDraftingProse != meta.isDraftingProse { isDraftingProse = meta.isDraftingProse }
+        if let rawOverride = meta.rawTextOverride {
+            rawText = rawOverride
+        } else if !appendedDelta.isEmpty {
+            rawText.append(appendedDelta)
+        }
+        lastSeq = Int(meta.lastSeq)
 
         if shouldFlushNow {
             pendingFlush?.cancel()
             pendingFlush = nil
-            if let prepared = snapshot.display {
+            if let prepared = meta.display {
                 let next = ChatStreamingMarkdownLogic.mapDisplay(prepared)
                 if display != next {
                     display = next
@@ -245,7 +259,12 @@ public final class ChatStreamingTurn {
     public func flushNow() {
         pendingFlush?.cancel()
         pendingFlush = nil
-        let next = ChatStreamingMarkdownLogic.prepareForDisplay(rawText)
+        let next: StreamingMarkdownDisplay
+        if let prepared = storeCore?.flushTurn(chatId: chatId) {
+            next = ChatStreamingMarkdownLogic.mapDisplay(prepared)
+        } else {
+            next = ChatStreamingMarkdownLogic.prepareForDisplay(rawText)
+        }
         if display != next {
             display = next
         }
@@ -328,7 +347,7 @@ public final class ChatStreamStore {
             return
         }
         if let delta = event.chatDelta {
-            let result = core.applyDelta(
+            let result = core.applyDeltaIncremental(
                 delta: CsDeltaInput(
                     chatId: delta.chatId,
                     runId: delta.runId,
@@ -346,20 +365,21 @@ public final class ChatStreamStore {
                     evictedTurn.cancel()
                 }
             }
-            guard result.applied, let snapshot = result.turn else { return }
+            guard result.applied, let meta = result.turn else { return }
             let turn: ChatStreamingTurn
             if let existing = streams[delta.chatId] {
                 turn = existing
             } else {
                 turn = ChatStreamingTurn(
                     chatId: delta.chatId,
-                    runId: snapshot.runId,
-                    turnId: snapshot.turnId,
-                    throttleInterval: throttleInterval
+                    runId: meta.runId,
+                    turnId: meta.turnId,
+                    throttleInterval: throttleInterval,
+                    storeCore: core
                 )
                 streams[delta.chatId] = turn
             }
-            turn.apply(snapshot: snapshot, shouldFlushNow: result.shouldFlushNow)
+            turn.apply(meta: meta, appendedDelta: delta.delta, shouldFlushNow: result.shouldFlushNow)
             return
         }
         if let push = event.runEvent {

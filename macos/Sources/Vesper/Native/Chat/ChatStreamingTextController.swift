@@ -12,6 +12,9 @@ final class ChatStreamingTextController {
     private(set) var fadeInitialContent = true
 
     @ObservationIgnored private var pacer = ChatStreamingPacer()
+    @ObservationIgnored private let displayBuffer = RbStreamingDisplayBuffer()
+    @ObservationIgnored private var bufferedSegmentGeneration: Int?
+    @ObservationIgnored private var bufferedRevealedUTF8Count = 0
     @ObservationIgnored private var activeChatId: String?
     @ObservationIgnored private var syncedTurnId: String?
     @ObservationIgnored private var syncedSegmentGeneration: Int?
@@ -31,6 +34,9 @@ final class ChatStreamingTextController {
             syncedSegmentGeneration = nil
             fadeInitialContent = true
             pacer.reset()
+            displayBuffer.reset()
+            bufferedSegmentGeneration = nil
+            bufferedRevealedUTF8Count = 0
             display = StreamingMarkdownDisplay()
         }
 
@@ -43,6 +49,9 @@ final class ChatStreamingTextController {
             syncedSegmentGeneration = turn.segmentGeneration
             fadeInitialContent = true
             pacer.sync(target: "", isDone: turn.isDone, segmentGeneration: turn.segmentGeneration, snapImmediately: true)
+            displayBuffer.reset()
+            bufferedSegmentGeneration = turn.segmentGeneration
+            bufferedRevealedUTF8Count = 0
             if !display.isEmpty {
                 display = StreamingMarkdownDisplay()
             }
@@ -131,7 +140,23 @@ final class ChatStreamingTextController {
     }
 
     private func updateDisplayFromPacer() {
-        let next = ChatStreamingMarkdownLogic.prepareForDisplay(pacer.revealedText)
+        let revealed = pacer.revealedText
+        let revealedUTF8 = revealed.utf8
+        let prepared: RbStreamingMarkdownDisplay
+        if bufferedSegmentGeneration == syncedSegmentGeneration,
+           revealedUTF8.count >= bufferedRevealedUTF8Count {
+            if revealedUTF8.count == bufferedRevealedUTF8Count {
+                return
+            }
+            let startIdx = revealedUTF8.index(revealedUTF8.startIndex, offsetBy: bufferedRevealedUTF8Count)
+            let chunk = String(revealed[startIdx...])
+            prepared = displayBuffer.appendAndPrepare(chunk: chunk)
+        } else {
+            prepared = displayBuffer.replaceAndPrepare(raw: revealed)
+        }
+        bufferedSegmentGeneration = syncedSegmentGeneration
+        bufferedRevealedUTF8Count = revealedUTF8.count
+        let next = ChatStreamingMarkdownLogic.mapDisplay(prepared)
         if display != next {
             display = next
         }
