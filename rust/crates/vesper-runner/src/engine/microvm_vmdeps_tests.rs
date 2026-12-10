@@ -342,3 +342,56 @@ fn cache_stats_and_prune_include_crates_build_and_git_buckets() {
     assert!(!crates_file.exists());
     assert!(!build_file.exists());
 }
+
+#[tokio::test]
+async fn install_nix_packages_retries_with_lower_priority_on_file_collision() {
+    let calls = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let calls_cb = Arc::clone(&calls);
+    let drv = Arc::new(scripted_driver(move |op, raw| {
+        let mut r = GuestReply::ok();
+        if op == OP_EXEC_START {
+            let req: ExecReq = serde_json::from_str(raw).expect("exec req");
+            let has_priority_50 = req
+                .argv
+                .windows(2)
+                .any(|w| w[0] == "--priority" && w[1] == "50");
+            calls_cb.lock().unwrap().push(req.argv);
+            if !has_priority_50 {
+                r.stderr = b"error: An existing package already provides the following file:\n  \"/nix/store/a-cargo/share/zsh/site-functions/_cargo\"\nThe conflicting packages have a priority of 5.\n".to_vec();
+                r.exit = Some(ExecExit {
+                    code: 1,
+                    ..ExecExit::default()
+                });
+            }
+        }
+        r
+    }));
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let b = MicroVm::new(test_cfg(drv, tmp.path()));
+    let prog = b
+        .install_nix_packages(
+            &CancellationToken::new(),
+            "collide-run",
+            "nixpkgs",
+            &["rustup".to_string()],
+            false,
+        )
+        .await
+        .expect("collision retry should succeed at priority 50");
+    assert_eq!(prog.packages.len(), 1);
+    assert_eq!(prog.packages[0].status, "installed");
+    let recorded = calls.lock().unwrap();
+    assert_eq!(
+        recorded.len(),
+        2,
+        "expected initial attempt + priority-50 retry"
+    );
+    assert!(!recorded[0].contains(&"--priority".to_string()));
+    assert!(
+        recorded[1]
+            .windows(2)
+            .any(|w| w[0] == "--priority" && w[1] == "50"),
+        "retry must pass --priority 50: {:?}",
+        recorded[1]
+    );
+}
