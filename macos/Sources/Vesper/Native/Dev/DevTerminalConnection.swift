@@ -19,15 +19,24 @@ final class DevTerminalConnection {
     /// Opens the socket with the app's session cookie and Vesper's origin (the runner refuses any
     /// other origin, so a playground on a neighbouring port can't attach). Closes any previous one.
     func connect(base: URL, port: Int, cols: Int, rows: Int, client: APIClient) {
-        close()
         guard let url = DevTerminalLogic.socketURL(base: base, port: port, cols: cols, rows: rows),
               let origin = DevTerminalLogic.origin(of: base) else {
+            close()
             vlog("dev terminal: no socket URL for port \(port)")
             return
         }
+        connect(url: url, origin: origin, client: client)
+    }
+
+    /// Opens an authenticated PTY WebSocket to an explicit URL (used by unified
+    /// `/api/v1/desktops/{id}/pty` VMs as well as Step Into Run gateway ports).
+    func connect(url: URL, origin: String?, client: APIClient) {
+        close()
         var request = URLRequest(url: url)
         client.authorize(&request)
-        request.setValue(origin, forHTTPHeaderField: "Origin")
+        if let origin {
+            request.setValue(origin, forHTTPHeaderField: "Origin")
+        }
 
         let events = SocketEvents(
             opened: { [weak self] task in Task { @MainActor in self?.opened(task) } },

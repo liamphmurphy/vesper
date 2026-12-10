@@ -31,6 +31,25 @@ final class DevTerminalModel {
         socket.connect(base: client.baseURL, port: port, cols: size.cols, rows: size.rows, client: client)
     }
 
+    /// Attaches to a unified Desktop/Workspace VM's authenticated PTY WebSocket
+    /// (`/api/v1/desktops/{id}/pty`).
+    func attach(_ view: DevTerminalNSView, desktopId: String, client: APIClient?) {
+        self.view = view
+        guard let client else { return }
+        let size = view.size
+        let cols = UInt16(max(20, min(size.cols, 600)))
+        let rows = UInt16(max(8, min(size.rows, 200)))
+        guard let urlStr = dtPtyWsUrl(
+            baseUrl: client.baseURL.absoluteString,
+            desktopId: desktopId,
+            cols: cols,
+            rows: rows
+        ), let url = URL(string: urlStr) else {
+            return
+        }
+        socket.connect(url: url, origin: DevTerminalLogic.origin(of: client.baseURL), client: client)
+    }
+
     func detach(_ view: DevTerminalNSView) {
         guard self.view === view else { return }
         socket.close()
@@ -61,6 +80,12 @@ struct DevScreen: View {
     @State private var reconnectSeq = 0
     @State private var autoStarted = false
     @State private var secureKeyboardEnabled = DevSecureKeyboardEntry.isEnabled
+    /// Step Into Run defaults strictly to Terminal mode (never forcing labwc or
+    /// spinning up a new VM); if the chat has an attached desktop VM, users can
+    /// toggle into its live Metal canvas inline.
+    @State private var stepMode: VmViewMode = .terminal
+    @State private var linkedChatDesktop: DesktopVmDTO?
+    @State private var chatDesktopConnection = DesktopConnection()
 
     private static let workspaceRequest = API.getDevWorkspace()
     private static let recentChatsRequest = API.listChats()
@@ -106,8 +131,15 @@ struct DevScreen: View {
         }
         .task(id: chatId) {
             autoStarted = false
+            stepMode = .terminal
+            chatDesktopConnection.close()
+            linkedChatDesktop = nil
             context.store.load(devReq)
             if let chatMetaRequest { context.store.load(chatMetaRequest) }
+            if let client = context.store.client,
+               let list = try? await client.get("/api/v1/desktops", as: DesktopListDTO.self) {
+                linkedChatDesktop = list.desktops.first(where: { $0.chatId == chatId && $0.state == "running" })
+            }
         }
         .task(id: "\(chatId)|\(entry.data?.available ?? false)|\(entry.data?.state.rawValue ?? "")|\(entry.data?.action?.value?.rawValue ?? "")") {
             // Auto-attach when opening /dev/chat/:chatId for a chat whose session is currently stopped.
@@ -148,6 +180,7 @@ struct DevScreen: View {
             }
         }
         .onDisappear {
+            chatDesktopConnection.close()
             context.onCommand = nil
             context.store.stopObserving(devReq.key)
             if let chatMetaRequest { context.store.stopObserving(chatMetaRequest.key) }
@@ -182,7 +215,14 @@ struct DevScreen: View {
                     .background(theme.swiftUIColor("pill-blocked-bg", fallback: Color.red.opacity(0.1)))
                     .overlay(alignment: .bottom) { Rectangle().fill(theme.palette.border).frame(height: 1) }
             }
-            if let port {
+            if stepMode == .desktop, let linked = linkedChatDesktop {
+                DesktopCanvasView(
+                    connection: chatDesktopConnection,
+                    interactive: linked.controlMode != "watch",
+                    onTakeOver: nil
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let port {
                 DevTerminalRepresentable(model: model, port: port, client: context.store.client) { toggleFullscreen() }
                     .id("chat-\(chatId)-\(port)-\(reconnectSeq)")
                     .padding(4)
@@ -232,6 +272,27 @@ struct DevScreen: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 6) {
+                VmModeSwitcherPill(
+                    mode: stepMode,
+                    desktopEnabled: linkedChatDesktop != nil,
+                    desktopHelp: linkedChatDesktop != nil
+                        ? "Attach lazily to this chat's live Wayland desktop"
+                        : "Terminal-only coding run (headless agent-rootfs; no compositor running)"
+                ) { next in
+                    stepMode = next
+                    if next == .desktop, let linked = linkedChatDesktop, let client = context.store.client {
+                        chatDesktopConnection.connect(
+                            base: client.baseURL,
+                            desktopId: linked.id,
+                            width: linked.width,
+                            height: linked.height,
+                            scaleX100: linked.scaleX100,
+                            client: client
+                        )
+                    } else {
+                        chatDesktopConnection.close()
+                    }
+                }
                 Button(model.sentNotice ? "Sent" : "Send to chat", action: sendToChat)
                     .disabled(port == nil)
                     .help("Attach the visible terminal output (and any selected text) to a chat")
@@ -451,6 +512,7 @@ struct DevScreen: View {
         return VStack(spacing: 0) {
             if !model.fullscreen {
                 header(ws, port: port)
+                unifiedFleetBanner
                 if !codingChats.isEmpty {
                     activeCodingChatsStrip(codingChats)
                 }
@@ -482,6 +544,27 @@ struct DevScreen: View {
             if model.fullscreen { fullscreenOverlay(port: port) }
         }
         .padding(model.fullscreen ? 0 : 16)
+    }
+
+    private var unifiedFleetBanner: some View {
+        let p = theme.palette
+        return HStack(spacing: 8) {
+            Image(systemName: "server.rack")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(p.accent)
+            Text("Standalone workspaces are now unified under Desktops (Terminal + lazy Wayland GUI per VM).")
+                .font(.system(size: theme.pointSize(.micro)))
+                .foregroundStyle(p.secondaryText)
+            Spacer()
+            Button("Open Desktops →") {
+                context.navigate("/desktops")
+            }
+            .buttonStyle(.vesper())
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(p.accent.opacity(0.08))
+        .overlay(alignment: .bottom) { Rectangle().fill(p.border).frame(height: 1) }
     }
 
     private func activeCodingChatsStrip(_ chats: [API.ChatSession]) -> some View {
