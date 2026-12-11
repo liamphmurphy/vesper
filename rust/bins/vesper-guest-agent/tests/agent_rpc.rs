@@ -89,6 +89,35 @@ async fn exec_pipes() {
     assert_eq!(err.await.unwrap(), "err\n");
 }
 
+#[tokio::test]
+async fn exec_pipes_do_not_hang_on_background_descendants() {
+    let c = new_client();
+    let (exit, out, err) = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut proc = c
+            .start_exec(&ExecReq {
+                argv: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "printf 'ready\\n'; sleep 60 &".into(),
+                ],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        proc.stdin().close().await.unwrap();
+        let out = tokio::spawn(read_all(proc.take_stdout().unwrap()));
+        let err = tokio::spawn(read_all(proc.take_stderr().unwrap()));
+        let exit = proc.wait().await.unwrap();
+        (exit, out.await.unwrap(), err.await.unwrap())
+    })
+    .await
+    .expect("non-PTY exec hung waiting for background child holding stdout/stderr pipes");
+
+    assert_eq!(exit.code, 0);
+    assert_eq!(out, "ready\n");
+    assert_eq!(err, "");
+}
+
 // A bare argv[0] must resolve against the PATH the caller sent, not the
 // agent's own: the run's Nix tools are only on the requested PATH.
 #[tokio::test]

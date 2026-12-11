@@ -408,7 +408,7 @@ pub fn generate_seatbelt_profile(paths: &SeatbeltPaths) -> io::Result<String> {
                  ;; other host temp files are exposed.\n\
                  (allow file-read* file-write*\n\
                    (literal \"{trimmed}/xcrun_db\")\n\
-                   (regex #\"^{escaped}/xcrun_db[.-][A-Za-z0-9._-]+$\")\n\
+                   (regex #\"^{escaped}/xcrun_db[-.][A-Za-z0-9._-]+$\")\n\
                  )\n"
             );
         }
@@ -1477,8 +1477,12 @@ mod tests {
         assert!(profile.contains("(literal \"/Library/Preferences/com.apple.dt.Xcode.plist\")"));
         assert!(profile.contains("(literal \"/private/var/folders/qx/abc123/T/xcrun_db\")"));
         assert!(profile.contains(
-            "(regex #\"^/private/var/folders/qx/abc123/T/xcrun_db[.-][A-Za-z0-9._-]+$\")"
+            "(regex #\"^/private/var/folders/qx/abc123/T/xcrun_db[-.][A-Za-z0-9._-]+$\")"
         ));
+        assert!(
+            !profile.contains("[."),
+            "Seatbelt POSIX ERE rejects '[.' as an unterminated collating element"
+        );
         assert!(profile.contains("/Users/alice/.ssh"));
         assert!(profile.contains("/Users/alice/.aws"));
         assert!(profile.contains("/Users/alice/Library/Keychains"));
@@ -1512,6 +1516,11 @@ mod tests {
             darwin_user_temp_dir: None,
         })
         .expect("generate production-layout profile");
+
+        assert!(
+            !prod_profile.contains("[."),
+            "Seatbelt POSIX ERE rejects '[.' as an unterminated collating element"
+        );
 
         let deny_pos = prod_profile
             .find("(deny file-read* file-write*")
@@ -1908,6 +1917,47 @@ mod tests {
         assert!(
             dead,
             "grandchild pid {gpid} survived process-group cancellation"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sandbox_exec_compiles_profile_with_xcrun_cache_block() {
+        if !Path::new(SANDBOX_EXEC_BIN).is_file() {
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        let cache = tmp.path().join("cache");
+        let exec_tmp = tmp.path().join("tmp");
+        let fake_home = tmp.path().join("home");
+        let xcrun_cache_dir = tmp.path().join("darwin-user-temp");
+        for d in [&ws, &cache, &exec_tmp, &fake_home, &xcrun_cache_dir] {
+            fs::create_dir_all(d).expect("mkdir");
+        }
+        let profile = generate_seatbelt_profile(&SeatbeltPaths {
+            workspace_dir: ws,
+            repo_cache_dir: cache,
+            tmp_dir: exec_tmp,
+            fake_home_dir: fake_home,
+            host_home_dir: std::env::var_os("HOME").map(PathBuf::from),
+            darwin_user_temp_dir: Some(xcrun_cache_dir),
+        })
+        .expect("generate seatbelt profile");
+        assert!(profile.contains("xcrun_db[-.]"));
+        assert!(!profile.contains("[."));
+
+        let out = std::process::Command::new(SANDBOX_EXEC_BIN)
+            .arg("-p")
+            .arg(&profile)
+            .arg("/usr/bin/true")
+            .output()
+            .expect("spawn sandbox-exec");
+        assert!(
+            out.status.success(),
+            "sandbox-exec rejected generated profile (status {:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 
