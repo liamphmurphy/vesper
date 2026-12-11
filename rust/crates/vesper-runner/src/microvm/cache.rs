@@ -75,6 +75,9 @@ pub const DEFAULT_GIT_CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 36
 /// Max single compiled artifact object accepted by the WebDAV build cache (256 MiB).
 pub const MAX_BUILD_CACHE_OBJECT_BYTES: usize = 256 << 20;
 
+/// Max XML request body accepted on WebDAV `PROPFIND` requests (64 KiB).
+const MAX_BUILD_CACHE_PROPFIND_BYTES: usize = 64 << 10;
+
 const MAX_CACHE_BODY_BYTES: usize = 512 << 20;
 const MAX_BEARER_BODY_BYTES: usize = 1 << 20;
 const NIX_KEY_NAME: &str = "vesper-cache-1";
@@ -1265,7 +1268,7 @@ impl CacheStore {
     }
 
     /// Serves the repo-scoped WebDAV build cache (`/build/rust/{*path}`) used
-    /// by `sccache` inside microVMs (`GET`, `HEAD`, `PUT`, `MKCOL`, `DELETE`).
+    /// by `sccache` inside microVMs (`GET`, `HEAD`, `PUT`, `MKCOL`, `PROPFIND`, `DELETE`).
     async fn handle_build_rust(&self, req: Request, raw_path: &str) -> Response {
         let Some(scope) = build_cache_scope_of(&req).cloned() else {
             return text_response(
@@ -1277,10 +1280,11 @@ impl CacheStore {
             return text_response(StatusCode::FORBIDDEN, "invalid build cache scope\n");
         }
 
+        let has_trailing_slash = raw_path.ends_with('/');
         let rel = raw_path
             .strip_prefix("/build/rust")
             .unwrap_or("")
-            .trim_start_matches('/');
+            .trim_matches('/');
         if !is_safe_build_cache_rel(rel) {
             return text_response(StatusCode::BAD_REQUEST, "invalid build cache key\n");
         }
@@ -1337,7 +1341,7 @@ impl CacheStore {
                 }
             }
         } else if method == Method::PUT {
-            if rel.is_empty() {
+            if rel.is_empty() || has_trailing_slash {
                 return text_response(StatusCode::BAD_REQUEST, "missing build cache object key\n");
             }
             let body = match axum::body::to_bytes(
@@ -1389,6 +1393,126 @@ impl CacheStore {
                     format!("mkcol build cache dir: {err}\n"),
                 ),
             }
+        } else if method.as_str() == "PROPFIND" {
+            let depth = req
+                .headers()
+                .get("depth")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("0")
+                .to_ascii_lowercase();
+            match axum::body::to_bytes(
+                req.into_body(),
+                MAX_BUILD_CACHE_PROPFIND_BYTES.saturating_add(1),
+            )
+            .await
+            {
+                Ok(b) if b.len() <= MAX_BUILD_CACHE_PROPFIND_BYTES => {}
+                Ok(_) => {
+                    return text_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "build cache propfind body exceeds 64 KiB limit\n",
+                    );
+                }
+                Err(err) => {
+                    return text_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("read build cache propfind body: {err}\n"),
+                    );
+                }
+            }
+            if depth == "infinity" {
+                return text_response(
+                    StatusCode::FORBIDDEN,
+                    "propfind depth infinity is not supported\n",
+                );
+            }
+            if depth != "0" && depth != "1" {
+                return text_response(StatusCode::BAD_REQUEST, "invalid propfind depth header\n");
+            }
+
+            let (is_dir, content_len, mtime, href) = if rel.is_empty() {
+                let _ = fs::create_dir_all(&repo_root);
+                let mtime = fs::metadata(&repo_root)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(UNIX_EPOCH);
+                let href = if raw_path.ends_with('/') {
+                    raw_path.to_owned()
+                } else {
+                    format!("{raw_path}/")
+                };
+                (true, 0, mtime, href)
+            } else {
+                match fs::metadata(&target_path) {
+                    Ok(meta) => {
+                        let is_dir = meta.is_dir();
+                        let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+                        let href = if is_dir {
+                            if raw_path.ends_with('/') {
+                                raw_path.to_owned()
+                            } else {
+                                format!("{raw_path}/")
+                            }
+                        } else {
+                            raw_path.trim_end_matches('/').to_owned()
+                        };
+                        (is_dir, meta.len(), mtime, href)
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    Err(err) => {
+                        return text_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("stat build cache entry: {err}\n"),
+                        );
+                    }
+                }
+            };
+
+            let mut responses = format_webdav_propfind_entry(&href, is_dir, content_len, mtime);
+            if depth == "1"
+                && is_dir
+                && let Ok(rd) = fs::read_dir(&target_path)
+            {
+                let mut children: Vec<(String, bool, u64, SystemTime)> = Vec::new();
+                for entry in rd.flatten() {
+                    let fname = entry.file_name();
+                    let Some(name_str) = fname.to_str() else {
+                        continue;
+                    };
+                    if name_str.starts_with(".tmp-") || !is_safe_build_cache_rel(name_str) {
+                        continue;
+                    }
+                    let Ok(cmeta) = entry.metadata() else {
+                        continue;
+                    };
+                    let child_is_dir = cmeta.is_dir();
+                    let child_href = if child_is_dir {
+                        format!("{href}{name_str}/")
+                    } else {
+                        format!("{href}{name_str}")
+                    };
+                    let child_mtime = cmeta.modified().unwrap_or(UNIX_EPOCH);
+                    children.push((child_href, child_is_dir, cmeta.len(), child_mtime));
+                }
+                children.sort_by(|a, b| a.0.cmp(&b.0));
+                for (ch_href, ch_dir, ch_len, ch_mtime) in children {
+                    responses.push_str(&format_webdav_propfind_entry(
+                        &ch_href, ch_dir, ch_len, ch_mtime,
+                    ));
+                }
+            }
+
+            let xml = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">{responses}</D:multistatus>"
+            );
+            Response::builder()
+                .status(StatusCode::MULTI_STATUS)
+                .header(CONTENT_TYPE, "application/xml; charset=utf-8")
+                .body(Body::from(xml))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         } else {
             text_response(
                 StatusCode::METHOD_NOT_ALLOWED,
@@ -1920,6 +2044,78 @@ fn is_safe_build_cache_rel(rel: &str) -> bool {
         }
     }
     true
+}
+
+fn xml_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Formats a [`SystemTime`] as an RFC 1123 / HTTP-date UTC string
+/// (e.g. `"Fri, 11 Dec 2026 06:00:00 GMT"`), required by WebDAV
+/// `<D:getlastmodified>` parsers such as `opendal_service_webdav`.
+fn format_http_date(t: SystemTime) -> String {
+    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+
+    let secs = t
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs();
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+
+    // 1970-01-01 was a Thursday (index 4).
+    let weekday = WEEKDAYS[(days + 4).rem_euclid(7) as usize];
+
+    // Howard Hinnant's civil_from_days algorithm (proleptic Gregorian calendar).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    let month_name = MONTHS[(month - 1) as usize];
+
+    format!("{weekday}, {day:02} {month_name} {year:04} {hour:02}:{min:02}:{sec:02} GMT")
+}
+
+fn format_webdav_propfind_entry(
+    raw_href: &str,
+    is_dir: bool,
+    content_len: u64,
+    mtime: SystemTime,
+) -> String {
+    let href = xml_escape(raw_href);
+    let resourcetype = if is_dir { "<D:collection/>" } else { "" };
+    let last_modified = format_http_date(mtime);
+    let content_length_tag = if is_dir {
+        String::new()
+    } else {
+        format!("<D:getcontentlength>{content_len}</D:getcontentlength>")
+    };
+    format!(
+        "<D:response><D:href>{href}</D:href><D:propstat><D:prop><D:resourcetype>{resourcetype}</D:resourcetype><D:getlastmodified>{last_modified}</D:getlastmodified>{content_length_tag}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+    )
 }
 
 fn clean_url_path(raw: &str) -> String {
@@ -3189,5 +3385,261 @@ mod tests {
         assert_eq!(removed, 1);
         assert_eq!(freed, 1024);
         assert!(!art1_path.exists());
+    }
+
+    #[tokio::test]
+    async fn build_cache_webdav_propfind_collections_files_and_http_dates() {
+        assert_eq!(
+            format_http_date(UNIX_EPOCH),
+            "Thu, 01 Jan 1970 00:00:00 GMT"
+        );
+        assert_eq!(
+            format_http_date(UNIX_EPOCH + Duration::from_secs(19_782 * 86_400 + 86_399)),
+            "Thu, 29 Feb 2024 23:59:59 GMT"
+        );
+        let fixed_mtime = UNIX_EPOCH + Duration::from_secs(1_796_968_800);
+        assert_eq!(
+            format_http_date(fixed_mtime),
+            "Fri, 11 Dec 2026 06:00:00 GMT"
+        );
+        assert_eq!(
+            xml_escape("/build/rust/a&b<c>\"'"),
+            "/build/rust/a&amp;b&lt;c&gt;&quot;&apos;"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let cs = Arc::new(
+            CacheStore::new(CacheStoreConfig {
+                dir: dir.path().to_path_buf(),
+                ..CacheStoreConfig::default()
+            })
+            .unwrap(),
+        );
+        let router = Arc::clone(&cs).router();
+        let scope = BuildCacheScope {
+            repo_key: build_cache_repo_hash("https://github.com/acme/sccache-propfind"),
+        };
+        let propfind = Method::from_bytes(b"PROPFIND").unwrap();
+        let mkcol = Method::from_bytes(b"MKCOL").unwrap();
+        let propfind_xml_req = r#"<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>"#;
+
+        // 1. PROPFIND /build/rust/ on a brand-new repo scope auto-creates repo_root
+        // and returns 207 Multi-Status with <D:collection/> and <D:getlastmodified>.
+        let root_resp = router
+            .clone()
+            .oneshot(with_build_cache_scope(
+                Request::builder()
+                    .method(propfind.clone())
+                    .uri("/build/rust/")
+                    .header("Depth", "0")
+                    .body(Body::from(propfind_xml_req))
+                    .unwrap(),
+                scope.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(root_resp.status(), StatusCode::MULTI_STATUS);
+        assert_eq!(
+            root_resp.headers().get(CONTENT_TYPE).unwrap(),
+            "application/xml; charset=utf-8"
+        );
+        let root_xml = read_resp_body(root_resp).await;
+        assert!(
+            root_xml.contains("<D:href>/build/rust/</D:href>"),
+            "{root_xml}"
+        );
+        assert!(
+            root_xml.contains("<D:resourcetype><D:collection/></D:resourcetype>"),
+            "{root_xml}"
+        );
+        assert!(root_xml.contains("<D:getlastmodified>"), "{root_xml}");
+        assert!(root_xml.contains(" GMT</D:getlastmodified>"), "{root_xml}");
+        assert!(!root_xml.contains("<D:getcontentlength>"), "{root_xml}");
+
+        // 2. PROPFIND /build/rust/a/b when missing -> 404 Not Found.
+        let missing_resp = router
+            .clone()
+            .oneshot(with_build_cache_scope(
+                Request::builder()
+                    .method(propfind.clone())
+                    .uri("/build/rust/a/b")
+                    .header("Depth", "0")
+                    .body(Body::from(propfind_xml_req))
+                    .unwrap(),
+                scope.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+
+        // 3. MKCOL /build/rust/a/b (plus idempotent trailing-slash MKCOL /build/rust/a/b/),
+        // then PROPFIND /build/rust/a/b -> 207 Multi-Status with <D:collection/> and <D:getlastmodified>.
+        for mk_uri in ["/build/rust/a/b", "/build/rust/a/b/"] {
+            let mk_resp = router
+                .clone()
+                .oneshot(with_build_cache_scope(
+                    Request::builder()
+                        .method(mkcol.clone())
+                        .uri(mk_uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                    scope.clone(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(mk_resp.status(), StatusCode::CREATED);
+        }
+
+        let dir_resp = router
+            .clone()
+            .oneshot(with_build_cache_scope(
+                Request::builder()
+                    .method(propfind.clone())
+                    .uri("/build/rust/a/b")
+                    .header("Depth", "0")
+                    .body(Body::from(propfind_xml_req))
+                    .unwrap(),
+                scope.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(dir_resp.status(), StatusCode::MULTI_STATUS);
+        let dir_xml = read_resp_body(dir_resp).await;
+        assert!(
+            dir_xml.contains("<D:href>/build/rust/a/b/</D:href>"),
+            "{dir_xml}"
+        );
+        assert!(
+            dir_xml.contains("<D:resourcetype><D:collection/></D:resourcetype>"),
+            "{dir_xml}"
+        );
+        assert!(dir_xml.contains(" GMT</D:getlastmodified>"), "{dir_xml}");
+        assert!(!dir_xml.contains("<D:getcontentlength>"), "{dir_xml}");
+
+        // 4. PUT /build/rust/a/b/obj (123 bytes), then PROPFIND /build/rust/a/b/obj ->
+        // 207 Multi-Status without <D:collection/>, with <D:getlastmodified> and
+        // <D:getcontentlength>123</D:getcontentlength>, followed by GET returning 200 HIT.
+        let payload = vec![0x42u8; 123];
+        let put_resp = router
+            .clone()
+            .oneshot(with_build_cache_scope(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/build/rust/a/b/obj")
+                    .body(Body::from(payload.clone()))
+                    .unwrap(),
+                scope.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(put_resp.status(), StatusCode::CREATED);
+
+        let obj_disk_path = dir
+            .path()
+            .join(CACHE_KIND_BUILD)
+            .join(&scope.repo_key)
+            .join("a/b/obj");
+        set_mtime(&obj_disk_path, fixed_mtime);
+
+        let file_resp = router
+            .clone()
+            .oneshot(with_build_cache_scope(
+                Request::builder()
+                    .method(propfind.clone())
+                    .uri("/build/rust/a/b/obj")
+                    .header("Depth", "0")
+                    .body(Body::from(propfind_xml_req))
+                    .unwrap(),
+                scope.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(file_resp.status(), StatusCode::MULTI_STATUS);
+        let file_xml = read_resp_body(file_resp).await;
+        assert!(
+            file_xml.contains("<D:href>/build/rust/a/b/obj</D:href>"),
+            "{file_xml}"
+        );
+        assert!(
+            file_xml.contains("<D:resourcetype></D:resourcetype>"),
+            "{file_xml}"
+        );
+        assert!(!file_xml.contains("<D:collection/>"), "{file_xml}");
+        assert!(
+            file_xml
+                .contains("<D:getlastmodified>Fri, 11 Dec 2026 06:00:00 GMT</D:getlastmodified>"),
+            "{file_xml}"
+        );
+        assert!(
+            file_xml.contains("<D:getcontentlength>123</D:getcontentlength>"),
+            "{file_xml}"
+        );
+
+        let get_resp = router
+            .clone()
+            .oneshot(with_build_cache_scope(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/build/rust/a/b/obj")
+                    .body(Body::empty())
+                    .unwrap(),
+                scope.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        assert_eq!(get_resp.headers().get(&HEADER_VESPER_CACHE).unwrap(), "HIT");
+        let get_bytes = axum::body::to_bytes(get_resp.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(get_bytes.as_ref(), payload.as_slice());
+
+        // 5. Depth: 1 includes direct children; Depth: infinity is rejected (403);
+        // oversized PROPFIND body (> 64 KiB) returns 413 Payload Too Large.
+        let depth1_resp = router
+            .clone()
+            .oneshot(with_build_cache_scope(
+                Request::builder()
+                    .method(propfind.clone())
+                    .uri("/build/rust/a/b/")
+                    .header("Depth", "1")
+                    .body(Body::empty())
+                    .unwrap(),
+                scope.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(depth1_resp.status(), StatusCode::MULTI_STATUS);
+        let depth1_xml = read_resp_body(depth1_resp).await;
+        assert!(depth1_xml.contains("<D:href>/build/rust/a/b/</D:href>"));
+        assert!(depth1_xml.contains("<D:href>/build/rust/a/b/obj</D:href>"));
+
+        let inf_resp = router
+            .clone()
+            .oneshot(with_build_cache_scope(
+                Request::builder()
+                    .method(propfind.clone())
+                    .uri("/build/rust/")
+                    .header("Depth", "infinity")
+                    .body(Body::empty())
+                    .unwrap(),
+                scope.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(inf_resp.status(), StatusCode::FORBIDDEN);
+
+        let huge_resp = router
+            .oneshot(with_build_cache_scope(
+                Request::builder()
+                    .method(propfind)
+                    .uri("/build/rust/")
+                    .body(Body::from(vec![b'x'; MAX_BUILD_CACHE_PROPFIND_BYTES + 1]))
+                    .unwrap(),
+                scope,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(huge_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 }
