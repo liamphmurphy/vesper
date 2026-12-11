@@ -352,8 +352,8 @@ async fn fuse_semantic(
         }
         let k = fuse_kind(&h.target);
         let key = format!("{k}:{id}");
-        if !hit_idx.contains_key(&key) {
-            hit_idx.insert(key, i);
+        if let std::collections::hash_map::Entry::Vacant(slot) = hit_idx.entry(key) {
+            slot.insert(i);
             lex_by_kind
                 .entry(k.to_owned())
                 .or_default()
