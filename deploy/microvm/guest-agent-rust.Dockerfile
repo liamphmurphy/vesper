@@ -19,6 +19,7 @@ COPY vesper-sandbox ./vesper-sandbox
 COPY vesper-transport ./vesper-transport
 COPY vesper-app-core ./vesper-app-core
 COPY vesper-tui ./vesper-tui
+COPY xtask ./xtask
 
 RUN RUSTFLAGS="-C target-feature=+crt-static" \
     cargo build \
