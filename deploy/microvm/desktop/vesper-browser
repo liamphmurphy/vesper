@@ -1,0 +1,3 @@
+#!/bin/sh
+# Launches Chromium natively on Wayland inside the unprivileged desktop microVM.
+exec chromium --no-sandbox --ozone-platform=wayland --disable-gpu-sandbox "$@"

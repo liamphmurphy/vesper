@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_menu>
+  <menu id="root-menu" label="Vesper Desktop">
+    <item label="Applications">
+      <action name="Execute" command="sh -c 'pkill -x wofi || wofi --show drun --conf /etc/xdg/wofi/config --style /etc/xdg/wofi/style.css'"/>
+    </item>
+    <separator/>
+    <item label="Terminal">
+      <action name="Execute" command="foot"/>
+    </item>
+    <item label="Chromium Browser">
+      <action name="Execute" command="vesper-browser"/>
+    </item>
+    <item label="Files">
+      <action name="Execute" command="thunar"/>
+    </item>
+    <item label="Text Editor">
+      <action name="Execute" command="mousepad"/>
+    </item>
+    <separator/>
+    <item label="Reconfigure">
+      <action name="Reconfigure"/>
+    </item>
+  </menu>
+</openbox_menu>

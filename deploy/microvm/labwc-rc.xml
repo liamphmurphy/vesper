@@ -2,12 +2,12 @@
 <labwc_config>
   <core>
     <decoration>server</decoration>
-    <gap>4</gap>
+    <gap>6</gap>
     <adaptiveSync>no</adaptiveSync>
   </core>
   <theme>
-    <name>Adwaita-dark</name>
-    <cornerRadius>6</cornerRadius>
+    <name>VesperDark</name>
+    <cornerRadius>8</cornerRadius>
     <font name="DejaVu Sans" size="10"/>
   </theme>
   <keyboard>
@@ -16,7 +16,16 @@
       <action name="Execute" command="foot"/>
     </keybind>
     <keybind key="W-b">
-      <action name="Execute" command="chromium --no-sandbox"/>
+      <action name="Execute" command="vesper-browser"/>
+    </keybind>
+    <keybind key="W-e">
+      <action name="Execute" command="thunar"/>
+    </keybind>
+    <keybind key="W-d">
+      <action name="Execute" command="sh -c 'pkill -x wofi || wofi --show drun --conf /etc/xdg/wofi/config --style /etc/xdg/wofi/style.css'"/>
+    </keybind>
+    <keybind key="W-space">
+      <action name="Execute" command="sh -c 'pkill -x wofi || wofi --show drun --conf /etc/xdg/wofi/config --style /etc/xdg/wofi/style.css'"/>
     </keybind>
     <keybind key="A-F4">
       <action name="Close"/>

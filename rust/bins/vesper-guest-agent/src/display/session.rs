@@ -25,7 +25,8 @@ use vesper_guest_proto::display::{
 use crate::display::wayland::{DisplayBackend, DisplayGeometry};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const CAPTURE_POLL_WAIT: Duration = Duration::from_millis(4);
+const KEYFRAME_POLL_WAIT: Duration = Duration::from_millis(50);
 const ADAPTIVE_JPEG_QUALITY: u8 = 78;
 const AUDIO_SAMPLE_RATE: u32 = 48_000;
 const AUDIO_CHANNELS: u8 = 2;
@@ -230,12 +231,19 @@ pub async fn serve_display_conn<C>(
         let mut active_encoding = preferred_encoding;
         let mut drop_streak: u32 = 0;
         let mut smooth_streak: u32 = 0;
-        let mut last_capture = std::time::Instant::now()
-            .checked_sub(FRAME_INTERVAL)
-            .unwrap_or_else(std::time::Instant::now);
 
         while !worker_cancel.is_cancelled() {
             // Drain all pending control/input commands first for lowest input latency.
+            // Coalesce back-to-back PointerMove events (flushing before any click,
+            // scroll, key, or resize so relative ordering is preserved).
+            let mut pending_move: Option<(u32, u32, u32, u32)> = None;
+            let flush_move =
+                |backend: &mut Box<dyn DisplayBackend>,
+                 pending: &mut Option<(u32, u32, u32, u32)>| {
+                    if let Some((x, y, extent_w, extent_h)) = pending.take() {
+                        let _ = backend.pointer_move(x, y, extent_w, extent_h);
+                    }
+                };
             loop {
                 match cmd_rx.try_recv() {
                     Ok(WorkerCmd::Shutdown) => return,
@@ -248,6 +256,7 @@ pub async fn serve_display_conn<C>(
                         scale_x100,
                         reply,
                     }) => {
+                        flush_move(&mut backend, &mut pending_move);
                         let res = backend.resize(width, height, scale_x100);
                         if res.is_ok() {
                             worker_keyframe.store(true, Ordering::SeqCst);
@@ -260,18 +269,21 @@ pub async fn serve_display_conn<C>(
                         extent_w,
                         extent_h,
                     }) => {
-                        let _ = backend.pointer_move(x, y, extent_w, extent_h);
+                        pending_move = Some((x, y, extent_w, extent_h));
                     }
                     Ok(WorkerCmd::PointerButton { button, pressed }) => {
+                        flush_move(&mut backend, &mut pending_move);
                         let _ = backend.pointer_button(button, pressed);
                     }
                     Ok(WorkerCmd::PointerScroll { axis, delta_120 }) => {
+                        flush_move(&mut backend, &mut pending_move);
                         let _ = backend.pointer_scroll(axis, delta_120);
                     }
                     Ok(WorkerCmd::KeyEvent {
                         evdev_keycode,
                         pressed,
                     }) => {
+                        flush_move(&mut backend, &mut pending_move);
                         let _ = backend.key_event(evdev_keycode, pressed);
                     }
                     Ok(WorkerCmd::Modifiers {
@@ -280,6 +292,7 @@ pub async fn serve_display_conn<C>(
                         locked,
                         group,
                     }) => {
+                        flush_move(&mut backend, &mut pending_move);
                         let _ = backend.modifiers(depressed, latched, locked, group);
                     }
                     Ok(WorkerCmd::ClipboardSet { mime_type, data }) => {
@@ -289,69 +302,78 @@ pub async fn serve_display_conn<C>(
                     Err(mpsc::error::TryRecvError::Disconnected) => return,
                 }
             }
+            flush_move(&mut backend, &mut pending_move);
 
-            // Poll guest clipboard changes.
+            // Poll guest clipboard changes (non-blocking).
             if let Ok(Some((mime_type, data))) = backend.poll_clipboard() {
                 let _ =
                     worker_ctrl_tx.try_send(DisplayServerMsg::ClipboardData { mime_type, data });
             }
 
-            // Capture a frame when paced (60fps) or a keyframe was explicitly requested.
+            // Keep a `copy_with_damage` armed continuously with a short poll budget
+            // so input events are never starved while idle AND frames wake immediately
+            // when the compositor commits damage.
             let need_kf = worker_keyframe.load(Ordering::SeqCst);
-            if need_kf || last_capture.elapsed() >= FRAME_INTERVAL {
-                last_capture = std::time::Instant::now();
-                match backend.capture_frame(need_kf) {
-                    Ok(Some(captured)) => {
-                        worker_keyframe.store(false, Ordering::SeqCst);
-                        seq = seq.saturating_add(1);
-                        let tiles = encode_tiles(captured.tiles, active_encoding);
-                        let msg = DisplayServerMsg::FrameTiles(FrameTiles {
-                            seq,
-                            timestamp_us: captured.timestamp_us,
-                            width: captured.width,
-                            height: captured.height,
-                            scale_x100: captured.scale_x100,
-                            tiles,
-                        });
-                        // Drop stale frames if the outbound channel is full (backpressure),
-                        // preserve keyframe requests, and adapt down to JPEG on sustained
-                        // WAN congestion when the viewer advertised CAP_JPEG.
-                        if worker_frame_tx.try_send(msg).is_err() {
-                            if need_kf {
-                                worker_keyframe.store(true, Ordering::SeqCst);
-                            }
-                            smooth_streak = 0;
-                            drop_streak = drop_streak.saturating_add(1);
-                            if can_adapt_jpeg
-                                && drop_streak >= 3
-                                && matches!(
-                                    active_encoding,
-                                    TileEncoding::RawBgra | TileEncoding::ZlibBgra
-                                )
-                            {
-                                active_encoding = TileEncoding::Jpeg;
-                                drop_streak = 0;
-                            }
-                        } else {
+            let poll_wait = if need_kf {
+                KEYFRAME_POLL_WAIT
+            } else {
+                CAPTURE_POLL_WAIT
+            };
+            let poll_start = std::time::Instant::now();
+            match backend.capture_frame_poll(need_kf, poll_wait) {
+                Ok(Some(captured)) => {
+                    worker_keyframe.store(false, Ordering::SeqCst);
+                    seq = seq.saturating_add(1);
+                    let tiles = encode_tiles(captured.tiles, active_encoding);
+                    let msg = DisplayServerMsg::FrameTiles(FrameTiles {
+                        seq,
+                        timestamp_us: captured.timestamp_us,
+                        width: captured.width,
+                        height: captured.height,
+                        scale_x100: captured.scale_x100,
+                        tiles,
+                    });
+                    // Drop stale frames if the outbound channel is full (backpressure),
+                    // ALWAYS request a full keyframe so missed delta tiles cannot leave
+                    // ghost cursors or stale regions, and adapt down to JPEG on sustained
+                    // congestion when the viewer advertised CAP_JPEG.
+                    if worker_frame_tx.try_send(msg).is_err() {
+                        worker_keyframe.store(true, Ordering::SeqCst);
+                        smooth_streak = 0;
+                        drop_streak = drop_streak.saturating_add(1);
+                        if can_adapt_jpeg
+                            && drop_streak >= 3
+                            && matches!(
+                                active_encoding,
+                                TileEncoding::RawBgra | TileEncoding::ZlibBgra
+                            )
+                        {
+                            active_encoding = TileEncoding::Jpeg;
                             drop_streak = 0;
-                            smooth_streak = smooth_streak.saturating_add(1);
-                            if smooth_streak >= 120 && active_encoding != preferred_encoding {
-                                active_encoding = preferred_encoding;
-                                smooth_streak = 0;
-                            }
+                        }
+                    } else {
+                        drop_streak = 0;
+                        smooth_streak = smooth_streak.saturating_add(1);
+                        if smooth_streak >= 120 && active_encoding != preferred_encoding {
+                            active_encoding = preferred_encoding;
+                            smooth_streak = 0;
                         }
                     }
-                    Ok(None) => {}
-                    Err(e) => {
-                        let _ = worker_ctrl_tx.try_send(DisplayServerMsg::ErrorNotice {
-                            code: 500,
-                            message: e,
-                        });
-                        std::thread::sleep(Duration::from_millis(100));
+                }
+                Ok(None) => {
+                    // Avoid busy-spinning when a mock backend returns immediately without blocking.
+                    if poll_start.elapsed() < Duration::from_millis(1) {
+                        std::thread::sleep(Duration::from_millis(2));
                     }
                 }
-            } else {
-                std::thread::sleep(Duration::from_millis(2));
+                Err(e) => {
+                    worker_keyframe.store(true, Ordering::SeqCst);
+                    let _ = worker_ctrl_tx.try_send(DisplayServerMsg::ErrorNotice {
+                        code: 500,
+                        message: e,
+                    });
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
         }
     });

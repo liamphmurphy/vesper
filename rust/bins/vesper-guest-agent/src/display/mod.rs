@@ -352,6 +352,29 @@ fn prepare_runtime_dir(dir: &PathBuf) -> Result<(), String> {
 
 fn spawn_labwc(bin: &str, info: &DesktopRuntimeInfo, log_path: &Path) -> Result<Child, String> {
     let mut cmd = tokio::process::Command::new(bin);
+    // Use system defaults in `/etc/xdg/labwc` when the user has not created
+    // their own `~/.config/labwc/rc.xml`, while keeping `XDG_CONFIG_HOME`
+    // pointed at writable `/home/node/.config` so launched apps (Chromium,
+    // Thunar, Mousepad) can persist settings onto the ext4 home overlay.
+    let user_labwc_rc = Path::new("/home/node/.config/labwc/rc.xml");
+    let sys_labwc_dir = Path::new("/etc/xdg/labwc");
+    if !user_labwc_rc.exists() && sys_labwc_dir.is_dir() {
+        cmd.arg("-C").arg(sys_labwc_dir);
+    }
+    let _ = std::fs::create_dir_all("/home/node/.config");
+    let _ = std::fs::create_dir_all("/home/node/.cache");
+    #[cfg(target_os = "linux")]
+    {
+        if unsafe { libc::geteuid() } == 0 {
+            for dir in ["/home/node/.config", "/home/node/.cache"] {
+                if let Ok(cpath) = std::ffi::CString::new(dir) {
+                    // SAFETY: valid NUL-terminated path for chown(2).
+                    let _ = unsafe { libc::chown(cpath.as_ptr(), 1000, 1000) };
+                }
+            }
+        }
+    }
+
     // Explicitly remove WAYLAND_DISPLAY: wlroots/labwc must bind a fresh
     // headless socket (`wayland-0`) rather than trying to nest inside a parent
     // Wayland display.
@@ -362,7 +385,12 @@ fn spawn_labwc(bin: &str, info: &DesktopRuntimeInfo, log_path: &Path) -> Result<
         .env("WLR_HEADLESS_OUTPUTS", "1")
         .env("WLR_NO_HARDWARE_CURSORS", "1")
         .env("LIBSEAT_BACKEND", "noop")
-        .env("XDG_CONFIG_HOME", "/etc/xdg")
+        .env("XDG_CONFIG_HOME", "/home/node/.config")
+        .env("XDG_CONFIG_DIRS", "/etc/xdg")
+        .env("XDG_CURRENT_DESKTOP", "labwc")
+        .env("GDK_BACKEND", "wayland")
+        .env("QT_QPA_PLATFORM", "wayland")
+        .env("MOZ_ENABLE_WAYLAND", "1")
         .env("XDG_RUNTIME_DIR", &info.runtime_dir)
         .env("HOME", "/home/node")
         .env("USER", "node")
@@ -450,6 +478,10 @@ fn spawn_session_cmd(script: &str, info: &DesktopRuntimeInfo) -> Result<Child, S
     cmd.arg("-lc")
         .arg(script)
         .env("XDG_RUNTIME_DIR", &info.runtime_dir)
+        .env("XDG_CONFIG_HOME", "/home/node/.config")
+        .env("XDG_CONFIG_DIRS", "/etc/xdg")
+        .env("XDG_CURRENT_DESKTOP", "labwc")
+        .env("GDK_BACKEND", "wayland")
         .env("WAYLAND_DISPLAY", &info.wayland_display)
         .env("HOME", "/home/node")
         .env("USER", "node")

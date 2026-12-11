@@ -48,10 +48,10 @@ USER root
 # - labwc: lightweight wlroots stacking compositor (screencopy, output-management,
 #   virtual-pointer, virtual-keyboard, data-control clipboard); built from
 #   source in labwc-builder above, so only its runtime libraries are listed
-# - foot: lightweight native Wayland terminal (no OpenGL required under pixman)
+# - waybar + swaybg + wofi: native Wayland taskbar, wallpaper, and app launcher
+# - foot + thunar + mousepad + chromium: terminal, file manager, editor, browser
 # - xwayland + dbus-user-session + fonts + icons: desktop app compatibility
-# - chromium: headed browser for live web dev & Co-Pilot workflows
-# - pipewire / wireplumber: audio pipeline (ready for PORT_DISPLAY Opus streaming)
+# - pipewire / wireplumber: audio pipeline (ready for PORT_DISPLAY audio streaming)
 #
 # dbus-user-session depends on libpam-systemd, which pulls in systemd-sysv and
 # replaces /sbin/init (the vesper-guest-agent from the base rootfs) with a
@@ -65,6 +65,11 @@ RUN cp /sbin/init /tmp/vesper-guest-agent \
       libxcb-icccm4 libxml2 libglib2.0-0 libcairo2 libpango-1.0-0 \
       libpangocairo-1.0-0 libpng16-16 librsvg2-2 \
       foot \
+      waybar \
+      swaybg \
+      wofi \
+      thunar \
+      mousepad \
       xwayland \
       dbus-user-session \
       xdg-utils \
@@ -89,10 +94,42 @@ COPY --from=labwc-builder /out/usr/ /usr/
 # Fail the build if any labwc shared library is missing from the list above.
 RUN ! ldd /usr/bin/labwc | grep -q 'not found'
 
-# Default labwc configuration (dark theme, clean decorations, keyboard shortcuts).
-RUN mkdir -p /etc/xdg/labwc /run/user/1000 \
+# Default labwc + Wayland desktop shell configuration (dark theme, taskbar,
+# wallpaper, app launcher, right-click menu, styled terminal, and Wayland Chromium).
+RUN mkdir -p /etc/xdg/labwc /etc/xdg/waybar /etc/xdg/wofi /etc/xdg/foot \
+             /etc/gtk-3.0 /usr/share/themes/VesperDark/openbox-3 \
+             /usr/share/vesper /usr/share/applications /run/user/1000 \
  && chmod 0700 /run/user/1000 \
- && chown 1000:1000 /run/user/1000
+ && chown 1000:1000 /run/user/1000 \
+ && python3 -c "import numpy as np; from PIL import Image; \
+w, h = 1920, 1080; \
+y, x = np.mgrid[0:h, 0:w].astype(np.float32); \
+nx, ny = x / w, y / h; \
+glow1 = np.exp(-(((nx - 0.22) ** 2) / 0.14 + ((ny - 0.18) ** 2) / 0.16)); \
+glow2 = np.exp(-(((nx - 0.80) ** 2) / 0.18 + ((ny - 0.82) ** 2) / 0.20)); \
+r = np.clip(14 + 10 * ny + 18 * glow1 + 26 * glow2, 0, 255); \
+g = np.clip(18 + 12 * ny + 32 * glow1 + 18 * glow2, 0, 255); \
+b = np.clip(28 + 18 * ny + 64 * glow1 + 48 * glow2, 0, 255); \
+img = np.stack([r, g, b], axis=-1).astype(np.uint8); \
+Image.fromarray(img, mode='RGB').save('/usr/share/vesper/wallpaper.png', optimize=True)"
 
 COPY labwc-rc.xml /etc/xdg/labwc/rc.xml
-RUN chmod 0644 /etc/xdg/labwc/rc.xml
+COPY desktop/labwc-menu.xml /etc/xdg/labwc/menu.xml
+COPY desktop/labwc-autostart /etc/xdg/labwc/autostart
+COPY desktop/themerc /usr/share/themes/VesperDark/openbox-3/themerc
+COPY desktop/waybar-config.json /etc/xdg/waybar/config
+COPY desktop/waybar-style.css /etc/xdg/waybar/style.css
+COPY desktop/wofi-config /etc/xdg/wofi/config
+COPY desktop/wofi-style.css /etc/xdg/wofi/style.css
+COPY desktop/foot.ini /etc/xdg/foot/foot.ini
+COPY desktop/gtk3-settings.ini /etc/gtk-3.0/settings.ini
+COPY desktop/vesper-browser /usr/local/bin/vesper-browser
+COPY desktop/vesper-chromium.desktop /usr/share/applications/vesper-chromium.desktop
+RUN chmod 0644 /etc/xdg/labwc/rc.xml /etc/xdg/labwc/menu.xml \
+               /usr/share/themes/VesperDark/openbox-3/themerc \
+               /etc/xdg/waybar/config /etc/xdg/waybar/style.css \
+               /etc/xdg/wofi/config /etc/xdg/wofi/style.css \
+               /etc/xdg/foot/foot.ini /etc/gtk-3.0/settings.ini \
+               /usr/share/applications/vesper-chromium.desktop \
+               /usr/share/vesper/wallpaper.png \
+ && chmod 0755 /etc/xdg/labwc/autostart /usr/local/bin/vesper-browser

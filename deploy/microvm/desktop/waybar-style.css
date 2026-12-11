@@ -1,0 +1,84 @@
+* {
+  font-family: "DejaVu Sans", sans-serif;
+  font-size: 12px;
+  border: none;
+  border-radius: 0;
+  min-height: 0;
+}
+
+window#waybar {
+  background-color: rgba(18, 22, 33, 0.94);
+  color: #e2e8f0;
+  border-bottom: 1px solid #283247;
+}
+
+#custom-launcher,
+#custom-terminal,
+#custom-browser,
+#custom-files {
+  margin: 4px 2px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background-color: #20283b;
+  color: #dce5f2;
+}
+
+#custom-launcher {
+  margin-left: 8px;
+  background-color: #2563eb;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+#custom-launcher:hover {
+  background-color: #3b82f6;
+}
+
+#custom-terminal:hover,
+#custom-browser:hover,
+#custom-files:hover {
+  background-color: #2c3852;
+}
+
+#taskbar {
+  margin: 4px 6px;
+}
+
+#taskbar button {
+  padding: 0 10px;
+  margin-right: 4px;
+  border-radius: 6px;
+  background-color: #1c2333;
+  color: #b7c4d8;
+}
+
+#taskbar button:hover {
+  background-color: #273248;
+  color: #f1f5f9;
+}
+
+#taskbar button.active {
+  background-color: #2b4470;
+  color: #ffffff;
+  border: 1px solid #3b82f6;
+}
+
+#taskbar button.minimized {
+  opacity: 0.55;
+}
+
+#cpu,
+#memory,
+#clock {
+  margin: 4px 3px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background-color: #1c2333;
+  color: #cbd5e1;
+}
+
+#clock {
+  margin-right: 8px;
+  color: #f1f5f9;
+  font-weight: 600;
+}

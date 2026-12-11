@@ -1,0 +1,14 @@
+#!/bin/sh
+# Autostarted by labwc on headless desktop boot.
+
+if command -v swaybg >/dev/null 2>&1; then
+  if [ -f /usr/share/vesper/wallpaper.png ]; then
+    swaybg -i /usr/share/vesper/wallpaper.png -m fill >/dev/null 2>&1 &
+  else
+    swaybg -c '#121723' >/dev/null 2>&1 &
+  fi
+fi
+
+if command -v waybar >/dev/null 2>&1; then
+  waybar -c /etc/xdg/waybar/config -s /etc/xdg/waybar/style.css >/dev/null 2>&1 &
+fi
