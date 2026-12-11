@@ -23,17 +23,20 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
+use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_core::auth::SESSION_COOKIE;
+use vesper_guest_proto::display::{DISPLAY_HEADER_SIZE, MAX_DISPLAY_FRAME_SIZE};
 
 use super::execution::Ctx;
 use super::prepare::SSH_KEY_ENV;
 use super::runner_lifecycle::Runner;
 use super::sandbox_shared::{DevPty, DevWorkspaceBackend};
 use super::subagent_worktree::last_lines;
+use crate::microvm::driver::ByteStream;
 use crate::store::dev_workspace::{
     self as qdw, ClaimDevWorkspaceActionRow, UpdateDevWorkspaceStateParams,
 };
@@ -233,6 +236,11 @@ fn parse_term_dimensions(query: Option<&str>) -> (i32, i32) {
     (cols, rows)
 }
 
+/// Factory callback opening a live `PORT_DISPLAY` byte stream for Step Into Run GUI.
+pub(crate) type OpenDisplayFn = Arc<
+    dyn Fn(CancellationToken) -> BoxFuture<'static, io::Result<Box<dyn ByteStream>>> + Send + Sync,
+>;
+
 /// Builds the `/ws` HTTP router shared by dev workspaces and Step Into Run
 /// terminal sessions, enforcing allowed `Origin` headers and session cookies
 /// before upgrading the WebSocket.
@@ -242,19 +250,162 @@ pub(crate) fn terminal_router(
     attach_err_prefix: &'static str,
     open_pty: OpenPtyFn,
 ) -> Router {
+    terminal_router_with_display(origins, auth, attach_err_prefix, open_pty, None)
+}
+
+/// Builds `/ws` plus optional `/display` (live `PORT_DISPLAY` binary relay)
+/// sharing the same Origin and session cookie gate.
+pub(crate) fn terminal_router_with_display(
+    origins: Vec<String>,
+    auth: Option<Arc<dyn TerminalAuth>>,
+    attach_err_prefix: &'static str,
+    open_pty: OpenPtyFn,
+    open_display: Option<OpenDisplayFn>,
+) -> Router {
     let origins = Arc::new(origins);
-    Router::new().route(
+    let ws_origins = Arc::clone(&origins);
+    let ws_auth = auth.clone();
+    let mut router = Router::new().route(
         "/ws",
         get(move |req: Request| {
-            let origins = Arc::clone(&origins);
-            let auth = auth.clone();
+            let origins = Arc::clone(&ws_origins);
+            let auth = ws_auth.clone();
             let open_pty = Arc::clone(&open_pty);
             async move {
                 handle_terminal_ws(req, &origins, auth.as_deref(), attach_err_prefix, open_pty)
                     .await
             }
         }),
-    )
+    );
+    if let Some(open_display) = open_display {
+        router = router.route(
+            "/display",
+            get(move |req: Request| {
+                let origins = Arc::clone(&origins);
+                let auth = auth.clone();
+                let open_display = Arc::clone(&open_display);
+                async move { handle_display_ws(req, &origins, auth.as_deref(), open_display).await }
+            }),
+        );
+    }
+    router
+}
+
+async fn handle_display_ws(
+    req: Request,
+    origins: &[String],
+    auth: Option<&dyn TerminalAuth>,
+    open_display: OpenDisplayFn,
+) -> Response {
+    let (mut parts, _body) = req.into_parts();
+    let origin = parts
+        .headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !origins.iter().any(|allowed| allowed == origin) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let Some(token) = extract_session_cookie(&parts.headers) else {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    };
+    let Some(auth) = auth else {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    };
+    if !auth.valid_session(token).await {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let ws = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+        Ok(ws) => ws,
+        Err(rej) => return rej.into_response(),
+    };
+    ws.on_upgrade(move |mut socket| async move {
+        let cancel = CancellationToken::new();
+        match open_display(cancel).await {
+            Ok(stream) => pump_display_websocket(socket, stream).await,
+            Err(err) => {
+                if let Ok(notice) = vesper_guest_proto::display::encode_server_msg(
+                    &vesper_guest_proto::display::DisplayServerMsg::ErrorNotice {
+                        code: 503,
+                        message: err.to_string(),
+                    },
+                ) {
+                    let _ = socket.send(Message::Binary(notice)).await;
+                }
+                let _ = socket.send(Message::Close(None)).await;
+            }
+        }
+    })
+}
+
+/// Reads one complete `PORT_DISPLAY` 6-byte-framed binary envelope from `r`.
+pub async fn read_raw_display_envelope<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R,
+) -> io::Result<Vec<u8>> {
+    let mut hdr = [0u8; DISPLAY_HEADER_SIZE];
+    r.read_exact(&mut hdr).await?;
+    let len = u32::from_be_bytes([hdr[2], hdr[3], hdr[4], hdr[5]]) as usize;
+    if len > MAX_DISPLAY_FRAME_SIZE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("display frame too large ({len} > {MAX_DISPLAY_FRAME_SIZE})"),
+        ));
+    }
+    let mut out = vec![0u8; DISPLAY_HEADER_SIZE + len];
+    out[..DISPLAY_HEADER_SIZE].copy_from_slice(&hdr);
+    if len > 0 {
+        r.read_exact(&mut out[DISPLAY_HEADER_SIZE..]).await?;
+    }
+    Ok(out)
+}
+
+/// Zero-reencode binary WebSocket relay for `PORT_DISPLAY` 6-byte envelopes,
+/// shared between `/api/v1/desktops/{id}/stream` and Step Into Run `/display`.
+pub async fn pump_display_websocket(socket: WebSocket, stream: Box<dyn ByteStream>) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let (mut guest_rd, mut guest_wr) = tokio::io::split(stream);
+
+    let guest_to_ws = async {
+        while let Ok(frame) = read_raw_display_envelope(&mut guest_rd).await {
+            if ws_tx.send(Message::Binary(frame.into())).await.is_err() {
+                break;
+            }
+        }
+        let _ = ws_tx.close().await;
+    };
+
+    let ws_to_guest = async {
+        while let Some(Ok(msg)) = ws_rx.next().await {
+            match msg {
+                Message::Binary(bytes) => {
+                    if bytes.len() < DISPLAY_HEADER_SIZE {
+                        break;
+                    }
+                    let payload_len =
+                        u32::from_be_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as usize;
+                    if payload_len > MAX_DISPLAY_FRAME_SIZE
+                        || DISPLAY_HEADER_SIZE + payload_len != bytes.len()
+                    {
+                        break;
+                    }
+                    if guest_wr.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                    if guest_wr.flush().await.is_err() {
+                        break;
+                    }
+                }
+                Message::Close(_) => break,
+                Message::Ping(_) | Message::Pong(_) | Message::Text(_) => {}
+            }
+        }
+        let _ = guest_wr.shutdown().await;
+    };
+
+    tokio::select! {
+        () = guest_to_ws => {}
+        () = ws_to_guest => {}
+    }
 }
 
 async fn handle_terminal_ws(

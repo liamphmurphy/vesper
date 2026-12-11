@@ -179,6 +179,7 @@ impl AppState {
         let services = Arc::new(ApplicationServices::new(
             ApplicationServicesConfig::new(pool.clone()).with_blobs(Some(Arc::clone(&blobs))),
         ));
+        let desktop_vm = Arc::new(tokio::sync::RwLock::new(None));
         let mcp_deps = vesper_mcp::Deps::new_with_services(
             pool.clone(),
             Arc::clone(&runs),
@@ -186,7 +187,8 @@ impl AppState {
             Arc::clone(&services),
         )
         .with_blobs(Arc::clone(&blobs))
-        .with_version(Arc::clone(&version));
+        .with_version(Arc::clone(&version))
+        .with_desktop_vm(Arc::clone(&desktop_vm));
         let checks: Vec<(String, Arc<dyn Pinger>)> = vec![
             ("postgres".to_owned(), Arc::new(pool.clone())),
             ("s3".to_owned(), Arc::clone(&blobs) as Arc<dyn Pinger>),
@@ -216,7 +218,7 @@ impl AppState {
             nixpkgs_resolver: None,
             custom_app_nix_scratch_dir: None,
             custom_app_vm: Arc::new(tokio::sync::RwLock::new(None)),
-            desktop_vm: Arc::new(tokio::sync::RwLock::new(None)),
+            desktop_vm,
             nixpkgs_rev_hook: Arc::new(std::sync::RwLock::new(None)),
             semantic: None,
             folder_sync: None,

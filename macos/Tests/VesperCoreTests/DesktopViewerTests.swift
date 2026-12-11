@@ -89,6 +89,39 @@ final class DesktopViewerTests: XCTestCase {
             dtPtyWsUrl(baseUrl: "http://127.0.0.1:8000", desktopId: "dt-1", cols: 120, rows: 36),
             "ws://127.0.0.1:8000/api/v1/desktops/dt-1/pty?cols=120&rows=36"
         )
+        XCTAssertEqual(
+            dtStepIntoRunDisplayWsUrl(terminalUrl: "ws://127.0.0.1:49100/ws?cols=120&rows=36"),
+            "ws://127.0.0.1:49100/display"
+        )
+        let wanHello = dtEncodeClientHelloWithOptions(
+            width: 1280,
+            height: 800,
+            scaleX100: 200,
+            preferredEncoding: 2,
+            enableAudio: true
+        )
+        XCTAssertEqual(wanHello.first, 0x81)
+        XCTAssertEqual(wanHello[6 + 12], 2)
+
+        let png = try decoder.framebufferPng()
+        XCTAssertTrue(png.starts(with: Data([0x89, 0x50, 0x4E, 0x47])))
+
+        // AudioPacket (48kHz stereo PCM S16LE)
+        var audio = Data([0x05, 0x00, 0x00, 0x00, 0x00, 0x18]) // 24 bytes payload (20 hdr + 4 pcm)
+        audio.append(contentsOf: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x2B]) // ts 555
+        audio.append(contentsOf: [0x00, 0x00, 0xBB, 0x80]) // 48000 Hz
+        audio.append(contentsOf: [0x02, 0x01, 0x00, 0x00]) // 2ch, PCM S16LE, reserved
+        audio.append(contentsOf: [0x00, 0x00, 0x00, 0x04]) // 4 bytes
+        audio.append(contentsOf: [0x01, 0x02, 0x03, 0x04])
+        let audioEvent = try decoder.applyServerFrame(raw: audio)
+        guard case .audioPacket(let ts, let rate, let ch, let codec, let pcm) = audioEvent else {
+            return XCTFail("expected audioPacket, got \(audioEvent)")
+        }
+        XCTAssertEqual(ts, 555)
+        XCTAssertEqual(rate, 48_000)
+        XCTAssertEqual(ch, 2)
+        XCTAssertEqual(codec, 1)
+        XCTAssertEqual(pcm, Data([0x01, 0x02, 0x03, 0x04]))
     }
 
     func testDesktopListDTODecodesServerJSON() throws {

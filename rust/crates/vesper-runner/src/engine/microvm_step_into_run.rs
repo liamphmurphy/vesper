@@ -242,6 +242,19 @@ impl RunPtyBackend for MicroVm {
     ) -> BoxFuture<'a, ScriptOutcome> {
         Box::pin(MicroVm::exec_run_git(self, ctx, run_id, work_dir, script))
     }
+
+    fn open_run_display_stream<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        width: u32,
+        height: u32,
+        scale_x100: u16,
+    ) -> BoxFuture<'a, io::Result<Box<dyn ByteStream>>> {
+        Box::pin(MicroVm::open_run_display_stream(
+            self, ctx, run_id, width, height, scale_x100,
+        ))
+    }
 }
 
 #[cfg(test)]

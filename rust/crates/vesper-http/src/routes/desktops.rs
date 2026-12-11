@@ -6,25 +6,25 @@
 //! verbatim between the native viewer (`vesper-client` / Swift `MTKView`) and the
 //! runner's OS-agnostic `Box<dyn ByteStream>`.
 
+use std::io::Cursor;
 use std::sync::Arc;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path, Query, State};
-use axum::http::{Extensions, StatusCode};
-use axum::response::Response;
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use futures_util::{SinkExt, StreamExt};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use vesper_guest_proto::display::{DISPLAY_HEADER_SIZE, MAX_DISPLAY_FRAME_SIZE};
+use uuid::Uuid;
 use vesper_proto::error::ErrorCode;
 use vesper_runner::engine::desktop_vm::{
     CreateDesktopSpec, DesktopCapabilities, DesktopControlMode, DesktopDevOverlayReq, DesktopOs,
     DesktopScriptResult, DesktopSnapshotInfo, DesktopVmBackend, DesktopVmInfo,
 };
-use vesper_runner::engine::dev_workspace::pump_pty_websocket;
-use vesper_runner::microvm::driver::ByteStream;
+use vesper_runner::engine::dev_workspace::{pump_display_websocket, pump_pty_websocket};
 
 use crate::error::ApiError;
 use crate::{AppState, acting_user};
@@ -49,6 +49,8 @@ pub fn router() -> Router<AppState> {
             post(ensure_desktop_session),
         )
         .route("/api/v1/desktops/{id}/dev-overlay", post(sync_dev_overlay))
+        .route("/api/v1/desktops/{id}/screenshot", post(screenshot_desktop))
+        .route("/api/v1/desktops/{id}/send-frame", post(send_frame_to_chat))
         .route("/api/v1/desktops/{id}/pty", get(pty_desktop))
         .route("/api/v1/desktops/{id}/stream", get(stream_desktop))
 }
@@ -76,6 +78,30 @@ struct ControlModeReq {
 struct CreateSnapshotReq {
     #[serde(default)]
     name: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SendFrameReq {
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    caption: String,
+    /// Optional client-encoded PNG from `DtDesktopDecoder::framebuffer_png`; if
+    /// omitted, the server captures a fresh frame over `PORT_DISPLAY`.
+    #[serde(default)]
+    png_base64: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SendFrameResp {
+    key: String,
+    bucket: String,
+    size_bytes: usize,
+    width: u32,
+    height: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_id: Option<String>,
+    caption: String,
 }
 
 async fn get_backend(state: &AppState) -> Option<Arc<dyn DesktopVmBackend>> {
@@ -280,6 +306,86 @@ async fn pty_desktop(
     Ok(ws.on_upgrade(move |socket| pump_pty_websocket(socket, pty)))
 }
 
+async fn screenshot_desktop(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ext: Extensions,
+) -> Result<Response, ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let frame = backend
+        .capture_frame_png(&id)
+        .await
+        .map_err(map_backend_err)?;
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    Ok((StatusCode::OK, headers, frame.png_bytes).into_response())
+}
+
+async fn send_frame_to_chat(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ext: Extensions,
+    Json(req): Json<SendFrameReq>,
+) -> Result<(StatusCode, Json<SendFrameResp>), ApiError> {
+    let _user = acting_user(&ext)?;
+    let backend = require_backend(&state).await?;
+    let info = backend
+        .get_desktop(&id)
+        .await
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "not found"))?;
+    let (png_bytes, width, height) = if let Some(b64) = req.png_base64.as_deref()
+        && !b64.trim().is_empty()
+    {
+        let decoded = BASE64.decode(b64.trim()).map_err(|e| {
+            ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::Invalid, e.to_string())
+        })?;
+        (decoded, info.width, info.height)
+    } else {
+        let cap = backend
+            .capture_frame_png(&id)
+            .await
+            .map_err(map_backend_err)?;
+        (cap.png_bytes, cap.width, cap.height)
+    };
+    let key = format!("desktop-frames/{id}/{}.png", Uuid::now_v7());
+    let size = u64::try_from(png_bytes.len()).unwrap_or(0);
+    state
+        .blobs
+        .put(
+            &state.artifact_bucket,
+            &key,
+            Cursor::new(&png_bytes),
+            size,
+            "image/png",
+        )
+        .await
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ErrorCode::Internal,
+                format!("store desktop frame: {e}"),
+            )
+        })?;
+    let caption = if req.caption.trim().is_empty() {
+        format!("Desktop frame from {}", info.name)
+    } else {
+        req.caption.trim().to_owned()
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(SendFrameResp {
+            key,
+            bucket: state.artifact_bucket.to_string(),
+            size_bytes: png_bytes.len(),
+            width,
+            height,
+            chat_id: req.chat_id.or(info.chat_id),
+            caption,
+        }),
+    ))
+}
+
 async fn stream_desktop(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -292,75 +398,7 @@ async fn stream_desktop(
         .open_display_stream(&id)
         .await
         .map_err(map_backend_err)?;
-    Ok(ws.on_upgrade(move |socket| bridge_display_ws(socket, stream)))
-}
-
-/// Reads one complete `PORT_DISPLAY` 6-byte-framed binary envelope from `r`.
-async fn read_raw_display_envelope<R: tokio::io::AsyncRead + Unpin>(
-    r: &mut R,
-) -> std::io::Result<Vec<u8>> {
-    let mut hdr = [0u8; DISPLAY_HEADER_SIZE];
-    r.read_exact(&mut hdr).await?;
-    let len = u32::from_be_bytes([hdr[2], hdr[3], hdr[4], hdr[5]]) as usize;
-    if len > MAX_DISPLAY_FRAME_SIZE {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("display frame too large ({len} > {MAX_DISPLAY_FRAME_SIZE})"),
-        ));
-    }
-    let mut out = vec![0u8; DISPLAY_HEADER_SIZE + len];
-    out[..DISPLAY_HEADER_SIZE].copy_from_slice(&hdr);
-    if len > 0 {
-        r.read_exact(&mut out[DISPLAY_HEADER_SIZE..]).await?;
-    }
-    Ok(out)
-}
-
-async fn bridge_display_ws(socket: WebSocket, stream: Box<dyn ByteStream>) {
-    let (mut ws_tx, mut ws_rx) = socket.split();
-    let (mut guest_rd, mut guest_wr) = tokio::io::split(stream);
-
-    let guest_to_ws = async {
-        while let Ok(frame) = read_raw_display_envelope(&mut guest_rd).await {
-            if ws_tx.send(Message::Binary(frame.into())).await.is_err() {
-                break;
-            }
-        }
-        let _ = ws_tx.close().await;
-    };
-
-    let ws_to_guest = async {
-        while let Some(Ok(msg)) = ws_rx.next().await {
-            match msg {
-                Message::Binary(bytes) => {
-                    if bytes.len() < DISPLAY_HEADER_SIZE {
-                        break;
-                    }
-                    let payload_len =
-                        u32::from_be_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as usize;
-                    if payload_len > MAX_DISPLAY_FRAME_SIZE
-                        || DISPLAY_HEADER_SIZE + payload_len != bytes.len()
-                    {
-                        break;
-                    }
-                    if guest_wr.write_all(&bytes).await.is_err() {
-                        break;
-                    }
-                    if guest_wr.flush().await.is_err() {
-                        break;
-                    }
-                }
-                Message::Close(_) => break,
-                Message::Ping(_) | Message::Pong(_) | Message::Text(_) => {}
-            }
-        }
-        let _ = guest_wr.shutdown().await;
-    };
-
-    tokio::select! {
-        () = guest_to_ws => {}
-        () = ws_to_guest => {}
-    }
+    Ok(ws.on_upgrade(move |socket| pump_display_websocket(socket, stream)))
 }
 
 #[cfg(test)]
@@ -373,13 +411,15 @@ mod tests {
     use tower::ServiceExt as _;
     use vesper_core::blob;
     use vesper_guest_proto::display::{
-        CAP_RAW_BGRA, DISPLAY_PROTO_VERSION, DisplayClientMsg, DisplayServerMsg, PixelFormat,
-        TileEncoding, encode_client_msg, encode_server_msg, read_client_msg, write_server_msg,
+        CAP_RAW_BGRA, DISPLAY_HEADER_SIZE, DISPLAY_PROTO_VERSION, DisplayClientMsg,
+        DisplayServerMsg, PixelFormat, TileEncoding, encode_client_msg, encode_server_msg,
+        read_client_msg, write_server_msg,
     };
     use vesper_realtime::hub::Hub;
     use vesper_runner::engine::desktop_vm::{DesktopMode, DesktopTransportKind, DesktopVmState};
+    use vesper_runner::engine::dev_workspace::read_raw_display_envelope;
     use vesper_runner::engine::sandbox_shared::DevPty;
-    use vesper_runner::microvm::driver::BoxFuture;
+    use vesper_runner::microvm::driver::{BoxFuture, ByteStream};
 
     struct MockDesktopBackend {
         vm: tokio::sync::Mutex<Option<DesktopVmInfo>>,
@@ -678,9 +718,22 @@ mod tests {
             .header("content-type", "application/json")
             .body(Body::from(r#"{"nix_packages":["ripgrep"]}"#))
             .unwrap();
-        req.extensions_mut().insert(test_user);
+        req.extensions_mut().insert(test_user.clone());
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+
+        // Send Frame to Chat stores PNG artifact in blob store.
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/desktops/dt-1/send-frame")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"caption":"check UI","png_base64":"iVBORw0KGgo="}"#,
+            ))
+            .unwrap();
+        req.extensions_mut().insert(test_user);
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
 
         // Verify raw envelope reader preserves exact wire bytes.
         let sample = encode_server_msg(&DisplayServerMsg::Pong {

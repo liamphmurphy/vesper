@@ -16,11 +16,13 @@ path = "src/main.rs"
 [dependencies]
 bytes.workspace = true
 clap.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 http.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "client-legacy", "http1"] }
+image.workspace = true
 libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true

@@ -6,8 +6,9 @@
 #   VESPER_CODESIGN_IDENTITY  Signing identity passed to build-app.sh (default: "-" ad hoc)
 #   VESPER_IMAGES_DIR         Image cache directory (default: ~/.cache/vesper/images)
 #   VESPER_INSTALL_DIR        Destination folder (default: /Applications)
-#   FORCE_IMAGES=1            Force rebuilding both kernel and rootfs
+#   FORCE_IMAGES=1            Force rebuilding kernel, agent rootfs, and desktop rootfs
 #   SKIP_IMAGES=1             Skip checking/rebuilding microVM images
+#   SKIP_DESKTOP_IMAGE=1      Skip checking/rebuilding desktop-base.erofs
 #   SKIP_STAGE=1              Reuse macos/staged as-is during build-app.sh
 set -euo pipefail
 
@@ -33,11 +34,14 @@ if [[ "$(uname -s)/$(uname -m)" != "Darwin/arm64" ]]; then
 fi
 
 if [[ "${SKIP_IMAGES:-}" != "1" ]]; then
-  img_args=(--auto)
+  img_args=(--auto --kernel --rootfs)
+  if [[ "${SKIP_DESKTOP_IMAGE:-}" != "1" ]]; then
+    img_args+=(--desktop-rootfs)
+  fi
   if [[ "${FORCE_IMAGES:-}" == "1" ]]; then
     img_args+=(--force)
   fi
-  log "checking microVM kernel and rootfs images"
+  log "checking microVM kernel, agent rootfs, and desktop rootfs images"
   bash "${repo_root}/deploy/microvm/build-images.sh" "${img_args[@]}"
 else
   log "SKIP_IMAGES=1: skipping microVM image freshness check"

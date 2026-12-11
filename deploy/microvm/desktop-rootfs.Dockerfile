@@ -30,6 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       adwaita-icon-theme \
       chromium \
       pipewire \
+      pipewire-bin \
       pipewire-pulse \
       wireplumber \
  && rm -rf /var/lib/apt/lists/*
