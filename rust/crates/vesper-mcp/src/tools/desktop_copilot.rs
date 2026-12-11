@@ -441,6 +441,8 @@ mod tests {
                     memory_mb: 2048,
                     nix_packages: Vec::new(),
                     host_shares: Vec::new(),
+                    auth_profile_ids: Vec::new(),
+                    mirror_host_auth: false,
                     chat_id: None,
                     created_at: Utc::now(),
                     error: None,
