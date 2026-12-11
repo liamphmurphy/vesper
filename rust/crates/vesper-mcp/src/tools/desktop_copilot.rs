@@ -407,8 +407,9 @@ mod tests {
     use vesper_runner::agents::store::Agent;
     use vesper_runner::agents::tokens::Caller;
     use vesper_runner::engine::desktop_vm::{
-        CreateDesktopSpec, DesktopCapabilities, DesktopDevOverlayReq, DesktopMode, DesktopOs,
-        DesktopScriptResult, DesktopSnapshotInfo, DesktopTransportKind, DesktopVmInfo,
+        CreateDesktopSpec, DesktopCapabilities, DesktopDevOverlayReq, DesktopMode,
+        DesktopOpenBranchReq, DesktopOs, DesktopScriptResult, DesktopSnapshotInfo,
+        DesktopTransportKind, DesktopVmInfo,
     };
     use vesper_runner::engine::sandbox_shared::DevPty;
     use vesper_runner::microvm::driver::{BoxFuture, ByteStream};
@@ -528,6 +529,13 @@ mod tests {
             &self,
             _id: &str,
             _req: DesktopDevOverlayReq,
+        ) -> BoxFuture<'_, Result<DesktopScriptResult, String>> {
+            Box::pin(async { Err("unused".into()) })
+        }
+        fn open_branch(
+            &self,
+            _id: &str,
+            _req: DesktopOpenBranchReq,
         ) -> BoxFuture<'_, Result<DesktopScriptResult, String>> {
             Box::pin(async { Err("unused".into()) })
         }
