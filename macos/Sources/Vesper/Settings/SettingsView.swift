@@ -920,7 +920,7 @@ struct SettingsDetail: View {
             ForEach([
                 (TouchIdScope.runApprovals, "Agent requests on runs"), (.pushRequests, "Pushes and pull requests"),
                 (.connectorApprovals, "Connector tool calls"), (.secretApprovals, "Requests that use a secret"),
-                (.vmCapabilities, "MicroVM runtime capabilities (Docker, unfree, macOS VM)"),
+                (.vmCapabilities, "MicroVM runtime capabilities (Docker, unfree, macOS builds)"),
             ], id: \.0) { scope, label in
                 Toggle(label, isOn: Binding(
                     get: { s.touchId.isOn(scope) },

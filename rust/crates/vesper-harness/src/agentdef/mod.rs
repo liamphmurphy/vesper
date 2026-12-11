@@ -613,7 +613,7 @@ pub fn eager_tools_for_spec(spec: &Resolved) -> Vec<&'static str> {
 pub const BATCH_EXPLORATION_GUIDE: &str = "Explore in batches: use code_symbols/code_definition/code_callers for Go/Swift/TS/JS symbols, code_search for concepts, and code_grep (not raw grep) for literals/configs/SQL. Combine independent reads in one turn and stop exploring once you know where the change goes.";
 
 /// The one line every coding prompt carries about looking at a UI change.
-pub const SCREENSHOT_GUIDE: &str = "After changing something a person looks at (a page, a screen, a component), look at it yourself before calling it done. `screenshot URL -o shot.png` saves a PNG of a web page this VM can reach, such as your dev server (`screenshot --help` lists the viewport and dark-mode options). If `VESPER_MACOS` is set, `mac --screenshot shot.png` saves the macOS VM's display, so open your app there first (`mac open build/MyApp.app`). Open the PNG with your file-reading tool, fix what looks wrong, and say plainly when you couldn't take one.";
+pub const SCREENSHOT_GUIDE: &str = "After changing something a person looks at (a page, a screen, a component), look at it yourself before calling it done. `screenshot URL -o shot.png` saves a PNG of a web page this VM can reach, such as your dev server (`screenshot --help` lists the viewport and dark-mode options). Open the PNG with your file-reading tool, fix what looks wrong, and say plainly when you couldn't take one.";
 
 /// The allowed values of the "effort" harness option.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];

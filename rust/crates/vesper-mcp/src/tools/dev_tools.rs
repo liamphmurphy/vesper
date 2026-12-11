@@ -416,7 +416,7 @@ pub fn register(reg: &mut ToolRegistry) {
     ));
     reg.register(ToolDef::new(
         "prune_runner_storage",
-        "Queue a safe storage or cache prune job on the active runner (reclaiming orphaned run dirs, legacy macOS VM disks, idle mac-sandbox staging dirs, or build/crates/git/nix caches). Never removes active running workspaces.",
+        "Queue a safe storage or cache prune job on the active runner (reclaiming orphaned run dirs, legacy macOS VM disks and retired macos-golden images, idle mac-sandbox staging dirs, or build/crates/git/nix caches). Never removes active running workspaces.",
         json!({
             "type": "object",
             "properties": {

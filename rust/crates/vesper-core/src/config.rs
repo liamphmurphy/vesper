@@ -140,24 +140,14 @@ pub struct RunnerConfig {
     /// Max age for unreferenced bare git mirrors in days
     /// (`RUNNER_GIT_CACHE_MAX_AGE_DAYS`, default 30; 0 = unlimited).
     pub git_cache_max_age_days: u64,
-    pub macos: MacOsGuests,
+    pub macos: MacOsConfig,
 }
 
-/// Configures the macOS build backend (`mac`): host `sandbox-exec` or guest VMs.
+/// Configures the host `sandbox-exec` macOS build backend (`mac`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MacOsGuests {
-    /// `sandbox`, `vm`, `auto`, or `off` (`RUNNER_MACOS_MODE`).
-    /// Default is `sandbox` on macOS (falls back cleanly when unavailable in `auto`).
+pub struct MacOsConfig {
+    /// `sandbox` (default) or `off` (`RUNNER_MACOS_MODE`).
     pub mode: String,
-    /// Golden image directory; empty means `macos-golden` in the VM dir.
-    pub image_dir: String,
-    /// How many may run at once (0–2; Apple allows 2 per Mac). 0 = off.
-    pub max_vms: i64,
-    pub idle_ttl: Duration,
-    pub cpus: i64,
-    pub memory_mb: i64,
-    /// The image's account commands run as.
-    pub user: String,
 }
 
 /// Configures the local-directory blob store: one subdirectory per bucket.
@@ -295,14 +285,8 @@ impl RunnerConfig {
             build_cache_max_age_days: 0,
             git_cache_max_gb: 0,
             git_cache_max_age_days: 0,
-            macos: MacOsGuests {
+            macos: MacOsConfig {
                 mode: String::new(),
-                image_dir: String::new(),
-                max_vms: 0,
-                idle_ttl: Duration::ZERO,
-                cpus: 0,
-                memory_mb: 0,
-                user: String::new(),
             },
         }
     }
@@ -336,7 +320,7 @@ impl RunnerConfig {
                 }
             }
         }
-        self.macos = load_macos_guests(env, host_cpus)?;
+        self.macos = load_macos_config(env)?;
         match self.backend.as_str() {
             "microvm" | "bwrap" | "auto" => {}
             "fake" => {
@@ -471,50 +455,19 @@ impl RunnerConfig {
     }
 }
 
-fn load_macos_guests(env: &Env<'_>, host_cpus: usize) -> Result<MacOsGuests, ConfigError> {
+fn load_macos_config(env: &Env<'_>) -> Result<MacOsConfig, ConfigError> {
     let raw_mode = env.str("RUNNER_MACOS_MODE", "sandbox");
     let mode = raw_mode.trim().to_ascii_lowercase();
-    if !matches!(mode.as_str(), "sandbox" | "vm" | "auto" | "off") {
-        return Err(err(format!(
-            "config: RUNNER_MACOS_MODE={} must be sandbox, vm, auto, or off",
+    match mode.as_str() {
+        "sandbox" | "off" => Ok(MacOsConfig { mode }),
+        "vm" => Err(err(
+            "config: RUNNER_MACOS_MODE=vm is no longer supported (the macOS guest-VM path has been retired); use sandbox or off",
+        )),
+        _ => Err(err(format!(
+            "config: RUNNER_MACOS_MODE={} must be sandbox or off",
             go_quote(&raw_mode)
-        )));
+        ))),
     }
-    let image_dir = env.str("RUNNER_MACOS_IMAGE_DIR", "");
-    let user = env.str("RUNNER_MACOS_USER", "admin");
-    if !image_dir.is_empty() && !Path::new(&image_dir).is_absolute() {
-        return Err(err(format!(
-            "config: RUNNER_MACOS_IMAGE_DIR={} must be an absolute path",
-            go_quote(&image_dir)
-        )));
-    }
-    let max_vms = env.int("RUNNER_MACOS_VMS", 2)?;
-    if !(0..=2).contains(&max_vms) {
-        return Err(err(
-            "config: RUNNER_MACOS_VMS must be 0–2 (Apple allows 2 macOS VMs per Mac)",
-        ));
-    }
-    let idle = env.int("RUNNER_MACOS_IDLE_TTL_S", 600)?;
-    if idle < 30 {
-        return Err(err("config: RUNNER_MACOS_IDLE_TTL_S must be at least 30"));
-    }
-    let cpus = env.int("RUNNER_MACOS_CPUS", default_vm_cpus(host_cpus))?;
-    if !(2..=32).contains(&cpus) {
-        return Err(err("config: RUNNER_MACOS_CPUS must be 2–32"));
-    }
-    let memory_mb = env.int("RUNNER_MACOS_MEMORY_MB", 8192)?;
-    if memory_mb < 4096 {
-        return Err(err("config: RUNNER_MACOS_MEMORY_MB must be at least 4096"));
-    }
-    Ok(MacOsGuests {
-        mode,
-        image_dir,
-        max_vms,
-        idle_ttl: secs(idle),
-        cpus,
-        memory_mb,
-        user,
-    })
 }
 
 /// Parses `RUNNER_MODEL_PRICES`, a JSON object of model token prices. Like
@@ -917,36 +870,29 @@ mod tests {
     }
 
     #[test]
-    fn macos_guests_defaults_and_bounds() {
+    fn macos_config_defaults_and_validation() {
         let m = load(&[]).expect("defaults").runner.macos;
         assert_eq!(
             m,
-            MacOsGuests {
+            MacOsConfig {
                 mode: "sandbox".into(),
-                image_dir: String::new(),
-                max_vms: 2,
-                idle_ttl: Duration::from_secs(600),
-                cpus: default_vm_cpus(HOST_CPUS),
-                memory_mb: 8192,
-                user: "admin".into(),
             }
         );
         assert_eq!(
-            load(&[("RUNNER_MACOS_VMS", "0")])
+            load(&[("RUNNER_MACOS_MODE", "off")])
                 .expect("off")
                 .runner
                 .macos
-                .max_vms,
-            0
+                .mode,
+            "off"
         );
-        for (key, bad) in [
-            ("RUNNER_MACOS_VMS", "3"),
-            ("RUNNER_MACOS_MODE", "invalid"),
-            ("RUNNER_MACOS_IDLE_TTL_S", "5"),
-            ("RUNNER_MACOS_MEMORY_MB", "1024"),
-            ("RUNNER_MACOS_IMAGE_DIR", "golden"),
-        ] {
-            assert!(load(&[(key, bad)]).is_err(), "{key}={bad} loaded");
+        let vm_err = load(&[("RUNNER_MACOS_MODE", "vm")]).unwrap_err();
+        assert!(vm_err.to_string().contains("retired"), "{vm_err}");
+        for bad in ["auto", "invalid"] {
+            assert!(
+                load(&[("RUNNER_MACOS_MODE", bad)]).is_err(),
+                "RUNNER_MACOS_MODE={bad} loaded"
+            );
         }
     }
 

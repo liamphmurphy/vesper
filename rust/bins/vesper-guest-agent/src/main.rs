@@ -74,14 +74,7 @@ async fn run(args: Args) -> ExitCode {
     let cancel = CancellationToken::new();
     spawn_signal_watcher(cancel.clone());
 
-    let mut srv = AgentServer::new(cancel.clone());
-    if cfg!(target_os = "macos") {
-        // launchd (KeepAlive) restarts the agent, which beats a listener
-        // that refuses every host connection while the process looks alive.
-        srv.max_accept_failures = 20;
-        srv.trace = true;
-    }
-    let srv = Arc::new(srv);
+    let srv = Arc::new(AgentServer::new(cancel.clone()));
 
     if is_linux_pid1() {
         if let Err(e) = net::setup_guest_networking(Arc::clone(srv.dns_stub())).await {
@@ -138,7 +131,7 @@ fn log_ready() {
     );
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 async fn serve_vsock(srv: &Arc<AgentServer>, cancel: CancellationToken) -> Result<(), String> {
     let mut ln = match vsock::listen_vsock(vesper_guest_proto::PORT_RPC) {
         Ok(ln) => ln,
@@ -147,7 +140,6 @@ async fn serve_vsock(srv: &Arc<AgentServer>, cancel: CancellationToken) -> Resul
             std::process::exit(1);
         }
     };
-    #[cfg(target_os = "linux")]
     match vsock::listen_vsock(vesper_guest_proto::PORT_DISPLAY) {
         Ok(mut display_ln) => {
             let desktop = Arc::clone(srv.desktop());
@@ -157,15 +149,13 @@ async fn serve_vsock(srv: &Arc<AgentServer>, cancel: CancellationToken) -> Resul
             tracing::warn!(err = %e, "listen display vsock failed; graphical desktop disabled");
         }
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = cancel;
     // Tell the host (CID 2) on PORT_READY that PORT_RPC is listening.
     tokio::spawn(vsock::notify_host_ready());
     log_ready();
     srv.serve(&mut ln).await
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(target_os = "linux"))]
 async fn serve_vsock(_srv: &Arc<AgentServer>, _cancel: CancellationToken) -> Result<(), String> {
     match vsock::listen_vsock(vesper_guest_proto::PORT_RPC) {
         Ok(never) => match never {},

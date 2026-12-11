@@ -171,7 +171,7 @@ fn shell_vcs_everyday_chains_wrappers_and_machines() {
     );
     assert_eq!(
         ta_shell_command_status("mac swift test --package-path macos".to_string()).phrase,
-        "running tests in the macOS VM"
+        "running tests in the macOS sandbox"
     );
     assert_eq!(
         ta_shell_command_status("docker run --rm -w /src golang:1.23 go test ./...".to_string())
@@ -188,7 +188,7 @@ fn shell_vcs_everyday_chains_wrappers_and_machines() {
     );
     assert_eq!(
         ta_shell_command_status("mac --no-sync --screenshot shot.png".to_string()).phrase,
-        "taking a screenshot of the macOS VM"
+        "taking a screenshot in macOS"
     );
 }
 

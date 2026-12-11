@@ -18,7 +18,7 @@ use vesper_comms::media::{
     self, ErrorKind as CommsMediaErrorKind, ImageReference as CommsImageRef,
     ImageRequest as CommsImageRequest, ResolveError,
 };
-use vesper_core::config::{MacOsGuests as ConfigMacOsGuests, ModelPrice};
+use vesper_core::config::{MacOsConfig, ModelPrice};
 use vesper_core::error::AppError;
 use vesper_customapps::customapps::{
     AppRpcBroker, VmAppSpec as CaVmAppSpec, VmBackend as CaVmBackend,
@@ -44,17 +44,11 @@ use vesper_runner::engine::microvm_customapp::{
     VmFileWrite as RunnerVmFileWrite, VmProcess as RunnerVmProcess, VmState as RunnerVmState,
     VmStatus as RunnerVmStatus,
 };
-use vesper_runner::engine::microvm_macos::{MacOsGuests, MacOsGuestsConfig};
 use vesper_runner::engine::microvm_trust::load_extra_ca_certs;
 use vesper_runner::engine::playgrounds::PlaygroundAuth;
 use vesper_runner::engine::terminal_shared::TerminalAuth;
 use vesper_runner::heartbeat::Notifier as HeartbeatNotifier;
-use vesper_runner::microvm::{Driver, is_macos_image_missing, load_macos_image};
 use vesper_runner::runs::image_engine::GeminiImageStatusFn;
-
-/// Default golden image subdirectory inside `vm_dir` when
-/// `RUNNER_MACOS_IMAGE_DIR` is unset (Go `macOSGoldenDir`).
-const MACOS_GOLDEN_DIR: &str = "macos-golden";
 
 // ---------------------------------------------------------------------------
 // Doctor / Heartbeat <-> Messaging Bridge adapter
@@ -635,87 +629,31 @@ pub fn build_usage_service(
     Arc::new(svc)
 }
 
-/// Builds the macOS build backend behind `mac` according to `RUNNER_MACOS_MODE`
-/// (`sandbox` | `vm` | `auto` | `off`), preferring host `sandbox-exec` on macOS
-/// when Xcode/CLI tools are available and keeping [`MacOsGuests`] as an opt-in
-/// VM fallback.
-pub fn build_macos_backend(
-    cfg: &ConfigMacOsGuests,
-    vm_dir: &Path,
-    driver: Arc<dyn Driver>,
-) -> Option<Arc<dyn MacBackend>> {
+/// Builds the host `sandbox-exec` macOS build backend behind `mac` according
+/// to `RUNNER_MACOS_MODE` (`sandbox` | `off`), returning `None` when disabled
+/// or when Apple developer tools / `sandbox-exec` are unavailable on this host.
+pub fn build_macos_backend(cfg: &MacOsConfig, vm_dir: &Path) -> Option<Arc<dyn MacBackend>> {
     let mode = MacOsMode::parse(&cfg.mode);
     if mode == MacOsMode::Off {
         tracing::info!("macOS backend off (RUNNER_MACOS_MODE=off)");
         return None;
     }
 
-    let sandbox = if matches!(mode, MacOsMode::Sandbox | MacOsMode::Auto)
-        && host_macos_toolchain_available()
-    {
-        tracing::info!(
-            state_dir = %vm_dir.display(),
-            mode = mode.as_str(),
-            "macOS host sandbox-exec backend on"
-        );
-        Some(HostSandboxMac::new(HostSandboxMacConfig {
-            state_dir: vm_dir.to_path_buf(),
-            ..HostSandboxMacConfig::default()
-        }))
-    } else {
-        if mode == MacOsMode::Sandbox {
-            tracing::info!("macOS host sandbox-exec unavailable on this host");
-        }
-        None
-    };
-
-    let vm = build_macos_guests(cfg, vm_dir, driver);
-    if sandbox.is_none() && vm.is_none() {
+    if !host_macos_toolchain_available() {
+        tracing::info!("macOS host sandbox-exec unavailable on this host");
         return None;
     }
-    Some(MacBackendRouter::new(mode, sandbox, vm))
-}
 
-/// Builds the macOS guest broker behind `mac`, or returns `None` when macOS
-/// guests are disabled (`RUNNER_MACOS_VMS=0`) or no usable golden image exists,
-/// mirroring `server/cmd/vesper/macos_guests.go`.
-pub fn build_macos_guests(
-    cfg: &ConfigMacOsGuests,
-    vm_dir: &Path,
-    driver: Arc<dyn Driver>,
-) -> Option<Arc<MacOsGuests>> {
-    let max_vms = usize::try_from(cfg.max_vms).unwrap_or(0);
-    if max_vms == 0 {
-        return None;
-    }
-    let dir = if cfg.image_dir.trim().is_empty() {
-        vm_dir.join(MACOS_GOLDEN_DIR)
-    } else {
-        PathBuf::from(cfg.image_dir.trim())
-    };
-    let image = match load_macos_image(&dir) {
-        Ok(img) => img,
-        Err(err) => {
-            if is_macos_image_missing(&err) {
-                tracing::info!(dir = %dir.display(), "macOS guests off: no golden image");
-            } else {
-                tracing::warn!(dir = %dir.display(), err = %err, "macOS guests off: golden image unusable");
-            }
-            return None;
-        }
-    };
-    tracing::info!(image = %dir.display(), max_vms, "macOS guests on");
-    Some(MacOsGuests::new(MacOsGuestsConfig {
-        driver: Some(driver),
-        image: Some(image),
+    tracing::info!(
+        state_dir = %vm_dir.display(),
+        mode = mode.as_str(),
+        "macOS host sandbox-exec backend on"
+    );
+    let sandbox = HostSandboxMac::new(HostSandboxMacConfig {
         state_dir: vm_dir.to_path_buf(),
-        max_vms,
-        idle_ttl: cfg.idle_ttl,
-        cpus: cfg.cpus,
-        memory_mb: cfg.memory_mb,
-        user: cfg.user.clone(),
-        ..MacOsGuestsConfig::default()
-    }))
+        ..HostSandboxMacConfig::default()
+    });
+    Some(MacBackendRouter::new(mode, Some(sandbox)))
 }
 
 /// Loads extra CA root PEM files for TLS-inspecting corporate proxies.
@@ -914,5 +852,12 @@ mod tests {
             resolve_fonts_dir_with(None, Some(&exe_dir)),
             Some(bundle_fonts)
         );
+    }
+
+    #[test]
+    fn build_macos_backend_returns_none_when_off() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg = MacOsConfig { mode: "off".into() };
+        assert!(build_macos_backend(&cfg, tmp.path()).is_none());
     }
 }

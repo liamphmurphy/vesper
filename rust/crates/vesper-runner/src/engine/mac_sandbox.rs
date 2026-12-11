@@ -37,7 +37,7 @@ use super::microvm_hostfolders::safe_vm_run_key;
 
 /// Error returned when a caller invokes `mac --screenshot` (or `screencapture`)
 /// while running in host Seatbelt sandbox mode.
-pub const SANDBOX_SCREENSHOT_ERROR: &str = "mac: --screenshot requires a headless macOS VM (RUNNER_MACOS_MODE=vm); host sandbox mode does not capture the desktop";
+pub const SANDBOX_SCREENSHOT_ERROR: &str = "mac: --screenshot is not supported in host sandbox-exec mode (host sandbox builds do not run a virtual display)";
 
 const SANDBOX_SYNCED_FILE: &str = "synced.json";
 const SANDBOX_DEFAULT_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
@@ -1076,7 +1076,7 @@ impl HostSandboxMac {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         let text = format!(
-            "mac: running in host sandbox-exec mode (no guest VM agent log)\nworkspace: {ws}\nrepo_cache: {cache}\n"
+            "mac: running in host sandbox-exec mode\nworkspace: {ws}\nrepo_cache: {cache}\n"
         );
         let mut resp = Response::new(Body::from(text));
         resp.headers_mut().insert(
@@ -1816,10 +1816,10 @@ mod tests {
                 .unwrap(),
         )
         .into_owned();
-        assert!(shot_msg.contains("RUNNER_MACOS_MODE=vm"));
+        assert!(shot_msg.contains("not supported in host sandbox-exec mode"));
 
-        // 7. Untrusted repository (allow_host_sandbox = false) is refused when no VM fallback exists.
-        let router = MacBackendRouter::new(MacOsMode::Sandbox, Some(sb.clone()), None);
+        // 7. Untrusted repository (allow_host_sandbox = false) is refused.
+        let router = MacBackendRouter::new(MacOsMode::Sandbox, Some(sb.clone()));
         let untrusted_app = router.handler("run-123", Some("github.com/thirdparty/repo"), false);
         let denied_resp = untrusted_app
             .oneshot(

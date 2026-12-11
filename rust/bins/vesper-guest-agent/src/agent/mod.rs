@@ -51,7 +51,7 @@ impl Accept for tokio::net::UnixListener {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 impl Accept for crate::vsock::VsockListener {
     type Conn = crate::vsock::VsockStream;
     async fn accept(&mut self) -> io::Result<Self::Conn> {
@@ -75,9 +75,8 @@ pub struct AgentServer {
     /// When positive, `serve` gives up after that many accept errors in a
     /// row (see `serve`).
     pub max_accept_failures: usize,
-    /// Logs every request and each exec's lifecycle. On in macOS guests,
-    /// where the log is a file read back through `mac --agent-log`; off in
-    /// Linux guests, where stderr is the console.
+    /// Logs every request and each exec's lifecycle when enabled (off by
+    /// default in Linux guests, where stderr is the serial console).
     pub trace: bool,
 }
 
@@ -133,9 +132,8 @@ impl AgentServer {
 
     /// Accepts host connections until the server is cancelled. With
     /// `max_accept_failures` set, that many accept errors in a row return an
-    /// error: the listener is broken and the agent should exit so its
-    /// supervisor (launchd in a macOS guest) starts a fresh one. As PID 1 in
-    /// a Linux guest there's no supervisor, so there it keeps retrying.
+    /// error so a supervisor can restart the agent. As PID 1 in a Linux guest
+    /// there's no supervisor, so `max_accept_failures` stays 0 and it retries.
     pub async fn serve<L: Accept>(self: &Arc<Self>, ln: &mut L) -> Result<(), String> {
         let mut failures = 0usize;
         loop {

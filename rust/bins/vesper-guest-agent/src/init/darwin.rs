@@ -1,7 +1,6 @@
-//! init_darwin.go: macOS guest VM duties. The agent runs as a LaunchDaemon
-//! inside a macOS build VM, so launchd owns PID 1 and there are no cgroups,
-//! guest networking, Docker, or Nix here: a process group is the unit of
-//! cleanup.
+//! Host-test init hooks on macOS: no PID 1 duties, cgroups, guest networking,
+//! Docker, or Nix, while keeping POSIX process-group signaling so `cargo test`
+//! runs the agent RPC suite cleanly on macOS developer machines.
 
 use std::os::fd::OwnedFd;
 use std::process::Command;

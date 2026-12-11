@@ -1019,13 +1019,18 @@ fn mac_reading(args: &[String], depth: usize) -> Reading {
     let command = if i < args.len() { &args[i..] } else { &[] };
     if command.is_empty() {
         if screenshot {
-            return machine("taking a screenshot of the macOS VM");
+            return machine("taking a screenshot in macOS");
         }
         if agent_log {
-            return machine("checking on the macOS VM");
+            return machine("checking on the macOS sandbox");
         }
     }
-    inside(command, "in the macOS VM", "starting the macOS VM", depth)
+    inside(
+        command,
+        "in the macOS sandbox",
+        "preparing the macOS sandbox",
+        depth,
+    )
 }
 
 fn container_reading(args: &[String], depth: usize) -> Reading {

@@ -10246,7 +10246,7 @@ components:
       properties:
         repository: { type: string }
         auto_push: { type: boolean }
-        allow_host_mac_sandbox: { type: boolean, description: "Allow host sandbox-exec macOS builds for this repository (default true for user-owned repos; false restricts to VM fallback or refuses mac)" }
+        allow_host_mac_sandbox: { type: boolean, description: "Allow host sandbox-exec macOS builds for this repository (default true for user-owned repos; false refuses mac)" }
         gate_storage: { $ref: "#/components/schemas/RepositoryGateStorage" }
         gate_config: { $ref: "#/components/schemas/RepositoryGateConfig" }
     RepositoryPushPolicyList:

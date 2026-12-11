@@ -51,8 +51,9 @@ done — no Docker, no checkout folder, no separate server).
 - **Deferred (seams kept clean, not built in v1):**
   - Linux `Cloud Hypervisor` driver (and Windows 11 WSL2 where nested `/dev/kvm`
     is exposed).
-  - Opt-in **headless macOS guest VMs** (Phase 2, for native `xcodebuild`,
-    SwiftPM, and `electron-builder` macOS builds; see section 2).
+- **macOS builds (`mac`).** Handled by the host Seatbelt (`sandbox-exec`)
+  backend (`HostSandboxMac`); the earlier Tart golden-image macOS guest-VM
+  build path (`make mac-golden`) has been retired (see section 2).
 - **Intel Macs.** Not supported.
 - **Signed, notarised distribution.** Outside scope; builds use inside-out
   ad-hoc signing (`xattr -cr /Applications/Vesper.app` when downloaded).
@@ -119,9 +120,7 @@ Instead, v1 uses a simpler two-tier memory policy:
    booted with older cache EROFS drives, boots its own VM as before. Spares
    aren't runner slots; `ActiveVMCount` includes them.
 
-`Suspend` / `Restore` remains an optional `Driver` capability for Phase 2
-(specifically valuable for macOS guests, where `saveMachineStateTo` avoids a
-6–12 s `launchd` boot).
+`Suspend` / `Restore` remains an optional `Driver` capability for future use.
 
 ### 2. Backend surface, `Backend.Isolates()`, `Driver` interface & future seams
 
@@ -157,95 +156,62 @@ All isolation checks use `isolates_backend` rather than hardcoded backend-name c
    Linux guest image independent of `VesperVZ` means a Linux `Driver` implementation
    driving `cloud-hypervisor` (hybrid vsock over Unix socket, `virtiofs`, balloon)
    drops in later with zero changes to `microvm` or the guest image.
-2. **Headless macOS guest VMs:** built; see [macOS guest VMs (`mac`)](#macos-guest-vms-mac)
+2. **macOS host sandbox (`mac`):** built; see [macOS host sandbox (`mac`)](#macos-host-sandbox-mac)
    below.
 
-#### macOS guest VMs (`mac`)
+#### macOS host sandbox (`mac`)
 
 Personas build and test the Apple-platform parts of a repository (`macos/`,
-`xcodebuild`, `make test-mac`) in a macOS guest VM, which they reach from their
-Linux run VM with `mac COMMAND`. The harness, git, Docker and services all stay
-in the Linux VM; the macOS VM only receives files and runs commands.
+`xcodebuild`, `make test-mac`) inside a network-disabled host Seatbelt
+(`sandbox-exec`) sandbox (`HostSandboxMac` in
+`rust/crates/vesper-runner/src/engine/mac_sandbox.rs`), which they reach from
+their Linux run VM with `mac COMMAND`. The harness, git, Docker and services
+all stay in the Linux VM; the macOS sandbox only receives synced files and runs
+build/test commands using the host Mac's Apple developer toolchain.
 
-- **Lazy start.** Nothing macOS boots for a turn. Each turn's egress gets the
-  run's broker handler at `mac.vesper.internal` (`198.18.0.5`) and
-  `VESPER_MACOS=1`; the macOS VM boots on the run's first `mac` call
-  (`runner.MacOSGuests`), serves the run's later calls, and stops after
-  `RUNNER_MACOS_IDLE_TTL_S` (default 600) without one. Each call that reuses a
-  booted VM pings its agent first; a VM that stopped answering (the guest shut
-  down or crashed, or the agent stopped listening) is stopped and replaced by a
-  fresh boot, unless another call is still using it, in which case this call
-  fails with "stopped answering". Booting is bounded end to end: waiting for
-  the guest agent (3 min), the first root command (1 min) and stopping a VM
-  (30 s; a stop still blocked in Virtualization.framework then finishes in the
-  background), so one bad guest can't hang later calls. A run's macOS disk (APFS
-  clone of the golden `disk.img` and `nvram.bin`, plus its own machine
-  identifier: Apple requires two running VMs not to share one) outlives the VM,
-  so `.build` and DerivedData stay warm until the run's workspace is removed.
-- **Two slots.** Apple's kernel allows 2 macOS VMs per Mac
-  (`RUNNER_MACOS_VMS`, 0–2, default 2; 0 turns `mac` off). A call that finds
-  both busy evicts the least recently used idle one; when both are in use it
-  waits and says so ("all 2 macOS VMs are busy…"). macOS VMs are never spares.
+> **Retired path:** The earlier Tart golden-image macOS guest-VM path
+> (`MacOsGuests`, `macos-golden`, `make mac-golden`, `RUNNER_MACOS_MODE=vm`,
+> `mac --screenshot`) has been retired to eliminate the 60–80 GB golden image,
+> per-run `disk.img` APFS clones, and 8–16 GB of pinned VM RAM. Leftover
+> `runs/<id>/macos/` directories and `<vm_dir>/macos-golden` images are
+> reclaimed via `prune_runner_storage(target: "legacy_macos")` (and
+> `idle_vm_disks` / `all`).
+
+- **Instant startup & per-repo caches.** Each turn's egress receives the run's
+  broker handler at `mac.vesper.internal` (`198.18.0.5`) and `VESPER_MACOS=1`
+  when `RUNNER_MACOS_MODE=sandbox` (the default; `off` disables it) and Apple
+  developer tools (`sandbox-exec` + Xcode/CLI tools) are present. Per-run
+  synced workspaces live under `<StateDir>/mac-sandbox/runs/<run>/workspace`,
+  while shared read/write build caches (`ModuleCache`, `SwiftPM`,
+  `DerivedData`) live under `<StateDir>/mac-sandbox/repos/<repo-hash>/` behind
+  a per-repo async lock so concurrent runs never corrupt build databases.
 - **Sync, not share.** The Linux workspace is an ext4 disk macOS can't mount,
   so `mac` mirrors the git checkout it runs in: it sends a manifest of the
   tracked and non-ignored untracked files (path, size, mode, mtime), the host
   answers which differ from the last sync it recorded, and only those go over
-  as a tar, extracted by the build user. Files the last sync of that checkout
-  had and this one doesn't are deleted; ignored files (build output) are never
-  touched on either side. Changes made in the macOS VM come back only with
-  `mac --pull PATH`.
+  as a tar extracted safely into the run's staging directory. Files the last
+  sync of that checkout had and this one doesn't are deleted; ignored files
+  (build output) are never touched on either side. Changes made in the macOS
+  sandbox come back only with `mac --pull PATH`.
 - **API** (`rust/crates/vesper-guest-proto/src/mac.rs`, CLI
   `rust/bins/vesper-mac` installed as `/usr/local/bin/mac` in the rootfs):
   `POST /v1/start` (NDJSON status), `/v1/sync/plan`, `/v1/sync/upload`,
-  `/v1/exec` and `/v1/pull` (guestproto stdout/stderr/exit frames). Hanging up
-  an exec kills its process group in the guest. `/v1/agent-log` (`mac
-  --agent-log`) returns the end of the guest agent's own log
-  (`/var/log/vesper-guest-agent.log`) and the start of the guest's newest
-  kernel panic report (`/Library/Logs/DiagnosticReports`,
-  `/private/var/db/PanicReporter`), read through the agent's file ops so it
-  works when commands don't; a boot whose first command fails carries both in
-  its error, read before the VM is stopped (or, if that command
-  took the agent down, as read when the VM booted, which holds what earlier
-  boots of the run's disk wrote).
-- **Guest agent.** `vesper-guest-agent` (`rust/bins/vesper-guest-agent`) cross-compiles to `aarch64-apple-darwin`
-  and runs as the LaunchDaemon `dev.vesper.guest-agent`: no
-  init, cgroups, networking, Docker or Nix; a process group is the unit of
-  cleanup. It accepts vsock connections from the host (CID 2) only, so a build
-  command can't reach the root-run agent. Every command runs as the image's
-  user (`RUNNER_MACOS_USER`, default `admin`) except one fixed root command at
-  boot that makes `/opt/vesper/workspace` and looks the user's ids up.
-  It logs every request and each command's start, finish and connection
-  errors to `/var/log/vesper-guest-agent.log` (read with `mac --agent-log`).
-  When its vsock listener fails 20 times in a row it logs that and exits, so launchd (`KeepAlive`)
-  restarts it instead of leaving a live process that refuses the host.
-- **Screenshots.** Both VMs can save a PNG of a UI, so an agent can look at
-  what it changed. In the Linux VM, `screenshot URL -o shot.png`
-  (`rust/bins/vesper-screenshot`, `/usr/local/bin/screenshot`) renders a page in the
-  headless Chromium the image ships in `/opt/vesper/browsers`; an image built
-  before that downloads the same build once per run. `mac --screenshot PATH`
-  captures the macOS VM's display (1280×800) and copies the PNG back. The
-  guest agent is a LaunchDaemon outside the login session, so the capture is
-  started inside that session with `launchctl asuser`, and its first use in a
-  VM records the agent's screen-recording grant in TCC and dismisses the
-  one-time alert macOS raises (`rust/bins/vesper-mac`). That relies on
-  the golden image running without SIP and with passwordless `sudo`, as the
-  Cirrus Labs images do.
-- **Trust.** The macOS VM has no NIC and no egress listeners: no network, no
-  harness, no OAuth token, no git credential, no API. Its inputs are the run's
-  own files and the commands its persona runs. SwiftPM packages that need
-  fetching therefore fail there (Vesper's `macos/` package has none).
-- **Golden image.** `make mac-golden` (wrapping `deploy/microvm/macos-golden.sh`)
-  installs `tart` via Homebrew if missing, pulls a Tart image with
-  Xcode (`ghcr.io/cirruslabs/macos-golden-gate-xcode` by default), installs the
-  agent and its LaunchDaemon with `tart exec` (the image must run the Tart
-  Guest Agent), shuts it down and copies `disk.img`,
-  `nvram.bin` and `config.json` (Tart's layout, which `microvm.LoadMacOSImage`
-  reads) into `<data dir>/vm/macos-golden` (`RUNNER_MACOS_IMAGE_DIR`). Vesper
-  turns `mac` on at start when that image loads. Nothing is redistributed: the
-  person pulls and modifies their own copy. Runs keep their own disk clone, so
-  a new image reaches only new runs.
-- **Sizing:** `RUNNER_MACOS_CPUS` (default 4) and `RUNNER_MACOS_MEMORY_MB`
-  (default 8192, fixed: macOS guests have no balloon driver).
+  `/v1/exec` and `/v1/pull` (guestproto stdout/stderr/exit frames), plus
+  `/v1/agent-log` (`mac --agent-log`) for sandbox workspace/cache diagnostics.
+  Hanging up or cancelling an exec sends `SIGKILL` to its process group.
+- **Seatbelt isolation & trust.** Commands run under `/usr/bin/sandbox-exec`
+  with a dynamically generated `.sb` profile (`(deny default)`, `(deny
+  network*)`, scrubbed environment, fake `HOME`, read access limited to system
+  and Apple developer toolchains plus this run's staging/cache dirs, explicit
+  denies on sensitive host `$HOME` paths, write access strictly confined to the
+  run's workspace, repo cache, fake `HOME`, and per-exec `TMPDIR`). Per-repo
+  trust (`allow_host_mac_sandbox`, default `true` for user-owned repos) can be
+  set to `false` to refuse `mac` for untrusted repositories.
+- **Screenshots.** In the Linux VM, `screenshot URL -o shot.png`
+  (`rust/bins/vesper-screenshot`, `/usr/local/bin/screenshot`) renders a web
+  page in headless Chromium. `mac --screenshot` was retired along with the
+  macOS guest VM because host `sandbox-exec` builds do not run a private
+  virtual display.
 
 ### 3. Guest agent (`vesper-guest-agent`)
 

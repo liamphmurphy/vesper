@@ -34,7 +34,7 @@ pub const INTERNAL_API_HOST: &str = "api.vesper.internal";
 pub const INTERNAL_CACHE_HOST: &str = "cache.vesper.internal";
 pub const INTERNAL_GIT_HOST: &str = "git.vesper.internal";
 pub const INTERNAL_PLAYGROUND_HOST: &str = "playground.vesper.internal";
-/// The run's macOS guest broker, behind `mac`.
+/// The run's host macOS build sandbox broker, behind `mac`.
 pub const INTERNAL_MAC_HOST: &str = "mac.vesper.internal";
 /// The host-mediated RPC bridge for Custom App VMs.
 pub const INTERNAL_APP_RPC_HOST: &str = "app-rpc.vesper.internal";
