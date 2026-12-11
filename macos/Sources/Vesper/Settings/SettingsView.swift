@@ -23,7 +23,6 @@ extension SettingsPane: Identifiable {
         case .workspace: return "Workspace"
         case .localModels: return "Local & Offline Models"
         case .runners: return "Runners"
-        case .devWorkspace: return "Dev Workspace"
         case .spaces: return "Spaces"
         case .signIn: return "Sign-in"
         case .general: return "General"
@@ -55,7 +54,6 @@ extension SettingsPane: Identifiable {
         case .workspace: return "building.2"
         case .localModels: return "cpu"
         case .runners: return "server.rack"
-        case .devWorkspace: return "terminal"
         case .spaces: return "square.grid.2x2"
         case .signIn: return "lock"
         case .general: return "gearshape"
@@ -81,7 +79,7 @@ private struct SettingsSidebarGroup: Identifiable {
 private let settingsSidebarGroups: [SettingsSidebarGroup] = [
     SettingsSidebarGroup(id: "personal", title: "Personal", panes: [.you, .appearance, .memory, .promptTemplates, .personas]),
     SettingsSidebarGroup(id: "integrations", title: "Integrations", panes: [.secrets, .connectors, .mail, .calendar, .messagingBridge, .repositories]),
-    SettingsSidebarGroup(id: "workspace", title: "Workspace", panes: [.workspace, .localModels, .runners, .devWorkspace, .spaces, .signIn]),
+    SettingsSidebarGroup(id: "workspace", title: "Workspace", panes: [.workspace, .localModels, .runners, .spaces, .signIn]),
     SettingsSidebarGroup(id: "mac-app", title: "Mac App", panes: [.general, .notifications, .shortcuts, .files, .workspaces, .power, .backups, .security, .companion, .updates]),
 ]
 
@@ -227,8 +225,6 @@ struct SettingsView: View {
             SettingsLocalModelsPane(aux: aux)
         case .runners:
             SettingsRunnersPane(aux: aux, navigation: navigation)
-        case .devWorkspace:
-            SettingsDevWorkspacePane(aux: aux)
         case .spaces:
             SettingsSpacesPane(aux: aux, navigation: navigation)
         case .signIn:

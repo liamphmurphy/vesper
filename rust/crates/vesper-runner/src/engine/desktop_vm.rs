@@ -27,10 +27,11 @@ use vesper_guest_proto::display::{
 };
 use vesper_guest_proto::{ExecReq, PORT_DISPLAY, StartDesktopReq};
 
-use crate::engine::dev_workspace::{DEV_TERMINAL_LANG, RepoSpec};
 use crate::engine::disk;
-use crate::engine::microvm_dev_workspace::{DEV_PROFILE_PATH, GuestPty, collect_output, term_size};
 use crate::engine::sandbox_shared::{DevPty, HOME_PATH, WORKSPACE_PATH};
+use crate::engine::terminal_shared::{
+    DEV_PROFILE_PATH, DEV_TERMINAL_LANG, GuestPty, RepoSpec, collect_output, term_size,
+};
 use crate::engine::vm_runtime::{self, VmRuntimeServices};
 use crate::microvm::Egress;
 use crate::microvm::driver::{BoxFuture, ByteStream, DriveSpec, Driver, Vm, VmConfig};
@@ -110,6 +111,18 @@ pub struct DesktopDevOverlayReq {
     pub custom_gitconfig: String,
     #[serde(default)]
     pub repos: Vec<RepoSpec>,
+}
+
+/// Request to clone/fetch a repository branch and focus a tmux shell window
+/// inside a running Desktop VM without clobbering uncommitted local changes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DesktopOpenBranchReq {
+    pub repo_url: String,
+    pub branch: String,
+    #[serde(default)]
+    pub pr_number: i32,
+    #[serde(default)]
+    pub directory: String,
 }
 
 /// Combined output and exit status from an in-VM provisioning script.
@@ -312,6 +325,13 @@ pub trait DesktopVmBackend: Send + Sync {
         &self,
         id: &str,
         req: DesktopDevOverlayReq,
+    ) -> BoxFuture<'_, Result<DesktopScriptResult, String>>;
+    /// Clones/fetches a branch inside a running VM (refusing to clobber dirty
+    /// working trees) and opens a tmux shell window in that checkout.
+    fn open_branch(
+        &self,
+        id: &str,
+        req: DesktopOpenBranchReq,
     ) -> BoxFuture<'_, Result<DesktopScriptResult, String>>;
     /// Opens a raw binary `PORT_DISPLAY` byte stream to a running desktop VM.
     fn open_display_stream(&self, id: &str) -> BoxFuture<'_, Result<Box<dyn ByteStream>, String>>;
@@ -1149,6 +1169,55 @@ impl DesktopVmBackend for DesktopVmManager {
         })
     }
 
+    fn open_branch(
+        &self,
+        id: &str,
+        req: DesktopOpenBranchReq,
+    ) -> BoxFuture<'_, Result<DesktopScriptResult, String>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            let script = build_open_branch_script(&req)?;
+            let vm = {
+                let guard = self.desktops.lock().await;
+                let entry = guard
+                    .get(&id)
+                    .ok_or_else(|| format!("desktop {id} not found"))?;
+                entry
+                    .vm
+                    .clone()
+                    .ok_or_else(|| format!("desktop {id} is not running"))?
+            };
+            let env = self.guest_shell_env();
+            let mut rp = vm
+                .client()
+                .start_exec(&ExecReq {
+                    argv: vec!["sh".into(), "-c".into(), script],
+                    env: env.into_iter().collect(),
+                    dir: WORKSPACE_PATH.to_owned(),
+                    uid: 1000,
+                    gid: 1000,
+                    ..ExecReq::default()
+                })
+                .await
+                .map_err(|e| format!("start open-branch script: {e}"))?;
+            let _ = rp.stdin().close().await;
+            let out = tokio::time::timeout(
+                Duration::from_secs(5 * 60),
+                collect_output(rp.take_stdout(), rp.take_stderr(), 2 << 20),
+            )
+            .await
+            .map_err(|_| "open-branch script timed out".to_owned())?;
+            let exit = rp
+                .wait()
+                .await
+                .map_err(|e| format!("wait open-branch script: {e}"))?;
+            Ok(DesktopScriptResult {
+                output: String::from_utf8_lossy(&out).into_owned(),
+                exit_code: i32::try_from(exit.code).unwrap_or(-1),
+            })
+        })
+    }
+
     fn open_display_stream(&self, id: &str) -> BoxFuture<'_, Result<Box<dyn ByteStream>, String>> {
         let id = id.to_owned();
         Box::pin(async move {
@@ -1236,6 +1305,179 @@ fn build_dev_overlay_script(req: &DesktopDevOverlayReq) -> String {
         ));
     }
     lines.join("\n")
+}
+
+fn sanitize_repo_dir(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    out.trim_matches(|c| c == '-' || c == '.').to_owned()
+}
+
+fn derive_repo_dir(repo_url: &str) -> String {
+    let trimmed = repo_url.trim().trim_end_matches('/');
+    let tail = trimmed
+        .rsplit(['/', ':'])
+        .next()
+        .unwrap_or("")
+        .strip_suffix(".git")
+        .unwrap_or_else(|| trimmed.rsplit(['/', ':']).next().unwrap_or(""));
+    let clean = sanitize_repo_dir(tail);
+    if clean.is_empty() {
+        "repo".to_owned()
+    } else {
+        clean
+    }
+}
+
+fn normalize_repo_url(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    if let Some(rest) = s.strip_prefix("ssh://git@") {
+        s = rest.to_owned();
+    } else if let Some(rest) = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+    {
+        s = match rest.find('/') {
+            Some(slash) => match rest[..slash].rfind('@') {
+                Some(at) => rest[at + 1..].to_owned(),
+                None => rest.to_owned(),
+            },
+            None => rest.to_owned(),
+        };
+    } else if let Some(rest) = s.strip_prefix("git@")
+        && let Some((host, path)) = rest.split_once(':')
+    {
+        s = format!("{host}/{path}");
+    }
+    while s.ends_with('/') {
+        s.pop();
+    }
+    if let Some(stripped) = s.strip_suffix(".git") {
+        s = stripped.to_owned();
+    }
+    s
+}
+
+fn build_open_branch_script(req: &DesktopOpenBranchReq) -> Result<String, String> {
+    let repo_url = req.repo_url.trim();
+    if repo_url.is_empty()
+        || repo_url.starts_with('-')
+        || repo_url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("invalid repo_url".to_owned());
+    }
+    let branch = req.branch.trim();
+    if branch.is_empty()
+        || branch.starts_with('-')
+        || branch.contains("..")
+        || branch.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("invalid branch".to_owned());
+    }
+    let dir = if req.directory.trim().is_empty() {
+        derive_repo_dir(repo_url)
+    } else {
+        let d = req.directory.trim();
+        if d.contains("..")
+            || d.starts_with('/')
+            || d.contains('/')
+            || d.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err("invalid directory".to_owned());
+        }
+        d.to_owned()
+    };
+
+    let alt_dir = format!("{dir}-pr");
+    let norm_target = normalize_repo_url(repo_url);
+    let win_name = sanitize_repo_dir(&dir);
+    let win_name = if win_name.is_empty() {
+        "repo".to_owned()
+    } else {
+        win_name
+    };
+
+    let fetch_cmd = if req.pr_number > 0 {
+        format!(
+            "git -C \"$dest\" fetch --quiet origin -- \"+refs/heads/$branch:refs/remotes/origin/$branch\" 2>/dev/null || git -C \"$dest\" fetch --quiet origin -- \"+refs/pull/{}/head:refs/remotes/origin/$branch\"",
+            req.pr_number
+        )
+    } else {
+        "git -C \"$dest\" fetch --quiet origin -- \"+refs/heads/$branch:refs/remotes/origin/$branch\""
+            .to_owned()
+    };
+
+    Ok(format!(
+        r#"set -eu
+umask 022
+mkdir -p {ws}
+norm_url() {{
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's#^ssh://git@([^/]+)/#\1/#; s#^https?://([^@/]+@)?([^/]+)/#\2/#; s#^git@([^:]+):(.*)$#\1/\2#; s#\.git$##; s#/+$##'
+}}
+dest={dest}
+target_norm={target_norm}
+if [ -d "$dest/.git" ]; then
+  cur_norm=$(norm_url "$(git -C "$dest" remote get-url origin 2>/dev/null || true)")
+  if [ -n "$cur_norm" ] && [ "$cur_norm" != "$target_norm" ]; then
+    dest={alt_dest}
+  fi
+fi
+if [ ! -d "$dest/.git" ]; then
+  git clone --quiet -- {repo_url} "$dest"
+fi
+branch={branch}
+{fetch_cmd}
+cur_branch=$(git -C "$dest" symbolic-ref --short HEAD 2>/dev/null || true)
+dirty=$(git -C "$dest" status --porcelain)
+if [ "$cur_branch" = "$branch" ]; then
+  head_sha=$(git -C "$dest" rev-parse HEAD)
+  remote_sha=$(git -C "$dest" rev-parse "refs/remotes/origin/$branch")
+  if [ "$head_sha" != "$remote_sha" ]; then
+    if git -C "$dest" merge-base --is-ancestor "$head_sha" "$remote_sha"; then
+      git -C "$dest" merge --ff-only --quiet "refs/remotes/origin/$branch"
+    else
+      printf '%s\n' "Local branch '$branch' in $dest has diverged from origin/$branch." >&2
+      exit 1
+    fi
+  fi
+else
+  if [ -n "$dirty" ]; then
+    printf '%s\n' "$dest has uncommitted changes on ${{cur_branch:-HEAD}}; commit or stash them before switching to $branch." >&2
+    exit 1
+  fi
+  if git -C "$dest" show-ref --verify --quiet "refs/heads/$branch"; then
+    git -C "$dest" checkout --quiet "$branch"
+    git -C "$dest" merge --ff-only --quiet "refs/remotes/origin/$branch"
+  else
+    git -C "$dest" checkout --quiet -b "$branch" --track "refs/remotes/origin/$branch"
+  fi
+fi
+pane_cmd='if command -v zsh >/dev/null 2>&1; then exec zsh -l; else exec bash -l; fi'
+if command -v tmux >/dev/null 2>&1; then
+  if tmux has-session -t main 2>/dev/null; then
+    tmux new-window -t main -n {win_name} -c "$dest" "$pane_cmd"
+  else
+    tmux new-session -d -s main -n {win_name} -c "$dest" "$pane_cmd"
+  fi
+fi
+"#,
+        ws = WORKSPACE_PATH,
+        dest = sh_quote(&format!("{WORKSPACE_PATH}/{dir}")),
+        alt_dest = sh_quote(&format!("{WORKSPACE_PATH}/{alt_dir}")),
+        target_norm = sh_quote(&norm_target),
+        repo_url = sh_quote(repo_url),
+        branch = sh_quote(branch),
+        fetch_cmd = fetch_cmd,
+        win_name = sh_quote(&win_name),
+    ))
 }
 
 /// Formats an uninitialized sparse `/dev/vdb` overlay disk as `ext4` (`vesper-home`)
@@ -2204,6 +2446,87 @@ mod tests {
             mgr.get_desktop(&vm.id).await.unwrap().state,
             DesktopVmState::Stopped
         );
+    }
+
+    #[tokio::test]
+    async fn open_branch_validates_inputs_and_executes_in_running_vm() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mgr, _starts) = setup_mem_manager(tmp.path());
+
+        let vm = mgr
+            .create_desktop(CreateDesktopSpec {
+                name: "branch-box".into(),
+                os: DesktopOs::Linux,
+                default_mode: DesktopMode::Terminal,
+                auto_start: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        assert!(
+            mgr.open_branch(
+                &vm.id,
+                DesktopOpenBranchReq {
+                    repo_url: String::new(),
+                    branch: "main".into(),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            mgr.open_branch(
+                &vm.id,
+                DesktopOpenBranchReq {
+                    repo_url: "https://github.com/liamphmurphy/vesper.git".into(),
+                    branch: "../bad".into(),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            mgr.open_branch(
+                &vm.id,
+                DesktopOpenBranchReq {
+                    repo_url: "https://github.com/liamphmurphy/vesper.git".into(),
+                    branch: "feat/test".into(),
+                    directory: "../escape".into(),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err()
+        );
+
+        let res = mgr
+            .open_branch(
+                &vm.id,
+                DesktopOpenBranchReq {
+                    repo_url: "https://github.com/liamphmurphy/vesper.git".into(),
+                    branch: "feat/test".into(),
+                    pr_number: 42,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.exit_code, 0);
+
+        let script = build_open_branch_script(&DesktopOpenBranchReq {
+            repo_url: "https://github.com/liamphmurphy/vesper.git".into(),
+            branch: "feat/test".into(),
+            pr_number: 42,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(script.contains("/workspace/vesper"));
+        assert!(script.contains("refs/pull/42/head"));
+        assert!(script.contains("tmux new-window -t main"));
+        assert!(!script.contains("nvim"));
     }
 
     #[test]

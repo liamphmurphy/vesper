@@ -1218,33 +1218,6 @@ pub struct DesignSetting {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A `dev_workspaces` row (Go `store.DevWorkspace`).
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct DevWorkspace {
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub enabled: bool,
-    pub nix_mode: String,
-    pub repos: serde_json::Value,
-    pub state: String,
-    pub action: Option<String>,
-    pub step: Option<String>,
-    pub error: Option<String>,
-    pub port: Option<i32>,
-    pub runner_id: Option<String>,
-    pub stack: Option<String>,
-    pub arch: Option<String>,
-    pub updated_at: DateTime<Utc>,
-    pub custom_zshrc: Option<String>,
-    pub custom_tmux_conf: Option<String>,
-    pub tmux_prefix: String,
-    pub extra_packages: serde_json::Value,
-    pub target_repo: Option<String>,
-    pub target_branch: Option<String>,
-    pub target_pr_number: Option<i32>,
-    pub custom_gitconfig: Option<String>,
-}
-
 /// A `doc_page_redirects` row (Go `store.DocPageRedirect`).
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct DocPageRedirect {
@@ -3651,7 +3624,6 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("design_assets", &[("canvas_id", "uuid", false), ("id", "text", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("blob_key", "text", false), ("mime", "text", false), ("width", "int4", false), ("height", "int4", false), ("size_bytes", "int8", false), ("created_at", "timestamptz", false)]),
     ("design_proposals", &[("id", "uuid", false), ("canvas_id", "uuid", false), ("chat_id", "uuid", true), ("run_id", "uuid", true), ("agent_id", "uuid", false), ("base_seq", "int4", false), ("summary", "text", false), ("ops", "jsonb", false), ("status", "text", false), ("decisions", "jsonb", false), ("result_seq", "int4", true), ("created_at", "timestamptz", false), ("resolved_at", "timestamptz", true), ("turn_id", "uuid", true)]),
     ("design_settings", &[("canvas_id", "uuid", false), ("direct_edit", "bool", false), ("persona_paused", "bool", false), ("updated_at", "timestamptz", false)]),
-    ("dev_workspaces", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("enabled", "bool", false), ("nix_mode", "text", false), ("repos", "jsonb", false), ("state", "text", false), ("action", "text", true), ("step", "text", true), ("error", "text", true), ("port", "int4", true), ("runner_id", "text", true), ("stack", "text", true), ("arch", "text", true), ("updated_at", "timestamptz", false), ("custom_zshrc", "text", true), ("custom_tmux_conf", "text", true), ("tmux_prefix", "text", false), ("extra_packages", "jsonb", false), ("target_repo", "text", true), ("target_branch", "text", true), ("target_pr_number", "int4", true), ("custom_gitconfig", "text", true)]),
     ("doc_page_redirects", &[("canvas_id", "uuid", false), ("artifact_id", "uuid", false), ("merged", "bool", false), ("seq_shift", "int4", false), ("migration_seq", "int4", false), ("original_head_id", "uuid", true), ("divergent_version_id", "uuid", true), ("cleanup_version_id", "uuid", true), ("warning", "text", false), ("indexed", "bool", false)]),
     ("dock_chats", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("scope", "text", false), ("chat_id", "uuid", false), ("attached_at", "timestamptz", false)]),
     ("eval_case_results", &[("id", "uuid", false), ("run_id", "uuid", false), ("case_id", "text", false), ("case_name", "text", false), ("output_text", "text", false), ("passed", "bool", false), ("score", "float8", false), ("assertion_results_json", "jsonb", false), ("latency_ms", "int8", false), ("input_tokens", "int8", false), ("output_tokens", "int8", false), ("cache_read_tokens", "int8", false), ("est_cost_usd", "float8", false), ("error_text", "text", false), ("created_at", "timestamptz", false)]),

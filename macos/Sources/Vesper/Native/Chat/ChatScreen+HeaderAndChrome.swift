@@ -198,7 +198,7 @@ extension ChatScreen {
                 .disabled(model.steppingIntoRun)
                 .help(isSteppedIn
                       ? "Focus the /dev split pane attached to this chat\u{2019}s microVM"
-                      : "Pause the turn and attach LazyVim + tmux directly into this chat run\u{2019}s microVM")
+                      : "Pause the turn and attach a tmux terminal directly into this chat run\u{2019}s microVM")
             }
 
             if let session {

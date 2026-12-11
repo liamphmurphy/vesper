@@ -46,7 +46,6 @@ struct HomeScreen: View {
     private static let personasRequest = API.listPersonas()
     private static let spacesRequest = API.listChatSpaces()
     private static let repositoriesRequest = API.searchRepositories()
-    private static let devWorkspaceRequest = API.getDevWorkspace()
     private static let appsRequest = API.listCustomApps()
 
     private var summaryRequest: APIRequest<HomeSummary> {
@@ -1038,7 +1037,6 @@ struct HomeScreen: View {
     }
 
     private func buildChrome(summary: HomeSummary?, spaces: [API.ChatSpace]) -> NativeChrome {
-        let devEnabled = context.store.entry(Self.devWorkspaceRequest).data?.enabled ?? false
         let optedInHrefs = AppsHomeLogic.decodePinnedToolHrefs(pinnedSecondaryToolsRaw)
         let appsEntry = context.store.entry(Self.appsRequest)
         return NativeChrome(
@@ -1050,7 +1048,6 @@ struct HomeScreen: View {
                 apps: appsEntry.data?.apps ?? [],
                 appsLoading: appsEntry.isFetching && appsEntry.data == nil,
                 search: navSearch,
-                devWorkspaceEnabled: devEnabled,
                 showSecondaryTools: showSecondaryTools,
                 optedInToolHrefs: optedInHrefs
             )
@@ -1104,7 +1101,6 @@ struct HomeScreen: View {
         track(Self.personasRequest)
         track(Self.spacesRequest)
         track(Self.repositoriesRequest)
-        track(Self.devWorkspaceRequest)
         track(Self.appsRequest)
         watched = keys
     }

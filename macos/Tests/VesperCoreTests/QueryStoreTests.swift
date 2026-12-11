@@ -438,7 +438,6 @@ final class LiveUpdatesTests: XCTestCase {
         XCTAssertTrue(LiveUpdates.invalidation(for: ServerEvent(type: "connector.updated")).matches(key("/connectors", "/connectors")))
         XCTAssertTrue(LiveUpdates.invalidation(for: ServerEvent(type: "repository.updated")).matches(key("/repositories", "/repositories")))
         XCTAssertTrue(LiveUpdates.invalidation(for: ServerEvent(type: "runner.updated")).matches(key("/runner/environment", "/runner/environment")))
-        XCTAssertTrue(LiveUpdates.invalidation(for: ServerEvent(type: "dev_workspace.updated")).matches(key("/dev-workspace", "/dev-workspace")))
         XCTAssertTrue(LiveUpdates.invalidation(for: ServerEvent(type: "space.updated")).matches(key("/chat-spaces", "/chat-spaces")))
         XCTAssertTrue(LiveUpdates.invalidation(for: ServerEvent(type: "persona.updated")).matches(key("/personas", "/personas")))
     }

@@ -1,8 +1,8 @@
 import Foundation
 import VesperCore
 
-/// The Dev workspace's PTY stream: the runner's `/ws` WebSocket on the workspace's playground port
-/// (`rust/crates/vesper-runner/src/engine/dev_workspace.rs`). Output
+/// PTY stream WebSocket: connects to the runner's `/ws` endpoint (Step Into Run) or `/api/v1/desktops/{id}/pty`
+/// (`rust/crates/vesper-runner/src/engine/terminal_shared.rs`). Output
 /// arrives as binary frames; keystrokes go out as binary frames and resizes as a JSON text frame.
 @MainActor
 final class DevTerminalConnection {

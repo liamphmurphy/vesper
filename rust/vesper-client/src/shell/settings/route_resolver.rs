@@ -42,7 +42,6 @@ fn simple_web_section(s: &str) -> Option<&'static str> {
         "local-models" => Some("local-models"),
         "repositories" => Some("repositories"),
         "runners" => Some("runners"),
-        "dev-workspace" => Some("dev-workspace"),
         "sign-in" => Some("sign-in"),
         "backup" | "backups" => Some("backups"),
         _ => None,
@@ -97,7 +96,6 @@ fn filter_keywords_for(pane: &str) -> Option<&'static str> {
         "runners" => Some(
             "runner backends microvm docker fake concurrency slots host folders environment test",
         ),
-        "dev-workspace" => Some("nix lazyvim neovim tmux gitconfig container ssh dev"),
         "spaces" => Some("space memory isolation instructions"),
         "sign-in" => Some("password authentication login browser session"),
         "backups" => Some(
@@ -130,7 +128,6 @@ const ALL_PANES: &[&str] = &[
     "workspace",
     "local-models",
     "runners",
-    "dev-workspace",
     "spaces",
     "sign-in",
     "general",

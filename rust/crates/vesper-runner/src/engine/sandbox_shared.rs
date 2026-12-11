@@ -53,37 +53,7 @@ pub trait DevPty: AsyncRead + AsyncWrite + Unpin + Send {
     fn close(&self) -> BoxFuture<'_, io::Result<()>>;
 }
 
-/// Manages the persistent standalone dev-workspace container and interactive
-/// PTY sessions.
-pub trait DevWorkspaceBackend: Send + Sync {
-    fn ensure_dev_workspace_container<'a>(
-        &'a self,
-        ctx: &'a CancellationToken,
-        workspace_id: Uuid,
-    ) -> BoxFuture<'a, io::Result<String>>;
-    /// Runs `script` in the container, returning its output and exit code.
-    fn exec_dev_workspace_script<'a>(
-        &'a self,
-        ctx: &'a CancellationToken,
-        container_id: &'a str,
-        script: &'a str,
-        env: &'a [String],
-    ) -> BoxFuture<'a, ScriptOutcome>;
-    fn stop_dev_workspace_container<'a>(
-        &'a self,
-        ctx: &'a CancellationToken,
-        workspace_id: Uuid,
-    ) -> BoxFuture<'a, io::Result<()>>;
-    fn open_dev_workspace_pty<'a>(
-        &'a self,
-        ctx: &'a CancellationToken,
-        workspace_id: Uuid,
-        cols: i32,
-        rows: i32,
-    ) -> BoxFuture<'a, io::Result<Box<dyn DevPty>>>;
-}
-
-/// Attaches an interactive Nix/LazyVim/tmux PTY and runs quick checkpoint git
+/// Attaches an interactive tmux PTY and runs quick checkpoint git
 /// commands directly inside an existing chat run's microVM.
 pub trait RunPtyBackend: Send + Sync {
     fn open_run_pty<'a>(

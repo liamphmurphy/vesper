@@ -65,7 +65,6 @@ public enum HomeLogic {
         apps: [API.CustomAppSummary] = [],
         appsLoading: Bool = false,
         search: String = "",
-        devWorkspaceEnabled: Bool = false,
         showSecondaryTools: Bool = false,
         optedInToolHrefs: Set<String> = []
     ) -> NavModel {
@@ -82,7 +81,6 @@ public enum HomeLogic {
             apps: apps.map { ShWsHomeAppInput(slug: $0.slug, name: $0.name, description: $0.description, icon: $0.icon) },
             appsLoading: appsLoading,
             search: search,
-            devWorkspaceEnabled: devWorkspaceEnabled,
             showSecondaryTools: showSecondaryTools,
             optedInToolHrefs: Array(optedInToolHrefs)
         )

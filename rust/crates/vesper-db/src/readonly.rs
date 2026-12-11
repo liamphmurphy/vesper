@@ -79,7 +79,6 @@ const READ_ONLY_ALLOWED_TABLES: &[&str] = &[
     "design_assets",
     "design_proposals",
     "design_settings",
-    "dev_workspaces",
     "doc_page_redirects",
     "dock_chats",
     "eval_case_results",

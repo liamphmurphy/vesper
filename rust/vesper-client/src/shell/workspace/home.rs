@@ -162,7 +162,6 @@ pub fn sh_ws_home_build_nav_model(
     apps: Vec<ShWsHomeAppInput>,
     apps_loading: bool,
     search: String,
-    dev_workspace_enabled: bool,
     show_secondary_tools: bool,
     opted_in_tool_hrefs: Vec<String>,
 ) -> ShWsHomeNavModel {
@@ -300,7 +299,7 @@ pub fn sh_ws_home_build_nav_model(
         collapsed: None,
     });
 
-    let secondary_tools: Vec<_> = sh_ws_apps_tool_entries(dev_workspace_enabled, true)
+    let secondary_tools: Vec<_> = sh_ws_apps_tool_entries(true)
         .into_iter()
         .filter(|t| t.tier == "secondary")
         .collect();
@@ -311,11 +310,7 @@ pub fn sh_ws_home_build_nav_model(
             .collect();
         (shown, vec![])
     } else {
-        let shown = sh_ws_apps_visible_secondary_tools(
-            dev_workspace_enabled,
-            show_secondary_tools,
-            opted_in_tool_hrefs,
-        );
+        let shown = sh_ws_apps_visible_secondary_tools(show_secondary_tools, opted_in_tool_hrefs);
         let shown_hrefs: HashSet<&str> = shown.iter().map(|t| t.href.as_str()).collect();
         let tucked: Vec<_> = secondary_tools
             .into_iter()
@@ -545,7 +540,6 @@ mod tests {
             ],
             false,
             "".into(),
-            false,
             false,
             vec![],
         );

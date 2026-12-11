@@ -336,7 +336,6 @@ fn microvm_caps(mv: &Arc<MicroVm>) -> BackendCaps {
         batch_prewarm: Some(Arc::clone(mv) as _),
         cache_lru: Some(Arc::clone(mv) as _),
         playground: Some(Arc::clone(mv) as _),
-        dev_workspace: Some(Arc::clone(mv) as _),
         run_pty: Some(Arc::clone(mv) as _),
         storage: Some(Arc::clone(mv) as _),
         ..BackendCaps::default()
@@ -2050,7 +2049,6 @@ mod tests {
         assert!(caps.host_folders.is_some());
         assert!(caps.spares.is_some());
         assert!(caps.playground.is_some());
-        assert!(caps.dev_workspace.is_some());
         assert!(caps.run_pty.is_some());
     }
 

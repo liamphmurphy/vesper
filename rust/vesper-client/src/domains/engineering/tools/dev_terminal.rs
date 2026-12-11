@@ -1,4 +1,4 @@
-//! Dev workspace terminal & Step Into Run rules (`DevTerminalLogic.swift`).
+//! Terminal & Step Into Run rules (`DevTerminalLogic.swift`).
 
 use serde::{Deserialize, Serialize};
 
@@ -82,50 +82,6 @@ pub fn resize_message(cols: i64, rows: i64) -> String {
     )
 }
 
-pub fn status_tone(state: &str) -> &'static str {
-    match state {
-        "ready" => "done",
-        "starting" => "human",
-        "error" => "blocked",
-        _ => "neutral",
-    }
-}
-
-pub fn status_label(enabled: bool, state: &str, step: Option<&str>) -> String {
-    let clean_step = step.filter(|s| !s.is_empty());
-    if !enabled && state == "stopped" {
-        return "Stopped (not configured)".to_string();
-    }
-    if state == "starting" {
-        return match clean_step {
-            Some(s) => format!("Starting · {s}"),
-            None => "Starting…".to_string(),
-        };
-    }
-    if state == "ready" {
-        return "Ready".to_string();
-    }
-    if state == "error" {
-        return "Error".to_string();
-    }
-    "Stopped".to_string()
-}
-
-pub fn pill(connection: &str, enabled: bool, state: &str, step: Option<&str>) -> (String, String) {
-    match connection {
-        "connected" => ("Connected · tmux".to_string(), "done".to_string()),
-        "connecting" => ("Connecting…".to_string(), status_tone(state).to_string()),
-        _ => (
-            status_label(enabled, state, step),
-            status_tone(state).to_string(),
-        ),
-    }
-}
-
-pub fn is_busy(state: &str, action: Option<&str>) -> bool {
-    state == "starting" || action.is_some_and(|a| !a.is_empty())
-}
-
 pub fn is_fullscreen_shortcut(
     key: &str,
     command: bool,
@@ -155,22 +111,6 @@ pub fn shortcut_groups(tmux_prefix: Option<&str>) -> Vec<ShortcutGroup> {
         description: d.to_string(),
     };
     vec![
-        ShortcutGroup {
-            title: "LazyVim & Neovim".to_string(),
-            items: vec![
-                item("Space".to_string(), "Leader menu (which-key)"),
-                item("Space f f".to_string(), "Find files across /workspace"),
-                item("Space /".to_string(), "Live grep (ripgrep)"),
-                item("Space e".to_string(), "Toggle file explorer"),
-                item("Space g g".to_string(), "Open lazygit"),
-                item("Space f t".to_string(), "Toggle floating terminal"),
-                item(
-                    "Ctrl+h / j / k / l".to_string(),
-                    "Move between editor splits",
-                ),
-                item("Ctrl+w".to_string(), "Window management prefix"),
-            ],
-        },
         ShortcutGroup {
             title: format!("tmux ({p} prefix)"),
             items: vec![
@@ -395,7 +335,6 @@ pub fn nav_action(navigator_id: &str, item_id: &str) -> Option<&'static str> {
         "action:start" => Some("start"),
         "action:fullscreen" => Some("fullscreen"),
         "action:shortcuts" => Some("shortcuts"),
-        "action:settings" => Some("settings"),
         _ => None,
     }
 }
@@ -443,7 +382,6 @@ pub enum EnTlTermNavAction {
     Start,
     Fullscreen,
     Shortcuts,
-    Settings,
 }
 
 #[uniffi::export]
@@ -469,32 +407,6 @@ pub fn en_tl_term_origin(
 #[uniffi::export]
 pub fn en_tl_term_resize_message(cols: i64, rows: i64) -> String {
     resize_message(cols, rows)
-}
-
-#[uniffi::export]
-pub fn en_tl_term_status_tone(state: String) -> String {
-    status_tone(&state).to_string()
-}
-
-#[uniffi::export]
-pub fn en_tl_term_status_label(enabled: bool, state: String, step: Option<String>) -> String {
-    status_label(enabled, &state, step.as_deref())
-}
-
-#[uniffi::export]
-pub fn en_tl_term_pill(
-    connection: EnTlTermConnection,
-    enabled: bool,
-    state: String,
-    step: Option<String>,
-) -> EnTlTermPill {
-    let (label, tone) = pill(connection.as_str(), enabled, &state, step.as_deref());
-    EnTlTermPill { label, tone }
-}
-
-#[uniffi::export]
-pub fn en_tl_term_is_busy(state: String, action: Option<String>) -> bool {
-    is_busy(&state, action.as_deref())
 }
 
 #[uniffi::export]
@@ -628,7 +540,6 @@ pub fn en_tl_term_nav_action(navigator_id: String, item_id: String) -> Option<En
         "start" => Some(EnTlTermNavAction::Start),
         "fullscreen" => Some(EnTlTermNavAction::Fullscreen),
         "shortcuts" => Some(EnTlTermNavAction::Shortcuts),
-        "settings" => Some(EnTlTermNavAction::Settings),
         _ => None,
     }
 }
@@ -688,34 +599,10 @@ struct BoolResp {
     value: bool,
 }
 
-#[derive(Deserialize)]
-struct StatusLabelReq {
-    enabled: bool,
-    state: String,
-    #[serde(default)]
-    step: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct PillReq {
-    connection: String,
-    enabled: bool,
-    state: String,
-    #[serde(default)]
-    step: Option<String>,
-}
-
 #[derive(Serialize)]
 struct PillResp {
     label: String,
     tone: String,
-}
-
-#[derive(Deserialize)]
-struct IsBusyReq {
-    state: String,
-    #[serde(default)]
-    action: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -841,41 +728,6 @@ pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
                 serde_json::from_str(input_json).map_err(|e| format!("invalid input: {e}"))?;
             serde_json::to_string(&StringResp {
                 value: resize_message(req.cols, req.rows),
-            })
-            .map_err(|e| e.to_string())
-        }
-        "terminal.status_tone" => {
-            let req: StringReq =
-                serde_json::from_str(input_json).map_err(|e| format!("invalid input: {e}"))?;
-            serde_json::to_string(&StringResp {
-                value: status_tone(&req.value).to_string(),
-            })
-            .map_err(|e| e.to_string())
-        }
-        "terminal.status_label" => {
-            let req: StatusLabelReq =
-                serde_json::from_str(input_json).map_err(|e| format!("invalid input: {e}"))?;
-            serde_json::to_string(&StringResp {
-                value: status_label(req.enabled, &req.state, req.step.as_deref()),
-            })
-            .map_err(|e| e.to_string())
-        }
-        "terminal.pill" => {
-            let req: PillReq =
-                serde_json::from_str(input_json).map_err(|e| format!("invalid input: {e}"))?;
-            let (label, tone) = pill(
-                &req.connection,
-                req.enabled,
-                &req.state,
-                req.step.as_deref(),
-            );
-            serde_json::to_string(&PillResp { label, tone }).map_err(|e| e.to_string())
-        }
-        "terminal.is_busy" => {
-            let req: IsBusyReq =
-                serde_json::from_str(input_json).map_err(|e| format!("invalid input: {e}"))?;
-            serde_json::to_string(&BoolResp {
-                value: is_busy(&req.state, req.action.as_deref()),
             })
             .map_err(|e| e.to_string())
         }

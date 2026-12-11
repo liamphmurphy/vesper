@@ -102,23 +102,21 @@ public enum AppsHomeLogic {
         }
     }
 
-    public static func toolEntries(devWorkspaceEnabled: Bool, includeSecondary: Bool = true) -> [ToolEntry] {
-        shWsAppsToolEntries(devWorkspaceEnabled: devWorkspaceEnabled, includeSecondary: includeSecondary)
+    public static func toolEntries(includeSecondary: Bool = true) -> [ToolEntry] {
+        shWsAppsToolEntries(includeSecondary: includeSecondary)
             .map(ToolEntry.init)
     }
 
-    public static func secondaryToolEntries(devWorkspaceEnabled: Bool) -> [ToolEntry] {
-        toolEntries(devWorkspaceEnabled: devWorkspaceEnabled, includeSecondary: true)
+    public static func secondaryToolEntries() -> [ToolEntry] {
+        toolEntries(includeSecondary: true)
             .filter { $0.tier == .secondary }
     }
 
     public static func visibleSecondaryTools(
-        devWorkspaceEnabled: Bool,
         showAllSecondary: Bool,
         optedInHrefs: Set<String> = []
     ) -> [ToolEntry] {
         shWsAppsVisibleSecondaryTools(
-            devWorkspaceEnabled: devWorkspaceEnabled,
             showAllSecondary: showAllSecondary,
             optedInHrefs: Array(optedInHrefs)
         ).map(ToolEntry.init)

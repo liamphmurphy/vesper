@@ -120,7 +120,6 @@ fn classify_runner_notify_cases() {
         ("vesper_work", "sign_in", true, false, false),
         ("vesper_work", "model_listing", true, false, false),
         ("vesper_work", "usage_check", true, false, false),
-        ("vesper_work", "dev_workspace", true, false, false),
         ("vesper_work", "scheduled_task", false, true, false),
         ("vesper_work", "slot_limit", false, false, true),
         ("vesper_work", "knowledge_import", false, false, false),

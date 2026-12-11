@@ -187,7 +187,7 @@ struct SettingsAppearancePane: View {
                         : "Pin individual tools to Home"
                     DisclosureGroup(disclosureTitle, isExpanded: $showPinnedToolsList) {
                         VStack(alignment: .leading, spacing: 8) {
-                            let tools = AppsHomeLogic.secondaryToolEntries(devWorkspaceEnabled: true)
+                            let tools = AppsHomeLogic.secondaryToolEntries()
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 8)], spacing: 6) {
                                 ForEach(tools) { tool in
                                     Toggle(isOn: bindingForPinnedTool(tool.href)) {

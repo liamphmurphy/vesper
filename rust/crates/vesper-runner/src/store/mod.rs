@@ -23,7 +23,6 @@ pub mod codegraph_queries;
 pub mod connectors;
 pub mod coordinator;
 pub mod custom_apps;
-pub mod dev_workspace;
 pub mod learning;
 pub mod library;
 pub mod mail;

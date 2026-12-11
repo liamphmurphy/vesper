@@ -385,24 +385,3 @@ public enum WorkspaceSetupHelpers {
         )
     }
 }
-
-// MARK: - Dev Workspace helpers (`web/lib/dev-workspace.ts`)
-
-public enum DevWorkspaceHelpers {
-    public static func statusTone(_ state: API.DevWorkspace.State) -> SettingsBadgeTone {
-        SettingsBadgeTone(ffi: shSetDevWorkspaceStatusTone(state: state.rawValue))
-    }
-
-    public static func statusLabel(enabled: Bool, state: API.DevWorkspace.State, step: String?) -> String {
-        shSetDevWorkspaceStatusLabel(enabled: enabled, state: state.rawValue, step: step)
-    }
-
-    public static func filterRepos(_ repos: [API.DevWorkspaceRepo], query: String) -> [API.DevWorkspaceRepo] {
-        let indices = shSetDevWorkspaceFilterIndices(
-            repoUrls: repos.map(\.repoUrl),
-            directories: repos.map(\.directory),
-            query: query
-        )
-        return indices.map { repos[Int($0)] }
-    }
-}

@@ -12,10 +12,10 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::dev_workspace::{OpenDisplayFn, OpenPtyFn, terminal_router_with_display};
 use super::execution::Ctx;
 use super::runner_lifecycle::Runner;
 use super::sandbox_shared::RunPtyBackend;
+use super::terminal_shared::{OpenDisplayFn, OpenPtyFn, terminal_router_with_display};
 use crate::runs::chat::ChatMessageInput;
 use crate::runs::chat_dev_session::{
     DevSessionEditedFile, HandBackPayload, MAX_HANDOFF_DIFF_BYTES, format_human_edits_handoff,
