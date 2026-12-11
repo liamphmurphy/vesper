@@ -663,7 +663,7 @@ struct ChatTurnInspectorView: View {
                                 .foregroundStyle(p.text)
                             Spacer()
                         }
-                        ChatPlaygroundPanelView(
+                        ChatTurnInspectorPlaygroundView(
                             chatId: chatId,
                             onOpenPlayground: onOpenPlaygroundURL
                         )

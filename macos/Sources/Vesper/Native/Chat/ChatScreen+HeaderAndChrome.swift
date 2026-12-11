@@ -541,7 +541,11 @@ extension ChatScreen {
                             stepIntoRun(chatId: currentChatId, devSession: currentDev)
                         },
                         onOpenPlaygroundURL: { url in
-                            NSWorkspace.shared.open(url)
+                            if let win = context.window() {
+                                win.app.openPlayground(url: url, nextTo: win.window)
+                            } else {
+                                NSWorkspace.shared.open(url)
+                            }
                         },
                         focusScriptId: model.focusedScriptId
                     )

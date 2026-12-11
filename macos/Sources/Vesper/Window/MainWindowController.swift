@@ -186,7 +186,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 ownerWindow: { [weak self] in self },
                 send: { [weak self] in self?.send($0) },
                 navigate: { [weak self] path, newTab in self?.openInMain(path: path, newTab: newTab) },
-                openPlayground: { [weak self] url in self?.app.openPlayground(url: url, nextTo: self?.window) },
                 onPopOutChanged: { [weak self] poppedOut in self?.inspectorPopOutChanged(poppedOut) },
                 onClose: { [weak self] in self?.closeInspector() },
                 onPanelEvent: { [weak self] tabId, event, payloadJson in self?.handlePanelEvent(tabId: tabId, event: event, payloadJson: payloadJson) }

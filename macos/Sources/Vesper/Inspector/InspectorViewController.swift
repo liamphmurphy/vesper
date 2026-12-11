@@ -19,7 +19,6 @@ final class InspectorViewController: NSViewController {
     private let tabs: TabsModel
     private let send: (NativeCommand) -> Void
     private let navigate: (String, Bool) -> Void
-    private let openPlayground: (URL) -> Void
     private let onPopOutChanged: (Bool) -> Void
     private let onClose: (() -> Void)?
     private let ownerWindow: () -> MainWindowController?
@@ -45,7 +44,6 @@ final class InspectorViewController: NSViewController {
         ownerWindow: @escaping () -> MainWindowController?,
         send: @escaping (NativeCommand) -> Void,
         navigate: @escaping (String, Bool) -> Void,
-        openPlayground: @escaping (URL) -> Void,
         onPopOutChanged: @escaping (Bool) -> Void,
         onClose: (() -> Void)? = nil,
         onPanelEvent: @escaping (String, String, String?) -> Void
@@ -55,7 +53,6 @@ final class InspectorViewController: NSViewController {
         self.ownerWindow = ownerWindow
         self.send = send
         self.navigate = navigate
-        self.openPlayground = openPlayground
         self.onPopOutChanged = onPopOutChanged
         self.onClose = onClose
         self.onPanelEvent = onPanelEvent
@@ -113,7 +110,6 @@ final class InspectorViewController: NSViewController {
         let nativePanel = NSHostingController(rootView: NativeInspectorPanelHost(
             tabs: tabs,
             screenContext: ctx,
-            onOpenPlayground: openPlayground,
             onPanelEvent: onPanelEvent
         ))
         nativePanel.sizingOptions = []
