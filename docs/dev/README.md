@@ -13,6 +13,9 @@ needed to run it; start with the [README](../../README.md) and the
   `microvm` runner backend.
 - [test-environments.md](test-environments.md) and [playgrounds.md](playgrounds.md):
   ADRs for per-turn test environments and live playground previews.
+- [pr-gates-v2.md](pr-gates-v2.md): findings on why PR quality gates are slow
+  and still let breakage through, with the measurements behind them, and the
+  proposed redesign. A proposal, not a description of what is built.
 - [handoff-log.md](handoff-log.md): the running handoff log agents kept while
   building phases 0–8. It's a historical record, not current instructions.
 - [verification/](verification/): evidence and requirement matrices for
