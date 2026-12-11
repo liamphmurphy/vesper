@@ -72,7 +72,7 @@ struct ChatPRGatesLivePipelineCardView: View {
                 checks: state.checks,
                 isRunning: state.isRunning,
                 passedCount: state.passedCount,
-                failedCount: state.failedCount,
+                failedCount: blockingFailedCount,
                 skippedCount: state.skippedCount,
                 totalCount: max(state.totalCount, state.checks.count),
                 durationMs: state.durationMs,
@@ -96,17 +96,28 @@ struct ChatPRGatesLivePipelineCardView: View {
         .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(state.failedCount > 0 ? accent.opacity(0.45) : p.border, lineWidth: 1)
+                .stroke(blockingFailedCount > 0 ? accent.opacity(0.45) : p.border, lineWidth: 1)
         )
         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: state.checks)
+    }
+
+    private var blockingFailedCount: Int {
+        max(state.failedCount, state.checks.filter { $0.status == .failed }.count)
+    }
+
+    private var isInconclusiveInfraError: Bool {
+        state.failedCount == 0 && blockingFailedCount > 0
     }
 
     private var headerTitle: String {
         if state.isRunning {
             return "Verifying PR quality gates"
         }
-        if state.failedCount > 0 {
-            return "\(state.failedCount) PR quality gate\(state.failedCount == 1 ? "" : "s") failed"
+        if isInconclusiveInfraError {
+            return "PR quality gates inconclusive (\(blockingFailedCount) environment error\(blockingFailedCount == 1 ? "" : "s"))"
+        }
+        if blockingFailedCount > 0 {
+            return "\(blockingFailedCount) PR quality gate\(blockingFailedCount == 1 ? "" : "s") failed"
         }
         return "PR quality gates passed"
     }
@@ -128,12 +139,16 @@ struct ChatPRGatesLivePipelineCardView: View {
 
     private var statusPill: (label: String, tone: String) {
         if state.isRunning { return ("Checking", "info") }
-        if state.failedCount > 0 { return ("Failed", "blocked") }
+        if isInconclusiveInfraError { return ("Inconclusive", "human") }
+        if blockingFailedCount > 0 { return ("Failed", "blocked") }
         return ("Passed", "done")
     }
 
     private func statusAccent(p: NativePalette) -> Color {
-        if state.failedCount > 0 {
+        if isInconclusiveInfraError {
+            return theme.swiftUIColor("state-human", fallback: .orange)
+        }
+        if blockingFailedCount > 0 {
             return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
         }
         if let activeLiveness = state.activeLiveness(now: now), state.isRunning {
@@ -206,7 +221,7 @@ struct ChatPRGatesReceiptView: View {
             checks: checks,
             isRunning: isRunning,
             passedCount: report.passedCount,
-            failedCount: report.failedCount,
+            failedCount: max(report.failedCount + (report.errorCount ?? 0), checks.filter { $0.status == .failed }.count),
             skippedCount: report.skippedCount,
             totalCount: max(report.totalCount, checks.count),
             durationMs: report.durationMs,

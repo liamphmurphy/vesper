@@ -60,11 +60,15 @@ public struct PRGatePipeline: Sendable, Equatable {
         liveSelfCheck: ChatPRGateLiveState? = nil
     ) {
         let checks = report.checks.map(ChatPRGateCheck.init(from:))
+        let blockingFailed = max(
+            report.failedCount + (report.errorCount ?? 0),
+            checks.filter { $0.status == .failed }.count
+        )
         let rustReport = CcChatPrGateReportInput(
             status: Self.rustStatus(raw: report.status.rawValue),
             durationMs: report.durationMs.map(Int64.init),
             passedCount: Int64(report.passedCount),
-            failedCount: Int64(report.failedCount),
+            failedCount: Int64(blockingFailed),
             skippedCount: Int64(report.skippedCount),
             runningCount: Int64(report.runningCount),
             totalCount: Int64(report.totalCount),
@@ -108,12 +112,14 @@ public struct PRGatePipeline: Sendable, Equatable {
     }
 
     private static func rustLiveState(_ s: ChatPRGateLiveState) -> CcChatPrGateLiveStateInput {
-        CcChatPrGateLiveStateInput(
+        let blockingFailed = max(s.failedCount, s.checks.filter { $0.status == .failed }.count)
+        let completed = max(s.completedCount, s.passedCount + blockingFailed + s.skippedCount)
+        return CcChatPrGateLiveStateInput(
             isRunning: s.isRunning,
             durationMs: s.durationMs.map(Int64.init),
             passedCount: Int64(s.passedCount),
-            failedCount: Int64(s.failedCount),
-            completedCount: Int64(s.completedCount),
+            failedCount: Int64(blockingFailed),
+            completedCount: Int64(completed),
             totalCount: Int64(s.totalCount),
             checks: s.checks.map(Self.rustCheck)
         )
