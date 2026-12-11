@@ -50,7 +50,15 @@ final class DesktopConnection {
     /// `rust/crates/vesper-guest-proto/src/display.rs`.
     static let maxDisplayMessageSize = (32 << 20) + 6
 
-    private(set) var state: State = .disconnected
+    private(set) var state: State = .disconnected {
+        didSet {
+            if oldValue != state {
+                for observer in stateObservers.values {
+                    observer(state)
+                }
+            }
+        }
+    }
     private(set) var width: Int = 1280
     private(set) var height: Int = 800
     private(set) var scaleX100: Int = 200
@@ -66,6 +74,7 @@ final class DesktopConnection {
     @ObservationIgnored private let audioPlayer = DesktopAudioPlayer()
     @ObservationIgnored private var isLoopbackHost = true
     @ObservationIgnored private var frameObservers: [UUID: ([DtTileRect], Bool) -> Void] = [:]
+    @ObservationIgnored private var stateObservers: [UUID: (State) -> Void] = [:]
 
     func addFrameObserver(_ observer: @escaping ([DtTileRect], Bool) -> Void) -> UUID {
         let id = UUID()
@@ -75,6 +84,16 @@ final class DesktopConnection {
 
     func removeFrameObserver(_ id: UUID) {
         frameObservers.removeValue(forKey: id)
+    }
+
+    func addStateObserver(_ observer: @escaping (State) -> Void) -> UUID {
+        let id = UUID()
+        stateObservers[id] = observer
+        return id
+    }
+
+    func removeStateObserver(_ id: UUID) {
+        stateObservers.removeValue(forKey: id)
     }
 
     @ObservationIgnored private var session: URLSession?
@@ -277,6 +296,9 @@ final class DesktopConnection {
         pinging = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, self.state == .connected else { return }
+                let cutoff = ContinuousClock.now - .seconds(1)
+                self.frameTimes.removeAll { $0 < cutoff }
+                self.fps = Double(self.frameTimes.count)
                 let nonce = self.nextNonce
                 self.nextNonce &+= 1
                 self.pendingPings[nonce] = ContinuousClock.now
@@ -313,10 +335,12 @@ final class DesktopConnection {
                 width = Int(w)
                 height = Int(h)
                 scaleX100 = Int(scale)
+                lastError = nil
             case .frameUpdated(_, _, let w, let h, let scale, let dirtyRects, let resized):
                 width = Int(w)
                 height = Int(h)
                 scaleX100 = Int(scale)
+                lastError = nil
                 recordFpsSample()
                 for observer in frameObservers.values {
                     observer(dirtyRects, resized)
