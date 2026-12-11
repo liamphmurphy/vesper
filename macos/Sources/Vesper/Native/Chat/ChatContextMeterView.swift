@@ -69,7 +69,7 @@ struct ChatContextMeterView: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help("Context window: \(state.label) (⌘⇧K)")
+        .help("Context window: \(state.label) (⌥⌘K)")
         .onChange(of: openRequestToken) { _, newValue in
             if newValue > 0 { open.toggle() }
         }

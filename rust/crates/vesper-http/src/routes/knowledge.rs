@@ -276,7 +276,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/knowledge/resolve", get(resolve_knowledge_ref))
         .route("/api/v1/knowledge/search", get(search_knowledge))
         .route("/api/v1/knowledge/suggest", get(suggest_knowledge))
-        .route("/api/v1/search", get(search_palette))
+        .route("/api/v1/search", get(super::palette_search::search))
         // Knowledge pages, folders, reviews, capture, templates, network (knowledge.go)
         .route(
             "/api/v1/knowledge/pages",
@@ -2869,35 +2869,6 @@ async fn suggest_knowledge(
         StatusCode::OK,
         &json!({ "suggestions": hits }),
     ))
-}
-
-async fn search_palette(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Query(q): Query<HashMap<String, String>>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let text = q.get("q").map(String::as_str).unwrap_or("");
-    let groups = parse_csv_param(q.get("groups"));
-    let per_kind = q
-        .get("limit")
-        .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or(5);
-    let mut conn = state
-        .pool
-        .acquire()
-        .await
-        .map_err(|e| ApiError::internal("acquire conn", e))?;
-    let out = vesper_knowledge::wiki::graph::search_palette(
-        &mut conn,
-        user.workspace_id,
-        text,
-        &groups,
-        per_kind,
-    )
-    .await
-    .map_err(|e| map_err("search palette", e))?;
-    Ok(json_response(StatusCode::OK, &out))
 }
 
 async fn list_knowledge_pages(
