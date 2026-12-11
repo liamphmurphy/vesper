@@ -34,8 +34,13 @@ impl Default for Viewer {
 }
 
 /// Runs `fut` with `v` as the current viewer.
-pub async fn with<F: Future>(v: Viewer, fut: F) -> F::Output {
-    VIEWER.scope(v, fut).await
+///
+/// Returns `TaskLocalFuture` directly instead of wrapping it in an `async fn`
+/// state machine: an `async fn` that takes `fut: F` by value keeps a copy of
+/// `F` in its own generator state alongside `VIEWER.scope`, multiplying future
+/// size by ~3x per nesting level in debug builds.
+pub fn with<F: Future>(v: Viewer, fut: F) -> impl Future<Output = F::Output> {
+    VIEWER.scope(v, fut)
 }
 
 /// The current viewer; outside any scope, a run viewer with agent pages.
@@ -44,7 +49,7 @@ pub fn from() -> Viewer {
 }
 
 /// Runs `fut` as a person: agent pages are excluded by default.
-pub async fn person<F: Future>(id: Uuid, fut: F) -> F::Output {
+pub fn person<F: Future>(id: Uuid, fut: F) -> impl Future<Output = F::Output> {
     with(
         Viewer {
             user_id: Some(id),
@@ -52,20 +57,19 @@ pub async fn person<F: Future>(id: Uuid, fut: F) -> F::Output {
         },
         fut,
     )
-    .await
 }
 
 /// Runs `fut` with the current viewer's agent-page visibility changed.
 pub async fn include_agents<F: Future>(include: bool, fut: F) -> F::Output {
     let mut v = from();
     v.include_agent = include;
-    with(v, fut).await
+    VIEWER.scope(v, fut).await
 }
 
 /// Runs `fut` as a run, explicitly dropping any person inherited from a
 /// dispatch/preview request.
-pub async fn run<F: Future>(fut: F) -> F::Output {
-    with(Viewer::default(), fut).await
+pub fn run<F: Future>(fut: F) -> impl Future<Output = F::Output> {
+    with(Viewer::default(), fut)
 }
 
 #[cfg(test)]
@@ -118,5 +122,19 @@ mod tests {
             include_agent: true,
         };
         assert_eq!(with(want, async { from() }).await, want);
+    }
+
+    #[test]
+    fn scope_wrappers_do_not_multiply_future_size() {
+        let payload = [0u8; 4096];
+        let base = async move { payload.len() };
+        let base_size = std::mem::size_of_val(&base);
+        let uid = Uuid::new_v4();
+        let nested = person(uid, person(uid, run(with(Viewer::default(), base))));
+        let nested_size = std::mem::size_of_val(&nested);
+        assert!(
+            nested_size < base_size + 1024,
+            "nested pageview wrappers multiplied future size: base={base_size}B nested={nested_size}B"
+        );
     }
 }
