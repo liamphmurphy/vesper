@@ -261,6 +261,22 @@ struct ChatScreen: View {
                     }
                 }
 
+                if let chatId,
+                   let activeWorkflowRun = WorkflowsLogic.bannerRun(
+                       in: store.entry(API.listChatWorkflowRuns(id: chatId)).data?.runs ?? []
+                   ) {
+                    ChatActiveWorkflowBannerView(run: activeWorkflowRun) {
+                        let targetId: String = {
+                            if let msgId = activeWorkflowRun.messageId, !msgId.isEmpty {
+                                return msgId
+                            }
+                            return "workflow-run-\(activeWorkflowRun.id)"
+                        }()
+                        model.scrollToken += 1
+                        model.scrollToMessageRequest = ChatScrollMessageRequest(token: model.scrollToken, messageId: targetId)
+                    }
+                }
+
                 Group {
                     if let chatId {
                         transcriptSection(
