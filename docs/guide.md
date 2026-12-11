@@ -594,7 +594,7 @@ trade-offs.
 | `migrations/` | SQL migrations, embedded in `rust/crates/vesper-db` and applied on boot |
 | `rust/crates/vesper-db/` | Postgres pool, migrations, seeding, identity and query helpers |
 | `rust/crates/vesper-http/` | Axum REST API, SSE events, auth and middleware |
-| `macos/` | Native Swift/AppKit/SwiftUI macOS app (`Vesper.app`), shared `VesperCore`, and offline Swift helpers (`vesper-pdf`, `vesper-embed`, `vesper-matte`) |
+| `macos/` | Native Swift/AppKit/SwiftUI macOS app (`Vesper.app`), shared `VesperCore`, and offline Swift helpers (`vesper-pdf`, `vesper-matte`, `vesper-vz`) |
 | `ios/` | Native SwiftUI iPhone Companion app (`VesperCompanion`), Share Extension, and Widgets |
 | `assets/` | Bundled Inter & Liberation fonts (used by in-process `vesper-design` rendering and `vesper-pdf`), logo SVG, and Dusk token stylesheet |
 | `deploy/` | Guest image builds (`agent-base`, `microvm`) |

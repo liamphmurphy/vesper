@@ -69,7 +69,6 @@ Vesper.app/Contents/
   MacOS/Vesper                    Swift app (macos/)
   Resources/bin/vesper            Rust binary (rust/bins/vesper), signed with deploy/microvm/vz.entitlements
   Resources/bin/vesper-pdf        offline WebKit + PDFKit renderer behind render_pdf (rust/crates/vesper-comms/src/pdfrender)
-  Resources/bin/vesper-embed      Apple Silicon NaturalLanguage local embedding helper
   Resources/bin/vesper-matte      Apple Silicon Vision background-matting helper
   Resources/postgres/             relocatable Postgres 17 (scripts/bundle-postgres-darwin.sh)
   Resources/fonts/                bundled Inter & Liberation TTFs (design rendering and vesper-pdf)

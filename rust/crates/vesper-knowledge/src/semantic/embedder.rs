@@ -12,17 +12,15 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use serde::Deserialize;
 use vesper_core::error::AppError;
 
+use super::bert::LocalBertEmbedder;
 use super::f16::normalize;
 use super::model_manager::{DEFAULT_NEURAL_MODEL_SPEC, resolve_neural_model_dir};
 
@@ -55,11 +53,6 @@ pub trait Embedder: Send + Sync {
         None
     }
 }
-
-/// An embedding failure from a closed [`NativeMacEmbedder`].
-#[derive(Debug, thiserror::Error)]
-#[error("vesper-embed: embedder is closed")]
-pub struct EmbedderClosed;
 
 // -----------------------------------------------------------------------------
 // SwappableEmbedder
@@ -161,9 +154,9 @@ pub async fn default_embedder() -> Arc<SwappableEmbedder> {
 }
 
 /// Resolves the best available local embedder on this machine, preferring an
-/// installed on-device neural retrieval bi-encoder via `vesper-embed` on
-/// macOS, falling back to Apple NaturalLanguage (`apple-nl-en-v1`) and finally
-/// the pure-Rust [`LocalConceptEmbedder`].
+/// installed on-device neural retrieval bi-encoder via in-process `candle`
+/// BERT inference on every platform (macOS Metal/Accelerate, Linux SIMD), and
+/// falling back to the pure-Rust [`LocalConceptEmbedder`].
 pub async fn default_embedder_for_data_dir(data_dir: &Path) -> Arc<SwappableEmbedder> {
     let backend = env_trimmed("VESPER_EMBED_BACKEND").to_lowercase();
     let concept = || Arc::new(SwappableEmbedder::new(Some(Arc::new(LocalConceptEmbedder))));
@@ -173,39 +166,33 @@ pub async fn default_embedder_for_data_dir(data_dir: &Path) -> Arc<SwappableEmbe
     if let Some(http) = HttpEmbedder::from_env() {
         return Arc::new(SwappableEmbedder::new(Some(Arc::new(http))));
     }
-    if !cfg!(target_os = "macos") {
-        return concept();
-    }
-    let Some(bin) = resolve_native_embed_bin() else {
-        return concept();
-    };
-    if backend != "apple-nl" {
-        let spec = &*DEFAULT_NEURAL_MODEL_SPEC;
-        if let Some((model_dir, model_id)) = resolve_neural_model_dir(data_dir, &spec.id) {
-            let prefix = std::env::var("VESPER_EMBED_QUERY_PREFIX")
-                .unwrap_or_else(|_| spec.query_prefix.clone());
-            let neural = Arc::new(NativeMacEmbedder::new_neural(
-                bin.clone(),
-                model_dir,
-                &model_id,
-                &prefix,
-            ));
-            if probe_ok(neural.as_ref()).await {
-                return Arc::new(SwappableEmbedder::new(Some(neural)));
+    let spec = &*DEFAULT_NEURAL_MODEL_SPEC;
+    if let Some((model_dir, model_id)) = resolve_neural_model_dir(data_dir, &spec.id) {
+        let prefix = match std::env::var("VESPER_EMBED_QUERY_PREFIX") {
+            Ok(v) => Some(v),
+            Err(_) if model_id == spec.id => Some(spec.query_prefix.clone()),
+            Err(_) => None,
+        };
+        match LocalBertEmbedder::load_async(PathBuf::from(&model_dir), model_id.clone(), prefix)
+            .await
+        {
+            Ok(neural) => {
+                let neural = Arc::new(neural);
+                if probe_ok(neural.as_ref()).await {
+                    return Arc::new(SwappableEmbedder::new(Some(neural)));
+                }
+                tracing::warn!(model = %model_id, dir = %model_dir, "local BERT embedder probe failed; falling back to local-concept");
             }
-            let _ = neural.close().await;
+            Err(err) => {
+                tracing::warn!(model = %model_id, dir = %model_dir, %err, "failed to load local BERT embedder; falling back to local-concept");
+            }
         }
     }
-    let native = Arc::new(NativeMacEmbedder::new(bin));
-    if probe_ok(native.as_ref()).await {
-        return Arc::new(SwappableEmbedder::new(Some(native)));
-    }
-    let _ = native.close().await;
     concept()
 }
 
 /// Whether `emb` embeds one probe text into a non-empty vector.
-pub(crate) async fn probe_ok(emb: &NativeMacEmbedder) -> bool {
+pub(crate) async fn probe_ok(emb: &dyn Embedder) -> bool {
     let texts = ["probe".to_owned()];
     matches!(emb.embed(&texts).await, Ok(v) if v.len() == 1 && v.first().is_some_and(|x| !x.is_empty()))
 }
@@ -956,315 +943,6 @@ impl Embedder for HttpEmbedder {
     }
 }
 
-// -----------------------------------------------------------------------------
-// Native macOS NaturalLanguage Embedder (`vesper-embed` JSONL stdio helper)
-// -----------------------------------------------------------------------------
-
-#[derive(Serialize)]
-struct EmbedRequest<'a> {
-    texts: &'a [String],
-    #[serde(skip_serializing_if = "str::is_empty")]
-    input_type: &'a str,
-}
-
-#[derive(Deserialize)]
-struct EmbedResponse {
-    #[serde(default)]
-    model: String,
-    #[serde(default)]
-    dim: usize,
-    #[serde(default)]
-    vectors: Vec<Vec<f32>>,
-    #[serde(default)]
-    error: Option<String>,
-}
-
-#[derive(Default)]
-struct ProcState {
-    closed: bool,
-    child: Option<Child>,
-    stdin: Option<ChildStdin>,
-    stdout: Option<BufReader<ChildStdout>>,
-}
-
-/// Delegates sentence/passage embedding to the bundled Apple Silicon
-/// `vesper-embed` Swift binary. When a model directory is configured it runs
-/// the on-device Accelerate BERT retrieval bi-encoder with asymmetric query
-/// prefixes; otherwise it falls back to Apple NaturalLanguage sentence
-/// embeddings.
-pub struct NativeMacEmbedder {
-    bin_path: PathBuf,
-    model_dir: String,
-    model_id: String,
-    query_prefix: String,
-    meta: Mutex<(String, usize)>,
-    proc: tokio::sync::Mutex<ProcState>,
-}
-
-impl NativeMacEmbedder {
-    /// An Apple NaturalLanguage embedder (`apple-nl-en-v1`, 512-dim).
-    pub fn new(bin_path: PathBuf) -> Self {
-        Self {
-            bin_path,
-            model_dir: String::new(),
-            model_id: String::new(),
-            query_prefix: String::new(),
-            meta: Mutex::new(("apple-nl-en-v1".to_owned(), 512)),
-            proc: tokio::sync::Mutex::new(ProcState::default()),
-        }
-    }
-
-    /// Configures `vesper-embed` to load a local BERT retrieval model from
-    /// `model_dir` with asymmetric query embedding support.
-    pub fn new_neural(
-        bin_path: PathBuf,
-        model_dir: impl Into<String>,
-        model_id: &str,
-        query_prefix: &str,
-    ) -> Self {
-        let model_dir = model_dir.into();
-        let model_id = if model_id.is_empty() {
-            Path::new(&model_dir)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        } else {
-            model_id.to_owned()
-        };
-        Self {
-            bin_path,
-            meta: Mutex::new((model_id.clone(), 384)),
-            model_dir,
-            model_id,
-            query_prefix: query_prefix.to_owned(),
-            proc: tokio::sync::Mutex::new(ProcState::default()),
-        }
-    }
-
-    fn meta(&self) -> (String, usize) {
-        match self.meta.lock() {
-            Ok(g) => g.clone(),
-            Err(p) => p.into_inner().clone(),
-        }
-    }
-
-    fn set_meta(&self, model: &str, dim: usize) {
-        let mut g = match self.meta.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        if !model.is_empty() {
-            model.clone_into(&mut g.0);
-        }
-        if dim > 0 {
-            g.1 = dim;
-        }
-    }
-
-    async fn stop_locked(st: &mut ProcState) -> Result<(), AppError> {
-        st.stdin = None;
-        st.stdout = None;
-        if let Some(mut child) = st.child.take() {
-            // The process is being killed; its exit status is not an error.
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-        }
-        Ok(())
-    }
-
-    fn ensure_running_locked(&self, st: &mut ProcState) -> Result<(), AppError> {
-        if st.closed {
-            return Err(AppError::internal(EmbedderClosed));
-        }
-        if st.child.is_some() && st.stdin.is_some() && st.stdout.is_some() {
-            return Ok(());
-        }
-        let mut args: Vec<&str> = vec!["--serve"];
-        if !self.model_dir.is_empty() {
-            args.extend(["--model-dir", &self.model_dir]);
-            if !self.model_id.is_empty() {
-                args.extend(["--model-id", &self.model_id]);
-            }
-            if !self.query_prefix.is_empty() {
-                args.extend(["--query-prefix", &self.query_prefix]);
-            }
-        }
-        let mut child = Command::new(&self.bin_path)
-            .args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(AppError::internal)?;
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-        let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
-            return Err(AppError::internal("vesper-embed: missing stdio pipes"));
-        };
-        st.child = Some(child);
-        st.stdin = Some(stdin);
-        st.stdout = Some(BufReader::new(stdout));
-        Ok(())
-    }
-
-    async fn embed_with_type(
-        &self,
-        texts: &[String],
-        input_type: &str,
-    ) -> Result<Vec<Vec<f32>>, AppError> {
-        if texts.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut st = self.proc.lock().await;
-        self.ensure_running_locked(&mut st)?;
-
-        let mut req =
-            serde_json::to_vec(&EmbedRequest { texts, input_type }).map_err(AppError::internal)?;
-        req.push(b'\n');
-        let wrote = match st.stdin.as_mut() {
-            Some(stdin) => stdin.write_all(&req).await,
-            None => Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
-        };
-        if let Err(e) = wrote {
-            Self::stop_locked(&mut st).await?;
-            return Err(AppError::internal(e));
-        }
-        if let Some(stdin) = st.stdin.as_mut()
-            && let Err(e) = stdin.flush().await
-        {
-            Self::stop_locked(&mut st).await?;
-            return Err(AppError::internal(e));
-        }
-        let mut line = String::new();
-        let read = match st.stdout.as_mut() {
-            Some(out) => out.read_line(&mut line).await,
-            None => Ok(0),
-        };
-        match read {
-            Ok(0) => {
-                Self::stop_locked(&mut st).await?;
-                return Err(AppError::internal("vesper-embed: unexpected end of output"));
-            }
-            Err(e) => {
-                Self::stop_locked(&mut st).await?;
-                return Err(AppError::internal(e));
-            }
-            Ok(_) => {}
-        }
-        let resp: EmbedResponse = match serde_json::from_str(line.trim_end()) {
-            Ok(r) => r,
-            Err(e) => {
-                Self::stop_locked(&mut st).await?;
-                return Err(AppError::internal(e));
-            }
-        };
-        if let Some(err) = resp.error.as_deref().filter(|e| !e.is_empty()) {
-            return Err(AppError::internal(format!("vesper-embed: {err}")));
-        }
-        self.set_meta(&resp.model, resp.dim);
-        if resp.vectors.len() != texts.len() {
-            return Err(AppError::internal(format!(
-                "vesper-embed: expected {} vectors, got {}",
-                texts.len(),
-                resp.vectors.len()
-            )));
-        }
-        Ok(resp.vectors.iter().map(|v| normalize(v)).collect())
-    }
-
-    /// Encodes a search query using the model's asymmetric query prompt.
-    pub async fn embed_query_async(&self, query: &str) -> Result<Vec<f32>, AppError> {
-        let mut vecs = self.embed_with_type(&[query.to_owned()], "query").await?;
-        if vecs.is_empty() {
-            return Ok(Vec::new());
-        }
-        Ok(vecs.swap_remove(0))
-    }
-}
-
-impl Embedder for NativeMacEmbedder {
-    fn model(&self) -> String {
-        self.meta().0
-    }
-
-    fn dim(&self) -> usize {
-        self.meta().1
-    }
-
-    fn embed<'a>(&'a self, texts: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>, AppError>> {
-        Box::pin(self.embed_with_type(texts, "document"))
-    }
-
-    fn embed_query<'a>(
-        &'a self,
-        query: &'a str,
-    ) -> Option<BoxFuture<'a, Result<Vec<f32>, AppError>>> {
-        Some(Box::pin(self.embed_query_async(query)))
-    }
-
-    fn close(&self) -> BoxFuture<'_, Result<(), AppError>> {
-        Box::pin(async move {
-            let mut st = self.proc.lock().await;
-            st.closed = true;
-            Self::stop_locked(&mut st).await
-        })
-    }
-}
-
-/// Finds the `vesper-embed` helper: `VESPER_EMBED_BIN`, next to the running
-/// executable, the staged macOS bundle paths, then `PATH`.
-pub(crate) fn resolve_native_embed_bin() -> Option<PathBuf> {
-    let env = env_trimmed("VESPER_EMBED_BIN");
-    if !env.is_empty() && is_executable(Path::new(&env)) {
-        return Some(PathBuf::from(env));
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let adj = dir.join("vesper-embed");
-        if is_executable(&adj) {
-            return Some(adj);
-        }
-    }
-    for rel in [
-        Path::new("macos")
-            .join("staged")
-            .join("bin")
-            .join("vesper-embed"),
-        Path::new("..")
-            .join("macos")
-            .join("staged")
-            .join("bin")
-            .join("vesper-embed"),
-    ] {
-        if is_executable(&rel) {
-            return Some(rel);
-        }
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            let cand = dir.join("vesper-embed");
-            if is_executable(&cand) {
-                return Some(cand);
-            }
-        }
-    }
-    None
-}
-
-pub(crate) fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).is_ok_and(|m| !m.is_dir() && m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::metadata(path).is_ok_and(|m| !m.is_dir())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -1417,81 +1095,6 @@ mod tests {
         assert!(v[3].iter().all(|x| *x == 0.0), "empty text embeds to zero");
         // Deterministic.
         assert_eq!(v[0], emb.embed_one("login credentials"));
-    }
-
-    /// Port of `TestNativeMacEmbedderStubAsymmetricWireProtocol`. The Go test
-    /// scripts the helper in Python; the test is skipped without `python3`.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn native_mac_embedder_stub_asymmetric_wire_protocol() {
-        use std::os::unix::fs::PermissionsExt;
-
-        if std::process::Command::new("python3")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            return;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let args_file = dir.path().join("args.txt");
-        let stub_path = dir.path().join("vesper-embed-stub");
-        let script = format!(
-            r#"#!/usr/bin/env python3
-import json, sys
-with open({args:?}, "w") as f:
-    f.write("\n".join(sys.argv[1:]))
-for line in sys.stdin:
-    req = json.loads(line)
-    it = req.get("input_type", "")
-    vecs = [[0.0, 1.0] if it == "query" else [1.0, 0.0] for _ in req["texts"]]
-    sys.stdout.write(json.dumps({{"model": "bge-small-en-v1.5", "dim": 2, "vectors": vecs, "error": None}}) + "\n")
-    sys.stdout.flush()
-"#,
-            args = args_file.to_string_lossy()
-        );
-        std::fs::write(&stub_path, script).expect("write stub");
-        std::fs::set_permissions(&stub_path, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod stub");
-
-        let emb = NativeMacEmbedder::new_neural(
-            stub_path,
-            "/models/bge",
-            MODEL_BGE_SMALL_EN_V15,
-            "prefix: ",
-        );
-        let doc = emb.embed(&["passage".to_owned()]).await.expect("embed doc");
-        assert_eq!(doc.len(), 1);
-        assert_eq!(doc[0][0], 1.0);
-        let q = emb
-            .embed_query_async("question")
-            .await
-            .expect("embed query");
-        assert_eq!(q.len(), 2);
-        assert_eq!(q[1], 1.0);
-
-        let got = std::fs::read_to_string(&args_file).expect("args file");
-        for want in [
-            "--serve",
-            "--model-dir",
-            "/models/bge",
-            "--model-id",
-            MODEL_BGE_SMALL_EN_V15,
-            "--query-prefix",
-            "prefix: ",
-        ] {
-            assert!(got.contains(want), "expected CLI arg {want:?} in {got:?}");
-        }
-
-        // Once closed (e.g. after a swap), later calls fail cleanly instead of
-        // respawning an orphaned subprocess.
-        emb.close().await.expect("close");
-        match emb.embed(&["after close".to_owned()]).await {
-            Err(AppError::Internal(e)) => {
-                assert!(e.downcast_ref::<EmbedderClosed>().is_some(), "{e}")
-            }
-            other => panic!("expected EmbedderClosed, got {other:?}"),
-        }
     }
 
     async fn spawn_mock_embed_server(

@@ -23,12 +23,14 @@
 //! onto [`WorkspaceSearchQuery`] and its `SemanticMatch` onto [`Match`]; the
 //! adapter lives in whichever crate depends on both.
 //!
-//! # Not ported
+//! # On-device neural embeddings
 //!
-//! Go's `DefaultEmbedder*` probe a macOS-only helper; they are ported but only
-//! take effect on macOS. `StartNeuralModelUpgrade` is
-//! [`Service::start_neural_model_upgrade`].
+//! `default_embedder*` and [`Service::start_neural_model_upgrade`] run the
+//! in-process pure-Rust `candle` BERT bi-encoder ([`LocalBertEmbedder`]) on
+//! every platform (macOS Metal/Accelerate and Linux SIMD), falling back to
+//! [`LocalConceptEmbedder`] when offline or before model weights are present.
 
+pub mod bert;
 pub mod embedder;
 pub mod f16;
 pub mod fabric;
@@ -40,9 +42,10 @@ pub mod rrf;
 pub mod service;
 pub(crate) mod store;
 
+pub use bert::{BertEncoder, LocalBertEmbedder, WordPieceTokenizer};
 pub use embedder::{
-    Embedder, EmbedderClosed, HttpEmbedder, LocalConceptEmbedder, NativeMacEmbedder,
-    SwappableEmbedder, default_embedder, default_embedder_for_data_dir,
+    Embedder, HttpEmbedder, LocalConceptEmbedder, SwappableEmbedder, default_embedder,
+    default_embedder_for_data_dir,
 };
 pub use f16::{
     decode_vector, dot_f16, encode_vector, float16_to_float32, float32_to_float16, normalize,
