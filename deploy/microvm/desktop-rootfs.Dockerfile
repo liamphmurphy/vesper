@@ -52,7 +52,13 @@ USER root
 # - xwayland + dbus-user-session + fonts + icons: desktop app compatibility
 # - chromium: headed browser for live web dev & Co-Pilot workflows
 # - pipewire / wireplumber: audio pipeline (ready for PORT_DISPLAY Opus streaming)
-RUN apt-get update && apt-get install -y --no-install-recommends \
+#
+# dbus-user-session depends on libpam-systemd, which pulls in systemd-sysv and
+# replaces /sbin/init (the vesper-guest-agent from the base rootfs) with a
+# systemd symlink. The VM would then boot systemd, never start the agent, and
+# time out waiting on vsock. Save the agent first and put it back afterwards.
+RUN cp /sbin/init /tmp/vesper-guest-agent \
+ && apt-get update && apt-get install -y --no-install-recommends \
       libwayland-server0 libdrm2 libxkbcommon0 libudev1 libpixman-1-0 \
       libseat1 libinput10 libgbm1 libegl1 libgles2 libxcb1 \
       libxcb-composite0 libxcb-render0 libxcb-res0 libxcb-xfixes0 \
@@ -72,7 +78,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       pipewire-bin \
       pipewire-pulse \
       wireplumber \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/* \
+ && rm -f /sbin/init \
+ && install -m 0755 /tmp/vesper-guest-agent /sbin/init \
+ && rm -f /tmp/vesper-guest-agent
+# Fail the build if anything replaced the guest agent as PID 1.
+RUN test -f /sbin/init && test ! -L /sbin/init
 
 COPY --from=labwc-builder /out/usr/ /usr/
 # Fail the build if any labwc shared library is missing from the list above.
